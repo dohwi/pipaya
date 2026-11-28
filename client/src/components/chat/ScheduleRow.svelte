@@ -39,9 +39,23 @@
 		asking = false;
 		const api = app.api;
 		if (!api) return;
+		const scheduleId = s.id;
+		const name = labelOf(s, 40);
+		const targetServer = serverId;
+		const targetSession = sessionId;
 		void run(async () => {
-			app.schedules.patch(serverId, s.id, await api.patchSchedule(s.id, { enabled: false }));
-			app.toast(t("‘{name}’ 예약을 일시정지했습니다", { name: labelOf(s, 40) }), "ok", sessionId);
+			app.schedules.patch(targetServer, scheduleId, await api.patchSchedule(scheduleId, { enabled: false }));
+			app.toast(t("‘{name}’ 예약을 일시정지했습니다", { name }), "ok", targetSession, {
+				label: t("다시 켜기"),
+				run: () => {
+					const linkApi = app.links[targetServer]?.api;
+					if (!linkApi) return;
+					void linkApi
+						.patchSchedule(scheduleId, { enabled: true })
+						.then((next) => app.schedules.patch(targetServer, scheduleId, next))
+						.catch((e) => app.toast(errorText(e), "error", targetSession));
+				},
+			});
 		});
 	}
 	function remove() {

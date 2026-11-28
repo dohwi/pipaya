@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Activity } from "../../lib/activity";
 	import type { Notice, Toast } from "../../lib/feedback.svelte";
 	import { t } from "../../lib/i18n";
 	import type { IconName } from "../../lib/icons";
@@ -160,10 +161,40 @@
 			return;
 		}
 		app.feedback.dismissNotice(n.id);
-		app.openNoticeSession(n.sid, n.server, e.ctrlKey || e.metaKey);
+		app.openNoticeSession(n.sid, n.server, e.ctrlKey || e.metaKey, n.tone);
 	}
 	function noticeTitle(n: Notice): string {
-		return (n.server ? app.links[n.server]?.sessionById.get(n.sid) : app.session(n.sid))?.title ?? t("대화");
+		return app.sessionAny(n.sid, n.server ?? app.serverId ?? undefined)?.title || t("대화");
+	}
+	function noticeCardTone(tone: Notice["tone"]): Toast["tone"] {
+		if (tone === "failed") return "error";
+		if (tone === "asking") return "warn";
+		return "ok";
+	}
+	function noticeBadgeState(tone: Notice["tone"]): Activity {
+		if (tone === "failed") return "failed";
+		if (tone === "asking") return "asking";
+		return "done";
+	}
+	function noticeVerdict(tone: Notice["tone"]): string {
+		if (tone === "failed") return t("실패");
+		if (tone === "asking") return t("확인 필요");
+		if (tone === "restored") return t("복원됨");
+		return t("완료");
+	}
+	function toastAction(item: Toast): Toast["action"] {
+		if (item.action) return item.action;
+		if (!compact && item.sid && !app.visibleIds.includes(item.sid) && app.session(item.sid)) {
+			const target = item.sid;
+			return {
+				label: t("대화로 이동"),
+				run: () => {
+					app.dismissOverlaysForNavigation();
+					void app.openSession(target);
+				},
+			};
+		}
+		return undefined;
 	}
 </script>
 
@@ -186,7 +217,7 @@
 	{/if}
 	{#each ordered as entry (entry.item.id)}
 		{@const slot = slotById.get(entry.item.id)}
-		{@const tone = entry.kind === "toast" ? entry.item.tone : entry.item.tone === "failed" ? "error" : "ok"}
+		{@const tone = entry.kind === "toast" ? entry.item.tone : noticeCardTone(entry.item.tone)}
 		{#if slot}
 			<div
 				class="slot"
@@ -214,14 +245,14 @@
 				>
 					{#if entry.kind === "toast"}
 						{@const item = entry.item}
+						{@const act = toastAction(item)}
 						<div class="inner" use:measureCard={item.id}>
 							<span class="tone-ic" aria-hidden="true">
 								<Icon name={item.icon ?? TONE_ICON[item.tone]} />
 							</span>
 							<div class="body">
 								<span class="msg" class:clamped={!revealFull}>{item.text}</span>
-								{#if item.action}
-									{@const act = item.action}
+								{#if act}
 									<button
 										type="button"
 										class="act"
@@ -241,10 +272,10 @@
 						<div class="inner notice-inner" use:measureCard={notice.id}>
 							<button type="button" class="go wide" onclick={(e) => onNoticeClick(notice, e)}>
 								<span class="badge-ic" aria-hidden="true">
-									<AgentBadge id={notice.sid} state={notice.tone} size={18} server={notice.server} />
+									<AgentBadge id={notice.sid} state={noticeBadgeState(notice.tone)} size={18} server={notice.server} />
 								</span>
 								<span class="notice-title">{noticeTitle(notice)}</span>
-								<span class="verdict">{notice.tone === "failed" ? t("실패") : t("완료")}</span>
+								<span class="verdict">{noticeVerdict(notice.tone)}</span>
 							</button>
 							<CountdownClose ms={notice.ms} {paused} onclick={() => app.feedback.dismissNotice(notice.id)} />
 						</div>

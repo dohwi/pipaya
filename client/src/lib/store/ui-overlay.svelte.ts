@@ -133,6 +133,30 @@ export class UiOverlayState {
     this.chatPeekHistory = [];
   }
 
+  /** Close modal overlays that would cover a chat navigated to directly from a notice or OS notification. */
+  closeBlockingOverlays() {
+    this.settingsOpen = false;
+    this.sessionsDialog = null;
+    this.sessionsFilter = null;
+    this.skillsDialog = null;
+    this.mcpDialog = false;
+    this.tabOverview = false;
+    this.schedulesDialog = false;
+    this.scheduleFor = null;
+    this.scheduleEdit = null;
+    this.subagentsDialog = null;
+    this.commandsDialog = null;
+    this.templatesDialog = null;
+    this.goalDialog = null;
+    this.dirPicker = false;
+    this.serverForm = null;
+    this.rewindDialog = null;
+    this.viewer = null;
+    this.palette = null;
+    this.closePeek();
+    this.closeChatPeek();
+  }
+
   openSettings(
     tab?: SettingsTargetTab,
     server: string | "new" | null = null,

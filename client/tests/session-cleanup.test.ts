@@ -272,7 +272,7 @@ describe("handleOpenServerEvent lifecycle cleanup callbacks", () => {
 		const link = { id: "srv-bg", data: { awaiting: {} } } as unknown as Parameters<typeof cueBackgroundEvent>[0];
 		const cb = {
 			cue: (k: "done" | "failed" | "ask") => cues.push(k),
-			announce: (sid: string, k: "done" | "failed", srv: string) => announced.push(`${srv}:${sid}:${k}`),
+			announce: (sid: string, k: "done" | "failed" | "asking", srv: string) => announced.push(`${srv}:${sid}:${k}`),
 			isGoalActive: (sid: string) => sid === "active-goal-session",
 		};
 		cueBackgroundEvent(link, { type: "run_finished", sessionId: "active-goal-session", ts: 1, data: { status: "ok", origin: "goal" } } as unknown as PipayaEvent, cb);
@@ -286,5 +286,45 @@ describe("handleOpenServerEvent lifecycle cleanup callbacks", () => {
 		cueBackgroundEvent(link, { type: "run_finished", sessionId: "normal", ts: 3, data: { status: "ok", origin: "user" } } as unknown as PipayaEvent, cb);
 		expect(cues).toEqual(["failed", "done"]);
 		expect(announced).toEqual(["srv-bg:active-goal-session:failed", "srv-bg:normal:done"]);
+
+		// First question_requested on a background server cues and announces "asking"; duplicate while already awaiting does not
+		cueBackgroundEvent(link, { type: "question_requested", sessionId: "q1", ts: 4, data: {} } as unknown as PipayaEvent, cb);
+		(link.data.awaiting as Record<string, number>).q1 = 1;
+		cueBackgroundEvent(link, { type: "question_requested", sessionId: "q1", ts: 5, data: {} } as unknown as PipayaEvent, cb);
+		expect(cues).toEqual(["failed", "done", "ask"]);
+		expect(announced).toEqual(["srv-bg:active-goal-session:failed", "srv-bg:normal:done", "srv-bg:q1:asking"]);
+	});
+
+	test("handleOpenServerEvent announces asking only for unfocused sessions and dismisses when all questions resolve", () => {
+		const { ctx } = makeCtx();
+		const announced: string[] = [];
+		const dismissed: string[] = [];
+		const cues: string[] = [];
+		ctx.activeId = "focused";
+		ctx.cue = (k) => cues.push(k);
+		ctx.announce = (sid, k) => announced.push(`${sid}:${k}`);
+		ctx.dismissNotice = (sid, tones) => dismissed.push(`${sid}:${(tones ?? []).join(",")}`);
+
+		// Focused session cues audio but does NOT announce a floating notice
+		handleOpenServerEvent(ctx, { type: "question_requested", sessionId: "focused", ts: 1, data: {} } as unknown as PipayaEvent);
+		expect(cues).toEqual(["ask"]);
+		expect(announced).toEqual([]);
+
+		// Unfocused session announces on first question, not on second concurrent question
+		handleOpenServerEvent(ctx, { type: "question_requested", sessionId: "other", ts: 2, data: {} } as unknown as PipayaEvent);
+		handleOpenServerEvent(ctx, { type: "question_requested", sessionId: "other", ts: 3, data: {} } as unknown as PipayaEvent);
+		expect(cues).toEqual(["ask", "ask"]);
+		expect(announced).toEqual(["other:asking"]);
+		expect(ctx.awaiting.other).toBe(2);
+
+		// First resolution leaves 1 awaiting: do NOT dismiss yet
+		handleOpenServerEvent(ctx, { type: "question_resolved", sessionId: "other", ts: 4, data: {} } as unknown as PipayaEvent);
+		expect(ctx.awaiting.other).toBe(1);
+		expect(dismissed).toEqual([]);
+
+		// Final resolution brings awaiting to 0: dismiss "asking" notice
+		handleOpenServerEvent(ctx, { type: "question_resolved", sessionId: "other", ts: 5, data: {} } as unknown as PipayaEvent);
+		expect(ctx.awaiting.other).toBe(0);
+		expect(dismissed).toEqual(["other:asking"]);
 	});
 });

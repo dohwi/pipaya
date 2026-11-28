@@ -20,13 +20,13 @@ export interface Toast {
   action?: { label: string; run: () => void };
 }
 
-/** A floating toast-deck alert saying a session other than the focused one finished; a tap jumps to it. */
+/** A floating toast-deck alert about a session (finished, asking, or restored); a tap jumps to it. */
 export interface Notice {
   id: number;
   sid: string;
   /** The server the session lives on; left out = the one in view. */
   server?: string;
-  tone: "done" | "failed";
+  tone: "done" | "failed" | "asking" | "restored";
   /** how long it stays, in ms (also the length of the countdown ring) */
   ms: number;
 }
@@ -39,6 +39,11 @@ export const NOTICE_MS = 6000;
  */
 export function announces(sid: string, focused: string | null, status: string | undefined, quiet: boolean): boolean {
   return !quiet && sid !== focused && status !== "aborted";
+}
+
+/** Does a question from another session get an in-app notice? Yes for any session other than the focused one. */
+export function announcesQuestion(sid: string, focused: string | null): boolean {
+  return sid !== focused;
 }
 /** Notices shown at once; a newer one pushes the oldest out. */
 export const NOTICE_MAX = 3;
@@ -135,6 +140,19 @@ export class Feedback {
     clearTimeout(this.noticeTimers.get(id)?.timer);
     this.noticeTimers.delete(id);
     this.notices = this.notices.filter((n) => n.id !== id);
+  }
+
+  /** Dismiss floating notices belonging to one session (optionally narrowed to specific tones). */
+  dismissSessionNotices(sid: string, server?: string, tones?: readonly Notice["tone"][]) {
+    const ids = this.notices
+      .filter(
+        (n) =>
+          n.sid === sid &&
+          (server === undefined || n.server === undefined || n.server === server) &&
+          (!tones || tones.includes(n.tone)),
+      )
+      .map((n) => n.id);
+    for (const id of ids) this.dismissNotice(id);
   }
 
   /** Toasts shown as a global strip: not about a session, or about one that is not on screen right now. */

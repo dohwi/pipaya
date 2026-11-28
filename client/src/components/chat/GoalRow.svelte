@@ -37,9 +37,21 @@
 		asking = false;
 		const api = app.api;
 		if (!api) return;
+		const targetServer = serverId;
+		const targetSession = sessionId;
 		void run(async () => {
-			app.goals.patch(serverId, sessionId, await api.patchGoal(sessionId, { status: "paused" }));
-			app.toast(t("목표를 일시정지했습니다. /goal resume으로 이어 갑니다"), "ok", sessionId);
+			app.goals.patch(targetServer, targetSession, await api.patchGoal(targetSession, { status: "paused" }));
+			app.toast(t("목표를 일시정지했습니다. /goal resume으로 이어 갑니다"), "ok", targetSession, {
+				label: t("재개"),
+				run: () => {
+					const linkApi = app.links[targetServer]?.api;
+					if (!linkApi) return;
+					void linkApi
+						.patchGoal(targetSession, { status: "active" })
+						.then((next) => app.goals.patch(targetServer, targetSession, next))
+						.catch((e) => app.toast(errorText(e), "error", targetSession));
+				},
+			});
 		});
 	}
 	function clear() {
