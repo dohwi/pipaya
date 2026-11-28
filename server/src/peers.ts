@@ -4,6 +4,7 @@ import { workDirOf } from "./work-tree.ts";
 import { groupHandle, mentioned, nameKey, nextMemberName, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import type { QuestionAnswer, QuestionRequest } from "./questions.ts";
 import type { RunOrigin } from "./session-types.ts";
+import type { PeerEventData, PeerEventKind } from "./shared/events.ts";
 import type { SessionPatch, SessionRecord, SessionStore, ThinkingLevel } from "./store.ts";
 
 /**
@@ -129,6 +130,8 @@ export interface PeerHost {
 	/** Texts still waiting in a session's queues. */
 	queued(id: string): { mode: "steer" | "follow_up"; text: string }[];
 	groupOps: GroupOps;
+	/** Optional: live ephemeral signal emitted after a peer handoff succeeds. */
+	onPeerEvent?(ev: PeerEventData): void;
 }
 
 export class PeerService {
@@ -167,10 +170,20 @@ export class PeerService {
 		this.reported.delete(`${id}:${toolCallId}`);
 	}
 
-	private tell(watcher: string, body: string): void {
+	private emitPeerEvent(ev: PeerEventData): void {
+		try {
+			this.host.onPeerEvent?.(ev);
+		} catch {
+			// A broken listener must never break peer delivery.
+		}
+	}
+
+	private tell(watcher: string, body: string, ev?: { from: string; kind: "report" | "question" }): void {
 		const r = this.host.store.get(watcher);
 		if (!r || r.closed) return;
-		void this.host.deliver(watcher, body, "auto").catch(() => {});
+		void this.host.deliver(watcher, body, "auto").then(() => {
+			if (ev) this.emitPeerEvent({ from: ev.from, to: watcher, kind: ev.kind });
+		}).catch(() => {});
 	}
 
 	/** A watched session asks its user something and waits: nobody would notice, so the watchers hear it now (and may answer with peer(action=answer)). */
@@ -192,7 +205,7 @@ export class PeerService {
 		const items = q.items?.length ? q.items : [{ question: q.question, options: q.options, recommended: q.recommended, multiple: q.multiple, allowFreeText: q.allowFreeText }];
 		const lines = items.map((it, i) => `${items.length > 1 ? `${i + 1}. ` : ""}${oneLine(it.question, 500)}${it.options?.length ? ` [options: ${it.options.join(" | ")}]` : ""}${it.recommended ? ` (recommended: ${it.recommended})` : ""}${it.multiple ? " (several may be picked: one per line)" : it.allowFreeText ? "" : " (pick one option)"}`);
 		const body = `[from the server: @${name} is waiting for an answer and does nothing until it gets one. No reply to this message needed.]\n${lines.join("\n")}\nAnswer it with peer(action=answer) (name: ${name}) if you can decide with what you know; if it needs the user's judgment, ask the user instead.`;
-		for (const w of watching) this.tell(w, body);
+		for (const w of watching) this.tell(w, body, { from: id, kind: "question" });
 	}
 
 	/** A watched session ended its run: tell each watcher once. The report asks for no reply, so it cannot start a loop. */
@@ -211,7 +224,7 @@ export class PeerService {
 		const body = `[from the server: @${name} ${state}. This is a report you asked for; no reply needed.]${b?.branch ? `\nbranch: ${b.branch}` : ""}${b?.last ? `\nlast words: "${oneLine(b.last, 400)}"` : ""}\nUse peer(action=read) for more, peer(action=send) for follow-up work, peer(action=close) when it is done.`;
 		for (const w of watching) {
 			if (ok && replied?.has(w)) continue;
-			this.tell(w, body);
+			this.tell(w, body, { from: id, kind: "report" });
 		}
 	}
 
@@ -366,6 +379,8 @@ export class PeerService {
 				throw e;
 			}
 			const accepted = res?.accepted ?? (busy ? (opts.mode ?? "follow_up") : "prompt");
+			const kind: PeerEventKind = accepted === "steer" ? "steer" : accepted === "follow_up" ? "follow_up" : "send";
+			this.emitPeerEvent({ from: selfId, to: t.id, kind, ...(group ? { group: group.name } : {}) });
 			return `@${t.name}${accepted === "steer" ? " (busy; steered into its current run)" : accepted === "follow_up" ? " (busy; waits for its turn to end)" : ""}`;
 		}));
 		return `Sent to ${group ? `group @${name}: ` : ""}${done.join(", ")}. They work on their own; ${opts.notify ? "you get one report when each ends its run" : "use peer(action=read) to check on them later"}.`;
@@ -403,6 +418,7 @@ export class PeerService {
 		if (r === "invalid") throw conflict(q.items?.length ? `answer every question: pass \`answers\` with ${q.items.length} entries, each one of its options when free text is not allowed` : q.options?.length && !q.allowFreeText ? `the answer must be one of: ${q.options.join(" | ")}` : "the answer must not be empty");
 		this.onQuestionResolved(peer.id, q.toolCallId);
 		if (r === "not_found") return `@${peer.name} is not waiting any more.`;
+		this.emitPeerEvent({ from: selfId, to: peer.id, kind: "answer" });
 		return `Answered @${peer.name}.${waiting.length > 1 ? ` ${waiting.length - 1} more question(s) still wait.` : ""}`;
 	}
 
@@ -426,6 +442,7 @@ export class PeerService {
 			this.host.remove(r.id); // a session that never got its task is of no use
 			throw e;
 		}
+		this.emitPeerEvent({ from: selfId, to: r.id, kind: "create" });
 		return `Created @${r.name} (${r.provider}/${r.model}, ${r.cwd}) and gave it the task. ${notify ? "You get a report when it ends its run or asks a question." : "Use peer(action=read) to check on it."}`;
 	}
 

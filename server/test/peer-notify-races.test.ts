@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
 import { PeerService, type PeerHost } from "../src/peers.ts";
+import type { PeerEventData } from "../src/shared/events.ts";
 import { SessionStore } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
@@ -384,5 +385,141 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		expect(app.sessions.isRunning(a)).toBe(false);
 		expect((await api("GET", `/sessions/${a}`)).json.closed).toBe(true);
 		expect((await api("GET", `/sessions/${a}/messages`)).json.messages).toHaveLength(0);
+	});
+
+	test("peer_event is published as an ephemeral EventBus event on peer send and never persisted to history", async () => {
+		const [a, b] = [await mk(), await mk()];
+		const bName = (await api("GET", `/sessions/${b}`)).json.name as string;
+		const seen: { id: number; sessionId: string | null; data: PeerEventData }[] = [];
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "peer_event") seen.push({ id: e.id, sessionId: e.sessionId, data: e.data as PeerEventData });
+		});
+		try {
+			await app.sessions.send(a, { text: `!peer ${JSON.stringify({ action: "send", to: bName, message: "ping" })}`, mode: "prompt", origin: "user" });
+			await idle(a);
+			await Bun.sleep(100);
+			await idle(b);
+			const match = seen.find((e) => e.data.from === a && e.data.to === b);
+			expect(match).toBeDefined();
+			expect(match!.id).toBe(0);
+			expect(match!.sessionId).toBe(a);
+			expect(match!.data.kind).toBe("send");
+			const history = app.bus.history({ after: 0, limit: 500 });
+			expect(history.some((e) => e.type === "peer_event")).toBe(false);
+		} finally {
+			off();
+		}
+	});
+});
+
+describe("PeerService.onPeerEvent", () => {
+	test("emits create, send, steer, follow_up, group, answer, question, and report only after successful delivery", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			seed("b", "B1");
+			seed("c", "C1");
+			const events: PeerEventData[] = [];
+			const createdId = "d";
+			const { peers, running, emitFinished, emitQuestion } = makeHost(store, {
+				groups: () => [{ id: "g1", name: "Core Team", sessionIds: ["a", "b", "c"] }],
+				questions: (id) => (id === "b" ? [{ toolCallId: "q1", sessionId: "b", question: "proceed?", allowFreeText: true, requestedAt: 1 }] : []),
+				answer: (id, toolCallId) => (id === "b" && toolCallId === "q1" ? "ok" : "not_found"),
+				create: async (input, parentId) => {
+					store.create({
+						id: createdId,
+						name: "D1",
+						cwd: input.cwd ?? "/tmp",
+						title: input.title ?? "D1",
+						provider: input.provider ?? "p",
+						model: input.model ?? "m",
+						thinkingLevel: input.thinkingLevel ?? "off",
+						systemPrompt: "",
+						tools: [],
+						purpose: "",
+						parentId,
+						closed: false,
+						createdAt: 2,
+						updatedAt: 2,
+					});
+					return store.get(createdId)!;
+				},
+				onPeerEvent: (ev) => events.push(ev),
+			});
+
+			// direct send (idle -> send)
+			await peers.send("a", "B1", "hi", { notify: true });
+			// steer & follow_up while busy
+			running.add("b");
+			await peers.send("a", "B1", "steer it", { mode: "steer" });
+			await peers.send("a", "B1", "afterwards", { mode: "follow_up" });
+			// group send
+			await peers.send("a", "Core-Team", "all hands");
+			// answer
+			peers.answer("a", "B1", { answer: "yes" });
+			// create
+			await peers.create("a", { message: "do task" });
+			// question & finish reports (reverse B -> A)
+			emitQuestion("b", { toolCallId: "q1", question: "proceed?", allowFreeText: true });
+			emitFinished("d", { status: "ok" });
+			await Bun.sleep(20);
+
+			expect(events.slice(0, 3)).toEqual([
+				{ from: "a", to: "b", kind: "send" },
+				{ from: "a", to: "b", kind: "steer" },
+				{ from: "a", to: "b", kind: "follow_up" },
+			]);
+			expect(events.slice(3, 5).sort((x, y) => x.to.localeCompare(y.to))).toEqual([
+				{ from: "a", to: "b", kind: "follow_up", group: "Core Team" },
+				{ from: "a", to: "c", kind: "send", group: "Core Team" },
+			]);
+			expect(events.slice(5)).toEqual([
+				{ from: "a", to: "b", kind: "answer" },
+				{ from: "a", to: "d", kind: "create" },
+				{ from: "b", to: "a", kind: "question" },
+				{ from: "d", to: "a", kind: "report" },
+			]);
+		} finally {
+			db.close();
+		}
+	});
+
+	test("does not emit when delivery fails, answer is invalid/not_found, or watcher is closed; listener throw does not break send", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			seed("b", "B1");
+			seed("closedW", "W1", true);
+			store.watch("b", "closedW");
+
+			const events: PeerEventData[] = [];
+			let failDeliver = true;
+			const { peers, emitFinished } = makeHost(store, {
+				deliver: async () => {
+					if (failDeliver) throw new Error("boom");
+					return { accepted: "prompt" };
+				},
+				questions: () => [{ toolCallId: "q1", sessionId: "b", question: "pick", options: ["x", "y"], allowFreeText: false, requestedAt: 1 }],
+				answer: () => "not_found",
+				onPeerEvent: (ev) => {
+					events.push(ev);
+					if (ev.kind === "send") throw new Error("listener boom");
+				},
+			});
+
+			await expect(peers.send("a", "B1", "will fail")).rejects.toThrow("boom");
+			peers.answer("a", "B1", { answer: "x" });
+			emitFinished("b", { status: "ok" });
+			await Bun.sleep(20);
+			expect(events).toEqual([]);
+
+			// even if onPeerEvent throws, send still succeeds
+			failDeliver = false;
+			const out = await peers.send("a", "B1", "ok");
+			expect(out).toContain("Sent to @B1");
+			expect(events).toEqual([{ from: "a", to: "b", kind: "send" }]);
+		} finally {
+			db.close();
+		}
 	});
 });

@@ -14,10 +14,12 @@
 	import { toolSummary } from "../../lib/tools";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { onGraphPinForgotten, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
-	import { isMouseWheel, edgeLength, edgePath, edgeTip, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
+	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
+	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
+	import Switch from "../ui/Switch.svelte";
 	import ModelLogo from "../models/ModelLogo.svelte";
 	import AgentBadge from "../shell/AgentBadge.svelte";
 	import SessionQuickModal from "../shell/SessionQuickModal.svelte";
@@ -26,6 +28,7 @@
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import { released } from "../../lib/pointer";
 	import { splitModelRef } from "../../lib/model-name";
+	import { panesOf } from "../../lib/layout";
 	import { resolveSessionOpen } from "../../lib/ux-prefs";
 
 	/**
@@ -60,6 +63,7 @@
 					if (info) return { id: info.id, name: info.name, builtin: info.builtin };
 					return undefined;
 				},
+				groups: (d?.groups ?? []).map((g) => ({ name: g.name, members: panesOf(g.layout) })),
 			};
 		}),
 	);
@@ -76,6 +80,27 @@
 	});
 
 	// ---- layout: pins are cards moved by hand, kept on this device until "다시 배치" ----
+	const ACTIVE_ONLY_KEY = "pipaya.graph.activeOnly";
+	let activeOnly = $state(
+		(() => {
+			try {
+				return localStorage.getItem(ACTIVE_ONLY_KEY) === "1";
+			} catch {
+				return false;
+			}
+		})(),
+	);
+	function toggleActiveOnly(on: boolean) {
+		activeOnly = on;
+		try {
+			if (on) localStorage.setItem(ACTIVE_ONLY_KEY, "1");
+			else localStorage.removeItem(ACTIVE_ONLY_KEY);
+		} catch {
+			/* private mode */
+		}
+		touched = false;
+	}
+	let legendOpen = $state(false);
 	let pins = $state(readGraphPins());
 	const savePins = () => writeGraphPins(pins);
 	$effect(() =>
@@ -142,22 +167,22 @@
 		return whenSamplesCache;
 	}
 
-	function maxWhenWidth(srv: string, f: FontSet | null): number {
-		const key = `${localeTag()}|${f?.when.font ?? "dom"}|${srv}`;
+	function maxWhenWidth(prefix: string, f: FontSet | null): number {
+		const key = `${localeTag()}|${f?.when.font ?? "dom"}|${prefix}`;
 		const hit = whenWidthCache.get(key);
 		if (hit !== undefined) return hit;
 		let wWhen = 0;
 		const samples = whenSamples();
 		if (f) {
 			for (const x of samples) {
-				const w = measureTextWidth(srv ? `${srv} · ${x}` : x, f.when) ?? 0;
+				const w = measureTextWidth(prefix ? `${prefix} · ${x}` : x, f.when) ?? 0;
 				if (w > wWhen) wWhen = w;
 			}
 		} else if (measure) {
 			const when = measure.querySelector<HTMLElement>(".when");
 			if (when) {
 				for (const x of samples) {
-					when.textContent = srv ? `${srv} · ${x}` : x;
+					when.textContent = prefix ? `${prefix} · ${x}` : x;
 					const w = when.getBoundingClientRect().width;
 					if (w > wWhen) wWhen = w;
 				}
@@ -214,17 +239,19 @@
 	function chatWidth(c: Card): number {
 		const s = c.session!;
 		const srv = multiServer ? (serverNames.get(c.server) ?? c.server) : "";
+		const grp = c.group ? `@${c.group}` : "";
+		const prefix = [grp, srv].filter(Boolean).join(" · ");
 		const name = s.name ? `@${s.name}` : sessionTitle(s.title);
 		const title = sessionTitle(s.title);
 		const f = fonts;
 		if (f) {
 			const nmW = measureTextWidth(name, f.nm) ?? 0;
 			const tlW = measureTextWidth(title, f.title) ?? 0;
-			const wWhen = maxWhenWidth(srv, f);
+			const wWhen = maxWhenWidth(prefix, f);
 			const line = Math.max(nmW + 12 + wWhen, tlW);
 			return Math.ceil(line) + 24 + 12 + 32 + 2; // mark + gap + padding + border
 		}
-		const key = `session|${srv}|${name}|${title}`;
+		const key = `session|${prefix}|${name}|${title}`;
 		const hit = widthCache.get(key);
 		if (hit !== undefined) return hit;
 		const nm = measure!.querySelector<HTMLElement>('[data-kind="session"]');
@@ -233,7 +260,7 @@
 		nm.textContent = name;
 		tl.textContent = title;
 		// room for the widest of the forms its time takes as it ages (pastLabel), so the column does not twitch over time
-		const wWhen = maxWhenWidth(srv, null);
+		const wWhen = maxWhenWidth(prefix, null);
 		const line = Math.max(nm.getBoundingClientRect().width + 12 + wWhen, tl.getBoundingClientRect().width);
 		const w = Math.ceil(line) + 24 + 12 + 32 + 2; // mark + gap + padding + border
 		cacheWidth(widthCache, key, w);
@@ -291,7 +318,7 @@
 	const graph: Graph = $derived.by(() => {
 		void fontGen;
 		if (!ready) return EMPTY_GRAPH;
-		return fitGraph(servers, { widths: widthOf, pins }, viewW, viewH);
+		return fitGraph(servers, { widths: widthOf, pins, activeOnly }, viewW, viewH);
 	});
 
 	/** Reduced motion: no sparks (SMIL, which CSS cannot stop), cards and the view go straight to their place. */
@@ -484,16 +511,18 @@
 	});
 	const ghostById = $derived(new Map(ghostCards.map((c) => [c.id, c])));
 	const ghostEdgeIds = $derived(new Set(ghostEdges.map((e) => e.id)));
+	let pulses = $state<PeerPulse[]>([]);
+	const spawnByPair = $derived(new Map(graph.edges.filter((e) => e.kind === "spawn").map((e) => [pairKey(e.from, e.to), e])));
 	const orderedEdges = $derived.by(() => {
 		const idle: Edge[] = [];
-		const liveSpawn: Edge[] = [];
+		const held: Edge[] = [];
 		const liveFlow: Edge[] = [];
 		for (const x of graph.edges) {
-			if (!x.live) idle.push(x);
-			else if (x.kind === "spawn") liveSpawn.push(x);
-			else liveFlow.push(x);
+			if (x.live) liveFlow.push(x);
+			else if (x.held) held.push(x);
+			else idle.push(x);
 		}
-		return [...idle, ...liveSpawn, ...liveFlow, ...ghostEdges];
+		return [...idle, ...held, ...liveFlow, ...ghostEdges];
 	});
 	const allCards = $derived([...graph.cards.values(), ...ghostCards]);
 	/** A card where it is drawn this frame (the layout's place once it has settled). */
@@ -544,6 +573,24 @@
 			}
 			busy ||= cards.length > 0 || edges.length > 0;
 		}
+		if (pulses.length) {
+			const next = prunePulses(
+				pulses,
+				now,
+				(p) => {
+					const ca = graph.cards.get(p.from);
+					const cb = graph.cards.get(p.to);
+					if (!ca || !cb) return null;
+					const spawnEdge = spawnByPair.get(pairKey(p.from, p.to));
+					const ga = spawnEdge ? (graph.cards.get(spawnEdge.from) ?? ca) : ca;
+					const gb = spawnEdge ? (graph.cards.get(spawnEdge.to) ?? cb) : cb;
+					return { lengthPx: edgeLength(ga, gb, "curve"), hasSpawnEdge: !!spawnEdge };
+				},
+				motion,
+			);
+			if (next.length !== pulses.length) pulses = next;
+			busy ||= next.length > 0;
+		}
 		return busy;
 	}
 	function kick() {
@@ -591,7 +638,7 @@
 			if (view.k === g.k && view.x === g.x && view.y === g.y) hold();
 			else moving = true;
 		}
-		if (growUntil > 0 || ghostCards.length || ghostEdges.length) {
+		if (growUntil > 0 || ghostCards.length || ghostEdges.length || pulses.length) {
 			clock = now;
 			const still = growing(now);
 			if (still) moving = true;
@@ -607,9 +654,21 @@
 			if (measure) fonts = readFonts(measure);
 			fontGen++;
 		});
+		const stopPeers = graphRuns.onPeer((server, ev) => {
+			const now = performance.now();
+			pulses = recordPulse(
+				pulses,
+				{ server, from: `s:${server}/${ev.from}`, to: `s:${server}/${ev.to}`, kind: ev.kind, group: ev.group },
+				now,
+			);
+			clock = now;
+			kick();
+		});
 		return () => {
 			cancelAnimationFrame(raf);
+			raf = 0;
 			stopFonts();
+			stopPeers();
 		};
 	});
 
@@ -656,7 +715,8 @@
 
 	const cardAt = (target: EventTarget | null) => (target as HTMLElement | null)?.closest<HTMLElement>("[data-card]")?.dataset.card ?? null;
 	function down(e: PointerEvent) {
-		if (e.button !== 0 || (e.target as HTMLElement).closest(".bar")) return;
+		if (e.button !== 0 || (e.target as HTMLElement).closest(".bar, .legend, .empty")) return;
+		if (legendOpen) legendOpen = false;
 		if (e.pointerType === "touch") {
 			fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 			if (fingers.size === 2) {
@@ -744,9 +804,43 @@
 		if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, button")) return;
 		const c = selected ? graph.cards.get(selected) : undefined;
 		if (quick || detail) return; // the dialog has the keys
-		if (e.key === "Escape" && selected) {
+		if (e.key === "Escape") {
+			if (legendOpen) {
+				e.preventDefault();
+				legendOpen = false;
+			} else if (selected) {
+				e.preventDefault();
+				selected = null;
+			}
+		} else if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
 			e.preventDefault();
-			selected = null;
+			const dir = e.key === "ArrowUp" ? "up" : e.key === "ArrowDown" ? "down" : e.key === "ArrowLeft" ? "left" : "right";
+			const next = neighborCard(graph, selected, dir);
+			if (next) {
+				selected = next;
+				const card = graph.cards.get(next);
+				if (card && viewEl) {
+					const base = goal ?? view;
+					const sx = base.x + card.x * base.k;
+					const sy = base.y + card.y * base.k;
+					const padX = (card.w * base.k) / 2 + 24;
+					const padY = (card.h * base.k) / 2 + 24;
+					let nx = base.x;
+					let ny = base.y;
+					if (sx < padX) nx += padX - sx;
+					else if (sx > viewEl.clientWidth - padX) nx -= sx - (viewEl.clientWidth - padX);
+					if (sy < padY) ny += padY - sy;
+					else if (sy > viewEl.clientHeight - padY) ny -= sy - (viewEl.clientHeight - padY);
+					if (nx !== base.x || ny !== base.y) {
+						touched = true;
+						if (!motion) view = { k: base.k, x: nx, y: ny };
+						else {
+							goal = { k: base.k, x: nx, y: ny };
+							kick();
+						}
+					}
+				}
+			}
 		} else if (e.key === "Enter" && c) {
 			e.preventDefault();
 			openCard(c, e.shiftKey);
@@ -891,7 +985,8 @@
 						{@const d = edgePath(a, b, r, edgeStyle)}
 						{@const full = r >= 1 && !ghost}
 						{@const isQuiet = e.kind === "spawn" ? faded(e.to) : faded(e.from) || faded(e.to)}
-						<g class="e-{e.kind}" class:live={e.live && !ghost} class:dim={!on} class:hot={!!focus && on} class:quiet={on && isQuiet}>
+						{@const idleHide = call && !e.live && faded(e.from) && !(focus && on)}
+						<g class="e-{e.kind}" class:live={e.live && !ghost} class:held={!!e.held && !e.live && !ghost} class:dim={!on} class:hot={!!focus && on} class:quiet={on && isQuiet} class:idle-hide={idleHide}>
 							<path class="base" {d} style:stroke-width={call && !e.live ? 1.25 + Math.min(2, Math.log2(e.weight) * 0.5) : undefined} />
 							{#if call && full}
 								<!-- a call points at the subagent: a small level chevron on the card's edge (the line arrives level) -->
@@ -920,6 +1015,49 @@
 						</g>
 					{/if}
 				{/each}
+				{#if pulses.length}
+					<g class="pulses">
+						{#each pulses as p (p.key)}
+							{@const ca = graph.cards.get(p.from)}
+							{@const cb = graph.cards.get(p.to)}
+							{#if ca && cb}
+								{@const spawnEdge = spawnByPair.get(pairKey(p.from, p.to))}
+								{@const hasSpawn = !!spawnEdge}
+								{@const reversed = !!spawnEdge && spawnEdge.from === p.to}
+								{@const ga = spawnEdge ? (graph.cards.get(spawnEdge.from) ?? ca) : ca}
+								{@const gb = spawnEdge ? (graph.cards.get(spawnEdge.to) ?? cb) : cb}
+								{@const a = at(ga)}
+								{@const b = at(gb)}
+								{@const v = pulseVisual(p, clock, edgeLength(ga, gb, "curve"), hasSpawn, motion)}
+								{#if !v.done && v.reach > 0 && v.lineOpacity > 0.005}
+									{@const on = !focus || (focus.has(p.from) && focus.has(p.to))}
+									{@const d = edgePath(a, b, v.reach, "curve")}
+									<g class="e-peer" class:solid={v.solid} class:ephemeral={!hasSpawn} class:dim={!on}>
+										<path class="base" {d} style:opacity={v.lineOpacity} />
+										{#if v.tipOpacity > 0.01 && v.reach >= 0.99}
+											{@const tip = reversed ? edgeTip(b, a) : edgeTip(a, b)}
+											<path class="tip" d="M{tip.x - 6 * tip.dir} {tip.y - 4.5}L{tip.x} {tip.y}L{tip.x - 6 * tip.dir} {tip.y + 4.5}" style:opacity={v.tipOpacity} />
+										{/if}
+										{#if v.packetT !== null && motion}
+											{@const fade = Math.min(1, v.packetT / 0.12, (1 - v.packetT) / 0.12)}
+											{@const tHead = reversed ? 1 - v.packetT : v.packetT}
+											{@const tTail = reversed ? Math.min(1, 1 - v.packetT + 0.045) : Math.max(0, v.packetT - 0.045)}
+											{@const tTail2 = reversed ? Math.min(1, 1 - v.packetT + 0.095) : Math.max(0, v.packetT - 0.095)}
+											{@const pHead = edgePoint(a, b, tHead, "curve")}
+											{@const pTail = edgePoint(a, b, tTail, "curve")}
+											{@const pTail2 = edgePoint(a, b, tTail2, "curve")}
+											<g class="spark" style:opacity={fade}>
+												<circle class="tail2" cx={pTail2.x} cy={pTail2.y} r="3.6" />
+												<circle class="tail" cx={pTail.x} cy={pTail.y} r="4.5" />
+												<circle class="dot" cx={pHead.x} cy={pHead.y} r="2.4" />
+											</g>
+										{/if}
+									</g>
+								{/if}
+							{/if}
+						{/each}
+					</g>
+				{/if}
 			</svg>
 			{#each allCards as c (c.id)}
 				{@const p = at(c)}
@@ -989,9 +1127,9 @@
 						<span class="lead"><AgentBadge id={s.id} server={c.server} state={c.activity} size={24} /></span>
 						{@const name = s.name ? `@${s.name}` : sessionTitle(s.title)}
 						<span class="nm fl" class:who={!!s.name} title={name}>{@render flow(name)}</span>
-						{#if !busy || multiServer}
+						{#if !busy || multiServer || c.group}
 							<span class="when">
-								{#if multiServer}<span class="srv">{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
+								{#if c.group}<span class="grp" title={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv">{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
 							</span>
 						{/if}
 						<span class="title fl" title={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>
@@ -1013,16 +1151,57 @@
 		</div>
 
 		{#if ready && !graph.cards.size}
-			<div class="empty"><EmptyState tone="plain">{t("저장된 서버가 없습니다")}</EmptyState></div>
+			<div class="empty">
+				{#if activeOnly && servers.length}
+					<div class="empty-box">
+						<EmptyState tone="plain">{t("진행 중인 작업이 없습니다")}</EmptyState>
+						<button type="button" class="btn sm" onclick={() => toggleActiveOnly(false)}>{t("전체 보기")}</button>
+					</div>
+				{:else}
+					<EmptyState tone="plain">{t("저장된 서버가 없습니다")}</EmptyState>
+				{/if}
+			</div>
+		{/if}
+
+		{#if legendOpen}
+			<div class="legend" aria-label={t("그래프 범례")}>
+				<div class="lrow">
+					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-ok" d="M2 6H26" /><circle class="ld-ok" cx="17" cy="6" r="2.2" /></svg>
+					<span>{t("작업 중 (실행 흐름)")}</span>
+				</div>
+				<div class="lrow">
+					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-held" d="M2 6H26" /></svg>
+					<span>{t("답을 기다립니다")}</span>
+				</div>
+				<div class="lrow">
+					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-info" d="M2 6H24M20 2.5L24.5 6L20 9.5" /></svg>
+					<span>{t("서브에이전트 위임")}</span>
+				</div>
+				<div class="lrow">
+					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-spawn" d="M2 6H26" /></svg>
+					<span>{t("하위 세션 생성")}</span>
+				</div>
+				<div class="lrow">
+					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-peer" d="M2 6H24M20 2.5L24.5 6L20 9.5" /><circle class="ld-peer" cx="12" cy="6" r="2.2" /></svg>
+					<span>{t("세션 간 대화")}</span>
+				</div>
+			</div>
 		{/if}
 
 		<div class="bar">
-			<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}><Icon name="columns" />{t("다시 배치")}</button>
+			<span class="active-toggle" title={t("작업 중이거나 답을 기다리는 세션만 표시")}>
+				<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
+				<span class="at-lbl">{t("진행 중만")}</span>
+			</span>
+			<span class="sep"></span>
+			<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}><Icon name="columns" /><span class="arrange-lbl">{t("다시 배치")}</span></button>
 			<span class="sep"></span>
 			<button class="tbtn icon tap" onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}>−</button>
 			<span class="pct mono">{Math.round(view.k * 100)}%</span>
 			<button class="tbtn icon tap" onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
 			<button class="tbtn icon tap" onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
+			<span class="sep"></span>
+			<button class="tbtn icon tap" class:on={legendOpen} onclick={() => (legendOpen = !legendOpen)} aria-label={t("그래프 범례")} aria-expanded={legendOpen} title={t("그래프 범례")}><Icon name="info" /></button>
 		</div>
 	</div>
 
@@ -1146,6 +1325,16 @@
 		margin: 0;
 		pointer-events: none;
 	}
+	.empty-box {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 8px;
+		pointer-events: auto;
+	}
+	.empty-box :global(.es.plain) {
+		padding: 0 12px;
+	}
 
 	/* ---- lines ---- */
 	.edges {
@@ -1201,7 +1390,7 @@
 		opacity: 0.4;
 	}
 	/* a line carrying work: a solid coloured stroke, a dash train and sparks running along it (no blurred glow under it);
-	   a spawn link stays dashed even while the child works so compute flow reads clearly from its model line */
+	   an asking path (`held`) is a calm solid line with no sparks; a spawn link stays quiet dashed until a peer pulse crosses it */
 	.edges g.live:not(.e-spawn) .base {
 		stroke-width: 2;
 		opacity: 0.9;
@@ -1210,14 +1399,29 @@
 	.e-tree.live path {
 		stroke: var(--ok);
 	}
-	.e-spawn.live path {
+	.e-tree.held path {
 		stroke: var(--text-dim);
 	}
-	.e-spawn.live .base {
-		opacity: 0.75;
+	.e-tree.held .base {
+		stroke-width: 1.5;
+		opacity: 0.72;
 	}
 	.e-delegate.live .base {
 		stroke-width: 2.5;
+	}
+	.e-peer path {
+		stroke: var(--peer);
+	}
+	.e-peer.solid .base {
+		stroke-width: 2;
+		stroke-dasharray: none;
+	}
+	.e-peer.ephemeral .base {
+		stroke-width: 1.5;
+		stroke-dasharray: 4 4;
+	}
+	.e-peer .tip {
+		stroke-width: 1.8;
 	}
 	/* a spark: a bright head and a tail that thins out behind it (fill-opacity: the opacity itself fades it at the ends) */
 	.spark .dot {
@@ -1228,6 +1432,9 @@
 	}
 	.e-delegate .spark circle:not(.dot) {
 		fill: var(--info);
+	}
+	.e-peer .spark circle:not(.dot) {
+		fill: var(--peer);
 	}
 	.spark .tail {
 		fill-opacity: 0.4;
@@ -1245,11 +1452,17 @@
 	:global(:root[data-theme="light"]) .e-delegate .spark .dot {
 		stroke: var(--info);
 	}
+	:global(:root[data-theme="light"]) .e-peer .spark .dot {
+		stroke: var(--peer);
+	}
 	.edges g.dim {
 		opacity: 0.12;
 	}
 	.edges g.quiet {
 		opacity: 0.4; /* a line with a card at rest on either end steps back with it */
+	}
+	.edges g.idle-hide {
+		opacity: 0; /* hide resting delegate hairlines until hovered/focused so dense graphs stay legible */
 	}
 	.edges g.dim .spark {
 		display: none;
@@ -1450,7 +1663,8 @@
 		font-style: normal;
 		opacity: 0.6;
 	}
-	.when .srv {
+	.when .srv,
+	.when .grp {
 		color: var(--text-dim);
 		font-weight: 500;
 	}
@@ -1604,6 +1818,103 @@
 	.tbtn:disabled {
 		color: var(--disabled-fg);
 		cursor: default;
+	}
+	.tbtn.on {
+		background: var(--bg-active);
+		color: var(--text);
+	}
+	.active-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		height: 32px;
+		padding: 0 8px;
+	}
+	.at-lbl {
+		font-size: var(--fs-xs);
+		font-weight: 600;
+		line-height: 16px;
+		color: var(--text-dim);
+		white-space: nowrap;
+	}
+	.legend {
+		position: absolute;
+		right: 16px;
+		bottom: 64px;
+		z-index: var(--z-popover);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 12px 16px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-control);
+		background: var(--bg-elev);
+		box-shadow: var(--shadow-overlay);
+		cursor: default;
+	}
+	.lrow {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-dim);
+		white-space: nowrap;
+	}
+	.lsw {
+		width: 28px;
+		height: 12px;
+		flex: none;
+		fill: none;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.ls-ok {
+		stroke: var(--ok);
+		stroke-width: 2;
+	}
+	.ld-ok {
+		fill: var(--ok);
+	}
+	.ls-held {
+		stroke: var(--text-dim);
+		stroke-width: 1.5;
+	}
+	.ls-info {
+		stroke: var(--info);
+		stroke-width: 1.75;
+	}
+	.ls-spawn {
+		stroke: var(--text-faint);
+		stroke-width: 1.5;
+		stroke-dasharray: 4 4;
+	}
+	.ls-peer {
+		stroke: var(--peer);
+		stroke-width: 1.75;
+	}
+	.ld-peer {
+		fill: var(--peer);
+	}
+	@media (max-width: 560px) {
+		.bar {
+			right: 12px;
+			bottom: 12px;
+			max-width: calc(100% - 24px);
+		}
+		.legend {
+			right: 12px;
+			bottom: 60px;
+		}
+		.at-lbl,
+		.arrange-lbl {
+			display: none;
+		}
+		.bar .tbtn:not(.icon) {
+			width: 32px;
+			padding: 0;
+			justify-content: center;
+		}
 	}
 	.pct {
 		min-width: 44px;

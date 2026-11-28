@@ -3,9 +3,14 @@
  * read again a moment after a server says something changed (a tool started or ended, a run ended). A server without the
  * route (older) or that fails keeps `null`: the graph then shows its chats without subagents.
  */
+import { PEER_EVENT_KINDS, type PeerEventData, type PeerEventKind } from "@shared/events";
 import type { Api } from "./api";
 import type { DelegateRun } from "./graph";
 import type { LinkData } from "./server-link-model";
+
+const PEER_KIND_SET = new Set<string>(PEER_EVENT_KINDS);
+
+export type PeerPulseListener = (server: string, ev: PeerEventData) => void;
 
 /** Fast enough to see a subagent start and end; the events below pull it in sooner. */
 const POLL_MS = 5000;
@@ -33,6 +38,15 @@ export class GraphRuns {
 	private again = new Set<string>();
 	private apis = new Map<string, Api>();
 	private poll: ReturnType<typeof setInterval> | undefined;
+	private peerListeners = new Set<PeerPulseListener>();
+
+	/** Subscribe to live `peer_event` handoffs across all followed servers. */
+	onPeer(fn: PeerPulseListener): () => void {
+		this.peerListeners.add(fn);
+		return () => {
+			this.peerListeners.delete(fn);
+		};
+	}
 
 	/**
 	 * Start following `servers` (id → API and its live lists); returns the stop function. The queue and current tool of a
@@ -60,9 +74,22 @@ export class GraphRuns {
 		};
 	}
 
-	/** A server's event: re-read soon when it may have touched a delegate call. */
+	/** A server's event: re-read soon when it may have touched a delegate call, or forward live peer handoffs. */
 	onEvent(server: string, type: string, data: unknown): void {
 		if (!this.apis.has(server)) return;
+		if (type === "peer_event") {
+			const d = data as { from?: unknown; to?: unknown; kind?: unknown; group?: unknown } | null;
+			if (!d || typeof d.from !== "string" || typeof d.to !== "string" || typeof d.kind !== "string") return;
+			if (!d.from || !d.to || d.from === d.to || !PEER_KIND_SET.has(d.kind)) return;
+			const ev: PeerEventData = {
+				from: d.from,
+				to: d.to,
+				kind: d.kind as PeerEventKind,
+				...(typeof d.group === "string" && d.group ? { group: d.group } : {}),
+			};
+			for (const fn of this.peerListeners) fn(server, ev);
+			return;
+		}
 		const tool = (data as { toolName?: unknown } | null)?.toolName;
 		const touches = ((type === "tool_execution_start" || type === "tool_execution_end") && tool === "delegate") || type === "run_finished" || type === "session_updated" || type === "session_deleted";
 		if (!touches) return;

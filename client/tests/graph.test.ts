@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ROW_GAP, COL_GAP, ROLE_STALE_MS, buildGraph, endpointKey, modelCardId, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgeTip, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
+import { ROW_GAP, COL_GAP, ROLE_STALE_MS, buildGraph, endpointKey, modelCardId, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
 import type { Activity } from "../src/lib/activity";
 import type { Session } from "../src/lib/types";
 
@@ -158,13 +158,13 @@ describe("buildGraph", () => {
 		expect(g.edges.find((e) => e.from === "v:a" && e.to === pid("p1"))!.live).toBe(true);
 		expect(g.edges.find((e) => e.from === "v:a" && e.to === pid("p2"))!.live).toBe(true);
 
-		// both Model → B (tree) and A → B (spawn) edges exist, with child in col 4
+		// both Model → B (tree) and A → B (spawn) edges exist, with child in col 4; spawn edges stay quiet (`live: false`) at rest
 		const orch = g.cards.get("s:a/orch")!, w1 = g.cards.get("s:a/w1")!, w2 = g.cards.get("s:a/w2")!;
 		expect([orch.col, w1.col, w2.col]).toEqual([3, 4, 4]);
 		expect(g.edges.find((e) => e.kind === "tree" && e.to === "s:a/w1")).toMatchObject({ from: mid("p1", "opus"), live: true });
-		expect(g.edges.find((e) => e.kind === "spawn" && e.to === "s:a/w1")).toMatchObject({ from: "s:a/orch", live: true });
+		expect(g.edges.find((e) => e.kind === "spawn" && e.to === "s:a/w1")).toMatchObject({ from: "s:a/orch", live: false });
 		expect(g.edges.find((e) => e.kind === "tree" && e.to === "s:a/w2")).toMatchObject({ from: mid("p2", "astra"), live: true });
-		expect(g.edges.find((e) => e.kind === "spawn" && e.to === "s:a/w2")).toMatchObject({ from: "s:a/orch", live: true });
+		expect(g.edges.find((e) => e.kind === "spawn" && e.to === "s:a/w2")).toMatchObject({ from: "s:a/orch", live: false });
 
 		// active cross-model models align straight with their child and are not quiet
 		const opus = g.cards.get(mid("p1", "opus"))!;
@@ -250,7 +250,110 @@ describe("buildGraph", () => {
 		expect(g.cards.get("s:a/idle")!.h).toBe(CARD_H);
 		expect(["v:a", pid("p"), mid("p", "m")].every((id) => g.cards.get(id)!.live)).toBe(true);
 		expect(g.edges.find((e) => e.to === "s:a/work")!.live).toBe(true);
+		expect(g.edges.find((e) => e.to === "s:a/ask")!.live).toBe(false);
+		expect(g.edges.find((e) => e.to === "s:a/ask")!.held).toBe(true);
 		expect(g.edges.find((e) => e.to === "s:a/idle")!.live).toBe(false);
+	});
+
+	test("an asking-only branch sets held (not live) all the way to the server while staying bright and focused", () => {
+		const g = buildGraph([server("a", [session("ask", { model: "m1" }), session("idle", { model: "m2" })], { states: { ask: "asking" } })]);
+		expect(g.cards.get("v:a")!.live).toBe(false);
+		expect(g.cards.get(pid("p"))!.live).toBe(false);
+		expect(g.cards.get(mid("p", "m1"))!.live).toBe(false);
+		for (const to of [pid("p"), mid("p", "m1"), "s:a/ask"]) {
+			const e = g.edges.find((x) => x.kind === "tree" && x.to === to)!;
+			expect(e.live).toBe(false);
+			expect(e.held).toBe(true);
+		}
+		expect(g.edges.find((x) => x.kind === "tree" && x.to === mid("p", "m2"))!.held).toBeUndefined();
+		expect(focusCards(g)).toEqual(["s:a/ask"]);
+		const q = quietCards(g, 0);
+		expect(q.has("s:a/ask")).toBe(false);
+		expect(q.has(mid("p", "m1"))).toBe(false);
+		expect(q.has(mid("p", "m2"))).toBe(true);
+	});
+
+	test("activeOnly filters out idle sessions/models/servers while preserving open spawn ancestors and running-delegate callers", () => {
+		const srvActive = server(
+			"a",
+			[
+				session("orch", { model: "m1", updatedAt: 10 }),
+				session("kid", { model: "m2", parentId: "orch", updatedAt: 9 }),
+				session("idleOnly", { model: "m3", updatedAt: 8 }),
+				session("delCaller", { model: "m4", updatedAt: 7 }),
+			],
+			{
+				states: { kid: "working" },
+				runs: [
+					run("idleOnly", "explore", { running: false }),
+					run("delCaller", "runner", { running: true, doneAt: null }),
+				],
+			},
+		);
+		const srvIdle = server("b", [session("rest", { model: "m9" })]);
+		const g = buildGraph([srvActive, srvIdle], { activeOnly: true });
+		expect(g.cards.has("v:a")).toBe(true);
+		expect(g.cards.has("v:b")).toBe(false);
+		expect(g.cards.has("s:a/orch")).toBe(true);
+		expect(g.cards.has("s:a/kid")).toBe(true);
+		expect(g.cards.has("s:a/delCaller")).toBe(true);
+		expect(g.cards.has("s:a/idleOnly")).toBe(false);
+		expect(g.cards.has(mid("p", "m3"))).toBe(false);
+		expect(g.cards.has(roleCardId("a", "explore", "p/m"))).toBe(false);
+		expect(g.cards.has(roleCardId("a", "runner", "p/m"))).toBe(true);
+
+		// When nothing is active anywhere, both buildGraph and fitGraph return an empty graph cleanly
+		const empty = fitGraph([srvIdle], { activeOnly: true }, 1280, 720);
+		expect(empty.cards.size).toBe(0);
+	});
+
+	test("idle subagent role groups sort by caller barycenter (meanY) while live groups stay on top", () => {
+		const g = buildGraph([server(
+			"a",
+			[
+				session("s1", { updatedAt: 40 }),
+				session("s2", { updatedAt: 30 }),
+				session("s3", { updatedAt: 20 }),
+				session("s4", { updatedAt: 10 }),
+			],
+			{
+				runs: [
+					// rTop is called by s1 (top) and s2 (2nd) -> lower meanY
+					run("s1", "rTop", { at: 1 }),
+					run("s2", "rTop", { at: 1 }),
+					// rBottom is called by s1 (top) and s4 (bottom) -> higher meanY even though topY ties with rTop
+					run("s1", "rBottom", { at: 10 }),
+					run("s4", "rBottom", { at: 10 }),
+					// rLive is running from s4 (bottom) -> still rises above idle groups
+					run("s4", "rLive", { at: 2, running: true, doneAt: null }),
+				],
+			},
+		)]);
+		const yLive = g.cards.get(roleCardId("a", "rLive", "p/m"))!.y;
+		const yTop = g.cards.get(roleCardId("a", "rTop", "p/m"))!.y;
+		const yBottom = g.cards.get(roleCardId("a", "rBottom", "p/m"))!.y;
+		expect(yLive).toBeLessThan(yTop);
+		expect(yTop).toBeLessThan(yBottom);
+	});
+
+	test("peer groups attach to session cards and highlight same-server group mates on hover without leaking models", () => {
+		const g = buildGraph([
+			server("a", [session("s1", { model: "m1" }), session("s2", { model: "m2" }), session("s3", { model: "m3" })], {
+				groups: [{ name: "squad", members: ["s1", "s2"] }],
+			}),
+			server("b", [session("sb1", { model: "m1" })], {
+				groups: [{ name: "squad", members: ["sb1"] }],
+			}),
+		]);
+		expect(g.cards.get("s:a/s1")!.group).toBe("squad");
+		expect(g.cards.get("s:a/s2")!.group).toBe("squad");
+		expect(g.cards.get("s:a/s3")!.group).toBeUndefined();
+		const rel = related(g, "s:a/s1");
+		expect(rel.has("s:a/s2")).toBe(true);
+		expect(rel.has(mid("p", "m1"))).toBe(true);
+		expect(rel.has(mid("p", "m2"))).toBe(false);
+		expect(rel.has("s:a/s3")).toBe(false);
+		expect(rel.has("s:b/sb1")).toBe(false);
 	});
 
 	test("subagents: one card per role and model per server, free, asked and running counted; one edge per chat and card", () => {
@@ -508,6 +611,54 @@ describe("helpers", () => {
 		const wrappedLane1 = sessions.filter((c) => c.lane === 1);
 		expect(wrappedLane1.length).toBeGreaterThan(0);
 		for (const c of wrappedLane1) expect(c.bus).toBeDefined();
+	});
+	test("edgePoint evaluates start, midpoint, end for forward, reverse, and same-column curves", () => {
+		const g = buildGraph([server("a", [
+			session("a1", { model: "m1", updatedAt: 10 }),
+			session("a2", { model: "m1", updatedAt: 9 }),
+			session("b1", { model: "m1", parentId: "a1", updatedAt: 8 }),
+		])]);
+		const a1 = g.cards.get("s:a/a1")!, a2 = g.cards.get("s:a/a2")!, b1 = g.cards.get("s:a/b1")!;
+		// forward A -> B
+		const f0 = edgePoint(a1, b1, 0, "curve");
+		const f1 = edgePoint(a1, b1, 1, "curve");
+		const fm = edgePoint(a1, b1, 0.5, "curve");
+		expect(f0).toEqual({ x: a1.x + a1.w / 2, y: a1.y });
+		expect(f1).toEqual({ x: b1.x - b1.w / 2 - 2, y: b1.y });
+		expect(fm.x).toBeGreaterThan(f0.x);
+		expect(fm.x).toBeLessThan(f1.x);
+		// reverse B -> A
+		const r0 = edgePoint(b1, a1, 0, "curve");
+		const r1 = edgePoint(b1, a1, 1, "curve");
+		expect(r0).toEqual({ x: b1.x - b1.w / 2, y: b1.y });
+		expect(r1).toEqual({ x: a1.x + a1.w / 2 + 2, y: a1.y });
+		// same-column C-curve A1 -> A2
+		const c0 = edgePoint(a1, a2, 0, "curve");
+		const c1 = edgePoint(a1, a2, 1, "curve");
+		expect(c0.y).toBe(a1.y);
+		expect(c1.y).toBe(a2.y);
+		// out-of-range clamping
+		expect(edgePoint(a1, b1, -1, "curve")).toEqual(f0);
+		expect(edgePoint(a1, b1, 2, "curve")).toEqual(f1);
+	});
+	test("neighborCard navigates up/down within a column and left/right across connected or adjacent columns", () => {
+		expect(neighborCard(buildGraph([]), null, "right")).toBeNull();
+		const g = buildGraph([server("a", [
+			session("s1", { model: "m1", updatedAt: 20 }),
+			session("s2", { model: "m1", updatedAt: 10 }),
+			session("kid", { model: "m2", parentId: "s1", updatedAt: 15 }),
+		], { states: { kid: "working" } })]);
+		// null starting card picks focus card first
+		expect(neighborCard(g, null, "down")).toBe("s:a/kid");
+		// up/down inside col 3
+		expect(neighborCard(g, "s:a/s1", "down")).toBe("s:a/s2");
+		expect(neighborCard(g, "s:a/s1", "up")).toBe("s:a/s1");
+		expect(neighborCard(g, "s:a/s2", "up")).toBe("s:a/s1");
+		// right from s1 follows its spawn edge to kid in col 4; left from kid prefers s1 (col 3) over m2 (col 2)
+		expect(neighborCard(g, "s:a/s1", "right")).toBe("s:a/kid");
+		expect(neighborCard(g, "s:a/kid", "left")).toBe("s:a/s1");
+		// right from m2 jumps directly across empty col 3 to its child kid in col 4
+		expect(neighborCard(g, mid("p", "m2"), "right")).toBe("s:a/kid");
 	});
 	test("edgePath goes from the right edge to the left edge, or loops back out of the right side", () => {
 		const a = { x: 0, y: 0, w: 100 } as never, b = { x: 300, y: 50, w: 100 } as never, same = { x: 0, y: 100, w: 100 } as never;

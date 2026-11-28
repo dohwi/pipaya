@@ -1,5 +1,5 @@
 import Type, { type TSchema } from "typebox";
-import type { EventType } from "./shared/events.ts";
+import { PEER_EVENT_KINDS, type EventType } from "./shared/events.ts";
 import { THINKING_LEVELS } from "./shared/thinking.ts";
 
 // ── Shared building blocks ──────────────────────────────────────────────────
@@ -754,6 +754,17 @@ export const EVENTS: EventDef[] = [
 			restored: Type.Array(Type.String()),
 			deleted: Type.Array(Type.String()),
 			truncatedFromSeq: Nullable(Type.Integer()),
+		}),
+	},
+	{
+		type: "peer_event",
+		persisted: false,
+		description: "Ephemeral peer handoff emitted after a session sends, creates, answers, or reports to another session (no message body)",
+		data: Type.Object({
+			from: Type.String(),
+			to: Type.String(),
+			kind: Type.Union(PEER_EVENT_KINDS.map((k) => Type.Literal(k))),
+			group: Type.Optional(Type.String()),
 		}),
 	},
 ];
