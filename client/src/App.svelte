@@ -329,7 +329,7 @@
 		updater.connection = () => ({ api: app.api, serverId: app.serverId });
 		// A few seconds after launch, so the check never competes with connecting to the server.
 		const updateTimer = setTimeout(() => updater.autoCheck(), 5000);
-		notifications.init(() => app.visibleIds, (sid, api) => { const sv = api ? app.serverIdOfApi(api) : null; if (sv && sv !== app.serverId) app.openIn(sv, { session: sid }); else void app.openAny(sid); }, nativePushAdapter(), () => app.readableId);
+		notifications.init(() => app.visibleIds, (sid, api) => { app.dismissOverlaysForNavigation(); const sv = api ? app.serverIdOfApi(api) : null; if (sv && sv !== app.serverId) app.openIn(sv, { session: sid }); else void app.openAny(sid); }, nativePushAdapter(), () => app.readableId);
 		// Voice input: the microphone's own availability (secure context, MediaRecorder) is fixed for this window.
 		voice.probe();
 		extensions.init(createExtensionHostAdapter());
@@ -539,9 +539,6 @@
 	</div>
 {/if}
 
-{#if !app.graphOpen && app.chatPeek && app.sessionAny(app.chatPeek.session, app.chatPeek.server)}
-	<SessionQuickModal server={app.chatPeek.server} session={app.chatPeek.session} mode="chat" onclose={() => app.closeChatPeek()} />
-{/if}
 {#if app.settingsOpen}<Lazy load={load.settings} />{/if}
 {#if app.sessionsDialog}<Lazy load={load.sessions} serverId={app.sessionsDialog} />{/if}
 {#if app.skillsDialog && app.api}
@@ -564,6 +561,9 @@
 {/if}
 {#if app.templatesDialog && app.api}
 	{#key app.serverId}<Lazy load={load.templates} dialog={app.templatesDialog} api={app.api} onclose={() => (app.templatesDialog = null)} />{/key}
+{/if}
+{#if !app.graphOpen && app.chatPeek && app.sessionAny(app.chatPeek.session, app.chatPeek.server)}
+	<SessionQuickModal server={app.chatPeek.server} session={app.chatPeek.session} mode="chat" onclose={() => app.closeChatPeek()} />
 {/if}
 {#if app.servers.length === 0}
 	<button class="extension-entry" onclick={() => app.openSettings("srvext")}>{t("설정 · 확장")}</button>

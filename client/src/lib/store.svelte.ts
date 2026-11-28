@@ -51,7 +51,7 @@ import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { K, read, remove, write } from "./persist";
 import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys } from "./server-prefs.svelte";
-import { Feedback, type Toast } from "./feedback.svelte";
+import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
 import { UiOverlayState, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
@@ -422,6 +422,7 @@ class AppStore {
         if (action.server === this.serverId && this.session(action.id)) {
           delete this.unread[action.id];
           delete this.failed[action.id];
+          this.feedback.dismissSessionNotices(action.id, action.server);
           notifications.read(action.id);
         }
         return;
@@ -429,16 +430,25 @@ class AppStore {
     }
   }
 
+  /** Close blocking modal dialogs so a direct navigation from a notice or OS notification reveals the target chat. */
+  dismissOverlaysForNavigation() {
+    this.ui.closeBlockingOverlays();
+    this.queueDialog = null;
+    this.filePreview = null;
+  }
+
   /**
-   * Open a session from a done/failed toast notice according to `prefs.noticeClick` (inverted when `mod` is held).
+   * Open a session from a floating toast notice according to `prefs.noticeClick` (inverted when `mod` is held;
+   * `"restored"` notices default to direct navigation since the user just restored the chat to use it).
    * Peek mode reuses `openMention(..., { direct: false })` so graph view, split groups, and remote/closed sessions
    * all follow the same quick-modal rules without mounting a duplicate live pane. If the session isn't loaded locally
    * yet (e.g., an unloaded remote server), fall through to direct navigation instead of dropping the click.
    */
-  openNoticeSession(sessionId: string, server?: string, mod = false) {
+  openNoticeSession(sessionId: string, server?: string, mod = false, tone?: Notice["tone"]) {
     const targetServer = server ?? this.serverId;
     const s = targetServer ? this.sessionAny(sessionId, targetServer) : undefined;
-    const mode = resolveSessionOpen(this.prefs.noticeClick, mod, { closed: s?.closed });
+    const pref = tone === "restored" ? "open" : this.prefs.noticeClick;
+    const mode = resolveSessionOpen(pref, mod, { closed: s?.closed });
     if (mode === "peek" && s) {
       this.openMention(
         { kind: "session", id: sessionId, ...(server ? { server } : {}), ...(s.closed ? { closed: true } : {}) },
@@ -446,6 +456,7 @@ class AppStore {
       );
       return;
     }
+    this.dismissOverlaysForNavigation();
     if (server && server !== this.serverId) void this.openAnyOn(server, sessionId);
     else void this.openAny(sessionId);
   }
@@ -827,7 +838,11 @@ class AppStore {
     if (!api) return false;
     const outcome = await serverUpdater.apply(api, force);
     if (outcome === "pending") {
-      this.toast(t("실행 중인 대화가 끝나면 서버를 업데이트합니다"), "ok");
+      const targetServer = this.serverIdOfApi(api);
+      this.toast(t("실행 중인 대화가 끝나면 서버를 업데이트합니다"), "ok", undefined, {
+        label: t("대기 취소"),
+        run: () => void this.cancelServerUpdate(targetServer ? (this.links[targetServer]?.api ?? api) : api),
+      });
       return true;
     }
     if (outcome !== "updated") return false;
@@ -1493,6 +1508,9 @@ class AppStore {
     } else if (e.type === "device_revoked") notifications.revoked((e.data as { deviceId: string }).deviceId, link.api);
     this.cueBackground(link, e);
     applyLinkEvent(link.data, e, () => { void link.refreshActivity(); });
+    if (e.type === "question_resolved" && e.sessionId && !link.data.awaiting[e.sessionId]) {
+      this.feedback.dismissSessionNotices(e.sessionId, link.id, ["asking"]);
+    }
     if (e.type === "session_updated" && (e.data as Session).closed) this.cleanupClosedSession(link.id, (e.data as Session).id);
     else if (e.type === "session_deleted") this.cleanupDeletedSession(link.id, (e.data as { id: string }).id);
     else if (e.type === "group_deleted") this.cleanupDeletedGroup(link.id, (e.data as { id: string }).id);
@@ -1617,7 +1635,8 @@ class AppStore {
         onSessionDeleted: (id) => { if (this.serverId) this.cleanupDeletedSession(this.serverId, id); },
         onGroupDeleted: (id) => { if (this.serverId) this.cleanupDeletedGroup(this.serverId, id); },
         cue: (kind) => this.prefs.cue(kind),
-        announce: (sid, kind) => this.feedback.announce(sid, kind),
+        announce: (sid, kind) => this.feedback.announce(sid, kind, this.serverId ?? undefined),
+        dismissNotice: (sid, tones) => this.feedback.dismissSessionNotices(sid, this.serverId ?? undefined, tones),
         bumpSkills: () => { this.skillsTick++; },
         bumpMcp: () => { this.mcpTick++; },
         bumpSchedules: () => { this.schedulesTick++; },
@@ -2004,6 +2023,7 @@ class AppStore {
   /** Unpin a closed session so resuming it later starts unpinned, and drop its manual graph pin. */
   cleanupClosedSession(serverId: string, id: string) {
     if (!serverId || !id) return;
+    this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
     this.sidebar.unpinTab(serverId, id);
     forgetGraphPin(serverId, id);
@@ -2012,6 +2032,7 @@ class AppStore {
   /** Drop every persisted and in-memory trace of a permanently deleted session. */
   cleanupDeletedSession(serverId: string, id: string) {
     if (!serverId || !id) return;
+    this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
     this.sidebar.forgetTab(serverId, id);
     forgetGraphPin(serverId, id);
@@ -2406,6 +2427,7 @@ class AppStore {
     if (reveal) this.revealRow(id);
     delete this.unread[id];
     delete this.failed[id];
+    this.feedback.dismissSessionNotices(id, this.serverId ?? undefined);
     notifications.read(id);
     const cwd = this.memberDir(id);
     if (cwd) this.setWorkdir(this.relPath(cwd));
@@ -2523,6 +2545,7 @@ class AppStore {
     if (!this.unread[id] && !this.failed[id]) return;
     delete this.unread[id];
     delete this.failed[id];
+    this.feedback.dismissSessionNotices(id, this.serverId ?? undefined);
     notifications.read(id);
   }
 
@@ -2536,6 +2559,16 @@ class AppStore {
   /** `sid`: the session the message is about, so it appears inside that session's pane (see SessionToasts). */
   toast(text: string, tone: Toast["tone"] = "info", sid?: string | null, action?: Toast["action"], icon?: Toast["icon"]) {
     this.feedback.toast(text, tone, sid, action, icon);
+  }
+
+  /** Report that no usable model is configured and offer a direct jump to model connections. */
+  private toastNoModel() {
+    this.toast(
+      t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요."),
+      "error",
+      undefined,
+      { label: t("연결 추가"), run: () => this.openSettings("models") },
+    );
   }
 
   private fail(e: unknown, prefix?: string, sid?: string | null) {
@@ -2579,10 +2612,7 @@ class AppStore {
       if (!to) {
         const d = this.draft;
         if (!d.model) {
-          this.toast(
-            t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요."),
-            "error",
-          );
+          this.toastNoModel();
           return false;
         }
         const s = await api.createSession({
@@ -2849,7 +2879,10 @@ class AppStore {
       return false;
     }
     if (chat.compaction?.supported === false) {
-      this.toast(t("이 서버 버전은 컨텍스트 압축을 지원하지 않습니다. 서버를 업데이트하세요"), "error", id);
+      this.toast(t("이 서버 버전은 컨텍스트 압축을 지원하지 않습니다. 서버를 업데이트하세요"), "error", id, {
+        label: t("서버 업데이트"),
+        run: () => this.openSettings("info"),
+      });
       return false;
     }
     // While it works, /compact waits in the queue like a follow-up: the server runs it when the run ends.
@@ -3121,7 +3154,7 @@ class AppStore {
     const base = this.session(target);
     const d = this.draft;
     if (!base && !d.model) {
-      this.toast(t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요."), "error");
+      this.toastNoModel();
       return null;
     }
     try {
@@ -3156,11 +3189,7 @@ class AppStore {
     // so there is something to split. Both halves then start empty and ready for input.
     if (!from) {
       const d = this.draft;
-      if (!d.model)
-        return void this.toast(
-          t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요."),
-          "error",
-        );
+      if (!d.model) return void this.toastNoModel();
       try {
         from = await api.createSession({
           cwd: this.workdir === "." ? undefined : this.workdir,
@@ -3227,7 +3256,11 @@ class AppStore {
     try {
       made = await api.createTerminal({ cwd: workdir && workdir !== "." ? workdir : undefined });
     } catch (e) {
-      if (isUnsupportedRoute(e)) this.toast(t("이 서버는 터미널을 지원하지 않습니다. 서버를 업데이트하세요"), "error");
+      if (isUnsupportedRoute(e))
+        this.toast(t("이 서버는 터미널을 지원하지 않습니다. 서버를 업데이트하세요"), "error", undefined, {
+          label: t("서버 업데이트"),
+          run: () => this.openSettings("info"),
+        });
       else this.fail(e, t("터미널을 열지 못했습니다"));
       return null;
     }
@@ -3250,8 +3283,7 @@ class AppStore {
     const api = this.api;
     const d = this.draft;
     if (!api) return;
-    if (!d.model)
-      return void this.toast(t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요."), "error");
+    if (!d.model) return void this.toastNoModel();
     if (!this.guardGroupLimit(this.groupOf(target))) return;
     try {
       const made = await api.createSession({ cwd, provider: d.provider, model: d.model, thinkingLevel: normalizeThinking(d.thinkingLevel), serviceTier: d.serviceTier });
@@ -3421,7 +3453,10 @@ class AppStore {
         await this.dropSession(s.id, id, "right");
       }
       if (this.serverId === sid) await this.openSession(s.id, true);
-      this.toast(t("새 대화로 분기했습니다"), "ok", s.id);
+      this.toast(t("새 대화로 분기했습니다"), "ok", s.id, {
+        label: t("원래 대화로"),
+        run: () => void this.openAnyOn(sid, id),
+      });
       return true;
     } catch (e) {
       this.probeIfNetwork(link, e);

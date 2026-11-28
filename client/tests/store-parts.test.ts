@@ -19,6 +19,7 @@ import { pinLocal } from "../src/lib/store-model";
 let Feedback: typeof FeedbackModule.Feedback;
 let NOTICE_MAX: number;
 let announces: typeof FeedbackModule.announces;
+let announcesQuestion: typeof FeedbackModule.announcesQuestion;
 let reorder: typeof SidebarModule.reorder;
 let storedWidth: typeof SidebarModule.storedWidth;
 let themeWidth: typeof SidebarModule.themeWidth;
@@ -49,7 +50,7 @@ async function loadRunes(name: string) {
 
 beforeAll(async () => {
 	dir = await mkdtemp(join(tmpdir(), "pipaya-store-parts-"));
-	({ Feedback, NOTICE_MAX, announces } = await loadRunes("feedback"));
+	({ Feedback, NOTICE_MAX, announces, announcesQuestion } = await loadRunes("feedback"));
 	// sidebar.svelte.ts reads localStorage at construction only; reorder is a pure function
 	(globalThis as any).localStorage ??= { getItem: () => null, setItem: () => {} };
 	({ reorder, SidebarState, storedWidth, themeWidth } = await loadRunes("sidebar"));
@@ -374,6 +375,39 @@ describe("feedback", () => {
 		expect(announces("other", "here", "aborted", false)).toBe(false);
 		expect(announces("other", "here", "error", true)).toBe(false);
 		expect(announces("other", null, "error", false)).toBe(true);
+	});
+	test("announcesQuestion announces for unfocused sessions and dismissSessionNotices filters by session, server, and tone", () => {
+		expect(announcesQuestion("other", "here")).toBe(true);
+		expect(announcesQuestion("here", "here")).toBe(false);
+		expect(announcesQuestion("other", null)).toBe(true);
+
+		const f = new Feedback();
+		f.announce("s1", "asking", "srv1");
+		f.announce("s2", "restored", "srv1");
+		f.announce("s1", "done", "srv2");
+
+		// Tone filter: only dismiss asking on srv1, keeping srv2's done and srv1's restored
+		f.dismissSessionNotices("s1", "srv1", ["asking"]);
+		expect(f.notices.map((n) => [n.sid, n.server, n.tone])).toEqual([
+			["s1", "srv2", "done"],
+			["s2", "srv1", "restored"],
+		]);
+
+		// Dismissing with wrong server leaves srv2 untouched
+		f.dismissSessionNotices("s1", "srv1");
+		expect(f.notices.map((n) => [n.sid, n.server, n.tone])).toEqual([
+			["s1", "srv2", "done"],
+			["s2", "srv1", "restored"],
+		]);
+
+		// Dismissing matching server clears it; repeat/missing is a safe no-op
+		f.dismissSessionNotices("s2", "srv1");
+		f.dismissSessionNotices("missing", "srv1");
+		expect(f.notices.map((n) => [n.sid, n.server, n.tone])).toEqual([["s1", "srv2", "done"]]);
+
+		// Cleanup
+		f.dismissSessionNotices("s1", "srv2");
+		expect(f.notices).toEqual([]);
 	});
 });
 

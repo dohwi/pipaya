@@ -60,17 +60,20 @@ function next<T>(
 async function cycleModel() {
   // Only the starred models, in the order they were starred
   const starred = app.favModelList.filter((m) => m.configured && m.available !== false);
+  const openPicker = { label: t("모델 선택"), run: () => { app.modelPickerTick++; } };
   if (!starred.length)
     return void app.toast(
       t("즐겨찾기한 모델이 없습니다. 모델 선택창에서 별표를 눌러 추가하세요"),
       "error",
+      undefined,
+      openPicker,
     );
   const e = app.effective;
   const cur = starred.findIndex(
     (x) => x.provider === e.provider && x.id === e.model,
   );
   if (starred.length === 1 && cur === 0)
-    return void app.toast(t("바꿀 다른 즐겨찾기 모델이 없습니다"), "error");
+    return void app.toast(t("바꿀 다른 즐겨찾기 모델이 없습니다"), "error", undefined, openPicker);
   const m = starred[(cur + 1) % starred.length];
   if (!m) return;
   // A model and its starting strength travel together (like the model picker): the target's own default, else "medium".

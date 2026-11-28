@@ -88,7 +88,7 @@
 	<SettingRow label={t("그래프에서 세션 클릭")} hint={t("그래프 뷰 카드나 상세 목록에서 세션을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭(키보드는 Shift+Enter)", { mod })}>
 		<Segmented size="sm" full={false} label={t("그래프에서 세션 클릭")} value={app.prefs.graphClick} onchange={(id) => app.prefs.setGraphClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
-	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
+	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
 		<Segmented size="sm" full={false} label={t("완료 알림 클릭")} value={app.prefs.noticeClick} onchange={(id) => app.prefs.setNoticeClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
 	<SettingRow label={t("멘션 미리 보기 카드")} hint={t("@세션 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다")}>

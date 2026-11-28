@@ -10,6 +10,7 @@
 	import { fullTime, tilde } from "../../lib/format";
 	import { livePast } from "../../lib/minute-clock.svelte";
 	import { tailKeepLast } from "../../lib/fit-text";
+	import type { Toast } from "../../lib/feedback.svelte";
 	import type { Session } from "../../lib/types";
 	import Handle from "../ui/Handle.svelte";
 	import { peerLabel } from "../../lib/peers";
@@ -107,7 +108,7 @@
 	/** Run `act` over what is ticked in `list`; then untick those, report with `done` and reload. */
 	async function bulk(
 		list: Session[],
-		act: (ids: string[]) => Promise<string | { text: string; tone: "ok" | "warn" } | void>,
+		act: (ids: string[]) => Promise<string | { text: string; tone: "ok" | "warn"; action?: Toast["action"] } | void>,
 	) {
 		const ids = list.filter((s) => picked[s.id] && !openIds.has(s.id)).map((s) => s.id);
 		if (!api || !ids.length) return;
@@ -116,7 +117,7 @@
 		try {
 			const result = await act(ids);
 			if (typeof result === "string") app.toast(result, "ok");
-			else if (result) app.toast(result.text, result.tone);
+			else if (result) app.toast(result.text, result.tone, undefined, result.action);
 			const next = { ...picked };
 			for (const id of ids) delete next[id];
 			picked = next;
@@ -147,11 +148,65 @@
 		}
 	};
 
+	const addRestoredToLink = (restored: Session[]) => {
+		const link = app.links[serverId];
+		if (!link || !restored.length) return;
+		const ids = new Set(restored.map((s) => s.id));
+		link.data.closedSessions = link.data.closedSessions.filter((x) => !ids.has(x.id));
+		for (let i = restored.length - 1; i >= 0; i--) {
+			const s = restored[i]!;
+			const idx = link.data.sessions.findIndex((x) => x.id === s.id);
+			if (idx >= 0) link.data.sessions.splice(idx, 1);
+			link.data.sessions.unshift(s);
+		}
+	};
+
+	const pickLatest = (restored: Session[]): Session =>
+		restored.reduce((best, s) => ((s.updatedAt ?? 0) > (best.updatedAt ?? 0) ? s : best), restored[0]!);
+
 	/** Reopen what is ticked in one folder. */
 	const restore = (list: Session[]) =>
 		bulk(list, async (ids) => {
-			for (const id of ids) await api!.patchSession(id, { closed: false });
-			return t("{n}개를 복원했습니다.", { n: ids.length });
+			const restored: Session[] = [];
+			let firstErr: unknown = null;
+			try {
+				for (const id of ids) {
+					try {
+						restored.push(await api!.patchSession(id, { closed: false }));
+					} catch (e) {
+						if (!firstErr) firstErr = e;
+					}
+				}
+			} finally {
+				addRestoredToLink(restored);
+				if (restored.length) {
+					const next = { ...picked };
+					for (const s of restored) delete next[s.id];
+					picked = next;
+				}
+			}
+			if (!restored.length && firstErr) throw firstErr;
+			if (firstErr) {
+				const target = pickLatest(restored);
+				app.toast(t("{n}개를 복원했습니다.", { n: restored.length }), "warn", undefined, {
+					label: restored.length === 1 ? t("대화로 이동") : t("최근 대화 열기"),
+					run: () => app.openNoticeSession(target.id, serverId, false, "restored"),
+				});
+				throw firstErr;
+			}
+			if (restored.length === 1) {
+				app.feedback.announce(restored[0]!.id, "restored", serverId);
+				return;
+			}
+			const latest = pickLatest(restored);
+			return {
+				text: t("{n}개를 복원했습니다.", { n: restored.length }),
+				tone: "ok",
+				action: {
+					label: t("최근 대화 열기"),
+					run: () => app.openNoticeSession(latest.id, serverId, false, "restored"),
+				},
+			};
 		});
 	/** Permanently delete what is ticked in one folder. Ticks in other folders stay untouched. */
 	const remove = (list: Session[]) =>

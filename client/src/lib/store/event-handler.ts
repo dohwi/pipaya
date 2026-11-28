@@ -2,7 +2,7 @@ import type { ChatState } from "../chat.svelte";
 import { workspaceViewer } from "../workspace-viewer.svelte";
 import { appEventsOf, serverEventOf } from "../extensions/event-forward";
 import { extensions } from "../extensions/host.svelte";
-import { announces } from "../feedback.svelte";
+import { announces, announcesQuestion, type Notice } from "../feedback.svelte";
 import type { NotificationSpec } from "../notification-contract";
 import { notifications } from "../notifications";
 import { K, read } from "../persist";
@@ -13,7 +13,7 @@ import type { Group, PipayaEvent, Session, ToolsInfo, WorkdirInfo } from "../typ
 
 export interface BackgroundCueCallbacks {
   cue: (kind: "done" | "failed" | "ask") => void;
-  announce: (sessionId: string, kind: "done" | "failed", serverId: string) => void;
+  announce: (sessionId: string, kind: "done" | "failed" | "asking", serverId: string) => void;
   isGoalActive?: (sessionId: string) => boolean;
 }
 
@@ -33,6 +33,7 @@ export function cueBackgroundEvent(link: ServerLink, e: PipayaEvent, cb: Backgro
     cb.announce(sid, bad ? "failed" : "done", link.id);
   } else if (e.type === "question_requested" && !link.data.awaiting[sid]) {
     cb.cue("ask");
+    cb.announce(sid, "asking", link.id);
   }
 }
 
@@ -63,7 +64,8 @@ export interface OpenEventContext {
   onSessionDeleted?(id: string): void;
   onGroupDeleted?(id: string): void;
   cue(kind: "done" | "failed" | "ask"): void;
-  announce(sessionId: string, kind: "done" | "failed"): void;
+  announce(sessionId: string, kind: "done" | "failed" | "asking"): void;
+  dismissNotice?(sessionId: string, tones?: readonly Notice["tone"][]): void;
   bumpSkills(): void;
   bumpMcp(): void;
   bumpSchedules(): void;
@@ -239,11 +241,17 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
       if (sid) {
         const first = !ctx.awaiting[sid];
         ctx.awaiting[sid] = (ctx.awaiting[sid] ?? 0) + 1;
-        if (first) ctx.cue("ask");
+        if (first) {
+          ctx.cue("ask");
+          if (announcesQuestion(sid, ctx.activeId)) ctx.announce(sid, "asking");
+        }
       }
       break;
     case "question_resolved":
-      if (sid) ctx.awaiting[sid] = Math.max(0, (ctx.awaiting[sid] ?? 0) - 1);
+      if (sid) {
+        ctx.awaiting[sid] = Math.max(0, (ctx.awaiting[sid] ?? 0) - 1);
+        if (ctx.awaiting[sid] === 0) ctx.dismissNotice?.(sid, ["asking"]);
+      }
       break;
     case "provider_updated":
       ctx.refreshProviders();
