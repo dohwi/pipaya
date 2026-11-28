@@ -42,6 +42,8 @@ export interface VideoPlayerOptions {
 	initialState?: VideoPlaybackState;
 	/** Lightbox: the bar hid (`true`) or came back (`false`), so the host can fade its own chrome in step. */
 	onIdleChange?: (idle: boolean) => void;
+	/** Plain mouse wheel zooms without Ctrl/Cmd, for dedicated viewers where nothing scrolls behind the player. */
+	plainWheel?: boolean;
 }
 
 type Shown = {
@@ -481,7 +483,7 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 		zoom = attachInlineMediaZoom({
 			host: wrap,
 			target: video,
-			plainWheel: () => wrap.classList.contains("open"),
+			plainWheel: () => Boolean(opts?.plainWheel) || wrap.classList.contains("open"),
 			onChange: (s) => {
 				badge.hidden = s.scale <= 1;
 				badge.textContent = `${Math.round(s.scale * 100)}%`;
