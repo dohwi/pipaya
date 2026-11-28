@@ -14,6 +14,7 @@
 	import Welcome from "./Welcome.svelte";
 	import MessageList from "../chat/MessageList.svelte";
 	import FindBar from "../chat/FindBar.svelte";
+	import BtwPopover from "../chat/BtwPopover.svelte";
 	import Composer from "../chat/Composer.svelte";
 	import DropLayer from "./DropLayer.svelte";
 	import SessionToasts from "./SessionToasts.svelte";
@@ -27,6 +28,7 @@
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { app } from "../../lib/store.svelte";
+	import { btw } from "../../lib/btw.svelte";
 	import ExtensionSlot from "../extensions/ExtensionSlot.svelte";
 	import Lazy from "../ui/Lazy.svelte";
 	import { isTerminalId, platformName } from "../../lib/terminal";
@@ -44,6 +46,13 @@
 
 	const focused = $derived(peek ? true : (!app.chatPeek && (!grouped || id === app.activeId)));
 	setPane(() => ({ id, focused }));
+
+	// Track mounted panes per session so `/btw` is discarded only when the last pane leaves that session.
+	$effect(() => {
+		const sid = id;
+		btw.retain(sid);
+		return () => btw.release(sid);
+	});
 
 	const group = $derived(grouped && id ? app.groupOf(id) : undefined);
 	const full = $derived(app.isFull(group?.id));
@@ -197,6 +206,7 @@
 				</div>
 			{/key}
 			<FindBar paneId={id} {focused} />
+			<BtwPopover paneId={id} {focused} />
 		{:else if !id}
 			<div class="empty">
 				<Welcome />

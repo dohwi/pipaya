@@ -1,5 +1,6 @@
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
+import { btw } from "./btw.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { copyText } from "./clipboard";
 import { clip } from "./format";
@@ -323,6 +324,18 @@ const DEFINITIONS: SlashCommand[] = [
 		},
 	},
 	{
+		name: "btw",
+		args: "<question>",
+		desc: msg("기록에 남지 않는 짧은 사이드 질문"),
+		needsChat: true,
+		run: (a) => {
+			const id = focusedId();
+			const q = a.trim();
+			if (!q) return void app.toast(t("질문을 입력하세요. 예: /btw 이 함수는 어디서 호출돼?"), "error", id);
+			if (id) btw.ask(id, q);
+		},
+	},
+	{
 		name: "delete",
 		aliases: ["remove", "rm"],
 		desc: msg("대화 영구 삭제 · 복구 불가"),
@@ -338,7 +351,7 @@ const DEFINITIONS: SlashCommand[] = [
 ];
 
 // Stable default order: conversations → settings → execution → history → utilities.
-const DEFAULT_ORDER = ["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "retry", "stop", "cancel", "copy", "delete"];
+const DEFAULT_ORDER = ["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "retry", "stop", "cancel", "copy", "btw", "delete"];
 export const COMMANDS: SlashCommand[] = DEFAULT_ORDER.map((name) => DEFINITIONS.find((c) => c.name === name)!);
 
 /** Run a built-in command by name, as a shortcut would: with its "needs an open chat" rule applied. */

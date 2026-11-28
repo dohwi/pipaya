@@ -5,6 +5,20 @@
  * `node scripts/extract-i18n.cjs` lists keys that are used but missing here, and keys that are here but unused.
  */
 export const en: Record<string, string> = {
+	/* ---- /btw side question ---- */
+	"응답 스트림을 열 수 없습니다": "Could not open the response stream",
+	"질문이 너무 깁니다 (최대 {max}자)": "Question is too long (max {max} characters)",
+	"서버에 연결되어 있지 않아 질문할 수 없습니다": "Cannot ask while disconnected from the server",
+	"기록에 남지 않는 짧은 사이드 질문": "Quick side question without saving to history",
+	"질문을 입력하세요. 예: /btw 이 함수는 어디서 호출돼?": "Enter a question. Example: /btw where is this function called?",
+	"사이드 질문 응답": "Side question response",
+	"응답 중지": "Stop response",
+	"응답 생성 중…": "Generating response…",
+	"응답을 중지했습니다": "Response stopped",
+	"응답이 비어 있습니다": "Empty response",
+	"응답 생성 중 · 대화 기록에 저장되지 않습니다": "Generating response · Not saved to chat history",
+	"응답 중지됨 · 대화 기록에 저장되지 않습니다 · Esc 닫기": "Response stopped · Not saved to chat history · Esc to close",
+	"대화 기록에 저장되지 않습니다 · Esc 닫기": "Not saved to chat history · Esc to close",
 	"응답 속도": "Response speed",
 	"표준": "Standard",
 	"자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.": "Auto follows OpenRouter settings. Standard turns off acceleration.",

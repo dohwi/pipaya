@@ -1,5 +1,5 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { createInitialSystemMessage, isContextOverflow, toToolDeclaration, type ImageContent } from "@earendil-works/pi-ai";
+import { createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
@@ -532,6 +532,69 @@ export class SessionManager {
 		const { summary, messages } = this.store.projection(id);
 		const rest = messages.map((m) => m.message);
 		return summary ? [summaryMessage(summary), ...rest] : rest;
+	}
+
+	/**
+	 * Ephemeral side question (`/btw`): takes a strictly read-only snapshot of the session's system prompt and
+	 * completed messages, appends the side question as a user turn, and streams a single text-only model reply
+	 * without tools. Never mutates DB, transcript, live agent state, running state, usage, unread, or notifications.
+	 */
+	async btw(id: string, question: string, signal?: AbortSignal): Promise<{ stream: AssistantMessageEventStream; provider: string; model: string }> {
+		const trimmed = question.trim();
+		if (!trimmed) throw badRequest("question must not be empty");
+		const record = this.get(id);
+		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+
+		const model = this.registry.models.getModel(record.provider, record.model);
+		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
+		if (!(await this.registry.models.checkAuth(record.provider))) {
+			throw badRequest(`provider ${record.provider} is not configured; set its API key first`);
+		}
+
+		// Read-only snapshot: never call ensureLive() or store.captureContext(), and never mutate live state.
+		const live = this.live.get(id);
+		let systemPrompt: string;
+		let rawMessages: AgentMessage[];
+		if (live) {
+			const basePrompt = live.agent.state.systemPrompt;
+			const sys = live.runSystem;
+			systemPrompt = sys ? `${sys.replace ?? basePrompt}${sys.append ?? ""}` : basePrompt;
+			rawMessages = [...live.agent.state.messages];
+		} else {
+			const snapshot = this.store.context(id) ?? previewContext(record, this.skills?.active(record.cwd, record.id), undefined);
+			const skills = this.currentSkills(record.id, snapshot);
+			const { instructions } = this.currentInstructions(snapshot);
+			systemPrompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd));
+			rawMessages = this.projectedMessages(id);
+		}
+
+		const cleaned = snapshotBtwMessages(rawMessages);
+		const resized = (await fitImagesInContext(cleaned, model.inputLimits?.images?.resize ?? {})) as Message[];
+		const btwUserMessage: Message = {
+			role: "user",
+			content:
+				"<btw-side-question>\n" +
+				"The user is asking a quick, ephemeral side question about the current conversation. " +
+				"Answer concisely in plain text/markdown using only the conversation context above. " +
+				"Do NOT attempt to call tools or modify files; this question and your reply are not saved to the conversation history.\n" +
+				"</btw-side-question>\n\n" +
+				trimmed,
+			timestamp: Date.now(),
+		};
+
+		if (signal?.aborted) {
+			throw new HttpError(499, "aborted", "request aborted");
+		}
+
+		const tier = record.serviceTier ?? null;
+		const stream = await streamAtTier(
+			this.registry,
+			model,
+			{ systemPrompt, messages: [...resized, btwUserMessage] },
+			{ signal, sessionId: record.id },
+			tier,
+		);
+		return { stream, provider: record.provider, model: record.model };
 	}
 
 	/**
@@ -2688,4 +2751,83 @@ export class SessionManager {
 		this.describer.pruneFailed(now);
 		this.suggester.pruneFailed(now);
 	}
+}
+
+/**
+ * Builds a read-only LLM message list for `/btw`:
+ * - drops internal `<pipaya-note>` blocks without mutating the source messages
+ * - omits `system` messages (systemPrompt is passed separately without tool declarations) and non-LLM roles
+ * - trims any trailing assistant turn whose `toolCall` blocks do not yet have matching `toolResult` messages
+ * - flattens toolCall / toolResult blocks into plain-text summaries so providers that require `tools`/`toolConfig`
+ *   when tool blocks appear (e.g. Bedrock Converse, strict OpenAI/Anthropic endpoints) never reject tool-free `/btw`
+ *   requests, while preserving the full tool context in readable form.
+ */
+export function snapshotBtwMessages(raw: AgentMessage[]): Message[] {
+	const stripped = withoutNotes(raw);
+	const out: Message[] = [];
+	for (const m of stripped) {
+		if (m.role === "user" || m.role === "assistant" || m.role === "toolResult") {
+			out.push(m as Message);
+		}
+	}
+
+	while (out.length > 0) {
+		const answered = new Set<string>();
+		let i = out.length - 1;
+		while (i >= 0 && out[i]?.role === "toolResult") {
+			const id = (out[i] as { toolCallId?: string }).toolCallId;
+			if (typeof id === "string") answered.add(id);
+			i--;
+		}
+		if (i < 0) {
+			out.length = 0;
+			break;
+		}
+		const prev = out[i];
+		if (prev?.role === "assistant") {
+			const content = Array.isArray(prev.content) ? prev.content : [];
+			const toolCallIds = content.flatMap((b) => (b?.type === "toolCall" && typeof b.id === "string" ? [b.id] : []));
+			if (toolCallIds.length > 0 && toolCallIds.some((id) => !answered.has(id))) {
+				out.length = i;
+				continue;
+			}
+			if (toolCallIds.length === 0 && answered.size > 0) {
+				out.length = i + 1;
+			}
+		} else if (answered.size > 0) {
+			out.length = i + 1;
+		}
+		break;
+	}
+
+	// Flatten toolCall / toolResult blocks into plain text so tool-free requests are accepted by every provider.
+	const flattened: Message[] = [];
+	for (const m of out) {
+		if (m.role === "assistant" && Array.isArray(m.content) && m.content.some((b) => b?.type === "toolCall")) {
+			const nextContent = m.content.flatMap((b) => {
+				if (b?.type === "toolCall") {
+					const args = JSON.stringify(b.arguments ?? {});
+					const clipped = args.length > 400 ? `${args.slice(0, 400)}…` : args;
+					return [{ type: "text" as const, text: `[tool_call: ${b.name}(${clipped})]` }];
+				}
+				return [b];
+			});
+			flattened.push({ ...m, content: nextContent });
+		} else if (m.role === "toolResult") {
+			const textParts = (Array.isArray(m.content) ? m.content : [])
+				.flatMap((b) => (b?.type === "text" ? [b.text] : b?.type === "image" ? ["[image]"] : []))
+				.join("\n");
+			const clipped = textParts.length > 4000 ? `${textParts.slice(0, 4000)}…` : textParts;
+			const status = m.isError ? " error" : "";
+			flattened.push({
+				role: "user",
+				content: [{ type: "text", text: `[tool_result: ${m.toolName}${status}]\n${clipped}` }],
+				timestamp: m.timestamp,
+			});
+		} else {
+			flattened.push(m);
+		}
+	}
+
+	return flattened;
 }

@@ -195,6 +195,19 @@ export const CreateSessionBody = Type.Object({
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Defaults to all tools. See GET /tools." })),
 });
 
+export const BTW_MAX_QUESTION_CHARS = 16_000;
+
+export const BtwBody = Type.Object(
+	{
+		question: Type.String({
+			minLength: 1,
+			maxLength: BTW_MAX_QUESTION_CHARS,
+			description: "Ephemeral side question answered from the session's current read-only context without mutating history",
+		}),
+	},
+	{ additionalProperties: false },
+);
+
 export const PatchSessionQuery = Type.Object({
 	deleteIfEmpty: Type.Optional(Type.Boolean({ description: "When true alongside closed=true, permanently delete the session (204) instead of closing it if it has no messages, context, goal, schedules, or active run" })),
 });

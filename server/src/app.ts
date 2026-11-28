@@ -407,6 +407,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		configuration,
 		compactionSettings,
 		busy,
+		corsPolicy,
 		imageBodyLimit: IMAGE_BODY_LIMIT,
 	});
 	await registerExtensionHttpRoutes(server, extensions, (raw) => ({ device: deviceOf.get(raw) ?? null, authenticated: publicAuthed.has(raw) }));
