@@ -114,7 +114,13 @@
 		void mediaUrl;
 		picScale = 1;
 		if (!host || !target) return;
-		const z = attachInlineMediaZoom({ host, target, ignoreTarget: ".pic-zoom", onChange: (s) => (picScale = s.scale) });
+		const z = attachInlineMediaZoom({
+			host,
+			target,
+			ignoreTarget: ".pic-zoom",
+			plainWheel: () => true,
+			onChange: (s) => (picScale = s.scale),
+		});
 		picZoom = z;
 		return () => {
 			z.dispose();
@@ -210,6 +216,7 @@
 		const player: HTMLDivElement = videoPlayer(src, {
 			filename: name,
 			download: false,
+			plainWheel: true,
 			onExpand: () =>
 				app.openImage([
 					{

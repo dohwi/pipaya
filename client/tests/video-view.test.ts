@@ -531,6 +531,21 @@ describe("videoPlayer zoom", () => {
 		disposeVideoPlayer(w);
 	});
 
+	test("plainWheel option lets inline viewers zoom on plain wheel while ignoring the control bar", () => {
+		const { w, v } = make({ plainWheel: true });
+		const bar = w.querySelector<HTMLElement>(".wd-video-bar")!;
+		expect(wheel(bar, { deltaY: -100 }).defaultPrevented).toBe(false);
+		expect(v.style.transform).toBe("");
+		const e = wheel(v, { deltaY: -100 });
+		expect(e.defaultPrevented).toBe(true);
+		expect(scaleOf(v)).toBeGreaterThan(1);
+		const badge = w.querySelector<HTMLButtonElement>(".wd-video-zoom")!;
+		expect(badge.hidden).toBe(false);
+		badge.click();
+		expect(v.style.transform).toBe("");
+		disposeVideoPlayer(w);
+	});
+
 	test("dispose removes the gesture listeners and the zoom", () => {
 		const { w, v } = make();
 		wheel(v, { deltaY: -100, ctrlKey: true });
