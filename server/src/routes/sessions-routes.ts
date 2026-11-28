@@ -8,6 +8,7 @@ import type { SqliteCredentialStore } from "../credential-store.ts";
 import { badRequest, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
+import type { CorsPolicy } from "../security.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { SessionStore } from "../store.ts";
 import { stripToolMessageImages } from "../tool-images.ts";
@@ -23,12 +24,13 @@ export interface SessionRoutesDeps {
 	configuration: Configuration;
 	compactionSettings: CompactionSettings;
 	busy: (id: string) => boolean;
+	corsPolicy: CorsPolicy;
 	imageBodyLimit: number;
 }
 
 /** Workspace, session lifecycle, messaging, compaction, context, and ask_user question routes. */
 export function registerSessionRoutes(server: FastifyInstance, deps: SessionRoutesDeps): void {
-	const { sessions, store, unread, questions, credentials, configuration, compactionSettings, busy, imageBodyLimit } = deps;
+	const { sessions, store, unread, questions, credentials, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/workspace", {
@@ -206,6 +208,97 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		bodyLimit: imageBodyLimit, // a route option, not part of `schema`
 		schema: { params: S.IdParams, body: S.SendBody, response: { 202: S.SendResult, ...S.errors(400, 401, 404, 409, 413) } },
 		handler: async (req, reply) => reply.status(202).send(await sessions.send(req.params.id, req.body)),
+	});
+	app.post("/sessions/:id/btw", {
+		schema: { params: S.IdParams, body: S.BtwBody, response: { ...S.errors(400, 401, 404, 409, 502) } },
+		handler: async (req, reply) => {
+			const controller = new AbortController();
+			const res = reply.raw;
+			const socket = req.raw.socket;
+			const onReqClose = () => {
+				if (!req.raw.complete) controller.abort();
+			};
+			const onDisconnect = () => {
+				if (!res.writableEnded) controller.abort();
+			};
+			const detach = () => {
+				req.raw.off("aborted", onDisconnect);
+				req.raw.off("close", onReqClose);
+				socket?.off("close", onDisconnect);
+				res.off("close", onDisconnect);
+				res.off("error", onDisconnect);
+			};
+			req.raw.on("aborted", onDisconnect);
+			req.raw.on("close", onReqClose);
+			socket?.on("close", onDisconnect);
+			res.on("close", onDisconnect);
+			res.on("error", onDisconnect);
+
+			let started: Awaited<ReturnType<SessionManager["btw"]>>;
+			try {
+				started = await sessions.btw(req.params.id, req.body.question, controller.signal);
+			} catch (e) {
+				detach();
+				if (controller.signal.aborted) {
+					reply.hijack();
+					if (!res.writableEnded && !res.destroyed) res.end();
+					return;
+				}
+				throw e;
+			}
+
+			reply.hijack();
+			const origin = req.headers.origin as string | undefined;
+			const baseHeaders: Record<string, string | number | string[]> = {};
+			for (const [k, v] of Object.entries(reply.getHeaders())) {
+				if (v !== undefined) baseHeaders[k] = v as string | number | string[];
+			}
+			res.writeHead(200, {
+				...baseHeaders,
+				...(origin && corsPolicy.allows(origin) ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {}),
+				"Content-Type": "text/event-stream; charset=utf-8",
+				"Cache-Control": "no-cache, no-transform",
+				Connection: "keep-alive",
+				"X-Accel-Buffering": "no",
+			});
+
+			const writeFrame = (event: string, data: unknown) => {
+				if (controller.signal.aborted || res.destroyed || res.writableEnded) return false;
+				res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+				return true;
+			};
+
+			const heartbeat = setInterval(() => {
+				if (!controller.signal.aborted && !res.destroyed && !res.writableEnded && res.writableLength === 0) {
+					res.write(`: ping ${Date.now()}\n\n`);
+				}
+			}, 15_000);
+
+			try {
+				writeFrame("start", { provider: started.provider, model: started.model });
+				for await (const ev of started.stream) {
+					if (controller.signal.aborted || res.destroyed || res.writableEnded) break;
+					if (ev.type === "text_delta" && ev.delta) {
+						writeFrame("delta", { text: ev.delta });
+					} else if (ev.type === "done") {
+						const text = ev.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+						writeFrame("done", { text, stopReason: ev.reason, provider: started.provider, model: started.model });
+					} else if (ev.type === "error") {
+						if (ev.reason !== "aborted" && !controller.signal.aborted) {
+							writeFrame("error", { message: ev.error.errorMessage || "upstream error" });
+						}
+					}
+				}
+			} catch (e) {
+				if (!controller.signal.aborted) {
+					writeFrame("error", { message: e instanceof Error ? e.message : String(e) });
+				}
+			} finally {
+				clearInterval(heartbeat);
+				detach();
+				if (!res.writableEnded && !res.destroyed) res.end();
+			}
+		},
 	});
 	app.get("/sessions/:id/messages", {
 		schema: { params: S.IdParams, querystring: S.MessagesQuery, response: { 200: S.MessageList, ...S.errors(400, 401, 404) } },

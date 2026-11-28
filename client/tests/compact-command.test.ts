@@ -30,6 +30,10 @@ beforeAll(async () => {
 				contents: `export const app = { activeId: "session", calls: [], async compact(arg) { this.calls.push(arg); } };`,
 				loader: "js",
 			}));
+			builder.onLoad({ filter: /btw\.svelte\.ts$/ }, () => ({
+				contents: `export const btw = { ask() {} };`,
+				loader: "js",
+			}));
 			builder.onLoad({ filter: /\/commands\.ts$/ }, async ({ path }) => ({
 				contents: `${await Bun.file(path).text()}\nexport { app };`, loader: "ts",
 			}));
@@ -86,7 +90,7 @@ describe("default commands", () => {
 
 	test("uses one English name per command with a stable default order", () => {
 		const names = commands.COMMANDS.map((c) => c.name);
-		expect(names).toEqual(["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "retry", "stop", "cancel", "copy", "delete"]);
+		expect(names).toEqual(["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "retry", "stop", "cancel", "copy", "btw", "delete"]);
 		expect(new Set(names).size).toBe(names.length);
 		for (const cmd of commands.COMMANDS) {
 			expect(cmd.name).toMatch(/^[a-z]+$/);

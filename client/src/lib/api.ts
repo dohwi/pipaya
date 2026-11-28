@@ -181,6 +181,77 @@ export interface ApiOptions {
 	streamIdleTimeoutMs?: number;
 }
 
+export interface BtwStreamHandlers {
+	onStart?: (meta: { provider: string; model: string }) => void;
+	onDelta?: (delta: string) => void;
+	onDone?: (result: { text: string; stopReason: string; provider: string; model: string }) => void;
+	onError?: (message: string) => void;
+}
+
+/** Parses SSE frames emitted by `POST /sessions/:id/btw` from a ReadableStream. */
+export async function consumeBtwSse(
+	body: ReadableStream<Uint8Array>,
+	handlers: BtwStreamHandlers,
+): Promise<void> {
+	const reader = body.getReader();
+	const decoder = new TextDecoder("utf-8");
+	let buffer = "";
+
+	const dispatch = (rawFrame: string) => {
+		const trimmed = rawFrame.trim();
+		if (!trimmed) return;
+		let event = "message";
+		const dataLines: string[] = [];
+		for (const line of trimmed.split("\n")) {
+			if (line.startsWith(":")) continue;
+			const colon = line.indexOf(":");
+			const field = colon === -1 ? line : line.slice(0, colon);
+			const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /, "");
+			if (field === "event") event = value;
+			else if (field === "data") dataLines.push(value);
+		}
+		if (!dataLines.length) return;
+		let parsed: Record<string, unknown>;
+		try {
+			parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+		} catch {
+			return;
+		}
+		if (event === "start" && typeof parsed.provider === "string" && typeof parsed.model === "string") {
+			handlers.onStart?.({ provider: parsed.provider, model: parsed.model });
+		} else if (event === "delta" && typeof parsed.text === "string") {
+			handlers.onDelta?.(parsed.text);
+		} else if (event === "done" && typeof parsed.text === "string") {
+			handlers.onDone?.({
+				text: parsed.text,
+				stopReason: typeof parsed.stopReason === "string" ? parsed.stopReason : "stop",
+				provider: typeof parsed.provider === "string" ? parsed.provider : "",
+				model: typeof parsed.model === "string" ? parsed.model : "",
+			});
+		} else if (event === "error" && typeof parsed.message === "string") {
+			handlers.onError?.(parsed.message);
+		}
+	};
+
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n");
+			let sep = buffer.indexOf("\n\n");
+			while (sep !== -1) {
+				dispatch(buffer.slice(0, sep));
+				buffer = buffer.slice(sep + 2);
+				sep = buffer.indexOf("\n\n");
+			}
+		}
+		buffer += decoder.decode().replaceAll("\r\n", "\n");
+		if (buffer.trim()) dispatch(buffer);
+	} finally {
+		reader.releaseLock();
+	}
+}
+
 export class Api {
 	constructor(
 		private conn: Connection,
@@ -775,6 +846,28 @@ export class Api {
 	/** null (alone or in the list): the user leaves that question to the agent. */
 	answer = (sessionId: string, toolCallId: string, answer: string | null | (string | null)[]) =>
 		this.req<{ ok: boolean }>("POST", `/sessions/${sessionId}/questions/${encodeURIComponent(toolCallId)}`, Array.isArray(answer) ? { answers: answer } : { answer });
+
+	/** Ephemeral `/btw` side question: streams text deltas over SSE without mutating session history. */
+	async btw(id: string, question: string, handlers: BtwStreamHandlers, signal?: AbortSignal): Promise<void> {
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/btw`, {
+			method: "POST",
+			signal: this.signalFor(signal),
+			headers: this.authHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
+			body: JSON.stringify({ question }),
+		});
+		if (!res.ok) {
+			const text = await res.text();
+			let json: unknown;
+			try {
+				json = text ? JSON.parse(text) : undefined;
+			} catch {
+				json = undefined;
+			}
+			throw this.toApiError(res, json);
+		}
+		if (!res.body) throw new ApiError(0, "stream_error", t("응답 스트림을 열 수 없습니다"));
+		await consumeBtwSse(res.body, handlers);
+	}
 
 	/** A server from before stream tickets answers 404 once; after that the token goes in the URL as it always did. */
 	private ticketless = false;
