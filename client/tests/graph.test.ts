@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ROW_GAP, ROLE_STALE_MS, buildGraph, endpointKey, modelCardId, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgeTip, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
+import { ROW_GAP, COL_GAP, ROLE_STALE_MS, buildGraph, endpointKey, modelCardId, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgeTip, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
 import type { Activity } from "../src/lib/activity";
 import type { Session } from "../src/lib/types";
 
@@ -103,7 +103,7 @@ describe("buildGraph", () => {
 		}
 	});
 
-	test("an idle parent chat with a working branched child rises to the top spine level with its child", () => {
+	test("an idle parent chat with a working same-model branched child rises above idle siblings together with its child", () => {
 		const g = buildGraph([server("a", [
 			session("idle1", { updatedAt: 10 }),
 			session("parent", { updatedAt: 1 }),
@@ -112,8 +112,11 @@ describe("buildGraph", () => {
 		const parent = g.cards.get("s:a/parent")!;
 		const child = g.cards.get("s:a/child")!;
 		const idle1 = g.cards.get("s:a/idle1")!;
-		expect(parent.y).toBe(child.y);
+		expect(child.col).toBe(parent.col + 1);
+		// child sits on its own row right below parent so Model → child never crosses parent
+		expect(child.y).toBe(parent.y + parent.h / 2 + ROW_GAP + child.h / 2);
 		expect(parent.y).toBeLessThan(idle1.y);
+		expect(child.y).toBeLessThan(idle1.y);
 	});
 
 	test("an empty or unreachable server still shows; closed chats do not", () => {
@@ -123,12 +126,119 @@ describe("buildGraph", () => {
 		expect(buildGraph([]).cards.size).toBe(0);
 	});
 
-	test("a branched chat sits right of its parent; a parent that is closed or itself leaves it under its model", () => {
+	test("a branched chat sits right of its parent with both a model tree edge and a spawn edge; closed or self parent leaves only the model edge", () => {
 		const g = buildGraph([server("a", [session("root"), session("kid", { parentId: "root" }), session("orphan", { parentId: "gone" }), session("self", { parentId: "self" })])]);
 		expect(g.cards.get("s:a/kid")!.col).toBe(g.cards.get("s:a/root")!.col + 1);
-		expect(g.edges.find((e) => e.to === "s:a/kid")).toMatchObject({ kind: "spawn", from: "s:a/root" });
-		expect(g.edges.find((e) => e.to === "s:a/orphan")!.from).toBe(mid("p", "m"));
-		expect(g.edges.find((e) => e.to === "s:a/self")!.from).toBe(mid("p", "m"));
+		const kidEdges = g.edges.filter((e) => e.to === "s:a/kid");
+		expect(kidEdges.find((e) => e.kind === "tree")).toMatchObject({ kind: "tree", from: mid("p", "m"), to: "s:a/kid" });
+		expect(kidEdges.find((e) => e.kind === "spawn")).toMatchObject({ kind: "spawn", from: "s:a/root", to: "s:a/kid" });
+		expect(g.edges.filter((e) => e.to === "s:a/orphan").map((e) => [e.kind, e.from])).toEqual([["tree", mid("p", "m")]]);
+		expect(g.edges.filter((e) => e.to === "s:a/self").map((e) => [e.kind, e.from])).toEqual([["tree", mid("p", "m")]]);
+	});
+
+	test("cross-model and cross-provider child sessions attach to their own model/provider while keeping parent → child spawn edges", () => {
+		const g = buildGraph([server("a", [
+			session("orch", { provider: "p1", model: "neon", updatedAt: 10 }),
+			session("w1", { provider: "p1", model: "opus", parentId: "orch", updatedAt: 9 }),
+			session("w2", { provider: "p2", model: "astra", parentId: "orch", updatedAt: 8 }),
+		], { states: { w1: "working", w2: "working" } })]);
+
+		// model and provider counts reflect actual sessions on each model without double counting
+		expect(g.cards.get(mid("p1", "neon"))!.count).toBe(1);
+		expect(g.cards.get(mid("p1", "opus"))!.count).toBe(1);
+		expect(g.cards.get(mid("p2", "astra"))!.count).toBe(1);
+		expect(g.cards.get(pid("p1"))!.count).toBe(2);
+		expect(g.cards.get(pid("p2"))!.count).toBe(1);
+		expect(g.cards.get("v:a")!.count).toBe(3);
+
+		// only the models and providers actually running active sessions light up
+		expect(g.cards.get(mid("p1", "neon"))!.live).toBe(false);
+		expect(g.cards.get(mid("p1", "opus"))!.live).toBe(true);
+		expect(g.cards.get(mid("p2", "astra"))!.live).toBe(true);
+		expect(g.edges.find((e) => e.from === "v:a" && e.to === pid("p1"))!.live).toBe(true);
+		expect(g.edges.find((e) => e.from === "v:a" && e.to === pid("p2"))!.live).toBe(true);
+
+		// both Model → B (tree) and A → B (spawn) edges exist, with child in col 4
+		const orch = g.cards.get("s:a/orch")!, w1 = g.cards.get("s:a/w1")!, w2 = g.cards.get("s:a/w2")!;
+		expect([orch.col, w1.col, w2.col]).toEqual([3, 4, 4]);
+		expect(g.edges.find((e) => e.kind === "tree" && e.to === "s:a/w1")).toMatchObject({ from: mid("p1", "opus"), live: true });
+		expect(g.edges.find((e) => e.kind === "spawn" && e.to === "s:a/w1")).toMatchObject({ from: "s:a/orch", live: true });
+		expect(g.edges.find((e) => e.kind === "tree" && e.to === "s:a/w2")).toMatchObject({ from: mid("p2", "astra"), live: true });
+		expect(g.edges.find((e) => e.kind === "spawn" && e.to === "s:a/w2")).toMatchObject({ from: "s:a/orch", live: true });
+
+		// active cross-model models align straight with their child and are not quiet
+		const opus = g.cards.get(mid("p1", "opus"))!;
+		expect(opus.y).toBe(w1.y);
+		const q = quietCards(g, 0);
+		expect(q.has(mid("p1", "opus"))).toBe(false);
+		expect(q.has(mid("p2", "astra"))).toBe(false);
+		expect(q.has(mid("p1", "neon"))).toBe(true);
+
+		// no card in col 3 occupies the same vertical band as col 4 child rows
+		for (const kid of [w1, w2]) {
+			const overlap = [...g.cards.values()].some(
+				(c) => c.col === 3 && Math.abs(c.y - kid.y) < (c.h + kid.h) / 2,
+			);
+			expect(overlap).toBe(false);
+		}
+	});
+
+	test("cross-provider spawn only lights the child's provider when parent is idle on another provider", () => {
+		const g = buildGraph([server("a", [
+			session("orch", { provider: "p1", model: "m1" }),
+			session("kid", { provider: "p2", model: "m2", parentId: "orch" }),
+		], { states: { kid: "working" } })]);
+		expect(g.edges.find((e) => e.from === "v:a" && e.to === pid("p1"))!.live).toBe(false);
+		expect(g.edges.find((e) => e.from === "v:a" && e.to === pid("p2"))!.live).toBe(true);
+		expect(g.cards.get(pid("p1"))!.live).toBe(false);
+		expect(g.cards.get(pid("p2"))!.live).toBe(true);
+	});
+
+	test("multi-level spawn chains step columns cleanly and cyclic parentId data is broken safely", () => {
+		const g = buildGraph([server("a", [
+			session("a1", { model: "m1" }),
+			session("b1", { model: "m2", parentId: "a1" }),
+			session("c1", { model: "m3", parentId: "b1" }),
+			session("cyc1", { model: "m1", parentId: "cyc2" }),
+			session("cyc2", { model: "m1", parentId: "cyc1" }),
+		])]);
+		expect([g.cards.get("s:a/a1")!.col, g.cards.get("s:a/b1")!.col, g.cards.get("s:a/c1")!.col]).toEqual([3, 4, 5]);
+		// every session still has its model tree edge
+		for (const id of ["a1", "b1", "c1", "cyc1", "cyc2"]) {
+			expect(g.edges.some((e) => e.kind === "tree" && e.to === `s:a/${id}`)).toBe(true);
+		}
+		// cycle produces at most one spawn edge (no loop)
+		const cycSpawns = g.edges.filter((e) => e.kind === "spawn" && (e.to === "s:a/cyc1" || e.to === "s:a/cyc2"));
+		expect(cycSpawns).toHaveLength(1);
+	});
+
+	test("model aligns with its topmost working child even when an idle root session exists on the same model", () => {
+		const g = buildGraph([server("a", [
+			session("orch", { model: "m1" }),
+			session("idleRoot", { model: "m2", updatedAt: 10 }),
+			session("activeKid", { model: "m2", parentId: "orch", updatedAt: 5 }),
+		], { states: { activeKid: "working" } })]);
+		const m2 = g.cards.get(mid("p", "m2"))!;
+		const activeKid = g.cards.get("s:a/activeKid")!;
+		const idleRoot = g.cards.get("s:a/idleRoot")!;
+		expect(activeKid.col).toBe(4);
+		expect(idleRoot.col).toBe(3);
+		expect(activeKid.y).toBeLessThan(idleRoot.y);
+		expect(m2.y).toBe(activeKid.y);
+	});
+
+	test("a parent session with cross-model children never wraps into a later lane, keeping spawn edges left-to-right", () => {
+		const leaves = Array.from({ length: 8 }, (_, i) => session(`l${i}`, { model: "m1", updatedAt: 20 - i }));
+		const g = buildGraph([server("a", [
+			session("orch", { model: "m1", updatedAt: 1 }),
+			session("kid", { model: "m2", parentId: "orch", updatedAt: 2 }),
+			...leaves,
+		])], { lanes: 2 });
+		const orch = g.cards.get("s:a/orch")!;
+		const kid = g.cards.get("s:a/kid")!;
+		expect(orch.col).toBe(3);
+		expect(orch.lane).toBeUndefined();
+		expect(kid.col).toBe(4);
 	});
 
 	test("chats that want the user come first; a working chat is taller and lights its line to the server", () => {
@@ -295,7 +405,7 @@ describe("buildGraph", () => {
 			}
 		const a = g.cards.get("s:v/a")!, b = g.cards.get("s:v/b")!;
 		expect(a.h).toBe(CARD_H_LIVE);
-		expect(b.y).toBe(a.y); // still centred on its branch
+		expect(b.y).toBe(a.y + a.h / 2 + ROW_GAP + b.h / 2);
 		expect(a.y - a.h / 2).toBe(0);
 	});
 });
@@ -333,6 +443,71 @@ describe("helpers", () => {
 		// from the merged provider side: both servers and all chats under it
 		const rp = related(g, pid("p"));
 		expect(["v:a", "v:b", "s:a/s1", "s:b/sb1"].every((id) => rp.has(id))).toBe(true);
+	});
+	test("related: cross-model spawn highlights each session's own model and its spawn link without leaking the other session's model", () => {
+		const g = buildGraph([server("a", [
+			session("orch", { model: "neon" }),
+			session("w1", { model: "opus", parentId: "orch" }),
+			session("w2", { model: "astra", parentId: "orch" }),
+		])]);
+		const rw1 = related(g, "s:a/w1");
+		expect(["v:a", pid("p"), mid("p", "opus"), "s:a/w1", "s:a/orch"].every((id) => rw1.has(id))).toBe(true);
+		expect(rw1.has(mid("p", "neon"))).toBe(false);
+		expect(rw1.has(mid("p", "astra"))).toBe(false);
+		expect(rw1.has("s:a/w2")).toBe(false);
+		const rOrch = related(g, "s:a/orch");
+		expect(["v:a", pid("p"), mid("p", "neon"), "s:a/orch", "s:a/w1", "s:a/w2"].every((id) => rOrch.has(id))).toBe(true);
+		expect(rOrch.has(mid("p", "opus"))).toBe(false);
+		expect(rOrch.has(mid("p", "astra"))).toBe(false);
+		const rOpus = related(g, mid("p", "opus"));
+		expect(["v:a", pid("p"), mid("p", "opus"), "s:a/w1"].every((id) => rOpus.has(id))).toBe(true);
+		expect(rOpus.has("s:a/orch")).toBe(false);
+	});
+	test("edgePath elbow keeps its vertical spine in the first gap when skipping empty column(s) to a deeper child session", () => {
+		const g = buildGraph([server("a", [
+			session("root", { model: "m1", updatedAt: 10 }),
+			session("kid", { model: "m1", parentId: "root", updatedAt: 9 }),
+		])]);
+		const mod = g.cards.get(mid("p", "m1"))!;
+		const kid = g.cards.get("s:a/kid")!;
+		const d = edgePath(mod, kid, 1, "elbow");
+		const expectedSpineX = mod.x + mod.w / 2 + COL_GAP / 2;
+		expect(d).toContain(`${expectedSpineX} `);
+		expect(d).toEndWith(`L${kid.x - kid.w / 2} ${kid.y}`);
+	});
+	test("growthPlan roots a spawned child from its model tree edge even across models", () => {
+		const T = { lead: 80, draw: 380 };
+		const g = buildGraph([server("a", [
+			session("orch", { model: "neon" }),
+			session("kid", { model: "opus", parentId: "orch" }),
+		])]);
+		const plan = growthPlan(g, () => undefined, () => false, 1000, T);
+		const opusAt = plan.cards.get(mid("p", "opus"))!;
+		const orchAt = plan.cards.get("s:a/orch")!;
+		const kidAt = plan.cards.get("s:a/kid")!;
+		const treeEdge = g.edges.find((e) => e.kind === "tree" && e.to === "s:a/kid")!;
+		const spawnEdge = g.edges.find((e) => e.kind === "spawn" && e.to === "s:a/kid")!;
+		expect(plan.edges.get(treeEdge.id)).toBe(opusAt + T.lead);
+		expect(kidAt).toBe(opusAt + T.lead + T.draw);
+		expect(plan.edges.get(spawnEdge.id)).toBe(orchAt + T.lead);
+	});
+	test("model mixing wrapped lanes and a spawn cluster keeps bus lines and cards overlap-free", () => {
+		const leaves = Array.from({ length: 8 }, (_, i) => session(`l${i}`, { model: "m1", updatedAt: 20 - i }));
+		const g = buildGraph([server("a", [
+			session("root", { model: "m1", updatedAt: 30 }),
+			session("kid", { model: "m1", parentId: "root", updatedAt: 29 }),
+			...leaves,
+		], { states: { root: "working" } })], { lanes: 2 });
+		const sessions = [...g.cards.values()].filter((c) => c.kind === "session");
+		for (const x of sessions) {
+			for (const y of sessions) {
+				if (x === y || x.col !== y.col) continue;
+				expect(x.y + x.h / 2 + ROW_GAP <= y.y - y.h / 2 || y.y + y.h / 2 + ROW_GAP <= x.y - x.h / 2).toBe(true);
+			}
+		}
+		const wrappedLane1 = sessions.filter((c) => c.lane === 1);
+		expect(wrappedLane1.length).toBeGreaterThan(0);
+		for (const c of wrappedLane1) expect(c.bus).toBeDefined();
 	});
 	test("edgePath goes from the right edge to the left edge, or loops back out of the right side", () => {
 		const a = { x: 0, y: 0, w: 100 } as never, b = { x: 300, y: 50, w: 100 } as never, same = { x: 0, y: 100, w: 100 } as never;

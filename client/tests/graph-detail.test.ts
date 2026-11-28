@@ -29,6 +29,20 @@ describe("under", () => {
 		expect(under(g, "v:b", "model").map((c) => c.id).sort()).toEqual([mid("p", "m")]);
 		expect(under(g, "nope", "session")).toEqual([]);
 	});
+
+	test("lists cross-model child sessions under their own model rather than their parent's model", () => {
+		const g = buildGraph([
+			server("a", [
+				session("orch", { model: "neon" }),
+				session("kid1", { model: "opus", parentId: "orch" }),
+				session("kid2", { model: "astra", parentId: "orch" }),
+			]),
+		]);
+		expect(under(g, mid("p", "neon"), "session").map((c) => c.session!.id)).toEqual(["orch"]);
+		expect(under(g, mid("p", "opus"), "session").map((c) => c.session!.id)).toEqual(["kid1"]);
+		expect(under(g, mid("p", "astra"), "session").map((c) => c.session!.id)).toEqual(["kid2"]);
+		expect(under(g, pid("p"), "session").map((c) => c.session!.id).sort()).toEqual(["kid1", "kid2", "orch"]);
+	});
 });
 
 describe("roleStats", () => {
