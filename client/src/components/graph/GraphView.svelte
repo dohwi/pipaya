@@ -486,9 +486,14 @@
 	const ghostEdgeIds = $derived(new Set(ghostEdges.map((e) => e.id)));
 	const orderedEdges = $derived.by(() => {
 		const idle: Edge[] = [];
-		const live: Edge[] = [];
-		for (const x of graph.edges) (x.live ? live : idle).push(x);
-		return [...idle, ...live, ...ghostEdges];
+		const liveSpawn: Edge[] = [];
+		const liveFlow: Edge[] = [];
+		for (const x of graph.edges) {
+			if (!x.live) idle.push(x);
+			else if (x.kind === "spawn") liveSpawn.push(x);
+			else liveFlow.push(x);
+		}
+		return [...idle, ...liveSpawn, ...liveFlow, ...ghostEdges];
 	});
 	const allCards = $derived([...graph.cards.values(), ...ghostCards]);
 	/** A card where it is drawn this frame (the layout's place once it has settled). */
@@ -882,17 +887,18 @@
 						{@const b = at(cb)}
 						{@const on = !focus || (focus.has(e.from) && focus.has(e.to))}
 						{@const call = e.kind === "delegate"}
-						{@const edgeStyle = call || (ca.kind === "server" && cb.kind === "provider") ? "curve" : "elbow"}
+						{@const edgeStyle = call || e.kind === "spawn" || (ca.kind === "server" && cb.kind === "provider") ? "curve" : "elbow"}
 						{@const d = edgePath(a, b, r, edgeStyle)}
 						{@const full = r >= 1 && !ghost}
-						<g class="e-{e.kind}" class:live={e.live && !ghost} class:dim={!on} class:hot={!!focus && on} class:quiet={on && (faded(e.from) || faded(e.to))}>
+						{@const isQuiet = e.kind === "spawn" ? faded(e.to) : faded(e.from) || faded(e.to)}
+						<g class="e-{e.kind}" class:live={e.live && !ghost} class:dim={!on} class:hot={!!focus && on} class:quiet={on && isQuiet}>
 							<path class="base" {d} style:stroke-width={call && !e.live ? 1.25 + Math.min(2, Math.log2(e.weight) * 0.5) : undefined} />
 							{#if call && full}
 								<!-- a call points at the subagent: a small level chevron on the card's edge (the line arrives level) -->
 								{@const tip = edgeTip(a, b)}
 								<path class="tip" d="M{tip.x - 6 * tip.dir} {tip.y - 4.5}L{tip.x} {tip.y}L{tip.x - 6 * tip.dir} {tip.y + 4.5}" />
 							{/if}
-							{#if e.live && motion && full}
+							{#if e.live && e.kind !== "spawn" && motion && full}
 								<!-- work travelling: sparks glide down the line at an even speed (sparkPlan: a long line gets more of them, not
 								     faster ones), each fading in as it leaves the card and out as it arrives, a soft two-step tail behind it.
 								     Timed on the layout's line, not the easing one, so a card settling does not restart them. -->
@@ -1194,15 +1200,21 @@
 	.e-delegate .base {
 		opacity: 0.4;
 	}
-	/* a line carrying work: a solid coloured stroke, a dash train and sparks running along it (no blurred glow under it) */
-	.edges g.live .base {
+	/* a line carrying work: a solid coloured stroke, a dash train and sparks running along it (no blurred glow under it);
+	   a spawn link stays dashed even while the child works so compute flow reads clearly from its model line */
+	.edges g.live:not(.e-spawn) .base {
 		stroke-width: 2;
 		opacity: 0.9;
 		stroke-dasharray: none;
 	}
-	.e-tree.live path,
-	.e-spawn.live path {
+	.e-tree.live path {
 		stroke: var(--ok);
+	}
+	.e-spawn.live path {
+		stroke: var(--text-dim);
+	}
+	.e-spawn.live .base {
+		opacity: 0.75;
 	}
 	.e-delegate.live .base {
 		stroke-width: 2.5;
@@ -1211,8 +1223,7 @@
 	.spark .dot {
 		fill: #fff;
 	}
-	.e-tree .spark circle:not(.dot),
-	.e-spawn .spark circle:not(.dot) {
+	.e-tree .spark circle:not(.dot) {
 		fill: var(--ok);
 	}
 	.e-delegate .spark circle:not(.dot) {
@@ -1228,8 +1239,7 @@
 		fill: var(--bg);
 		stroke-width: 1.5;
 	}
-	:global(:root[data-theme="light"]) .e-tree .spark .dot,
-	:global(:root[data-theme="light"]) .e-spawn .spark .dot {
+	:global(:root[data-theme="light"]) .e-tree .spark .dot {
 		stroke: var(--ok);
 	}
 	:global(:root[data-theme="light"]) .e-delegate .spark .dot {

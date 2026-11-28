@@ -120,6 +120,8 @@ export interface Card {
 	/** Chats under this card (a server, provider or model), or calls of this role (a subagent). */
 	count: number;
 	parent: string | null;
+	/** Open parent session card id when this session was spawned/branched from another open session. */
+	spawnParent?: string;
 	children: string[];
 	col: number;
 	/** Centre, in graph units (px at 100%). */
@@ -241,6 +243,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 	};
 	const link = (parent: string, child: string) => cards.get(parent)!.children.push(child);
 	const delegateEdges = new Map<string, Edge>();
+	const spawnEdges: Edge[] = [];
 	/** Unique `(server card id, provider card id)` pairs plus whether that server has a live session under that provider. */
 	const serverProviderPairs = new Map<string, { server: string; provider: string; serverId: string; epKey: string }>();
 	const serverOpenCounts = new Map<string, number>();
@@ -339,13 +342,32 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 				queued: v.queued(s.id),
 			});
 		}
-		// a chat branched from (or started by) another open chat sits right of it; otherwise under its model
+		// every open session hangs under its own model card (so model counts, live paths and detail lists stay accurate);
+		// when spawned/branched from another open session on the same server, also keep a non-cyclic spawn edge A → B
+		const hasSpawnCycle = (sid: string, parentSid: string): boolean => {
+			let cur: string | undefined = parentSid;
+			const seen = new Set<string>([sid]);
+			while (cur) {
+				if (seen.has(cur)) return true;
+				seen.add(cur);
+				cur = cards.get(cur)?.spawnParent;
+			}
+			return false;
+		};
 		for (const s of open) {
 			const sid = `s:${v.id}/${s.id}`;
 			const ek = sessionEpKey.get(s.id)!;
-			const parent = s.parentId && ids.has(s.parentId) && s.parentId !== s.id ? `s:${v.id}/${s.parentId}` : modelCardId(ek, s.model);
-			cards.get(sid)!.parent = parent;
-			link(parent, sid);
+			const mid = modelCardId(ek, s.model);
+			const card = cards.get(sid)!;
+			card.parent = mid;
+			link(mid, sid);
+			if (s.parentId && ids.has(s.parentId) && s.parentId !== s.id) {
+				const parentSid = `s:${v.id}/${s.parentId}`;
+				if (!hasSpawnCycle(sid, parentSid)) {
+					card.spawnParent = parentSid;
+					spawnEdges.push({ id: `sp:${parentSid}|${sid}`, kind: "spawn", from: parentSid, to: sid, weight: 1, live: false });
+				}
+			}
 		}
 		for (const r of v.runs ?? []) {
 			const from = `s:${v.id}/${r.sessionId}`;
@@ -377,7 +399,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 		c.calls!.sort((a, b) => b.at - a.at);
 		if (c.running) c.h = CARD_H_LIVE;
 	}
-	return layout(cards, servers, [...serverProviderPairs.values()], serverOpenCounts, [...delegateEdges.values()], opts);
+	return layout(cards, servers, [...serverProviderPairs.values()], serverOpenCounts, spawnEdges, [...delegateEdges.values()], opts);
 }
 
 function layout(
@@ -385,17 +407,33 @@ function layout(
 	servers: GraphServer[],
 	serverLinks: { server: string; provider: string; serverId: string; epKey: string }[],
 	serverOpenCounts: Map<string, number>,
+	spawns: Edge[],
 	delegates: Edge[],
 	opts: LayoutOpts,
 ): Graph {
 	const get = (id: string) => cards.get(id)!;
+	const spawnChildren = new Map<string, string[]>();
+	for (const e of spawns) {
+		let list = spawnChildren.get(e.from);
+		if (!list) spawnChildren.set(e.from, (list = []));
+		list.push(e.to);
+	}
+	const depthCache = new Map<string, number>();
+	const spawnDepth = (id: string): number => {
+		const hit = depthCache.get(id);
+		if (hit !== undefined) return hit;
+		const p = get(id).spawnParent;
+		const d = p && cards.has(p) ? spawnDepth(p) + 1 : 0;
+		depthCache.set(id, d);
+		return d;
+	};
 	const count = (id: string): number => {
 		const c = get(id);
-		if (c.kind === "session") { for (const k of c.children) count(k); return 1 + c.children.reduce((a, k) => a + get(k).count, 0); }
+		if (c.kind === "session") return 1;
 		c.count = c.children.reduce((a, k) => a + count(k), 0);
 		return c.count;
 	};
-	/** Best (lowest) urgency rank in a card's subtree, so active paths rise to the top horizontal spine in every column. */
+	/** Best (lowest) urgency rank in a card's own tree subtree (provider → model → sessions on that model). */
 	const rankCache = new Map<string, number>();
 	const subtreeRank = (id: string): number => {
 		const hit = rankCache.get(id);
@@ -406,6 +444,34 @@ function layout(
 		rankCache.set(id, best);
 		return best;
 	};
+	/** Best urgency rank across a session and all sessions spawned from it (including across models). */
+	const spawnRankCache = new Map<string, number>();
+	const spawnSubtreeRank = (id: string): number => {
+		const hit = spawnRankCache.get(id);
+		if (hit !== undefined) return hit;
+		let best = RANK[get(id).activity!];
+		for (const k of spawnChildren.get(id) ?? []) best = Math.min(best, spawnSubtreeRank(k));
+		spawnRankCache.set(id, best);
+		return best;
+	};
+	/** Best urgency rank across a session and its spawned descendants on the same model. */
+	const sameModelRankCache = new Map<string, number>();
+	const sameModelClusterRank = (id: string): number => {
+		const hit = sameModelRankCache.get(id);
+		if (hit !== undefined) return hit;
+		const c = get(id);
+		let best = RANK[c.activity!];
+		for (const k of spawnChildren.get(id) ?? []) {
+			if (get(k).parent === c.parent) best = Math.min(best, sameModelClusterRank(k));
+		}
+		sameModelRankCache.set(id, best);
+		return best;
+	};
+	const compareCluster = (a: string, b: string) =>
+		sameModelClusterRank(a) - sameModelClusterRank(b)
+		|| spawnSubtreeRank(a) - spawnSubtreeRank(b)
+		|| RANK[get(a).activity!] - RANK[get(b).activity!]
+		|| get(b).session!.updatedAt - get(a).session!.updatedAt;
 	const order = (a: string, b: string) => {
 		const x = get(a), y = get(b);
 		if (x.kind === "session" && y.kind === "session") return subtreeRank(a) - subtreeRank(b) || RANK[x.activity!] - RANK[y.activity!] || y.session!.updatedAt - x.session!.updatedAt;
@@ -418,48 +484,75 @@ function layout(
 	const busY = new Map<string, number>();
 	/**
 	 * Leaves take the next row; a card with children aligns horizontally with its first (topmost, highest-urgency) child
-	 * in the next column so the active flow runs along a straight top spine while idle/older items deepen downward.
-	 * Many chats under one card (each with nothing under it) wrap into a block of columns, filled top to bottom so the
-	 * first column keeps the urgency order; the chats that call subagents go last, nearest the subagents, so their lines
-	 * cross no other column.
+	 * so the active flow runs along a straight top spine while idle/older items deepen downward.
+	 * Child sessions sit in `col + 1 + spawnDepth` on their own dedicated row under their own model, so neither the
+	 * `Model → Session` line nor the `Parent → Child` spawn line crosses any card.
+	 * Many root leaf chats under one model wrap into a block of columns, filled top to bottom so the first column keeps
+	 * the urgency order; the chats that call subagents go last, nearest the subagents, so their lines cross no other column.
 	 */
 	const place = (id: string, col: number) => {
 		const c = get(id);
 		c.col = col;
 		maxCol = Math.max(maxCol, col);
-		c.children.sort(order);
 		if (!c.children.length) { c.y = cursor + c.h / 2; cursor += c.h + ROW_GAP; return; }
 		const top = cursor;
-		const leaves = c.children.filter((k) => get(k).kind === "session" && !get(k).children.length);
-		const lanes = leaves.length >= WRAP_MIN ? Math.min(maxLanes, Math.ceil(leaves.length / WRAP_ROWS)) : 1;
-		if (lanes < 2) for (const k of c.children) place(k, col + 1);
-		else {
-			const wrap = new Set(leaves);
-			for (const k of c.children) if (!wrap.has(k)) place(k, col + 1);
-			const grid = [...leaves.filter((k) => !calls.has(k)), ...leaves.filter((k) => calls.has(k))];
-			const rows = Math.ceil(grid.length / lanes);
-			const bus = cursor + BUS_GAP / 4; // 18 below the cards above (their 12 gap + 6), 18 above the block
-			cursor += BUS_GAP;
-			const rowH = new Array<number>(rows).fill(0);
-			for (let i = 0; i < grid.length; i++) {
-				const r = i % rows;
-				const h = get(grid[i]!).h;
-				if (h > rowH[r]!) rowH[r] = h;
-			}
-			const rowTop: number[] = [];
-			for (const h of rowH) { rowTop.push(cursor); cursor += h + ROW_GAP; }
-			grid.forEach((k, i) => {
-				const kc = get(k), lane = Math.floor(i / rows);
-				kc.col = col + 1 + lane;
-				kc.lane = lane;
-				kc.y = rowTop[i % rows]! + kc.h / 2; // top-aligned rows
-				if (lane) busY.set(k, bus);
+		if (c.kind === "model") {
+			const wrappable = c.children.filter((k) => spawnDepth(k) === 0 && !(spawnChildren.get(k)?.length));
+			const lanes = wrappable.length >= WRAP_MIN ? Math.min(maxLanes, Math.ceil(wrappable.length / WRAP_ROWS)) : 1;
+			const wrap = lanes >= 2 ? new Set(wrappable) : new Set<string>();
+			const unwrapped = c.children.filter((k) => !wrap.has(k));
+			const unwrappedSet = new Set(unwrapped);
+			const heads = unwrapped.filter((k) => {
+				const sp = get(k).spawnParent;
+				return !sp || !unwrappedSet.has(sp);
+			}).sort(compareCluster);
+			const orderedUnwrapped: string[] = [];
+			const emit = (k: string) => {
+				orderedUnwrapped.push(k);
+				const kids = (spawnChildren.get(k) ?? []).filter((x) => unwrappedSet.has(x)).sort(compareCluster);
+				for (const kid of kids) emit(kid);
+			};
+			for (const h of heads) emit(h);
+			for (const k of orderedUnwrapped) {
+				const kc = get(k);
+				kc.col = col + 1 + spawnDepth(k);
 				maxCol = Math.max(maxCol, kc.col);
-			});
+				kc.y = cursor + kc.h / 2;
+				cursor += kc.h + ROW_GAP;
+			}
+			if (lanes < 2) {
+				c.children = orderedUnwrapped;
+			} else {
+				wrappable.sort(order);
+				c.children = [...orderedUnwrapped, ...wrappable];
+				const grid = [...wrappable.filter((k) => !calls.has(k)), ...wrappable.filter((k) => calls.has(k))];
+				const rows = Math.ceil(grid.length / lanes);
+				const bus = cursor + BUS_GAP / 4; // 18 below the cards above (their 12 gap + 6), 18 above the block
+				cursor += BUS_GAP;
+				const rowH = new Array<number>(rows).fill(0);
+				for (let i = 0; i < grid.length; i++) {
+					const r = i % rows;
+					const h = get(grid[i]!).h;
+					if (h > rowH[r]!) rowH[r] = h;
+				}
+				const rowTop: number[] = [];
+				for (const h of rowH) { rowTop.push(cursor); cursor += h + ROW_GAP; }
+				grid.forEach((k, i) => {
+					const kc = get(k), lane = Math.floor(i / rows);
+					kc.col = col + 1 + lane;
+					kc.lane = lane;
+					kc.y = rowTop[i % rows]! + kc.h / 2; // top-aligned rows
+					if (lane) busY.set(k, bus);
+					maxCol = Math.max(maxCol, kc.col);
+				});
+			}
+		} else {
+			c.children.sort(order);
+			for (const k of c.children) place(k, col + 1);
 		}
-		const firstColYs = c.children.filter((k) => get(k).col === col + 1).map((k) => get(k).y);
-		c.y = Math.min(...(firstColYs.length ? firstColYs : c.children.map((k) => get(k).y)));
-		// a card taller than its first child (a working chat over an idle branch) would reach into the rows above:
+		const primaryYs = c.children.filter((k) => !get(k).lane).map((k) => get(k).y);
+		c.y = Math.min(...(primaryYs.length ? primaryYs : c.children.map((k) => get(k).y)));
+		// a card taller than its first child would reach into the rows above:
 		// move what is under it down so it stays level with its top child without overlapping the row above or below
 		const lift = top + c.h / 2 - c.y;
 		if (lift > 0) {
@@ -619,7 +712,8 @@ function layout(
 		});
 	}
 	for (const c of cards.values())
-		for (const k of c.children) edges.push({ id: `t:${k}`, kind: c.kind === "session" ? "spawn" : "tree", from: c.id, to: k, weight: 1, live: get(k).live });
+		for (const k of c.children) edges.push({ id: `t:${k}`, kind: "tree", from: c.id, to: k, weight: 1, live: get(k).live });
+	for (const e of spawns) edges.push({ ...e, live: get(e.to).live });
 	edges.push(...delegates);
 	return { cards, edges, bands: [], cols, width: Math.max(0, x - COL_GAP), height: Math.max(0, totalH) };
 }
@@ -658,7 +752,10 @@ function edgeSegs(a: Card, b: Card, style: "curve" | "elbow"): Seg[] {
 		const bx = b.x - b.w / 2 - (style === "elbow" ? 0 : 2); // a structure line meets the border; a call's tip sits just off it
 		if (style === "elbow") {
 			const first = b.bus ? b.x + b.bus.gx : bx; // the block's first column: the spine sits in the gap before it
-			const mx = (ax + first) / 2;
+			// when a model line skips across empty column(s) to a deeper child session, keep its spine in the gap right after `a`
+			const mx = !b.bus && a.col !== undefined && b.col !== undefined && b.col > a.col + 1 && bx - ax > COL_GAP
+				? ax + COL_GAP / 2
+				: (ax + first) / 2;
 			const pts = b.bus
 				? [[ax, a.y], [mx, a.y], [mx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y], [bx, b.y]]
 				: [[ax, a.y], [mx, a.y], [mx, b.y], [bx, b.y]];
@@ -782,9 +879,9 @@ export function growthPlan(
 		if (hit !== undefined) return hit;
 		if (visiting.has(id)) return now; // never a loop in this graph; if one came, it stops here
 		visiting.add(id);
-		// the structural line (its column's parent) leads; a subagent has only delegate lines: the earliest caller's
+		// the structural tree line (from its model/provider/server) leads; a subagent has only delegate lines
 		const ins = into.get(id) ?? [];
-		const first = ins.find((e) => e.kind !== "delegate") ?? ins[0];
+		const first = ins.find((e) => e.kind === "tree") ?? ins.find((e) => e.kind !== "delegate") ?? ins[0];
 		const at = first ? start(first.from) + draw : now;
 		visiting.delete(id);
 		cards.set(id, at);
@@ -876,7 +973,7 @@ export function quietCards(g: Graph, now: number): Set<string> {
 		if (hit !== undefined) return hit;
 		const res =
 			c.kind === "session"
-				? c.activity === "idle" && c.children.every((k) => resting(g.cards.get(k)!))
+				? c.activity === "idle"
 				: c.children.length > 0 && c.children.every((k) => resting(g.cards.get(k)!));
 		restCache.set(c.id, res);
 		return res;
@@ -911,47 +1008,72 @@ export function related(g: Graph, id: string): Set<string> {
 	const out = new Set<string>([id]);
 	const target = g.cards.get(id);
 	if (!target) return out;
-	const parentsOf = new Map<string, string[]>();
+	const treeParents = new Map<string, string[]>();
+	const spawnParents = new Map<string, string[]>();
+	const spawnChildren = new Map<string, string[]>();
 	for (const e of g.edges) {
-		if (e.kind === "delegate") continue;
-		let list = parentsOf.get(e.to);
-		if (!list) parentsOf.set(e.to, (list = []));
-		list.push(e.from);
+		if (e.kind === "tree") {
+			let list = treeParents.get(e.to);
+			if (!list) treeParents.set(e.to, (list = []));
+			list.push(e.from);
+		} else if (e.kind === "spawn") {
+			let ps = spawnParents.get(e.to);
+			if (!ps) spawnParents.set(e.to, (ps = []));
+			ps.push(e.from);
+			let cs = spawnChildren.get(e.from);
+			if (!cs) spawnChildren.set(e.from, (cs = []));
+			cs.push(e.to);
+		}
 	}
 	const belongsTo = (c: Card, serverId: string) => (c.servers ? c.servers.includes(serverId) : c.server === serverId);
-	const up = (x: string, serverFilter?: string) => {
-		for (const p of parentsOf.get(x) ?? []) {
+	const upTree = (x: string, serverFilter?: string) => {
+		for (const p of treeParents.get(x) ?? []) {
 			const pc = g.cards.get(p);
 			if (!pc) continue;
 			if (serverFilter && pc.kind === "server" && pc.server !== serverFilter) continue;
 			if (!out.has(p)) {
 				out.add(p);
-				up(p, serverFilter);
+				upTree(p, serverFilter);
 			}
 		}
 	};
-	const down = (x: string, serverFilter?: string) => {
+	const upSpawn = (x: string) => {
+		for (const p of spawnParents.get(x) ?? []) {
+			if (!g.cards.has(p) || out.has(p)) continue;
+			out.add(p);
+			upSpawn(p);
+		}
+	};
+	const downTree = (x: string, serverFilter?: string) => {
 		for (const k of g.cards.get(x)?.children ?? []) {
 			const kc = g.cards.get(k);
 			if (!kc) continue;
 			if (serverFilter && !belongsTo(kc, serverFilter)) continue;
 			if (!out.has(k)) {
 				out.add(k);
-				down(k, serverFilter);
+				downTree(k, serverFilter);
 			}
+		}
+	};
+	const downSpawn = (x: string) => {
+		for (const k of spawnChildren.get(x) ?? []) {
+			if (!g.cards.has(k) || out.has(k)) continue;
+			out.add(k);
+			downSpawn(k);
 		}
 	};
 	if (target.kind === "server") {
 		for (const e of g.edges) {
-			if (e.from !== id || e.kind === "delegate") continue;
+			if (e.from !== id || e.kind !== "tree") continue;
 			out.add(e.to);
-			down(e.to, target.server);
+			downTree(e.to, target.server);
 		}
 		return out;
 	}
 	if (target.kind === "session") {
-		up(id, target.server);
-		down(id);
+		upTree(id, target.server);
+		upSpawn(id);
+		downSpawn(id);
 		for (const e of g.edges) if (e.kind === "delegate" && e.from === id) out.add(e.to);
 		return out;
 	}
@@ -959,13 +1081,14 @@ export function related(g: Graph, id: string): Set<string> {
 		for (const e of g.edges) {
 			if (e.kind === "delegate" && e.to === id) {
 				out.add(e.from);
-				up(e.from, target.server);
+				upTree(e.from, target.server);
+				upSpawn(e.from);
 			}
 		}
 		return out;
 	}
-	up(id);
-	down(id);
+	upTree(id);
+	downTree(id);
 	return out;
 }
 
