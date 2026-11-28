@@ -6,6 +6,7 @@ import {
 	isTrackpadPan,
 	panBy,
 	pinchStep,
+	wheelPixels,
 	wheelZoomFactor,
 	zoomAtPoint,
 	type ZoomBounds,
@@ -111,6 +112,23 @@ describe("wheel", () => {
 	});
 });
 
+describe("wheel deltaMode", () => {
+	test("wheelPixels converts lines and pages", () => {
+		expect(wheelPixels({ deltaX: 1, deltaY: 3, deltaMode: 1 })).toEqual({ dx: 16, dy: 48 });
+		expect(wheelPixels({ deltaX: 0, deltaY: 1, deltaMode: 2 })).toEqual({ dx: 0, dy: 400 });
+		expect(wheelPixels({ deltaX: 2, deltaY: 3 })).toEqual({ dx: 2, dy: 3 });
+	});
+	test("a Firefox notch (3 lines) is not a trackpad pan, but 3 pixels is", () => {
+		expect(isTrackpadPan({ deltaX: 0, deltaY: 3, deltaMode: 1 })).toBe(false);
+		expect(isTrackpadPan({ deltaX: 0, deltaY: 3, deltaMode: 0 })).toBe(true);
+		expect(isTrackpadPan({ deltaX: 0, deltaY: 1, deltaMode: 2 })).toBe(false);
+	});
+	test("wheelZoomFactor works on pixels the caller converted", () => {
+		const { dy } = wheelPixels({ deltaX: 0, deltaY: -3, deltaMode: 1 });
+		expect(wheelZoomFactor({ deltaY: dy, ctrlKey: true })).toBeCloseTo(Math.exp(48 * 0.0028), 5); // 48px is past the pinch limit: mouse rate
+	});
+});
+
 describe("attachInlineMediaZoom", () => {
 	let win: Window;
 	const g = globalThis as Record<string, unknown>;
@@ -150,6 +168,7 @@ describe("attachInlineMediaZoom", () => {
 		const z = attachInlineMediaZoom({ host, target });
 		const wheel = (init: WheelEventInit) => {
 			const e = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 200, clientY: 100, ...init });
+			Object.defineProperty(e, "deltaMode", { value: init.deltaMode ?? 0, configurable: true });
 			// happy-dom's WheelEvent drops the modifier flags of its init
 			for (const k of ["ctrlKey", "metaKey"] as const) Object.defineProperty(e, k, { value: !!init[k], configurable: true });
 			(target as unknown as EventTarget).dispatchEvent(e as unknown as Event);
@@ -282,6 +301,147 @@ describe("attachInlineMediaZoom", () => {
 		expect(s.z.state().scale).toBe(1);
 		expect(dbl).toBe(1);
 		expect(s.target.style.transform).toBe("");
+		s.z.dispose();
+	});
+
+
+	test("zoomed: a small plain-wheel scroll pans with plainWheel; a Firefox notch (lines) zooms", () => {
+		const host = document.createElement("div");
+		const target = document.createElement("video");
+		host.append(target);
+		document.body.append(host);
+		host.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200, x: 0, y: 0 }) as DOMRect;
+		const z = attachInlineMediaZoom({ host, target, plainWheel: () => true, bounds: () => B });
+		z.zoomBy(2);
+		const fire = (init: { deltaX?: number; deltaY: number; deltaMode?: number }) => {
+			const e = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 200, clientY: 100, ...init });
+			Object.defineProperty(e, "deltaMode", { value: init.deltaMode ?? 0 });
+			target.dispatchEvent(e as unknown as Event);
+			return e;
+		};
+		expect(fire({ deltaY: 10 }).defaultPrevented).toBe(true);
+		expect(z.state().scale).toBe(2);
+		expect(z.state().y).toBe(-10);
+		fire({ deltaY: 3, deltaMode: 1 }); // 48px: a notch, so it zooms out
+		expect(z.state().scale).toBeLessThan(2);
+		z.dispose();
+	});
+
+	test("lifting one of two fingers: the other carries on panning from where it is", () => {
+		const s = setup();
+		s.z.zoomBy(2);
+		s.ptr("pointerdown", { pointerId: 1, clientX: 100, clientY: 100 });
+		s.ptr("pointerdown", { pointerId: 2, clientX: 200, clientY: 100 });
+		s.ptr("pointerup", { pointerId: 2, clientX: 200, clientY: 100 });
+		s.ptr("pointermove", { pointerId: 1, clientX: 130, clientY: 100 });
+		expect(s.z.state()).toEqual({ scale: 2, x: 30, y: 0 });
+		s.ptr("pointerup", { pointerId: 1, clientX: 130, clientY: 100 });
+		s.z.dispose();
+	});
+
+	test("3 -> 2 fingers does not jump", () => {
+		const s = setup();
+		s.ptr("pointerdown", { pointerId: 1, clientX: 100, clientY: 100 });
+		s.ptr("pointerdown", { pointerId: 2, clientX: 200, clientY: 100 });
+		s.ptr("pointermove", { pointerId: 2, clientX: 300, clientY: 100 });
+		s.ptr("pointerdown", { pointerId: 3, clientX: 300, clientY: 180 });
+		const before = { ...s.z.state() };
+		s.ptr("pointerup", { pointerId: 1, clientX: 100, clientY: 100 }); // now 2 and 3 are the pair
+		expect(s.z.state()).toEqual(before);
+		s.ptr("pointermove", { pointerId: 2, clientX: 300, clientY: 100 }); // not moved: still no change
+		expect(s.z.state()).toEqual(before);
+		s.ptr("pointerup", { pointerId: 2, clientX: 300, clientY: 100 });
+		s.ptr("pointerup", { pointerId: 3, clientX: 300, clientY: 180 });
+		s.z.dispose();
+	});
+
+	test("touchstart / touchmove: a second finger is held back, one finger scrolls at 1x and is held when zoomed", () => {
+		const s = setup();
+		const touch = (type: string, n: number, el: EventTarget = s.target) => {
+			const e = new win.Event(type, { bubbles: true, cancelable: true });
+			Object.defineProperty(e, "touches", { value: new Array(n).fill({}) });
+			el.dispatchEvent(e as unknown as Event);
+			return e;
+		};
+		expect(touch("touchstart", 1).defaultPrevented).toBe(false);
+		expect(touch("touchmove", 1).defaultPrevented).toBe(false);
+		expect(touch("touchstart", 2).defaultPrevented).toBe(true);
+		expect(touch("touchmove", 2).defaultPrevented).toBe(true);
+		expect(touch("touchmove", 2, s.btn).defaultPrevented).toBe(false); // controls keep their own touches
+		s.z.zoomBy(2);
+		expect(touch("touchstart", 1).defaultPrevented).toBe(false); // a tap still clicks
+		expect(touch("touchmove", 1).defaultPrevented).toBe(true);
+		s.z.dispose();
+	});
+
+	test("ResizeObserver re-clamps the pan to the new bounds", () => {
+		const real = (g as { ResizeObserver?: unknown }).ResizeObserver;
+		let fire: () => void = () => {};
+		let disconnected = false;
+		(g as { ResizeObserver: unknown }).ResizeObserver = class {
+			constructor(cb: () => void) {
+				fire = cb;
+			}
+			observe() {}
+			disconnect() {
+				disconnected = true;
+			}
+		};
+		try {
+			let b = B;
+			const host = document.createElement("div");
+			const target = document.createElement("img");
+			host.append(target);
+			document.body.append(host);
+			const z = attachInlineMediaZoom({ host, target, bounds: () => b });
+			z.zoomBy(2);
+			const p = (type: string, x: number) =>
+				target.dispatchEvent(new win.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", pointerId: 1, clientX: x, clientY: 100, button: 0 }) as unknown as Event);
+			p("pointerdown", 0);
+			p("pointermove", 900);
+			p("pointerup", 900);
+			expect(z.state().x).toBe(200);
+			b = { contentW: 400, contentH: 200, viewW: 300, viewH: 200 }; // narrower view: (800-300)/2 = 250 -> still fine
+			fire();
+			expect(z.state().x).toBe(200);
+			b = { contentW: 200, contentH: 200, viewW: 300, viewH: 200 }; // content now smaller: (400-300)/2 = 50
+			fire();
+			expect(z.state().x).toBe(50);
+			z.dispose();
+			expect(disconnected).toBe(true);
+		} finally {
+			(g as { ResizeObserver?: unknown }).ResizeObserver = real;
+		}
+	});
+
+	test("a mouse move with no button held ends the pan (released)", async () => {
+		const s = setup();
+		s.z.zoomBy(2);
+		const mouse = (type: string, x: number, buttons: number) =>
+			s.target.dispatchEvent(new win.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 1, clientX: x, clientY: 100, button: 0, buttons }) as unknown as Event);
+		mouse("pointerdown", 200, 1);
+		mouse("pointermove", 240, 1);
+		expect(s.z.state().x).toBe(40);
+		mouse("pointermove", 300, 0); // the button went up outside the window: no pointerup arrived
+		expect(s.z.state().x).toBe(40);
+		mouse("pointermove", 350, 0);
+		expect(s.z.state().x).toBe(40);
+		expect(s.host.classList.contains("zoom-dragging")).toBe(false);
+		s.z.dispose();
+	});
+
+	test("right / middle mouse buttons do not start a pan", () => {
+		const s = setup();
+		s.z.zoomBy(2);
+		const mouse = (type: string, x: number, button: number, buttons: number) =>
+			s.target.dispatchEvent(new win.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 1, clientX: x, clientY: 100, button, buttons }) as unknown as Event);
+		mouse("pointerdown", 200, 2, 2);
+		mouse("pointermove", 260, 0, 2);
+		expect(s.z.state().x).toBe(0);
+		mouse("pointerup", 260, 2, 0);
+		mouse("pointerdown", 200, 1, 4);
+		mouse("pointermove", 260, 0, 4);
+		expect(s.z.state().x).toBe(0);
 		s.z.dispose();
 	});
 

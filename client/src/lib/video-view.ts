@@ -652,7 +652,16 @@ function expand(wrap: HTMLDivElement) {
 			closeVideoView(wrap);
 			return;
 		}
-		if (textInput || !plain) return;
+		if (textInput) return;
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) {
+			// Ctrl/Cmd +/-/0 would zoom the whole page: it zooms the video instead
+			e.preventDefault();
+			e.stopPropagation();
+			if (e.key === "0") zooms.get(wrap)?.reset();
+			else zooms.get(wrap)?.zoomBy(e.key === "-" ? 1 / ZOOM_STEP : ZOOM_STEP);
+			return;
+		}
+		if (!plain) return;
 		let handled = true;
 		if (is("KeyF")) {
 			if (!e.repeat) closeVideoView(wrap);

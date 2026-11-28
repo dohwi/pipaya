@@ -1715,10 +1715,12 @@ html.dnd {
 .wd-video.snap {
 	transition: transform var(--motion-fast) var(--ease);
 }
-.wd-video.zoomed,
+.wd-video-wrap.zoomed .wd-video,
 .wd-video-wrap.open .wd-video,
 .wd-video-wrap.lightbox-mode .wd-video {
 	touch-action: none;
+}
+.wd-video-wrap.zoomed .wd-video {
 	cursor: grab;
 }
 .wd-video-wrap.zoom-dragging .wd-video {

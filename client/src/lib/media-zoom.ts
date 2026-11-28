@@ -6,6 +6,8 @@
  * Coordinates are relative to the centre of the host (the clipping box); the target is scaled around its own centre.
  */
 
+import { released } from "./pointer";
+
 export const MEDIA_ZOOM_MIN = 1;
 export const MEDIA_ZOOM_MAX = 8;
 /** At or below this the picture counts as fit-size and snaps back to the centre. */
@@ -107,13 +109,15 @@ export function wheelZoomFactor(e: { deltaY: number; ctrlKey?: boolean; metaKey?
 }
 
 /** Two-finger trackpad scroll (no ctrl, horizontal or small vertical delta): pans a zoomed picture instead of zooming. */
-export function isTrackpadPan(e: { deltaX: number; deltaY: number; ctrlKey?: boolean }): boolean {
+export function isTrackpadPan(e: { deltaX: number; deltaY: number; deltaMode?: number; ctrlKey?: boolean }): boolean {
 	if (e.ctrlKey) return false;
-	return num(e.deltaX) !== 0 || Math.abs(num(e.deltaY)) < PINCH_MAX_DELTA;
+	// a Firefox notch is 3 lines, not 3 pixels
+	const { dx, dy } = wheelPixels(e);
+	return dx !== 0 || Math.abs(dy) < PINCH_MAX_DELTA;
 }
 
 /** Wheel deltas in pixels (lines and pages converted). */
-export function wheelPixels(e: { deltaX: number; deltaY: number; deltaMode: number }): { dx: number; dy: number } {
+export function wheelPixels(e: { deltaX: number; deltaY: number; deltaMode?: number }): { dx: number; dy: number } {
 	const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
 	return { dx: num(e.deltaX) * unit, dy: num(e.deltaY) * unit };
 }
@@ -230,7 +234,7 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 		}
 		e.preventDefault();
 		const { dx, dy } = wheelPixels(e);
-		if (!mod && st.scale > 1 && isTrackpadPan(e)) {
+		if (!mod && st.scale > 1 && isTrackpadPan({ deltaX: dx, deltaY: dy, deltaMode: 0 })) {
 			set(panBy(st, -dx, -dy, bounds()));
 			return;
 		}
@@ -259,6 +263,7 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 
 	function onMove(e: PointerEvent) {
 		if (!pts.has(e.pointerId)) return;
+		if (released(e)) return onUp(e); // let go where no pointerup reached us: the pan must not follow the bare pointer
 		pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pts.size >= 2) {
 			const d = dist();
@@ -287,7 +292,11 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 		} catch {
 			/* not captured */
 		}
-		if (pts.size === 1) {
+		if (pts.size >= 2) {
+			// a third finger lifted: the two left carry on from where they are, without a jump
+			pinchDist = dist();
+			pinchMid = rel(mid());
+		} else if (pts.size === 1) {
 			// one finger of a pinch is left: carry on panning from where it is, and it is still no tap
 			const [p] = [...pts.values()];
 			from = { x: p.x, y: p.y, px: st.x, py: st.y };

@@ -258,6 +258,7 @@
 
 	// a new slide starts at fit size
 	$effect(() => {
+		void img;
 		void set?.index;
 		untrack(reset);
 	});
@@ -270,6 +271,7 @@
 		v.classList.toggle("zoomed", scale > 1);
 		v.classList.toggle("snap", !dragging);
 		w?.classList.toggle("zoom-dragging", dragging);
+		w?.classList.toggle("zoomed", scale > 1);
 	});
 	// the viewer changed size (window, fullscreen): keep the pan inside the new bounds
 	$effect(() => {
@@ -280,10 +282,12 @@
 		for (const el of els) ro.observe(el);
 		const video = activeVideoWrap?.querySelector("video");
 		if (video) ro.observe(video);
+		if (pic) ro.observe(pic);
 		return () => ro.disconnect();
 	});
 
 	function reset() {
+		lastTap = null;
 		scale = 1;
 		x = 0;
 		y = 0;
@@ -335,7 +339,7 @@
 		if (isVideo && !mod && onVideoBar(e)) return;
 		e.preventDefault();
 		const { dx, dy } = wheelPixels(e);
-		if (!mod && scale > 1 && isTrackpadPan(e)) {
+		if (!mod && scale > 1 && isTrackpadPan({ deltaX: dx, deltaY: dy, deltaMode: 0 })) {
 			// two-finger trackpad scroll while zoomed in: pan the picture
 			apply(panBy({ scale, x, y }, -dx, -dy, zoomBounds()));
 			return;
@@ -373,6 +377,8 @@
 	const DBL_PX = 24;
 
 	function ondown(e: PointerEvent) {
+		if (e.pointerType === "mouse" && e.button !== 0) return;
+		clearTimeout(suppressTimer);
 		if (isVideo) {
 			// the player owns its own controls; backdrop taps close, and horizontal swipes outside the bar step slides
 			downOnBackdrop = !onVideoWrap(e);
@@ -473,7 +479,7 @@
 		if (released(e)) return onup(e); // let go where no pointerup reached us: the picture stops following the pointer
 		if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > 8 || pts.size > 1) cancelHold();
 		pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-		if (pts.size === 2) {
+		if (pts.size >= 2) {
 			pinchMove();
 		} else if (scale > 1) {
 			if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > 3) moved = true;
@@ -499,11 +505,14 @@
 				}
 			}
 			if (!had) return;
-			if (pts.size === 1) {
+			if (pts.size >= 2) {
+				pinch = dist();
+				pinchMid = relPoint(mid());
+			} else if (pts.size === 1) {
 				const [p] = [...pts.values()];
 				from = { x: p.x, y: p.y, px: x, py: y };
-			}
-			pinch = 0;
+				pinch = 0;
+			} else pinch = 0;
 			if (pts.size === 0) {
 				dragging = false;
 				if (moved || pinched) {
@@ -519,8 +528,9 @@
 		const tap = e.type === "pointerup" && pts.size === 1 && !pinched && !moved && !holdFired && e.pointerType === "touch";
 		cancelHold();
 		pts.delete(e.pointerId);
-		pinch = 0;
-		dragging = false;
+		pinch = pts.size >= 2 ? dist() : 0;
+		if (pts.size >= 2) pinchMid = relPoint(mid());
+		dragging = pts.size >= 2;
 		if (swipe) {
 			const dx = e.clientX - from.x;
 			const dy = e.clientY - from.y;
@@ -658,6 +668,7 @@
 	onDestroy(() => {
 		destroyed = true;
 		clearTimeout(noteTimer);
+		clearTimeout(suppressTimer);
 		clearTimeout(imageIdleTimer);
 		cancelHold();
 		void exitFullscreen();
@@ -762,6 +773,7 @@
 				return;
 			}
 		}
+		if (!plain) return; // Alt+Arrow (history) and other chords are not ours
 		if (range && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
 		if (e.key === "ArrowLeft") step(-1);
 		else if (e.key === "ArrowRight") step(1);

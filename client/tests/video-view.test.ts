@@ -475,6 +475,62 @@ describe("videoPlayer zoom", () => {
 		disposeVideoPlayer(w);
 	});
 
+	const pressOn = (init: KeyboardEventInit & { code: string }, el: EventTarget) => {
+		const e = new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+		el.dispatchEvent(e as unknown as Event);
+		return e;
+	};
+	const scaleOf = (v: HTMLElement) => Number(/scale\(([\d.]+)\)/.exec(v.style.transform)?.[1] ?? 1);
+
+	test("zoomed: dblclick resets the zoom instead of toggling fullscreen; at 1x it still expands", () => {
+		let expands = 0;
+		const { w, v } = make({ onExpand: () => expands++ });
+		wheel(v, { deltaY: -100, ctrlKey: true });
+		expect(scaleOf(v)).toBeGreaterThan(1);
+		v.dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true, cancelable: true }) as unknown as Event);
+		expect(v.style.transform).toBe("");
+		expect(expands).toBe(0);
+		v.dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true, cancelable: true }) as unknown as Event);
+		expect(expands).toBe(1);
+		disposeVideoPlayer(w);
+	});
+
+	test("standalone .open: Ctrl/Cmd + +/-/0 zoom the video and are prevented", () => {
+		const { w, v } = make();
+		w.querySelector<HTMLButtonElement>(".wd-video-full")!.click();
+		const plus = press({ code: "Equal", key: "+", ctrlKey: true });
+		expect(plus.defaultPrevented).toBe(true);
+		const a = scaleOf(v);
+		expect(a).toBeGreaterThan(1);
+		press({ code: "Equal", key: "=", metaKey: true });
+		expect(scaleOf(v)).toBeGreaterThan(a);
+		const minus = press({ code: "Minus", key: "-", ctrlKey: true });
+		expect(minus.defaultPrevented).toBe(true);
+		expect(scaleOf(v)).toBeCloseTo(a, 5);
+		press({ code: "Digit0", key: "0", ctrlKey: true });
+		expect(v.style.transform).toBe("");
+		closeVideoView(w);
+		disposeVideoPlayer(w);
+	});
+
+	test("standalone .open: zoom keys are ignored inside an input or textarea", () => {
+		const { w, v } = make();
+		w.querySelector<HTMLButtonElement>(".wd-video-full")!.click();
+		for (const tag of ["input", "textarea"]) {
+			const el = document.createElement(tag);
+			if (el instanceof win.HTMLInputElement) el.type = "text";
+			document.body.append(el);
+			for (const init of [{ code: "Equal", key: "+" }, { code: "Equal", key: "+", ctrlKey: true }]) {
+				const e = pressOn(init, el);
+				expect(e.defaultPrevented).toBe(false);
+			}
+			el.remove();
+		}
+		expect(v.style.transform).toBe("");
+		closeVideoView(w);
+		disposeVideoPlayer(w);
+	});
+
 	test("dispose removes the gesture listeners and the zoom", () => {
 		const { w, v } = make();
 		wheel(v, { deltaY: -100, ctrlKey: true });
