@@ -18,6 +18,7 @@
 		templates: { name: msg("프롬프트 템플릿"), icon: "prompt" },
 		commands: { name: msg("확장 명령"), icon: "list" },
 		context: { name: msg("컨텍스트 사용량"), icon: "bolt" },
+		cost: { name: msg("누적 비용"), icon: "dollar" },
 		cache: { name: msg("캐시 적중률"), icon: "cache" },
 		speed: { name: msg("출력 속도"), icon: "gauge" },
 	};

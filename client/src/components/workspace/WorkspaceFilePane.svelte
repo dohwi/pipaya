@@ -5,7 +5,7 @@
 	import { MAX_CLIPBOARD_FILE_BYTES, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { highlightCode, onHighlightReady } from "../../lib/code-highlight";
 	import { baseName, extOf, parseTable, previewKind, sizeLabel, type PreviewKind } from "../../lib/files";
-	import { t } from "../../lib/i18n";
+	import { t, tc } from "../../lib/i18n";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { saveFile } from "../../lib/save-file";
 	import { sharedMedia } from "../../lib/media-urls";
@@ -16,6 +16,7 @@
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import Markdown from "../chat/Markdown.svelte";
 	import Button from "../ui/Button.svelte";
+	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -27,6 +28,28 @@
 	const selectedPath = $derived(workspaceViewer.activeFile ?? workspaceViewer.selectedPath);
 	const fileName = $derived(selectedPath ? baseName(selectedPath) : "");
 	const selectedChange = $derived(selectedPath ? workspaceViewer.changeFor(selectedPath) : undefined);
+	let hunkBusyIndex = $state<number | null>(null);
+
+	async function runHunkAction(index: number, action: "stage" | "unstage" | "revert", patch: string) {
+		if (hunkBusyIndex !== null) return;
+		hunkBusyIndex = index;
+		try {
+			const res = await workspaceViewer.applyHunk(action, patch);
+			if (res.ok) {
+				const msg =
+					action === "stage"
+						? t("헝크를 스테이지했습니다")
+						: action === "unstage"
+							? t("헝크 스테이지를 해제했습니다")
+							: t("헝크 변경을 되돌렸습니다");
+				app.toast(msg, "ok", sessionId ?? undefined);
+			} else {
+				app.toast(`${t("헝크 작업을 처리하지 못했습니다")}: ${res.error}`, "error", sessionId ?? undefined);
+			}
+		} finally {
+			hunkBusyIndex = null;
+		}
+	}
 
 	// Only treat `fileData` as valid for the currently active tab (prevents stale content from another tab).
 	const currentFileData = $derived(
@@ -268,7 +291,8 @@
 		if (workspaceViewer.viewMode !== "diff" || !selectedChange) return [];
 		const diff = workspaceViewer.diffData;
 		if (!diff || diff.binary || diff.path !== selectedPath) return [];
-		const content = currentFileData && !currentFileData.binary ? currentFileData.content : null;
+		// Staged diff compares HEAD vs index; do not mix working-tree content into staged hunks.
+		const content = diff.scope === "staged" ? null : currentFileData && !currentFileData.binary ? currentFileData.content : null;
 		return buildFullFileDiff(content, diff.hunks);
 	});
 
@@ -983,6 +1007,24 @@
 					{:else if fullDiffRows.length === 0}
 						<div class="pad"><EmptyState compact>{t("표시할 변경 라인이 없습니다.")}</EmptyState></div>
 					{:else}
+						{#if workspaceViewer.diffData.isRepo && !workspaceViewer.diffData.untracked && (workspaceViewer.diffData.hasStaged || workspaceViewer.diffData.scope === "staged")}
+							<div class="diff-scope-bar">
+								<Segmented
+									size="sm"
+									full={false}
+									label={t("Diff 범위")}
+									value={workspaceViewer.diffScope ?? workspaceViewer.diffData.scope ?? "unstaged"}
+									onchange={(v) => {
+										if (hunkBusyIndex !== null) return;
+										void workspaceViewer.setDiffScope(v as "unstaged" | "staged");
+									}}
+									options={[
+										{ id: "unstaged", label: tc("diff", "스테이지 전") },
+										{ id: "staged", label: t("스테이지됨") },
+									]}
+								/>
+							</div>
+						{/if}
 						{#if currentFileData?.truncated}
 							<div class="trunc">{t("파일이 커서 앞부분만 표시합니다 (읽기 전용).")}</div>
 						{/if}
@@ -991,6 +1033,52 @@
 								{@const html = highlightedDiffLines?.[idx]}
 								{@const inRange = selection?.kind === "lines" && selection.mode === "diff" && selectedIndexSet.has(idx)}
 								{@const ln = dl.newLine ?? dl.oldLine ?? idx + 1}
+								{#if dl.hunkStart}
+									{@const hunkIdx = dl.hunkStart.index}
+									{@const hunkObj = workspaceViewer.diffData.hunks[hunkIdx]}
+									{@const canAct = !!(
+										workspaceViewer.diffData.isRepo &&
+										!workspaceViewer.diffData.untracked &&
+										!workspaceViewer.diffData.binary &&
+										!workspaceViewer.diffData.truncated &&
+										hunkObj?.patch
+									)}
+									<div class="hunk-bar" data-hunk-index={hunkIdx}>
+										<span class="hunk-hdr">{dl.hunkStart.header}</span>
+										{#if canAct && hunkObj?.patch}
+											{#key hunkObj.patch}
+												<div class="hunk-acts">
+													{#if workspaceViewer.diffData.scope === "staged"}
+														<Button
+															size="sm"
+															disabled={hunkBusyIndex !== null}
+															onclick={() => void runHunkAction(hunkIdx, "unstage", hunkObj.patch!)}
+														>
+															{t("스테이지 해제")}
+														</Button>
+													{:else}
+														<Button
+															size="sm"
+															disabled={hunkBusyIndex !== null}
+															onclick={() => void runHunkAction(hunkIdx, "stage", hunkObj.patch!)}
+														>
+															{t("스테이지")}
+														</Button>
+														<ConfirmButton
+															size="sm"
+															danger
+															confirmLabel={tc("hunk", "되돌리기 확인")}
+															disabled={hunkBusyIndex !== null}
+															onconfirm={() => void runHunkAction(hunkIdx, "revert", hunkObj.patch!)}
+														>
+															{tc("hunk", "되돌리기")}
+														</ConfirmButton>
+													{/if}
+												</div>
+											{/key}
+										{/if}
+									</div>
+								{/if}
 								<!-- svelte-ignore a11y_no_static_element_interactions -->
 								<div
 									class="row d-{dl.type}"
@@ -1268,6 +1356,42 @@
 		color: var(--warn);
 		background: var(--warn-soft);
 		border-bottom: 1px solid var(--border);
+	}
+	.diff-scope-bar {
+		display: flex;
+		align-items: center;
+		padding: 8px 12px;
+		border-bottom: 1px solid var(--border);
+		background: var(--bg-side);
+	}
+	.hunk-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		flex-wrap: wrap;
+		padding: 4px 12px;
+		border-top: 1px solid var(--border);
+		border-bottom: 1px solid var(--border);
+		background: var(--bg-side);
+		font-family: var(--mono);
+		font-size: var(--fs-xs);
+		line-height: 20px;
+		color: var(--text-faint);
+	}
+	.hunk-hdr {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+	.hunk-acts {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		flex: none;
+		font-family: var(--font);
 	}
 
 	/* Direct inline editor */

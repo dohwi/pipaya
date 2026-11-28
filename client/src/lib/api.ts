@@ -929,21 +929,44 @@ export class Api {
 		);
 	}
 
-	workspaceDiff(sessionId: string, path: string, signal?: AbortSignal) {
+	workspaceDiff(sessionId: string, path: string, scope?: "unstaged" | "staged", signal?: AbortSignal) {
+		const qs = new URLSearchParams({ path });
+		if (scope) qs.set("scope", scope);
 		return this.req<{
 			path: string;
 			isRepo: boolean;
+			scope?: "unstaged" | "staged";
+			hasStaged?: boolean;
+			hasUnstaged?: boolean;
+			untracked?: boolean;
 			hunks: {
 				header: string;
 				oldStart: number;
 				newStart: number;
 				lines: { type: "context" | "add" | "del" | "meta"; oldLine: number | null; newLine: number | null; text: string }[];
+				patch?: string;
 			}[];
 			additions: number;
 			deletions: number;
 			binary: boolean;
 			truncated: boolean;
-		}>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/diff?path=${encodeURIComponent(path)}`, undefined, signal);
+		}>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/diff?${qs}`, undefined, signal);
+	}
+
+	workspaceDiffHunk(
+		sessionId: string,
+		path: string,
+		action: "stage" | "unstage" | "revert",
+		patch: string,
+		scope?: "unstaged" | "staged",
+		signal?: AbortSignal,
+	) {
+		return this.req<{ ok: boolean; path: string; action: "stage" | "unstage" | "revert" }>(
+			"POST",
+			`/sessions/${encodeURIComponent(sessionId)}/workspace/diff/hunk`,
+			{ path, action, patch, ...(scope ? { scope } : {}) },
+			signal,
+		);
 	}
 
 	/**

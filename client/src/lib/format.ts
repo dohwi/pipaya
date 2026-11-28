@@ -7,6 +7,35 @@ export const compact = (n: number): string =>
       ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
       : String(n);
 
+/**
+ * Format a USD cost for display. Returns "" for 0, negative, or non-finite values so free/local/subscription
+ * models never clutter the UI with "$0.00".
+ */
+export const formatCost = (usd: number | null | undefined): string => {
+  if (usd == null || !Number.isFinite(usd) || usd <= 0) return "";
+  if (usd < 0.0001) return "<$0.0001";
+  if (usd < 0.00995) return `$${usd.toFixed(4)}`;
+  if (usd < 0.9995) return `$${usd.toFixed(3)}`;
+  if (usd >= 1000) {
+    return `$${usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  return `$${usd.toFixed(2)}`;
+};
+
+/** Rough token estimate from UTF-8 byte count (matches server's ~4 bytes/token heuristic). */
+export const estimateTokensFromBytes = (bytes: number): number => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
+  return Math.max(1, Math.round(bytes / 4));
+};
+
+/** Format byte sizes cleanly (`512 B`, `12.4 KB`, `1.2 MB`). */
+export const formatBytes = (n: number): string => {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 export const duration = (ms: number): string => {
   const safe = Math.max(0, ms);
   if (safe < 1000) return `${Math.round(safe)}ms`;

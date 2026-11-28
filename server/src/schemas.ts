@@ -182,6 +182,13 @@ export const SessionContext = Type.Object({
 		input: Type.Number({ minimum: 0 }),
 		hitRate: Type.Number({ minimum: 0, maximum: 1 }),
 	}, { description: "Live prompt-cache hit telemetry for this session (since live load)" })),
+	breakdown: Type.Optional(Type.Object({
+		systemPromptBytes: Type.Integer({ minimum: 0 }),
+		instructionsBytes: Type.Integer({ minimum: 0 }),
+		builtinToolsBytes: Type.Integer({ minimum: 0 }),
+		mcpToolsBytes: Type.Integer({ minimum: 0 }),
+		historyBytes: Type.Integer({ minimum: 0 }),
+	}, { description: "Category-level byte breakdown of what enters the model context" })),
 });
 
 export const CreateSessionBody = Type.Object({

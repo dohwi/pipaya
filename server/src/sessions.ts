@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
-import { advertisedSkills, aggregateReadFiles, buildEnvContext, buildSystemPrompt, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
+import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, measureHistoryBytes, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
@@ -443,25 +443,38 @@ export class SessionManager {
 		const skills = snapshot ? this.currentSkills(id, snapshot) : (base.skills ?? []);
 		const { instructions, warnings } = snapshot ? this.currentInstructions(snapshot) : base;
 		const cacheStats = this.live.get(id)?.cacheStats;
+		const envContext = buildEnvContext(snapshot ? snapshot.cwd : base.cwd);
+		const sysPrompt = snapshot ? snapshot.systemPrompt : base.systemPrompt;
+		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
+		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
+		const historyBytes = measureHistoryBytes(this.projectedMessages(id));
 		return {
 			...base,
 			instructions,
 			warnings,
-			skillsPrompt: skills.length ? skillsPrompt(skills) : "",
+			skillsPrompt: renderedSkillsPrompt,
 			effectiveSystemPrompt: buildSystemPrompt(
-				snapshot ? snapshot.systemPrompt : base.systemPrompt,
+				sysPrompt,
 				instructions,
 				skills,
-				buildEnvContext(snapshot ? snapshot.cwd : base.cwd),
+				envContext,
 			),
 			// baseDir is an internal read allow-list entry, not part of the API.
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: snapshot ? "applied" : "preview",
 			capturedAt: snapshot?.capturedAt ?? null,
-			toolSpecs: this.toolSpecs(base.tools, workDirOf(record), record.id),
+			toolSpecs,
 			systemPrompts: this.systemPromptList(record.provider, record.model, auth.anthropicOAuth),
 			readFiles: aggregateReadFiles(record.cwd, this.store.toolResults(id, "read")),
 			...(cacheStats && cacheStats.turns > 0 ? { cache: { ...cacheStats } } : {}),
+			breakdown: buildContextBreakdown({
+				systemPrompt: sysPrompt,
+				envContext,
+				skillsPrompt: renderedSkillsPrompt,
+				instructions,
+				toolSpecs,
+				historyBytes,
+			}),
 		};
 	}
 
@@ -471,16 +484,27 @@ export class SessionManager {
 		const tools = this.ext?.defaultTools() ?? DEFAULT_TOOLS;
 		const base = previewContext({ cwd, tools, systemPrompt: DEFAULT_SYSTEM_PROMPT } as SessionRecord, this.skills?.active(cwd), undefined);
 		const skills = base.skills ?? [];
+		const envContext = buildEnvContext(cwd);
+		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
+		const toolSpecs = this.toolSpecs(tools, cwd, "preview");
 		return {
 			...base,
-			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, buildEnvContext(cwd)),
-			skillsPrompt: skills.length ? skillsPrompt(skills) : "",
+			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext),
+			skillsPrompt: renderedSkillsPrompt,
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: "preview",
 			capturedAt: null,
-			toolSpecs: this.toolSpecs(tools, cwd, "preview"),
+			toolSpecs,
 			systemPrompts: this.systemPromptList(),
 			readFiles: [],
+			breakdown: buildContextBreakdown({
+				systemPrompt: base.systemPrompt,
+				envContext,
+				skillsPrompt: renderedSkillsPrompt,
+				instructions: base.instructions,
+				toolSpecs,
+				historyBytes: 0,
+			}),
 		};
 	}
 

@@ -176,7 +176,7 @@ describe("context API and application", () => {
 			expect((await api("GET", `/sessions/${id}/context?token=${cfg.token}`, undefined, false)).status).toBe(401);
 			expect((await api("GET", "/sessions/missing/context")).status).toBe(404);
 			const preview = (await api("GET", `/sessions/${id}/context`)).json;
-			expect(Object.keys(preview).sort()).toEqual(["cwd", "state", "capturedAt", "systemPrompt", "effectiveSystemPrompt", "instructions", "warnings", "tools", "toolSpecs", "systemPrompts", "skills", "skillsPrompt", "readFiles"].sort());
+			expect(Object.keys(preview).sort()).toEqual(["cwd", "state", "capturedAt", "systemPrompt", "effectiveSystemPrompt", "instructions", "warnings", "tools", "toolSpecs", "systemPrompts", "skills", "skillsPrompt", "readFiles", "breakdown"].sort());
 			expect(preview).toMatchObject({ cwd: f.cwd, state: "preview", capturedAt: null, systemPrompt: "Base", tools: ["read"], readFiles: [] });
 			expect(preview.instructions.at(-1)).toEqual({ path: join(f.cwd, "AGENTS.md"), scope: "cwd", content: "Preview version", bytes: 15 });
 			// Every tool the agent gets is listed as the model sees it, with why it is there.
@@ -224,7 +224,10 @@ describe("context API and application", () => {
 			await run(id, '!read {"path":"missing.txt"}');
 			expect((await api("GET", `/sessions/${id}/context`)).json.readFiles).toEqual(applied.readFiles);
 			// AGENTS.md follows the disk like skills: an edit shows at once and reaches the model on the next run.
-			const withoutCache = ({ cache: _c, ...rest }: Record<string, unknown>) => rest;
+			const withoutCache = ({ cache: _c, breakdown, ...rest }: Record<string, unknown>): Record<string, unknown> => ({
+				...rest,
+				...(breakdown && typeof breakdown === "object" ? { breakdown: { ...(breakdown as Record<string, unknown>), historyBytes: undefined } } : {}),
+			});
 			const appliedStable = withoutCache(applied);
 			expect(applied.cache).toMatchObject({ turns: 2 });
 			writeFileSync(join(f.cwd, "AGENTS.md"), "Edited version");
