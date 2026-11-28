@@ -8,6 +8,7 @@
 	import { t, tc } from "../../lib/i18n";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { saveFile } from "../../lib/save-file";
+	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
 	import { sharedMedia } from "../../lib/media-urls";
 	import { app } from "../../lib/store.svelte";
 	import { audioPlayer, disposeAudioPlayer } from "../../lib/audio-view";
@@ -100,6 +101,27 @@
 	const canEditText = $derived(
 		!isMediaKind && !!currentFileData && !currentFileData.binary && !currentFileData.truncated,
 	);
+
+
+	/** Pinch / Ctrl+wheel zoom of the picture; reset when another file is shown */
+	let picStage = $state<HTMLElement>();
+	let picImg = $state<HTMLImageElement>();
+	let picScale = $state(1);
+	let picZoom: InlineMediaZoom | undefined;
+	$effect(() => {
+		const host = picStage;
+		const target = picImg;
+		void mediaUrl;
+		picScale = 1;
+		if (!host || !target) return;
+		const z = attachInlineMediaZoom({ host, target, ignoreTarget: ".pic-zoom", onChange: (s) => (picScale = s.scale) });
+		picZoom = z;
+		return () => {
+			z.dispose();
+			if (picZoom === z) picZoom = undefined;
+			picScale = 1;
+		};
+	});
 
 	function revokeMedia() {
 		if (mediaUrl) URL.revokeObjectURL(mediaUrl);
@@ -1116,6 +1138,7 @@
 						<div class="pad"><Notice tone="danger" size="sm">{mediaError}</Notice></div>
 					{:else if kind === "image" && mediaUrl}
 						<div class="media-wrap">
+							<div class="pic-stage" bind:this={picStage}>
 							<button
 								type="button"
 								class="pic"
@@ -1123,6 +1146,7 @@
 								aria-label={t("이미지 크게 보기")}
 							>
 								<img
+									bind:this={picImg}
 									src={mediaUrl}
 									alt={fileName}
 									onload={(e) => {
@@ -1131,6 +1155,10 @@
 									}}
 								/>
 							</button>
+							{#if picScale > 1}
+								<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} title={t("맞춤")}>{Math.round(picScale * 100)}%</button>
+							{/if}
+							</div>
 						</div>
 					{:else if kind === "pdf" && mediaUrl}
 						<iframe class="pdf" src={mediaUrl} title={fileName}></iframe>
@@ -1578,6 +1606,48 @@
 		display: grid;
 		place-items: center;
 		padding: 24px;
+	}
+	.pic-stage {
+		position: relative;
+		display: block;
+		width: fit-content;
+		max-width: 100%;
+		overflow: hidden;
+		border-radius: var(--radius);
+		touch-action: pan-x pan-y; /* 1x: one finger scrolls, two fingers pinch (lib/media-zoom.ts) */
+	}
+	.pic-stage :global(img) {
+		transform-origin: center center;
+		will-change: transform;
+	}
+	.pic-stage :global(img.snap) {
+		transition: transform var(--motion-fast) var(--ease);
+	}
+	.pic-stage :global(img.zoomed) {
+		cursor: grab;
+	}
+	.pic-zoom {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		height: 28px;
+		padding: 0 8px;
+		font-size: var(--fs-xs);
+		line-height: 20px;
+		font-variant-numeric: tabular-nums;
+		color: var(--lb-ink, #fff);
+		background: var(--lb-scrim);
+		border-radius: var(--radius);
+	}
+	@media (hover: hover) {
+		.pic-zoom:hover {
+			background: var(--lb-note-bg);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.pic-stage :global(img.snap) {
+			transition: none;
+		}
 	}
 	.pic {
 		display: inline-flex;

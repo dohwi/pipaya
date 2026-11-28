@@ -358,3 +358,184 @@ describe("videoPlayer unified viewer", () => {
 		expect(w.classList.contains("idle")).toBe(false);
 	});
 });
+
+describe("videoPlayer zoom", () => {
+	let win: Window;
+	const g = globalThis as Record<string, unknown>;
+	const saved: Record<string, unknown> = {};
+	beforeEach(() => {
+		win = new Window();
+		for (const k of ["window", "document", "matchMedia", "Event"]) saved[k] = g[k];
+		g.Event = win.Event;
+		g.window = win;
+		g.document = win.document;
+		g.matchMedia = (q: string) => ({ matches: false, media: q });
+	});
+	afterEach(() => {
+		for (const k of Object.keys(saved)) g[k] = saved[k];
+		win.close();
+	});
+	const tick = () => new Promise((r) => setTimeout(r, 5));
+	const make = (opts?: VideoPlayerOptions) => {
+		const w = videoPlayer("blob:x", opts) as unknown as HTMLDivElement;
+		document.body.append(w);
+		const v = w.querySelector("video") as unknown as HTMLVideoElement;
+		return { w, v };
+	};
+	const wheel = (el: EventTarget, init: { deltaY: number; ctrlKey?: boolean }) => {
+		const e = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: init.deltaY });
+		Object.defineProperty(e, "ctrlKey", { value: !!init.ctrlKey }); // happy-dom drops the modifier flags
+		el.dispatchEvent(e as unknown as Event);
+		return e;
+	};
+	const ptr = (el: EventTarget, type: string, id: number, x: number, y: number) =>
+		el.dispatchEvent(new win.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", pointerId: id, clientX: x, clientY: y, button: 0 }) as unknown as Event);
+	const press = (init: KeyboardEventInit & { code: string }) => {
+		const e = new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+		document.body.dispatchEvent(e as unknown as Event);
+		return e;
+	};
+	const badge = (w: HTMLElement) => w.querySelector<HTMLButtonElement>(".wd-video-zoom")!;
+
+	test("inline: Ctrl+wheel zooms only the <video>, plain wheel scrolls, the badge shows and resets", () => {
+		const { w, v } = make();
+		expect(badge(w).hidden).toBe(true);
+		expect(wheel(v, { deltaY: -100 }).defaultPrevented).toBe(false);
+		expect(wheel(v, { deltaY: -100, ctrlKey: true }).defaultPrevented).toBe(true);
+		expect(v.style.transform).toContain("scale(");
+		expect(w.querySelector<HTMLElement>(".wd-video-bar")!.style.transform).toBe("");
+		expect(badge(w).hidden).toBe(false);
+		expect(badge(w).textContent).toMatch(/^\d+%$/);
+		badge(w).click();
+		expect(v.style.transform).toBe("");
+		expect(badge(w).hidden).toBe(true);
+		disposeVideoPlayer(w);
+	});
+
+	test("a pan after a pinch swallows the click that follows; a tap still toggles", async () => {
+		const { w, v } = make();
+		let clicks = 0;
+		v.addEventListener("click", () => clicks++);
+		ptr(v, "pointerdown", 1, 100, 100);
+		ptr(v, "pointerdown", 2, 150, 100);
+		ptr(v, "pointermove", 2, 250, 100);
+		ptr(v, "pointerup", 1, 100, 100);
+		ptr(v, "pointerup", 2, 250, 100);
+		v.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event);
+		expect(clicks).toBe(0);
+		await tick();
+		v.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event);
+		expect(clicks).toBe(1);
+		disposeVideoPlayer(w);
+	});
+
+	test("controls in the bar do not start a gesture", () => {
+		const { w } = make();
+		const play = w.querySelector(".wd-video-play")!;
+		ptr(play, "pointerdown", 1, 0, 0);
+		ptr(play, "pointerdown", 2, 10, 0);
+		ptr(play, "pointermove", 2, 90, 0);
+		expect(badge(w).hidden).toBe(true);
+		disposeVideoPlayer(w);
+	});
+
+	test("standalone .open: plain wheel zooms, +/-/0 keys, zoom resets on close", () => {
+		const { w, v } = make();
+		w.querySelector<HTMLButtonElement>(".wd-video-full")!.click();
+		expect(wheel(v, { deltaY: -100 }).defaultPrevented).toBe(true);
+		expect(v.style.transform).toContain("scale(");
+		badge(w).click();
+		press({ code: "Equal", key: "+" });
+		const a = Number(/scale\(([\d.]+)\)/.exec(v.style.transform)?.[1]);
+		expect(a).toBeGreaterThan(1);
+		press({ code: "Equal", key: "=" });
+		const b = Number(/scale\(([\d.]+)\)/.exec(v.style.transform)?.[1]);
+		expect(b).toBeGreaterThan(a);
+		press({ code: "Minus", key: "-" });
+		expect(Number(/scale\(([\d.]+)\)/.exec(v.style.transform)?.[1])).toBeCloseTo(a, 5);
+		press({ code: "Digit0", key: "0" });
+		expect(v.style.transform).toBe("");
+		press({ code: "Equal", key: "+" });
+		expect(v.style.transform).toContain("scale(");
+		closeVideoView(w);
+		expect(v.style.transform).toBe("");
+		disposeVideoPlayer(w);
+	});
+
+	test("expanding to a host viewer resets the zoom first; lightbox mode has no inline zoom", () => {
+		let seen = "";
+		const { w, v } = make({ onExpand: () => (seen = v.style.transform) });
+		wheel(v, { deltaY: -100, ctrlKey: true });
+		w.querySelector<HTMLButtonElement>(".wd-video-full")!.click();
+		expect(seen).toBe("");
+		const lb = make({ mode: "lightbox" });
+		expect(lb.w.querySelector(".wd-video-zoom")).toBeNull();
+		expect(wheel(lb.v, { deltaY: -100, ctrlKey: true }).defaultPrevented).toBe(false);
+		disposeVideoPlayer(lb.w);
+		disposeVideoPlayer(w);
+	});
+
+	const pressOn = (init: KeyboardEventInit & { code: string }, el: EventTarget) => {
+		const e = new win.KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+		el.dispatchEvent(e as unknown as Event);
+		return e;
+	};
+	const scaleOf = (v: HTMLElement) => Number(/scale\(([\d.]+)\)/.exec(v.style.transform)?.[1] ?? 1);
+
+	test("zoomed: dblclick resets the zoom instead of toggling fullscreen; at 1x it still expands", () => {
+		let expands = 0;
+		const { w, v } = make({ onExpand: () => expands++ });
+		wheel(v, { deltaY: -100, ctrlKey: true });
+		expect(scaleOf(v)).toBeGreaterThan(1);
+		v.dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true, cancelable: true }) as unknown as Event);
+		expect(v.style.transform).toBe("");
+		expect(expands).toBe(0);
+		v.dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true, cancelable: true }) as unknown as Event);
+		expect(expands).toBe(1);
+		disposeVideoPlayer(w);
+	});
+
+	test("standalone .open: Ctrl/Cmd + +/-/0 zoom the video and are prevented", () => {
+		const { w, v } = make();
+		w.querySelector<HTMLButtonElement>(".wd-video-full")!.click();
+		const plus = press({ code: "Equal", key: "+", ctrlKey: true });
+		expect(plus.defaultPrevented).toBe(true);
+		const a = scaleOf(v);
+		expect(a).toBeGreaterThan(1);
+		press({ code: "Equal", key: "=", metaKey: true });
+		expect(scaleOf(v)).toBeGreaterThan(a);
+		const minus = press({ code: "Minus", key: "-", ctrlKey: true });
+		expect(minus.defaultPrevented).toBe(true);
+		expect(scaleOf(v)).toBeCloseTo(a, 5);
+		press({ code: "Digit0", key: "0", ctrlKey: true });
+		expect(v.style.transform).toBe("");
+		closeVideoView(w);
+		disposeVideoPlayer(w);
+	});
+
+	test("standalone .open: zoom keys are ignored inside an input or textarea", () => {
+		const { w, v } = make();
+		w.querySelector<HTMLButtonElement>(".wd-video-full")!.click();
+		for (const tag of ["input", "textarea"]) {
+			const el = document.createElement(tag);
+			if (el instanceof win.HTMLInputElement) el.type = "text";
+			document.body.append(el);
+			for (const init of [{ code: "Equal", key: "+" }, { code: "Equal", key: "+", ctrlKey: true }]) {
+				const e = pressOn(init, el);
+				expect(e.defaultPrevented).toBe(false);
+			}
+			el.remove();
+		}
+		expect(v.style.transform).toBe("");
+		closeVideoView(w);
+		disposeVideoPlayer(w);
+	});
+
+	test("dispose removes the gesture listeners and the zoom", () => {
+		const { w, v } = make();
+		wheel(v, { deltaY: -100, ctrlKey: true });
+		disposeVideoPlayer(w);
+		expect(v.style.transform).toBe("");
+		expect(wheel(v, { deltaY: -100, ctrlKey: true }).defaultPrevented).toBe(false);
+	});
+});

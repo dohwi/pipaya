@@ -11,6 +11,7 @@
 	import Markdown from "./Markdown.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import { saveFile } from "../../lib/save-file";
+	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
 	import { sharedMedia } from "../../lib/media-urls";
 	import { audioPlayer, disposeAudioPlayer } from "../../lib/audio-view";
 	import { applyVideoState, disposeVideoPlayer, isVideoFullscreen, readVideoState, videoPlayer } from "../../lib/video-view";
@@ -162,6 +163,27 @@
 		return () => ctl.abort();
 	});
 
+
+	/** Pinch / Ctrl+wheel zoom of the picture; reset when another file is shown */
+	let picStage = $state<HTMLElement>();
+	let picImg = $state<HTMLImageElement>();
+	let picScale = $state(1);
+	let picZoom: InlineMediaZoom | undefined;
+	$effect(() => {
+		const host = picStage;
+		const target = picImg;
+		void url;
+		picScale = 1;
+		if (!host || !target) return;
+		const z = attachInlineMediaZoom({ host, target, ignoreTarget: ".pic-zoom", onChange: (s) => (picScale = s.scale) });
+		picZoom = z;
+		return () => {
+			z.dispose();
+			if (picZoom === z) picZoom = undefined;
+			picScale = 1;
+		};
+	});
+
 	/** the viewer opens on the preview and swaps in the full-resolution file; its save writes the original under the file's name */
 	function openViewer() {
 		const target = open;
@@ -290,9 +312,14 @@
 			{:else if failed}
 				<div class="note">{failed}</div>
 			{:else if kind === "image" && url}
-				<button type="button" class="pic" onclick={() => openViewer()} aria-label={t("이미지 크게 보기")}>
-					<img src={url} alt={open.file.name} />
-				</button>
+<div class="pic-stage" bind:this={picStage}>
+					<button type="button" class="pic" onclick={() => openViewer()} aria-label={t("이미지 크게 보기")}>
+						<img bind:this={picImg} src={url} alt={open.file.name} />
+					</button>
+					{#if picScale > 1}
+						<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} title={t("맞춤")}>{Math.round(picScale * 100)}%</button>
+					{/if}
+				</div>
 			{:else if kind === "pdf" && url}
 				<iframe class="pdf" src={url} title={open.file.name}></iframe>
 			{:else if (kind === "audio" || kind === "video") && mediaFailed}
@@ -385,6 +412,49 @@
 	.ltxt {
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
+	}
+	.pic-stage {
+		position: relative;
+		display: block;
+		width: fit-content;
+		max-width: 100%;
+		margin: 0 auto;
+		overflow: hidden;
+		border-radius: var(--radius);
+		touch-action: pan-x pan-y; /* 1x: one finger scrolls, two fingers pinch (lib/media-zoom.ts) */
+	}
+	.pic-stage :global(img) {
+		transform-origin: center center;
+		will-change: transform;
+	}
+	.pic-stage :global(img.snap) {
+		transition: transform var(--motion-fast) var(--ease);
+	}
+	.pic-stage :global(img.zoomed) {
+		cursor: grab;
+	}
+	.pic-zoom {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		height: 28px;
+		padding: 0 8px;
+		font-size: var(--fs-xs);
+		line-height: 20px;
+		font-variant-numeric: tabular-nums;
+		color: var(--lb-ink, #fff);
+		background: var(--lb-scrim);
+		border-radius: var(--radius);
+	}
+	@media (hover: hover) {
+		.pic-zoom:hover {
+			background: var(--lb-note-bg);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.pic-stage :global(img.snap) {
+			transition: none;
+		}
 	}
 	.pic {
 		display: block;

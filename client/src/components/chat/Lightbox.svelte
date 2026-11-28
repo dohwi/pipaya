@@ -11,7 +11,20 @@
 	import { copyFile, copyImage, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { controlVideoPlayer, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
 	import { errorText } from "../../lib/api";
-	import { onDestroy } from "svelte";
+	import { onDestroy, untrack } from "svelte";
+	import {
+		MEDIA_ZOOM_MAX,
+		MEDIA_ZOOM_MIN,
+		clampZoomPan,
+		isTrackpadPan,
+		panBy,
+		pinchStep,
+		wheelPixels,
+		wheelZoomFactor,
+		zoomAtPoint,
+		type Point,
+		type ZoomBounds,
+	} from "../../lib/media-zoom";
 	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
 	import { released } from "../../lib/pointer";
 	import { isDesktopTauri } from "../../lib/tauri";
@@ -227,8 +240,9 @@
 		};
 	});
 
-	const MIN = 1;
-	const MAX = 8;
+	const MIN = MEDIA_ZOOM_MIN;
+	const MAX = MEDIA_ZOOM_MAX;
+	const STEP = 1.4;
 	let scale = $state(1);
 	let x = $state(0);
 	let y = $state(0);
@@ -236,50 +250,103 @@
 	let moved = false;
 	let from = { x: 0, y: 0, px: 0, py: 0 };
 	/** Active pointers, for two-finger pinch */
-	const pts = new Map<number, { x: number; y: number }>();
+	const pts = new Map<number, Point>();
 	let pinch = 0;
+	let pinchMid: Point = { x: 0, y: 0 };
 	let pic = $state<HTMLImageElement | null>(null);
+	let stageEl = $state<HTMLElement | undefined>();
+
+	// a new slide starts at fit size
+	$effect(() => {
+		void img;
+		void set?.index;
+		untrack(reset);
+	});
+	// the video moves inside its player (the bar stays at 1x and usable); the picture is styled in the markup
+	$effect(() => {
+		const w = activeVideoWrap;
+		const v = w?.querySelector<HTMLElement>("video");
+		if (!v) return;
+		v.style.transform = scale > 1 ? `translate(${x}px, ${y}px) scale(${scale})` : "";
+		v.classList.toggle("zoomed", scale > 1);
+		v.classList.toggle("snap", !dragging);
+		w?.classList.toggle("zoom-dragging", dragging);
+		w?.classList.toggle("zoomed", scale > 1);
+	});
+	// the viewer changed size (window, fullscreen): keep the pan inside the new bounds
+	$effect(() => {
+		void fullscreen;
+		const els = [activeVideoWrap, stageEl].filter((el): el is HTMLElement => !!el);
+		if (typeof ResizeObserver !== "function") return;
+		const ro = new ResizeObserver(() => reclamp());
+		for (const el of els) ro.observe(el);
+		const video = activeVideoWrap?.querySelector("video");
+		if (video) ro.observe(video);
+		if (pic) ro.observe(pic);
+		return () => ro.disconnect();
+	});
 
 	function reset() {
+		lastTap = null;
 		scale = 1;
 		x = 0;
 		y = 0;
 	}
 
-	function zoomTo(next: number, cx = 0, cy = 0) {
-		next = Math.min(MAX, Math.max(MIN, next));
-		// keep the point under the cursor fixed while the scale changes
-		const k = next / scale;
-		x = cx - (cx - x) * k;
-		y = cy - (cy - y) * k;
-		scale = next;
-		if (scale === 1) {
-			x = 0;
-			y = 0;
+	/** Sizes the pan is kept within: the picture against the stage, the <video> against its player. */
+	function zoomBounds(): ZoomBounds | undefined {
+		if (isVideo) {
+			const v = activeVideoWrap?.querySelector("video");
+			if (!activeVideoWrap || !v) return undefined;
+			return { contentW: v.offsetWidth, contentH: v.offsetHeight, viewW: activeVideoWrap.clientWidth, viewH: activeVideoWrap.clientHeight };
 		}
+		if (!pic || !stageEl) return undefined;
+		return { contentW: pic.offsetWidth, contentH: pic.offsetHeight, viewW: stageEl.clientWidth, viewH: stageEl.clientHeight };
 	}
 
-	/** Pointer position relative to the centre of the stage */
+	function apply(next: { scale: number; x: number; y: number }) {
+		scale = next.scale;
+		x = next.x;
+		y = next.y;
+	}
+
+	function zoomTo(next: number, cx = 0, cy = 0) {
+		apply(zoomAtPoint({ scale, x, y }, next, cx, cy, zoomBounds()));
+	}
+
+	function reclamp() {
+		if (scale > 1) apply(clampZoomPan({ scale, x, y }, zoomBounds()));
+	}
+
+	/** Position relative to the centre of the element */
 	function rel(e: { clientX: number; clientY: number }, el: HTMLElement) {
 		const r = el.getBoundingClientRect();
 		return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 };
 	}
+	const zoomHost = () => (isVideo ? activeVideoWrap : stageEl) ?? stageEl;
+	const mid = (): Point => {
+		const [a, b] = [...pts.values()];
+		return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+	};
+	const relPoint = (p: Point): Point => {
+		const host = zoomHost();
+		return host ? rel({ clientX: p.x, clientY: p.y }, host) : { x: 0, y: 0 };
+	};
 
 	function onwheel(e: WheelEvent) {
-		if (isVideo) return;
+		const mod = e.ctrlKey || e.metaKey;
+		// the player's own bar: a plain wheel there is not a zoom
+		if (isVideo && !mod && onVideoBar(e)) return;
 		e.preventDefault();
-		const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines / pages -> pixels
-		const dx = e.deltaX * unit;
-		const dy = e.deltaY * unit;
-		if (!e.ctrlKey && scale > 1 && (e.deltaX !== 0 || Math.abs(dy) < 40)) {
+		const { dx, dy } = wheelPixels(e);
+		if (!mod && scale > 1 && isTrackpadPan({ deltaX: dx, deltaY: dy, deltaMode: 0 })) {
 			// two-finger trackpad scroll while zoomed in: pan the picture
-			x -= dx;
-			y -= dy;
+			apply(panBy({ scale, x, y }, -dx, -dy, zoomBounds()));
 			return;
 		}
-		const p = rel(e, e.currentTarget as HTMLElement);
-		// a trackpad pinch arrives as ctrl+wheel with small deltas: it needs a much larger factor than a mouse wheel
-		zoomTo(scale * Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0022)), p.x, p.y);
+		const host = zoomHost();
+		const p = host ? rel(e, host) : { x: 0, y: 0 };
+		zoomTo(scale * wheelZoomFactor({ deltaY: dy, ctrlKey: e.ctrlKey, metaKey: e.metaKey }), p.x, p.y);
 	}
 
 	/** Long press on the picture (touch) copies it */
@@ -293,12 +360,47 @@
 	const onVideoWrap = (e: Event) => !!(e.target as Element | null)?.closest?.(".wd-video-wrap, button, input");
 	let videoSwipe: { id: number; x: number; y: number } | null = null;
 
+	const capture = (id: number) => {
+		try {
+			stageEl?.setPointerCapture(id);
+		} catch {
+			/* pointer already gone */
+		}
+	};
+	/** a pan, pinch or swipe on the video just ended: the click that follows must not toggle play or close the viewer */
+	let suppressClick = false;
+	let suppressTimer: ReturnType<typeof setTimeout> | undefined;
+	/** last touch tap on the picture, for double-tap zoom (`touch-action: none` hides the native dblclick on phones) */
+	let lastTap: { t: number; x: number; y: number } | null = null;
+	let touchDblAt = -1e9;
+	const DBL_MS = 300;
+	const DBL_PX = 24;
+
 	function ondown(e: PointerEvent) {
+		if (e.pointerType === "mouse" && e.button !== 0) return;
+		clearTimeout(suppressTimer);
 		if (isVideo) {
 			// the player owns its own controls; backdrop taps close, and horizontal swipes outside the bar step slides
 			downOnBackdrop = !onVideoWrap(e);
-			moved = false;
-			videoSwipe = many && !onVideoBar(e) ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
+			if (pts.size === 0) {
+				moved = false;
+				pinched = false;
+				suppressClick = false;
+			}
+			videoSwipe = null;
+			if (onVideoBar(e)) return;
+			pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+			if (pts.size === 2) {
+				pinch = dist();
+				pinchMid = relPoint(mid());
+				pinched = true;
+				moved = true;
+				dragging = true;
+				for (const id of pts.keys()) capture(id);
+			} else if (pts.size === 1) {
+				from = { x: e.clientX, y: e.clientY, px: x, py: y };
+				if (many && scale === 1) videoSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+			}
 			return;
 		}
 		touched = e.pointerType === "touch";
@@ -307,22 +409,26 @@
 			holdTimer = setTimeout(() => {
 				if (moved || pts.size !== 1) return;
 				moved = true; // the release after a long press is not a tap
+				holdFired = true;
 				navigator.vibrate?.(15);
 				void copy();
 			}, HOLD);
 		}
+		if (pts.size === 0) holdFired = false;
 		downOnBackdrop = !overPicture(e);
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 		pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		moved = false;
 		if (pts.size === 2) {
 			pinch = dist();
+			pinchMid = relPoint(mid());
 			pinched = true;
 		} else from = { x: e.clientX, y: e.clientY, px: x, py: y };
 		// at fit size the picture follows the finger when there are others to swipe to
 		dragging = scale > 1 || many;
 	}
 
+	let holdFired = false;
 	/** A second finger touched during this gesture: it is a pinch, never a swipe. */
 	let pinched = false;
 	const SWIPE = 50;
@@ -332,10 +438,40 @@
 		return Math.hypot(a.x - b.x, a.y - b.y);
 	};
 
+	/** Two fingers: zoom around their midpoint while the midpoint itself pans. */
+	function pinchMove() {
+		const d = dist();
+		const m = relPoint(mid());
+		apply(pinchStep({ scale, x, y }, pinchMid, m, pinch, d, zoomBounds()));
+		pinch = d;
+		pinchMid = m;
+		moved = true;
+	}
+
 	function onmove(e: PointerEvent) {
 		if (isVideo) {
-			if (videoSwipe && videoSwipe.id === e.pointerId) {
-				if (Math.hypot(e.clientX - videoSwipe.x, e.clientY - videoSwipe.y) > 8) moved = true;
+			if (pts.has(e.pointerId)) {
+				if (released(e)) return onup(e);
+				pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+				if (pts.size >= 2) return pinchMove();
+				if (scale > 1) {
+					const dx = e.clientX - from.x;
+					const dy = e.clientY - from.y;
+					if (!moved) {
+						if (Math.hypot(dx, dy) <= 3) return;
+						moved = true;
+						dragging = true;
+						capture(e.pointerId);
+					}
+					apply(clampZoomPan({ scale, x: from.px + dx, y: from.py + dy }, zoomBounds()));
+					return;
+				}
+			}
+			if (videoSwipe && videoSwipe.id === e.pointerId && !moved) {
+				if (Math.hypot(e.clientX - videoSwipe.x, e.clientY - videoSwipe.y) > 8) {
+					moved = true;
+					capture(e.pointerId);
+				}
 			}
 			return;
 		}
@@ -343,15 +479,11 @@
 		if (released(e)) return onup(e); // let go where no pointerup reached us: the picture stops following the pointer
 		if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > 8 || pts.size > 1) cancelHold();
 		pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-		if (pts.size === 2) {
-			const d = dist();
-			if (pinch) zoomTo(scale * (d / pinch));
-			pinch = d;
-			moved = true;
+		if (pts.size >= 2) {
+			pinchMove();
 		} else if (scale > 1) {
 			if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > 3) moved = true;
-			x = from.px + (e.clientX - from.x);
-			y = from.py + (e.clientY - from.y);
+			apply(clampZoomPan({ scale, x: from.px + (e.clientX - from.x), y: from.py + (e.clientY - from.y) }, zoomBounds()));
 		} else if (many && !pinched) {
 			// at fit size the picture follows the finger sideways
 			const dx = e.clientX - from.x;
@@ -362,28 +494,57 @@
 
 	function onup(e: PointerEvent) {
 		if (isVideo) {
+			const had = pts.delete(e.pointerId);
 			if (videoSwipe && videoSwipe.id === e.pointerId) {
 				const dx = e.clientX - videoSwipe.x;
 				const dy = e.clientY - videoSwipe.y;
 				videoSwipe = null;
-				if (e.type === "pointerup" && many && Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) {
+				if (e.type === "pointerup" && many && scale === 1 && !pinched && Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) {
 					moved = true;
 					step(dx < 0 ? 1 : -1);
 				}
 			}
+			if (!had) return;
+			if (pts.size >= 2) {
+				pinch = dist();
+				pinchMid = relPoint(mid());
+			} else if (pts.size === 1) {
+				const [p] = [...pts.values()];
+				from = { x: p.x, y: p.y, px: x, py: y };
+				pinch = 0;
+			} else pinch = 0;
+			if (pts.size === 0) {
+				dragging = false;
+				if (moved || pinched) {
+					suppressClick = true;
+					clearTimeout(suppressTimer);
+					suppressTimer = setTimeout(() => (suppressClick = false), 0);
+				}
+				pinched = false;
+			}
 			return;
 		}
 		const swipe = pts.size === 1 && !pinched && scale === 1 && many;
+		const tap = e.type === "pointerup" && pts.size === 1 && !pinched && !moved && !holdFired && e.pointerType === "touch";
 		cancelHold();
 		pts.delete(e.pointerId);
-		pinch = 0;
-		dragging = false;
+		pinch = pts.size >= 2 ? dist() : 0;
+		if (pts.size >= 2) pinchMid = relPoint(mid());
+		dragging = pts.size >= 2;
 		if (swipe) {
 			const dx = e.clientX - from.x;
 			const dy = e.clientY - from.y;
 			if (e.type === "pointerup" && Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
 			else x = 0;
 		}
+		if (tap && overPicture(e)) {
+			const now = performance.now();
+			if (lastTap && now - lastTap.t < DBL_MS && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= DBL_PX) {
+				lastTap = null;
+				touchDblAt = now;
+				toggleZoomAt(e);
+			} else lastTap = { t: now, x: e.clientX, y: e.clientY };
+		} else if (e.type === "pointerup" && (moved || pinched || pts.size > 0)) lastTap = null;
 		if (pts.size === 0) pinched = false;
 		if (pts.size === 1) {
 			const [p] = [...pts.values()];
@@ -391,12 +552,36 @@
 		}
 	}
 
+	function toggleZoomAt(e: { clientX: number; clientY: number }) {
+		if (scale > 1) reset();
+		else {
+			const p = stageEl ? rel(e, stageEl) : { x: 0, y: 0 };
+			zoomTo(2.5, p.x, p.y);
+		}
+	}
+
+	/** Capture phase on the stage: a zoomed video resets on dblclick instead of toggling fullscreen */
+	function ondblcapture(e: MouseEvent) {
+		if (!isVideo || scale <= 1 || onVideoBar(e)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		reset();
+	}
+
+	/** Capture phase on the stage: the click after a pan / pinch / swipe on the video is not a tap */
+	function onclickcap(e: MouseEvent) {
+		if (!isVideo || !suppressClick) return;
+		suppressClick = false;
+		downOnBackdrop = false;
+		e.preventDefault();
+		e.stopPropagation();
+	}
+
 	/** Double-click or double-tap: fit <-> 2.5x at that spot */
 	function ondbl(e: MouseEvent) {
 		if (isVideo) return;
-		const p = rel(e, e.currentTarget as HTMLElement);
-		if (scale > 1) reset();
-		else zoomTo(2.5, p.x, p.y);
+		if (performance.now() - touchDblAt < 600) return; // the touch double-tap already handled this one
+		toggleZoomAt(e);
 	}
 
 	/** Where the last press started: a click only closes when it started and ended on the empty backdrop. */
@@ -483,6 +668,7 @@
 	onDestroy(() => {
 		destroyed = true;
 		clearTimeout(noteTimer);
+		clearTimeout(suppressTimer);
 		clearTimeout(imageIdleTimer);
 		cancelHold();
 		void exitFullscreen();
@@ -552,6 +738,15 @@
 		const textInput = (tag === "INPUT" && !range) || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target?.isContentEditable);
 		if (textInput) return;
 		const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) {
+			// Ctrl/Cmd +/-/0 would zoom the whole page: it zooms the media instead
+			e.preventDefault();
+			e.stopPropagation();
+			if (e.key === "0") reset();
+			else zoomTo(e.key === "-" ? scale / STEP : scale * STEP);
+			wakeChrome();
+			return;
+		}
 		if (plain && e.code === "KeyF") {
 			if (!e.repeat) toggleFullscreen();
 			e.preventDefault();
@@ -578,13 +773,15 @@
 				return;
 			}
 		}
+		if (!plain) return; // Alt+Arrow (history) and other chords are not ours
 		if (range && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
 		if (e.key === "ArrowLeft") step(-1);
 		else if (e.key === "ArrowRight") step(1);
-		else if (!isVideo && (e.key === "+" || e.key === "=")) zoomTo(scale * 1.4);
-		else if (!isVideo && e.key === "-") zoomTo(scale / 1.4);
-		else if (!isVideo && e.key === "0") reset();
+		else if (e.key === "+" || e.key === "=") zoomTo(scale * STEP);
+		else if (e.key === "-") zoomTo(scale / STEP);
+		else if (e.key === "0") reset();
 		else return;
+		e.preventDefault();
 		wakeChrome();
 		e.stopPropagation();
 	}
@@ -606,6 +803,9 @@
 			class:pan={scale > 1}
 			class:dragging
 			class:video={isVideo}
+			bind:this={stageEl}
+			onclickcapture={onclickcap}
+			ondblclickcapture={ondblcapture}
 			onclick={onbackdrop}
 			onwheel={onwheel}
 			onpointerdown={ondown}
@@ -644,11 +844,9 @@
 			{#if many}<span class="count mono">{set.index + 1} / {set.images.length}</span>{/if}
 			{#if img.name}<span class="fname" title={img.name}>{img.name}</span>{/if}
 			<span class="grow"></span>
-			{#if !isVideo}
-				<button class="ctl tap" onclick={() => zoomTo(scale / 1.4)} disabled={scale <= MIN} aria-label={t("축소")} title={t("축소") + " (-)"}>−</button>
-				<button class="ctl tap pct mono" onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
-				<button class="ctl tap" onclick={() => zoomTo(scale * 1.4)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
-			{/if}
+			<button class="ctl tap" onclick={() => zoomTo(scale / STEP)} disabled={scale <= MIN} aria-label={t("축소")} title={t("축소") + " (-)"}>−</button>
+			<button class="ctl tap pct mono" onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
+			<button class="ctl tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
 			{#if !isVideo || supportsFileClipboard()}
 				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={(isVideo ? t("파일 복사") : t("이미지 복사")) + " (Ctrl+C)"}>
 					<Icon name="copy" />
