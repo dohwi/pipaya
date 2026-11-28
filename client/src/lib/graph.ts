@@ -54,6 +54,8 @@ export interface GraphServer {
 	providerName?: (id: string) => string;
 	/** Endpoint details for a provider id on this server, so matching endpoints merge across servers. */
 	endpoint?: (id: string) => GraphEndpoint | undefined;
+	/** Optional peer groups on this server (`name` and member session ids), shown on cards and focus highlights. */
+	groups?: { name: string; members: string[] }[];
 }
 
 export type CardKind = "server" | "provider" | "model" | "session" | "subagent";
@@ -140,6 +142,8 @@ export interface Card {
 	session?: Session;
 	activity?: Activity;
 	queued?: number;
+	/** Peer group name when this session belongs to a group on its server. */
+	group?: string;
 	/** The model a subagent card's calls ran on. */
 	model?: RoleModel;
 	running?: number;
@@ -167,8 +171,10 @@ export interface Edge {
 	to: string;
 	/** Calls along a delegate edge. */
 	weight: number;
-	/** Work flows along it now. */
+	/** Compute work actively flows along it now (`working` or a running delegate). */
 	live: boolean;
+	/** Waiting on the user (`asking`) without active compute flowing along this tree path. */
+	held?: boolean;
 }
 
 /** Kept on `Graph` for callers; servers now cluster together without horizontal divider bands. */
@@ -208,6 +214,7 @@ const BUS_GAP = 24;
 
 /** The app's urgency order for chats in one column: the ones that want the user first, then by last activity. */
 const RANK: Record<Activity, number> = { asking: 0, failed: 1, working: 2, done: 3, idle: 4 };
+export const isWorking = (a: Activity | undefined) => a === "working";
 export const isLive = (a: Activity | undefined) => a === "working" || a === "asking";
 
 /** `provider/model` → model id (what a card shows; the provider is the column to its left). */
@@ -232,6 +239,8 @@ export interface LayoutOpts {
 	lanes?: number;
 	/** The widest a measured card may make its column (default `CARD_W_MAX`; `fitGraph` lowers it so the graph fits the view). */
 	maxW?: number;
+	/** When true, keep only active (`working`/`asking`/running-delegate) sessions plus their open spawn parents and ancestors. */
+	activeOnly?: boolean;
 }
 
 export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph {
@@ -249,15 +258,46 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 	const serverOpenCounts = new Map<string, number>();
 	const serverOnline = new Map(servers.map((v) => [v.id, v.online]));
 
+	const activeServers: GraphServer[] = [];
 	for (const v of servers) {
 		const vid = `v:${v.id}`;
 		const nameOf = (provider: string, id: string) => v.modelName?.(provider, id) || id;
+		const allOpen = v.sessions.filter((s) => !s.closed);
+		let open = allOpen;
+		if (opts.activeOnly) {
+			const openById = new Map(allOpen.map((s) => [s.id, s]));
+			const keep = new Set<string>();
+			for (const s of allOpen) {
+				if (isLive(v.activity(s.id))) keep.add(s.id);
+			}
+			for (const r of v.runs ?? []) {
+				if (r.running && openById.has(r.sessionId)) keep.add(r.sessionId);
+			}
+			for (const id of [...keep]) {
+				let cur = openById.get(id)?.parentId;
+				const seen = new Set<string>([id]);
+				while (cur && openById.has(cur) && !seen.has(cur)) {
+					seen.add(cur);
+					keep.add(cur);
+					cur = openById.get(cur)?.parentId;
+				}
+			}
+			open = allOpen.filter((s) => keep.has(s.id));
+			if (!open.length) continue;
+		}
+		activeServers.push(v);
 		add({ id: vid, kind: "server", server: v.id, label: v.name, count: 0, parent: null, w: CARD_W.server, h: CARD_H, host: v.host, online: v.online });
-		const open = v.sessions.filter((s) => !s.closed);
 		serverOpenCounts.set(vid, open.length);
 		const ids = new Set(open.map((s) => s.id));
 		const byId = new Map(open.map((s) => [s.id, s]));
 		const sessionEpKey = new Map<string, string>();
+		const groupBySession = new Map<string, string>();
+		for (const g of v.groups ?? []) {
+			if (!g.name) continue;
+			for (const m of g.members) {
+				if (!groupBySession.has(m)) groupBySession.set(m, g.name);
+			}
+		}
 
 		for (const s of open) {
 			const ep = v.endpoint?.(s.provider);
@@ -328,6 +368,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 			}
 
 			const activity = v.activity(s.id);
+			const group = groupBySession.get(s.id);
 			add({
 				id: `s:${v.id}/${s.id}`,
 				kind: "session",
@@ -340,6 +381,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 				session: s,
 				activity,
 				queued: v.queued(s.id),
+				...(group ? { group } : {}),
 			});
 		}
 		// every open session hangs under its own model card (so model counts, live paths and detail lists stay accurate);
@@ -399,7 +441,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 		c.calls!.sort((a, b) => b.at - a.at);
 		if (c.running) c.h = CARD_H_LIVE;
 	}
-	return layout(cards, servers, [...serverProviderPairs.values()], serverOpenCounts, spawnEdges, [...delegateEdges.values()], opts);
+	return layout(cards, activeServers, [...serverProviderPairs.values()], serverOpenCounts, spawnEdges, [...delegateEdges.values()], opts);
 }
 
 function layout(
@@ -622,17 +664,36 @@ function layout(
 		const ys = edges.map((e) => get(e.from).y);
 		const liveYs = edges.filter((e) => e.live).map((e) => get(e.from).y);
 		const live = g.some((r) => r.running! > 0);
+		const cardMeanY = new Map<string, number>();
+		for (const r of g) {
+			const cys = (delegatesByTo.get(r.id) ?? []).map((e) => get(e.from).y);
+			cardMeanY.set(r.id, cys.length ? cys.reduce((a, b) => a + b, 0) / cys.length : 0);
+		}
+		const sortedCards = g.sort((a, b) => {
+			const aRun = Number((a.running ?? 0) > 0);
+			const bRun = Number((b.running ?? 0) > 0);
+			if (aRun !== bRun) return bRun - aRun;
+			if (live && aRun) return b.last! - a.last! || a.id.localeCompare(b.id);
+			return cardMeanY.get(a.id)! - cardMeanY.get(b.id)! || b.last! - a.last! || a.id.localeCompare(b.id);
+		});
 		return {
-			cards: g.sort((a, b) => b.last! - a.last! || a.id.localeCompare(b.id)),
+			cards: sortedCards,
 			live,
 			topY: Math.min(...(liveYs.length ? liveYs : ys)),
 			meanY: ys.reduce((a, b) => a + b, 0) / ys.length,
 		};
 	});
-	runs.sort((a, b) => Number(b.live) - Number(a.live) || a.topY - b.topY || a.meanY - b.meanY || a.cards[0]!.server.localeCompare(b.cards[0]!.server) || a.cards[0]!.label.localeCompare(b.cards[0]!.label));
+	// Live role groups stay at the top spine by earliest caller (`topY`); idle groups sort by barycenter (`meanY`) to reduce crossings.
+	runs.sort((a, b) => {
+		if (a.live !== b.live) return Number(b.live) - Number(a.live);
+		return (a.live ? a.topY - b.topY || a.meanY - b.meanY : a.meanY - b.meanY || a.topY - b.topY)
+			|| a.cards[0]!.server.localeCompare(b.cards[0]!.server)
+			|| a.cards[0]!.label.localeCompare(b.cards[0]!.label);
+	});
 	let below = 0;
 	for (const g of runs) {
-		let y = Math.max(below, g.topY - g.cards[0]!.h / 2);
+		const groupH = g.cards.reduce((sum, r) => sum + r.h, 0) + ROW_GAP * Math.max(0, g.cards.length - 1);
+		let y = g.live ? Math.max(below, g.topY - g.cards[0]!.h / 2) : Math.max(0, below, g.meanY - groupH / 2);
 		for (const r of g.cards) { r.y = y + r.h / 2; y += r.h + ROW_GAP; }
 		below = y;
 	}
@@ -677,43 +738,70 @@ function layout(
 		if (pin) { c.x = pin.x; c.y = pin.y; c.bus = undefined; } // moved by hand: a plain line to wherever it is
 	}
 
-	// live: a working chat, every card above it in the tree, and each server with a live chat (and its own server→provider lines)
+	// live: actively computing (`working`) chats, their ancestor models/providers/servers;
+	// held: paths leading only to `asking` chats (waiting for user input — calm solid line, no green sparks).
 	const liveTree = (id: string): boolean => {
 		const c = get(id);
-		let on = c.kind === "session" && isLive(c.activity);
+		let on = c.kind === "session" && isWorking(c.activity);
 		for (const k of c.children) on = liveTree(k) || on;
 		c.live = on;
 		return on;
 	};
-	for (const p of providers) liveTree(p.id);
+	const heldSet = new Set<string>();
+	const heldTree = (id: string): boolean => {
+		const c = get(id);
+		let on = c.kind === "session" && c.activity === "asking";
+		for (const k of c.children) on = heldTree(k) || on;
+		if (on && !c.live) heldSet.add(id);
+		return on;
+	};
+	for (const p of providers) {
+		liveTree(p.id);
+		heldTree(p.id);
+	}
 	const serverLive = new Set<string>();
 	const serverProviderLive = new Set<string>();
+	const serverProviderHeld = new Set<string>();
 	for (const c of cards.values()) {
 		if (c.kind !== "session" || !isLive(c.activity)) continue;
-		serverLive.add(c.server);
+		const working = isWorking(c.activity);
+		if (working) serverLive.add(c.server);
 		// find its ancestor provider card so only that server's own server→provider edge lights up
 		let p = c.parent;
 		while (p && get(p).kind === "session") p = get(p).parent;
 		if (p && get(p).kind === "model") p = get(p).parent;
-		if (p && get(p).kind === "provider") serverProviderLive.add(`v:${c.server}->${p}`);
+		if (p && get(p).kind === "provider") {
+			const pair = `v:${c.server}->${p}`;
+			if (working) serverProviderLive.add(pair);
+			else serverProviderHeld.add(pair);
+		}
 	}
 	for (const v of servers) get(`v:${v.id}`).live = serverLive.has(v.id);
 	for (const r of roles) r.live = r.running! > 0;
 
 	const edges: Edge[] = [];
 	for (const sp of serverLinks) {
+		const pair = `${sp.server}->${sp.provider}`;
+		const live = serverProviderLive.has(pair);
+		const held = !live && serverProviderHeld.has(pair);
 		edges.push({
-			id: `t:${sp.server}->${sp.provider}`,
+			id: `t:${pair}`,
 			kind: "tree",
 			from: sp.server,
 			to: sp.provider,
 			weight: 1,
-			live: serverProviderLive.has(`${sp.server}->${sp.provider}`),
+			live,
+			...(held ? { held: true } : {}),
 		});
 	}
 	for (const c of cards.values())
-		for (const k of c.children) edges.push({ id: `t:${k}`, kind: "tree", from: c.id, to: k, weight: 1, live: get(k).live });
-	for (const e of spawns) edges.push({ ...e, live: get(e.to).live });
+		for (const k of c.children) {
+			const live = get(k).live;
+			const held = !live && heldSet.has(k);
+			edges.push({ id: `t:${k}`, kind: "tree", from: c.id, to: k, weight: 1, live, ...(held ? { held: true } : {}) });
+		}
+	// Spawn edges are structural lineage only (always quiet dashed at rest; active handoffs pulse in the overlay).
+	for (const e of spawns) edges.push({ ...e, live: false });
 	edges.push(...delegates);
 	return { cards, edges, bands: [], cols, width: Math.max(0, x - COL_GAP), height: Math.max(0, totalH) };
 }
@@ -743,6 +831,16 @@ export function edgePath(a: Card, b: Card, p = 1, style: "curve" | "elbow" = "cu
 /** How long a line is, in graph px: what the work running along it takes to cross it. */
 export function edgeLength(a: Card, b: Card, style: "curve" | "elbow" = "curve"): number {
 	return edgeSegs(a, b, style).reduce((n, s) => n + segLen(s), 0);
+}
+
+/** Point at arc-length fraction `t` (`0..1`) along the line from `a` to `b`, for rAF-driven peer handoff packets. */
+export function edgePoint(a: Card, b: Card, t: number, style: "curve" | "elbow" = "curve"): { x: number; y: number } {
+	const segs = edgeSegs(a, b, style);
+	const clamped = Math.max(0, Math.min(1, t));
+	if (clamped <= 0) return { x: segs[0]!.p[0]!, y: segs[0]!.p[1]! };
+	const partial = clamped < 1 ? cut(segs, clamped) : segs;
+	const last = partial[partial.length - 1]!;
+	return last.c ? { x: last.p[6]!, y: last.p[7]! } : { x: last.p[2]!, y: last.p[3]! };
 }
 
 function edgeSegs(a: Card, b: Card, style: "curve" | "elbow"): Seg[] {
@@ -1074,6 +1172,11 @@ export function related(g: Graph, id: string): Set<string> {
 		upTree(id, target.server);
 		upSpawn(id);
 		downSpawn(id);
+		if (target.group) {
+			for (const c of g.cards.values()) {
+				if (c.kind === "session" && c.server === target.server && c.group === target.group) out.add(c.id);
+			}
+		}
 		for (const e of g.edges) if (e.kind === "delegate" && e.from === id) out.add(e.to);
 		return out;
 	}
@@ -1176,7 +1279,7 @@ export function fitGraph(servers: GraphServer[], opts: Omit<LayoutOpts, "lanes" 
 		: undefined;
 	const baseOpts = { ...opts, widths };
 	let best = buildGraph(servers, { ...baseOpts, lanes: 1 });
-	if (w <= 0 || h <= 0) return best;
+	if (w <= 0 || h <= 0 || !best.cards.size) return best;
 	// Long names widen their columns, but not past the view: the whole graph still fits at the smallest fitted zoom (the
 	// subagents on the right stay in sight). The widest columns give way first; a name that no longer fits ends in "…".
 	// A view too narrow for even the plain widths (a phone) pans anyway: there the names keep their full room.
@@ -1290,4 +1393,51 @@ export function sparkPlan(length: number, call: boolean): { n: number; dur: numb
 	const dur = Math.round(Math.min(call ? 2.6 : 4.2, Math.max(call ? 0.9 : 1.6, length / speed)) * 10) / 10;
 	const n = Math.max(call ? 2 : 1, Math.min(4, Math.round(length / (call ? 110 : 170))));
 	return { n, dur };
+}
+
+/**
+ * Arrow-key navigation between cards in the graph:
+ *  - `up` / `down`: steps along the same column by `y` (stays put at the ends).
+ *  - `left` / `right`: jumps to the nearest populated column in that direction, preferring a directly connected card
+ *    (tree/spawn/delegate) and otherwise the card closest in `y`.
+ * When `fromId` is null or absent, picks the topmost leftmost (or focus) card.
+ */
+export function neighborCard(g: Graph, fromId: string | null, dir: "up" | "down" | "left" | "right"): string | null {
+	if (!g.cards.size) return null;
+	const cur = fromId ? g.cards.get(fromId) : undefined;
+	if (!cur) {
+		const focused = focusCards(g);
+		if (focused.length) return focused[0]!;
+		const sorted = [...g.cards.values()].sort((a, b) => a.col - b.col || a.y - b.y || a.id.localeCompare(b.id));
+		return sorted[0]?.id ?? null;
+	}
+	if (dir === "up" || dir === "down") {
+		const sameCol = [...g.cards.values()]
+			.filter((c) => c.col === cur.col)
+			.sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
+		const idx = sameCol.findIndex((c) => c.id === cur.id);
+		const next = sameCol[idx + (dir === "down" ? 1 : -1)];
+		return next ? next.id : cur.id;
+	}
+	const step = dir === "right" ? 1 : -1;
+	const linked = new Set<string>();
+	for (const e of g.edges) {
+		if (e.from === cur.id) linked.add(e.to);
+		else if (e.to === cur.id) linked.add(e.from);
+	}
+	// Try nearest column in `step` direction; if a directly connected card exists in a further column (e.g. model → col 4 child),
+	// still prefer the closest connected card in that direction before falling back to any card in the adjacent column.
+	const linkedInDir = [...linked]
+		.map((id) => g.cards.get(id))
+		.filter((c): c is Card => !!c && (step > 0 ? c.col > cur.col : c.col < cur.col));
+	if (linkedInDir.length) {
+		linkedInDir.sort((a, b) => Math.abs(a.col - cur.col) - Math.abs(b.col - cur.col) || Math.abs(a.y - cur.y) - Math.abs(b.y - cur.y) || a.id.localeCompare(b.id));
+		return linkedInDir[0]!.id;
+	}
+	const inDir = [...g.cards.values()].filter((c) => (step > 0 ? c.col > cur.col : c.col < cur.col));
+	if (!inDir.length) return cur.id;
+	const targetCol = step > 0 ? Math.min(...inDir.map((c) => c.col)) : Math.max(...inDir.map((c) => c.col));
+	const candidates = inDir.filter((c) => c.col === targetCol);
+	candidates.sort((a, b) => Math.abs(a.y - cur.y) - Math.abs(b.y - cur.y) || a.id.localeCompare(b.id));
+	return candidates[0]!.id;
 }

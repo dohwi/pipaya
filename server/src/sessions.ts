@@ -211,6 +211,9 @@ export class SessionManager {
 				remove: (g, ids) => this.groupOps.remove(g, ids),
 				dissolve: (g) => this.groupOps.dissolve(g),
 			},
+			onPeerEvent: (ev) => {
+				this.bus.publish(ev.from, "peer_event", ev, { ephemeral: true });
+			},
 		});
 		if (this.cfg.dataDir) void this.sweepOrphanSpills();
 	}

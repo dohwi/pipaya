@@ -118,8 +118,11 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   provider or model with only idle chats under it, a role that runs nothing and is called only by resting chats, a role's card on a
   model it moved off (not running, last call over an hour ago, a newer card of the same role exists; its dialog row adds when it was
   last used), and every card of an offline server. Such a card is at 60% and a line touching it at 40%; hovering or selecting it, or
-  a card it belongs with, brings it back. An online server card never fades. Two or more servers are split by a 1px `--border`
-  hairline in the 48px gap between them, not framed. A chat without a name shows its title in the body colour.
+  a card it belongs with, brings it back. An online server card never fades. A chat without a name shows its title in the body colour.
+  Graph lines keep five distinct roles: active compute (`working`) runs solid `--ok` with sparks (`asking` paths stay calm solid `--text-dim`
+  without sparks so user-blocked chats never read as computing), subagent calls run `--info` (resting callers' delegate hairlines hide until
+  hovered), parent→child lineage stays quiet dashed `--text-faint`, and transient peer-to-peer handoffs pulse briefly in `--peer` (violet,
+  used only for transient conversation pulses and never for card state so it never collides with `--warn` asking).
 - Audit: render at `device_scale_factor` 4-8 with `scripts/ui-ink.py`, find the painted pixels inside each pill and compare their centre with the box centre; flag anything over 0.5px. Differences up to 0.5px represent the physical half-pixel grid limit of an odd-pixel glyph in an even-content box.
 
 ## 2. Vertical rhythm

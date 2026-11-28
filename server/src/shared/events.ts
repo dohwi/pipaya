@@ -57,6 +57,18 @@ export const EVENT_TYPES = [
 	"workspace_changed",
 	"follow_up_suggestions",
 	"session_rewound",
+	"peer_event",
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
+
+export const PEER_EVENT_KINDS = ["create", "send", "steer", "follow_up", "answer", "report", "question"] as const;
+export type PeerEventKind = (typeof PEER_EVENT_KINDS)[number];
+
+/** Ephemeral live signal emitted when one session hands off a message, answer, or server watch report to another. */
+export interface PeerEventData {
+	from: string;
+	to: string;
+	kind: PeerEventKind;
+	group?: string;
+}
