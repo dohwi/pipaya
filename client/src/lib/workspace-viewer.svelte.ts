@@ -1,7 +1,7 @@
 import type { Api } from "./api";
 import { errorText, isUnsupportedRoute } from "./api";
 import type { ChatState } from "./chat.svelte";
-import { localeTag } from "./i18n";
+import { localeTag, t } from "./i18n";
 import type { PipayaEvent } from "./types";
 import {
 	buildEditHunk,
@@ -95,6 +95,7 @@ export class WorkspaceViewerStore {
 	selectedPath = $state<string | null>(null);
 	fileData = $state<WorkspaceFileData | null>(null);
 	diffData = $state<WorkspaceDiffData | null>(null);
+	diffScope = $state<"unstaged" | "staged" | undefined>(undefined);
 
 	treeLoading = $state(false);
 	treeError = $state<string | null>(null);
@@ -526,6 +527,7 @@ export class WorkspaceViewerStore {
 		if (changedPath) {
 			this.fileData = null;
 			this.diffData = null;
+			this.diffScope = undefined;
 			this.fileError = null;
 		}
 		this.syncRecentChanges();
@@ -598,24 +600,95 @@ export class WorkspaceViewerStore {
 		}
 	}
 
-	async loadDiff(path: string) {
+	async setDiffScope(scope: "unstaged" | "staged") {
+		this.diffScope = scope;
+		if (this.selectedPath) {
+			await this.loadDiff(this.selectedPath, scope);
+		}
+	}
+
+	async applyHunk(
+		action: "stage" | "unstage" | "revert",
+		patch: string,
+	): Promise<{ ok: true } | { ok: false; error: string }> {
+		const api = this.api;
+		const sid = this.sessionId;
+		const path = this.selectedPath;
+		const scope = this.diffData?.scope ?? this.diffScope;
+		if (!api || !sid || !path) return { ok: false, error: t("활성 파일이 없습니다") };
+		try {
+			await api.workspaceDiffHunk(sid, path, action, patch, scope);
+			if (this.selectedPath !== path) {
+				void this.refreshTree({ preserveOpenDirs: true });
+				return { ok: true };
+			}
+			if (action === "revert") {
+				await this.loadFile(path);
+			}
+			await this.loadDiff(path, this.diffScope);
+			if (
+				this.selectedPath === path &&
+				this.diffData &&
+				this.diffData.hunks.length === 0 &&
+				(this.diffData.hasStaged || this.diffData.hasUnstaged)
+			) {
+				this.diffScope = undefined;
+				await this.loadDiff(path);
+			}
+			void this.refreshTree({ preserveOpenDirs: true });
+			return { ok: true };
+		} catch (e) {
+			if (this.selectedPath === path) {
+				void this.loadDiff(path, this.diffScope);
+			}
+			return { ok: false, error: errorText(e) };
+		}
+	}
+
+	async loadDiff(path: string, scope: "unstaged" | "staged" | undefined = this.diffScope) {
 		const api = this.api;
 		const sid = this.sessionId;
 		if (!api || !sid) return;
 		const ticket = ++this.seq.diff;
 		this.syncRecentChanges();
 
-		// Prefer the exact recent-turn edit hunks (only what was just edited in this turn).
 		const recent = this.recentDiffs.get(path);
+
+		// When in a git repo with server support, fetch real git diff so hunk patches & staged/unstaged state are live.
+		if (this.supported && this.isRepo) {
+			try {
+				const data = await api.workspaceDiff(sid, path, scope);
+				if (this.seq.diff !== ticket || this.selectedPath !== path) return;
+				if (data.hunks.length > 0 || data.hasStaged || data.hasUnstaged || data.binary || data.untracked) {
+					this.diffData = data;
+					return;
+				}
+				if (recent && recent.hunks.length > 0) {
+					this.diffData = recent;
+					return;
+				}
+				this.diffData = data;
+				return;
+			} catch {
+				if (this.seq.diff !== ticket || this.selectedPath !== path) return;
+				if (recent && recent.hunks.length > 0) {
+					this.diffData = recent;
+					return;
+				}
+				this.diffData = null;
+				return;
+			}
+		}
+
+		// Non-git repo or legacy server: prefer recent-turn edit hunks.
 		if (recent && recent.hunks.length > 0) {
 			this.diffData = recent;
 			return;
 		}
 
-		// Fallback to server git diff only for paths explicitly touched via live events without a chat edit/write hunk.
 		try {
 			if (this.supported) {
-				const data = await api.workspaceDiff(sid, path);
+				const data = await api.workspaceDiff(sid, path, scope);
 				if (this.seq.diff !== ticket || this.selectedPath !== path) return;
 				this.diffData = data;
 			} else {

@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { badRequest, notFound } from "../errors.ts";
+import { applyGitHunk, type HunkAction } from "../git-hunk.ts";
 import type { SessionStore } from "../store.ts";
 import { workDirOf } from "../work-tree.ts";
 
@@ -18,6 +19,8 @@ export interface DiffHunk {
 	oldStart: number;
 	newStart: number;
 	lines: DiffLine[];
+	/** Exact raw unified hunk (`@@ ... @@\n...`) preserving CRLF and `\ No newline at end of file` for `git apply`. */
+	patch?: string;
 }
 
 export interface WorkspaceEntry {
@@ -127,7 +130,7 @@ async function runGit(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): P
 	try {
 		proc = Bun.spawn(["git", ...args], {
 			cwd,
-			env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+			env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
 			stdout: "pipe",
 			stderr: "ignore",
 		});
@@ -181,18 +184,31 @@ async function runGit(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): P
 
 export function parseUnifiedDiff(raw: string): { hunks: DiffHunk[]; additions: number; deletions: number; binary: boolean } {
 	if (!raw) return { hunks: [], additions: 0, deletions: 0, binary: false };
-	const lines = raw.split(/\r?\n/);
+	const rawLines = raw.split("\n");
+	if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
+		rawLines.pop();
+	}
 	const hunks: DiffHunk[] = [];
 	let current: DiffHunk | null = null;
+	let currentRaw: string[] = [];
 	let oldLine = 0;
 	let newLine = 0;
 	let additions = 0;
 	let deletions = 0;
 	let binary = false;
 
-	for (const line of lines) {
+	const finalizeCurrent = () => {
+		if (current && currentRaw.length > 0) {
+			current.patch = `${currentRaw.join("\n")}\n`;
+		}
+		current = null;
+		currentRaw = [];
+	};
+
+	for (const rawLine of rawLines) {
+		const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 		if (line.startsWith("diff --git ")) {
-			current = null;
+			finalizeCurrent();
 			continue;
 		}
 		if (line.startsWith("Binary files ") || line === "GIT binary patch") {
@@ -201,25 +217,32 @@ export function parseUnifiedDiff(raw: string): { hunks: DiffHunk[]; additions: n
 		}
 		const hm = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
 		if (hm) {
+			finalizeCurrent();
 			oldLine = Number(hm[1]);
 			newLine = Number(hm[2]);
 			current = { header: line, oldStart: oldLine, newStart: newLine, lines: [] };
+			currentRaw = [rawLine];
 			hunks.push(current);
 			continue;
 		}
 		if (!current) continue;
 		if (line.startsWith("+")) {
 			additions++;
+			currentRaw.push(rawLine);
 			current.lines.push({ type: "add", oldLine: null, newLine: newLine++, text: line.slice(1) });
 		} else if (line.startsWith("-")) {
 			deletions++;
+			currentRaw.push(rawLine);
 			current.lines.push({ type: "del", oldLine: oldLine++, newLine: null, text: line.slice(1) });
 		} else if (line.startsWith("\\")) {
+			currentRaw.push(rawLine);
 			current.lines.push({ type: "meta", oldLine: null, newLine: null, text: line });
 		} else if (line.startsWith(" ")) {
+			currentRaw.push(rawLine);
 			current.lines.push({ type: "context", oldLine: oldLine++, newLine: newLine++, text: line.slice(1) });
 		}
 	}
+	finalizeCurrent();
 	return { hunks, additions, deletions, binary };
 }
 
@@ -498,18 +521,33 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 	server.get("/sessions/:id/workspace/diff", {
 		schema: {
 			params: Type.Object({ id: Type.String() }),
-			querystring: Type.Object({ path: Type.String({ minLength: 1 }) }),
+			querystring: Type.Object({
+				path: Type.String({ minLength: 1 }),
+				scope: Type.Optional(Type.Union([Type.Literal("unstaged"), Type.Literal("staged")])),
+			}),
 		},
 	}, async (req) => {
 		const { id } = req.params as { id: string };
-		const { path } = req.query as { path: string };
+		const { path, scope } = req.query as { path: string; scope?: "unstaged" | "staged" };
 		const root = workDirFor(id);
 		const abs = safeInsideRoot(root, path);
 		if (!abs) throw badRequest("invalid path");
 
 		const top = await runGit(root, ["rev-parse", "--show-toplevel"]);
 		if (top.code !== 0 || !top.stdout.trim()) {
-			return { path, isRepo: false, hunks: [], additions: 0, deletions: 0, binary: false, truncated: false };
+			return {
+				path,
+				isRepo: false,
+				scope: "unstaged" as const,
+				hasStaged: false,
+				hasUnstaged: false,
+				untracked: false,
+				hunks: [],
+				additions: 0,
+				deletions: 0,
+				binary: false,
+				truncated: false,
+			};
 		}
 		const repoRoot = realpathSafe(top.stdout.trim()) ?? resolve(top.stdout.trim());
 		const realAbs = realpathSafe(abs) ?? abs;
@@ -517,17 +555,46 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 		if (!repoRel || repoRel.startsWith("..")) throw badRequest("path outside repository");
 
 		const statusRes = await runGit(repoRoot, ["status", "--porcelain=v1", "--", repoRel]);
-		const statusLine = statusRes.stdout.trim();
-		const isUntracked = statusLine.startsWith("?? ");
+		// Keep leading space intact: in porcelain v1, " M file" has X=" " (unstaged) and Y="M" (modified).
+		const statusLine = statusRes.stdout.split("\n").find((l) => l.length >= 2) ?? "";
+		const x = statusLine[0] ?? " ";
+		const y = statusLine[1] ?? " ";
+		const isUntracked = x === "?" && y === "?";
+		const hasStaged = !isUntracked && x !== " ";
+		const hasUnstaged = !isUntracked && y !== " ";
 
 		if (isUntracked && existsSync(abs)) {
 			const st = lstatSync(abs);
 			if (!st.isFile()) {
-				return { path, isRepo: true, hunks: [], additions: 0, deletions: 0, binary: false, truncated: false };
+				return {
+					path,
+					isRepo: true,
+					scope: "unstaged" as const,
+					hasStaged: false,
+					hasUnstaged: true,
+					untracked: true,
+					hunks: [],
+					additions: 0,
+					deletions: 0,
+					binary: false,
+					truncated: false,
+				};
 			}
 			const { buf, truncated } = readHeadBytes(abs, MAX_DIFF_BYTES);
 			if (buf.includes(0)) {
-				return { path, isRepo: true, hunks: [], additions: 0, deletions: 0, binary: true, truncated: false };
+				return {
+					path,
+					isRepo: true,
+					scope: "unstaged" as const,
+					hasStaged: false,
+					hasUnstaged: true,
+					untracked: true,
+					hunks: [],
+					additions: 0,
+					deletions: 0,
+					binary: true,
+					truncated: false,
+				};
 			}
 			const text = buf.toString("utf-8");
 			const rows = text ? text.replace(/\r?\n$/, "").split(/\r?\n/) : [];
@@ -535,6 +602,10 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 			return {
 				path,
 				isRepo: true,
+				scope: "unstaged" as const,
+				hasStaged: false,
+				hasUnstaged: true,
+				untracked: true,
 				hunks: lines.length ? [{ header: `@@ -0,0 +1,${lines.length} @@`, oldStart: 0, newStart: 1, lines }] : [],
 				additions: lines.length,
 				deletions: 0,
@@ -543,20 +614,88 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 			};
 		}
 
-		const hasHead = (await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"])).code === 0;
-		const diffArgs = hasHead
-			? ["diff", "HEAD", "--no-color", "--unified=3", "--", repoRel]
-			: ["diff", "--cached", "--no-color", "--unified=3", "--", repoRel];
+		const effectiveScope: "unstaged" | "staged" = scope ?? (hasUnstaged ? "unstaged" : hasStaged ? "staged" : "unstaged");
+		const diffArgs =
+			effectiveScope === "staged"
+				? ["-c", "diff.suppressBlankEmpty=false", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--", repoRel]
+				: ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--", repoRel];
 		const diffRes = await runGit(repoRoot, diffArgs, MAX_DIFF_BYTES);
 		const parsed = parseUnifiedDiff(diffRes.stdout);
 		return {
 			path,
 			isRepo: true,
+			scope: effectiveScope,
+			hasStaged,
+			hasUnstaged,
+			untracked: false,
 			hunks: parsed.hunks,
 			additions: parsed.additions,
 			deletions: parsed.deletions,
 			binary: parsed.binary,
 			truncated: diffRes.truncated,
 		};
+	});
+
+	server.post("/sessions/:id/workspace/diff/hunk", {
+		schema: {
+			params: Type.Object({ id: Type.String() }),
+			body: Type.Object({
+				path: Type.String({ minLength: 1 }),
+				action: Type.Union([Type.Literal("stage"), Type.Literal("unstage"), Type.Literal("revert")]),
+				patch: Type.String({ minLength: 1 }),
+				scope: Type.Optional(Type.Union([Type.Literal("unstaged"), Type.Literal("staged")])),
+			}),
+		},
+	}, async (req) => {
+		const { id } = req.params as { id: string };
+		const { path, action, patch, scope } = req.body as {
+			path: string;
+			action: HunkAction;
+			patch: string;
+			scope?: "unstaged" | "staged";
+		};
+		if (scope === "staged" && action !== "unstage") {
+			throw badRequest("staged hunks only support unstage");
+		}
+		if (scope === "unstaged" && action === "unstage") {
+			throw badRequest("unstaged hunks cannot be unstaged");
+		}
+
+		const root = workDirFor(id);
+		const abs = safeInsideRoot(root, path);
+		if (!abs) throw badRequest("invalid path");
+
+		const st = lstatSafe(abs);
+		if (st && (st.isSymbolicLink() || st.isDirectory())) {
+			throw badRequest("symlinks and directories do not support hunk actions");
+		}
+
+		const realRoot = realpathSafe(root) ?? resolve(root);
+		const realAbs = realpathSafe(abs) ?? abs;
+		const rootRel = relative(realRoot, realAbs).replace(/\\/g, "/");
+		if (!rootRel || isAbsolute(rootRel) || rootRel === ".." || rootRel.startsWith("../")) {
+			throw badRequest("invalid path");
+		}
+
+		const top = await runGit(root, ["rev-parse", "--show-toplevel"]);
+		if (top.code !== 0 || !top.stdout.trim()) {
+			throw badRequest("not a git repository");
+		}
+		const repoRoot = realpathSafe(top.stdout.trim()) ?? resolve(top.stdout.trim());
+		const repoRel = relative(repoRoot, realAbs).replace(/\\/g, "/");
+		const repoRelLower = repoRel.toLowerCase();
+		if (
+			!repoRel ||
+			isAbsolute(repoRel) ||
+			repoRel === ".." ||
+			repoRel.startsWith("../") ||
+			repoRelLower === ".git" ||
+			repoRelLower.startsWith(".git/")
+		) {
+			throw badRequest("path outside repository");
+		}
+
+		await applyGitHunk(repoRoot, repoRel, action, patch);
+		return { ok: true, path, action };
 	});
 }

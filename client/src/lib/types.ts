@@ -194,6 +194,15 @@ export interface SessionContext {
 		input: number;
 		hitRate: number;
 	};
+	breakdown?: ContextBreakdown;
+}
+
+export interface ContextBreakdown {
+	systemPromptBytes: number;
+	instructionsBytes: number;
+	builtinToolsBytes: number;
+	mcpToolsBytes: number;
+	historyBytes: number;
 }
 
 export type SkillScope = "global" | "project" | "builtin";

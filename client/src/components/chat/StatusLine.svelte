@@ -3,7 +3,7 @@
 	import { localeTag, t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
-	import { compact } from "../../lib/format";
+	import { compact, formatCost } from "../../lib/format";
 	import type { AssistantItem } from "../../lib/types";
 	import StatusItem from "./StatusItem.svelte";
 	import SessionContext from "./SessionContext.svelte";
@@ -199,13 +199,14 @@
 	const ctxPct = $derived(win && ctx !== null ? (ctx / win) * 100 : 0);
 
 	const sum = $derived.by(() => {
-		const acc = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+		const acc = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 		for (const c of calls) {
 			const u = c.usage!;
 			acc.input += u.input;
 			acc.output += u.output;
 			acc.cacheRead += u.cacheRead ?? 0;
 			acc.cacheWrite += u.cacheWrite ?? 0;
+			acc.cost += u.cost?.total ?? 0;
 		}
 		return acc;
 	});
@@ -213,6 +214,8 @@
 	const totals = $derived(chat?.usage && chat.usage.turns >= calls.length ? chat.usage : sum);
 	const prompt = $derived(totals.input + totals.cacheRead + totals.cacheWrite);
 	const hit = $derived(prompt > 0 ? (totals.cacheRead / prompt) * 100 : null);
+	const sessionCost = $derived(totals.cost ?? 0);
+	const costLabel = $derived(formatCost(sessionCost));
 
 	const tps = $derived(last?.durationMs && last.usage && last.usage.output > 0 ? last.usage.output / (last.durationMs / 1000) : null);
 
@@ -265,6 +268,18 @@
 			? t("캐시 적중률 · 응답 후 표시됩니다")
 			: [t("캐시 적중률 {n}%", { n: pct(hit) }), t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) })].join("\n"),
 	);
+	const costTip = $derived(
+		costLabel
+			? [
+					t("세션 누적 비용 {cost}", { cost: costLabel }),
+					t("입력 {input} · 출력 {output} 토큰", {
+						input: totals.input.toLocaleString(localeTag()),
+						output: totals.output.toLocaleString(localeTag()),
+					}),
+					t("눌러서 컨텍스트 구성 보기"),
+				].join("\n")
+			: "",
+	);
 	const tpsTip = $derived(tps === null ? t("출력 속도 · 응답 후 표시됩니다") : t("출력 속도 {n} 토큰/초 (마지막 응답)", { n: tps.toFixed(1) }));
 	const speed = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
 </script>
@@ -314,6 +329,10 @@
 				{/snippet}
 				{ctx === null ? "—" : win ? `${pct(ctxPct)}%` : compact(ctx)}
 			</StatusItem>
+		{:else if id === "cost"}
+			{#if costLabel}
+				<StatusItem onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel}</StatusItem>
+			{/if}
 		{:else if id === "cache"}
 			<StatusItem icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 		{:else if id === "speed"}
@@ -342,6 +361,7 @@
 		padding: 8px 16px 0; /* the same 16px column as the messages and the composer */
 		font-size: var(--fs-xs); /* 12px: 11px was unreadable on a phone */
 		line-height: 16px;
+		font-variant-numeric: tabular-nums;
 		color: var(--text-dim); /* 4.5:1 or better on the page in both themes (the old faint grey was 2.3 to 2.7) */
 		user-select: none;
 	}

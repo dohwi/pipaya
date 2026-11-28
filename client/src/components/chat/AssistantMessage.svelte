@@ -11,7 +11,7 @@
 	import { reveal } from "../../lib/reveal.svelte";
 	import { CopyFlag } from "../../lib/copy-flag.svelte";
 	import { onDestroy } from "svelte";
-	import { compact, duration, fullTime } from "../../lib/format";
+	import { compact, duration, formatCost, fullTime } from "../../lib/format";
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
 	import { formatRunError } from "../../lib/chat.svelte";
 	import { canContinueRun, plainTextOf, replyActions, segmentsOf, type Segment } from "../../lib/reply-blocks";
@@ -72,14 +72,16 @@
 	/** The name the model is registered under on this server ("Echo"), else its id as the reply recorded it ("echo-model"). */
 	const modelName = $derived(modelDisplayName(app.models, tail?.provider, tail?.model));
 	const tokens = $derived(parts.reduce((n, p) => n + (p.tokens ?? 0), 0));
+	const turnCost = $derived(parts.reduce((n, p) => n + (p.usage?.cost?.total ?? 0), 0));
+	const costLabel = $derived(formatCost(turnCost));
 	const took = $derived(parts.reduce((n, p) => n + (p.durationMs ?? 0), 0));
 	/** The reasoning level the reply ran at: "off" for a model that cannot think (it ignores the session's level). */
 	const level = $derived(tailModel && !tailModel.reasoning ? "off" : (tail?.thinkingLevel ?? ""));
 	/** Speed label when non-default (or when OpenRouter fell back to another tier than requested). */
 	const speed = $derived(replySpeed(parts, tail));
 	const hasSpeed = $derived(speed.kind !== "none");
-	/** "1.2k 토큰 · 3.4s", each part only when known: the details the line shows only with the buttons. */
-	const statsMore = $derived([tokens ? t("{n} 토큰", { n: compact(tokens) }) : "", took ? duration(took) : ""].filter(Boolean).join(" · "));
+	/** "1.2k 토큰 · $0.0042 · 3.4s", each part only when known: the details the line shows only with the buttons. */
+	const statsMore = $derived([tokens ? t("{n} 토큰", { n: compact(tokens) }) : "", costLabel, took ? duration(took) : ""].filter(Boolean).join(" · "));
 	const ref = $derived(tail?.model ? (tail.provider ? `${tail.provider}/${tail.model}` : tail.model) : "");
 	/** The full line on hover, with the provider and the exact token count, for when the pane cuts it short. */
 	const statsTitle = $derived(
@@ -95,6 +97,7 @@
 						: t("요청한 속도 {tier}", { tier: speed.label })
 					: "",
 			tokens ? t("{n} 토큰", { n: tokens.toLocaleString(localeTag()) }) : "",
+			costLabel,
 			took ? duration(took) : "",
 		]
 			.filter(Boolean)
@@ -367,6 +370,7 @@
 		flex: 0 1 auto;
 		align-items: center;
 		min-width: 0;
+		font-variant-numeric: tabular-nums;
 		margin-right: 4px; /* the next box overlaps 2px and holds its 14px glyph 9px in: 11px to the ink */
 		font-size: var(--fs-2xs);
 		line-height: 20px;

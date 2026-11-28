@@ -48,6 +48,19 @@ export interface ContextTool {
 	bytes: number;
 }
 
+export interface ContextBreakdown {
+	/** Base system prompt + environment context + skills prompt bytes */
+	systemPromptBytes: number;
+	/** AGENTS.md instruction files total bytes */
+	instructionsBytes: number;
+	/** Enabled non-MCP tool schema bytes */
+	builtinToolsBytes: number;
+	/** Enabled MCP tool schema bytes */
+	mcpToolsBytes: number;
+	/** Projected conversation history bytes (summary + active messages) */
+	historyBytes: number;
+}
+
 export interface SessionContext extends Omit<ContextSnapshot, "capturedAt" | "skills"> {
 	/** The tools with what the model sees of them (they travel beside the system prompt on every request). */
 	toolSpecs: ContextTool[];
@@ -62,6 +75,8 @@ export interface SessionContext extends Omit<ContextSnapshot, "capturedAt" | "sk
 	readFiles: ReadFileTrace[];
 	/** Live prompt-cache hit telemetry aggregated across assistant turns (present once the live session has completed turns). */
 	cache?: { turns: number; cacheRead: number; cacheWrite: number; input: number; hitRate: number };
+	/** Category-level byte breakdown of what enters the model context. */
+	breakdown?: ContextBreakdown;
 }
 
 export const INSTRUCTION_MAX_FILE_BYTES = 64 * 1024;
@@ -227,3 +242,68 @@ export interface SystemPromptEntry {
 
 type EntryInput = Omit<SystemPromptEntry, "bytes">;
 export const withBytes = (e: EntryInput): SystemPromptEntry => ({ ...e, bytes: Buffer.byteLength(e.text) });
+
+export const isMcpToolName = (name: string): boolean => name.startsWith("mcp_");
+
+const safeBytes = (n: number): number => (Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
+
+/** Measure UTF-8 text/argument bytes carried by projected conversation messages (excluding JSON envelope overhead). */
+export function measureHistoryBytes(messages: readonly unknown[]): number {
+	let total = 0;
+	for (const msg of messages) {
+		if (!msg || typeof msg !== "object") continue;
+		const content = (msg as { content?: unknown }).content;
+		if (typeof content === "string") {
+			total += Buffer.byteLength(content);
+			continue;
+		}
+		if (!Array.isArray(content)) continue;
+		for (const block of content) {
+			if (!block || typeof block !== "object") continue;
+			const b = block as Record<string, unknown>;
+			if (typeof b.text === "string") total += Buffer.byteLength(b.text);
+			if (typeof b.thinking === "string") total += Buffer.byteLength(b.thinking);
+			if (b.type === "toolCall") {
+				if (typeof b.name === "string") total += Buffer.byteLength(b.name);
+				if (b.arguments !== undefined) {
+					try {
+						total += Buffer.byteLength(JSON.stringify(b.arguments));
+					} catch {
+						// ignore non-serializable
+					}
+				}
+			}
+		}
+	}
+	return total;
+}
+
+export function buildContextBreakdown(input: {
+	systemPrompt: string;
+	envContext?: string;
+	skillsPrompt: string;
+	instructions: readonly { bytes: number }[];
+	toolSpecs: readonly Pick<ContextTool, "name" | "enabled" | "bytes">[];
+	historyBytes: number;
+}): ContextBreakdown {
+	const systemPromptBytes =
+		Buffer.byteLength(input.systemPrompt || "") +
+		Buffer.byteLength(input.envContext || "") +
+		Buffer.byteLength(input.skillsPrompt || "");
+	const instructionsBytes = input.instructions.reduce((sum, i) => sum + safeBytes(i.bytes), 0);
+	let builtinToolsBytes = 0;
+	let mcpToolsBytes = 0;
+	for (const tool of input.toolSpecs) {
+		if (!tool.enabled) continue;
+		const b = safeBytes(tool.bytes);
+		if (isMcpToolName(tool.name)) mcpToolsBytes += b;
+		else builtinToolsBytes += b;
+	}
+	return {
+		systemPromptBytes,
+		instructionsBytes,
+		builtinToolsBytes,
+		mcpToolsBytes,
+		historyBytes: safeBytes(input.historyBytes),
+	};
+}

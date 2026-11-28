@@ -31,6 +31,8 @@ export interface DiffHunk {
 	oldStart: number;
 	newStart: number;
 	lines: DiffLine[];
+	/** Raw unified diff hunk (`@@ ... @@\n...`) preserved by the server for `git apply`. */
+	patch?: string;
 }
 
 export interface WorkspaceFileData {
@@ -45,6 +47,10 @@ export interface WorkspaceFileData {
 export interface WorkspaceDiffData {
 	path: string;
 	isRepo: boolean;
+	scope?: "unstaged" | "staged";
+	hasStaged?: boolean;
+	hasUnstaged?: boolean;
+	untracked?: boolean;
 	hunks: DiffHunk[];
 	additions: number;
 	deletions: number;
@@ -59,6 +65,8 @@ export interface FullDiffRow {
 	text: string;
 	/** Marks the first line of each contiguous changed block for auto-scroll & prev/next jump. */
 	changeStart?: boolean;
+	/** Marks the first row emitted for a hunk, carrying its index in `diffData.hunks` and `@@ ... @@` header. */
+	hunkStart?: { index: number; header: string };
 }
 
 export function normalizeRelPath(raw: string, workDir: string): string {
@@ -333,10 +341,17 @@ export function buildFullFileDiff(fileContent: string | null | undefined, hunks:
 
 	if (fileContent === null || fileContent === undefined) {
 		const fallback: FullDiffRow[] = [];
-		for (const h of hunks) {
+		for (let hi = 0; hi < hunks.length; hi++) {
+			const h = hunks[hi]!;
+			let tagged = false;
 			for (const l of h.lines) {
 				if (l.type === "meta") continue;
-				fallback.push({ type: l.type, oldLine: l.oldLine, newLine: l.newLine, text: l.text });
+				const row: FullDiffRow = { type: l.type, oldLine: l.oldLine, newLine: l.newLine, text: l.text };
+				if (!tagged) {
+					row.hunkStart = { index: hi, header: h.header };
+					tagged = true;
+				}
+				fallback.push(row);
 			}
 		}
 		return markChangeStarts(fallback);
@@ -344,8 +359,9 @@ export function buildFullFileDiff(fileContent: string | null | undefined, hunks:
 
 	const fileLines = fileContent.split(/\r?\n/);
 	const validHunks = hunks
-		.filter((h) => h.lines.some((l) => l.type !== "meta"))
-		.map((h) => ({ hunk: h, startNew: snapHunkStart(fileLines, h, 0) }))
+		.map((h, index) => ({ hunk: h, index }))
+		.filter(({ hunk }) => hunk.lines.some((l) => l.type !== "meta"))
+		.map(({ hunk, index }) => ({ hunk, index, startNew: snapHunkStart(fileLines, hunk, 0) }))
 		.sort((a, b) => a.startNew - b.startNew);
 
 	if (validHunks.length === 0) {
@@ -362,7 +378,7 @@ export function buildFullFileDiff(fileContent: string | null | undefined, hunks:
 	// oldLine = newLine - oldDelta (increases when lines are added, decreases when lines are deleted)
 	let oldDelta = 0;
 
-	for (const { hunk } of validHunks) {
+	for (const { hunk, index: hunkIndex } of validHunks) {
 		const snapped = snapHunkStart(fileLines, hunk, newCur - 1);
 		const targetNew = Math.min(fileLines.length + 1, Math.max(newCur, snapped));
 		while (newCur < targetNew && newCur <= fileLines.length) {
@@ -375,21 +391,30 @@ export function buildFullFileDiff(fileContent: string | null | undefined, hunks:
 			newCur++;
 		}
 
+		let tagged = false;
+		const pushHunkRow = (row: FullDiffRow) => {
+			if (!tagged) {
+				row.hunkStart = { index: hunkIndex, header: hunk.header };
+				tagged = true;
+			}
+			out.push(row);
+		};
+
 		for (const dl of hunk.lines) {
 			if (dl.type === "meta") continue;
 			if (dl.type === "del") {
 				const ol = dl.oldLine ?? Math.max(1, newCur - oldDelta);
-				out.push({ type: "del", oldLine: ol, newLine: null, text: dl.text });
+				pushHunkRow({ type: "del", oldLine: ol, newLine: null, text: dl.text });
 				oldDelta--;
 			} else if (dl.type === "add") {
 				const lineNum = newCur;
 				const text = lineNum <= fileLines.length ? fileLines[lineNum - 1]! : dl.text;
-				out.push({ type: "add", oldLine: null, newLine: lineNum, text });
+				pushHunkRow({ type: "add", oldLine: null, newLine: lineNum, text });
 				oldDelta++;
 				newCur++;
 			} else {
 				if (newCur > fileLines.length) continue;
-				out.push({
+				pushHunkRow({
 					type: "context",
 					oldLine: Math.max(1, newCur - oldDelta),
 					newLine: newCur,

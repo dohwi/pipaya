@@ -4,6 +4,8 @@
 	import { abortable } from "../../lib/abortable";
 	import Notice from "../ui/Notice.svelte";
 	import { msg, t } from "../../lib/i18n";
+	import { compact, formatBytes, formatCost } from "../../lib/format";
+	import { computeContextBreakdown } from "../../lib/context-breakdown";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { untrack } from "svelte";
 	import { errorText, type Api, type ApiError } from "../../lib/api";
@@ -43,7 +45,13 @@
 	const baseBytes = $derived(data ? encoder.encode(data.systemPrompt).length + encoder.encode(data.skillsPrompt ?? "").length : 0);
 	const toolTotal = $derived((data?.toolSpecs ?? []).filter((x) => x.enabled).reduce((n, x) => n + x.bytes, 0));
 	const toolText = (x: { name: string; description: string; parameters: unknown }) => `${x.description}\n\n${JSON.stringify(x.parameters, null, 2)}`;
-	const bytes = (n: number) => n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
+	const bytes = formatBytes;
+	const chat = $derived(sessionId ? app.chatOf(sessionId) : null);
+	const usage = $derived(chat?.usage ?? null);
+	const costLabel = $derived(formatCost(usage?.cost));
+	const breakdown = $derived(data ? computeContextBreakdown(data) : null);
+	const barItems = $derived((breakdown?.items ?? []).filter((x) => x.bytes > 0));
+	const fmtPct = (n: number) => (n > 0 && n < 0.1 ? "<0.1%" : `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`);
 
 	// A run captures the instructions, so refresh when the conversation progresses (never on streaming deltas).
 	// Cleanup aborts obsolete requests on refresh, server/session switch, or dialog close.
@@ -97,6 +105,60 @@
 				{#each data.warnings as warning}
 					<div class="gap"><Notice tone="warn"><span class="mono">{warning.path}</span><br />{warning.message}</Notice></div>
 				{/each}
+				{#if breakdown && (breakdown.totalBytes > 0 || costLabel)}
+					<section class="summary-card" aria-label={t("컨텍스트 구성 및 비용")}>
+						<div class="summary-head">
+							<span class="summary-title">{t("컨텍스트 구성")}</span>
+							<span class="summary-totals mono">
+								{#if breakdown.totalBytes > 0}
+									<span>{t("약 {n} 토큰", { n: compact(breakdown.totalEstTokens) })}</span>
+									<span class="dot-sep" aria-hidden="true">·</span>
+									<span>{bytes(breakdown.totalBytes)}</span>
+								{:else if costLabel}
+									<span class="summary-cost">{costLabel}</span>
+								{/if}
+							</span>
+						</div>
+						{#if barItems.length > 0}
+							<div class="bar" role="img" aria-label={t("항목별 컨텍스트 비중")}>
+								{#each barItems as seg (seg.id)}
+									<div
+										class="bar-seg tone-{seg.tone}"
+										style:flex="{seg.bytes} 0 0"
+										title={`${t(seg.labelKey)}: ${bytes(seg.bytes)} (${t("약 {n} 토큰", { n: compact(seg.estTokens) })}, ${fmtPct(seg.pct)})`}
+									></div>
+								{/each}
+							</div>
+						{/if}
+						<div class="bd-list">
+							{#each breakdown.items as row (row.id)}
+								<div class="bd-row" class:empty={row.bytes === 0}>
+									<span class="bd-name">
+										<span class="bd-dot tone-{row.tone}" aria-hidden="true"></span>
+										<span>{t(row.labelKey)}</span>
+									</span>
+									<span class="bd-vals mono">
+										<span class="bd-tok">{row.bytes > 0 ? t("~{n} 토큰", { n: compact(row.estTokens) }) : "—"}</span>
+										<span class="bd-bytes">{bytes(row.bytes)}</span>
+										<span class="bd-pct">{fmtPct(row.pct)}</span>
+									</span>
+								</div>
+							{/each}
+						</div>
+						{#if usage && costLabel}
+							<div class="usage-foot mono">
+								<span>{t("세션 누적 비용")} <strong>{costLabel}</strong></span>
+								<span class="usage-toks">
+									{t("입력 {input} · 출력 {output} · 캐시 {cache}", {
+										input: compact(usage.input),
+										output: compact(usage.output),
+										cache: compact(usage.cacheRead),
+									})}
+								</span>
+							</div>
+						{/if}
+					</section>
+				{/if}
 				<h2 class="part">{t("사용자 정의")}</h2>
 				<section class="group">
 					<h3>{t("AGENTS.md (적용 순서)")}</h3>
@@ -219,4 +281,35 @@
 	.inner > .source + .note { margin-top: 8px; }
 	.note { margin: 0 0 8px; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
 	.when-line { display: block; margin-top: 4px; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
+
+	.summary-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 16px; background: var(--bg-side); }
+	.summary-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+	.summary-title { font-size: var(--fs-sm); font-weight: 600; line-height: 20px; color: var(--text); }
+	.summary-totals { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+	.summary-cost { color: var(--text); font-weight: 600; }
+	.dot-sep { color: var(--text-faint); }
+	.bar { display: flex; height: 8px; border-radius: var(--radius-xs); overflow: hidden; background: var(--bg-active); margin-bottom: 12px; }
+	.bar-seg { height: 100%; min-width: 4px; }
+	.bar-seg + .bar-seg { border-left: 1px solid var(--bg-side); }
+	.tone-info { background: var(--info); }
+	.tone-ok { background: var(--ok); }
+	.tone-warn { background: var(--warn); }
+	.tone-accent { background: var(--accent); }
+	.tone-muted { background: var(--text-faint); }
+	.bd-list { display: flex; flex-direction: column; gap: 4px; }
+	.bd-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-xs); line-height: 20px; color: var(--text); }
+	.bd-row.empty { color: var(--text-faint); }
+	.bd-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+	.bd-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+	.bd-vals { display: inline-flex; align-items: center; gap: 12px; flex: none; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+	.bd-row.empty .bd-vals { color: var(--text-faint); }
+	.bd-tok { min-width: 72px; text-align: right; }
+	.bd-bytes { min-width: 60px; text-align: right; color: var(--text-faint); }
+	.bd-pct { min-width: 40px; text-align: right; }
+	.usage-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+	.usage-foot strong { color: var(--text); font-weight: 600; }
+	.usage-toks { color: var(--text-faint); }
+	@media (max-width: 480px) {
+		.bd-bytes { display: none; }
+	}
 </style>
