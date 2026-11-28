@@ -15,6 +15,7 @@ import { canInterceptCopyKey, copyFile, fileCopyMessage, supportsFileClipboard, 
 import { backLayer, modalCount } from "./dialog";
 import { t } from "./i18n";
 import { ICON_PATHS } from "./icons";
+import { attachInlineMediaZoom, type InlineMediaZoom } from "./media-zoom";
 import { saveFile } from "./save-file";
 import type { VideoPlaybackState } from "./store/ui-overlay.svelte";
 
@@ -52,6 +53,10 @@ type Shown = {
 	/** the body overflow the page had before the video hid it */
 	overflow: string;
 };
+
+/** Zoom controllers of the inline and standalone players (the Lightbox zooms on its own). */
+const zooms = new WeakMap<HTMLElement, InlineMediaZoom>();
+const ZOOM_STEP = 1.4;
 
 /** At most one player owns the screen. */
 let shown: Shown | null = null;
@@ -283,7 +288,9 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 
 	const lightbox = opts?.mode === "lightbox";
 	if (lightbox) wrap.classList.add("lightbox-mode");
+	let zoom: InlineMediaZoom | null = null;
 	const expandOrClose = () => {
+		zoom?.reset();
 		if (opts?.onExpand) opts.onExpand();
 		else if (shown?.wrap === wrap) closeVideoView(wrap);
 		else expand(wrap);
@@ -459,6 +466,30 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 	else bar.append(play, time, seek, speed, volBox, ...tools, full);
 	wrap.prepend(video, bar);
 
+	// zoom (not in the Lightbox, which has its own): Ctrl/Cmd+wheel and two-finger pinch, pan when zoomed
+	let zoomBtn: HTMLButtonElement | null = null;
+	if (!lightbox) {
+		zoomBtn = document.createElement("button");
+		zoomBtn.type = "button";
+		zoomBtn.className = "wd-video-zoom tap";
+		zoomBtn.hidden = true;
+		zoomBtn.setAttribute("aria-label", t("원래 크기로"));
+		zoomBtn.title = t("맞춤");
+		zoomBtn.addEventListener("click", () => zoom?.reset());
+		wrap.append(zoomBtn);
+		const badge = zoomBtn;
+		zoom = attachInlineMediaZoom({
+			host: wrap,
+			target: video,
+			plainWheel: () => wrap.classList.contains("open"),
+			onChange: (s) => {
+				badge.hidden = s.scale <= 1;
+				badge.textContent = `${Math.round(s.scale * 100)}%`;
+			},
+		});
+		zooms.set(wrap, zoom);
+	}
+
 	// ── state → bar
 	let dragging = false;
 	let idle: ReturnType<typeof setTimeout> | undefined;
@@ -548,6 +579,8 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 	wrap.addEventListener("wd-video-wake", wake);
 	wrap.addEventListener("wd-video-dispose", () => {
 		disposed = true;
+		zoom?.dispose();
+		zooms.delete(wrap);
 		disposedWraps.add(wrap);
 		clearPendingMeta(wrap);
 		clearTimeout(idle);
@@ -627,6 +660,9 @@ function expand(wrap: HTMLDivElement) {
 			if (!e.repeat) controlVideoPlayer(wrap, "mute");
 		} else if (is("KeyJ")) controlVideoPlayer(wrap, { seekBy: -10 });
 		else if (is("KeyL")) controlVideoPlayer(wrap, { seekBy: 10 });
+		else if (!range && (e.key === "+" || e.key === "=")) zooms.get(wrap)?.zoomBy(ZOOM_STEP);
+		else if (!range && e.key === "-") zooms.get(wrap)?.zoomBy(1 / ZOOM_STEP);
+		else if (!range && e.key === "0") zooms.get(wrap)?.reset();
 		else if (is("KeyK") || is("Space") || e.key === " ") {
 			if (!e.repeat) controlVideoPlayer(wrap, "toggle");
 		} else if (!range && is("ArrowLeft")) controlVideoPlayer(wrap, { seekBy: -5 });
@@ -651,6 +687,7 @@ export function closeVideoView(wrap?: HTMLDivElement) {
 	const it = shown;
 	if (!it || (wrap && it.wrap !== wrap)) return;
 	shown = null;
+	zooms.get(it.wrap)?.reset();
 	it.flow();
 	window.removeEventListener("keydown", it.key, true);
 	it.wrap.classList.remove("open");

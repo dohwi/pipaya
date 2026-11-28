@@ -1708,6 +1708,52 @@ html.dnd {
 	max-height: 420px;
 	margin: 0;
 	background: #000;
+	transform-origin: center center;
+	will-change: transform;
+	touch-action: pan-x pan-y; /* 1x: one finger scrolls the page, two fingers are the pinch (media-zoom.ts) */
+}
+.wd-video.snap {
+	transition: transform var(--motion-fast) var(--ease);
+}
+.wd-video.zoomed,
+.wd-video-wrap.open .wd-video,
+.wd-video-wrap.lightbox-mode .wd-video {
+	touch-action: none;
+	cursor: grab;
+}
+.wd-video-wrap.zoom-dragging .wd-video {
+	cursor: grabbing;
+}
+@media (prefers-reduced-motion: reduce) {
+	.wd-video.snap {
+		transition: none;
+	}
+}
+/* reset badge while zoomed: top right, under the standalone top bar (34px buttons + 2x12px padding + 4px) */
+.wd-video-zoom {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	z-index: 1;
+	height: 28px;
+	padding: 0 8px;
+	font-size: var(--fs-xs);
+	line-height: 20px;
+	color: var(--lb-ink, #fff);
+	background: var(--lb-ctrl-bg, color-mix(in srgb, #000 60%, transparent));
+	border-radius: var(--radius);
+}
+.wd-video-zoom[hidden] {
+	display: none;
+}
+.wd-video-wrap.open .wd-video-zoom {
+	top: calc(60px + var(--sat));
+	right: 12px;
+}
+@media (hover: hover) {
+	.wd-video-zoom:hover {
+		background: var(--lb-ctrl-hover, color-mix(in srgb, #000 75%, transparent));
+	}
 }
 .wd-video-bar {
 	position: absolute;
