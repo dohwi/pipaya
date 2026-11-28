@@ -1741,8 +1741,9 @@ html.dnd {
 	padding: 0 8px;
 	font-size: var(--fs-xs);
 	line-height: 20px;
+	font-variant-numeric: tabular-nums;
 	color: var(--lb-ink, #fff);
-	background: var(--lb-ctrl-bg, color-mix(in srgb, #000 60%, transparent));
+	background: var(--lb-scrim);
 	border-radius: var(--radius);
 }
 .wd-video-zoom[hidden] {
@@ -1754,7 +1755,7 @@ html.dnd {
 }
 @media (hover: hover) {
 	.wd-video-zoom:hover {
-		background: var(--lb-ctrl-hover, color-mix(in srgb, #000 75%, transparent));
+		background: var(--lb-note-bg);
 	}
 }
 .wd-video-bar {

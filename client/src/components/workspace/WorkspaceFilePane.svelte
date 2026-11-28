@@ -1634,9 +1634,15 @@
 		padding: 0 8px;
 		font-size: var(--fs-xs);
 		line-height: 20px;
+		font-variant-numeric: tabular-nums;
 		color: var(--lb-ink, #fff);
-		background: var(--lb-ctrl-bg, color-mix(in srgb, #000 60%, transparent));
+		background: var(--lb-scrim);
 		border-radius: var(--radius);
+	}
+	@media (hover: hover) {
+		.pic-zoom:hover {
+			background: var(--lb-note-bg);
+		}
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.pic-stage :global(img.snap) {
