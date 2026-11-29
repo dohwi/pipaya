@@ -429,7 +429,7 @@
 
 	function setTrustUpdates(on: boolean) {
 		extensions.setTrustUpdates(on);
-		app.toast(on ? t("화면 확장 업데이트 시 켜 둔 상태를 유지합니다.") : t("화면 확장 업데이트 시 다시 확인합니다."), "ok");
+		app.toast(on ? t("화면 확장 업데이트 시 켜 둔 상태를 유지합니다.") : t("화면 확장이 업데이트될 때 다시 승인을 받습니다."), "ok");
 	}
 
 	function setSafeMode(on: boolean) {

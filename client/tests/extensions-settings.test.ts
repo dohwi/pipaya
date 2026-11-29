@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { APPROVALS_KEY, APPROVED_PERMS_KEY, packageDigest } from "../src/lib/extensions/approvals";
+import { APPROVALS_KEY, APPROVED_PERMS_KEY, canAutoApproveUpdate, packageDigest } from "../src/lib/extensions/approvals";
+import type { ServerExtensionStore as ServerExtensionStoreType } from "../src/lib/extensions/server-store";
+import type { storeSource as storeSourceFn } from "../src/lib/extensions/source";
 import { fillSettingDefaults, parsePackage, resolveSettings, settingShown, type SettingField } from "../src/lib/extensions/schema";
 import type { ExtensionHost as ExtensionHostType, ExtensionContext, HostAdapter } from "../src/lib/extensions/host.svelte";
 import { setLang } from "../src/lib/i18n";
@@ -194,6 +196,8 @@ export class ExtensionRuntime {
 }
 `;
 let ExtensionHost: new () => ExtensionHostType;
+let ServerExtensionStore: typeof ServerExtensionStoreType;
+let storeSource: typeof storeSourceFn;
 let i18nModule: typeof import("../src/lib/i18n");
 let dir: string;
 const storage = new Map<string, string>();
@@ -215,7 +219,7 @@ beforeAll(async () => {
 	await writeFile(fakeFile, FAKE_RUNTIME);
 	// Host and i18n go into one bundle, so the tests and the host share a single i18n instance.
 	const entry = join(dir, "entry.ts");
-	await writeFile(entry, `export { ExtensionHost } from ${JSON.stringify(resolve("src/lib/extensions/host.svelte.ts"))};\nexport * from ${JSON.stringify(resolve("src/lib/i18n.ts"))};\n`);
+	await writeFile(entry, `export { ExtensionHost } from ${JSON.stringify(resolve("src/lib/extensions/host.svelte.ts"))};\nexport { ServerExtensionStore } from ${JSON.stringify(resolve("src/lib/extensions/server-store.ts"))};\nexport { storeSource } from ${JSON.stringify(resolve("src/lib/extensions/source.ts"))};\nexport * from ${JSON.stringify(resolve("src/lib/i18n.ts"))};\n`);
 	const build = await Bun.build({
 		entrypoints: [entry], target: "bun",
 		plugins: [{ name: "runes", setup(builder) {
@@ -231,6 +235,8 @@ beforeAll(async () => {
 	await writeFile(file, await build.outputs[0]!.text());
 	const bundle = await import(file);
 	ExtensionHost = bundle.ExtensionHost;
+	ServerExtensionStore = bundle.ServerExtensionStore;
+	storeSource = bundle.storeSource;
 	i18nModule = bundle;
 });
 afterAll(async () => { globalThis.fetch = realFetch; if (dir) await rm(dir, { recursive: true, force: true }); });
@@ -253,15 +259,15 @@ beforeEach(() => {
 
 const CONTEXT: ExtensionContext = { sessionId: "s1", model: "m", provider: "p", running: false, online: true };
 const CONN = { baseUrl: "http://srv.test", token: "tok" };
-function makeAdapter(connection: HostAdapter["connection"] = () => CONN) {
+function makeAdapter(connection: HostAdapter["connection"] = () => CONN, serverId?: () => string | null) {
 	const notices: string[] = [];
-	const adapter: HostAdapter = { prefill() {}, notify: t => { notices.push(t); }, context: () => ({ ...CONTEXT }), dark: () => true, reservedCommands: () => [], connection };
+	const adapter: HostAdapter = { prefill() {}, notify: t => { notices.push(t); }, context: () => ({ ...CONTEXT }), dark: () => true, reservedCommands: () => [], connection, serverId };
 	return { adapter, notices };
 }
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise<void>(r => setTimeout(r, 0)); };
-async function boot(connection?: HostAdapter["connection"]) {
+async function boot(connection?: HostAdapter["connection"], serverId?: () => string | null) {
 	const host = new ExtensionHost();
-	const a = makeAdapter(connection);
+	const a = makeAdapter(connection, serverId);
 	host.init(a.adapter);
 	await flush();
 	return { host, ...a };
@@ -550,7 +556,76 @@ describe("server sync", () => {
 		// Orphan had a digest without approvedPerms and was not installed for backfill -> strict fallback
 		expect(host.find("example.orphan").state).toBe("disabled");
 		expect(host.needsApproval("example.orphan")).toBe(true);
-		expect(host.approvalReason("example.orphan")).toBe("updated");
+		expect(host.approvalReason("example.orphan")).toBe("new");
+	});
+	test("cross-server isolation: approving an extension on server-a does not auto-approve an update on server-b", async () => {
+		const v1 = parsePackage(cfg("example.iso", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const { host: hostA } = await boot(undefined, () => "server-a");
+		hostA.install(v1);
+		await hostA.enable("example.iso");
+		expect(hostA.find("example.iso").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-a:example.iso"]).toEqual(["status"]);
+		// Server B pushes a modified package with the same id and enabled state -> must NOT auto-approve
+		const { host: hostB } = await boot(undefined, () => "server-b");
+		hostB.applyPackages([v2]);
+		hostB.applyStates({ "example.iso": true });
+		await flush();
+		expect(hostB.find("example.iso").state).toBe("disabled");
+		expect(hostB.needsApproval("example.iso")).toBe(true);
+		expect(hostB.approvalReason("example.iso")).toBe("new");
+	});
+	test("uninstalling an extension revokes its approvedPerms so re-adding new code requires approval again", async () => {
+		const v1 = parsePackage(cfg("example.rev", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const { host } = await boot(undefined, () => "server-a");
+		host.install(v1);
+		await host.enable("example.rev");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-a:example.rev"]).toEqual(["status"]);
+		host.remove("example.rev", { keepSettings: false });
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-a:example.rev"]).toBeUndefined();
+		host.applyPackages([v2]);
+		host.applyStates({ "example.rev": true });
+		await flush();
+		expect(host.find("example.rev").state).toBe("disabled");
+		expect(host.needsApproval("example.rev")).toBe(true);
+		expect(host.approvalReason("example.rev")).toBe("new");
+	});
+	test("storeSource.canResume requires per-device approval and !safeMode, and storeSource.remove revokes approvedPerms", async () => {
+		const v1 = parsePackage(cfg("example.idle", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const store = new ServerExtensionStore({
+			serverId: "server-idle",
+			storage: globalThis.localStorage,
+			api: () => null,
+			changed: () => {},
+		});
+		let safe = false;
+		const src = storeSource(store, { safeMode: () => safe, trustUpdates: () => false, storage: globalThis.localStorage });
+		// Server-synced enabled=true for a never-approved package -> must NOT allow resume
+		store.applyPackages([v1]);
+		store.applyStates({ "example.idle": true });
+		expect(store.find("example.idle").enabled).toBe(true);
+		expect(src.canResume(v2)).toBe(false);
+		// User explicitly enables on this device -> now approved, canResume is true unless safeMode is on
+		await src.enable("example.idle");
+		expect(src.canResume(v2)).toBe(true);
+		safe = true;
+		expect(src.canResume(v2)).toBe(false);
+		safe = false;
+		// Removing via storeSource revokes approvedPerms
+		src.remove("example.idle", { keepSettings: false });
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-idle:example.idle"]).toBeUndefined();
+	});
+	test("unsafe prototype keys in stored APPROVED_PERMS_KEY are ignored safely", () => {
+		const v1 = parsePackage(cfg("example.proto", null, ["status"]));
+		storage.set(APPROVED_PERMS_KEY, '{"__proto__":["status"],"constructor":["status"],"prototype":["status"]}');
+		expect(canAutoApproveUpdate(v1, { storage: globalThis.localStorage })).toBe(false);
+		expect(({} as Record<string, unknown>)["example.proto"]).toBeUndefined();
+		expect(canAutoApproveUpdate({ ...v1, manifest: { ...v1.manifest, id: "__proto__" } }, { storage: globalThis.localStorage })).toBe(false);
 	});
 	test("a stored list switched on but never approved here does not start at launch", async () => {
 		storage.set("pipaya.extensions.approved", "{}");

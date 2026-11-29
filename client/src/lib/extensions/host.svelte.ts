@@ -6,7 +6,7 @@ import {
   type ConfigurationDocument, type ConfigurationPlan,
 } from "./configuration";
 import { canonical, configurationFingerprint, sha256 } from "./fingerprint";
-import { approve, canAutoApproveUpdate, hasApproved, isApproved, readTrustUpdates, seedApprovals, syncApprovedPerms, writeTrustUpdates } from "./approvals";
+import { approve, canAutoApproveUpdate, hasApproved, isApproved, readTrustUpdates, revokeApproval, seedApprovals, syncApprovedPerms, writeTrustUpdates } from "./approvals";
 import { JsonTransport } from "./transport";
 import { NetClient } from "./net";
 import { NAVBAR_LIMITS, NAVBAR_NODE_TYPES, navbarId, parseNavbarItem, type NavbarItem, type NavbarItemSpec } from "./navbar";
@@ -259,6 +259,9 @@ export class ExtensionHost {
    * Earlier versions let the user keep an extension's settings on one device. The server owns them now: the old switches
    * are dropped, and the server's value (or, when it has none, what this device holds) is used from the next sync on.
    */
+  private currentServerId(): string | null {
+    return this.adapter?.serverId?.() ?? null;
+  }
   private dropLocalSwitches() {
     dropLegacyLocalSwitches(this.adapter?.serverId?.() ?? null);
   }
@@ -323,8 +326,9 @@ export class ExtensionHost {
     this.readList(this.storedList());
     this.migrateDeviceList();
     // Upgrading from a version without per-device approval: what was already switched on here keeps starting.
-    seedApprovals(this.installed.filter(e => e.enabled).map(e => e.package));
-    syncApprovedPerms(this.installed.map(e => e.package));
+    const serverId = this.currentServerId();
+    seedApprovals(this.installed.filter(e => e.enabled).map(e => e.package), { serverId });
+    syncApprovedPerms(this.installed.map(e => e.package), { serverId });
     this.pending = new PendingWrites(localStorage, this.pendingKey());
     this.dropLocalSwitches();
     // Only the extensions whose start never finished are switched off; everything else starts normally.
@@ -366,7 +370,7 @@ export class ExtensionHost {
         const problem = this.configRequired(id) ? t(CONFIG_REQUIRED) : this.settingsProblem(id);
         if (problem) { e.enabled = false; e.state = "disabled"; e.error = problem; try { this.save(); } catch { /* ignore */ } continue; }
         // Switched on in the stored list, but not approved for auto-start here (e.g. came from the server or requires re-approval).
-        if (!isApproved(e.package) && !canAutoApproveUpdate(e.package, { trustInApp: this.trustUpdates })) { e.enabled = false; e.state = "disabled"; try { this.save(); } catch { /* ignore */ } continue; }
+        if (!isApproved(e.package) && !canAutoApproveUpdate(e.package, { serverId: this.currentServerId(), trustInApp: this.trustUpdates })) { e.enabled = false; e.state = "disabled"; try { this.save(); } catch { /* ignore */ } continue; }
         await this.resume(id).catch(() => {});
       }
       // The server's on/off choices may have arrived before its settings did: follow them again now that both are here.
@@ -399,11 +403,11 @@ export class ExtensionHost {
    */
   needsApproval(id: string): boolean {
     const entry = this.find(id);
-    return !entry.enabled && this.wanted[id] === true && !isApproved(entry.package) && !canAutoApproveUpdate(entry.package, { trustInApp: this.trustUpdates });
+    return !entry.enabled && this.wanted[id] === true && !isApproved(entry.package) && !canAutoApproveUpdate(entry.package, { serverId: this.currentServerId(), trustInApp: this.trustUpdates });
   }
   approvalReason(id: string): "new" | "updated" | null {
     if (!this.needsApproval(id)) return null;
-    return hasApproved(id) ? "updated" : "new";
+    return hasApproved(id, { serverId: this.currentServerId() }) ? "updated" : "new";
   }
 
   /** True while a newly installed package with a settings schema still waits for its first explicit save. */
@@ -727,15 +731,16 @@ export class ExtensionHost {
    */
   async enable(id: string) {
     await this.turnOn(id);
-    approve(this.find(id).package);
+    approve(this.find(id).package, { serverId: this.currentServerId() });
   }
   /** Start what was switched on before, when this device approved these exact contents or allows this update. */
   private async resume(id: string) {
     const pkg = this.find(id).package;
+    const serverId = this.currentServerId();
     const approved = isApproved(pkg);
-    if (!approved && !canAutoApproveUpdate(pkg, { trustInApp: this.trustUpdates })) throw new LocalizedError(t(NEEDS_APPROVAL));
+    if (!approved && !canAutoApproveUpdate(pkg, { serverId, trustInApp: this.trustUpdates })) throw new LocalizedError(t(NEEDS_APPROVAL));
     await this.turnOn(id);
-    if (!approved) approve(pkg);
+    if (!approved) approve(pkg, { serverId });
   }
   private async turnOn(id: string) {
     if (!this.adapter) throw new LocalizedError(t("확장 호스트가 준비되지 않았습니다"));
@@ -927,6 +932,7 @@ export class ExtensionHost {
     const settings = removed.settings;
     this.unpublishLocales(removed.package);
     this.disable(id); this.installed = this.installed.filter(e => e.package.manifest.id !== id);
+    if (!this.applyingRemote) revokeApproval(id, { serverId: this.currentServerId() });
     if (Object.hasOwn(this.wanted, id)) { delete this.wanted[id]; if (!this.applyingRemote) this.adapter?.statesChanged?.(); }
     localStorage.removeItem(STORE + id); localStorage.removeItem(CONFIGURATION_GRANT + id); this.save();
     if (keep) {

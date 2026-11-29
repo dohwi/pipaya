@@ -331,7 +331,7 @@ export const en: Record<string, string> = {
 	"화면 확장 업데이트 자동 유지": "Keep UI extensions on across updates",
 	"이 기기에서 이미 켠 화면 확장(ui-components·ui-style·서버 확장 화면)이 새 권한 없이 업데이트되면 다시 묻지 않고 켜 둔 상태를 유지합니다. 이 기기에만 저장됩니다.": "Keep already-enabled UI extensions (ui-components, ui-style, server extension UIs) on across updates without asking again when no new permissions are requested. Stored on this device only.",
 	"화면 확장 업데이트 시 켜 둔 상태를 유지합니다.": "UI extensions will stay on across updates.",
-	"화면 확장 업데이트 시 다시 확인합니다.": "UI extensions will ask again on updates.",
+	"화면 확장이 업데이트될 때 다시 승인을 받습니다.": "UI extensions will ask for approval again on updates.",
 	"내부망(이 컴퓨터·LAN·Tailscale) 주소에 요청하려면 network-local 권한이 필요합니다": "Requests to your own networks (this computer, LAN, Tailscale) need the network-local permission",
 	"다른 주소로 넘기는 응답은 따라갈 수 없습니다": "A redirect to another origin cannot be followed",
 	"리디렉션이 너무 많습니다": "Too many redirects",
