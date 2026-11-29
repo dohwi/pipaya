@@ -371,6 +371,8 @@ export class ChatState {
 	private runRev = 0;
 	private streamRev = 0;
 	private suggestionsRev = 0;
+	/** Rewind IDs already applied to this chat so a late HTTP response cannot re-truncate after SSE + new messages. */
+	private appliedRewindIds = new Set<string>();
 	/** Cancels the requests of the load in progress (a newer load, or its deadline). */
 	private loading: AbortController | null = null;
 
@@ -713,8 +715,20 @@ export class ChatState {
 		}
 	}
 
-	/** Trim transcript items from `fromSeq` onwards after a `files_and_chat` rewind. */
-	rollbackToSeq(fromSeq: number): void {
+	/**
+	 * Trim transcript items from `fromSeq` onwards after a `files_and_chat` rewind.
+	 * Idempotent when `rewindId` is provided: if already applied (via SSE or HTTP), returns `false`.
+	 * Also invalidates any prefetched/in-flight earlier-page load so stale pages cannot resurrect truncated turns.
+	 */
+	rollbackToSeq(fromSeq: number, rewindId?: string | null): boolean {
+		if (rewindId) {
+			if (this.appliedRewindIds.has(rewindId)) return false;
+			this.appliedRewindIds.add(rewindId);
+			if (this.appliedRewindIds.size > 32) {
+				const oldest = this.appliedRewindIds.values().next().value;
+				if (oldest !== undefined) this.appliedRewindIds.delete(oldest);
+			}
+		}
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
 			if ((item.kind === "user" || item.kind === "assistant") && (item.seq === null || item.seq >= fromSeq)) {
@@ -724,7 +738,28 @@ export class ChatState {
 			if ((item.kind === "user" || item.kind === "assistant") && item.seq !== null && item.seq < fromSeq) break;
 		}
 		if (this.lastSeq >= fromSeq) this.lastSeq = fromSeq - 1;
+		// Invalidate earlier-page prefetch cache & in-flight pagination generation.
+		this.ahead = null;
+		this.token++;
+		this.loadingEarlier = false;
+		this.earlierFailed = false;
+		let minSeq: number | null = null;
+		for (const item of this.items) {
+			if ((item.kind === "user" || item.kind === "assistant") && item.seq !== null) {
+				minSeq = item.seq;
+				break;
+			}
+		}
+		if (minSeq !== null) {
+			this.firstSeq = minSeq;
+			this.hasEarlier = minSeq > 0;
+		} else {
+			this.firstSeq = Math.max(0, fromSeq);
+			this.hasEarlier = fromSeq > 0;
+		}
+		this.earlierRevision++;
 		this.clearSuggestions();
+		return true;
 	}
 
 	private ensureStream(): AssistantItem {
@@ -1034,7 +1069,8 @@ export class ChatState {
 
 			case "session_rewound": {
 				const fromSeq = typeof d.truncatedFromSeq === "number" ? d.truncatedFromSeq : null;
-				if (fromSeq !== null) this.rollbackToSeq(fromSeq);
+				const rewindId = typeof d.rewindId === "string" ? d.rewindId : null;
+				if (fromSeq !== null) this.rollbackToSeq(fromSeq, rewindId);
 				void this.loadCheckpoints();
 				break;
 			}

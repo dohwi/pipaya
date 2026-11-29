@@ -137,6 +137,7 @@ export class SessionStore {
 	private stmtDeleteMessagesFrom: Statement;
 	private stmtDeleteCompactionsFrom: Statement;
 	private stmtLastUserSeq: Statement;
+	private stmtMessageRoleAt: Statement;
 	private stmtNextSeq: Statement;
 	private stmtMessagesTail: Statement;
 	private stmtMessagesPrevUser: Statement;
@@ -166,6 +167,7 @@ export class SessionStore {
 		this.stmtDeleteMessagesFrom = db.query("DELETE FROM messages WHERE session_id = $sid AND seq >= $fromSeq");
 		this.stmtDeleteCompactionsFrom = db.query("DELETE FROM session_compactions WHERE session_id = $sid AND upto_seq >= $fromSeq");
 		this.stmtLastUserSeq = db.query("SELECT MAX(seq) AS s FROM messages WHERE session_id = $sid AND role = 'user'");
+		this.stmtMessageRoleAt = db.query("SELECT role FROM messages WHERE session_id = $sid AND seq = $seq LIMIT 1");
 		this.stmtNextSeq = db.query("SELECT COALESCE(MAX(seq), -1) + 1 AS n FROM messages WHERE session_id = $sid");
 		this.stmtMessagesTail = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after AND seq < $before ORDER BY seq DESC LIMIT $n");
 		this.stmtMessagesPrevUser = db.query("SELECT MAX(seq) AS s FROM messages WHERE session_id = $sid AND role = 'user' AND seq > $after AND seq < $first");
@@ -457,6 +459,11 @@ export class SessionStore {
 	lastUserSeq(sessionId: string): number | undefined {
 		const row = this.stmtLastUserSeq.get({ sid: sessionId }) as { s: number | null } | null;
 		return row && typeof row.s === "number" ? row.s : undefined;
+	}
+
+	messageRoleAt(sessionId: string, seq: number): string | null {
+		const row = this.stmtMessageRoleAt.get({ sid: sessionId, seq }) as { role: string } | null;
+		return row ? row.role : null;
 	}
 
 	nextSeq(sessionId: string): number {

@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { FileCheckpoints } from "../src/file-checkpoints.ts";
+import { FileCheckpoints, isSensitiveRelPath } from "../src/file-checkpoints.ts";
 import { SessionStore } from "../src/store.ts";
-import { buildTools } from "../src/tools.ts";
+import { buildTools, withPathLock } from "../src/tools.ts";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -20,7 +20,7 @@ function mkTmp(prefix = "pipaya-ckpt-"): string {
 	return dir;
 }
 
-function makeFixture(limits?: { maxFileBytes?: number; maxCheckpointsPerSession?: number; maxBytesPerSession?: number }) {
+function makeFixture(limits?: { maxFileBytes?: number; maxCheckpointsPerSession?: number; maxBytesPerSession?: number; maxGlobalBytes?: number }) {
 	const root = mkTmp();
 	const ws = join(root, "ws");
 	mkdirSync(ws, { recursive: true });
@@ -237,15 +237,19 @@ describe("FileCheckpoints unit", () => {
 		symlinkSync(outside, normal);
 
 		const res = await ckpt.rewind(session.id, 1, ws, { force: true });
-		expect(res.applied).toBe(true);
+		expect(res.applied).toBe(false);
+		expect(res.partial).toBe(true);
 		expect(res.restored).toEqual([]);
 		expect(res.skipped.map((s) => `${s.path}:${s.reason}`).sort()).toEqual([
 			".git/HEAD:sensitive_path",
 			"escape.txt:symlink_escape",
-			"normal.txt:symlink_escape",
 		]);
+		expect(res.failed.map((f) => `${f.path}:${f.reason}`)).toEqual(["normal.txt:symlink_escape"]);
 		// Outside file was NOT reverted to "safe-before"
 		expect(readFileSync(outside, "utf8")).toBe("outside-write");
+		// Failed snapshot row for normal.txt is preserved in SQLite for retry
+		const remaining = ckpt.listTurns(session.id);
+		expect(remaining.some((turn) => turn.files.some((f) => f.relPath === "normal.txt"))).toBe(true);
 	});
 
 	test("prunes oldest turns when per-session checkpoint limit is exceeded", async () => {
@@ -536,5 +540,422 @@ describe("FileCheckpoints HTTP routes", () => {
 
 		release();
 		await app.sessions.idle();
+	});
+
+	test("sensitive files (.env, keys, credentials, secrets) are never read or stored in SQLite", async () => {
+		const { ws, db, session, ckpt } = makeFixture();
+		const sensitiveFiles = [
+			".env",
+			".env.production",
+			"certs/server.pem",
+			"certs/private.key",
+			".ssh/id_rsa",
+			"id_ed25519",
+			"credentials.json",
+			".npmrc",
+			".netrc",
+			"token",
+			"secrets.yaml",
+		];
+		for (const rel of sensitiveFiles) {
+			expect(isSensitiveRelPath(rel)).toBe(true);
+			const full = join(ws, rel);
+			mkdirSync(join(full, ".."), { recursive: true });
+			writeFileSync(full, `SUPER_SECRET_VALUE_${rel}`, "utf8");
+		}
+		expect(isSensitiveRelPath("src/token-counter.ts")).toBe(false);
+		expect(isSensitiveRelPath("src/auth.ts")).toBe(false);
+
+		const t = makeTools(ws, ckpt, session.id, () => 1);
+		for (const rel of sensitiveFiles) {
+			await t.write(rel, `NEW_SECRET_${rel}`);
+		}
+
+		const rows = db.query("SELECT rel_path, before_content, before_hash, after_hash, skipped_reason FROM file_checkpoints WHERE session_id = ?").all(session.id) as {
+			rel_path: string;
+			before_content: Uint8Array | null;
+			before_hash: string | null;
+			after_hash: string | null;
+			skipped_reason: string | null;
+		}[];
+		expect(rows.length).toBe(sensitiveFiles.length);
+		for (const row of rows) {
+			expect(row.skipped_reason).toBe("sensitive_path");
+			expect(row.before_content).toBeNull();
+			expect(row.before_hash).toBeNull();
+			expect(row.after_hash).toBeNull();
+		}
+	});
+
+	test("hardlink inode and content are preserved in-place on restore", async () => {
+		const { ws, session, ckpt } = makeFixture();
+		const orig = join(ws, "orig.txt");
+		const hard = join(ws, "hard.txt");
+		writeFileSync(orig, "original-content", "utf8");
+		linkSync(orig, hard);
+		const origIno = lstatSync(orig).ino;
+		expect(lstatSync(hard).ino).toBe(origIno);
+
+		const t = makeTools(ws, ckpt, session.id, () => 1);
+		await t.write("orig.txt", "modified-content");
+		expect(readFileSync(hard, "utf8")).toBe("modified-content");
+
+		const res = await ckpt.rewind(session.id, 1, ws);
+		expect(res.applied).toBe(true);
+		expect(res.partial).toBe(false);
+		expect(readFileSync(orig, "utf8")).toBe("original-content");
+		expect(readFileSync(hard, "utf8")).toBe("original-content");
+		expect(lstatSync(orig).ino).toBe(origIno);
+		expect(lstatSync(orig).nlink).toBe(2);
+	});
+
+	test("TOCTOU external edit between plan and apply lock is caught inside withPathLock", async () => {
+		const { ws, session, ckpt } = makeFixture();
+		const file = join(ws, "race.txt");
+		writeFileSync(file, "v1", "utf8");
+		const t = makeTools(ws, ckpt, session.id, () => 1);
+		await t.write("race.txt", "v2");
+
+		// Acquire the path lock before calling rewind so rewind pauses right at withPathLock after planning.
+		let releaseLock!: () => void;
+		const lockHeld = new Promise<void>((r) => { releaseLock = r; });
+		let lockAcquired!: () => void;
+		const acquired = new Promise<void>((r) => { lockAcquired = r; });
+		const canonical = lstatSync(file) && join(ws, "race.txt");
+		// Use realpath of ws to match canonical key used by withPathLock
+		const lockPromise = withPathLock(canonical, async () => {
+			lockAcquired();
+			await lockHeld;
+		});
+		await acquired;
+
+		const rewindPromise = ckpt.rewind(session.id, 1, ws, { force: false });
+		// Give plan phase time to hash "v2" and queue behind withPathLock
+		await new Promise((r) => setTimeout(r, 30));
+		// Mutate file externally before releasing the lock
+		writeFileSync(file, "external-v3", "utf8");
+		releaseLock();
+		await lockPromise;
+
+		const res = await rewindPromise;
+		expect(res.applied).toBe(false);
+		expect(res.conflicts).toContain("race.txt");
+		// External edit must NOT be overwritten
+		expect(readFileSync(file, "utf8")).toBe("external-v3");
+	});
+
+	test("partial failure preserves failed/other-worktree rows, skips chat truncation, and gives unique ids for same relPath across worktrees", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const ws2 = mkTmp("pipaya-wt2-");
+
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "partial-test", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+
+		// Seed user turn 0 and assistant turn 1
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "turn 0", timestamp: Date.now() });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "done" }], timestamp: Date.now() } as never);
+
+		// Write same.txt in worktree 1 (ws)
+		writeFileSync(join(ws, "same.txt"), "wt1-before", "utf8");
+		const t1 = makeTools(ws, app.sessions.checkpoints, sessionId, () => 0);
+		await t1.write("same.txt", "wt1-after");
+
+		// Also write same.txt in worktree 2 (ws2) under the same turn
+		writeFileSync(join(ws2, "same.txt"), "wt2-before", "utf8");
+		const t2 = makeTools(ws2, app.sessions.checkpoints, sessionId, () => 0);
+		await t2.write("same.txt", "wt2-after");
+
+		// Preview from ws: both items have relPath "same.txt" but distinct ids
+		const previewRes = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, dryRun: true },
+		});
+		expect(previewRes.statusCode).toBe(200);
+		const preview = previewRes.json();
+		expect(preview.files.length).toBe(2);
+		expect(preview.files[0].path).toBe("same.txt");
+		expect(preview.files[1].path).toBe("same.txt");
+		expect(preview.files[0].id).not.toBe(preview.files[1].id);
+
+		// Execute files_and_chat rewind from ws: ws/same.txt succeeds, ws2/same.txt is outside_workspace
+		const execRes = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat" },
+		});
+		expect(execRes.statusCode).toBe(200);
+		const body = execRes.json();
+		expect(body.partial).toBe(true);
+		expect(body.applied).toBe(true);
+		expect(body.restored).toEqual(["same.txt"]);
+		expect(body.failed).toEqual([{ path: "same.txt", reason: "outside_workspace" }]);
+		expect(body.truncatedFromSeq).toBeNull();
+		expect(typeof body.rewindId).toBe("string");
+
+		// ws/same.txt was restored, ws2/same.txt was untouched
+		expect(readFileSync(join(ws, "same.txt"), "utf8")).toBe("wt1-before");
+		expect(readFileSync(join(ws2, "same.txt"), "utf8")).toBe("wt2-after");
+
+		// Chat messages were NOT truncated because of partial failure!
+		const msgs = store.messages(sessionId);
+		expect(msgs.map((m) => m.seq)).toEqual([0, 1]);
+
+		// Only the succeeded ws row was deleted; ws2's checkpoint row is preserved!
+		const remaining = app.sessions.checkpoints.listTurns(sessionId);
+		expect(remaining.length).toBe(1);
+		expect(remaining[0]!.files.length).toBe(1);
+	});
+
+	test("write_error during restore preserves failed checkpoint row and blocks chat truncation", async () => {
+		const { ws, session, ckpt } = makeFixture();
+		const subDir = join(ws, "locked");
+		mkdirSync(subDir, { recursive: true });
+		const target = join(subDir, "fail.txt");
+		writeFileSync(target, "before", "utf8");
+		writeFileSync(join(ws, "ok.txt"), "ok-before", "utf8");
+
+		const t = makeTools(ws, ckpt, session.id, () => 1);
+		await t.write("locked/fail.txt", "after");
+		await t.write("ok.txt", "ok-after");
+
+		// Make locked directory read-only so temp file creation fails with EACCES
+		chmodSync(subDir, 0o555);
+		cleanups.push(() => { try { chmodSync(subDir, 0o755); } catch {} });
+
+		const res = await ckpt.rewind(session.id, 1, ws, { mode: "files_and_chat" });
+		chmodSync(subDir, 0o755);
+
+		if (process.getuid?.() !== 0) {
+			expect(res.partial).toBe(true);
+			expect(res.restored).toEqual(["ok.txt"]);
+			expect(res.failed).toEqual([{ path: "locked/fail.txt", reason: "write_error" }]);
+			expect(readFileSync(join(ws, "ok.txt"), "utf8")).toBe("ok-before");
+			const remaining = ckpt.listTurns(session.id);
+			expect(remaining.length).toBe(1);
+			expect(remaining[0]!.files.map((f) => f.relPath)).toEqual(["locked/fail.txt"]);
+		}
+	});
+
+	test("global byte cap prunes oldest turns across sessions (LRU) and redundant index is dropped", async () => {
+		const { ws, db, store, session, ckpt } = makeFixture({ maxGlobalBytes: 120 });
+		// Verify migration dropped redundant idx_file_checkpoints_session_turn and added created_at index
+		const idxNames = (db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'file_checkpoints'").all() as { name: string }[]).map((r) => r.name);
+		expect(idxNames).not.toContain("idx_file_checkpoints_session_turn");
+		expect(idxNames).toContain("idx_file_checkpoints_created_at");
+
+		const now = Date.now();
+		const s2 = {
+			id: "sess-2",
+			title: "s2",
+			name: "A2",
+			purpose: "",
+			cwd: ws,
+			provider: "fake",
+			model: "fake",
+			thinkingLevel: "off" as const,
+			serviceTier: null,
+			systemPrompt: "",
+			tools: ["read", "write", "edit"],
+			parentId: null,
+			closed: false,
+			activeDir: null,
+			createdAt: now,
+			updatedAt: now,
+		};
+		store.create(s2);
+
+		writeFileSync(join(ws, "a.txt"), "a".repeat(80), "utf8");
+		writeFileSync(join(ws, "b.txt"), "b".repeat(80), "utf8");
+
+		const t1 = makeTools(ws, ckpt, session.id, () => 1);
+		await t1.write("a.txt", "a-new");
+		expect(ckpt.listTurns(session.id).length).toBe(1);
+
+		await new Promise((r) => setTimeout(r, 5));
+		const t2 = makeTools(ws, ckpt, s2.id, () => 1);
+		await t2.write("b.txt", "b-new");
+
+		// Session 1's older turn was pruned globally to make room for Session 2's 80-byte snapshot
+		expect(ckpt.listTurns(session.id).length).toBe(0);
+		expect(ckpt.listTurns(s2.id).length).toBe(1);
+	});
+
+	test("POST /rewind rejects closed session (409), active bgBash (409), and non-user turnSeq (400)", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "guards-test", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "hi", timestamp: Date.now() });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "yo" }], timestamp: Date.now() } as never);
+
+		// Non-user turnSeq (assistant seq 1) -> 400
+		const nonUser = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 1 },
+		});
+		expect(nonUser.statusCode).toBe(400);
+
+		// Non-existent turnSeq (99) -> 400
+		const missingSeq = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 99 },
+		});
+		expect(missingSeq.statusCode).toBe(400);
+
+		// Active bgBash job -> 409
+		const bgJob = (app.sessions as unknown as { bgBash: { start: (sid: string, input: { command: string; cwd: string; env: Record<string, string> }) => { jobId: string }; stopSession: (sid: string) => void } }).bgBash;
+		bgJob.start(sessionId, { command: "sleep 30", cwd: ws, env: {} });
+		cleanups.push(() => bgJob.stopSession(sessionId));
+
+		const withBg = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0 },
+		});
+		expect(withBg.statusCode).toBe(409);
+		bgJob.stopSession(sessionId);
+
+		// Closed session -> 409
+		await app.server.inject({
+			method: "PATCH",
+			url: `/sessions/${sessionId}`,
+			headers: auth,
+			payload: { closed: true },
+		});
+		const closedRes = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0 },
+		});
+		expect(closedRes.statusCode).toBe(409);
+	});
+
+	test("retry() is refused with 409 while rewinding or compacting, and files_and_chat clears loadedMcpTools + emits matching rewindId", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "state-test", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "hi", timestamp: Date.now() });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [], stopReason: "error", timestamp: Date.now() } as never);
+
+		// Simulate rewinding flag -> retry() throws 409
+		const internal = app.sessions as unknown as {
+			rewinding: Set<string>;
+			loadedMcpTools: Map<string, Set<string>>;
+			bus: { subscribe: (fn: (e: { type: string; data: unknown }) => void, sid?: string) => () => void };
+		};
+		internal.rewinding.add(sessionId);
+		expect(() => app.sessions.retry(sessionId)).toThrow(/rewinding/i);
+		internal.rewinding.delete(sessionId);
+
+		// Seed loadedMcpTools and capture SSE events during files_and_chat rewind
+		internal.loadedMcpTools.set(sessionId, new Set(["mcp_foo_bar"]));
+		const events: { type: string; data: Record<string, unknown> }[] = [];
+		const unsub = internal.bus.subscribe((e) => {
+			events.push({ type: e.type, data: e.data as Record<string, unknown> });
+		}, sessionId);
+		cleanups.push(unsub);
+
+		const res = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat" },
+		});
+		expect(res.statusCode).toBe(200);
+		const body = res.json();
+		expect(body.applied).toBe(true);
+		expect(body.truncatedFromSeq).toBe(0);
+		expect(typeof body.rewindId).toBe("string");
+		expect(internal.loadedMcpTools.has(sessionId)).toBe(false);
+
+		const rewoundEvent = events.find((e) => e.type === "session_rewound");
+		expect(rewoundEvent).toBeDefined();
+		expect(rewoundEvent!.data.rewindId).toBe(body.rewindId);
+	});
+
+	test("compact() claims compacting before checkAuth await so concurrent rewind/retry are blocked with 409", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "compact-race-test", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		// Seed enough messages for manual compaction pickCut to succeed
+		for (let i = 0; i < 12; i++) {
+			store.appendMessage(sessionId, i * 2, { role: "user", content: `prompt ${i} ${"x".repeat(400)}`, timestamp: Date.now() + i });
+			store.appendMessage(sessionId, i * 2 + 1, {
+				role: "assistant",
+				content: [{ type: "text", text: `reply ${i} ${"y".repeat(400)}` }],
+				stopReason: "stop",
+				timestamp: Date.now() + i,
+			} as never);
+		}
+
+		// Pause checkAuth() so we can test concurrency right inside the pre-flight await window
+		let releaseAuth!: (ok: boolean) => void;
+		const authEntered = new Promise<void>((resolveEntered) => {
+			const registry = (app.sessions as unknown as { registry: { models: { checkAuth: (p: string) => Promise<boolean> } } }).registry;
+			const origCheckAuth = registry.models.checkAuth.bind(registry.models);
+			registry.models.checkAuth = async (_provider: string) => {
+				resolveEntered();
+				const ok = await new Promise<boolean>((r) => { releaseAuth = r; });
+				registry.models.checkAuth = origCheckAuth;
+				return ok;
+			};
+		});
+
+		const compactPromise = app.sessions.compact(sessionId, undefined, "manual").catch((e) => e);
+		await authEntered;
+
+		// While checkAuth() is still awaiting, rewind and retry MUST both be rejected with 409!
+		const rewindDuringCompact = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0 },
+		});
+		expect(rewindDuringCompact.statusCode).toBe(409);
+		expect(() => app.sessions.retry(sessionId)).toThrow(/busy/i);
+
+		// Reject auth to cleanly end compact() and verify compacting flag is released
+		releaseAuth(false);
+		await compactPromise;
+
+		const rewindAfter = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, dryRun: true },
+		});
+		expect(rewindAfter.statusCode).toBe(200);
 	});
 });

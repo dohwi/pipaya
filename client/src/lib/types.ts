@@ -908,6 +908,7 @@ export interface CheckpointTurnSummary {
 }
 
 export interface RewindFileItem {
+	id: number;
 	path: string;
 	action: "restore" | "delete" | "skip";
 	conflict: boolean;
@@ -917,6 +918,7 @@ export interface RewindFileItem {
 
 export interface RewindResult {
 	applied: boolean;
+	partial: boolean;
 	dryRun: boolean;
 	mode: RewindMode;
 	turnSeq: number;
@@ -925,5 +927,7 @@ export interface RewindResult {
 	restored: string[];
 	deleted: string[];
 	skipped: { path: string; reason: string }[];
+	failed: { path: string; reason: string }[];
 	truncatedFromSeq: number | null;
+	rewindId: string | null;
 }

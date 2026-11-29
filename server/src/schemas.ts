@@ -298,6 +298,7 @@ export const RewindBody = Type.Object({
 });
 
 export const RewindFileItem = Type.Object({
+	id: Type.Integer(),
 	path: Type.String(),
 	action: Type.Union([Type.Literal("restore"), Type.Literal("delete"), Type.Literal("skip")]),
 	conflict: Type.Boolean(),
@@ -307,6 +308,7 @@ export const RewindFileItem = Type.Object({
 
 export const RewindResult = Type.Object({
 	applied: Type.Boolean(),
+	partial: Type.Boolean(),
 	dryRun: Type.Boolean(),
 	mode: RewindMode,
 	turnSeq: Type.Integer(),
@@ -315,7 +317,9 @@ export const RewindResult = Type.Object({
 	restored: Type.Array(Type.String()),
 	deleted: Type.Array(Type.String()),
 	skipped: Type.Array(Type.Object({ path: Type.String(), reason: Type.String() })),
+	failed: Type.Array(Type.Object({ path: Type.String(), reason: Type.String() })),
 	truncatedFromSeq: Nullable(Type.Integer()),
+	rewindId: Nullable(Type.String()),
 });
 
 // ── Messages ────────────────────────────────────────────────────────────────
@@ -749,10 +753,13 @@ export const EVENTS: EventDef[] = [
 		persisted: true,
 		description: "Workspace files (and optionally chat messages) were rewound to before `turnSeq`",
 		data: Type.Object({
+			rewindId: Type.String(),
 			turnSeq: Type.Integer(),
 			mode: RewindMode,
+			partial: Type.Optional(Type.Boolean()),
 			restored: Type.Array(Type.String()),
 			deleted: Type.Array(Type.String()),
+			failed: Type.Optional(Type.Array(Type.Object({ path: Type.String(), reason: Type.String() }))),
 			truncatedFromSeq: Nullable(Type.Integer()),
 		}),
 	},

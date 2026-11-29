@@ -81,8 +81,10 @@ export class SessionManager {
 	private inflightSends = new Map<string, Promise<{ accepted: PromptMode }>>();
 	/** Active sendInner() count per session so rewind cannot race an in-flight prompt setup. */
 	private activeSends = new Map<string, number>();
-	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/workdir/delete). */
+	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/retry/workdir/delete). */
 	private rewinding = new Set<string>();
+	/** Monotonic history generation per session, bumped on transcript truncation/delete so in-flight compaction cannot persist a stale summary. */
+	private historyRevision = new Map<string, number>();
 	/** Background title/role generation, follow-up suggestions, and git worktree operations. */
 	private describer: SessionDescriber;
 	private suggester: SessionSuggester;
@@ -640,90 +642,106 @@ export class SessionManager {
 		this.suggester.clear(id, { notify: true });
 		if (!this.compaction) throw new HttpError(501, "compaction_not_supported", "compaction is not available on this server");
 
-		const stored = this.store.projection(id);
-		const cutAt = pickCut(stored.messages.map((m) => m.message), KEEP_RECENT_TOKENS, reason === "threshold" && live.running, reason === "manual");
-		if (cutAt === null) throw conflict("not enough history to compact yet");
-		const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
-		const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
-
-		const target = this.compaction.resolveModel(record);
-		const model = this.registry.models.getModel(target.provider, target.model);
-		if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
-		if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
-
-		const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
-		let custom: string | undefined;
-		if (this.ext?.has("session_before_compact")) {
-			let cancelled = false;
-			await this.ext.emit("session_before_compact", {
-				sessionId: id, reason, messages: toSummarize.map((m) => m.message), previousSummary: stored.summary, instructions,
-			}, id, (r) => {
-				if (r.cancel) { cancelled = true; return true; }
-				if (typeof r.summary === "string" && r.summary.trim()) { custom = r.summary.trim(); return true; }
-			});
-			if (cancelled) throw conflict("compaction was cancelled by an extension");
-		}
+		// Claim `live.compacting` BEFORE computing projection/uptoSeq or awaiting auth/extension hooks
+		// so a concurrent rewind/send/compact cannot race across pre-flight awaits.
 		const controller = new AbortController();
 		live.compacting = controller;
 		let settle!: () => void;
 		live.compactSettled = new Promise<void>((r) => { settle = r; });
-		this.bus.publish(id, "compaction_started", { reason });
+
 		try {
-			const toSummarizeMessages = toSummarize.map((m) => m.message);
-			const summaryOptions = { maxTokens: SUMMARY_MAX_TOKENS, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
-			const reply = custom !== undefined
-				? ({ stopReason: "stop", content: [{ type: "text", text: custom }], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } } as unknown as Awaited<ReturnType<typeof this.registry.models.completeSimple>>)
-				: await completeSummaryWithShrinkRetry(
-					(summaryContext) => completeWithUpstreamRetry(
-						(ctx) => this.registry.models.completeSimple(model, ctx, summaryOptions),
-						summaryContext,
-						COMPLETION_RETRY,
-						controller.signal,
-						(attempt, maxRetries, delayMs, errorMessage) => {
-							console.warn(`[compaction] session=${id} retry ${attempt}/${maxRetries} in ${delayMs}ms: ${retryReason(errorMessage) || errorMessage || "upstream error"}`);
+			const revBefore = this.historyRevision.get(id) ?? 0;
+			const stored = this.store.projection(id);
+			const cutAt = pickCut(stored.messages.map((m) => m.message), KEEP_RECENT_TOKENS, reason === "threshold" && live.running, reason === "manual");
+			if (cutAt === null) throw conflict("not enough history to compact yet");
+			const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
+			const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
+
+			const target = this.compaction.resolveModel(record);
+			const model = this.registry.models.getModel(target.provider, target.model);
+			if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
+			if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
+
+			const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
+			let custom: string | undefined;
+			if (this.ext?.has("session_before_compact")) {
+				let cancelled = false;
+				await this.ext.emit("session_before_compact", {
+					sessionId: id, reason, messages: toSummarize.map((m) => m.message), previousSummary: stored.summary, instructions,
+				}, id, (r) => {
+					if (r.cancel) { cancelled = true; return true; }
+					if (typeof r.summary === "string" && r.summary.trim()) { custom = r.summary.trim(); return true; }
+				});
+				if (cancelled) throw conflict("compaction was cancelled by an extension");
+			}
+			if (controller.signal.aborted) throw conflict("compaction cancelled");
+
+			this.bus.publish(id, "compaction_started", { reason });
+			try {
+				const toSummarizeMessages = toSummarize.map((m) => m.message);
+				const summaryOptions = { maxTokens: SUMMARY_MAX_TOKENS, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
+				const reply = custom !== undefined
+					? ({ stopReason: "stop", content: [{ type: "text", text: custom }], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } } as unknown as Awaited<ReturnType<typeof this.registry.models.completeSimple>>)
+					: await completeSummaryWithShrinkRetry(
+						(summaryContext) => completeWithUpstreamRetry(
+							(ctx) => this.registry.models.completeSimple(model, ctx, summaryOptions),
+							summaryContext,
+							COMPLETION_RETRY,
+							controller.signal,
+							(attempt, maxRetries, delayMs, errorMessage) => {
+								console.warn(`[compaction] session=${id} retry ${attempt}/${maxRetries} in ${delayMs}ms: ${retryReason(errorMessage) || errorMessage || "upstream error"}`);
+							},
+						),
+						{
+							previousSummary: stored.summary,
+							messages: toSummarizeMessages,
+							instructions,
+							contextWindow: model.contextWindow,
+							signal: controller.signal,
+							onShrinkRetry: ({ attempt, maxRetries, reason: shrinkReason, previousChars, nextChars }) => {
+								console.warn(`[compaction] session=${id} shrink retry ${attempt}/${maxRetries} (${shrinkReason}): ${previousChars} -> ${nextChars} chars`);
+							},
 						},
-					),
-					{
-						previousSummary: stored.summary,
-						messages: toSummarizeMessages,
-						instructions,
-						contextWindow: model.contextWindow,
-						signal: controller.signal,
-						onShrinkRetry: ({ attempt, maxRetries, reason: shrinkReason, previousChars, nextChars }) => {
-							console.warn(`[compaction] session=${id} shrink retry ${attempt}/${maxRetries} (${shrinkReason}): ${previousChars} -> ${nextChars} chars`);
-						},
-					},
-				);
-			if (reply.stopReason === "aborted" || controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
-			if (reply.stopReason === "error") throw new Error(reply.errorMessage || "the summary model failed");
-			if (reply.stopReason === "length") throw new Error("the summary was truncated at the output token limit");
-			const rawSummary = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("").trim();
-			if (!rawSummary) throw new Error("the summary model returned nothing");
-			const summary = attachTouchedFiles(rawSummary, toSummarizeMessages, stored.summary);
-			// The transcript may have grown while the summary was written; only what was summarized is replaced.
-			const u = reply.usage;
-			this.store.addCompaction(id, {
-				uptoSeq, summary, tokensBefore: before,
-				usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
-			});
-			resetContextPruneState(live.pruneState);
-			const head = live.agent.state.messages[0];
-			const projected = this.projectedMessages(id);
-			live.agent.state.messages = head?.role === "system" ? [head, ...projected] : projected;
-			live.lastActive = Date.now();
-			const context = this.contextUsage(id) ?? { tokens: null, contextWindow: model.contextWindow };
-			const outcome: CompactionOutcome = { tokensBefore: before, context, model: target };
-			this.bus.publish(id, "compaction_finished", { tokensBefore: before, context, usage: this.store.usage(id) });
-			this.ext?.notify("session_compact", { sessionId: id, summary, tokensBefore: before }, id);
-			this.bus.publish(id, "context_updated", { context });
-			return outcome;
-		} catch (e) {
-			const aborted = controller.signal.aborted || (e as { aborted?: boolean }).aborted === true;
-			const errorMessage = e instanceof Error ? e.message : String(e);
-			this.bus.publish(id, "compaction_failed", { aborted, ...(aborted ? {} : { errorMessage }) });
-			const err = aborted ? conflict("compaction cancelled") : e instanceof HttpError ? e : new HttpError(502, "upstream_error", errorMessage);
-			reported.add(err);
-			throw err;
+					);
+				if (reply.stopReason === "aborted" || controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
+				if (reply.stopReason === "error") throw new Error(reply.errorMessage || "the summary model failed");
+				if (reply.stopReason === "length") throw new Error("the summary was truncated at the output token limit");
+				const rawSummary = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("").trim();
+				if (!rawSummary) throw new Error("the summary model returned nothing");
+				const summary = attachTouchedFiles(rawSummary, toSummarizeMessages, stored.summary);
+				// Verify session history was not rewound/truncated/deleted while summarizing.
+				if (
+					this.rewinding.has(id) ||
+					(this.historyRevision.get(id) ?? 0) !== revBefore ||
+					this.store.messageRoleAt(id, uptoSeq) === null
+				) {
+					throw Object.assign(new Error("session history changed during compaction"), { aborted: true });
+				}
+				// The transcript may have grown while the summary was written; only what was summarized is replaced.
+				const u = reply.usage;
+				this.store.addCompaction(id, {
+					uptoSeq, summary, tokensBefore: before,
+					usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
+				});
+				resetContextPruneState(live.pruneState);
+				const head = live.agent.state.messages[0];
+				const projected = this.projectedMessages(id);
+				live.agent.state.messages = head?.role === "system" ? [head, ...projected] : projected;
+				live.lastActive = Date.now();
+				const context = this.contextUsage(id) ?? { tokens: null, contextWindow: model.contextWindow };
+				const outcome: CompactionOutcome = { tokensBefore: before, context, model: target };
+				this.bus.publish(id, "compaction_finished", { tokensBefore: before, context, usage: this.store.usage(id) });
+				this.ext?.notify("session_compact", { sessionId: id, summary, tokensBefore: before }, id);
+				this.bus.publish(id, "context_updated", { context });
+				return outcome;
+			} catch (e) {
+				const aborted = controller.signal.aborted || (e as { aborted?: boolean }).aborted === true;
+				const errorMessage = e instanceof Error ? e.message : String(e);
+				this.bus.publish(id, "compaction_failed", { aborted, ...(aborted ? {} : { errorMessage }) });
+				const err = aborted ? conflict("compaction cancelled") : e instanceof HttpError ? e : new HttpError(502, "upstream_error", errorMessage);
+				reported.add(err);
+				throw err;
+			}
 		} finally {
 			live.compacting = undefined;
 			live.compactSettled = undefined;
@@ -790,6 +808,9 @@ export class SessionManager {
 			if (patch.tools) clean.tools = this.validateTools(patch.tools);
 		}
 
+		if (patch.closed !== undefined && this.rewinding.has(id)) {
+			throw conflict("cannot close or resume while the session is rewinding");
+		}
 		if (patch.closed === false && current.closed) {
 			this.assertRoom();
 			// A closed session keeps its name (nobody else may take it), so on resume it has it again.
@@ -901,6 +922,7 @@ export class SessionManager {
 		this.describer.abort(id);
 		this.suggester.clear(id, { forgetBackoff: true });
 		this.bgBash.stopSession(id, { permanent: true });
+		this.historyRevision.delete(id);
 		this.dispose(id);
 		this.clearSessionMemory(id, true);
 		const spillDir = this.spillDir(id);
@@ -913,6 +935,7 @@ export class SessionManager {
 
 	async fork(id: string, atSeq?: number, title?: string): Promise<SessionRecord> {
 		const src = this.get(id);
+		if (this.rewinding.has(id)) throw conflict("cannot fork while the session is rewinding");
 		const copy = await this.create(
 			{
 				title: title ?? `${src.title} (fork)`,
@@ -952,6 +975,7 @@ export class SessionManager {
 		opts: { turnSeq: number; mode?: RewindMode; dryRun?: boolean; force?: boolean },
 	): Promise<{
 		applied: boolean;
+		partial: boolean;
 		dryRun: boolean;
 		mode: RewindMode;
 		turnSeq: number;
@@ -960,9 +984,12 @@ export class SessionManager {
 		restored: string[];
 		deleted: string[];
 		skipped: { path: string; reason: string }[];
+		failed: { path: string; reason: string }[];
 		truncatedFromSeq: number | null;
+		rewindId: string | null;
 	}> {
 		const rec = this.get(id);
+		if (rec.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		const liveNow = this.live.get(id);
 		if (
 			this.rewinding.has(id) ||
@@ -975,43 +1002,67 @@ export class SessionManager {
 		) {
 			throw conflict("cannot rewind while the session is busy");
 		}
+		if (this.bgBash.list(id).some((j) => j.status === "running")) {
+			throw conflict("cannot rewind while background bash jobs are running");
+		}
 		if (!Number.isInteger(opts.turnSeq) || opts.turnSeq < 0) {
 			throw badRequest("turnSeq must be a non-negative integer");
+		}
+		if (this.store.messageRoleAt(id, opts.turnSeq) !== "user") {
+			throw badRequest("turnSeq must reference an existing user message");
 		}
 		this.rewinding.add(id);
 		try {
 			const result = await this.checkpoints.rewind(id, opts.turnSeq, workDirOf(rec), { ...opts, deferCleanup: true });
 			let truncatedFromSeq: number | null = null;
-			if (result.applied) {
+			const rewindId = result.applied || result.partial ? randomUUID() : null;
+			if (result.applied || result.partial) {
 				const live = this.live.get(id);
 				if (live) {
 					for (const p of result.touchedPaths) live.readTracker.delete(p);
 				}
 				const commitTx = this.store.database.transaction(() => {
-					this.checkpoints.deleteFromTurn(id, opts.turnSeq);
-					if (result.mode === "files_and_chat") {
-						this.store.truncateFrom(id, opts.turnSeq);
-						truncatedFromSeq = opts.turnSeq;
+					if (result.partial) {
+						// Preserve failed / other-worktree checkpoint rows and never truncate chat on partial failure.
+						this.checkpoints.deletePathsFromTurn(id, opts.turnSeq, result.succeededPaths);
+					} else {
+						this.checkpoints.deleteFromTurn(id, opts.turnSeq);
+						if (result.mode === "files_and_chat") {
+							this.store.truncateFrom(id, opts.turnSeq);
+							truncatedFromSeq = opts.turnSeq;
+						}
 					}
 				});
 				commitTx();
-				if (result.mode === "files_and_chat" && live) {
-					live.unsubscribe();
-					this.live.delete(id);
+				if (truncatedFromSeq !== null) {
+					this.historyRevision.set(id, (this.historyRevision.get(id) ?? 0) + 1);
+					this.loadedMcpTools.delete(id);
+					this.describer.abort(id);
+					this.suggester.clear(id, { notify: true });
+					if (live) {
+						live.unsubscribe();
+						this.live.delete(id);
+					}
 				}
 				if (result.touchedPaths.length > 0) {
 					this.bus.publish(id, "workspace_changed", { tool: "rewind" }, { ephemeral: true });
 				}
-				this.bus.publish(id, "session_rewound", {
-					turnSeq: result.turnSeq,
-					mode: result.mode,
-					restored: result.restored,
-					deleted: result.deleted,
-					truncatedFromSeq,
-				});
+				if (rewindId) {
+					this.bus.publish(id, "session_rewound", {
+						rewindId,
+						turnSeq: result.turnSeq,
+						mode: result.mode,
+						partial: result.partial,
+						restored: result.restored,
+						deleted: result.deleted,
+						failed: result.failed,
+						truncatedFromSeq,
+					});
+				}
 			}
 			return {
 				applied: result.applied,
+				partial: result.partial,
 				dryRun: result.dryRun,
 				mode: result.mode,
 				turnSeq: result.turnSeq,
@@ -1020,7 +1071,9 @@ export class SessionManager {
 				restored: result.restored,
 				deleted: result.deleted,
 				skipped: result.skipped,
+				failed: result.failed,
 				truncatedFromSeq,
+				rewindId,
 			};
 		} finally {
 			this.rewinding.delete(id);
@@ -1303,7 +1356,11 @@ export class SessionManager {
 	retry(id: string): void {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
-		if (this.live.get(id)?.running) throw conflict("session is busy");
+		if (this.rewinding.has(id)) throw conflict("cannot retry while the session is rewinding");
+		const liveNow = this.live.get(id);
+		if (liveNow?.running || liveNow?.compacting || (this.activeSends.get(id) ?? 0) > 0) {
+			throw conflict("session is busy");
+		}
 		const history = this.store.lastMessages(id, 4).map((m) => m.message);
 		const lastStored = history.at(-1);
 		const stripLast = lastStored?.role === "assistant" && (lastStored.stopReason === "error" || lastStored.stopReason === "aborted");
@@ -2086,6 +2143,21 @@ export class SessionManager {
 		return list ? `; available: ${list}` : "";
 	}
 
+	/** File-checkpoint hooks bound to `sessionId`'s current user turn (shared by main session & subagents). */
+	private fileCheckpointHooks(sessionId: string): NonNullable<ToolContext["fileCheckpoint"]> {
+		return {
+			beforeWrite: (file) => {
+				const rec = this.store.get(sessionId);
+				if (!rec) return Promise.resolve(null);
+				const turnSeq = this.live.get(sessionId)?.currentTurnSeq ?? this.store.lastUserSeq(sessionId);
+				return this.checkpoints.beforeWrite(sessionId, turnSeq, workDirOf(rec), file);
+			},
+			afterWrite: (token, content) => {
+				this.checkpoints.afterWrite(token as PendingCapture, content);
+			},
+		};
+	}
+
 	/** What tools may ask of the running session. */
 	private toolContext(sessionId: string, readTracker?: Map<string, ReadTrackEntry>, fallbackCwd?: string): ToolContext {
 		const q = this.questions;
@@ -2100,17 +2172,7 @@ export class SessionManager {
 				readTracker: readTracker ?? this.live.get(sessionId)?.readTracker,
 				spillDir: this.spillDir(sessionId),
 				bgBash: this.bgBash.forSession(sessionId),
-				fileCheckpoint: {
-					beforeWrite: (file) => {
-						const rec = this.store.get(sessionId);
-						if (!rec) return Promise.resolve(null);
-						const turnSeq = this.live.get(sessionId)?.currentTurnSeq ?? this.store.lastUserSeq(sessionId);
-						return this.checkpoints.beforeWrite(sessionId, turnSeq, workDirOf(rec), file);
-					},
-					afterWrite: (token, content) => {
-						this.checkpoints.afterWrite(token as PendingCapture, content);
-					},
-				},
+				fileCheckpoint: this.fileCheckpointHooks(sessionId),
 			} : { bgBash: null }),
 			delegate: (_toolCallId, input, signal, progress) => this.delegate(sessionId, input, signal, progress),
 			delegateRoles: () => this.delegatePolicy().roles,
@@ -2215,6 +2277,7 @@ export class SessionManager {
 			imageLimits: () => model.inputLimits?.images?.resize,
 			spillDir: this.spillDir(sessionId),
 			bgBash: null,
+			fileCheckpoint: this.fileCheckpointHooks(sessionId),
 		}, defs2);
 		const cap = Math.min(def.maxTurns, pol.maxTurns);
 		const tier = this.subagentTier(rec, provider, modelId);

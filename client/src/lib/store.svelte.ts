@@ -3506,13 +3506,29 @@ class AppStore {
     try {
       const res = await link.api.rewindSession(sessionId, { turnSeq, mode, force });
       if (this.links[serverId] !== link) return res;
-      if (res.applied) {
-        const chat = this.serverId === serverId ? this.chats[sessionId] : undefined;
+      const chat = this.serverId === serverId ? this.chats[sessionId] : undefined;
+      const toastSid = this.serverId === serverId ? sessionId : null;
+      if (res.partial) {
         if (chat) {
-          if (typeof res.truncatedFromSeq === "number") chat.rollbackToSeq(res.truncatedFromSeq);
           void chat.loadCheckpoints();
         }
-        if (mode === "files_and_chat" && userText && this.serverId === serverId && this.activeId === sessionId) {
+        const done = res.restored.length + res.deleted.length;
+        const failedCount = res.failed.length;
+        const msg =
+          done > 0
+            ? t("파일 {done}개를 되돌렸으나 {failed}개는 실패했습니다. 실패한 항목은 보존되었습니다.", { done, failed: failedCount })
+            : t("파일 {failed}개를 되돌리지 못했습니다. 체크포인트는 보존되었습니다.", { failed: failedCount });
+        this.toast(msg, "warn", toastSid);
+      } else if (res.applied) {
+        if (chat) {
+          if (typeof res.truncatedFromSeq === "number") {
+            chat.rollbackToSeq(res.truncatedFromSeq, res.rewindId);
+            this.refreshUsage(chat);
+            void chat.refreshContext();
+          }
+          void chat.loadCheckpoints();
+        }
+        if (mode === "files_and_chat" && typeof res.truncatedFromSeq === "number" && userText && this.serverId === serverId && this.activeId === sessionId) {
           this.prefill = userText;
         }
         const count = res.restored.length + res.deleted.length;
@@ -3524,7 +3540,7 @@ class AppStore {
             : count > 0
               ? t("파일 {n}개를 되돌렸습니다", { n: count })
               : t("변경된 파일이 없습니다");
-        this.toast(msg, "ok", this.serverId === serverId ? sessionId : null);
+        this.toast(msg, "ok", toastSid);
       }
       return res;
     } catch (e) {

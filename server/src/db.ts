@@ -399,6 +399,11 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	);
 	CREATE INDEX IF NOT EXISTS idx_file_checkpoints_session_turn
 		ON file_checkpoints(session_id, turn_seq);`,
+	// Drop redundant (session_id, turn_seq) index covered by UNIQUE(session_id, turn_seq, path)
+	// and add created_at index for global LRU pruning.
+	`DROP INDEX IF EXISTS idx_file_checkpoints_session_turn;
+	CREATE INDEX IF NOT EXISTS idx_file_checkpoints_created_at
+		ON file_checkpoints(created_at, session_id, turn_seq);`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

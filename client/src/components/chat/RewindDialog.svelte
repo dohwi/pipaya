@@ -10,6 +10,8 @@
 	import DialogBody from "../ui/DialogBody.svelte";
 	import DialogFooter from "../ui/DialogFooter.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
+	import ListGroup from "../ui/ListGroup.svelte";
+	import ListItem from "../ui/ListItem.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -57,12 +59,12 @@
 
 	async function run(force: boolean) {
 		const target = app.rewindDialog;
-		if (!target || applying) return;
+		if (!target || applying || !preview || loadErr) return;
 		applying = true;
 		try {
 			const res = await app.executeRewind(target.serverId, target.sessionId, target.turnSeq, mode, force, target.userText);
 			if (!res) return;
-			if (!res.applied && res.conflicts.length > 0) {
+			if (!res.applied && !res.partial && res.conflicts.length > 0) {
 				// External modification happened between preview and confirm; refresh preview with conflict warning.
 				preview = res;
 				return;
@@ -87,6 +89,12 @@
 				return t("보호된 경로");
 			case "limit_exceeded":
 				return t("체크포인트 한도 초과");
+			case "not_a_file":
+				return t("일반 파일이 아님");
+			case "read_error":
+				return t("읽기 오류");
+			case "write_error":
+				return t("쓰기 오류");
 			default:
 				return t("건너뜀");
 		}
@@ -99,17 +107,23 @@
 
 	const hasConflicts = $derived((preview?.conflicts.length ?? 0) > 0);
 	const actionableCount = $derived(preview ? preview.files.filter((f) => f.action !== "skip").length : 0);
-	const canSubmit = $derived(!loading && !applying && (mode === "files_and_chat" || actionableCount > 0));
+	const canSubmit = $derived(!loading && !applying && !!preview && !loadErr && (mode === "files_and_chat" || actionableCount > 0));
+	const dialogTitle = $derived(mode === "files_and_chat" ? t("대화 및 파일 되돌리기") : t("파일 되돌리기"));
+	const dialogSub = $derived(
+		mode === "files_and_chat"
+			? t("이 턴부터 이후 대화와 수정된 파일을 이전 상태로 되돌립니다.")
+			: t("이 턴과 이후 턴에서 수정된 파일을 이전 상태로 되돌립니다."),
+	);
 	const modeOptions = $derived([
-		{ id: "files_only" as const, label: t("파일만 되돌리기") },
-		{ id: "files_and_chat" as const, label: t("대화 + 파일 되돌리기") },
+		{ id: "files_only" as const, label: t("파일만 되돌리기"), disabled: applying },
+		{ id: "files_and_chat" as const, label: t("대화 + 파일 되돌리기"), disabled: applying },
 	]);
 </script>
 
 {#if app.rewindDialog && kept}
 	<Modal
-		title={t("파일 되돌리기")}
-		sub={t("이 턴과 이후 턴에서 수정된 파일을 이전 상태로 되돌립니다.")}
+		title={dialogTitle}
+		sub={dialogSub}
 		width="m"
 		onclose={close}
 		dismissible={!applying}
@@ -118,7 +132,9 @@
 			<Segmented
 				options={modeOptions}
 				value={mode}
-				onchange={(next) => (mode = next)}
+				onchange={(next) => {
+					if (!applying) mode = next;
+				}}
 				label={t("되돌리기 방식")}
 			/>
 
@@ -134,6 +150,7 @@
 				<Notice tone="danger" onretry={() => kept && void loadPreview(kept)}>{loadErr}</Notice>
 			{:else if !preview || preview.files.length === 0}
 				<EmptyState>{t("되돌릴 파일 변경 내역이 없습니다.")}</EmptyState>
+				<p class="track-note">{t("bash 등 외부 도구가 수정한 파일은 추적되지 않을 수 있습니다.")}</p>
 			{:else}
 				{#if hasConflicts}
 					<Notice tone="warn" size="sm" role="alert">
@@ -141,32 +158,36 @@
 					</Notice>
 				{/if}
 
-				<div class="group" role="region" aria-label={t("영향받는 파일")}>
-					<ul class="list">
-						{#each preview.files as f (f.path)}
-							<li class="row">
-								<div class="path-wrap">
-									<span class="path" title={f.path}>{f.path}</span>
+				<ListGroup
+					title={t("영향받는 파일")}
+					count={String(preview.files.length)}
+					hint={t("bash 등 외부 도구가 수정한 파일은 추적되지 않을 수 있습니다.")}
+				>
+					<ul class="file-list">
+						{#each preview.files as f (f.id)}
+							<li>
+								<ListItem off={f.action === "skip"}>
+									{#snippet title()}
+										<span class="name file-path" title={f.path}>{f.path}</span>
+										{#if f.conflict}
+											<Badge size="sm" tone="warn">{conflictLabel(f)}</Badge>
+										{/if}
+										{#if f.action === "restore"}
+											<Badge size="sm" tone="info">{t("복원")}</Badge>
+										{:else if f.action === "delete"}
+											<Badge size="sm" tone="danger">{t("삭제")}</Badge>
+										{:else}
+											<Badge size="sm" tone="neutral">{t("건너뜀")}</Badge>
+										{/if}
+									{/snippet}
 									{#if f.action === "skip" && f.skippedReason}
-										<span class="reason">{skipReasonLabel(f.skippedReason)}</span>
+										<p class="meta">{skipReasonLabel(f.skippedReason)}</p>
 									{/if}
-								</div>
-								<div class="badges">
-									{#if f.conflict}
-										<Badge size="sm" tone="warn">{conflictLabel(f)}</Badge>
-									{/if}
-									{#if f.action === "restore"}
-										<Badge size="sm" tone="info">{t("복원")}</Badge>
-									{:else if f.action === "delete"}
-										<Badge size="sm" tone="danger">{t("삭제")}</Badge>
-									{:else}
-										<Badge size="sm" tone="neutral">{t("건너뜀")}</Badge>
-									{/if}
-								</div>
+								</ListItem>
 							</li>
 						{/each}
 					</ul>
-				</div>
+				</ListGroup>
 			{/if}
 		</DialogBody>
 
@@ -190,54 +211,28 @@
 {/if}
 
 <style>
-	.group {
-		background: var(--bg-set);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-	}
-	.list {
+	.file-list {
 		list-style: none;
 		margin: 0;
 		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
 		max-height: 280px;
 		overflow-y: auto;
 	}
-	.row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-		padding: 8px 12px;
-		min-height: 36px;
-	}
-	.row + .row {
-		border-top: 1px solid var(--border);
-	}
-	.path-wrap {
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-	.path {
+	.file-path {
 		font-family: var(--mono);
-		font-size: var(--fs-sm);
-		line-height: 18px;
-		color: var(--text);
+		min-width: 0;
+		flex: 1 1 auto;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.reason {
-		font-size: var(--fs-xs);
+	.track-note {
+		margin: 0;
+		font-size: var(--fs-2xs);
 		line-height: 16px;
-		color: var(--text-dim);
-	}
-	.badges {
-		flex: none;
-		display: flex;
-		align-items: center;
-		gap: 4px;
+		color: var(--text-faint);
 	}
 </style>
