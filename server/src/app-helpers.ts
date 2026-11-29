@@ -69,21 +69,31 @@ export function groupInfo(g: GroupRecord) {
  */
 export function autoNameGroup(
 	rec: GroupRecord,
-	deps: { systemModel: SystemModelSettings; store: SessionStore; groups: GroupManager },
-): void {
-	if (!deps.systemModel.resolveFor("groupName")) return;
+	deps: {
+		systemModel: SystemModelSettings;
+		store: SessionStore;
+		groups: GroupManager;
+		signal?: AbortSignal;
+		track?: (p: Promise<void>) => void;
+	},
+): Promise<void> | null {
+	if (deps.signal?.aborted || !deps.systemModel.resolveFor("groupName")) return null;
 	const members = panesOf(rec.layout).flatMap((id) => {
 		const r = deps.store.get(id);
 		return r ? [{ cwd: r.cwd, title: r.title, purpose: r.purpose }] : [];
 	});
-	if (!members.length) return;
-	void (async () => {
-		const name = parseGroupName((await deps.systemModel.complete(GROUP_NAME_SYSTEM, groupNameRequest(members), 60)) ?? "");
+	if (!members.length) return null;
+	const job = (async () => {
+		const raw = await deps.systemModel.complete(GROUP_NAME_SYSTEM, groupNameRequest(members), 60, deps.signal);
+		if (deps.signal?.aborted) return;
+		const name = parseGroupName(raw ?? "");
 		if (!name || name === rec.name || !deps.systemModel.resolveFor("groupName")) return;
 		try {
 			if (deps.groups.get(rec.id).name === rec.name) deps.groups.update(rec.id, { name });
 		} catch {
 			/* the group is gone */
 		}
-	})();
+	})().catch(() => {});
+	deps.track?.(job);
+	return job;
 }

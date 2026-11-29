@@ -7,6 +7,8 @@ import {
 	BackgroundBashManager,
 	BG_BASH_JOB_TOOL,
 	BG_RING_BUFFER_BYTES,
+	cancelProcessStreams,
+	isProcessGroupAlive,
 	OutputRingBuffer,
 } from "../src/bg-bash.ts";
 import type { Config } from "../src/config.ts";
@@ -608,5 +610,85 @@ describe("background bash integration (guard + session delete cleanup)", () => {
 		expect(closed.status).toBe(200);
 		await waitDead(pid);
 		expect(alive(pid)).toBe(false);
+	});
+
+	test("redirected background child stays running after shell exits and is killed on stopSession", async () => {
+		const mgr = new BackgroundBashManager();
+		const pidFile = join(ws, "redir-child.pid");
+		const snap = mgr.start("sess-redir", {
+			command: `sleep 30 >/dev/null 2>&1 & echo $! > "${pidFile}"`,
+			cwd: ws,
+			env: buildChildEnv(),
+		});
+		const childPid = Number(await waitForFile(pidFile));
+		// Wait long enough for the parent shell to exit and its pipes to close.
+		await sleep(250);
+		expect(alive(childPid)).toBe(true);
+		expect(isProcessGroupAlive(snap.pid)).toBe(true);
+		// Job must still be "running" so stopSession/terminate does not skip it.
+		const listed = mgr.list("sess-redir").find((j) => j.jobId === snap.jobId);
+		expect(listed?.status).toBe("running");
+
+		mgr.stopSession("sess-redir", { permanent: true });
+		await waitDead(childPid);
+		expect(alive(childPid)).toBe(false);
+		expect(isProcessGroupAlive(snap.pid)).toBe(false);
+	});
+
+	test("async shutdown() SIGKILLs SIGTERM-ignoring process groups before resolving", async () => {
+		const mgr = new BackgroundBashManager();
+		const pidFile = join(ws, "ignore-term.pid");
+		const snap = mgr.start("sess-term", {
+			command: `trap '' TERM; echo $$ > "${pidFile}"; exec sleep 30`,
+			cwd: ws,
+			env: buildChildEnv(),
+		});
+		const pid = Number(await waitForFile(pidFile));
+		expect(alive(pid)).toBe(true);
+
+		// Wait with a short grace window: shutdown must escalate to synchronous SIGKILL before resolving.
+		await mgr.shutdown(150);
+		await waitDead(pid, 2000);
+		expect(alive(pid)).toBe(false);
+		expect(isProcessGroupAlive(snap.pid)).toBe(false);
+	});
+
+	test("cancelProcessStreams cancels locked readers cleanly without throwing", async () => {
+		const proc = Bun.spawn(["sleep", "30"], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+		const reader = proc.stdout.getReader();
+		expect(proc.stdout.locked).toBe(true);
+		const readPromise = reader.read();
+		cancelProcessStreams(proc, [reader]);
+		const res = await readPromise;
+		expect(res.done).toBe(true);
+		proc.kill("SIGKILL");
+		await proc.exited;
+	});
+
+	test("bash disables background options when bash_job is not in the session tool list", async () => {
+		const mgr = new BackgroundBashManager();
+		const tools = buildTools(["bash"], ws, [], { bgBash: mgr.forSession("sess-no-bg") });
+		const bash = tools.find((t) => t.name === "bash")!;
+		expect(bash).toBeDefined();
+		expect(bash.description).not.toContain(BG_BASH_JOB_TOOL);
+		const props = (bash.parameters as { properties?: Record<string, unknown> }).properties ?? {};
+		expect(props.background).toBeUndefined();
+		expect(props.backgroundOnTimeout).toBeUndefined();
+		await expect(
+			bash.execute("tc-1", { command: "echo hi", background: true } as never),
+		).rejects.toThrow("Background bash jobs are not available");
+	});
+
+	test("deletedSessions tombstones are bounded by LRU cap", () => {
+		const mgr = new BackgroundBashManager({ maxDeletedSessions: 2 });
+		mgr.stopSession("s-old", { permanent: true });
+		mgr.stopSession("s-mid", { permanent: true });
+		mgr.stopSession("s-new", { permanent: true });
+		// s-old was evicted from the 2-entry LRU cap, while s-mid and s-new remain tombstoned.
+		expect(() => mgr.start("s-mid", { command: "true", cwd: ws, env: buildChildEnv() })).toThrow("deleted");
+		expect(() => mgr.start("s-new", { command: "true", cwd: ws, env: buildChildEnv() })).toThrow("deleted");
+		const snap = mgr.start("s-old", { command: "true", cwd: ws, env: buildChildEnv() });
+		expect(snap.jobId).toMatch(/^bg_/);
+		mgr.stopSession("s-old");
 	});
 });

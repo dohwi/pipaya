@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
+import { autoNameGroup } from "../src/app-helpers.ts";
 import type { Config } from "../src/config.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 import { cleanLayout, panesOf, withoutSession, type Layout } from "../src/groups.ts";
@@ -178,5 +179,38 @@ describe("active session limit", () => {
 			await a.close();
 			rmSync(d, { recursive: true, force: true });
 		}
+	});
+
+	test("autoNameGroup aborts cleanly on shutdown signal and tracks pending work", async () => {
+		const ac = new AbortController();
+		let receivedSignal: AbortSignal | undefined;
+		let updated = false;
+		const tracked: Promise<void>[] = [];
+		const job = autoNameGroup(
+			{ id: "g1", name: "Group 1", layout: pane("s1"), createdAt: 1, updatedAt: 1 },
+			{
+				systemModel: {
+					resolveFor: () => ({ provider: "p", model: "m" }),
+					complete: async (_sys: string, _user: string, _max: number, sig?: AbortSignal) => {
+						receivedSignal = sig;
+						await new Promise<void>((res) => sig?.addEventListener("abort", () => res(), { once: true }));
+						return "Better Name";
+					},
+				} as never,
+				store: { get: () => ({ cwd: "/tmp", title: "T", purpose: "P" }) } as never,
+				groups: {
+					get: () => ({ id: "g1", name: "Group 1" }),
+					update: () => { updated = true; },
+				} as never,
+				signal: ac.signal,
+				track: (p) => { tracked.push(p); },
+			},
+		);
+		expect(job).not.toBeNull();
+		expect(tracked).toHaveLength(1);
+		expect(receivedSignal).toBe(ac.signal);
+		ac.abort();
+		await job;
+		expect(updated).toBe(false);
 	});
 });

@@ -105,7 +105,13 @@ export interface PeerHost {
 	groups(): GroupRef[];
 	isRunning(id: string): boolean;
 	/** Queue a user message: `auto` picks `follow_up` (or `busyMode`) if running at delivery time, otherwise `prompt`. */
-	deliver(id: string, text: string, mode: "prompt" | "steer" | "follow_up" | "auto", busyMode?: "steer" | "follow_up"): Promise<{ accepted: "prompt" | "steer" | "follow_up" } | void>;
+	deliver(
+		id: string,
+		text: string,
+		mode: "prompt" | "steer" | "follow_up" | "auto",
+		busyMode?: "steer" | "follow_up",
+		onAccepted?: () => void,
+	): Promise<{ accepted: "prompt" | "steer" | "follow_up" } | void>;
 	/** Change a session's name and tell the clients. */
 	rename(id: string, name: string): void;
 	/** Stop a session's current run; false when there was nothing to stop. */
@@ -144,6 +150,9 @@ export class PeerService {
 	/** Questions already reported to a watcher (`sessionId:toolCallId`), so a restart or replay cannot report one twice. */
 	private reported = new Set<string>();
 
+	/** Backoff delays (ms) when a watcher transiently rejects delivery with 409 (e.g. mid-rewind). */
+	private readonly tellRetryDelays = [50, 100, 200, 400, 800];
+
 	/** Per-session async locks serializing `create` mutations for the same caller without blocking other sessions. */
 	private createLocks = new Map<string, Promise<void>>();
 
@@ -178,12 +187,34 @@ export class PeerService {
 		}
 	}
 
-	private tell(watcher: string, body: string, ev?: { from: string; kind: "report" | "question" }): void {
-		const r = this.host.store.get(watcher);
-		if (!r || r.closed) return;
-		void this.host.deliver(watcher, body, "auto").then(() => {
-			if (ev) this.emitPeerEvent({ from: ev.from, to: watcher, kind: ev.kind });
-		}).catch(() => {});
+	private isTransientTellError(e: unknown): boolean {
+		const err = e as { status?: number; message?: string } | null;
+		if (err?.status !== 409) return false;
+		return !String(err.message ?? "").toLowerCase().includes("closed");
+	}
+
+	private async tell(watcher: string, body: string, ev?: { from: string; kind: "report" | "question" }): Promise<boolean> {
+		for (let attempt = 0; ; attempt++) {
+			let r: SessionRecord | undefined;
+			try {
+				r = this.host.store.get(watcher);
+			} catch {
+				return false;
+			}
+			if (!r || r.closed) return false;
+			try {
+				await this.host.deliver(watcher, body, "auto");
+				if (ev) this.emitPeerEvent({ from: ev.from, to: watcher, kind: ev.kind });
+				return true;
+			} catch (e) {
+				if (!this.isTransientTellError(e) || attempt >= this.tellRetryDelays.length) return false;
+				const delay = this.tellRetryDelays[attempt]!;
+				await new Promise<void>((res) => {
+					const t = setTimeout(res, delay);
+					t.unref?.();
+				});
+			}
+		}
 	}
 
 	/** A watched session asks its user something and waits: nobody would notice, so the watchers hear it now (and may answer with peer(action=answer)). */
@@ -205,7 +236,9 @@ export class PeerService {
 		const items = q.items?.length ? q.items : [{ question: q.question, options: q.options, recommended: q.recommended, multiple: q.multiple, allowFreeText: q.allowFreeText }];
 		const lines = items.map((it, i) => `${items.length > 1 ? `${i + 1}. ` : ""}${oneLine(it.question, 500)}${it.options?.length ? ` [options: ${it.options.join(" | ")}]` : ""}${it.recommended ? ` (recommended: ${it.recommended})` : ""}${it.multiple ? " (several may be picked: one per line)" : it.allowFreeText ? "" : " (pick one option)"}`);
 		const body = `[from the server: @${name} is waiting for an answer and does nothing until it gets one. No reply to this message needed.]\n${lines.join("\n")}\nAnswer it with peer(action=answer) (name: ${name}) if you can decide with what you know; if it needs the user's judgment, ask the user instead.`;
-		for (const w of watching) this.tell(w, body, { from: id, kind: "question" });
+		void Promise.all(watching.map((w) => this.tell(w, body, { from: id, kind: "question" }))).then((results) => {
+			if (results.every((ok) => !ok)) this.reported.delete(key);
+		});
 	}
 
 	/** A watched session ended its run: tell each watcher once. The report asks for no reply, so it cannot start a loop. */
@@ -224,7 +257,7 @@ export class PeerService {
 		const body = `[from the server: @${name} ${state}. This is a report you asked for; no reply needed.]${b?.branch ? `\nbranch: ${b.branch}` : ""}${b?.last ? `\nlast words: "${oneLine(b.last, 400)}"` : ""}\nUse peer(action=read) for more, peer(action=send) for follow-up work, peer(action=close) when it is done.`;
 		for (const w of watching) {
 			if (ok && replied?.has(w)) continue;
-			this.tell(w, body, { from: id, kind: "report" });
+			void this.tell(w, body, { from: id, kind: "report" });
 		}
 	}
 
@@ -362,19 +395,23 @@ export class PeerService {
 		const done = await Promise.all(targets.map(async (t) => {
 			const busy = this.host.isRunning(t.id);
 			const had = this.host.store.watchers(t.id).includes(selfId);
-			if (opts.notify) {
+			let watchRegistered = false;
+			const registerWatch = () => {
+				if (watchRegistered || !opts.notify) return;
+				watchRegistered = true;
 				this.host.store.watch(t.id, selfId);
 				this.repliedTo.get(t.id)?.delete(selfId);
-			}
+			};
 			let replied = this.repliedTo.get(selfId);
 			const hadReplied = replied?.has(t.id) ?? false;
 			if (!replied) { replied = new Set(); this.repliedTo.set(selfId, replied); }
 			replied.add(t.id);
 			let res: { accepted: "prompt" | "steer" | "follow_up" } | void;
 			try {
-				res = await this.host.deliver(t.id, body, "auto", opts.mode);
+				res = await this.host.deliver(t.id, body, "auto", opts.mode, registerWatch);
+				registerWatch();
 			} catch (e) {
-				if (opts.notify && !had) this.host.store.unwatch(t.id, selfId);
+				if (watchRegistered && !had) this.host.store.unwatch(t.id, selfId);
 				if (!hadReplied) this.repliedTo.get(selfId)?.delete(t.id);
 				throw e;
 			}

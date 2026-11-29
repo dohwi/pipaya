@@ -389,6 +389,7 @@ async function runProcess(
 			grouped: boolean;
 			ring: OutputRingBuffer;
 			onDone: Promise<number | null>;
+			cancelStreams: () => void;
 		}) => { snapshot: BgJobSnapshot; notifyOutput: () => void };
 	},
 ): Promise<ProcResult> {
@@ -428,11 +429,17 @@ async function runProcess(
 
 	let output = "";
 	let lastEmit = 0;
+	const activeReaders = new Set<{ cancel(reason?: unknown): Promise<void> }>();
+	const cancelStreams = () => cancelProcessStreams(proc, activeReaders);
 	const pump = async (stream: ReadableStream<Uint8Array>) => {
+		const reader = stream.getReader();
+		activeReaders.add(reader);
 		const decoder = new TextDecoder();
 		try {
-			for await (const chunk of stream) {
-				const decoded = decoder.decode(chunk, { stream: true });
+			while (true) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				const decoded = decoder.decode(value, { stream: true });
 				if (!decoded) continue;
 				if (ring) ring.append(decoded);
 				if (adoptedNotify) {
@@ -460,6 +467,9 @@ async function runProcess(
 			}
 		} catch {
 			// Ignore stream cancellation errors after kill.
+		} finally {
+			activeReaders.delete(reader);
+			try { reader.releaseLock(); } catch {}
 		}
 	};
 
@@ -480,7 +490,7 @@ async function runProcess(
 		timedOut = true;
 		if (opts.onTimeoutAdopt && ring && !aborted && !hasExited) {
 			try {
-				const { snapshot, notifyOutput } = opts.onTimeoutAdopt({ startedAt, proc, grouped, ring, onDone: drained });
+				const { snapshot, notifyOutput } = opts.onTimeoutAdopt({ startedAt, proc, grouped, ring, onDone: drained, cancelStreams });
 				adoptedNotify = notifyOutput;
 				resolveAdopted?.(snapshot);
 				return;
@@ -522,7 +532,7 @@ async function runProcess(
 			};
 		}
 		if (winner.kind === "giveup") {
-			cancelProcessStreams(proc);
+			cancelStreams();
 		}
 		return { output, exitCode: winner.code ?? -1, timedOut, aborted, ...(adoptError ? { adoptError } : {}) };
 	} finally {
@@ -562,17 +572,29 @@ async function runProcessSplit(
 	if (opts.signal?.aborted) onAbort();
 	opts.signal?.addEventListener("abort", onAbort, { once: true });
 
+	const activeReaders = new Set<{ cancel(reason?: unknown): Promise<void> }>();
 	const pumpHead = async (stream: ReadableStream<Uint8Array>, cap: number): Promise<string> => {
+		const reader = stream.getReader();
+		activeReaders.add(reader);
 		const decoder = new TextDecoder();
 		let acc = "";
-		for await (const chunk of stream) {
-			if (acc.length < cap) {
-				const decoded = decoder.decode(chunk, { stream: true });
-				const remaining = cap - acc.length;
-				acc += decoded.length > remaining ? decoded.slice(0, remaining) : decoded;
+		try {
+			while (true) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				if (acc.length < cap) {
+					const decoded = decoder.decode(value, { stream: true });
+					const remaining = cap - acc.length;
+					acc += decoded.length > remaining ? decoded.slice(0, remaining) : decoded;
+				}
 			}
+			if (acc.length < cap) acc += decoder.decode();
+		} catch {
+			// Ignore stream cancellation errors after kill.
+		} finally {
+			activeReaders.delete(reader);
+			try { reader.releaseLock(); } catch {}
 		}
-		if (acc.length < cap) acc += decoder.decode();
 		return acc;
 	};
 	try {
@@ -588,7 +610,10 @@ async function runProcessSplit(
 			void drained.finally(() => clearInterval(poll));
 		});
 		const result = await Promise.race([drained, gaveUp]);
-		if (!result) return { stdout: "", stderr: "", exitCode: -1, timedOut, aborted };
+		if (!result) {
+			cancelProcessStreams(proc, activeReaders);
+			return { stdout: "", stderr: "", exitCode: -1, timedOut, aborted };
+		}
 		return { stdout: result.stdout, stderr: result.stderr, exitCode: result.code, timedOut, aborted };
 	} finally {
 		clearTimeout(timer);
@@ -1622,24 +1647,32 @@ const globTool: ToolDef = {
 
 const commandShell = pickCommandShell();
 const BASH_DESCRIPTION = `Run a shell command in the working directory. Output is capped at 50KB (tail kept). Default timeout ${DEFAULT_BASH_TIMEOUT_S}s. Set \`background: true\` to start a long-running command immediately and manage it with \`${BG_BASH_JOB_TOOL}\`, or \`backgroundOnTimeout: true\` to keep running in the background if timeout is reached.${shellNote(commandShell)}`;
+const BASH_DESCRIPTION_NO_BG = `Run a shell command in the working directory. Output is capped at 50KB (tail kept). Default timeout ${DEFAULT_BASH_TIMEOUT_S}s.${shellNote(commandShell)}`;
 
 const bashTool: ToolDef = {
 	name: "bash",
 	description: BASH_DESCRIPTION,
 	create(cwd, _roots, ctx = {}) {
 		const curCwd = () => ctx.getCwd?.() ?? cwd;
-		return defineTool({
-			name: "bash",
-			label: "Run command",
-			description: BASH_DESCRIPTION,
-			parameters: Type.Object({
+		const hasBg = Boolean(ctx.bgBash);
+		const parameters = hasBg
+			? Type.Object({
 				command: Type.String(),
 				timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 1800, description: "Timeout in seconds" })),
 				background: Type.Optional(Type.Boolean({ description: `Run in the background and return a jobId immediately; use ${BG_BASH_JOB_TOOL} to read output, wait, or stop` })),
 				backgroundOnTimeout: Type.Optional(Type.Boolean({ description: "If true, transition to a background job instead of killing the command when timeout is reached" })),
-			}),
+			})
+			: Type.Object({
+				command: Type.String(),
+				timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 1800, description: "Timeout in seconds" })),
+			});
+		return defineTool({
+			name: "bash",
+			label: "Run command",
+			description: hasBg ? BASH_DESCRIPTION : BASH_DESCRIPTION_NO_BG,
+			parameters,
 			executionMode: "sequential",
-			async execute(_id, params, signal, onUpdate) {
+			async execute(_id, params: { command: string; timeout?: number; background?: boolean; backgroundOnTimeout?: boolean }, signal, onUpdate) {
 				if (params.background) {
 					const bg = ctx.bgBash;
 					if (!bg) throw new Error("Background bash jobs are not available in this context");
@@ -1991,7 +2024,12 @@ export const DEFAULT_TOOLS = Object.keys(TOOL_DEFS);
 
 /** `defs` lets server extensions add or replace tools; the built-in set is the default. */
 export function buildTools(names: string[], cwd: string, readRoots: string[] = [], ctx: ToolContext = {}, defs: Record<string, ToolDef> = TOOL_DEFS): AgentTool<any>[] {
-	const effectiveCtx: ToolContext = ctx.readTracker ? ctx : { ...ctx, readTracker: new Map<string, ReadTrackEntry>() };
+	const hasBgJob = names.includes(BG_BASH_JOB_TOOL) && Boolean(defs[BG_BASH_JOB_TOOL]) && Boolean(ctx.bgBash);
+	const effectiveCtx: ToolContext = {
+		...ctx,
+		readTracker: ctx.readTracker ?? new Map<string, ReadTrackEntry>(),
+		bgBash: hasBgJob ? ctx.bgBash : null,
+	};
 	return names.flatMap((n) => {
 		if (n === BG_BASH_JOB_TOOL && !effectiveCtx.bgBash) return [];
 		return defs[n] ? [defs[n].create(cwd, readRoots, effectiveCtx)] : [];

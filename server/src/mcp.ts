@@ -331,9 +331,21 @@ function formatConnectError(base: string, stderrTail: string, config: McpServerC
 export class McpManager {
 	private conns = new Map<string, Conn>();
 	private gen = 0;
+	private _catalogRevision = 0;
 	private initialReady: Promise<void> = Promise.resolve();
+	private readonly onChange: () => void;
 
-	constructor(private db: Database, private onChange: () => void = () => {}) {}
+	constructor(private db: Database, onChange: () => void = () => {}) {
+		this.onChange = () => {
+			this._catalogRevision++;
+			onChange();
+		};
+	}
+
+	/** Monotonic revision incremented on every catalog/schema/connection change. */
+	get catalogRevision(): number {
+		return this._catalogRevision;
+	}
 
 	private config(): McpServerConfig[] {
 		const row = this.db.query("SELECT data FROM settings WHERE key = $k").get({ k: SETTING_KEY }) as { data: string } | null;
@@ -706,7 +718,7 @@ export class McpManager {
 		}
 	}
 
-	private async ensureLazyConnected(server: string, conn: Conn, signal?: AbortSignal): Promise<Conn> {
+	private async ensureLazyConnected(server: string, conn: Conn, signal?: AbortSignal): Promise<Conn | null> {
 		if (signal?.aborted) throw abortError(signal);
 		if (!conn.lazyStarting) {
 			const p = this.runLazyConnect(conn.config, conn);
@@ -717,7 +729,11 @@ export class McpManager {
 		}
 		await waitForPromise(conn.lazyStarting, signal);
 		if (signal?.aborted) throw abortError(signal);
-		if (this.conns.get(server) !== conn) throw new Error(`MCP server "${server}" is not connected`);
+		if (this.conns.get(server) !== conn) {
+			// Connection was replaced mid-lazy-start (e.g. reload/patch): let caller wait on the replacement conn.
+			if (this.conns.has(server)) return null;
+			throw new Error(`MCP server "${server}" is not connected`);
+		}
 		if (!conn.client || conn.status !== "ready") {
 			throw conn.error
 				? new Error(`MCP server "${server}" failed to start: ${conn.error}`)
@@ -1041,16 +1057,22 @@ export class McpManager {
 
 	private async call(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<AgentToolResult<any>> {
 		if (signal?.aborted) throw abortError(signal);
-		let conn = this.conns.get(server);
-		while (conn?.status === "connecting") {
-			const cur = conn;
-			await waitForPromise(cur.ready, signal);
-			if (signal?.aborted) throw abortError(signal);
+		let conn: Conn | undefined;
+		for (let hop = 0; hop < 8; hop++) {
 			conn = this.conns.get(server);
-			if (conn === cur) break;
-		}
-		if (conn && conn.status === "ready" && (conn.lazyStarting || (!conn.client && conn.config.transport === "stdio"))) {
-			conn = await this.ensureLazyConnected(server, conn, signal);
+			while (conn?.status === "connecting") {
+				const cur = conn;
+				await waitForPromise(cur.ready, signal);
+				if (signal?.aborted) throw abortError(signal);
+				conn = this.conns.get(server);
+				if (conn === cur) break;
+			}
+			if (conn && conn.status === "ready" && (conn.lazyStarting || (!conn.client && conn.config.transport === "stdio"))) {
+				const readyConn = await this.ensureLazyConnected(server, conn, signal);
+				if (!readyConn) continue; // Replaced by reload/patch while lazy-starting; retry against replacement conn.
+				conn = readyConn;
+			}
+			break;
 		}
 		if (!conn?.client || conn.status !== "ready") throw new Error(`MCP server "${server}" is not connected`);
 		let res: unknown;

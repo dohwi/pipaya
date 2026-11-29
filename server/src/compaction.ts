@@ -269,6 +269,37 @@ function isThrownContextOverflow(err: unknown, contextWindow?: number): boolean 
 	return isContextOverflow(probe, contextWindow);
 }
 
+function accumulateUsage(
+	base: AssistantMessage["usage"] | null,
+	next: AssistantMessage["usage"] | undefined,
+): AssistantMessage["usage"] | null {
+	if (!next) return base;
+	if (!base) {
+		return {
+			input: next.input,
+			output: next.output,
+			cacheRead: next.cacheRead,
+			cacheWrite: next.cacheWrite,
+			totalTokens: next.totalTokens,
+			cost: { ...next.cost },
+		};
+	}
+	return {
+		input: base.input + next.input,
+		output: base.output + next.output,
+		cacheRead: base.cacheRead + next.cacheRead,
+		cacheWrite: base.cacheWrite + next.cacheWrite,
+		totalTokens: base.totalTokens + next.totalTokens,
+		cost: {
+			input: base.cost.input + next.cost.input,
+			output: base.cost.output + next.cost.output,
+			cacheRead: base.cost.cacheRead + next.cost.cacheRead,
+			cacheWrite: base.cost.cacheWrite + next.cost.cacheWrite,
+			total: base.cost.total + next.cost.total,
+		},
+	};
+}
+
 /**
  * Runs a compaction summary completion and automatically shrinks the input transcript budget and retries when
  * the model rejects the request with a context overflow or truncates the summary at the output token limit
@@ -286,6 +317,9 @@ export async function completeSummaryWithShrinkRetry(
 	const shrinkFactor = opts.shrinkFactor ?? SUMMARY_SHRINK_FACTOR;
 	let budget = opts.initialBudgetChars ?? summaryBudgetChars(opts.contextWindow);
 	let concise = false;
+	let totalUsage: AssistantMessage["usage"] | null = null;
+	const withTotalUsage = (reply: AssistantMessage): AssistantMessage =>
+		totalUsage ? { ...reply, usage: totalUsage } : reply;
 
 	for (let attempt = 0; ; attempt++) {
 		if (opts.signal?.aborted) {
@@ -322,27 +356,28 @@ export async function completeSummaryWithShrinkRetry(
 		}
 
 		if (reply) {
+			totalUsage = accumulateUsage(totalUsage, reply.usage);
 			if (reply.stopReason === "aborted" || opts.signal?.aborted) {
-				return reply;
+				return withTotalUsage(reply);
 			}
-			// Check overflow before length so length-stop overflows (e.g. filled context + zero output) are classified as context_overflow.
-			if ((reply.stopReason === "error" || reply.stopReason === "length") && isContextOverflow(reply, opts.contextWindow)) {
+			// Check overflow before length so length-stop and silent-stop overflows are classified as context_overflow.
+			if (isContextOverflow(reply, opts.contextWindow)) {
 				shrinkReason = "context_overflow";
 			} else if (reply.stopReason === "length") {
 				shrinkReason = "output_length";
 			} else {
-				return reply;
+				return withTotalUsage(reply);
 			}
 		}
 
 		if (attempt >= maxRetries) {
 			if (thrown !== undefined) throw thrown;
-			return reply!;
+			return withTotalUsage(reply!);
 		}
 		const nextBudget = nextSummaryBudget(usedChars, minBudget, shrinkFactor);
 		if (nextBudget === null) {
 			if (thrown !== undefined) throw thrown;
-			return reply!;
+			return withTotalUsage(reply!);
 		}
 
 		if (shrinkReason === "output_length") {

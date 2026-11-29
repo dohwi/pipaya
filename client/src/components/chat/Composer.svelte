@@ -676,9 +676,12 @@
 			const out = await prepare();
 			if (!out) return;
 			const reqId = requestIdFor(out);
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody)) {
+			let recalled = false;
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; })) {
 				retryKey = null;
 				clearSent(out.key, out.sentText);
+			} else if (recalled) {
+				retryKey = null;
 			}
 		} finally {
 			submitBusy = false;
@@ -696,12 +699,16 @@
 			const out = await prepare();
 			if (!out) return;
 			const reqId = requestIdFor(out);
+			let recalled = false;
+			const onRecalled = () => { recalled = true; };
 			const ok = await (kind === "steer"
-				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody)
-				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody));
+				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled)
+				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled));
 			if (ok) {
 				retryKey = null;
 				clearSent(out.key, out.sentText);
+			} else if (recalled) {
+				retryKey = null;
 			}
 		} finally {
 			duringBusy = false;
@@ -802,7 +809,7 @@
 		// Phones: Enter inserts a newline, the buttons send. Desktop: Enter sends.
 		if (isTouch()) return;
 		const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
-		if (ime.composing || e.isComposing) {
+		if (ime.composing || e.isComposing || e.keyCode === 229) {
 			// IME (Korean etc.): this Enter only commits the last syllable. Remember it and send once the composition ends,
 			// so the user does not have to press Enter twice (skipping combinations that only insert a newline).
 			if (shouldDeferEnter({ running, combo, queueCombo: app.prefs.bindings.queueMessage, shift: e.shiftKey, sendKey: app.prefs.sendKey })) {

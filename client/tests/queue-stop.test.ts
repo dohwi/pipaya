@@ -230,6 +230,41 @@ describe("early abort prompt recall", () => {
 		expect(reloaded.items).toEqual([]);
 		expect(reloaded.restored.map((m) => m.text)).toEqual(["after reload"]);
 	});
+
+	test("preserves attachments and reply metadata when a deferred follow-up behind /compact is recalled on early abort", () => {
+		const c = chat();
+		const img = { type: "image" as const, data: "AQID", mimeType: "image/png" };
+		const file = { name: "notes.txt", data: "aGVsbG8=", size: 5, mimeType: "text/plain" };
+		const reply = { text: "prev", who: "Alice" };
+
+		// 1) Deferred follow-up starts a new run after /compact, reaches message_end, then gets aborted early.
+		c.mine.push({ text: "after compact", images: [img], files: [file], at: 100, reply, replyBody: "after compact" });
+		c.apply(event("message_queued", { mode: "follow_up", text: "after compact", deferred: true }));
+		c.apply(event("run_started", { mode: "prompt", origin: "user" }));
+		c.apply(event("message_end", { seq: 5, message: { role: "user", content: [{ type: "text", text: "after compact" }] } }));
+		// Metadata was promoted from mine -> activePrompt, not dropped.
+		expect(c.mine).toEqual([]);
+		expect(c.activePrompt?.images).toEqual([img]);
+		expect(c.activePrompt?.files).toEqual([file]);
+
+		c.abortRequested = true;
+		c.apply(event("run_finished", { status: "aborted", error: null, durationMs: 1, origin: "user", cause: "user", usage: {}, recalledPrompt: { text: "after compact", fromSeq: 5 } }));
+		expect(c.restored).toHaveLength(1);
+		expect(c.restored[0]!.text).toBe("after compact");
+		expect(c.restored[0]!.images).toEqual([img]);
+		expect(c.restored[0]!.files).toEqual([file]);
+		expect(c.restored[0]!.reply).toEqual(reply);
+
+		// 2) Deferred follow-up aborted BEFORE message_end (still in chat.mine): still preserves attachments.
+		c.restored = [];
+		c.mine.push({ text: "early before end", images: [img], files: [file], at: 200 });
+		c.apply(event("run_started", { mode: "prompt", origin: "user" }));
+		c.abortRequested = true;
+		c.apply(event("run_finished", { status: "aborted", error: null, durationMs: 1, origin: "user", cause: "user", usage: {}, recalledPrompt: { text: "early before end", fromSeq: null } }));
+		expect(c.restored).toHaveLength(1);
+		expect(c.restored[0]!.images).toEqual([img]);
+		expect(c.restored[0]!.files).toEqual([file]);
+	});
 });
 
 describe("applyRestoredMessages", () => {

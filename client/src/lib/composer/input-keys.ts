@@ -98,7 +98,8 @@ export function enterPlan(s: {
 
 /**
  * Whether an Enter pressed mid-IME composition should be deferred to run right after Hangul commits.
- * Never defers combinations that only insert a newline (e.g. Shift+Enter, or plain Enter in `mod-enter` mode).
+ * Matches `enterPlan`: never defers combinations that only insert a newline (e.g. unbound Shift+Enter,
+ * or plain Enter in `mod-enter` mode), while still deferring Shift+Enter when bound as `queueCombo` mid-run.
  */
 export function shouldDeferEnter(s: {
 	running: boolean;
@@ -107,12 +108,14 @@ export function shouldDeferEnter(s: {
 	shift: boolean;
 	sendKey?: SendKeyMode;
 }): boolean {
-	if (s.shift) return false;
-	if ((s.sendKey ?? "enter") === "mod-enter") {
-		if (s.combo === "Mod+Enter") return true;
-		return Boolean(s.running && s.queueCombo && s.combo !== "Enter" && s.combo === s.queueCombo);
-	}
-	return true;
+	return enterPlan({
+		running: s.running,
+		combo: s.combo,
+		queueCombo: s.queueCombo,
+		shift: s.shift,
+		isCommand: false,
+		sendKey: s.sendKey,
+	}) !== "newline";
 }
 
 type Item = { kind: string; text?: string; goal?: boolean };

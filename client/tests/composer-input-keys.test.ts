@@ -169,3 +169,13 @@ describe("menuAria", () => {
 		expect(menuAria(true, "l", id, 0, 0)["aria-activedescendant"]).toBeUndefined();
 	});
 });
+
+describe("shouldDeferEnter with Shift+Enter queueCombo", () => {
+	test("defers Shift+Enter mid-IME when Shift+Enter is bound as queueCombo while running (matches enterPlan)", () => {
+		expect(shouldDeferEnter({ running: true, combo: "Shift+Enter", queueCombo: "Shift+Enter", shift: true, sendKey: "enter" })).toBe(true);
+		expect(shouldDeferEnter({ running: true, combo: "Shift+Enter", queueCombo: "Shift+Enter", shift: true, sendKey: "mod-enter" })).toBe(true);
+		// When idle or unbound, Shift+Enter only inserts a newline and must NOT be deferred.
+		expect(shouldDeferEnter({ running: false, combo: "Shift+Enter", queueCombo: "Shift+Enter", shift: true, sendKey: "enter" })).toBe(false);
+		expect(shouldDeferEnter({ running: true, combo: "Shift+Enter", queueCombo: "Alt+Enter", shift: true, sendKey: "enter" })).toBe(false);
+	});
+});

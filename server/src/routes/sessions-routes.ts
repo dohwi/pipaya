@@ -295,6 +295,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 				}
 			} finally {
 				clearInterval(heartbeat);
+				started.release();
 				detach();
 				if (!res.writableEnded && !res.destroyed) res.end();
 			}
