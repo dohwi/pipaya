@@ -375,8 +375,12 @@ export class ChatState {
 	private runRev = 0;
 	private streamRev = 0;
 	private suggestionsRev = 0;
-	/** Rewind IDs already applied to this chat so a late HTTP response cannot re-truncate after SSE + new messages. */
-	private appliedRewindIds = new Set<string>();
+	/** Rewind IDs already applied at their true SSE stream barrier (`session_rewound`). */
+	private sseAppliedRewindIds = new Set<string>();
+	/** Rewind IDs already applied optimistically via HTTP `rollbackToSeq` (still allows the real SSE barrier to trim delayed pre-rewind events). */
+	private httpAppliedRewindIds = new Set<string>();
+	/** SSE `session_rewound` IDs seen in a superseded `load()` buffer; promoted to `sseAppliedRewindIds` once the newer snapshot installs. */
+	private pendingSupersededSseRewindIds = new Set<string>();
 	/** Cancels the requests of the load in progress (a newer load, or its deadline). */
 	private loading: AbortController | null = null;
 
@@ -412,6 +416,16 @@ export class ChatState {
 		const token = ++this.token;
 		this.earlierToken++;
 		this.loadingEarlier = false;
+		if (this.syncing && this.buffer.length > 0) {
+			for (const ev of this.buffer) {
+				if (ev.type === "session_rewound") {
+					const d = ev.data as { rewindId?: unknown; __fromHttp?: unknown };
+					if (!d.__fromHttp && typeof d.rewindId === "string" && d.rewindId.length > 0) {
+						this.pendingSupersededSseRewindIds.add(d.rewindId);
+					}
+				}
+			}
+		}
 		this.syncing = true;
 		this.buffer = [];
 		this.loadError = "";
@@ -458,6 +472,12 @@ export class ChatState {
 
 			this.items = items;
 			this.tools = tools;
+			if (this.pendingSupersededSseRewindIds.size > 0) {
+				for (const rid of this.pendingSupersededSseRewindIds) {
+					this.recordRewindId(this.sseAppliedRewindIds, rid);
+				}
+				this.pendingSupersededSseRewindIds.clear();
+			}
 			this.lastSeq = msgs.length ? msgs[msgs.length - 1]!.seq : -1;
 			this.firstSeq = msgs.length ? msgs[0]!.seq : 0;
 			// A page can be longer than asked: it reaches back to the prompt of the reply it starts in. A server from before
@@ -721,33 +741,15 @@ export class ChatState {
 		}
 	}
 
-	/**
-	 * Trim transcript items from `fromSeq` onwards after a `files_and_chat` rewind.
-	 * Idempotent when `rewindId` is provided: if already applied (via SSE or HTTP), returns `false`.
-	 * Also invalidates any prefetched/in-flight earlier-page load so stale pages cannot resurrect truncated turns.
-	 */
-	rollbackToSeq(fromSeq: number, rewindId?: string | null): boolean {
-		if (rewindId && this.appliedRewindIds.has(rewindId)) return false;
-		if (this.syncing) {
-			// Enqueue HTTP-triggered rollback onto the same ordered buffer as SSE events so it
-			// runs strictly after `load()` installs its snapshot and deduplicates cleanly with
-			// any buffered `session_rewound` SSE event via `appliedRewindIds`.
-			this.buffer.push({
-				id: 0,
-				sessionId: this.id,
-				type: "session_rewound",
-				ts: Date.now(),
-				data: { truncatedFromSeq: fromSeq, rewindId: rewindId ?? null },
-			});
-			return true;
+	private recordRewindId(set: Set<string>, rewindId: string): void {
+		set.add(rewindId);
+		if (set.size > 32) {
+			const oldest = set.values().next().value;
+			if (oldest !== undefined) set.delete(oldest);
 		}
-		if (rewindId) {
-			this.appliedRewindIds.add(rewindId);
-			if (this.appliedRewindIds.size > 32) {
-				const oldest = this.appliedRewindIds.values().next().value;
-				if (oldest !== undefined) this.appliedRewindIds.delete(oldest);
-			}
-		}
+	}
+
+	private applyTruncate(fromSeq: number): void {
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
 			if ((item.kind === "user" || item.kind === "assistant") && (item.seq === null || item.seq >= fromSeq)) {
@@ -778,6 +780,32 @@ export class ChatState {
 		}
 		this.earlierRevision++;
 		this.clearSuggestions();
+	}
+
+	/**
+	 * Trim transcript items from `fromSeq` onwards after a `files_and_chat` rewind (HTTP response path).
+	 * Returns `false` if this `rewindId` was already applied at the SSE stream barrier or via an earlier HTTP call.
+	 * Unlike the SSE barrier, an optimistic HTTP rollback does NOT suppress the subsequent SSE `session_rewound`
+	 * event, so any delayed pre-rewind SSE events arriving between HTTP and SSE are still cleanly trimmed.
+	 * Also invalidates any prefetched/in-flight earlier-page load so stale pages cannot resurrect truncated turns.
+	 */
+	rollbackToSeq(fromSeq: number, rewindId?: string | null): boolean {
+		if (rewindId && (this.sseAppliedRewindIds.has(rewindId) || this.httpAppliedRewindIds.has(rewindId))) return false;
+		if (this.syncing) {
+			// Enqueue HTTP-triggered rollback onto the same ordered buffer as SSE events so it
+			// runs strictly after `load()` installs its snapshot and deduplicates cleanly with
+			// any buffered `session_rewound` SSE event via `sseAppliedRewindIds`.
+			this.buffer.push({
+				id: 0,
+				sessionId: this.id,
+				type: "session_rewound",
+				ts: Date.now(),
+				data: { truncatedFromSeq: fromSeq, rewindId: rewindId ?? null, __fromHttp: true },
+			});
+			return true;
+		}
+		if (rewindId) this.recordRewindId(this.httpAppliedRewindIds, rewindId);
+		this.applyTruncate(fromSeq);
 		return true;
 	}
 
@@ -1101,7 +1129,14 @@ export class ChatState {
 			case "session_rewound": {
 				const fromSeq = typeof d.truncatedFromSeq === "number" ? d.truncatedFromSeq : null;
 				const rewindId = typeof d.rewindId === "string" ? d.rewindId : null;
-				if (fromSeq !== null) this.rollbackToSeq(fromSeq, rewindId);
+				if (d.__fromHttp) {
+					if (fromSeq !== null) this.rollbackToSeq(fromSeq, rewindId);
+					break;
+				}
+				if (fromSeq !== null && (!rewindId || !this.sseAppliedRewindIds.has(rewindId))) {
+					if (rewindId) this.recordRewindId(this.sseAppliedRewindIds, rewindId);
+					this.applyTruncate(fromSeq);
+				}
 				void this.loadCheckpoints();
 				break;
 			}

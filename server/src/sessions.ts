@@ -1074,12 +1074,12 @@ export class SessionManager {
 		if (!Number.isInteger(opts.turnSeq) || opts.turnSeq < 0) {
 			throw badRequest("turnSeq must be a non-negative integer");
 		}
+		const revisionBefore = this.store.historyRevision(id);
+		if (opts.expectedHistoryRevision !== undefined && opts.expectedHistoryRevision !== revisionBefore) {
+			throw conflict("session history changed since preview; please refresh and try again");
+		}
 		if (this.store.messageRoleAt(id, opts.turnSeq) !== "user") {
 			throw badRequest("turnSeq must reference an existing user message");
-		}
-		const currentHistoryRevision = this.store.historyRevision(id);
-		if (opts.expectedHistoryRevision !== undefined && opts.expectedHistoryRevision !== currentHistoryRevision) {
-			throw conflict("session history changed since preview; please refresh and try again");
 		}
 		this.rewinding.add(id);
 		try {
@@ -1129,6 +1129,9 @@ export class SessionManager {
 					});
 				}
 			}
+			if (result.dryRun && this.store.historyRevision(id) !== revisionBefore) {
+				throw conflict("session history changed while preparing rewind; please retry");
+			}
 			return {
 				applied: result.applied,
 				partial: result.partial,
@@ -1143,7 +1146,7 @@ export class SessionManager {
 				failed: result.failed,
 				truncatedFromSeq,
 				rewindId,
-				historyRevision: this.store.historyRevision(id),
+				historyRevision: result.applied || result.partial ? this.store.historyRevision(id) : revisionBefore,
 			};
 		} finally {
 			this.rewinding.delete(id);

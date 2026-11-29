@@ -831,6 +831,19 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			const adopted = await serverPrefs.saveRemoteNotificationPolicy("srv-remote", api, "origin-1", { escalateMinutes: 0, quietPeers: true });
 			expect(adopted).toEqual({ escalateMinutes: 10, quietPeers: false });
 			expect(serverPrefs.notificationPolicyFor("srv-remote")).toEqual({ escalateMinutes: 10, quietPeers: false });
+
+			// 4. Partial remote GET response ({ escalateMinutes: 0 }) replaces cache using server defaults (quietPeers: true), NOT stale local quietPeers: false
+			getHandler = async () => ({ value: { escalateMinutes: 0 }, updatedAt: 10000 });
+			const partialGet = await serverPrefs.loadRemoteNotificationPolicy("srv-remote", api);
+			expect(partialGet).toEqual({ escalateMinutes: 0, quietPeers: true });
+			expect(serverPrefs.notificationPolicyFor("srv-remote")).toEqual({ escalateMinutes: 0, quietPeers: true });
+
+			// 5. Partial remote PUT applied: false response also resolves against server defaults instead of merging with stale local cache
+			serverPrefs.setNotificationPolicyFor("srv-remote", { escalateMinutes: 10, quietPeers: false });
+			putHandler = async () => ({ value: { escalateMinutes: 5 }, updatedAt: 10001, applied: false });
+			const partialPut = await serverPrefs.saveRemoteNotificationPolicy("srv-remote", api, "origin-1", { escalateMinutes: 15, quietPeers: false });
+			expect(partialPut).toEqual({ escalateMinutes: 5, quietPeers: true });
+			expect(serverPrefs.notificationPolicyFor("srv-remote")).toEqual({ escalateMinutes: 5, quietPeers: true });
 		} finally {
 			(globalThis as any).localStorage = prevStorage;
 		}
