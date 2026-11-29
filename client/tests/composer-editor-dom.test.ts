@@ -461,7 +461,24 @@ describe("composer editor-dom", () => {
 		setCaret(chip.firstChild!, 1);
 		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
 
-		// Round-trip keeps caret at 5 (after @D1)
+		// Clicking the left/right side of the chip BEFORE reconciliation places the DOM caret on the matching side of the chip
+		setEditorSelection(root, tokenBoundaryOffset(root, chip, "before"));
+		const beforeRange = win.document.getSelection()!.getRangeAt(0);
+		expect(beforeRange.startContainer).toBe(root);
+		expect(beforeRange.startOffset).toBe(1); // immediately before `chip`
+		expect(getEditorSelection(root)).toEqual({ start: 2, end: 2 });
+		beforeRange.insertNode(win.document.createTextNode("x") as unknown as Node);
+		expect(readEditorText(root)).toBe("a\nx@D1");
+
+		// Restore unnormalised DOM and check the right side + round-trip through reconciliation
+		root.innerHTML = '<div>a</div><span data-token="@D1" contenteditable="false">@D1</span>';
+		const chip2 = root.childNodes[1] as HTMLElement;
+		setEditorSelection(root, tokenBoundaryOffset(root, chip2, "after"));
+		const afterRange = win.document.getSelection()!.getRangeAt(0);
+		expect(afterRange.startContainer).toBe(root);
+		expect(afterRange.startOffset).toBe(2); // immediately after `chip2`
+		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
+
 		const chipSaved = getEditorSelection(root)!;
 		renderEditorDom(root, tokenizeComposer(readEditorText(root), known));
 		setEditorSelection(root, chipSaved.start, chipSaved.end);
@@ -611,5 +628,17 @@ describe("composer editor-dom", () => {
 		vvState = { height: 500, offsetTop: 400, scale: 1 };
 		scrollCaretIntoView(root);
 		expect(hostScrollCalls).toBe(0);
+
+		// Case F: single empty Text child with selection at (root, 1) where Range returns 0x0 -> derives first line & pans host
+		hostScrollCalls = 0;
+		root.appendChild(win.document.createTextNode("") as unknown as Node);
+		const rAfterEmpty = win.document.createRange();
+		rAfterEmpty.setStart(root, 1);
+		rAfterEmpty.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(rAfterEmpty);
+		vvState = { height: 500, offsetTop: 0, scale: 1 };
+		scrollCaretIntoView(root);
+		expect(hostScrollCalls).toBe(1);
 	});
 });

@@ -41,7 +41,7 @@ function isIgnorableSibling(node: Node): boolean {
 
 /**
  * Whether `children[index]` starts a new line relative to its preceding meaningful sibling.
- * Shared by `readEditorText`, `nodeTextLength`, and `pointToOffset` so DOM serialisation and caret offsets always agree.
+ * Shared by `readEditorText`, `nodeTextLength`, `pointToOffset`, and `offsetToPoint` so DOM serialisation and caret offsets always agree.
  */
 function needsLineBreakBefore(children: NodeListOf<ChildNode>, index: number): boolean {
 	const child = children[index];
@@ -53,6 +53,14 @@ function needsLineBreakBefore(children: NodeListOf<ChildNode>, index: number): b
 	// A preceding bare <br> already emitted the newline ending that line.
 	if (isBr(prev)) return false;
 	return isBlockWrapper(child) || isBlockWrapper(prev);
+}
+
+/** Whether boundary `(parent, index)` already sits after a closed block wrapper before `children[index]`. */
+function isAfterClosedBlock(children: NodeListOf<ChildNode>, index: number): boolean {
+	if (!needsLineBreakBefore(children, index)) return false;
+	let j = index - 1;
+	while (j >= 0 && isIgnorableSibling(children[j]!)) j -= 1;
+	return j >= 0 && isBlockWrapper(children[j]!);
 }
 
 /**
@@ -108,7 +116,9 @@ function nodeTextLength(node: Node, parent: Node, siblingIndex: number, siblingC
 
 /** Plain-text start offset of `parent.childNodes[idx]`, including any implicit line break before it. */
 function childStartOffset(root: HTMLElement, parent: Node, idx: number): number {
-	return pointToOffset(root, parent, idx) + (needsLineBreakBefore(parent.childNodes, idx) ? 1 : 0);
+	const siblings = parent.childNodes;
+	const extra = needsLineBreakBefore(siblings, idx) && !isAfterClosedBlock(siblings, idx) ? 1 : 0;
+	return pointToOffset(root, parent, idx) + extra;
 }
 
 /** Convert a DOM `(container, offset)` point inside `root` into a plain-text character offset. */
@@ -135,6 +145,7 @@ function pointToOffset(root: HTMLElement, targetNode: Node, targetOffset: number
 				if (needsLineBreakBefore(children, i)) offset += 1;
 				offset += nodeTextLength(children[i]!, parent, i, children.length);
 			}
+			if (isAfterClosedBlock(children, limit)) offset += 1;
 			found = true;
 			return;
 		}
@@ -154,6 +165,7 @@ function pointToOffset(root: HTMLElement, targetNode: Node, targetOffset: number
 						if (needsLineBreakBefore(child.childNodes, j)) offset += 1;
 						offset += nodeTextLength(child.childNodes[j]!, child, j, child.childNodes.length);
 					}
+					if (isAfterClosedBlock(child.childNodes, limit)) offset += 1;
 				}
 				found = true;
 				return;
@@ -188,42 +200,68 @@ export function getEditorSelection(root: HTMLElement): { start: number; end: num
 	return a <= b ? { start: a, end: b } : { start: b, end: a };
 }
 
-/** Resolve a plain-text character offset into a DOM `(node, offset)` inside a normalised flat `root`. */
+/**
+ * Resolve a plain-text character offset into a DOM `(node, offset)` inside `root`.
+ * Walks browser-inserted block wrappers with the same `needsLineBreakBefore` rule as `readEditorText` / `pointToOffset`.
+ */
 function offsetToPoint(root: HTMLElement, target: number): { node: Node; offset: number } {
-	const kids = root.childNodes;
 	let acc = 0;
-	let lastNonSentinel = 0;
-	for (let i = 0; i < kids.length; i++) {
-		const child = kids[i]!;
-		if (isSentinelBr(child)) break;
-		lastNonSentinel = i + 1;
-		if (child.nodeType === 3) {
-			const data = child.nodeValue ?? "";
-			const len = cleanText(data).length;
-			if (target <= acc + len) {
-				return { node: child, offset: Math.max(0, Math.min(target - acc, data.length)) };
+	const walk = (parent: Node): { node: Node; offset: number } | null => {
+		const kids = parent.childNodes;
+		let lastNonSentinel = 0;
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i]!;
+			if (isSentinelBr(child)) break;
+			if (needsLineBreakBefore(kids, i)) {
+				if (target <= acc) return { node: parent, offset: i };
+				acc += 1;
+				if (target === acc) {
+					if (child.nodeType === 3) return { node: child, offset: 0 };
+					if (isTokenEl(child) || isBr(child)) return { node: parent, offset: i };
+					if (child.nodeType === 1) {
+						const nested = walk(child);
+						return nested ?? { node: child, offset: 0 };
+					}
+					return { node: parent, offset: i };
+				}
 			}
-			acc += len;
-		} else if (isTokenEl(child)) {
-			const len = (child.dataset.token ?? "").length;
-			if (target <= acc) return { node: root, offset: i };
-			if (target <= acc + len) {
-				const next = kids[i + 1];
-				if (next && next.nodeType === 3) return { node: next, offset: 0 };
-				return { node: root, offset: i + 1 };
+			lastNonSentinel = i + 1;
+			if (child.nodeType === 3) {
+				const data = child.nodeValue ?? "";
+				const len = cleanText(data).length;
+				if (target <= acc + len) {
+					return { node: child, offset: Math.max(0, Math.min(target - acc, data.length)) };
+				}
+				acc += len;
+			} else if (isTokenEl(child)) {
+				const len = (child.dataset.token ?? "").length;
+				if (target <= acc) return { node: parent, offset: i };
+				if (target <= acc + len) {
+					const next = kids[i + 1];
+					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) return { node: next, offset: 0 };
+					return { node: parent, offset: i + 1 };
+				}
+				acc += len;
+			} else if (isBr(child)) {
+				if (isBlockWrapper(parent) && kids.length === 1 && i === 0) {
+					if (target <= acc) return { node: parent, offset: 0 };
+					continue;
+				}
+				if (target <= acc) return { node: parent, offset: i };
+				if (target === acc + 1) {
+					const next = kids[i + 1];
+					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) return { node: next, offset: 0 };
+					return { node: parent, offset: i + 1 };
+				}
+				acc += 1;
+			} else if (child.nodeType === 1) {
+				const nested = walk(child);
+				if (nested) return nested;
 			}
-			acc += len;
-		} else if (isBr(child)) {
-			if (target <= acc) return { node: root, offset: i };
-			if (target === acc + 1) {
-				const next = kids[i + 1];
-				if (next && next.nodeType === 3) return { node: next, offset: 0 };
-				return { node: root, offset: i + 1 };
-			}
-			acc += 1;
 		}
-	}
-	return { node: root, offset: lastNonSentinel };
+		return parent === root ? { node: root, offset: lastNonSentinel } : null;
+	};
+	return walk(root) ?? { node: root, offset: 0 };
 }
 
 /** Move the browser Selection inside `root` to plain-text offsets `[start, end]`. */
@@ -603,6 +641,14 @@ function measureElementEdge(
 	return box ? sliceEdgeLine(box, edge, scaledLine) : null;
 }
 
+function isEmptyRoot(root: HTMLElement): boolean {
+	for (let i = 0; i < root.childNodes.length; i++) {
+		const c = root.childNodes[i]!;
+		if (c.nodeType !== 3 || (c.nodeValue ?? "").length > 0) return false;
+	}
+	return true;
+}
+
 function measureCaretBounds(
 	root: HTMLElement,
 	node: Node,
@@ -619,7 +665,7 @@ function measureCaretBounds(
 		const hit = measureTextCaret(doc, node as Text, offset);
 		if (hit) return hit;
 		const parent = node.parentElement;
-		if (parent === root && root.childNodes.length === 1 && (node.nodeValue ?? "").length === 0) {
+		if (parent === root && isEmptyRoot(root)) {
 			const top = contentOriginTop + (padTop - root.scrollTop) * scale;
 			return { top, bottom: top + scaledLine, height: scaledLine };
 		}
@@ -720,7 +766,7 @@ function measureCaretBounds(
 		const wrapHit = rectToBounds(el.getBoundingClientRect());
 		return wrapHit ? sliceEdgeLine(wrapHit, clamped === 0 ? "start" : "end", scaledLine) : null;
 	}
-	if (kids.length === 0) {
+	if (isEmptyRoot(root)) {
 		const top = contentOriginTop + (padTop - root.scrollTop) * scale;
 		return { top, bottom: top + scaledLine, height: scaledLine };
 	}
