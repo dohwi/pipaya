@@ -153,7 +153,11 @@ export class SidebarState {
   /** Folders taken out of their git repository's project, per server. */
   ungrouped = $state<Record<string, string[]>>(read<Record<string, string[]>>(K.ungrouped, {}));
   /** Servers observed to reject `projectNames` with 400 (older than v0.10.10): omit it on upload and preserve local names on pull. */
-  private legacyNoProjectNames = new Set<string>();
+  private legacyNoProjectNames = new Set<string>(strs(read<unknown>(K.legacyNoProjectNames, [])));
+
+  private saveLegacyNoProjectNames() {
+    write(K.legacyNoProjectNames, [...this.legacyNoProjectNames]);
+  }
 
   overrides(serverId: string): ProjectOverrides {
     return { projects: this.projects[serverId] ?? [], ungrouped: this.ungrouped[serverId] ?? [] };
@@ -491,11 +495,28 @@ export class SidebarState {
    * Compatibility fallback for older servers (e.g. v0.10.9) that reject unknown `projectNames` with 400:
    * remember this server lacks `projectNames` support, keep local `projectNames` in `localStorage`, and retry without it.
    */
-  fallbackShared(serverId: string, value: unknown): SidebarShared | undefined {
+  fallbackShared(serverId: string, value: unknown, err?: unknown): SidebarShared | undefined {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const rec = value as Record<string, unknown>;
     if (!Object.hasOwn(rec, "projectNames")) return undefined;
-    this.legacyNoProjectNames.add(serverId);
+    if (err !== undefined) {
+      const parts: string[] = [];
+      if (err instanceof Error && err.message) parts.push(err.message);
+      if (err && typeof err === "object") {
+        const o = err as Record<string, unknown>;
+        if (typeof o.message === "string") parts.push(o.message);
+        if (typeof o.detail === "string") parts.push(o.detail);
+        if (typeof o.code === "string") parts.push(o.code);
+      }
+      const msg = parts.join(" ").toLowerCase();
+      if (!msg.includes("projectnames") && !msg.includes("additional properties") && !msg.includes("unknown property")) {
+        return undefined;
+      }
+    }
+    if (!this.legacyNoProjectNames.has(serverId)) {
+      this.legacyNoProjectNames.add(serverId);
+      this.saveLegacyNoProjectNames();
+    }
     const { projectNames: _, ...rest } = rec;
     return rest as unknown as SidebarShared;
   }
@@ -509,7 +530,9 @@ export class SidebarState {
     this.tabOrder = { ...this.tabOrder, [serverId]: strs(o.tabOrder) };
     this.dirNames = { ...this.dirNames, [serverId]: strMap(o.dirNames) };
     const hasRemoteProjectNames = o.projectNames !== undefined;
-    if (hasRemoteProjectNames) this.legacyNoProjectNames.delete(serverId);
+    if (hasRemoteProjectNames && this.legacyNoProjectNames.delete(serverId)) {
+      this.saveLegacyNoProjectNames();
+    }
     if (hasRemoteProjectNames || !this.legacyNoProjectNames.has(serverId)) {
       const nextProjectNames = strMap(o.projectNames);
       if (Object.keys(nextProjectNames).length) this.projectNames = { ...this.projectNames, [serverId]: nextProjectNames };
@@ -538,7 +561,7 @@ export class SidebarState {
   /** Drop every persisted sidebar entry belonging to a removed server so stale keys do not accumulate. */
   forgetServer(serverId: string) {
     if (!serverId) return;
-    this.legacyNoProjectNames.delete(serverId);
+    if (this.legacyNoProjectNames.delete(serverId)) this.saveLegacyNoProjectNames();
     const prefix = `${serverId}\u0000`;
     const projPrefix = `project\u0000${serverId}\u0000`;
     const dropFromRecord = <T>(rec: Record<string, T>): [Record<string, T>, boolean] => {

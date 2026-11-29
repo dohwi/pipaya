@@ -295,6 +295,7 @@ export const RewindBody = Type.Object({
 	mode: Type.Optional(RewindMode),
 	dryRun: Type.Optional(Type.Boolean({ description: "Preview affected files and conflicts without modifying disk or chat" })),
 	force: Type.Optional(Type.Boolean({ description: "Overwrite files even when external modifications are detected" })),
+	expectedHistoryRevision: Type.Optional(Type.Integer({ minimum: 0, description: "Optimistic concurrency revision from rewind preview; mismatch returns 409" })),
 });
 
 export const RewindFileItem = Type.Object({
@@ -320,6 +321,7 @@ export const RewindResult = Type.Object({
 	failed: Type.Array(Type.Object({ path: Type.String(), reason: Type.String() })),
 	truncatedFromSeq: Nullable(Type.Integer()),
 	rewindId: Nullable(Type.String()),
+	historyRevision: Type.Integer(),
 });
 
 // ── Messages ────────────────────────────────────────────────────────────────

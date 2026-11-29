@@ -148,9 +148,114 @@ describe("ChatState file checkpoints & rewind", () => {
 		chat.rollbackToSeq(4, "rw-456");
 		expect(chat.earlierRevision).toBeGreaterThan(revBefore);
 
-		// Now resolve the stale earlier page — it must be ignored because token was bumped
+		// Now resolve the stale earlier page — it must be ignored because earlierToken was bumped
 		resolveEarlier([{ seq: 2, role: "user", createdAt: 2000, message: { role: "user", content: "stale", timestamp: 2000 } }]);
 		await loadPromise;
 		expect(chat.items.length).toBe(0);
+	});
+
+	test("rollbackToSeq during an in-flight load() does not break load()'s syncing/buffer drain", async () => {
+		let resolveTail!: (msgs: unknown[]) => void;
+		const tailPromise = new Promise<unknown[]>((r) => {
+			resolveTail = r;
+		});
+		const fakeApi = {
+			sessionCheckpoints: async () => ({ turns: [] }),
+			tailMessages: () => tailPromise,
+			getSession: async () => ({
+				status: { running: false, pendingToolCalls: [], pendingQuestions: 0, streamingMessage: null, queuedMessages: [] },
+				usage: null,
+				context: null,
+				compaction: null,
+			}),
+			questions: async () => [],
+			serverExtensionEntries: async () => [],
+		} as unknown as Api;
+
+		const chat = new ChatState("sess-load-race", fakeApi);
+		const loadPromise = chat.load();
+
+		// While load() is still awaiting tailMessages, a late HTTP rewind response calls rollbackToSeq().
+		chat.rollbackToSeq(2, "rw-during-load");
+
+		// A live SSE event arrives while load() is syncing — it gets buffered until load() finishes.
+		chat.apply({
+			id: 50,
+			sessionId: "sess-load-race",
+			type: "run_started",
+			ts: 5000,
+			data: {},
+		});
+
+		resolveTail([
+			{ seq: 0, role: "user", createdAt: 1000, message: { role: "user", content: "hi", timestamp: 1000 } },
+			{ seq: 1, role: "assistant", createdAt: 1001, message: { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1001 } },
+		]);
+		await loadPromise;
+
+		// load() must have exited syncing and drained the buffered run_started event!
+		expect(chat.ready).toBe(true);
+		expect(chat.running).toBe(true);
+		// Subsequent live events must apply immediately (not stuck in buffer).
+		chat.apply({
+			id: 51,
+			sessionId: "sess-load-race",
+			type: "run_finished",
+			ts: 5100,
+			data: { status: "ok" },
+		});
+		expect(chat.running).toBe(false);
+	});
+
+	test("stale loadEarlier rejection/completion does not clobber newer loadEarlier state", async () => {
+		let rejectFirst!: (err: Error) => void;
+		let resolveSecond!: (msgs: unknown[]) => void;
+		let call = 0;
+		const fakeApi = {
+			sessionCheckpoints: async () => ({ turns: [] }),
+			tailMessages: () => {
+				call++;
+				if (call === 1) {
+					return new Promise<unknown[]>((_res, rej) => {
+						rejectFirst = rej;
+					});
+				}
+				return new Promise<unknown[]>((res) => {
+					resolveSecond = res;
+				});
+			},
+		} as unknown as Api;
+
+		const chat = new ChatState("sess-earlier-guard", fakeApi);
+		chat.items = [
+			{ kind: "user", key: "u4", seq: 4, text: "m4", images: [], ts: 4000 },
+			{ kind: "user", key: "u5", seq: 5, text: "m5", images: [], ts: 5000 },
+		];
+		chat.hasEarlier = true;
+		(chat as unknown as { firstSeq: number }).firstSeq = 4;
+		chat.lastSeq = 5;
+
+		const firstLoad = chat.loadEarlier();
+		expect(chat.loadingEarlier).toBe(true);
+
+		// Rollback invalidates the first loadEarlier and resets loadingEarlier
+		chat.rollbackToSeq(5, "rw-earlier-1");
+		expect(chat.loadingEarlier).toBe(false);
+
+		// Start a second loadEarlier before the first settles
+		const secondLoad = chat.loadEarlier();
+		expect(chat.loadingEarlier).toBe(true);
+
+		// First (stale) loadEarlier rejects — must NOT set earlierFailed or flip loadingEarlier to false
+		rejectFirst(new Error("offline"));
+		await firstLoad;
+		expect(chat.earlierFailed).toBe(false);
+		expect(chat.loadingEarlier).toBe(true);
+
+		// Now second loadEarlier resolves cleanly
+		resolveSecond([{ seq: 2, role: "user", createdAt: 2000, message: { role: "user", content: "m2", timestamp: 2000 } }]);
+		await secondLoad;
+		expect(chat.loadingEarlier).toBe(false);
+		expect(chat.items.map((i) => (i.kind === "user" ? i.seq : null))).toEqual([2, 4]);
 	});
 });

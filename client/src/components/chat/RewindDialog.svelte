@@ -62,7 +62,15 @@
 		if (!target || applying || !preview || loadErr) return;
 		applying = true;
 		try {
-			const res = await app.executeRewind(target.serverId, target.sessionId, target.turnSeq, mode, force, target.userText);
+			const res = await app.executeRewind(
+				target.serverId,
+				target.sessionId,
+				target.turnSeq,
+				mode,
+				force,
+				target.userText,
+				preview.historyRevision,
+			);
 			if (!res) return;
 			if (!res.applied && !res.partial && res.conflicts.length > 0) {
 				// External modification happened between preview and confirm; refresh preview with conflict warning.

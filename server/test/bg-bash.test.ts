@@ -691,4 +691,42 @@ describe("background bash integration (guard + session delete cleanup)", () => {
 		expect(snap.jobId).toMatch(/^bg_/);
 		mgr.stopSession("s-old");
 	});
+
+	test("stopSession tracks terminating jobs until settled so hasRunning() and shutdown() still see and SIGKILL them", async () => {
+		const mgr = new BackgroundBashManager();
+		const pidFile = join(ws, "terminating-ignore.pid");
+		const snap = mgr.start("sess-close-race", {
+			command: `trap '' TERM; echo $$ > "${pidFile}"; exec sleep 30`,
+			cwd: ws,
+			env: buildChildEnv(),
+		});
+		const pid = Number(await waitForFile(pidFile));
+		expect(alive(pid)).toBe(true);
+
+		// Close session -> sends SIGTERM and drops from sessions map, but process ignores SIGTERM.
+		mgr.stopSession("sess-close-race");
+		expect(mgr.list("sess-close-race")).toEqual([]);
+		// hasRunning() MUST still return true while the terminating job has not settled (blocks close -> resume -> rewind).
+		expect(mgr.hasRunning("sess-close-race")).toBe(true);
+
+		// shutdown() MUST await/SIGKILL the terminating job even though it was already removed from `sessions`.
+		await mgr.shutdown(150);
+		await waitDead(pid, 2000);
+		expect(alive(pid)).toBe(false);
+		expect(isProcessGroupAlive(snap.pid)).toBe(false);
+		expect(mgr.hasRunning("sess-close-race")).toBe(false);
+	});
+
+	test("bash(background: true) rejects immediately when signal is already aborted without spawning a job", async () => {
+		const mgr = new BackgroundBashManager();
+		const tools = buildTools(["bash", BG_BASH_JOB_TOOL], ws, [], { bgBash: mgr.forSession("sess-bg-abort") });
+		const bash = tools.find((t) => t.name === "bash")!;
+		const ctl = new AbortController();
+		ctl.abort();
+		await expect(
+			bash.execute("tc-abort", { command: "sleep 30", background: true } as never, ctl.signal),
+		).rejects.toThrow("Command aborted");
+		expect(mgr.list("sess-bg-abort")).toEqual([]);
+		expect(mgr.hasRunning("sess-bg-abort")).toBe(false);
+	});
 });

@@ -19,7 +19,7 @@ export interface SyncAdapter {
 	/** Show a value that came from the server. The engine does not treat anything done inside as a local edit. */
 	apply(value: unknown): void;
 	/** Optional fallback payload when an older server rejects a newer schema field with 400. */
-	fallback?(value: unknown): unknown;
+	fallback?(value: unknown, err?: unknown): unknown;
 }
 
 export interface StoredSetting {
@@ -184,7 +184,7 @@ export class ServerSettingsSync {
 				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
 			} catch (err) {
 				const status = (err as { status?: unknown } | null)?.status;
-				const alt = status === 400 ? a.fallback?.(value) : undefined;
+				const alt = status === 400 ? a.fallback?.(value, err) : undefined;
 				if (alt === undefined || same(alt, value)) throw err;
 				sent = alt;
 				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));

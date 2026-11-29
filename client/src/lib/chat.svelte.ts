@@ -317,7 +317,7 @@ export class ChatState {
 	private ahead: { before: number; token: number; req: Promise<StoredMessage[]> } | null = null;
 
 	private fetchAhead(): Promise<StoredMessage[]> {
-		const before = this.firstSeq, token = this.token;
+		const before = this.firstSeq, token = this.earlierToken;
 		if (this.ahead && this.ahead.before === before && this.ahead.token === token) return this.ahead.req;
 		const req = this.api.tailMessages(this.id, EARLIER_PAGE, before);
 		const entry = { before, token, req };
@@ -329,6 +329,7 @@ export class ChatState {
 	/** Discard any in-flight initial load or earlier-page prefetch (used when a standalone read-only preview unmounts). */
 	dispose(): void {
 		this.token++;
+		this.earlierToken++;
 		this.ahead = null;
 	}
 
@@ -340,11 +341,11 @@ export class ChatState {
 	/** Fetch the page before the oldest loaded message and put it in front. */
 	async loadEarlier(beforeInsert?: () => void): Promise<void> {
 		if (!this.hasEarlier || this.loadingEarlier || this.syncing) return;
-		const token = this.token;
+		const earlierToken = this.earlierToken;
 		this.loadingEarlier = true;
 		try {
 			const msgs = await this.fetchAhead();
-			if (token !== this.token) return;
+			if (earlierToken !== this.earlierToken) return;
 			const items: ChatItem[] = [];
 			const tools: Record<string, ToolRun> = {};
 			for (const { seq, message, createdAt } of msgs) this.ingest(items, tools, seq, message, createdAt);
@@ -357,16 +358,19 @@ export class ChatState {
 			this.earlierFailed = false;
 			this.ahead = null;
 		} catch {
+			if (earlierToken !== this.earlierToken) return;
 			this.earlierFailed = true; // offline: the list offers a retry button
 			return;
 		} finally {
-			this.loadingEarlier = false;
+			if (earlierToken === this.earlierToken) this.loadingEarlier = false;
 		}
 		this.prefetchEarlier(); // keep one page ahead of the reader
 	}
 	private syncing = false;
 	private buffer: PipayaEvent[] = [];
 	private token = 0;
+	/** Separate generation counter for earlier-page pagination/prefetch so rollback invalidates pagination without breaking an in-flight `load()`. */
+	private earlierToken = 0;
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
 	private streamRev = 0;
@@ -406,6 +410,8 @@ export class ChatState {
 
 	async load(): Promise<void> {
 		const token = ++this.token;
+		this.earlierToken++;
+		this.loadingEarlier = false;
 		this.syncing = true;
 		this.buffer = [];
 		this.loadError = "";
@@ -738,9 +744,9 @@ export class ChatState {
 			if ((item.kind === "user" || item.kind === "assistant") && item.seq !== null && item.seq < fromSeq) break;
 		}
 		if (this.lastSeq >= fromSeq) this.lastSeq = fromSeq - 1;
-		// Invalidate earlier-page prefetch cache & in-flight pagination generation.
+		// Invalidate earlier-page prefetch cache & in-flight pagination generation without invalidating `load()`'s token.
 		this.ahead = null;
-		this.token++;
+		this.earlierToken++;
 		this.loadingEarlier = false;
 		this.earlierFailed = false;
 		let minSeq: number | null = null;

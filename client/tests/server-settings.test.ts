@@ -216,7 +216,9 @@ describe("server settings sync", () => {
 							localProjectNames = o.projectNames as Record<string, string>;
 						}
 					},
-					fallback: (v) => {
+					fallback: (v, err) => {
+						const msg = err instanceof Error ? err.message.toLowerCase() : "";
+						if (err !== undefined && !msg.includes("projectnames")) return undefined;
 						const rec = v as Record<string, unknown>;
 						if (!("projectNames" in rec)) return undefined;
 						legacy = true;

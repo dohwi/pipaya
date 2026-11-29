@@ -47,6 +47,7 @@ export const K = {
   pinnedDirs: "pipaya.pinneddirs", // folders pinned to the sidebar, kept even with no tabs: { <serverId>: [cwd, ...] }
   dirNames: "pipaya.dirnames", // names given to folders, shown instead of the path's tail: { <serverId>: { <cwd>: name } }
   projectNames: "pipaya.projectnames", // names given to git repository projects, kept apart from folder names: { <serverId>: { <root>: name } }
+  legacyNoProjectNames: "pipaya.legacyNoProjectNames", // server ids observed to reject `projectNames` with 400 (older than v0.10.10)
   dirOrder: "pipaya.dirorder", // sidebar directory order set by dragging: { <serverId>: [cwd, ...] }
   projects: "pipaya.projects", // hand-made sidebar projects: { <serverId>: [{ id, name, dirs: [cwd, ...] }, ...] }
   hints: "pipaya.hints.seen", // one-time touch hints already shown on this device: ["mic-hold", "steer-hold", ...]

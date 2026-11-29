@@ -111,6 +111,7 @@ describe("tabs and tool labels", () => {
 	});
 	test("known tools are described; others show their name", () => {
 		expect(toolLabel("bash")).toBe("셸 명령 실행 (bash)");
+		expect(toolLabel("bash_job")).toBe("백그라운드 셸 작업 관리 (bash_job)");
 		expect(toolLabel("glob")).toBe("파일 경로 검색 (glob)");
 		expect(toolLabel("mcp")).toBe("MCP 서버 조회·추가·변경·삭제 (mcp)");
 		expect(toolLabel("my-ext-tool")).toBe("my-ext-tool");

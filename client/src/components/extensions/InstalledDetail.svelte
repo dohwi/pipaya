@@ -98,7 +98,7 @@
 		<Switch
 			checked={on}
 			label={t("{name} 사용", { name: displayName })}
-			disabled={tasks.busy[id] || entry.state === "starting" || (!on && ((src.runs && extensions.safeMode) || !!problem))}
+			disabled={tasks.busy[id] || entry.state === "starting" || (!on && (extensions.safeMode || !!problem))}
 			describedby={problem ? `extension-blocked-${id}` : undefined}
 			onchange={(next) => (next ? onenable() : ondisable())}
 		/>
@@ -112,7 +112,7 @@
 				{on ? t("‘{name}’ 확장과 함께 작동합니다.", { name: pairedServer }) : t("‘{name}’ 확장과 함께 쓰려면 이 확장을 켜야 합니다.", { name: pairedServer })}
 				{#snippet action()}
 					{#if on}{#if onopenserver}<button type="button" onclick={onopenserver}>{t("열기")}</button>{/if}
-					{:else}<button type="button" disabled={tasks.busy[id] || entry.state === "starting" || (src.runs && extensions.safeMode) || !!problem} onclick={onenable}>{t("켜기")}</button>{/if}
+					{:else}<button type="button" disabled={tasks.busy[id] || entry.state === "starting" || extensions.safeMode || !!problem} onclick={onenable}>{t("켜기")}</button>{/if}
 				{/snippet}
 			</Notice>
 		{/if}
