@@ -869,4 +869,44 @@ describe("MCP stdio tool cache & lazy startup", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	}, 20_000);
+
+	test("reload during in-flight lazy startup waits for replacement connection instead of throwing not connected", async () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-mcp-reload-race-")));
+		const startLog = join(root, "starts.log");
+		const db = openDb(join(root, "app.db"));
+		const mgr1 = new McpManager(db);
+		let mgr2: McpManager | undefined;
+		try {
+			mgr1.add({
+				name: "echo",
+				enabled: true,
+				transport: "stdio",
+				command: process.execPath,
+				args: [SERVER],
+				env: { MCP_START_LOG: startLog, MCP_START_DELAY_MS: "350" },
+			});
+			await mgr1.waitFor("echo", 15_000);
+			await mgr1.close();
+
+			mgr2 = new McpManager(db);
+			const rev0 = mgr2.catalogRevision;
+			mgr2.start();
+			await mgr2.waitInitial();
+
+			const tool = mgr2.toolDefs().mcp_echo_echo!.create("/", [], {});
+			const pendingCall = tool.execute("c-race", { text: "survived-reload" }, undefined);
+			// Wait until lazy child process has started, then reload to replace the Conn with a connecting one.
+			await until(async () => readPids(startLog).length, (n) => n >= 2);
+			mgr2.reload("echo");
+			expect(mgr2.catalogRevision).toBeGreaterThan(rev0);
+
+			const res = await pendingCall;
+			expect(res.content[0]).toEqual({ type: "text", text: "survived-reload" });
+		} finally {
+			await mgr2?.close();
+			await mgr1.close();
+			db.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 20_000);
 });

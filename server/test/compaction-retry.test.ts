@@ -353,4 +353,58 @@ describe("completeSummaryWithShrinkRetry", () => {
 		expect(prompts[2]).toContain(CONCISE_SUMMARY_INSTRUCTION);
 		expect(prompts[3]).toContain(CONCISE_SUMMARY_INSTRUCTION);
 	});
+
+	test("retries on silent context overflow (stopReason=stop with usage > contextWindow) and accumulates usage across attempts", async () => {
+		const messages = makeLongMessages(16, 1500);
+		const reasons: string[] = [];
+		let attempt = 0;
+
+		const reply = await completeSummaryWithShrinkRetry(
+			async () => {
+				attempt++;
+				if (attempt === 1) {
+					// Silent overflow: provider reports stopReason="stop", but input tokens exceed contextWindow (10_000).
+					return {
+						...okReply("partial"),
+						usage: {
+							input: 12_000,
+							output: 50,
+							cacheRead: 100,
+							cacheWrite: 20,
+							totalTokens: 12_170,
+							cost: { input: 0.12, output: 0.01, cacheRead: 0.001, cacheWrite: 0.002, total: 0.133 },
+						},
+					};
+				}
+				return {
+					...okReply("clean summary"),
+					usage: {
+						input: 4_000,
+						output: 300,
+						cacheRead: 50,
+						cacheWrite: 10,
+						totalTokens: 4_360,
+						cost: { input: 0.04, output: 0.02, cacheRead: 0.0005, cacheWrite: 0.001, total: 0.0615 },
+					},
+				};
+			},
+			{
+				previousSummary: null,
+				messages,
+				contextWindow: 10_000,
+				maxRetries: 2,
+				onShrinkRetry: ({ reason }) => reasons.push(reason),
+			},
+		);
+
+		expect(attempt).toBe(2);
+		expect(reasons).toEqual(["context_overflow"]);
+		expect(reply.stopReason).toBe("stop");
+		expect(reply.usage.input).toBe(16_000);
+		expect(reply.usage.output).toBe(350);
+		expect(reply.usage.cacheRead).toBe(150);
+		expect(reply.usage.cacheWrite).toBe(30);
+		expect(reply.usage.totalTokens).toBe(16_530);
+		expect(reply.usage.cost.total).toBeCloseTo(0.1945, 6);
+	});
 });

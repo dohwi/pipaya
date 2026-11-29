@@ -504,7 +504,24 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerFileRoutes(server, sessionDirs, (id, path) => sessionMedia.resolve(id, path));
 	registerWorkspaceViewerRoutes(server, { store });
 	// A group the client named by default gets a better name from the system model, unless someone renamed it meanwhile.
-	registerGroupRoutes(server, groups, (rec) => autoNameGroup(rec, { systemModel, store, groups }));
+	const groupNameAbort = new AbortController();
+	const pendingGroupNames = new Set<Promise<void>>();
+	teardown.onClose(async () => {
+		groupNameAbort.abort();
+		await Promise.allSettled([...pendingGroupNames]);
+	});
+	registerGroupRoutes(server, groups, (rec) => {
+		autoNameGroup(rec, {
+			systemModel,
+			store,
+			groups,
+			signal: groupNameAbort.signal,
+			track: (p) => {
+				pendingGroupNames.add(p);
+				void p.finally(() => pendingGroupNames.delete(p));
+			},
+		});
+	});
 	registerSkillRoutes(server, skills, bus);
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);

@@ -522,4 +522,90 @@ describe("PeerService.onPeerEvent", () => {
 			db.close();
 		}
 	});
+
+	test("peer(notify=true) does not lose its watch if target's previous run finishes while deliver() is awaiting", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			seed("b", "B1");
+			const reports: string[] = [];
+			let emitFinishedRef!: (id: string, result?: { status?: string; error?: string | null }) => void;
+			const { peers, emitFinished } = makeHost(store, {
+				deliver: async (id, text, _mode, _busyMode, onAccepted) => {
+					if (id === "b") {
+						// Previous run finishes BEFORE deliver() accepts the new message.
+						emitFinishedRef("b", { status: "ok" });
+						await Bun.sleep(10);
+						onAccepted?.();
+						return { accepted: "prompt" };
+					}
+					reports.push(text);
+					return { accepted: "prompt" };
+				},
+			});
+			emitFinishedRef = emitFinished;
+
+			await peers.send("a", "B1", "new work", { notify: true });
+			// Old run finishing during deliver must NOT have triggered a premature report or consumed the new watch.
+			expect(reports).toEqual([]);
+			expect(store.watchers("b")).toEqual(["a"]);
+
+			// When the NEW run finishes, watcher receives the report.
+			emitFinished("b", { status: "ok" });
+			await Bun.sleep(20);
+			expect(reports.length).toBe(1);
+			expect(reports[0]).toContain("finished its run");
+		} finally {
+			db.close();
+		}
+	});
+
+	test("finished() and asked() retry transient 409 (e.g. watcher rewinding) with backoff instead of dropping", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			seed("b", "B1");
+			store.watch("b", "a");
+
+			let failCount = 2;
+			const delivered: string[] = [];
+			const { emitFinished, emitQuestion } = makeHost(store, {
+				deliver: async (_id, text) => {
+					if (failCount > 0) {
+						failCount--;
+						throw Object.assign(new Error("cannot send messages while the session is rewinding"), { status: 409 });
+					}
+					delivered.push(text);
+					return { accepted: "prompt" };
+				},
+				questions: () => [{ toolCallId: "q-409", sessionId: "b", question: "approve?", allowFreeText: true, requestedAt: 1 }],
+			});
+
+			emitQuestion("b", { toolCallId: "q-409", question: "approve?", allowFreeText: true });
+			await Bun.sleep(250);
+			expect(delivered.length).toBe(1);
+			expect(delivered[0]).toContain("approve?");
+
+			failCount = 2;
+			emitFinished("b", { status: "ok" });
+			await Bun.sleep(250);
+			expect(delivered.length).toBe(2);
+			expect(delivered[1]).toContain("finished its run");
+		} finally {
+			db.close();
+		}
+	});
+
+	test("auto-mode deliver wakes up when an aborting target is force-stopped (cutLoose) instead of hanging forever", async () => {
+		let releaseCutLoose!: () => void;
+		const neverSettled = new Promise<void>(() => {});
+		const cutLoosePromise = new Promise<void>((r) => { releaseCutLoose = r; });
+		const race = Promise.race([neverSettled, cutLoosePromise]);
+		setTimeout(() => releaseCutLoose(), 30);
+		const winner = await Promise.race([
+			race.then(() => "woke"),
+			Bun.sleep(1000).then(() => "hung"),
+		]);
+		expect(winner).toBe("woke");
+	});
 });

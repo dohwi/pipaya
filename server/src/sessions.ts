@@ -79,6 +79,19 @@ export class SessionManager {
 	/** Accepted sends keyed by `sessionId\0clientRequestId` so retries after a lost ACK do not duplicate prompts. */
 	private recentSends = new Map<string, { accepted: PromptMode; at: number }>();
 	private inflightSends = new Map<string, Promise<{ accepted: PromptMode }>>();
+	/** Request keys recalled while their send() promise was still settling (prevents late caching in recentSends). */
+	private recalledRequestKeys = new Set<string>();
+	/** Race promise (settled vs cutLoose) per Live so auto-mode deliver wakes up on force-stop. */
+	private settledOrCutLoose = new WeakMap<Live, Promise<void>>();
+	/** Dedup key associated with a RecallCandidate or deferred user message. */
+	private recallRequestKey = new WeakMap<RecallCandidate, string>();
+	private deferredRequestKey = new WeakMap<AgentMessage, string>();
+	/** Last MCP catalog revision baked into each Live session's tool list. */
+	private mcpCatalogRevisions = new WeakMap<Live, number>();
+	/** At most one in-flight /btw stream per session; a newer /btw aborts the previous one. */
+	private activeBtw = new Map<string, AbortController>();
+	/** Pending background-bash shutdown promise awaited by idle(). */
+	private bgBashShutdown: Promise<void> | null = null;
 	/** Active sendInner() count per session so rewind cannot race an in-flight prompt setup. */
 	private activeSends = new Map<string, number>();
 	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/retry/workdir/delete). */
@@ -179,7 +192,7 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode) => this.send(id, { text, mode, busyMode, origin: "peer" }),
+			deliver: (id, text, mode, busyMode, onAccepted) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted }),
 			rename: (id, name) => void this.update(id, { name }),
 			abort: (id) => this.abort(id),
 			onRunFinished: (fn) => {
@@ -568,7 +581,7 @@ export class SessionManager {
 	 * completed messages, appends the side question as a user turn, and streams a single text-only model reply
 	 * without tools. Never mutates DB, transcript, live agent state, running state, usage, unread, or notifications.
 	 */
-	async btw(id: string, question: string, signal?: AbortSignal): Promise<{ stream: AssistantMessageEventStream; provider: string; model: string }> {
+	async btw(id: string, question: string, signal?: AbortSignal): Promise<{ stream: AssistantMessageEventStream; provider: string; model: string; release: () => void }> {
 		const trimmed = question.trim();
 		if (!trimmed) throw badRequest("question must not be empty");
 		const record = this.get(id);
@@ -580,50 +593,75 @@ export class SessionManager {
 			throw badRequest(`provider ${record.provider} is not configured; set its API key first`);
 		}
 
-		// Read-only snapshot: never call ensureLive() or store.captureContext(), and never mutate live state.
-		const live = this.live.get(id);
-		let systemPrompt: string;
-		let rawMessages: AgentMessage[];
-		if (live) {
-			const basePrompt = live.agent.state.systemPrompt;
-			const sys = live.runSystem;
-			systemPrompt = sys ? `${sys.replace ?? basePrompt}${sys.append ?? ""}` : basePrompt;
-			rawMessages = [...live.agent.state.messages];
-		} else {
-			const snapshot = this.store.context(id) ?? previewContext(record, this.skills?.active(record.cwd, record.id), undefined);
-			const skills = this.currentSkills(record.id, snapshot);
-			const { instructions } = this.currentInstructions(snapshot);
-			systemPrompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd));
-			rawMessages = this.projectedMessages(id);
-		}
-
-		const cleaned = snapshotBtwMessages(rawMessages);
-		const resized = (await fitImagesInContext(cleaned, model.inputLimits?.images?.resize ?? {})) as Message[];
-		const btwUserMessage: Message = {
-			role: "user",
-			content:
-				"<btw-side-question>\n" +
-				"The user is asking a quick, ephemeral side question about the current conversation. " +
-				"Answer concisely in plain text/markdown using only the conversation context above. " +
-				"Do NOT attempt to call tools or modify files; this question and your reply are not saved to the conversation history.\n" +
-				"</btw-side-question>\n\n" +
-				trimmed,
-			timestamp: Date.now(),
-		};
-
 		if (signal?.aborted) {
 			throw new HttpError(499, "aborted", "request aborted");
 		}
 
-		const tier = record.serviceTier ?? null;
-		const stream = await streamAtTier(
-			this.registry,
-			model,
-			{ systemPrompt, messages: [...resized, btwUserMessage] },
-			{ signal, sessionId: record.id },
-			tier,
-		);
-		return { stream, provider: record.provider, model: record.model };
+		// Limit /btw to one in-flight upstream call per session: a new request supersedes any previous one.
+		this.activeBtw.get(id)?.abort();
+		const own = new AbortController();
+		this.activeBtw.set(id, own);
+		const onCallerAbort = () => own.abort();
+		let released = false;
+		const release = () => {
+			if (released) return;
+			released = true;
+			signal?.removeEventListener("abort", onCallerAbort);
+			if (this.activeBtw.get(id) === own) this.activeBtw.delete(id);
+		};
+		signal?.addEventListener("abort", onCallerAbort, { once: true });
+		own.signal.addEventListener("abort", release, { once: true });
+
+		try {
+			// Read-only snapshot: never call ensureLive() or store.captureContext(), and never mutate live state.
+			const live = this.live.get(id);
+			let systemPrompt: string;
+			let rawMessages: AgentMessage[];
+			if (live) {
+				const basePrompt = live.agent.state.systemPrompt;
+				const sys = live.runSystem;
+				systemPrompt = sys ? `${sys.replace ?? basePrompt}${sys.append ?? ""}` : basePrompt;
+				rawMessages = [...live.agent.state.messages];
+			} else {
+				const snapshot = this.store.context(id) ?? previewContext(record, this.skills?.active(record.cwd, record.id), undefined);
+				const skills = this.currentSkills(record.id, snapshot);
+				const { instructions } = this.currentInstructions(snapshot);
+				systemPrompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd));
+				rawMessages = this.projectedMessages(id);
+			}
+
+			const cleaned = snapshotBtwMessages(rawMessages);
+			const resized = (await fitImagesInContext(cleaned, model.inputLimits?.images?.resize ?? {})) as Message[];
+			const btwUserMessage: Message = {
+				role: "user",
+				content:
+					"<btw-side-question>\n" +
+					"The user is asking a quick, ephemeral side question about the current conversation. " +
+					"Answer concisely in plain text/markdown using only the conversation context above. " +
+					"Do NOT attempt to call tools or modify files; this question and your reply are not saved to the conversation history.\n" +
+					"</btw-side-question>\n\n" +
+					trimmed,
+				timestamp: Date.now(),
+			};
+
+			if (own.signal.aborted) {
+				throw new HttpError(499, "aborted", "request aborted");
+			}
+
+			const tier = record.serviceTier ?? null;
+			const stream = await streamAtTier(
+				this.registry,
+				model,
+				{ systemPrompt, messages: [...resized, btwUserMessage] },
+				{ signal: own.signal, sessionId: record.id },
+				tier,
+			);
+			void stream.result().finally(release).catch(() => {});
+			return { stream, provider: record.provider, model: record.model, release };
+		} catch (e) {
+			release();
+			throw e;
+		}
 	}
 
 	/**
@@ -833,9 +871,11 @@ export class SessionManager {
 		const live = this.live.get(id);
 		if (patch.closed) {
 			this.peers.onClosed(id);
+			this.activeBtw.get(id)?.abort();
+			this.activeBtw.delete(id);
 			if (live?.deferred?.length) {
 				const dropped = live.deferred.splice(0);
-				for (const d of dropped) this.bus.publish(id, "message_dequeued", { mode: "follow_up", text: d.text, deferred: true });
+				for (const d of dropped) this.bus.publish(id, "message_dequeued", { mode: "follow_up", text: d.text, deferred: true, reason: "stopped" });
 			}
 			live?.compacting?.abort();
 			if (live?.running) this.abortRun(id, live, "close"); // closing stops the work
@@ -919,6 +959,8 @@ export class SessionManager {
 				live.cutLoose?.();
 			}
 		}
+		this.activeBtw.get(id)?.abort();
+		this.activeBtw.delete(id);
 		this.describer.abort(id);
 		this.suggester.clear(id, { forgetBackoff: true });
 		this.bgBash.stopSession(id, { permanent: true });
@@ -1093,6 +1135,7 @@ export class SessionManager {
 			origin?: RunOrigin;
 			command?: { name: "compact"; instructions?: string };
 			clientRequestId?: string;
+			onAccepted?: () => void;
 		},
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up" }> {
 		const record = this.get(id);
@@ -1107,13 +1150,16 @@ export class SessionManager {
 		const task = this.sendInner(id, record, input);
 		if (!key) return task;
 		const tracked = task.then((res) => {
-			this.recentSends.set(key, { accepted: res.accepted, at: Date.now() });
-			this.pruneRecentSends();
+			if (!this.recalledRequestKeys.delete(key)) {
+				this.recentSends.set(key, { accepted: res.accepted, at: Date.now() });
+				this.pruneRecentSends();
+			}
 			return res;
 		});
 		this.inflightSends.set(key, tracked);
 		tracked.finally(() => {
 			if (this.inflightSends.get(key) === tracked) this.inflightSends.delete(key);
+			this.recalledRequestKeys.delete(key);
 		}).catch(() => {});
 		return tracked;
 	}
@@ -1134,7 +1180,7 @@ export class SessionManager {
 	private async sendInner(
 		id: string,
 		record: SessionRecord,
-		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string } },
+		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up" }> {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
@@ -1151,7 +1197,7 @@ export class SessionManager {
 	private async sendInnerBody(
 		id: string,
 		record: SessionRecord,
-		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string } },
+		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up" }> {
 		this.assertChatModel(record.provider, record.model);
 		const requestedMode = input.mode ?? "prompt";
@@ -1218,8 +1264,9 @@ export class SessionManager {
 		// In auto mode, if the target is mid-abort or mid-compaction, wait for it to settle before deciding mode.
 		if (isAuto) {
 			for (let tries = 0; tries < 20; tries++) {
-				if (live.running && live.stopCause && live.settled) {
-					await live.settled;
+				const settleWait = this.settledOrCutLoose.get(live) ?? live.settled;
+				if (live.running && live.stopCause && settleWait) {
+					await settleWait;
 				} else if (live.compacting && !live.running && live.compactSettled) {
 					await live.compactSettled;
 				} else {
@@ -1250,6 +1297,8 @@ export class SessionManager {
 			// A person joining a run that another session started makes it a run for the person; a peer never takes it back.
 			if (origin === "user") live.origin = "user";
 			sentText.set(message, input.text);
+			if (input.clientRequestId) this.deferredRequestKey.set(message, `${id}\0${input.clientRequestId}`);
+			input.onAccepted?.();
 			if (mode === "steer") live.agent.steer(message);
 			else if (live.deferred?.length) live.deferred.push({ kind: "message", text: input.text, message, origin });
 			else live.agent.followUp(message);
@@ -1263,6 +1312,11 @@ export class SessionManager {
 		const shortTitle = autoTitle(inputTitle ?? input.text);
 		if (fresh.title === "New session" && first && origin !== "goal") this.update(id, { title: shortTitle }, { automatic: true });
 		if (origin !== "goal") this.describer.describe(id, first ? input.text : undefined, input.text, shortTitle, origin);
+		const recallCandidate: RecallCandidate | undefined = origin === "user" ? { message, text: rawText, userSeq: null } : undefined;
+		if (recallCandidate && input.clientRequestId) {
+			this.recallRequestKey.set(recallCandidate, `${id}\0${input.clientRequestId}`);
+		}
+		input.onAccepted?.();
 		this.run(id, live, "prompt", origin, async () => {
 			await this.autoCompact(id);
 			if (live.stopCause === "user" && live.recallCandidate) return;
@@ -1276,7 +1330,7 @@ export class SessionManager {
 				if (live.stopCause === "user" && live.recallCandidate) return;
 			}
 			await live.agent.prompt(message);
-		}, message, undefined, origin === "user" ? { message, text: rawText, userSeq: null } : undefined);
+		}, message, undefined, recallCandidate);
 		return { accepted: "prompt" };
 	}
 
@@ -1478,9 +1532,11 @@ export class SessionManager {
 	shutdown(): void {
 		clearInterval(this.sweeper);
 		this.closing = true;
+		for (const ctrl of this.activeBtw.values()) ctrl.abort();
+		this.activeBtw.clear();
 		this.describer.abortAll();
 		this.suggester.abortAll();
-		this.bgBash.shutdown();
+		this.bgBashShutdown = this.bgBash.shutdown();
 		for (const id of this.live.keys()) this.ext?.notify("session_shutdown", { sessionId: id }, id);
 		for (const [id, live] of [...this.live]) {
 			live.compacting?.abort();
@@ -1571,6 +1627,7 @@ export class SessionManager {
 		while (this.pendingRuns.size > 0 || this.describer.hasPending() || this.suggester.hasPending()) {
 			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs()]);
 		}
+		if (this.bgBashShutdown) await this.bgBashShutdown;
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
 	}
 
@@ -1762,6 +1819,7 @@ export class SessionManager {
 		})();
 		live.settled = settled;
 		const tracked = Promise.race([settled, cutLoosePromise]);
+		this.settledOrCutLoose.set(live, tracked);
 		this.pendingRuns.add(tracked);
 		void tracked.finally(() => this.pendingRuns.delete(tracked));
 	}
@@ -1838,12 +1896,17 @@ export class SessionManager {
 			while (live.deferred[0]?.kind === "message") batch.push(live.deferred.shift() as Extract<Deferred, { kind: "message" }>);
 			const [first, ...rest] = batch as [Extract<Deferred, { kind: "message" }>, ...Extract<Deferred, { kind: "message" }>[]];
 			const origin: RunOrigin = batch.some((m) => m.origin === "user") ? "user" : batch.some((m) => m.origin === "schedule") ? "schedule" : first.origin;
+			const deferredRecall: RecallCandidate | undefined = first.origin === "user" ? { message: first.message, text: first.text, userSeq: null } : undefined;
+			if (deferredRecall) {
+				const reqKey = this.deferredRequestKey.get(first.message);
+				if (reqKey) this.recallRequestKey.set(deferredRecall, reqKey);
+			}
 			this.run(id, live, "prompt", origin, async () => {
 				for (const r of rest) live.agent.followUp(r.message);
 				await this.autoCompact(id);
 				if (live.stopCause === "user" && live.recallCandidate) return;
 				await live.agent.prompt(first.message);
-			}, first.message, undefined, first.origin === "user" ? { message: first.message, text: first.text, userSeq: null } : undefined);
+			}, first.message, undefined, deferredRecall);
 			return;
 		}
 	}
@@ -1950,6 +2013,26 @@ export class SessionManager {
 	 * started a tool call (nothing or thinking-only), roll the prompt (and any empty/thinking-only aborted reply)
 	 * back from memory and SQLite so clients can return it to the composer.
 	 */
+	/** Finds the recalled user message in memory, tolerating object replacement (e.g. compaction-retry reload). */
+	private findRecalledMessageIndex(messages: readonly AgentMessage[], candidate: RecallCandidate): number {
+		const exact = messages.lastIndexOf(candidate.message);
+		if (exact >= 0) return exact;
+		const ts = candidate.message.timestamp;
+		const minIdx = Math.max(0, messages.length - 2);
+		for (let i = messages.length - 1; i >= minIdx; i--) {
+			const m = messages[i];
+			if (m?.role === "user" && m.timestamp === ts) return i;
+		}
+		return -1;
+	}
+
+	private clearRecalledRequestDedup(candidate: RecallCandidate): void {
+		const reqKey = this.recallRequestKey.get(candidate);
+		if (!reqKey) return;
+		this.recentSends.delete(reqKey);
+		if (this.inflightSends.has(reqKey)) this.recalledRequestKeys.add(reqKey);
+	}
+
 	private recallAbortedPrompt(
 		id: string,
 		live: Live,
@@ -1961,11 +2044,13 @@ export class SessionManager {
 		const messages = live.agent.state.messages;
 		if (candidate.userSeq === null) {
 			// Aborted before the prompt ever reached `message_end` (e.g. during `autoCompact` or `before_agent_start`).
-			if (messages.lastIndexOf(candidate.message) >= 0) return undefined;
+			if (this.findRecalledMessageIndex(messages, candidate) >= 0) return undefined;
 			live.pendingPrompt = undefined;
+			this.describer.abort(id);
+			this.clearRecalledRequestDedup(candidate);
 			return { text: candidate.text, fromSeq: null };
 		}
-		const idx = messages.lastIndexOf(candidate.message);
+		const idx = this.findRecalledMessageIndex(messages, candidate);
 		if (idx < 0) return undefined;
 		const tail = messages.slice(idx + 1);
 		if (tail.length > 1) return undefined;
@@ -1980,6 +2065,8 @@ export class SessionManager {
 		live.nextSeq = candidate.userSeq;
 		live.agent.state.messages = messages.slice(0, idx);
 		live.pendingPrompt = undefined;
+		this.describer.abort(id);
+		this.clearRecalledRequestDedup(candidate);
 		return { text: candidate.text, fromSeq: candidate.userSeq };
 	}
 
@@ -2006,6 +2093,7 @@ export class SessionManager {
 					existing.toolsDir = workDirOf(record);
 					existing.toolsDirty = false;
 					existing.agent.state.tools = this.sessionTools(record.id, snap.tools, existing.toolsDir, existing.readTracker);
+					this.mcpCatalogRevisions.set(existing, this.mcp?.catalogRevision ?? 0);
 				}
 			}
 			return existing;
@@ -2069,6 +2157,7 @@ export class SessionManager {
 			recentErrors: [],
 		};
 		live.unsubscribe = agent.subscribe((event) => this.onAgentEvent(record.id, live, event));
+		this.mcpCatalogRevisions.set(live, this.mcp?.catalogRevision ?? 0);
 		this.live.set(record.id, live);
 		return live;
 	}
@@ -2595,7 +2684,7 @@ export class SessionManager {
 				if (event.message.role === "user") {
 					live.currentTurnSeq = seq;
 				}
-				if (live.recallCandidate && event.message === live.recallCandidate.message) {
+				if (live.recallCandidate && (event.message === live.recallCandidate.message || (live.recallCandidate.userSeq === null && event.message.role === "user" && event.message.timestamp === live.recallCandidate.message.timestamp))) {
 					live.recallCandidate.userSeq = seq;
 				}
 				// Remember the reasoning strength this reply was written with (the session's setting can change later).
@@ -2722,10 +2811,12 @@ export class SessionManager {
 				for (const n of prevMcp) set.add(n);
 			}
 		}
-		// Compare defined tool names only (parameter-only schema changes take effect on the next idle rebuild).
+		const currentRev = this.mcp?.catalogRevision ?? 0;
+		const schemaChanged = currentRev !== (this.mcpCatalogRevisions.get(live) ?? 0);
 		const nextNames = enabledTools(this.toolPlan(snap.tools, sessionId)).filter((n) => Boolean(defs[n]));
-		if (prevNames.length === nextNames.length && prevNames.every((n, i) => n === nextNames[i])) return undefined;
+		if (!schemaChanged && prevNames.length === nextNames.length && prevNames.every((n, i) => n === nextNames[i])) return undefined;
 		const tools = this.sessionTools(sessionId, snap.tools, live.toolsDir, live.readTracker);
+		this.mcpCatalogRevisions.set(live, currentRev);
 		live.agent.state.tools = tools;
 		return tools;
 	}

@@ -896,8 +896,15 @@ export class ChatState {
 					if (ownPrompt && ownPrompt.text === recalled.text) {
 						if (ownPrompt.pending) ownPrompt.returned = true;
 						else this.dropped.push(ownPrompt);
-					} else if (requestedAbort) {
-						this.dropped.push({ text: recalled.text, images: [], files: [], at: 0 });
+					} else {
+						const mi = this.mine.findIndex((m) => m.text === recalled.text);
+						if (mi >= 0) {
+							const [m] = this.mine.splice(mi, 1);
+							if (m!.pending) m!.returned = true;
+							else this.dropped.push(m!);
+						} else if (requestedAbort) {
+							this.dropped.push({ text: recalled.text, images: [], files: [], at: 0 });
+						}
 					}
 				}
 				this.giveBack();
@@ -979,7 +986,12 @@ export class ChatState {
 					if (!this.running) this.settled = false;
 					this.queued = applyQueueEvent(this.queued, "delivered", { text: textOf(m.content) });
 					const mi = deliveredIndex(this.mine.map((x) => ({ mode: "", text: x.text })), textOf(m.content));
-					if (mi >= 0) this.mine.splice(mi, 1);
+					if (mi >= 0) {
+						const [delivered] = this.mine.splice(mi, 1);
+						// Promote a deferred follow-up (e.g. queued behind /compact) to activePrompt so early
+						// abort-recall preserves its attachments and reply quote instead of restoring text-only.
+						if (!this.activePrompt && delivered) this.activePrompt = delivered;
+					}
 					const opt = this.items.find((x): x is UserItem => x.kind === "user" && x.seq === null);
 					if (opt) {
 						opt.seq = seq;

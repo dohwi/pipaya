@@ -370,4 +370,43 @@ describe("POST /sessions/:id/btw", () => {
 			(app.sessions as any).registry.models.streamSimple = origStreamSimple;
 		}
 	});
+
+	test("limits /btw to one in-flight call per session by aborting the previous request, and aborts on session close", async () => {
+		const created = await api("POST", "/sessions", { title: "btw-concurrency" });
+		const id = created.json.id as string;
+
+		const signals: AbortSignal[] = [];
+		const origStreamSimple = (app.sessions as any).registry.models.streamSimple;
+		(app.sessions as any).registry.models.streamSimple = (_model: any, _ctx: Context, opts?: { signal?: AbortSignal }) => {
+			if (opts?.signal) signals.push(opts.signal);
+			const s = createAssistantMessageEventStream();
+			const partial = fakeAssistant("");
+			opts?.signal?.addEventListener("abort", () => {
+				const err = { ...partial, stopReason: "aborted" as const, errorMessage: "aborted" };
+				s.push({ type: "error", reason: "aborted", error: err });
+				s.end(err);
+			}, { once: true });
+			return s;
+		};
+
+		try {
+			const first = await app.sessions.btw(id, "first question");
+			expect(signals.length).toBe(1);
+			expect(signals[0]!.aborted).toBe(false);
+
+			// Starting a second /btw on the same session must abort the first one.
+			const second = await app.sessions.btw(id, "second question");
+			expect(signals.length).toBe(2);
+			expect(signals[0]!.aborted).toBe(true);
+			expect(signals[1]!.aborted).toBe(false);
+
+			// Closing the session must abort the active /btw.
+			app.sessions.update(id, { closed: true });
+			expect(signals[1]!.aborted).toBe(true);
+			first.release();
+			second.release();
+		} finally {
+			(app.sessions as any).registry.models.streamSimple = origStreamSimple;
+		}
+	});
 });

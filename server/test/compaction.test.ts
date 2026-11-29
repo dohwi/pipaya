@@ -577,4 +577,20 @@ describe("/compact queued as a follow-up", () => {
 		const data = app.bus.history({ sessionId: id, after: 0, limit: 500 }).filter((e) => e.type === "message_dequeued").map((e) => e.data);
 		expect(data).toEqual([{ mode: "follow_up", text: "/compact", deferred: true, reason: "stopped" }, { mode: "follow_up", text: "after", deferred: true, reason: "stopped" }]);
 	});
+
+	test("closing a session publishes reason=stopped when dropping deferred follow-up queue", async () => {
+		const id = await newSession();
+		expect((await post(id, { text: "!bash sleep 5" })).status).toBe(202);
+		expect((await post(id, { text: "/compact", mode: "follow_up", command: { name: "compact" } })).status).toBe(202);
+		expect((await post(id, { text: "after-close", mode: "follow_up" })).status).toBe(202);
+
+		expect((await api("PATCH", `/sessions/${id}`, { closed: true })).status).toBe(200);
+		await untilIdle(id);
+
+		const data = app.bus.history({ sessionId: id, after: 0, limit: 500 }).filter((e) => e.type === "message_dequeued").map((e) => e.data);
+		expect(data).toEqual([
+			{ mode: "follow_up", text: "/compact", deferred: true, reason: "stopped" },
+			{ mode: "follow_up", text: "after-close", deferred: true, reason: "stopped" },
+		]);
+	});
 });

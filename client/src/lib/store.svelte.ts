@@ -2628,6 +2628,7 @@ class AppStore {
     clientRequestId?: string,
     reply?: { text: string; who?: string } | null,
     replyBody?: string,
+    onRecalled?: () => void,
   ): Promise<boolean> {
     const link = this.link;
     const api = link?.api;
@@ -2703,8 +2704,10 @@ class AppStore {
         });
         if (ownPrompt) {
           ownPrompt.pending = false;
-          // Aborted and recalled before the HTTP response came back: the composer still holds it, so keep it there.
+          // Aborted and recalled before the HTTP response came back: the composer still holds it, so keep it there
+          // and notify the caller to drop its idempotency retryKey so re-sending mints a fresh clientRequestId.
           if (ownPrompt.returned) {
+            onRecalled?.();
             this.toast(t("중지해서 보내지 않은 메시지를 입력창에 돌려놓았습니다"), "info", chat.id);
             return false;
           }
@@ -2758,6 +2761,7 @@ class AppStore {
     clientRequestId?: string,
     reply?: { text: string; who?: string } | null,
     replyBody?: string,
+    onRecalled?: () => void,
   ): Promise<boolean> {
     const chat = this.chatOf(to);
     const link = this.link;
@@ -2782,8 +2786,13 @@ class AppStore {
         ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
       });
       own.pending = false;
-      // Accepted, then dropped by a stop before this answer came back: the caller still holds it, so it stays there.
-      return own.returned ? notSent() : true;
+      // Accepted, then dropped by a stop before this answer came back: the caller still holds it, so it stays there
+      // and drops its idempotency retryKey so re-sending mints a fresh clientRequestId.
+      if (own.returned) {
+        onRecalled?.();
+        return notSent();
+      }
+      return true;
     } catch (e) {
       own.pending = false;
       const i = chat.mine.indexOf(own);
@@ -2796,7 +2805,7 @@ class AppStore {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.
         tx.dispose();
         for (let i = 0; i < 40 && this.isSending(to); i++) await new Promise((r) => setTimeout(r, 50));
-        return this.send(text, images, to, files, clientRequestId, reply, replyBody);
+        return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled);
       }
       this.probeIfNetwork(link, e);
       this.fail(e, failMsg, chat.id);
@@ -2806,10 +2815,10 @@ class AppStore {
     }
   }
 
-  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string) =>
-    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody);
-  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string) =>
-    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody);
+  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void) =>
+    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled);
+  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void) =>
+    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled);
 
   /** Open a file preview (null = closed) */
   filePreview = $state<{ sessionId: string; file: FileRef } | null>(null);

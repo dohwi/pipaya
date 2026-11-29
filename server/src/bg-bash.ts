@@ -17,6 +17,8 @@ export const MAX_RUNNING_JOBS_PER_SESSION = 10;
 export const MAX_RUNNING_JOBS_GLOBAL = 50;
 /** Maximum completed/killed background jobs retained per session (LRU by end time). */
 export const MAX_FINISHED_JOBS_PER_SESSION = 20;
+/** Maximum deleted session tombstones retained (LRU) to bound memory. */
+export const MAX_DELETED_SESSIONS = 1000;
 /** Maximum seconds a `bash_job` output/wait call may block. */
 export const MAX_WAIT_SECONDS = 30;
 /** Default seconds `bash_job(action="wait")` waits when `waitSeconds` is omitted. */
@@ -62,6 +64,7 @@ export interface BackgroundBashOps {
 		grouped: boolean;
 		ring: OutputRingBuffer;
 		onDone: Promise<number | null>;
+		cancelStreams?: () => void;
 	}): { snapshot: BgJobSnapshot; notifyOutput: () => void };
 	list(): BgJobSnapshot[];
 	output(
@@ -75,13 +78,46 @@ export interface BackgroundBashOps {
 	stop(jobId: string): Promise<BgReadResult>;
 }
 
-/** Best-effort cancellation of stdout/stderr streams so leaked descendants cannot hold FDs or closures open. */
-export function cancelProcessStreams(proc: ReturnType<typeof Bun.spawn>): void {
+/** Minimal structural type for a locked ReadableStream reader that can be cancelled. */
+export interface CancelableReader {
+	cancel(reason?: unknown): Promise<void>;
+}
+
+/** Best-effort cancellation of stdout/stderr streams (and active locked readers) so leaked descendants cannot hold FDs or closures open. */
+export function cancelProcessStreams(
+	proc: ReturnType<typeof Bun.spawn>,
+	readers?: Iterable<CancelableReader>,
+): void {
+	if (readers) {
+		for (const reader of [...readers]) {
+			void reader.cancel().catch(() => {});
+		}
+	}
 	for (const s of [proc.stdout, proc.stderr]) {
-		if (s && typeof s !== "number") {
+		if (s && typeof s !== "number" && !s.locked) {
 			void s.cancel().catch(() => {});
 		}
 	}
+}
+
+/** Synchronously send SIGKILL (or taskkill /F on Windows) to a process or its POSIX process group. */
+export function forceKillProcess(proc: ReturnType<typeof Bun.spawn>, grouped: boolean): void {
+	if (!Number.isInteger(proc.pid) || proc.pid <= 1 || proc.pid === process.pid) return;
+	if (!grouped) {
+		try {
+			Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+		} catch {}
+		try { proc.kill("SIGKILL"); } catch {}
+		return;
+	}
+	try {
+		process.kill(-proc.pid, "SIGKILL");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
+			process.stderr.write(`could not kill process group ${proc.pid}: ${(e as Error).message}\n`);
+		}
+	}
+	try { proc.kill("SIGKILL"); } catch {}
 }
 
 /** Check whether a POSIX process group (`-pid`) still has at least one live member. */
@@ -328,6 +364,8 @@ class BgJob {
 
 	private readonly proc: ReturnType<typeof Bun.spawn>;
 	private readonly grouped: boolean;
+	private readonly activeReaders = new Set<CancelableReader>();
+	private readonly externalCancelStreams?: () => void;
 	private hasExited = false;
 	private killRequested = false;
 	private giveUpTimer: ReturnType<typeof setTimeout> | undefined;
@@ -345,6 +383,7 @@ class BgJob {
 		grouped: boolean;
 		ring: OutputRingBuffer;
 		onDone?: Promise<number | null>;
+		cancelStreams?: () => void;
 		onFinish?: () => void;
 	}) {
 		this.jobId = opts.jobId;
@@ -355,50 +394,57 @@ class BgJob {
 		this.proc = opts.proc;
 		this.grouped = opts.grouped;
 		this.ring = opts.ring;
+		this.externalCancelStreams = opts.cancelStreams;
 		this.onFinish = opts.onFinish;
 
 		const donePromise = opts.onDone ?? this.pumpOwnStreams();
 		let exitTimer: ReturnType<typeof setTimeout> | undefined;
-		let groupPoll: ReturnType<typeof setInterval> | undefined;
-		const postExitGrace = this.proc.exited.then(
-			(code) =>
-				new Promise<number>((res) => {
-					this.hasExited = true;
-					const startGrace = () => {
-						exitTimer = setTimeout(() => res(code), POST_EXIT_PIPE_GRACE_MS);
-						exitTimer.unref?.();
-					};
-					if (!this.grouped || !isProcessGroupAlive(this.pid)) {
-						startGrace();
-						return;
+		const groupPolls = new Set<ReturnType<typeof setInterval>>();
+		const waitForGroupExit = (): Promise<void> => {
+			if (!this.grouped || !isProcessGroupAlive(this.pid)) return Promise.resolve();
+			return new Promise<void>((res) => {
+				const poll = setInterval(() => {
+					if (!isProcessGroupAlive(this.pid)) {
+						clearInterval(poll);
+						groupPolls.delete(poll);
+						res();
 					}
-					// Shell exited while background children in its process group are still alive (e.g. `server &`):
-					// keep job running until the group actually terminates so stop/close/delete can still kill it.
-					groupPoll = setInterval(() => {
-						if (!isProcessGroupAlive(this.pid)) {
-							clearInterval(groupPoll);
-							groupPoll = undefined;
-							startGrace();
-						}
-					}, 250);
-					groupPoll.unref?.();
-				}),
-		);
+				}, 100);
+				poll.unref?.();
+				groupPolls.add(poll);
+			});
+		};
+		// Separate pipe drain from POSIX process-group exit: a child with redirected stdio
+		// (`sleep 30 >/dev/null 2>&1 &`) lets pipes drain immediately when the shell exits,
+		// so the job must stay "running" until the process group itself has no live members.
+		const doneBranch = donePromise.then(async (code) => {
+			await waitForGroupExit();
+			return { code, forceCancel: false };
+		});
+		const postExitGrace = this.proc.exited.then(async (code) => {
+			this.hasExited = true;
+			await waitForGroupExit();
+			return new Promise<{ code: number; forceCancel: boolean }>((res) => {
+				exitTimer = setTimeout(() => res({ code, forceCancel: true }), POST_EXIT_PIPE_GRACE_MS);
+				exitTimer.unref?.();
+			});
+		});
 		const gaveUp = new Promise<null>((res) => {
 			this.resolveGiveUp = () => res(null);
 		});
 
 		this.settled = Promise.race([
-			donePromise.then((code) => ({ code, forceCancel: false })),
-			postExitGrace.then((code) => ({ code, forceCancel: true })),
+			doneBranch,
+			postExitGrace,
 			gaveUp.then(() => ({ code: null, forceCancel: true })),
 		]).then(({ code, forceCancel }) => {
 			if (exitTimer) clearTimeout(exitTimer);
-			if (groupPoll) clearInterval(groupPoll);
+			for (const poll of groupPolls) clearInterval(poll);
+			groupPolls.clear();
 			if (this.giveUpTimer) clearTimeout(this.giveUpTimer);
 			this.giveUpTimer = undefined;
 			this.resolveGiveUp = null;
-			if (forceCancel) cancelProcessStreams(this.proc);
+			if (forceCancel) this.cancelStreams();
 			this.hasExited = true;
 			this.exitCode = code ?? -1;
 			this.endedAt = Date.now();
@@ -408,13 +454,22 @@ class BgJob {
 		});
 	}
 
+	private cancelStreams(): void {
+		this.externalCancelStreams?.();
+		cancelProcessStreams(this.proc, this.activeReaders);
+	}
+
 	private pumpOwnStreams(): Promise<number> {
 		const pump = async (stream: ReadableStream<Uint8Array> | number | undefined) => {
 			if (!stream || typeof stream === "number") return;
+			const reader = stream.getReader();
+			this.activeReaders.add(reader);
 			const decoder = new TextDecoder();
 			try {
-				for await (const chunk of stream) {
-					const decoded = decoder.decode(chunk, { stream: true });
+				while (true) {
+					const { value, done } = await reader.read();
+					if (done) break;
+					const decoded = decoder.decode(value, { stream: true });
 					if (decoded) {
 						this.ring.append(decoded);
 						this.notifyWaiters();
@@ -427,6 +482,9 @@ class BgJob {
 				}
 			} catch {
 				// Ignore stream cancellation errors after kill.
+			} finally {
+				this.activeReaders.delete(reader);
+				try { reader.releaseLock(); } catch {}
 			}
 		};
 		return Promise.all([pump(this.proc.stdout), pump(this.proc.stderr)]).then(async () => {
@@ -519,6 +577,16 @@ class BgJob {
 		this.terminate();
 		await this.settled;
 	}
+
+	waitSettled(): Promise<void> {
+		return this.settled;
+	}
+
+	forceKillIfAlive(): void {
+		if (this.grouped ? isProcessGroupAlive(this.pid) : !this.hasExited) {
+			forceKillProcess(this.proc, this.grouped);
+		}
+	}
 }
 
 export interface BackgroundBashManagerOptions {
@@ -526,6 +594,7 @@ export interface BackgroundBashManagerOptions {
 	maxRunningGlobal?: number;
 	maxFinishedPerSession?: number;
 	ringBufferBytes?: number;
+	maxDeletedSessions?: number;
 }
 
 const commandShell = pickCommandShell();
@@ -537,16 +606,29 @@ const commandShell = pickCommandShell();
 export class BackgroundBashManager {
 	private readonly sessions = new Map<string, Map<string, BgJob>>();
 	private readonly deletedSessions = new Set<string>();
+	private shuttingDown = false;
 	private readonly maxRunning: number;
 	private readonly maxRunningGlobal: number;
 	private readonly maxFinished: number;
 	private readonly ringBufferBytes: number;
+	private readonly maxDeletedSessions: number;
 
 	constructor(opts: BackgroundBashManagerOptions = {}) {
 		this.maxRunning = opts.maxRunningPerSession ?? MAX_RUNNING_JOBS_PER_SESSION;
 		this.maxRunningGlobal = opts.maxRunningGlobal ?? MAX_RUNNING_JOBS_GLOBAL;
 		this.maxFinished = opts.maxFinishedPerSession ?? MAX_FINISHED_JOBS_PER_SESSION;
 		this.ringBufferBytes = opts.ringBufferBytes ?? BG_RING_BUFFER_BYTES;
+		this.maxDeletedSessions = Math.max(1, opts.maxDeletedSessions ?? MAX_DELETED_SESSIONS);
+	}
+
+	private markDeleted(sessionId: string): void {
+		if (this.deletedSessions.has(sessionId)) this.deletedSessions.delete(sessionId);
+		this.deletedSessions.add(sessionId);
+		while (this.deletedSessions.size > this.maxDeletedSessions) {
+			const oldest = this.deletedSessions.values().next().value;
+			if (oldest === undefined) break;
+			this.deletedSessions.delete(oldest);
+		}
 	}
 
 	private sessionMap(sessionId: string): Map<string, BgJob> {
@@ -596,6 +678,9 @@ export class BackgroundBashManager {
 	}
 
 	private assertCanStart(sessionId: string): void {
+		if (this.shuttingDown) {
+			throw new Error("Server is shutting down; cannot start new background jobs.");
+		}
 		if (this.deletedSessions.has(sessionId)) {
 			throw new Error("Session has been deleted; cannot start new background jobs.");
 		}
@@ -651,6 +736,7 @@ export class BackgroundBashManager {
 			grouped: boolean;
 			ring: OutputRingBuffer;
 			onDone: Promise<number | null>;
+			cancelStreams?: () => void;
 		},
 	): { snapshot: BgJobSnapshot; notifyOutput: () => void } {
 		this.assertCanStart(sessionId);
@@ -664,6 +750,7 @@ export class BackgroundBashManager {
 			grouped: input.grouped,
 			ring: input.ring,
 			onDone: input.onDone,
+			cancelStreams: input.cancelStreams,
 			onFinish: () => this.pruneFinished(sessionId),
 		});
 		this.sessionMap(sessionId).set(jobId, job);
@@ -728,7 +815,7 @@ export class BackgroundBashManager {
 	 * Pass `permanent: true` on session delete to tombstone the session against in-flight starts.
 	 */
 	stopSession(sessionId: string, opts: { permanent?: boolean; keepAliveUntilKilled?: boolean } = {}): void {
-		if (opts.permanent) this.deletedSessions.add(sessionId);
+		if (opts.permanent) this.markDeleted(sessionId);
 		const m = this.sessions.get(sessionId);
 		if (!m) return;
 		this.sessions.delete(sessionId);
@@ -737,10 +824,36 @@ export class BackgroundBashManager {
 		}
 	}
 
-	/** Stop all running background jobs across all sessions (called on server shutdown). */
-	shutdown(): void {
+	/**
+	 * Stop all running background jobs across all sessions (called on server shutdown).
+	 * Awaits up to `graceMs` for clean termination, then synchronously SIGKILLs any surviving process groups.
+	 */
+	async shutdown(graceMs = KILL_GRACE_MS): Promise<void> {
+		this.shuttingDown = true;
+		const running: BgJob[] = [];
 		for (const id of [...this.sessions.keys()]) {
-			this.stopSession(id, { permanent: true, keepAliveUntilKilled: true });
+			this.markDeleted(id);
+			const m = this.sessions.get(id);
+			if (!m) continue;
+			this.sessions.delete(id);
+			for (const job of m.values()) {
+				if (job.status === "running") {
+					job.terminate({ keepAliveUntilKilled: true });
+					running.push(job);
+				}
+			}
+		}
+		if (running.length === 0) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			Promise.allSettled(running.map((j) => j.waitSettled())),
+			new Promise<void>((res) => {
+				timer = setTimeout(res, Math.max(0, graceMs));
+			}),
+		]);
+		if (timer) clearTimeout(timer);
+		for (const job of running) {
+			job.forceKillIfAlive();
 		}
 	}
 

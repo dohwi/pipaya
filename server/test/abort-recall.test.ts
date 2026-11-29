@@ -315,4 +315,64 @@ describe("abort prompt recall", () => {
 		]);
 		expect(lastRunFinished(app, id).recalledPrompt).toEqual({ text: "first prompt", fromSeq: 0 });
 	});
+
+	test("recalled clientRequestId is evicted from dedup cache so resending starts a real run", async () => {
+		const { app, api, upstream } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+
+		upstream.setMode("silent-hang");
+		const firstStarted = upstream.waitForRequest();
+		const reqId = "req-recall-dedup-1";
+		expect((await api("POST", `/sessions/${id}/messages`, { text: "retry me", clientRequestId: reqId })).status).toBe(202);
+		await firstStarted;
+		await Bun.sleep(30);
+
+		await api("POST", `/sessions/${id}/abort`);
+		await untilIdle(api, id);
+		expect(lastRunFinished(app, id).recalledPrompt).toEqual({ text: "retry me", fromSeq: 0 });
+
+		// Re-sending with the EXACT same clientRequestId must NOT be swallowed by the 5-minute dedup cache.
+		upstream.setMode("ok");
+		expect((await api("POST", `/sessions/${id}/messages`, { text: "retry me", clientRequestId: reqId })).status).toBe(202);
+		await untilIdle(api, id);
+
+		const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages;
+		expect(msgs.length).toBe(2);
+		expect(msgs[0].role).toBe("user");
+		expect(msgs[1].role).toBe("assistant");
+	});
+
+	test("abort-recall calls describer.abort(id) and tolerates cloned user message objects in memory", async () => {
+		const { app, api, upstream } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+
+		const abortedIds: string[] = [];
+		const describer = (app.sessions as any).describer;
+		const origAbort = describer.abort.bind(describer);
+		describer.abort = (sid: string) => {
+			abortedIds.push(sid);
+			return origAbort(sid);
+		};
+
+		try {
+			upstream.setMode("silent-hang");
+			const started = upstream.waitForRequest();
+			await api("POST", `/sessions/${id}/messages`, { text: "cloned prompt" });
+			await started;
+			await Bun.sleep(30);
+
+			// Simulate compaction-retry replacing live.agent.state.messages with deserialized clones (different object refs).
+			const live = (app.sessions as any).live.get(id);
+			live.agent.state.messages = live.agent.state.messages.map((m: unknown) => structuredClone(m));
+
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(api, id);
+
+			expect(lastRunFinished(app, id).recalledPrompt).toEqual({ text: "cloned prompt", fromSeq: 0 });
+			expect(abortedIds).toContain(id);
+			expect((await api("GET", `/sessions/${id}/messages`)).json.messages).toEqual([]);
+		} finally {
+			describer.abort = origAbort;
+		}
+	});
 });
