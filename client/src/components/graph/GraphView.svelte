@@ -15,7 +15,7 @@
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { onGraphPinForgotten, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
-	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
+	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, allRoleCards, nextRoleExpiry, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -92,6 +92,7 @@
 	);
 	function toggleActiveOnly(on: boolean) {
 		activeOnly = on;
+		roleClock = Date.now();
 		try {
 			if (on) localStorage.setItem(ACTIVE_ONLY_KEY, "1");
 			else localStorage.removeItem(ACTIVE_ONLY_KEY);
@@ -100,6 +101,45 @@
 		}
 		touched = false;
 	}
+	const PAST_ROLES_KEY = "pipaya.graph.pastRoles";
+	let showPastRoles = $state(
+		(() => {
+			try {
+				return localStorage.getItem(PAST_ROLES_KEY) === "1";
+			} catch {
+				return false;
+			}
+		})(),
+	);
+	function togglePastRoles(on: boolean) {
+		showPastRoles = on;
+		roleClock = Date.now();
+		try {
+			if (on) localStorage.setItem(PAST_ROLES_KEY, "1");
+			else localStorage.removeItem(PAST_ROLES_KEY);
+		} catch {
+			/* private mode */
+		}
+		touched = false;
+	}
+	/** Updated only when a graced finished subagent expires (or visibility/filter changes), avoiding periodic relayouts. */
+	let roleClock = $state(Date.now());
+	$effect(() => {
+		void roleClock;
+		if (activeOnly || showPastRoles) return;
+		const exp = nextRoleExpiry(servers, Date.now());
+		if (exp === null) return;
+		const delay = Math.min(60_000, Math.max(50, exp - Date.now() + 50));
+		const id = setTimeout(() => (roleClock = Date.now()), delay);
+		return () => clearTimeout(id);
+	});
+	$effect(() => {
+		const onVis = () => {
+			if (!document.hidden) roleClock = Date.now();
+		};
+		document.addEventListener("visibilitychange", onVis);
+		return () => document.removeEventListener("visibilitychange", onVis);
+	});
 	let legendOpen = $state(false);
 	let pins = $state(readGraphPins());
 	const savePins = () => writeGraphPins(pins);
@@ -317,8 +357,19 @@
 	});
 	const graph: Graph = $derived.by(() => {
 		void fontGen;
+		void roleClock;
 		if (!ready) return EMPTY_GRAPH;
-		return fitGraph(servers, { widths: widthOf, pins, activeOnly }, viewW, viewH);
+		return fitGraph(servers, { widths: widthOf, pins, activeOnly, showPastRoles, now: Date.now() }, viewW, viewH);
+	});
+	/** Every subagent card across open sessions (including ones hidden past the grace window), for detail modals and hidden counts. */
+	const allRoles = $derived(allRoleCards(servers));
+	const hiddenRoleCount = $derived.by(() => {
+		if (!ready || activeOnly || showPastRoles) return 0;
+		let n = 0;
+		for (const id of allRoles.keys()) {
+			if (!graph.cards.has(id)) n++;
+		}
+		return n;
 	});
 
 	/** Reduced motion: no sparks (SMIL, which CSS cannot stop), cards and the view go straight to their place. */
@@ -912,11 +963,17 @@
 	const summary = $derived.by(() => {
 		const up = servers.filter((v) => v.online).length;
 		const chats = servers.reduce((n, v) => n + v.sessions.filter((s) => !s.closed).length, 0);
-		const runs = servers.reduce((n, v) => n + (v.runs?.length ?? 0), 0);
+		let runningRoles = 0;
+		for (const v of servers) {
+			const openIds = new Set(v.sessions.filter((s) => !s.closed).map((s) => s.id));
+			for (const r of v.runs ?? []) {
+				if (r.running && openIds.has(r.sessionId)) runningRoles++;
+			}
+		}
 		return [
 			t("서버 {n}개", { n: up === servers.length ? servers.length : `${up}/${servers.length}` }),
 			t("대화 {n}개", { n: chats }),
-			t("서브에이전트 위임 {n}회", { n: runs }),
+			...(runningRoles > 0 ? [t("서브에이전트 {n}개 실행 중", { n: runningRoles })] : []),
 		].join(" · ");
 	});
 	/** On a chat card: what a click does, and the modifier that performs the opposite action. */
@@ -1164,7 +1221,19 @@
 		{/if}
 
 		{#if legendOpen}
-			<div class="legend" aria-label={t("그래프 범례")}>
+			<div class="legend" aria-label={t("보기 및 범례")}>
+				<div class="lopt" class:off={activeOnly} title={activeOnly ? t("'진행 중만'이 켜져 있으면 꺼집니다") : t("완료 후 시간이 지난 서브에이전트도 캔버스에 표시")}>
+					<div class="lopt-txt">
+						<span class="lopt-lbl">{t("지난 서브에이전트")}</span>
+						{#if activeOnly}
+							<span class="lopt-sub">{t("'진행 중만'이 켜져 있으면 꺼짐")}</span>
+						{:else if hiddenRoleCount > 0}
+							<span class="lopt-sub">{t("{n}개 숨김", { n: hiddenRoleCount })}</span>
+						{/if}
+					</div>
+					<Switch checked={showPastRoles && !activeOnly} disabled={activeOnly} label={t("지난 서브에이전트 보기")} onchange={togglePastRoles} />
+				</div>
+				<div class="lsep" role="separator"></div>
 				<div class="lrow">
 					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-ok" d="M2 6H26" /><circle class="ld-ok" cx="17" cy="6" r="2.2" /></svg>
 					<span>{t("작업 중 (실행 흐름)")}</span>
@@ -1201,7 +1270,7 @@
 			<button class="tbtn icon tap" onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
 			<button class="tbtn icon tap" onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
 			<span class="sep"></span>
-			<button class="tbtn icon tap" class:on={legendOpen} onclick={() => (legendOpen = !legendOpen)} aria-label={t("그래프 범례")} aria-expanded={legendOpen} title={t("그래프 범례")}><Icon name="info" /></button>
+			<button class="tbtn icon tap" class:on={legendOpen} onclick={() => (legendOpen = !legendOpen)} aria-label={t("보기 및 범례")} aria-expanded={legendOpen} title={t("보기 및 범례")}><Icon name="info" /></button>
 		</div>
 	</div>
 
@@ -1220,8 +1289,9 @@
 {#if detail && !quick}
 	<GraphDetail
 		{graph}
+		{allRoles}
 		id={detail}
-		onpick={(id) => { detail = id; selected = id; }}
+		onpick={(id) => { detail = id; selected = graph.cards.has(id) ? id : null; }}
 		onopen={(server, session, mod) => { detail = null; openSessionFromGraph(server, session, mod); }}
 		onclose={() => (detail = null)}
 	/>
@@ -1851,6 +1921,38 @@
 		background: var(--bg-elev);
 		box-shadow: var(--shadow-overlay);
 		cursor: default;
+	}
+	.lopt {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 16px;
+	}
+	.lopt-txt {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.lopt-lbl {
+		font-size: var(--fs-sm);
+		font-weight: 500;
+		line-height: 20px;
+		color: var(--text);
+		white-space: nowrap;
+	}
+	.lopt-sub {
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		color: var(--text-faint);
+		white-space: nowrap;
+	}
+	.lopt.off .lopt-lbl {
+		color: var(--text-dim);
+	}
+	.lsep {
+		height: 1px;
+		margin: 4px 0;
+		background: var(--border);
 	}
 	.lrow {
 		display: flex;
