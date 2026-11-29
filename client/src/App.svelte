@@ -117,6 +117,7 @@
 		};
 	});
 
+	let mainWidth = $state(0);
 	// Close the chat quick-look modal automatically if its session is deleted remotely (closing flips it to read-only).
 	$effect(() => {
 		const peek = app.chatPeek;
@@ -493,7 +494,7 @@
 			{#if canCatch}<span class="catch-hint">{t("지금 보는 대화에 합치기")}</span>{/if}
 		</div>
 
-		<main>
+		<main bind:clientWidth={mainWidth} class:narrow-main={mainWidth > 0 && mainWidth <= 720}>
 			{#if app.graphOpen}
 				<!-- the graph view covers the conversation area (header and tabs too); the chat behind keeps its state -->
 				<div class="graph-slot"><Lazy load={load.graph} /></div>

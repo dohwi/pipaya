@@ -422,8 +422,11 @@
 	}
 	.pic-stage {
 		position: relative;
-		display: block;
+		display: grid;
+		place-items: center;
 		width: fit-content;
+		min-width: min(88px, 100%); /* gives the .pic-zoom reset badge room on tiny icons/images */
+		min-height: 44px;
 		max-width: 100%;
 		margin: 0 auto;
 		overflow: hidden;
@@ -473,13 +476,13 @@
 	.pic img {
 		display: block;
 		max-width: 100%;
-		max-height: calc(var(--dvh) * 0.70);
+		max-height: min(calc(var(--dvh) * 0.70), max(120px, calc(var(--dvh) * 0.85 - 112px)));
 		border-radius: var(--radius);
 	}
 	.pdf {
 		display: block;
 		width: 100%;
-		height: calc(var(--dvh) * 0.70);
+		height: min(calc(var(--dvh) * 0.70), max(120px, calc(var(--dvh) * 0.85 - 112px)));
 		border: 0;
 		border-radius: var(--radius);
 		background: #fff;
@@ -504,11 +507,11 @@
 		justify-items: center;
 	}
 	.videohost :global(.wd-video) {
-		max-height: calc(var(--dvh) * 0.70);
+		max-height: min(calc(var(--dvh) * 0.70), max(120px, calc(var(--dvh) * 0.85 - 112px)));
 	}
 	.tablewrap {
 		overflow: auto;
-		max-height: calc(var(--dvh) * 0.70);
+		max-height: min(calc(var(--dvh) * 0.70), max(120px, calc(var(--dvh) * 0.85 - 112px)));
 	}
 	table {
 		border-collapse: collapse;

@@ -4,6 +4,7 @@
 	import { baseName } from "../../lib/files";
 	import { app as globalApp } from "../../lib/store.svelte";
 	import { isVideoFullscreen } from "../../lib/video-view";
+	import { watchCompactPicture } from "../../lib/media-zoom";
 
 	type MarkdownCopyEntry = {
 		getContext: () => { sessionId: string | null; mentions: boolean };
@@ -237,6 +238,7 @@
 	/** the video players this message drew: a player left on the whole screen goes away with the message */
 	const videos: HTMLDivElement[] = [];
 	const audios: HTMLDivElement[] = [];
+	const compactPictures: Array<{ wrap: HTMLElement; dispose: () => void }> = [];
 	function pruneDetachedPlayers() {
 		for (let i = videos.length - 1; i >= 0; i--) {
 			if (!videos[i].isConnected) {
@@ -248,6 +250,12 @@
 			if (!audios[i].isConnected) {
 				disposeAudioPlayer(audios[i]);
 				audios.splice(i, 1);
+			}
+		}
+		for (let i = compactPictures.length - 1; i >= 0; i--) {
+			if (!compactPictures[i].wrap.isConnected) {
+				compactPictures[i].dispose();
+				compactPictures.splice(i, 1);
 			}
 		}
 	}
@@ -378,6 +386,7 @@
 		const wrap = document.createElement("span");
 		wrap.className = "wd-pic-wrap";
 		wrap.append(img, saveButton("wd-media-dl", save));
+		compactPictures.push({ wrap, dispose: watchCompactPicture(wrap, img) });
 		return wrap;
 	}
 	function applyLoadedSlot(slot: HTMLElement, kind: "image" | "audio" | "video", src: string) {
@@ -475,6 +484,8 @@
 		videos.length = 0;
 		for (const player of audios) disposeAudioPlayer(player);
 		audios.length = 0;
+		for (const pic of compactPictures) pic.dispose();
+		compactPictures.length = 0;
 	});
 
 	/** Every picture and video of this message in one viewer, in document order, opened at `target`; full resolution is fetched on demand. */
@@ -731,13 +742,22 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: 8px;
 		padding: 4px 4px 4px 12px;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 		border-bottom: 1px solid var(--border);
 		font-family: var(--mono);
 	}
+	.md :global(.codehead > span) {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 	.md :global(.copy) {
+		flex: none;
+		white-space: nowrap;
 		font-family: var(--font);
 		font-size: var(--fs-xs);
 		padding: 4px 8px;
@@ -1073,8 +1093,8 @@
 		position: absolute;
 		right: 0;
 		bottom: 0;
-		width: calc(50% - 1.5px);
-		height: calc(50% - 1.5px);
+		width: calc(50% - 2px); /* matches the 4px gallery grid gap (gap / 2) */
+		height: calc(50% - 2px);
 		display: grid;
 		place-items: center;
 		color: #fff;

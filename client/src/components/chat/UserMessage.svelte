@@ -10,6 +10,7 @@
 	import TokenText from "./TokenText.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { saveFile } from "../../lib/save-file";
+	import { watchCompactPicture } from "../../lib/media-zoom";
 	import { errorText } from "../../lib/api";
 	import { getPane } from "../../lib/pane";
 	import { hideMentionHover, scheduleMentionHoverHide, showMentionHover } from "../../lib/mention-hover.svelte";
@@ -77,6 +78,12 @@
 		destroyed = true;
 		clearTimeout(doneTimer);
 	});
+	/** Hide the corner save overlay on tiny icons/narrow strips so the tap target to open Lightbox stays usable. */
+	function compactImg(node: HTMLImageElement) {
+		const wrap = node.closest<HTMLElement>(".imgwrap");
+		if (!wrap) return {};
+		return { destroy: watchCompactPicture(wrap, node) };
+	}
 	async function saveImage(e: MouseEvent, img: UserItem["images"][number], i: number) {
 		e.stopPropagation(); // not the message's tap-to-reveal, never the viewer
 		if (savingImg !== null || destroyed) return;
@@ -105,7 +112,7 @@
 				{#each item.images as img, i}
 					<div class="imgwrap">
 					<button class="zoom" onclick={() => app.openImage(item.images.map((m) => ({ src: `data:${m.mimeType};base64,${m.data}`, mimeType: m.mimeType })), i)} aria-label={t("이미지 크게 보기")}>
-						<img src={`data:${img.mimeType};base64,${img.data}`} alt={t("첨부 이미지 {n}", { n: i + 1 })} />
+						<img use:compactImg src={`data:${img.mimeType};base64,${img.data}`} alt={t("첨부 이미지 {n}", { n: i + 1 })} />
 					</button>
 					<button
 						type="button"
@@ -351,6 +358,7 @@
 	/* the wrapper and the save button's look are in app.css (`.imgwrap`, `.wd-media-dl`): the button is a sibling of `.zoom`, never inside it */
 	.zoom {
 		display: block;
+		max-width: 100%;
 		padding: 0;
 		border-radius: var(--radius);
 		cursor: zoom-in;

@@ -1092,7 +1092,10 @@
 		color: var(--text-faint);
 	}
 	.codebar-sub {
-		flex: none;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		color: var(--text-faint);
 	}
 	.codebar-file.mention {
@@ -1178,7 +1181,7 @@
 	}
 	.ls-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
 		gap: 4px 8px;
 		max-height: 280px;
 		overflow: auto;

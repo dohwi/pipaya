@@ -844,9 +844,9 @@
 			{#if many}<span class="count mono">{set.index + 1} / {set.images.length}</span>{/if}
 			{#if img.name}<span class="fname" title={img.name}>{img.name}</span>{/if}
 			<span class="grow"></span>
-			<button class="ctl tap" onclick={() => zoomTo(scale / STEP)} disabled={scale <= MIN} aria-label={t("축소")} title={t("축소") + " (-)"}>−</button>
-			<button class="ctl tap pct mono" onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
-			<button class="ctl tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
+			<button class="ctl zstep tap" onclick={() => zoomTo(scale / STEP)} disabled={scale <= MIN} aria-label={t("축소")} title={t("축소") + " (-)"}>−</button>
+			<button class="ctl tap pct mono" class:at-fit={scale <= MIN} onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
+			<button class="ctl zstep tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
 			{#if !isVideo || supportsFileClipboard()}
 				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={(isVideo ? t("파일 복사") : t("이미지 복사")) + " (Ctrl+C)"}>
 					<Icon name="copy" />
@@ -957,7 +957,7 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		padding: 12px;
+		padding: 12px calc(12px + var(--sar)) 12px calc(12px + var(--sal));
 		pointer-events: none;
 	}
 	.bar > * {
@@ -1005,6 +1005,7 @@
 	.ctl {
 		display: grid;
 		place-items: center;
+		flex: none;
 		min-width: 34px;
 		height: 34px;
 		padding: 0 8px;
@@ -1132,6 +1133,13 @@
 	@media (prefers-reduced-motion: reduce) {
 		img.snap {
 			transition: none;
+		}
+	}
+	/* touch phones (pinch/double-tap handle zoom) and ultra-narrow windows (wheel/keyboard zoom): keep filename readable and action buttons unclipped, showing % only while zoomed */
+	@media (max-width: 560px) and (pointer: coarse), (max-width: 440px) {
+		.zstep,
+		.pct.at-fit {
+			display: none;
 		}
 	}
 	/* touch: the 44px hit box fills the 4px gap edge to edge (height stays 44px) without covering a neighbour */
