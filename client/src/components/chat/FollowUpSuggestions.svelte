@@ -23,7 +23,7 @@
 		{#each suggestions as text (text)}
 			<Button
 				size="sm"
-				class="followup-btn"
+				class="followup-btn tap"
 				{disabled}
 				title={t("클릭해 바로 보내기 · Shift+클릭으로 입력창에 채우기")}
 				onclick={(e) => onpick(text, e.shiftKey)}

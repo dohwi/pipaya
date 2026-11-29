@@ -51,13 +51,13 @@
 			if (res.ok) {
 				const msg =
 					action === "stage"
-						? t("헝크를 스테이지했습니다")
+						? t("변경 묶음을 스테이지했습니다")
 						: action === "unstage"
-							? t("헝크 스테이지를 해제했습니다")
-							: t("헝크 변경을 되돌렸습니다");
+							? t("변경 묶음 스테이지를 해제했습니다")
+							: t("변경 묶음을 되돌렸습니다");
 				app.toast(msg, "ok", sessionId ?? undefined);
 			} else {
-				app.toast(`${t("헝크 작업을 처리하지 못했습니다")}: ${res.error}`, "error", sessionId ?? undefined);
+				app.toast(`${t("변경 묶음 작업을 처리하지 못했습니다")}: ${res.error}`, "error", sessionId ?? undefined);
 			}
 		} finally {
 			hunkBusyIndex = null;
@@ -1101,6 +1101,8 @@
 													{#if workspaceViewer.diffData.scope === "staged"}
 														<Button
 															size="sm"
+															variant="ghost"
+															class="hunk-btn tap"
 															disabled={hunkBusyIndex !== null}
 															onclick={() => void runHunkAction(hunkIdx, "unstage", hunkObj.patch!)}
 														>
@@ -1109,6 +1111,8 @@
 													{:else}
 														<Button
 															size="sm"
+															variant="ghost"
+															class="hunk-btn tap"
 															disabled={hunkBusyIndex !== null}
 															onclick={() => void runHunkAction(hunkIdx, "stage", hunkObj.patch!)}
 														>
@@ -1116,7 +1120,7 @@
 														</Button>
 														<ConfirmButton
 															size="sm"
-															danger
+															class="hunk-btn hunk-revert tap"
 															confirmLabel={tc("hunk", "되돌리기 확인")}
 															disabled={hunkBusyIndex !== null}
 															onconfirm={() => void runHunkAction(hunkIdx, "revert", hunkObj.patch!)}
@@ -1467,7 +1471,8 @@
 		justify-content: space-between;
 		gap: 8px;
 		flex-wrap: wrap;
-		padding: 4px 12px;
+		min-height: 28px;
+		padding: 0 12px;
 		border-top: 1px solid var(--border);
 		border-bottom: 1px solid var(--border);
 		background: var(--bg-side);
@@ -1486,9 +1491,33 @@
 	.hunk-acts {
 		display: inline-flex;
 		align-items: center;
-		gap: 8px;
+		gap: 4px;
 		flex: none;
 		font-family: var(--font);
+	}
+	.hunk-acts :global(.hunk-btn) {
+		height: 24px;
+		min-height: 24px;
+		padding: 0 8px;
+		font-size: var(--fs-xs);
+		line-height: 20px;
+		border-color: transparent;
+		background: transparent;
+		color: var(--text-dim);
+	}
+	@media (hover: hover) {
+		.hunk-acts :global(.hunk-btn:hover:not(:disabled)) {
+			background: var(--bg-hover);
+			color: var(--text);
+		}
+		.hunk-acts :global(.hunk-revert:hover:not(:disabled)) {
+			background: var(--danger-soft);
+			color: var(--danger);
+		}
+	}
+	.hunk-acts :global(.hunk-revert.armed) {
+		background: var(--danger-soft);
+		color: var(--danger);
 	}
 
 	/* Direct inline editor */

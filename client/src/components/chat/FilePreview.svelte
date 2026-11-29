@@ -440,6 +440,14 @@
 		border-radius: var(--radius);
 		touch-action: pan-x pan-y; /* 1x: one finger scrolls, two fingers pinch (lib/media-zoom.ts) */
 	}
+	/* .pic-stage clips zoomed images with overflow: hidden, so draw the keyboard focus ring on the stage itself */
+	.pic-stage:has(.pic:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+	.pic:focus-visible {
+		outline: none;
+	}
 	.pic-stage :global(img) {
 		transform-origin: center center;
 		will-change: transform;

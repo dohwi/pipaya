@@ -232,12 +232,18 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 		if (!mod) {
 			if (!opts.plainWheel?.() || isIgnored(e)) return;
 		}
-		e.preventDefault();
 		const { dx, dy } = wheelPixels(e);
-		if (!mod && st.scale > 1 && isTrackpadPan({ deltaX: dx, deltaY: dy, deltaMode: 0 })) {
-			set(panBy(st, -dx, -dy, bounds()));
+		// Two-finger trackpad scroll in plainWheel mode pans when zoomed, and stays a no-op at 1x so it never zooms accidentally.
+		if (!mod && isTrackpadPan({ deltaX: dx, deltaY: dy, deltaMode: 0 })) {
+			if (st.scale > 1) {
+				e.preventDefault();
+				e.stopPropagation();
+				set(panBy(st, -dx, -dy, bounds()));
+			}
 			return;
 		}
+		e.preventDefault();
+		e.stopPropagation();
 		const p = rel({ x: e.clientX, y: e.clientY });
 		set(zoomAtPoint(st, st.scale * wheelZoomFactor({ deltaY: dy, ctrlKey: e.ctrlKey, metaKey: e.metaKey }), p.x, p.y, bounds()));
 	}

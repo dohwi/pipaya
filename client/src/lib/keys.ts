@@ -658,6 +658,53 @@ export function escapeShouldUnzoom(o: { overlayOpen: boolean; target: { tagName?
 /** What takes the Esc key before the app does: an open dialog, or an open menu (a row's or chip's context menu). */
 export const OVERLAY_SELECTOR = 'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]';
 
+/** True when any open overlay matching `OVERLAY_SELECTOR` is NOT an ancestor of `node` (e.g. a menu or modal on top). */
+export function hasBlockingOverlayFor(node: Node | null, root: ParentNode = document): boolean {
+  for (const el of root.querySelectorAll(OVERLAY_SELECTOR)) {
+    if (!node || !el.contains(node)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a bare Esc should close the `/btw` popover instead of passing to a parent modal (`SessionQuickModal` peek)
+ * or global stop-run shortcut.
+ *
+ * - `phase: "pane"` runs in the bubble phase on the enclosing pane, AFTER focused `SlashMenu` / `FindBar` handlers
+ *   (which call `preventDefault()`) and BEFORE a wrapping `SessionQuickModal` or `window` shortcuts.
+ * - `phase: "window"` runs in the capture phase on `window` ONLY when the event target is outside the pane (e.g.
+ *   `document.body`), so focused popups inside the pane always get first crack at Escape.
+ */
+export function shouldBtwHandleEscape(o: {
+  phase: "pane" | "window";
+  hasEntry: boolean;
+  focused: boolean;
+  defaultPrevented: boolean;
+  isComposing: boolean;
+  key: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  targetInsidePane: boolean;
+  hasBlockingOverlay: boolean;
+  target: { tagName?: string; isContentEditable?: boolean } | null;
+}): boolean {
+  if (!o.hasEntry || !o.focused || o.defaultPrevented || o.isComposing) return false;
+  if (o.key !== "Escape" || o.ctrlKey || o.altKey || o.metaKey || o.shiftKey) return false;
+  if (o.hasBlockingOverlay) return false;
+  if (o.phase === "window") {
+    if (o.targetInsidePane) return false;
+    const t = o.target;
+    if (t) {
+      if (t.isContentEditable) return false;
+      const tag = t.tagName ?? "";
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Whether a bare Esc should stop the running agent. Esc already closes dialogs, menus and inline editors, so it
  * only stops the agent when none of those is open and focus is not in a text field other than the composer.

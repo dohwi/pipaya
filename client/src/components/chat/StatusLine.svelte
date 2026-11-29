@@ -276,6 +276,7 @@
 						input: totals.input.toLocaleString(localeTag()),
 						output: totals.output.toLocaleString(localeTag()),
 					}),
+					t("시스템 모델·/btw 등 백그라운드 호출은 제외됩니다"),
 					t("눌러서 컨텍스트 구성 보기"),
 				].join("\n")
 			: "",
@@ -331,7 +332,7 @@
 			</StatusItem>
 		{:else if id === "cost"}
 			{#if costLabel}
-				<StatusItem onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel}</StatusItem>
+				<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 			{/if}
 		{:else if id === "cache"}
 			<StatusItem icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>

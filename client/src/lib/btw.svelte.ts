@@ -25,6 +25,7 @@ class BtwStore {
 	private runSeqs = new Map<string, number>();
 	private mountedCounts = new Map<string, number>();
 	private nextId = 0;
+	private nextRunId = 0;
 
 	get(sessionId: string | null): BtwState | null {
 		if (!sessionId) return null;
@@ -62,7 +63,7 @@ class BtwStore {
 		}
 
 		this.abortFor(sessionId);
-		const runId = (this.runSeqs.get(sessionId) ?? 0) + 1;
+		const runId = ++this.nextRunId;
 		this.runSeqs.set(sessionId, runId);
 		const controller = new AbortController();
 		this.controllers.set(sessionId, controller);
@@ -112,10 +113,12 @@ class BtwStore {
 				const e = current();
 				if (e) e.streaming = false;
 				if (this.controllers.get(sessionId) === controller) this.controllers.delete(sessionId);
+				if (this.runSeqs.get(sessionId) === runId) this.runSeqs.delete(sessionId);
 			})
 			.catch((err) => {
 				if (this.controllers.get(sessionId) === controller) this.controllers.delete(sessionId);
 				const e = current();
+				if (this.runSeqs.get(sessionId) === runId) this.runSeqs.delete(sessionId);
 				if (!e) return;
 				if ((err as Error)?.name === "AbortError" || controller.signal.aborted) {
 					e.streaming = false;
@@ -135,9 +138,14 @@ class BtwStore {
 	}
 
 	close(sessionId: string): void {
-		this.runSeqs.set(sessionId, (this.runSeqs.get(sessionId) ?? 0) + 1);
+		this.runSeqs.delete(sessionId);
 		this.abortFor(sessionId);
 		delete this.entries[sessionId];
+	}
+
+	/** Number of active run sequence tokens currently tracked (for leak-hygiene tests). */
+	get trackedRunCount(): number {
+		return this.runSeqs.size;
 	}
 
 	private abortFor(sessionId: string): void {

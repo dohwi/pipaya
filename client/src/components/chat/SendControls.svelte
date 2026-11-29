@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
 	import { hintOnce } from "../../lib/touch-hints";
-	import { createSendHoldController } from "../../lib/send-hold";
+	import { createSendHoldController, isTouchHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
@@ -84,7 +84,8 @@
 		},
 	});
 
-	function pressStart() {
+	function pressStart(e: PointerEvent) {
+		if (!isTouchHoldPointer(e)) return;
 		hold.start();
 	}
 	function pressEnd() {

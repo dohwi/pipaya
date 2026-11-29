@@ -4,10 +4,9 @@
   import { t } from "../../lib/i18n";
   import { onMount } from "svelte";
   import { collapseIn, collapseOut } from "../../lib/motion";
-  import { ESCALATE_CHOICES, notifications, type TestOutcome } from "../../lib/notifications";
+  import { notifications, type TestOutcome } from "../../lib/notifications";
   import { app } from "../../lib/store.svelte";
   import Switch from "../ui/Switch.svelte";
-  import Select from "../ui/Select.svelte";
   import SettingRow from "../ui/SettingRow.svelte";
   let enabled = $state(notifications.enabled);
   let busy = $state(false);
@@ -41,18 +40,11 @@
       case "shown": return t("알림을 보냈습니다. 보이지 않으면 방해 금지 모드와 이 앱의 알림 허용을 확인하세요");
     }
   };
-  const label = (m: number) => (m === 0 ? t("보내지 않음") : m < 60 ? t("{n}분", { n: m }) : t("{n}시간", { n: m / 60 }));
 </script>
 <div class="section-label">{t("시스템 알림")}</div>
 <SettingRow label={t("알림 보내기")} hint={background ? t("작업 완료 · 실패 · 승인 필요 때. 앱이 닫혀 있어도 받습니다") : t("작업 완료 · 실패 · 승인 필요 때. 앱을 보고 있으면 보내지 않습니다")}><Switch checked={enabled} label={t("시스템 알림")} onchange={toggle} /></SettingRow>
 {#if busy}<p class="hint" in:collapseIn out:collapseOut>{t("알림 권한을 확인하는 중…")}</p>{/if}
 {#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
-
-<SettingRow label={t("에이전트 간 대화는 알림 안 함")} hint={t("다른 대화의 메시지로 시작된 작업은 알리지 않습니다. 내 메시지에 대한 답과 확인 질문만 알립니다 · 모든 기기 공통")}><Switch checked={app.quietPeers} label={t("에이전트 간 대화는 알림 안 함")} onchange={(on) => app.setQuietPeers(on)} /></SettingRow>
-
-<SettingRow label={t("폰으로 다시 알림")} hint={t("어느 기기에서도 확인하지 않으면 이 시간 뒤 폰으로 보냅니다 · 모든 기기 공통")} for="escalate">
-  <Select id="escalate" size="sm" width="auto" value={app.escalateMinutes} disabled={!app.api} onchange={(m) => app.setEscalateMinutes(m)} options={ESCALATE_CHOICES.map((m) => ({ value: m, label: label(m) }))} />
-</SettingRow>
 
 <SettingRow label={t("시험 알림")}>
   <Button size="sm" onclick={runTest} disabled={testing || !app.api}>{testing ? t("보내는 중…") : t("시험")}</Button>

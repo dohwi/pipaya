@@ -3,7 +3,12 @@
 	import FormField from "../ui/FormField.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
+	import Select from "../ui/Select.svelte";
+	import SettingRow from "../ui/SettingRow.svelte";
+	import Switch from "../ui/Switch.svelte";
 	import { t, tc } from "../../lib/i18n";
+	import { ESCALATE_CHOICES } from "../../lib/notification-contract";
+	import type { NotificationPolicy } from "../../lib/server-prefs.svelte";
 	import { paneIn } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Modal from "../ui/Modal.svelte";
@@ -82,8 +87,60 @@
 	let wd = $state<WorkdirInfo | null>(null);
 	let wdError = $state("");
 	const isOpen = $derived(!!editing && editing.id === app.serverId);
+	const serverOnline = $derived(!!editing && app.links[editing.id]?.net === "online");
 	// the open server's value is kept current by the app; any other server is asked directly
 	const shownWd = $derived(isOpen ? (app.workdirInfo ?? wd) : wd);
+
+	/* ---------- notification policy (saved per server, shared across devices of that server) ---------- */
+	let remotePolicy = $state<NotificationPolicy | null>(null);
+	let policyBusy = $state(false);
+	let policyError = $state("");
+	const policy = $derived<NotificationPolicy>(
+		!editing
+			? { quietPeers: true, escalateMinutes: 3 }
+			: isOpen
+				? { quietPeers: app.quietPeers, escalateMinutes: app.escalateMinutes }
+				: (remotePolicy ?? app.notificationPolicy(editing.id)),
+	);
+	const escalateLabel = (m: number) => (m === 0 ? t("보내지 않음") : m < 60 ? t("{n}분", { n: m }) : t("{n}시간", { n: m / 60 }));
+
+	$effect(() => {
+		if (!editing || tab !== "sessions") return;
+		const id = editing.id;
+		policyError = "";
+		if (isOpen) {
+			remotePolicy = null;
+			return;
+		}
+		remotePolicy = app.notificationPolicy(id);
+		if (!serverOnline) return;
+		const ac = new AbortController();
+		void app.loadNotificationPolicy(id, ac.signal).then((p) => {
+			if (!ac.signal.aborted) remotePolicy = p;
+		});
+		return () => ac.abort();
+	});
+
+	async function updatePolicy(patch: Partial<NotificationPolicy>) {
+		if (!editing || !serverOnline || policyBusy) return;
+		const id = editing.id;
+		policyError = "";
+		if (isOpen) {
+			await app.saveNotificationPolicy(id, patch);
+			return;
+		}
+		const before = policy;
+		remotePolicy = { ...before, ...patch };
+		policyBusy = true;
+		try {
+			remotePolicy = await app.saveNotificationPolicy(id, patch);
+		} catch (e) {
+			remotePolicy = before;
+			policyError = t("알림 정책을 저장하지 못했습니다: {error}", { error: errorText(e) });
+		} finally {
+			policyBusy = false;
+		}
+	}
 
 	$effect(() => {
 		if (!editing || tab !== "sessions" || isOpen) return;
@@ -176,6 +233,16 @@
 			</div>
 			<p class="hint">{t("새 대화가 시작되는 폴더입니다. 바꾸면 바로 저장됩니다.")}</p>
 	{/if}
+			</section>
+			<section class="set-group policy-group">
+				<div class="section-label">{t("알림 정책")}</div>
+				<SettingRow label={t("에이전트 간 대화는 알림 안 함")} hint={t("다른 대화의 메시지로 시작된 작업은 알리지 않습니다. 내 메시지에 대한 답과 확인 질문만 알립니다")}>
+					<Switch checked={policy.quietPeers} label={t("에이전트 간 대화는 알림 안 함")} disabled={!serverOnline || policyBusy} onchange={(on) => void updatePolicy({ quietPeers: on })} />
+				</SettingRow>
+				<SettingRow label={t("폰으로 다시 알림")} hint={t("어느 기기에서도 확인하지 않으면 이 시간 뒤 폰으로 보냅니다")} for="escalate">
+					<Select id="escalate" size="sm" width="auto" value={policy.escalateMinutes} disabled={!serverOnline || policyBusy} onchange={(m) => void updatePolicy({ escalateMinutes: m })} options={ESCALATE_CHOICES.map((m) => ({ value: m, label: escalateLabel(m) }))} />
+				</SettingRow>
+				{#if policyError}<Notice tone="danger" size="sm" raised>{policyError}</Notice>{/if}
 			</section>
 			{#key editing.id}<RetentionSection serverId={editing.id} />{/key}
 		</div>
@@ -356,6 +423,11 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+	}
+	.policy-group {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
 	}
 	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
 	.wd {

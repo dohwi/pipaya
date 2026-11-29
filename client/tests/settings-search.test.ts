@@ -43,7 +43,7 @@ describe("settings search", () => {
 	test("session open, input key, hover card, and reduced motion UX settings are searchable", () => {
 		const cases: [string, string[]][] = [
 			["@멘션 클릭", ["멘션", "mention modal", "태그 클릭"]],
-			["그래프에서 세션 클릭", ["그래프", "graph modal", "세션 카드"]],
+			["그래프에서 대화 클릭", ["그래프", "graph modal", "세션 카드", "대화 카드"]],
 			["완료 알림 클릭", ["완료 알림", "toast notice", "토스트"]],
 			["멘션 미리 보기 카드", ["호버", "hover preview", "미리보기 카드"]],
 			["보내기 키", ["보내기 키", "ctrl+enter", "send key"]],
@@ -56,6 +56,23 @@ describe("settings search", () => {
 			}
 		}
 	});
+	test("device-scoped extension settings live in general and server-scoped notification policy lives in sessions", () => {
+		for (const q of ["안전 모드", "safe mode", "extensions off"]) {
+			expect(find(q, false).some((h) => h.title === "안전 모드" && h.target.tab === "general"), q).toBe(true);
+		}
+		for (const q of ["화면 확장 업데이트", "trust update"]) {
+			expect(find(q, false).some((h) => h.title === "화면 확장 업데이트 자동 유지" && h.target.tab === "general"), q).toBe(true);
+		}
+		for (const q of ["에이전트 간 대화", "quiet peers"]) {
+			expect(find(q, true).some((h) => h.title === "에이전트 간 대화는 알림 안 함" && h.target.tab === "sessions"), q).toBe(true);
+			expect(find(q, false).some((h) => h.title === "에이전트 간 대화는 알림 안 함"), `${q} no-server`).toBe(false);
+		}
+		for (const q of ["폰으로 다시 알림", "escalate"]) {
+			expect(find(q, true).some((h) => h.title === "폰으로 다시 알림" && h.target.tab === "sessions"), q).toBe(true);
+			expect(find(q, false).some((h) => h.title === "폰으로 다시 알림"), `${q} no-server`).toBe(false);
+		}
+	});
+
 	test("subagent delegation is found by its name, in English, and by its old name", () => {
 		for (const q of ["서브에이전트", "subagent", "delegate", "도우미"]) expect(find(q).some((h) => h.target.tab === "tools"), q).toBe(true);
 	});
@@ -111,5 +128,7 @@ describe("offline server", () => {
 		expect(hits("페어링").some((h) => h.target.sub === "devices")).toBe(false);
 		expect(hits("에이전트").map((h) => h.target.tab)).not.toContain("tools");
 		expect(hits("자동 삭제").map((h) => h.target.tab)).not.toContain("sessions");
+		expect(hits("quiet peers").map((h) => h.target.tab)).not.toContain("sessions");
+		expect(hits("안전 모드").map((h) => h.target.tab)).toContain("general");
 	});
 });

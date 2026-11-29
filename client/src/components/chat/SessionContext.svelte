@@ -51,7 +51,7 @@
 	const costLabel = $derived(formatCost(usage?.cost));
 	const breakdown = $derived(data ? computeContextBreakdown(data) : null);
 	const barItems = $derived((breakdown?.items ?? []).filter((x) => x.bytes > 0));
-	const fmtPct = (n: number) => (n > 0 && n < 0.1 ? "<0.1%" : `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`);
+	const fmtPct = (n: number) => (n <= 0 ? "—" : n < 0.1 ? "<0.1%" : `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`);
 
 	// A run captures the instructions, so refresh when the conversation progresses (never on streaming deltas).
 	// Cleanup aborts obsolete requests on refresh, server/session switch, or dialog close.
