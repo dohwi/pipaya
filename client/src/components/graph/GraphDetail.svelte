@@ -32,7 +32,7 @@
 	 */
 	let { graph, allRoles = new Map(), id, onpick, onopen, onclose }: {
 		graph: Graph;
-		/** Every subagent card across open sessions, including ones hidden from the canvas past the grace window. */
+		/** Every subagent card across open sessions, including finished ones hidden from the canvas. */
 		allRoles?: Map<string, Card>;
 		id: string;
 		/** Show another card here instead (a provider's model, a server's role). */

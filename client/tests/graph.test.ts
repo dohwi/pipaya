@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ROW_GAP, COL_GAP, ROLE_GRACE_MS, ROLE_STALE_MS, allRoleCards, buildGraph, endpointKey, isVisibleDelegateRun, modelCardId, nextRoleExpiry, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
+import { ROW_GAP, COL_GAP, ROLE_STALE_MS, allRoleCards, buildGraph, endpointKey, isVisibleDelegateRun, modelCardId, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
 import type { Activity } from "../src/lib/activity";
 import type { Session } from "../src/lib/types";
 
@@ -307,66 +307,62 @@ describe("buildGraph", () => {
 		expect(empty.cards.size).toBe(0);
 	});
 
-	test("default subagent visibility: running and recently finished (within ROLE_GRACE_MS) appear; old and cut-off runs hide", () => {
-		const now = 10 * ROLE_GRACE_MS;
+	test("default subagent visibility: only running subagents appear; finished and cut-off runs hide until showPastRoles is enabled", () => {
 		const runs: DelegateRun[] = [
-			run("s1", "liveRole", { model: "p/m", at: now - 5_000, doneAt: null, running: true }),
-			run("s1", "graceEdge", { model: "p/m", at: now - ROLE_GRACE_MS - 1_000, doneAt: now - ROLE_GRACE_MS }), // exact boundary: included
-			run("s1", "skewed", { model: "p/m", at: now - 1_000, doneAt: now + 5_000 }), // clock skew (doneAt > now): included
-			run("s1", "expired", { model: "p/m", at: now - ROLE_GRACE_MS - 5_000, doneAt: now - ROLE_GRACE_MS - 1 }), // 1ms past grace: hidden
-			run("s1", "cutOff", { model: "p/m", at: now - 1_000, doneAt: null, running: false }), // restart-interrupted: hidden
+			run("s1", "liveRole", { model: "p/m", at: 1_000, doneAt: null, running: true }),
+			run("s1", "justFinished", { model: "p/m", at: 900, doneAt: 1_000, running: false }),
+			run("s1", "oldFinished", { model: "p/m", at: 100, doneAt: 200, running: false }),
+			run("s1", "cutOff", { model: "p/m", at: 500, doneAt: null, running: false }), // restart-interrupted: hidden
 		];
-		const g = buildGraph([server("a", [session("s1")], { runs })], { now });
+		const g = buildGraph([server("a", [session("s1")], { runs })]);
 		expect(g.cards.has(roleCardId("a", "liveRole", "p/m"))).toBe(true);
-		expect(g.cards.has(roleCardId("a", "graceEdge", "p/m"))).toBe(true);
-		expect(g.cards.has(roleCardId("a", "skewed", "p/m"))).toBe(true);
-		expect(g.cards.has(roleCardId("a", "expired", "p/m"))).toBe(false);
+		expect(g.cards.has(roleCardId("a", "justFinished", "p/m"))).toBe(false);
+		expect(g.cards.has(roleCardId("a", "oldFinished", "p/m"))).toBe(false);
 		expect(g.cards.has(roleCardId("a", "cutOff", "p/m"))).toBe(false);
 
-		// falsy doneAt === 0 still evaluates the grace window cleanly
-		expect(isVisibleDelegateRun(run("s1", "zero", { doneAt: 0 }), { now: ROLE_GRACE_MS })).toBe(true);
-		expect(isVisibleDelegateRun(run("s1", "zero", { doneAt: 0 }), { now: ROLE_GRACE_MS + 1 })).toBe(false);
+		expect(isVisibleDelegateRun(run("s1", "zero", { doneAt: 0, running: false }), {})).toBe(false);
+		expect(isVisibleDelegateRun(run("s1", "zero", { doneAt: 0, running: false }), { showPastRoles: true })).toBe(true);
+		expect(isVisibleDelegateRun(run("s1", "live", { doneAt: null, running: true }), {})).toBe(true);
 
-		// showPastRoles restores expired and cut-off subagents
-		const full = buildGraph([server("a", [session("s1")], { runs })], { now, showPastRoles: true });
-		expect(full.cards.has(roleCardId("a", "expired", "p/m"))).toBe(true);
+		// showPastRoles restores finished and cut-off subagents
+		const full = buildGraph([server("a", [session("s1")], { runs })], { showPastRoles: true });
+		expect(full.cards.has(roleCardId("a", "justFinished", "p/m"))).toBe(true);
+		expect(full.cards.has(roleCardId("a", "oldFinished", "p/m"))).toBe(true);
 		expect(full.cards.has(roleCardId("a", "cutOff", "p/m"))).toBe(true);
 	});
 
 	test("activeOnly strictly shows running subagents even when caller is working or showPastRoles is true", () => {
-		const now = 10 * ROLE_GRACE_MS;
 		const srv = server("a", [session("work")], {
 			states: { work: "working" },
 			runs: [
-				run("work", "runningRole", { at: now - 1_000, doneAt: null, running: true }),
-				run("work", "justFinished", { at: now - 5_000, doneAt: now - 1_000, running: false }),
-				run("work", "oldRole", { at: now - 5 * ROLE_GRACE_MS, doneAt: now - 5 * ROLE_GRACE_MS + 500, running: false }),
+				run("work", "runningRole", { at: 1_000, doneAt: null, running: true }),
+				run("work", "justFinished", { at: 900, doneAt: 950, running: false }),
+				run("work", "oldRole", { at: 100, doneAt: 200, running: false }),
 			],
 		});
-		const g = buildGraph([srv], { activeOnly: true, showPastRoles: true, now });
+		const g = buildGraph([srv], { activeOnly: true, showPastRoles: true });
 		expect(g.cards.has(roleCardId("a", "runningRole", "p/m"))).toBe(true);
 		expect(g.cards.has(roleCardId("a", "justFinished", "p/m"))).toBe(false);
 		expect(g.cards.has(roleCardId("a", "oldRole", "p/m"))).toBe(false);
 	});
 
 	test("visible role keeps total open-session call count while drawing delegate edges only for visible runs", () => {
-		const now = 10 * ROLE_GRACE_MS;
 		const srv = server("a", [session("oldCaller"), session("newCaller")], {
 			runs: [
-				run("oldCaller", "explore", { at: now - 5 * ROLE_GRACE_MS, doneAt: now - 5 * ROLE_GRACE_MS + 1_000 }),
-				run("oldCaller", "explore", { at: now - 4 * ROLE_GRACE_MS, doneAt: now - 4 * ROLE_GRACE_MS + 1_000 }),
-				run("newCaller", "explore", { at: now - 5_000, doneAt: null, running: true }),
+				run("oldCaller", "explore", { at: 100, doneAt: 200 }),
+				run("oldCaller", "explore", { at: 300, doneAt: 400 }),
+				run("newCaller", "explore", { at: 500, doneAt: null, running: true }),
 			],
 		});
 		const rid = roleCardId("a", "explore", "p/m");
-		const g = buildGraph([srv], { now });
+		const g = buildGraph([srv]);
 		expect(g.cards.get(rid)!.count).toBe(3);
 		expect(g.cards.get(rid)!.running).toBe(1);
 		const del = g.edges.filter((e) => e.kind === "delegate" && e.to === rid);
 		expect(del.map((e) => [e.from, e.weight, e.live])).toEqual([["s:a/newCaller", 1, true]]);
 
 		// With showPastRoles, both callers' edges appear
-		const full = buildGraph([srv], { now, showPastRoles: true });
+		const full = buildGraph([srv], { showPastRoles: true });
 		const fullDel = full.edges.filter((e) => e.kind === "delegate" && e.to === rid);
 		expect(fullDel.map((e) => [e.from, e.weight, e.live]).sort()).toEqual([
 			["s:a/newCaller", 1, true],
@@ -374,31 +370,24 @@ describe("buildGraph", () => {
 		]);
 	});
 
-	test("allRoleCards and nextRoleExpiry include only open sessions and respect running/cut-off/expired boundaries", () => {
-		const now = 10 * ROLE_GRACE_MS;
+	test("allRoleCards includes all open-session roles (running, finished, cut-off) and excludes closed sessions", () => {
 		const srv = server(
 			"a",
 			[session("open"), session("gone", { closed: true })],
 			{
 				runs: [
-					run("open", "running", { at: now - 2_000, doneAt: null, running: true }),
-					run("open", "recentSoon", { at: now - 90_000, doneAt: now - 80_000 }),
-					run("open", "recentLater", { at: now - 20_000, doneAt: now - 10_000 }),
-					run("open", "expired", { at: now - 5 * ROLE_GRACE_MS, doneAt: now - ROLE_GRACE_MS - 1 }),
-					run("open", "cut", { at: now - 10_000, doneAt: null, running: false }),
-					run("gone", "closedRole", { at: now - 5_000, doneAt: now - 1_000 }),
+					run("open", "running", { at: 900, doneAt: null, running: true }),
+					run("open", "finished", { at: 500, doneAt: 600 }),
+					run("open", "cut", { at: 300, doneAt: null, running: false }),
+					run("gone", "closedRole", { at: 800, doneAt: 850 }),
 				],
 			},
 		);
 		const roles = allRoleCards([srv]);
 		expect(roles.has(roleCardId("a", "running", "p/m"))).toBe(true);
-		expect(roles.has(roleCardId("a", "expired", "p/m"))).toBe(true);
+		expect(roles.has(roleCardId("a", "finished", "p/m"))).toBe(true);
 		expect(roles.has(roleCardId("a", "cut", "p/m"))).toBe(true);
 		expect(roles.has(roleCardId("a", "closedRole", "p/m"))).toBe(false);
-
-		expect(nextRoleExpiry([srv], now)).toBe(now - 80_000 + ROLE_GRACE_MS);
-		expect(nextRoleExpiry([srv], now - 80_000 + ROLE_GRACE_MS + 1)).toBe(now - 10_000 + ROLE_GRACE_MS);
-		expect(nextRoleExpiry([srv], now - 10_000 + ROLE_GRACE_MS + 1)).toBeNull();
 	});
 
 	test("activeOnly preserves deep ancestor chains in linear time and tolerates parent cycles", () => {
