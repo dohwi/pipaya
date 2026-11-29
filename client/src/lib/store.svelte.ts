@@ -102,7 +102,8 @@ import { forgetDraft } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
 import { forgetMessageScroll } from "./chat-scroll";
-import { forgetGraphPin, forgetServerGraphPins } from "./graph-pins";
+import { forgetGraphPin, forgetServerGraphPins, transferGraphPin } from "./graph-pins";
+import { buildClearedSessionInput } from "./store/clear-session";
 import { revokeServerIconImages } from "./model-icon-image";
 import { workspaceViewer } from "./workspace-viewer.svelte";
 
@@ -2374,52 +2375,81 @@ class AppStore {
     if (this.serverId === sid) await this.openSession(made.id, true);
   }
 
+  /** In-flight `/clear` calls keyed by `<serverId>\0<sessionId>`, preventing duplicate spawns on rapid repeat triggers. */
+  private clearing = new Set<string>();
+
   /**
    * `/clear` (and its shortcut): start over in the focused pane only. The pane's session is swapped for a new one (same
-   * working directory and model settings), in a group as well as outside one, and the rest of the group stays as it is.
-   * The old chat is closed (still on the server, reopened from the conversation list). Without an open chat this is a
-   * plain `startChat`.
+   * title, working directory/worktree, model settings, solo pin/tab position, and graph pin), in a group as well as
+   * outside one, and the rest of the group stays as it is. The old chat is closed (still on the server, reopened from
+   * the conversation list). Without an open chat this is a plain `startChat`.
    */
   async clearChatInPane(): Promise<void> {
     const link = this.link;
     const from = this.session(this.activeId);
-    const g = from && this.groupOf(from.id);
     if (!link || !from) return this.startChat();
     const sid = link.id;
-    let made: Session;
+    const clearKey = `${sid}\u0000${from.id}`;
+    if (this.clearing.has(clearKey)) return;
+    this.clearing.add(clearKey);
     try {
-      made = await link.api.createSession({
-        cwd: workDir(from),
-        provider: from.provider,
-        model: from.model,
-        thinkingLevel: from.thinkingLevel,
-        serviceTier: from.serviceTier,
-      });
-    } catch (e) {
-      this.probeIfNetwork(link, e);
-      return this.fail(e, t("새 대화를 만들지 못했습니다"));
-    }
-    if (this.links[sid] !== link) return;
-    if (!link.data.sessions.some((x) => x.id === made.id)) link.data.sessions.unshift(made);
-    // Swap layout and focus in the same tick, and only then close the old session: the screen never passes through a
-    // state where the focused session is gone or outside its group (that made the whole app flash).
-    const saving = g ? this.saveLayout(g.id, replaceSession(g.layout, from.id, made.id), true, sid) : Promise.resolve();
-    const opening = this.serverId === sid ? this.openSession(made.id) : Promise.resolve();
-    await Promise.all([saving, opening]);
-    if (g) void this.refreshGroups(sid); // the server is the authority on who is in which group
-    // The replaced session leaves the active list instead of dropping out of the group as a loose session.
-    try {
-      await link.api.patchSession(from.id, { closed: true });
+      const { input, activeDir } = buildClearedSessionInput(from);
+      let made: Session;
+      try {
+        made = await link.api.createSession(input);
+      } catch (e) {
+        this.probeIfNetwork(link, e);
+        return this.fail(e, t("새 대화를 만들지 못했습니다"));
+      }
       if (this.links[sid] !== link) return;
-      link.data.sessions = link.data.sessions.filter((x) => x.id !== from.id);
-      link.data.running[from.id] = false;
-      delete link.data.compacting[from.id];
-      link.data.awaiting[from.id] = 0;
-      delete link.data.unread[from.id];
-      delete link.data.failed[from.id];
-    } catch (e) {
-      this.probeIfNetwork(link, e);
-      this.fail(e, t("닫지 못했습니다"), this.serverId === sid ? from.id : null);
+      if (activeDir) {
+        try {
+          made = await link.api.patchSession(made.id, { workDir: activeDir });
+        } catch (e) {
+          this.probeIfNetwork(link, e);
+          this.fail(e, t("작업 폴더를 옮기지 못했습니다"), this.serverId === sid ? made.id : null);
+        }
+        if (this.links[sid] !== link) return;
+      }
+      // Re-read group membership after awaits in case the user grouped/ungrouped `from` while creating.
+      const g = link.data.groups.find((x) => layoutHas(x.layout, from.id));
+      const before = this.dirsByServer[sid] ?? [];
+      const existing = link.data.sessions.findIndex((x) => x.id === made.id);
+      if (existing >= 0) link.data.sessions[existing] = made;
+      else link.data.sessions.unshift(made);
+      // Carry over solo tab pin/order, graph pin, and lastTabIn BEFORE closing `from`, so the incoming
+      // `session_updated (closed: true)` cleanup for `from.id` is a no-op and never unpins `made.id`.
+      // If closing `from` later fails, `made` intentionally keeps the transferred pin/slot as the focused replacement.
+      if (!g) {
+        const dirTabs = workDir(made) === workDir(from) ? tabOf(before, from.id)?.dir.tabs.map((x) => x.id) : undefined;
+        this.sidebar.replaceTab(sid, from.id, made.id, dirTabs);
+      }
+      transferGraphPin(sid, from.id, made.id);
+      for (const [k, v] of Object.entries(this.lastTabIn)) {
+        if (k.startsWith(`${sid}\u0000`) && v === from.id) this.lastTabIn[k] = made.id;
+      }
+      // Swap layout and focus in the same tick, and only then close the old session: the screen never passes through a
+      // state where the focused session is gone or outside its group (that made the whole app flash).
+      const saving = g ? this.saveLayout(g.id, replaceSession(g.layout, from.id, made.id), true, sid) : Promise.resolve();
+      const opening = this.serverId === sid ? this.openSession(made.id) : Promise.resolve();
+      await Promise.all([saving, opening]);
+      if (g) void this.refreshGroups(sid); // the server is the authority on who is in which group
+      // The replaced session leaves the active list instead of dropping out of the group as a loose session.
+      try {
+        await link.api.patchSession(from.id, { closed: true });
+        if (this.links[sid] !== link) return;
+        link.data.sessions = link.data.sessions.filter((x) => x.id !== from.id);
+        link.data.running[from.id] = false;
+        delete link.data.compacting[from.id];
+        link.data.awaiting[from.id] = 0;
+        delete link.data.unread[from.id];
+        delete link.data.failed[from.id];
+      } catch (e) {
+        this.probeIfNetwork(link, e);
+        this.fail(e, t("닫지 못했습니다"), this.serverId === sid ? from.id : null);
+      }
+    } finally {
+      this.clearing.delete(clearKey);
     }
   }
 

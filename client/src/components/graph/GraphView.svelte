@@ -13,7 +13,7 @@
 	import { formatCombo, isMac } from "../../lib/keys";
 	import { toolSummary } from "../../lib/tools";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
-	import { onGraphPinForgotten, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
+	import { onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
 	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -123,13 +123,21 @@
 	let legendOpen = $state(false);
 	let pins = $state(readGraphPins());
 	const savePins = () => writeGraphPins(pins);
-	$effect(() =>
-		onGraphPinForgotten((key) => {
+	$effect(() => {
+		const offForgotten = onGraphPinForgotten((key) => {
 			if (!Object.hasOwn(pins, key)) return;
 			const { [key]: _, ...rest } = pins;
 			pins = rest;
-		}),
-	);
+		});
+		const offTransferred = onGraphPinTransferred((fromKey, toKey, pin) => {
+			const { [fromKey]: _, ...rest } = pins;
+			pins = { ...rest, [toKey]: pin };
+		});
+		return () => {
+			offForgotten();
+			offTransferred();
+		};
+	});
 
 	let measure: HTMLDivElement | undefined = $state();
 	/**

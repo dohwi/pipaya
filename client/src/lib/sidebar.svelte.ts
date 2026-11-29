@@ -355,6 +355,48 @@ export class SidebarState {
     this.onEdit(serverId);
   }
 
+  /**
+   * Swap a tab id for its replacement (e.g. `/clear` replacing a solo session): preserves pinned status at the same
+   * index and slot in `tabOrder` (from the directory's visible order when given, else the stored `tabOrder`), emitting
+   * at most one shared-sidebar sync.
+   */
+  replaceTab(serverId: string, fromId: string, toId: string, dirTabIds?: readonly string[]): boolean {
+    if (!serverId || !fromId || !toId || fromId === toId) return false;
+    let sharedChanged = false;
+    const pinned = this.pinnedTabs[serverId];
+    if (pinned?.includes(fromId)) {
+      const at = pinned.indexOf(fromId);
+      const next = pinned.filter((x) => x !== fromId && x !== toId);
+      const idx = pinned.slice(0, at).filter((x) => x !== toId).length;
+      next.splice(idx, 0, toId);
+      this.pinnedTabs = { ...this.pinnedTabs, [serverId]: next };
+      write(K.pinnedTabs, this.pinnedTabs);
+      sharedChanged = true;
+    }
+    const prevOrder = this.tabOrder[serverId] ?? [];
+    if (dirTabIds?.includes(fromId)) {
+      const at = dirTabIds.indexOf(fromId);
+      const list = dirTabIds.filter((x) => x !== fromId && x !== toId);
+      const idx = dirTabIds.slice(0, at).filter((x) => x !== toId).length;
+      list.splice(idx, 0, toId);
+      const listSet = new Set(list);
+      const rest = prevOrder.filter((x) => x !== fromId && !listSet.has(x));
+      this.tabOrder = { ...this.tabOrder, [serverId]: [...rest, ...list] };
+      write(K.tabOrder, this.tabOrder);
+      sharedChanged = true;
+    } else if (prevOrder.includes(fromId)) {
+      const at = prevOrder.indexOf(fromId);
+      const next = prevOrder.filter((x) => x !== fromId && x !== toId);
+      const idx = prevOrder.slice(0, at).filter((x) => x !== toId).length;
+      next.splice(idx, 0, toId);
+      this.tabOrder = { ...this.tabOrder, [serverId]: next };
+      write(K.tabOrder, this.tabOrder);
+      sharedChanged = true;
+    }
+    if (sharedChanged) this.onEdit(serverId);
+    return sharedChanged;
+  }
+
   /** Drop pinned tab ids that are no longer among the server's active sessions, groups, or terminals. */
   prunePinnedTabs(serverId: string, activeIds: ReadonlySet<string>) {
     if (!serverId) return;
