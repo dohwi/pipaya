@@ -2,7 +2,7 @@
 	import { onDestroy } from "svelte";
 	import { btw } from "../../lib/btw.svelte";
 	import { CopyFlag } from "../../lib/copy-flag.svelte";
-	import { OVERLAY_SELECTOR } from "../../lib/keys";
+	import { hasBlockingOverlayFor, shouldBtwHandleEscape } from "../../lib/keys";
 	import { t } from "../../lib/i18n";
 	import Badge from "../ui/Badge.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -13,9 +13,46 @@
 
 	const entry = $derived(btw.get(paneId));
 	const copied = new CopyFlag();
+	let layerEl = $state<HTMLDivElement | null>(null);
 	let bodyEl = $state<HTMLDivElement | null>(null);
 	let autoFollow = true;
 	let lastEntryId = 0;
+
+	function handleEscape(e: KeyboardEvent, phase: "pane" | "window") {
+		if (!entry) return;
+		const paneEl = layerEl?.closest("section.pane") ?? layerEl?.parentElement ?? null;
+		const target = e.target as HTMLElement | null;
+		const ok = shouldBtwHandleEscape({
+			phase,
+			hasEntry: true,
+			focused,
+			defaultPrevented: e.defaultPrevented,
+			isComposing: e.isComposing,
+			key: e.key,
+			ctrlKey: e.ctrlKey,
+			altKey: e.altKey,
+			metaKey: e.metaKey,
+			shiftKey: e.shiftKey,
+			targetInsidePane: !!(paneEl && target instanceof Node && paneEl.contains(target)),
+			hasBlockingOverlay: hasBlockingOverlayFor(layerEl),
+			target,
+		});
+		if (!ok) return;
+		e.preventDefault();
+		e.stopPropagation();
+		btw.close(entry.sessionId);
+	}
+
+	// Listen in bubble phase on the enclosing pane so SlashMenu/FindBar handle Esc first,
+	// while BtwPopover still closes before a wrapping SessionQuickModal (peek) or global stop-run.
+	$effect(() => {
+		if (!entry || !layerEl) return;
+		const paneEl = layerEl.closest("section.pane") ?? layerEl.parentElement;
+		if (!paneEl) return;
+		const onKey = (e: Event) => handleEscape(e as KeyboardEvent, "pane");
+		paneEl.addEventListener("keydown", onKey);
+		return () => paneEl.removeEventListener("keydown", onKey);
+	});
 
 	function onBodyScroll() {
 		if (!bodyEl) return;
@@ -47,20 +84,11 @@
 	});
 </script>
 
-<!-- Close on Escape in capture phase before global "Escape stops the main run" fires, unless an overlay/IME owns it. -->
-<svelte:window
-	onkeydowncapture={(e) => {
-		if (!entry || !focused || e.defaultPrevented || e.isComposing) return;
-		if (e.key !== "Escape" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-		if (document.querySelector(OVERLAY_SELECTOR)) return;
-		e.preventDefault();
-		e.stopPropagation();
-		btw.close(entry.sessionId);
-	}}
-/>
+<!-- Capture-phase fallback only when focus sits outside the pane (e.g. body); in-pane Esc is handled in bubble phase on section.pane. -->
+<svelte:window onkeydowncapture={(e) => handleEscape(e, "window")} />
 
 {#if entry}
-	<div class="btw-layer">
+	<div class="btw-layer" bind:this={layerEl}>
 		<aside class="btw-card" role="region" aria-label={t("사이드 질문 응답")}>
 			<header class="btw-head">
 				<Badge tone="info" size="sm" mono>/btw</Badge>
@@ -144,7 +172,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 8px 12px;
+		padding: 8px 16px;
 		border-bottom: 1px solid var(--border);
 		min-width: 0;
 	}
@@ -166,6 +194,13 @@
 		align-items: center;
 		gap: 4px;
 		flex: none;
+	}
+	/* optical alignment: pull the trailing 32px sm IconButton so its 16px glyph lands on the 16px right content edge */
+	.btw-actions > :global(:last-child) {
+		margin-right: -8px;
+	}
+	.btw-actions > :global(:last-child:focus-visible) {
+		outline-offset: -2px;
 	}
 
 	.btw-body {
@@ -204,6 +239,9 @@
 		}
 		.btw-card {
 			max-height: min(calc(var(--dvh) * 0.56), 380px);
+		}
+		.btw-head {
+			padding: 8px 12px;
 		}
 		.btw-body {
 			padding: 12px;

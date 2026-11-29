@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { consumeBtwSse } from "../src/lib/api";
 import type { COMMANDS, matchCommands, parseSlash } from "../src/lib/commands";
 import { enterPlan } from "../src/lib/composer/input-keys";
+import { hasBlockingOverlayFor, shouldBtwHandleEscape } from "../src/lib/keys";
 
 let dir: string;
 let commands: {
@@ -91,7 +93,117 @@ describe("/btw slash command", () => {
 		expect(commands.app.toasts.length).toBe(1);
 		expect(commands.app.toasts[0]?.tone).toBe("error");
 	});
+});
 
+describe("/btw Escape priority & overlay checks", () => {
+	const base = {
+		phase: "pane" as const,
+		hasEntry: true,
+		focused: true,
+		defaultPrevented: false,
+		isComposing: false,
+		key: "Escape",
+		ctrlKey: false,
+		altKey: false,
+		metaKey: false,
+		shiftKey: false,
+		targetInsidePane: true,
+		hasBlockingOverlay: false,
+		target: null as { tagName?: string; isContentEditable?: boolean } | null,
+	};
+
+	test("pane bubble phase yields to SlashMenu/FindBar (defaultPrevented) and closes /btw otherwise", () => {
+		expect(shouldBtwHandleEscape({ ...base, defaultPrevented: true })).toBe(false);
+		expect(shouldBtwHandleEscape({ ...base, defaultPrevented: false })).toBe(true);
+		expect(shouldBtwHandleEscape({ ...base, isComposing: true })).toBe(false);
+		expect(shouldBtwHandleEscape({ ...base, shiftKey: true })).toBe(false);
+		expect(shouldBtwHandleEscape({ ...base, hasBlockingOverlay: true })).toBe(false);
+	});
+
+	test("window capture fallback skips events inside pane or text inputs, and handles body focus", () => {
+		expect(shouldBtwHandleEscape({ ...base, phase: "window", targetInsidePane: true })).toBe(false);
+		expect(shouldBtwHandleEscape({ ...base, phase: "window", targetInsidePane: false, target: { tagName: "INPUT" } })).toBe(false);
+		expect(shouldBtwHandleEscape({ ...base, phase: "window", targetInsidePane: false, target: { isContentEditable: true } })).toBe(false);
+		expect(shouldBtwHandleEscape({ ...base, phase: "window", targetInsidePane: false, target: { tagName: "BODY" } })).toBe(true);
+	});
+
+	test("hasBlockingOverlayFor allows ancestor peek dialog but blocks sibling menus or top modals", () => {
+		const win = new Window();
+		const doc = win.document;
+		const peekDialog = doc.createElement("div");
+		peekDialog.setAttribute("role", "dialog");
+		const btwLayer = doc.createElement("div");
+		peekDialog.appendChild(btwLayer);
+		doc.body.appendChild(peekDialog);
+
+		// Ancestor SessionQuickModal does NOT block its own child BtwPopover
+		expect(hasBlockingOverlayFor(btwLayer as unknown as Node, doc as unknown as ParentNode)).toBe(false);
+
+		// A RowMenu on top of peek DOES block BtwPopover
+		const menu = doc.createElement("div");
+		menu.setAttribute("role", "menu");
+		doc.body.appendChild(menu);
+		expect(hasBlockingOverlayFor(btwLayer as unknown as Node, doc as unknown as ParentNode)).toBe(true);
+		menu.remove();
+
+		// A BtwPopover outside the peek dialog (in the main pane behind it) IS blocked by peekDialog
+		const mainBtw = doc.createElement("div");
+		doc.body.appendChild(mainBtw);
+		expect(hasBlockingOverlayFor(mainBtw as unknown as Node, doc as unknown as ParentNode)).toBe(true);
+	});
+
+	test("BtwStore never leaks runSeqs entries for sessions that never used /btw or after close/finish", async () => {
+		let finishReq: (() => void) | null = null;
+		const btwBuild = await Bun.build({
+			entrypoints: [resolve("src/lib/btw.svelte.ts")],
+			target: "bun",
+			plugins: [
+				{
+					name: "btw-store-stubs",
+					setup(builder) {
+						builder.onLoad({ filter: /store\.svelte\.ts$/ }, () => ({
+							contents: `export const app = { net: "online", api: { btw(_sid, _q, cb, signal) { return new Promise((resolve) => { globalThis.__btwResolve = () => { cb.onDone({ text: "ok" }); resolve(); }; signal?.addEventListener("abort", () => resolve()); }); } }, toast() {} };`,
+							loader: "js",
+						}));
+						builder.onLoad({ filter: /btw\.svelte\.ts$/ }, async ({ path }) => ({
+							contents: (await Bun.file(path).text()).replace(/\$state<Record<string, BtwState>>\(/g, "("),
+							loader: "ts",
+						}));
+					},
+				},
+			],
+		});
+		if (!btwBuild.success) throw new Error(btwBuild.logs.join("\n"));
+		const btwFile = join(dir, "btw-store.mjs");
+		await writeFile(btwFile, await btwBuild.outputs[0]!.text());
+		const mod = (await import(btwFile)) as { btw: { retain: (id: string) => void; release: (id: string) => void; close: (id: string) => void; ask: (id: string, q: string) => void; get: (id: string) => { answer: string; streaming: boolean } | null; trackedRunCount: number } };
+
+		// Mounting and unmounting sessions that never ran /btw must leave trackedRunCount at 0
+		mod.btw.retain("unused-1");
+		mod.btw.release("unused-1");
+		mod.btw.close("unused-2");
+		expect(mod.btw.trackedRunCount).toBe(0);
+
+		// Active ask tracks 1 run and deletes it upon completion
+		mod.btw.ask("s1", "hello");
+		expect(mod.btw.trackedRunCount).toBe(1);
+		finishReq = (globalThis as { __btwResolve?: () => void }).__btwResolve ?? null;
+		finishReq?.();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(mod.btw.get("s1")?.answer).toBe("ok");
+		expect(mod.btw.trackedRunCount).toBe(0);
+
+		// Closing mid-stream immediately deletes the tracked run
+		mod.btw.ask("s2", "cancel me");
+		expect(mod.btw.trackedRunCount).toBe(1);
+		mod.btw.close("s2");
+		expect(mod.btw.trackedRunCount).toBe(0);
+		expect(mod.btw.get("s2")).toBeNull();
+		delete (globalThis as { __btwResolve?: () => void }).__btwResolve;
+	});
+});
+
+describe("/btw command enterPlan", () => {
 	test("enterPlan executes /btw as a local command even while session is running", () => {
 		expect(
 			enterPlan({

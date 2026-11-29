@@ -12,14 +12,14 @@ import { msg, t } from "./i18n";
  *      - ext: 확장 (마켓플레이스 · 설치 · 권한 · 설정)
  */
 export const SETTINGS_TABS = [
-	{ id: "general", label: msg("내 설정"), icon: "settings", sub: msg("언어 · 테마 · 알림 · 터미널"), server: false, cluster: "common" },
+	{ id: "general", label: msg("내 설정"), icon: "settings", sub: msg("언어 · 테마 · 알림 · 터미널 · 확장"), server: false, cluster: "common" },
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "info", label: msg("서버"), icon: "server", sub: msg("연결 정보 · 버전 · 접속 기기"), server: true, cluster: "server" },
 	{ id: "models", label: msg("모델"), icon: "key", sub: msg("모델 연결 · 기본 모델 · 이미지 모델"), server: true, cluster: "agent" },
 	{ id: "tools", label: msg("에이전트"), icon: "widgets", sub: msg("도구 · 서브에이전트 · 명령 보호"), server: true, cluster: "agent" },
 	{ id: "mcp", label: msg("MCP"), icon: "plug", sub: msg("MCP 서버 연결"), server: true, cluster: "agent" },
-	{ id: "sessions", label: msg("대화"), icon: "chat", sub: msg("작업 폴더 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
+	{ id: "sessions", label: msg("대화"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
 	{ id: "schedules", label: msg("예약 작업"), icon: "clock", sub: msg("정해진 때에 대화로 프롬프트 보내기"), server: true, cluster: "workflow" },
 	{ id: "srvext", label: msg("확장"), icon: "bolt", sub: msg("마켓플레이스 · 설치 · 권한 · 설정"), server: true, cluster: "ext" },
 ] as const;
@@ -51,16 +51,18 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "general", label: msg("화면 배율"), words: "zoom scale size 배율 확대 축소 크기" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("작업 내역 펼쳐 두기"), words: "tool calls work expand collapse verbose ctrl+o 도구 호출 작업 내역 펼치기 접기 자세히" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("동작 줄이기"), words: "reduced motion animation spark transition 동작 줄이기 애니메이션 모션 효과" }, // i18n-ok: search words in either language
-	{ tab: "general", label: msg("@멘션 클릭"), words: "mention tag chip modal peek quick open click 멘션 태그 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
-	{ tab: "general", label: msg("그래프에서 세션 클릭"), words: "graph view session card modal peek quick open click 그래프 뷰 세션 카드 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
+	{ tab: "general", label: msg("@멘션 클릭"), words: "mention tag chip modal peek quick open click 멘션 태그 세션 대화 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
+	{ tab: "general", label: msg("그래프에서 대화 클릭"), words: "graph view session chat card modal peek quick open click 그래프 뷰 세션 대화 카드 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("완료 알림 클릭"), words: "toast notice done failed modal peek quick open click 완료 실패 알림 토스트 클릭 모달 미리보기 바로이동" }, // i18n-ok: search words in either language
-	{ tab: "general", label: msg("멘션 미리 보기 카드"), words: "mention hover tooltip preview card 멘션 호버 툴팁 미리보기 미리 보기 카드" }, // i18n-ok: search words in either language
+	{ tab: "general", label: msg("멘션 미리 보기 카드"), words: "mention hover tooltip preview card session chat 멘션 호버 툴팁 미리보기 미리 보기 카드 세션 대화" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("보내기 키"), words: "send key enter ctrl+enter cmd+enter newline composer 보내기 키 엔터 줄바꿈 입력" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("실행 중 보내기"), words: "running enter steer queue followup follow-up alt+enter 실행 중 작업 중 엔터 보내기 끼워 넣기 대기열 팔로우업" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("길게 눌러 바로 대기열에 넣기"), words: "mobile touch hold long press queue followup follow-up steer send menu 모바일 터치 길게 꾹 대기열 팔로우업 끼워 넣기 전송 선택창" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("알림음"), words: "sound volume notification voice recording 소리 볼륨 크기 알림 음성 녹음" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("터미널"), words: "terminal font size 글꼴 폰트 글자 크기 maple mono" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("앱 단축키 우선"), words: "terminal shortcut priority keybinding 터미널 단축키 우선 먹히지" }, // i18n-ok: search words in either language
+	{ tab: "general", label: msg("화면 확장 업데이트 자동 유지"), words: "extension update trust auto approve ui-components ui-style 화면 확장 업데이트 자동 유지 승인" }, // i18n-ok: search words in either language
+	{ tab: "general", label: msg("안전 모드"), words: "safe mode extensions off disable troubleshoot 안전 모드 확장 중지 문제 해결" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("업데이트"), words: "update version 버전" }, // i18n-ok: search words in either language
 	{ tab: "keys", label: msg("입력창 기본 편집 단축키 우선"), words: "shortcut input terminal native cursor arrow cmd ctrl edit line start end 입력창 터미널 기본 편집 커서 화살표 단축키 네이티브 줄 처음 끝" }, // i18n-ok: search words in either language
 	{ tab: "info", sub: "devices", label: msg("접속 기기"), words: "device phone qr pair mobile 기기 폰 모바일 페어링 연결 링크" }, // i18n-ok: search words in either language
@@ -74,6 +76,8 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "tools", sub: "guard", label: msg("추가 명령 보호"), words: "curl wget sh remote script shutdown reboot poweroff halt systemctl init git push force --force -f 원격 스크립트 종료 재부팅 강제 푸시" }, // i18n-ok: search words in either language
 	{ tab: "mcp", label: msg("MCP 서버"), words: "mcp server tool 도구 서버 연결" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("기본 작업 폴더"), words: "folder workdir directory workspace cwd default 기본 폴더 작업 폴더 작업 디렉터리 워크스페이스" }, // i18n-ok: search words in either language
+	{ tab: "sessions", label: msg("에이전트 간 대화는 알림 안 함"), words: "quiet peers agent notification mute policy 에이전트 간 대화 알림 안 함 정책 끄기" }, // i18n-ok: search words in either language
+	{ tab: "sessions", label: msg("폰으로 다시 알림"), words: "escalate mobile push notification delay phone policy 폰으로 다시 알림 모바일 푸시 지연 정책" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("자동 삭제"), words: "retention delete cleanup old auto 보관 자동 삭제 정리 오래된" }, // i18n-ok: search words in either language
 	{ tab: "sessions", sub: "templates", label: msg("프롬프트 템플릿"), words: "prompt template slash command /prompt: 프롬프트 템플릿 명령 상용구" }, // i18n-ok: search words in either language
 	{ tab: "sessions", sub: "voice", label: msg("음성 입력"), words: "voice stt speech transcribe whisper dictation mic microphone 음성 마이크 받아쓰기 변환 서버 주소 경로 모델 언어 키" }, // i18n-ok: search words in either language

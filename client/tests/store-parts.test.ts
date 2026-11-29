@@ -506,6 +506,31 @@ describe("server preferences", () => {
 		expect(prefs.quietPeers).toBe(true);
 	});
 
+	test("notificationPolicyFor / setNotificationPolicyFor / applyNotificationPolicyFor read and write any serverId independently", () => {
+		store.clear();
+		const { prefs, changed } = make();
+		prefs.load("s1");
+		// s2 is not the open server: reads defaults, writes only s2 keys without disturbing s1 or firing s1 sync
+		expect(prefs.notificationPolicyFor("s2")).toEqual({ escalateMinutes: 3, quietPeers: true });
+		expect(prefs.setNotificationPolicyFor("s2", { quietPeers: false, escalateMinutes: 15 })).toEqual({ escalateMinutes: 15, quietPeers: false });
+		expect(prefs.quietPeers).toBe(true);
+		expect(prefs.escalateMinutes).toBe(3);
+		expect(changed).toEqual([]);
+		expect(store.get("pipaya.notify.quietPeers.s2")).toBe("false");
+		expect(store.get("pipaya.notify.escalate.s2")).toBe("15");
+
+		// applyNotificationPolicyFor ignores invalid choices and updates s1 live state when s1 is targeted
+		expect(prefs.applyNotificationPolicyFor("s2", { escalateMinutes: 7, quietPeers: true })).toEqual({ escalateMinutes: 15, quietPeers: true });
+		expect(prefs.applyNotificationPolicyFor("s1", { escalateMinutes: 30, quietPeers: false })).toEqual({ escalateMinutes: 30, quietPeers: false });
+		expect(prefs.escalateMinutes).toBe(30);
+		expect(prefs.quietPeers).toBe(false);
+
+		// setNotificationPolicyFor on the open server delegates to reactive setters + sync notification
+		prefs.setNotificationPolicyFor("s1", { escalateMinutes: 5 });
+		expect(prefs.escalateMinutes).toBe(5);
+		expect(changed).toEqual(["notificationPolicy"]);
+	});
+
 	test("damaged stored values fall back instead of breaking the load", () => {
 		store.clear();
 		store.set("pipaya.fav.models.s", JSON.stringify([1, "ok", null]));

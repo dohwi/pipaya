@@ -7,13 +7,11 @@
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import VersionBump from "./VersionBump.svelte";
-	import SettingRow from "../ui/SettingRow.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { download } from "../../lib/download";
 	import { tick, untrack } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { APPROVAL_HINT, APPROVAL_UPDATE_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
-	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
 	import { hostSource, storeSource, type ExtensionRow as Installed } from "../../lib/extensions/source";
 	import { parsePackage, PackageError, MAX_PACKAGE_BYTES, type ExtensionPackage } from "../../lib/extensions/schema";
 	import type { StoredExtensionSettings } from "../../lib/extensions/settings-store";
@@ -428,12 +426,6 @@
 		});
 	}
 
-	function setTrustUpdates(on: boolean) {
-		extensions.setTrustUpdates(on);
-		if (on) void ownPageUis.acceptChanged();
-		app.toast(on ? t("화면 확장 업데이트 시 켜 둔 상태를 유지합니다.") : t("화면 확장이 업데이트될 때 다시 승인을 받습니다."), "ok");
-	}
-
 	function setSafeMode(on: boolean) {
 		void run("$safe", () => {
 			extensions.setSafeMode(on);
@@ -562,7 +554,10 @@
 		</div>
 		{#if tasks.busy.$import}<p class="hint" role="status">{t("파일을 읽는 중…")}</p>{/if}
 		{#if extensions.safeMode}
-			<Notice tone="warn" icon="shield" role="status">{t("안전 모드라서 모든 확장이 멈춰 있습니다. 아래 “문제 해결”에서 해제할 수 있습니다.")}</Notice>
+			<Notice tone="warn" icon="shield" role="status">
+				{t("안전 모드라서 모든 확장이 멈춰 있습니다. 내 설정 → 확장에서 전환하거나 여기서 바로 해제할 수 있습니다.")}
+				{#snippet action()}<Button size="sm" disabled={tasks.busy.$safe} onclick={() => setSafeMode(false)}>{t("안전 모드 해제")}</Button>{/snippet}
+			</Notice>
 		{/if}
 		{#if unreadable.length}
 			<Notice tone="warn" role="status">{t("이 버전에서 읽을 수 없는 확장 {n}개가 있습니다. 원본은 지우지 않고 그대로 보관합니다.", { n: unreadable.length })}</Notice>
@@ -611,22 +606,6 @@
 			</label>
 		</div>
 	</section>
-
-	<section class="set-group" aria-labelledby="extensions-updates">
-		<h3 id="extensions-updates" class="section-label">{t("업데이트")}</h3>
-		<SettingRow label={t("화면 확장 업데이트 자동 유지")} hint={t("이 기기에서 이미 켠 화면 확장(ui-components·ui-style·서버 확장 화면)이 새 권한 없이 업데이트되면 다시 묻지 않고 켜 둔 상태를 유지합니다. 이 기기에만 저장됩니다.")}>
-			<Switch checked={extensions.trustUpdates} label={t("화면 확장 업데이트 자동 유지")} onchange={setTrustUpdates} />
-		</SettingRow>
-	</section>
-
-	<!-- The same settings group as the other panes: a heading, a SettingRow and a hint line. Not folded: the switch is the way back when an extension misbehaves. -->
-	<section class="set-group trouble" aria-labelledby="extensions-trouble">
-		<h3 id="extensions-trouble" class="section-label">{t("문제 해결")}</h3>
-		<SettingRow label={t("안전 모드")} hint={t("모든 확장의 실행을 멈춥니다. 꺼도 확장이 저절로 다시 켜지지 않습니다.")}>
-			<Switch checked={extensions.safeMode} label={t("안전 모드")} disabled={tasks.busy.$safe} onchange={setSafeMode} />
-		</SettingRow>
-		<p class="hint">{t("이 화면까지 오지 못하면 주소 끝에")} <code>?extensions=off</code>{t("를 붙여 여세요.")}</p>
-	</section>
 	{/if}
 </div>
 
@@ -670,9 +649,6 @@
 	.file.disabled { color: var(--disabled-fg); cursor: default; }
 	.file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
 	.file:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-	.trouble { display: flex; flex-direction: column; gap: 8px; }
-	/* the recovery query is typed by hand: mono, on one line, never split at "?" */
-	.trouble code { font-family: var(--mono); font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
 
 
 </style>

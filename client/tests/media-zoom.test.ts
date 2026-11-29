@@ -463,4 +463,52 @@ describe("attachInlineMediaZoom", () => {
 		expect(e.defaultPrevented).toBe(false);
 		z.dispose(); // twice is fine
 	});
+
+	test("plainWheel at 1x ignores two-finger trackpad scroll without zooming or preventing default, while mouse wheel zooms and stops propagation", () => {
+		const parent = document.createElement("div");
+		const host = document.createElement("div");
+		const target = document.createElement("video");
+		host.append(target);
+		parent.append(host);
+		document.body.append(parent);
+		let parentSawWheel = 0;
+		parent.addEventListener("wheel", () => { parentSawWheel++; });
+
+		const z = attachInlineMediaZoom({
+			host,
+			target,
+			plainWheel: () => true,
+			bounds: () => ({ contentW: 400, contentH: 200, viewW: 400, viewH: 200 }),
+		});
+
+		// Small delta (two-finger trackpad scroll) at scale 1 should NOT zoom or preventDefault
+		const tp = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 0, deltaY: -12 });
+		target.dispatchEvent(tp as unknown as Event);
+		expect(z.state().scale).toBe(1);
+		expect(tp.defaultPrevented).toBe(false);
+		expect(parentSawWheel).toBe(1);
+
+		// Horizontal trackpad scroll at scale 1 should NOT zoom or preventDefault
+		const tpH = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 15, deltaY: -80 });
+		target.dispatchEvent(tpH as unknown as Event);
+		expect(z.state().scale).toBe(1);
+		expect(tpH.defaultPrevented).toBe(false);
+		expect(parentSawWheel).toBe(2);
+
+		// Mouse wheel notch in plainWheel mode zooms, prevents default, and stops propagation
+		const mw = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 0, deltaY: -100 });
+		target.dispatchEvent(mw as unknown as Event);
+		expect(z.state().scale).toBeGreaterThan(1);
+		expect(mw.defaultPrevented).toBe(true);
+		expect(parentSawWheel).toBe(2);
+
+		// Cmd+wheel (metaKey) zooms and stops propagation so parent MessageList auto-scroll stays pinned
+		const cmdW = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 0, deltaY: -100 });
+		Object.defineProperty(cmdW, "metaKey", { value: true });
+		target.dispatchEvent(cmdW as unknown as Event);
+		expect(cmdW.defaultPrevented).toBe(true);
+		expect(parentSawWheel).toBe(2);
+
+		z.dispose();
+	});
 });

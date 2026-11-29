@@ -50,7 +50,7 @@ import { parseConfiguration, type ConfigurationDocument } from "./extensions/con
 import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { K, read, remove, write } from "./persist";
 import { Preferences } from "./prefs.svelte";
-import { ServerPrefs, serverPrefKeys } from "./server-prefs.svelte";
+import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
 import { UiOverlayState, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
@@ -225,6 +225,37 @@ class AppStore {
   setEscalateMinutes(minutes: number) { this.serverPrefs.setEscalateMinutes(minutes); }
   get quietPeers() { return this.serverPrefs.quietPeers; }
   setQuietPeers(on: boolean) { this.serverPrefs.setQuietPeers(on); }
+  /** Read the cached notification policy (`quietPeers` / `escalateMinutes`) for any server (open or selected in Settings). */
+  notificationPolicy(serverId: string): NotificationPolicy {
+    return this.serverPrefs.notificationPolicyFor(serverId);
+  }
+  /** Fetch the latest server-side `notificationPolicy` for `serverId` (no-op for the open server which stays synced via `settingsSync`). */
+  async loadNotificationPolicy(serverId: string, signal?: AbortSignal): Promise<NotificationPolicy> {
+    if (serverId === this.serverId) return this.serverPrefs.notificationPolicyFor(serverId);
+    const api = this.links[serverId]?.api ?? (() => {
+      const s = this.servers.find((x) => x.id === serverId);
+      return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
+    })();
+    if (!api) return this.serverPrefs.notificationPolicyFor(serverId);
+    try {
+      const res = await api.clientSetting("notificationPolicy", signal);
+      return this.serverPrefs.applyNotificationPolicyFor(serverId, res.value);
+    } catch {
+      return this.serverPrefs.notificationPolicyFor(serverId);
+    }
+  }
+  /** Update `notificationPolicy` for `serverId` (uses `settingsSync` for the open server, direct PUT for another server). */
+  async saveNotificationPolicy(serverId: string, patch: Partial<NotificationPolicy>): Promise<NotificationPolicy> {
+    const next = this.serverPrefs.setNotificationPolicyFor(serverId, patch);
+    if (serverId === this.serverId) return next;
+    const api = this.links[serverId]?.api ?? (() => {
+      const s = this.servers.find((x) => x.id === serverId);
+      return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
+    })();
+    if (!api) return next;
+    await api.putClientSetting("notificationPolicy", next, Date.now(), notifications.id);
+    return next;
+  }
   get favModelList() { return this.serverPrefs.favModelList; }
   isFavModel(provider: string, id: string) { return this.serverPrefs.isFavModel(provider, id); }
   toggleFavModel(provider: string, id: string) { this.serverPrefs.toggleFavModel(provider, id); }

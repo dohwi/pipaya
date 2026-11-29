@@ -852,14 +852,19 @@
 		savePins();
 	}
 	function key(e: KeyboardEvent) {
-		if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest("input, textarea, button")) return;
-		const c = selected ? graph.cards.get(selected) : undefined;
+		if (e.ctrlKey || e.metaKey || e.altKey) return;
 		if (quick || detail) return; // the dialog has the keys
+		const target = e.target as HTMLElement | null;
+		// Close the legend popover on Escape even when focus sits on the legend toggle button.
+		if (e.key === "Escape" && legendOpen && !target?.closest("input, textarea")) {
+			e.preventDefault();
+			legendOpen = false;
+			return;
+		}
+		if (target?.closest("input, textarea, button")) return;
+		const c = selected ? graph.cards.get(selected) : undefined;
 		if (e.key === "Escape") {
-			if (legendOpen) {
-				e.preventDefault();
-				legendOpen = false;
-			} else if (selected) {
+			if (selected) {
 				e.preventDefault();
 				selected = null;
 			}
@@ -1260,7 +1265,7 @@
 		<div class="bar">
 			<span class="active-toggle" title={t("작업 중이거나 답을 기다리는 세션만 표시")}>
 				<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
-				<span class="at-lbl">{t("진행 중만")}</span>
+				<span class="at-lbl">{t("진행 중")}</span>
 			</span>
 			<span class="sep"></span>
 			<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}><Icon name="columns" /><span class="arrange-lbl">{t("다시 배치")}</span></button>
@@ -2013,7 +2018,10 @@
 			right: 12px;
 			bottom: 60px;
 		}
-		.at-lbl,
+		.active-toggle {
+			gap: 4px;
+			padding: 0 4px;
+		}
 		.arrange-lbl {
 			display: none;
 		}

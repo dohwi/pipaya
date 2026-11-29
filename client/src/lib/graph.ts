@@ -382,9 +382,9 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 			}
 			for (const id of [...keep]) {
 				let cur = openById.get(id)?.parentId;
-				const seen = new Set<string>([id]);
-				while (cur && openById.has(cur) && !seen.has(cur)) {
-					seen.add(cur);
+				// Stop once `cur` is already in `keep`: its ancestors are either already added or queued in `[...keep]`,
+				// keeping the total walk O(N) and cycle-safe even on deep parent chains.
+				while (cur && openById.has(cur) && !keep.has(cur)) {
 					keep.add(cur);
 					cur = openById.get(cur)?.parentId;
 				}

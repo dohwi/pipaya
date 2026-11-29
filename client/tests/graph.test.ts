@@ -401,6 +401,21 @@ describe("buildGraph", () => {
 		expect(nextRoleExpiry([srv], now - 10_000 + ROLE_GRACE_MS + 1)).toBeNull();
 	});
 
+	test("activeOnly preserves deep ancestor chains in linear time and tolerates parent cycles", () => {
+		const sessions = Array.from({ length: 300 }, (_, i) =>
+			session(`s${i}`, { model: "m1", parentId: i === 0 ? null : `s${i - 1}`, updatedAt: i }),
+		);
+		// Add a 2-node cycle on an active branch to verify cycle safety
+		sessions.push(session("cycA", { model: "m1", parentId: "cycB", updatedAt: 400 }));
+		sessions.push(session("cycB", { model: "m1", parentId: "cycA", updatedAt: 401 }));
+		const states: Record<string, "working"> = { s299: "working", cycA: "working" };
+		const g = buildGraph([server("a", sessions, { states })], { activeOnly: true });
+		expect(g.cards.has("s:a/s0")).toBe(true);
+		expect(g.cards.has("s:a/s299")).toBe(true);
+		expect(g.cards.has("s:a/cycA")).toBe(true);
+		expect(g.cards.has("s:a/cycB")).toBe(true);
+	});
+
 	test("idle subagent role groups sort by caller barycenter (meanY) while live groups stay on top", () => {
 		const g = buildGraph([server(
 			"a",

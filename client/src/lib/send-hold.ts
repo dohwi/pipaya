@@ -10,6 +10,11 @@ export function parseHoldToQueue(raw: unknown): boolean {
 	return raw === true;
 }
 
+/** Only primary-button touch or pen presses may start the long-press hold (blocks mouse clicks / right-clicks on hybrid devices). */
+export function isTouchHoldPointer(e: { pointerType?: string; button?: number }): boolean {
+	return (e.pointerType === "touch" || e.pointerType === "pen") && e.button === 0;
+}
+
 export interface SendHoldOptions {
 	/** Whether a long-press is currently permitted (coarse pointer, running, has input, online, not sending). */
 	canHold: () => boolean;

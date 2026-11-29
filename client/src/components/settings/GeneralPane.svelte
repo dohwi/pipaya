@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { app, type ThemePref } from "../../lib/store.svelte";
+	import { extensions } from "../../lib/extensions/host.svelte";
+	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
 	import { formatCombo, isMac } from "../../lib/keys";
 	import { getLangPref, languageName, languages, msg, setLangPref, systemLang, t } from "../../lib/i18n";
 	import type { ReducedMotionPref, RunningEnterMode, SendKeyMode, SessionOpenMode } from "../../lib/ux-prefs";
@@ -54,6 +56,17 @@
 			? t("작업 중 {key}를 눌렀을 때의 기본 동작입니다. 반대 동작은 {alt}(으)로 실행합니다", { key: primary, alt: queueComboLabel })
 			: t("작업 중 {key}를 눌렀을 때의 기본 동작입니다", { key: primary });
 	});
+
+	function setTrustUpdates(on: boolean) {
+		extensions.setTrustUpdates(on);
+		if (on) void ownPageUis.acceptChanged();
+		app.toast(on ? t("화면 확장 업데이트 시 켜 둔 상태를 유지합니다.") : t("화면 확장이 업데이트될 때 다시 승인을 받습니다."), "ok");
+	}
+
+	function setSafeMode(on: boolean) {
+		extensions.setSafeMode(on);
+		app.toast(on ? t("모든 확장의 실행을 중지했습니다.") : t("안전 모드를 해제했습니다. 각 확장을 직접 켜세요."), on ? "warn" : "ok");
+	}
 </script>
 
 <section class="set-group">
@@ -81,17 +94,17 @@
 </section>
 
 <section class="set-group">
-	<div class="section-label">{t("세션 열기")}</div>
-	<SettingRow label={t("@멘션 클릭")} hint={t("대화 속 @세션 태그를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭, 닫힌 대화는 항상 기록 미리 보기로 열립니다", { mod })}>
+	<div class="section-label">{t("대화 열기")}</div>
+	<SettingRow label={t("@멘션 클릭")} hint={t("대화 속 @대화 태그를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭, 닫힌 대화는 항상 기록 미리 보기로 열립니다", { mod })}>
 		<Segmented size="sm" full={false} label={t("@멘션 클릭")} value={app.prefs.mentionClick} onchange={(id) => app.prefs.setMentionClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
-	<SettingRow label={t("그래프에서 세션 클릭")} hint={t("그래프 뷰 카드나 상세 목록에서 세션을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭(키보드는 Shift+Enter)", { mod })}>
-		<Segmented size="sm" full={false} label={t("그래프에서 세션 클릭")} value={app.prefs.graphClick} onchange={(id) => app.prefs.setGraphClick(id)} options={sessionOpenOptions} />
+	<SettingRow label={t("그래프에서 대화 클릭")} hint={t("그래프 뷰 카드나 상세 목록에서 대화를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭(키보드는 Shift+Enter)", { mod })}>
+		<Segmented size="sm" full={false} label={t("그래프에서 대화 클릭")} value={app.prefs.graphClick} onchange={(id) => app.prefs.setGraphClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
 	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
 		<Segmented size="sm" full={false} label={t("완료 알림 클릭")} value={app.prefs.noticeClick} onchange={(id) => app.prefs.setNoticeClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
-	<SettingRow label={t("멘션 미리 보기 카드")} hint={t("@세션 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다")}>
+	<SettingRow label={t("멘션 미리 보기 카드")} hint={t("@대화 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다")}>
 		<Switch checked={app.prefs.mentionHover} label={t("멘션 미리 보기 카드")} onchange={(on) => app.prefs.setMentionHover(on)} />
 	</SettingRow>
 </section>
@@ -119,6 +132,16 @@
 </section>
 <section class="set-group"><FooterSettings /></section>
 <section class="set-group"><TerminalSettings /></section>
+<section class="set-group">
+	<div class="section-label">{t("확장")}</div>
+	<SettingRow label={t("화면 확장 업데이트 자동 유지")} hint={t("이미 켠 화면 확장(ui-components·ui-style·서버 확장 화면)이 새 권한 없이 업데이트되면 다시 묻지 않고 켜 둔 상태를 유지합니다.")}>
+		<Switch checked={extensions.trustUpdates} label={t("화면 확장 업데이트 자동 유지")} onchange={setTrustUpdates} />
+	</SettingRow>
+	<SettingRow label={t("안전 모드")} hint={t("모든 확장의 실행을 멈춥니다. 꺼도 확장이 저절로 다시 켜지지 않습니다.")}>
+		<Switch checked={extensions.safeMode} label={t("안전 모드")} onchange={setSafeMode} />
+	</SettingRow>
+	<p class="hint ext-safe-hint">{t("이 화면까지 오지 못하면 주소 끝에")} <code>?extensions=off</code>{t("를 붙여 여세요.")}</p>
+</section>
 <section class="set-group"><UpdateSettings /></section>
 
 
@@ -167,5 +190,16 @@
 	}
 	section > :global(.head) {
 		justify-content: space-between;
+	}
+	.ext-safe-hint {
+		margin: 0;
+		line-height: 20px;
+	}
+	/* the recovery query is typed by hand: mono, on one line, never split at "?" */
+	.ext-safe-hint code {
+		font-family: var(--mono);
+		font-size: var(--fs-xs);
+		color: var(--text-dim);
+		white-space: nowrap;
 	}
 </style>

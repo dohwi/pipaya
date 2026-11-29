@@ -21,6 +21,11 @@ const modelKey = (provider: string, id: string) => `${provider}\u0000${id}`;
 /** Every localStorage key this class keeps for a server (the store clears them when the server is removed). */
 export const serverPrefKeys = (serverId: string): string[] => [`${K.favModels}.${serverId}`, `${K.favDirs}.${serverId}`, `${K.favSkills}.${serverId}`, `${K.escalate}.${serverId}`, `${K.quietPeers}.${serverId}`];
 
+export interface NotificationPolicy {
+  escalateMinutes: number;
+  quietPeers: boolean;
+}
+
 export class ServerPrefs {
   /** Starred models of the open server: `<provider>\u0000<modelId>`. */
   favModels = $state<string[]>([]);
@@ -112,6 +117,51 @@ export class ServerPrefs {
     this.quietPeers = on;
     if (this.serverId) write(`${K.quietPeers}.${this.serverId}`, on);
     this.changed("notificationPolicy");
+  }
+
+  /** Read the cached notification policy for any server (open or background). */
+  notificationPolicyFor(serverId: string): NotificationPolicy {
+    if (serverId === this.serverId) {
+      return { escalateMinutes: this.escalateMinutes, quietPeers: this.quietPeers };
+    }
+    const v = read<unknown>(`${K.escalate}.${serverId}`, null);
+    return {
+      escalateMinutes: isChoice(v) ? v : DEFAULT_ESCALATE,
+      quietPeers: read<unknown>(`${K.quietPeers}.${serverId}`, null) !== false,
+    };
+  }
+
+  /** Apply a server-side `notificationPolicy` payload for any server (updating live state if it is currently open). */
+  applyNotificationPolicyFor(serverId: string, raw: unknown): NotificationPolicy {
+    const { escalateMinutes: m, quietPeers: q } = (raw ?? {}) as { escalateMinutes?: unknown; quietPeers?: unknown };
+    if (isChoice(m)) {
+      write(`${K.escalate}.${serverId}`, m);
+      if (serverId === this.serverId) this.escalateMinutes = m;
+    }
+    if (typeof q === "boolean") {
+      write(`${K.quietPeers}.${serverId}`, q);
+      if (serverId === this.serverId) this.quietPeers = q;
+    }
+    return this.notificationPolicyFor(serverId);
+  }
+
+  /**
+   * Update the notification policy for `serverId`. For the open server this goes through the normal reactive
+   * setters (and `ServerSettingsSync`); for another server it updates the per-server local cache directly.
+   */
+  setNotificationPolicyFor(serverId: string, patch: Partial<NotificationPolicy>): NotificationPolicy {
+    if (serverId === this.serverId) {
+      if (patch.escalateMinutes !== undefined) this.setEscalateMinutes(patch.escalateMinutes);
+      if (patch.quietPeers !== undefined) this.setQuietPeers(patch.quietPeers);
+      return this.notificationPolicyFor(serverId);
+    }
+    if (patch.escalateMinutes !== undefined && isChoice(patch.escalateMinutes)) {
+      write(`${K.escalate}.${serverId}`, patch.escalateMinutes);
+    }
+    if (typeof patch.quietPeers === "boolean") {
+      write(`${K.quietPeers}.${serverId}`, patch.quietPeers);
+    }
+    return this.notificationPolicyFor(serverId);
   }
 
   /** How each shared key reads from and writes to this browser, for `ServerSettingsSync`. */

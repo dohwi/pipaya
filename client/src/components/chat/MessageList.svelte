@@ -156,8 +156,9 @@
 	// onScroll unpins. Otherwise onScroll would pin the view back to the bottom on every such event (a flicker).
 	let lastWheelUp = 0;
 	const onWheel = (e: WheelEvent) => {
-		if (hold && !e.ctrlKey) endHold();
-		if (e.ctrlKey || e.deltaY >= 0 || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+		if (e.defaultPrevented) return;
+		if (hold && !e.ctrlKey && !e.metaKey) endHold();
+		if (e.ctrlKey || e.metaKey || e.deltaY >= 0 || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
 		if (e.deltaY > -2) lastWheelUp = performance.now();
 		else release();
 	};
