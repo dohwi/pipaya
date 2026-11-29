@@ -449,6 +449,24 @@ describe("composer editor-dom", () => {
 		expect(readEditorText(root)).toBe("a\nb");
 		setCaret(root.childNodes[1]!, 1);
 		expect(getEditorSelection(root)).toEqual({ start: 3, end: 3 });
+
+		// Token chip directly after a block wrapper includes the implicit newline in both boundary & interior offsets
+		root.innerHTML = '<div>a</div><span data-token="@D1" contenteditable="false">@D1</span>';
+		const chip = root.childNodes[1] as HTMLElement;
+		expect(readEditorText(root)).toBe("a\n@D1");
+		expect(tokenBoundaryOffset(root, chip, "before")).toBe(2);
+		expect(tokenBoundaryOffset(root, chip, "after")).toBe(5);
+		setCaret(chip, 0);
+		expect(getEditorSelection(root)).toEqual({ start: 2, end: 2 });
+		setCaret(chip.firstChild!, 1);
+		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
+
+		// Round-trip keeps caret at 5 (after @D1)
+		const chipSaved = getEditorSelection(root)!;
+		renderEditorDom(root, tokenizeComposer(readEditorText(root), known));
+		setEditorSelection(root, chipSaved.start, chipSaved.end);
+		expect(readEditorText(root)).toBe("a\n@D1");
+		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
 	});
 
 	test("scrollCaretIntoView measures first/last line of tall multi-line block wrappers without oscillating", () => {
@@ -572,6 +590,26 @@ describe("composer editor-dom", () => {
 		hostScrollCalls = 0;
 		vvState = { height: 444, offsetTop: 400, scale: 1 }; // visible [400..844]
 		scrollCaretIntoView(root, "a\nb\nc".length);
+		expect(hostScrollCalls).toBe(0);
+
+		// Case E: focused empty childless root at (root, 0) occluded by keyboard -> derives first line & pans host
+		hostScrollCalls = 0;
+		renderEditorDom(root, []);
+		expect(root.childNodes.length).toBe(0);
+		const sel = win.document.getSelection()!;
+		const rEmpty = win.document.createRange();
+		rEmpty.setStart(root, 0);
+		rEmpty.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(rEmpty);
+		vvState = { height: 500, offsetTop: 0, scale: 1 }; // keyboard top at 500; empty root sits at 700..740
+		scrollCaretIntoView(root);
+		expect(hostScrollCalls).toBe(1);
+
+		// Once visualViewport pans to cover [400..900], empty root is visible -> no-op
+		hostScrollCalls = 0;
+		vvState = { height: 500, offsetTop: 400, scale: 1 };
+		scrollCaretIntoView(root);
 		expect(hostScrollCalls).toBe(0);
 	});
 });

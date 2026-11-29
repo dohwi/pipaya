@@ -106,13 +106,19 @@ function nodeTextLength(node: Node, parent: Node, siblingIndex: number, siblingC
 	return 0;
 }
 
+/** Plain-text start offset of `parent.childNodes[idx]`, including any implicit line break before it. */
+function childStartOffset(root: HTMLElement, parent: Node, idx: number): number {
+	return pointToOffset(root, parent, idx) + (needsLineBreakBefore(parent.childNodes, idx) ? 1 : 0);
+}
+
 /** Convert a DOM `(container, offset)` point inside `root` into a plain-text character offset. */
 function pointToOffset(root: HTMLElement, targetNode: Node, targetOffset: number): number {
 	// If the point landed inside an atomic token chip, snap to its start or end.
 	let cur: Node | null = targetNode;
 	while (cur && cur !== root) {
 		if (isTokenEl(cur)) {
-			const before = pointToOffset(root, cur.parentNode!, Array.prototype.indexOf.call(cur.parentNode!.childNodes, cur));
+			const parent = cur.parentNode!;
+			const before = childStartOffset(root, parent, Array.prototype.indexOf.call(parent.childNodes, cur));
 			return targetOffset === 0 && targetNode === cur ? before : before + (cur.dataset.token ?? "").length;
 		}
 		cur = cur.parentNode;
@@ -235,9 +241,11 @@ export function setEditorSelection(root: HTMLElement, start: number, end = start
 
 /** Plain-text offset right before or right after a rendered token chip inside `root`. */
 export function tokenBoundaryOffset(root: HTMLElement, chip: HTMLElement, side: "before" | "after"): number {
-	const idx = Array.prototype.indexOf.call(root.childNodes, chip);
+	const parent = chip.parentNode;
+	if (!parent || !root.contains(parent)) return readEditorText(root).length;
+	const idx = Array.prototype.indexOf.call(parent.childNodes, chip);
 	if (idx < 0) return readEditorText(root).length;
-	const before = pointToOffset(root, root, idx);
+	const before = childStartOffset(root, parent, idx);
 	return side === "before" ? before : before + (chip.dataset.token ?? "").length;
 }
 
@@ -611,6 +619,10 @@ function measureCaretBounds(
 		const hit = measureTextCaret(doc, node as Text, offset);
 		if (hit) return hit;
 		const parent = node.parentElement;
+		if (parent === root && root.childNodes.length === 1 && (node.nodeValue ?? "").length === 0) {
+			const top = contentOriginTop + (padTop - root.scrollTop) * scale;
+			return { top, bottom: top + scaledLine, height: scaledLine };
+		}
 		const pBox = parent && parent !== root ? rectToBounds(parent.getBoundingClientRect()) : null;
 		return pBox ? sliceEdgeLine(pBox, offset === 0 ? "start" : "end", scaledLine) : null;
 	}
@@ -707,6 +719,10 @@ function measureCaretBounds(
 	if (el !== root) {
 		const wrapHit = rectToBounds(el.getBoundingClientRect());
 		return wrapHit ? sliceEdgeLine(wrapHit, clamped === 0 ? "start" : "end", scaledLine) : null;
+	}
+	if (kids.length === 0) {
+		const top = contentOriginTop + (padTop - root.scrollTop) * scale;
+		return { top, bottom: top + scaledLine, height: scaledLine };
 	}
 	return null;
 }

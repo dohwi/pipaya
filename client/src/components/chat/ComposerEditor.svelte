@@ -123,15 +123,21 @@
 		}
 		const vv = window.visualViewport;
 		let prevVvH = vv?.height ?? 0;
+		let vvShrunk = false;
 		const syncVvCap = () => {
-			if (!vv) return;
+			if (!vv) return false;
 			const scale = vv.scale ?? 1;
-			if (scale <= 1.01 && vv.height > 0 && vv.height < window.innerHeight - 1) {
+			const shrunk = scale <= 1.01 && vv.height > 0 && vv.height < window.innerHeight - 1;
+			if (shrunk) {
 				const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
 				target.style.setProperty("--editor-vh", `${Math.round(vv.height / zoom)}px`);
 			} else {
 				target.style.removeProperty("--editor-vh");
+				// iOS Safari can leave window.scrollY panned after scrollIntoView once the soft keyboard dismisses.
+				if (vvShrunk && scale <= 1.01 && window.scrollY > 0) window.scrollTo(0, 0);
 			}
+			vvShrunk = shrunk;
+			return shrunk;
 		};
 		syncVvCap();
 		const onVvResize = () => {
@@ -363,7 +369,7 @@
 		font-size: var(--fs-lg);
 		line-height: 24px; /* whole-pixel line box matching UserMessage .txt so 20px .tok chips sit identically */
 		min-height: 40px; /* 12px top + 24px line + 4px bottom */
-		/* Phone keyboard-open cap: 36% of viewport leaves room for the message list; 96px floor (~3.5 lines) hints scrollability. */
+		/* Phone keyboard-open cap: 36% of viewport leaves room for the message list; 96px floor (~3⅓ lines: 12 + 80 + 4) hints scrollability. */
 		max-height: min(220px, max(96px, calc(var(--editor-vh, var(--dvh)) * 0.36)));
 		overflow-x: hidden;
 		overflow-y: auto;
