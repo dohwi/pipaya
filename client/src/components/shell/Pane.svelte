@@ -376,23 +376,6 @@
 			animation: none !important;
 		}
 	}
-	.ti {
-		display: inline-block;
-	}
-	/* A title longer than the bar scrolls through while the pane is selected, so the whole text can be read. */
-	@media (prefers-reduced-motion: no-preference) {
-		.focused .t:global(.over) {
-			text-overflow: clip;
-		}
-		.focused .t:global(.over) .ti {
-			animation: title-scroll var(--dur, 8s) ease-in-out infinite;
-		}
-	}
-	@keyframes title-scroll {
-		0%, 15% { transform: translateX(0); }
-		70%, 85% { transform: translateX(var(--shift)); }
-		100% { transform: translateX(0); }
-	}
 	.x {
 		flex: none;
 		display: grid;

@@ -18,6 +18,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (restrained 120-180ms ease-out, transform / opacity)
+  token     `var(--name)` without a fallback whose custom property is never defined anywhere in `client/src` (typos silently resolve to invalid/0)
   chip      markup `class="chip …"`: a hand-made state pill (use Badge; a toggle is a Switch, one-of-N a Segmented).
             Allowed when the element carries `data-lint-ok` or the line holds a <!-- comment --> saying why
 Exit code 1 when something is flagged.
@@ -60,6 +61,21 @@ CHIP = re.compile(r'class="(?:[^"]*\s)?chip(?:\s[^"]*)?"')
 # the model button's level / speed labels: part of a control (they size with the trigger and shrink in a narrow pane), not a state badge
 CHIP_OK = {"client/src/components/models/ModelField.svelte"}
 TINT = re.compile(r"^(background(-color|-image)?|color|border(-\w+)?-color|box-shadow|text-decoration(-\w+)?|outline(-color)?|filter|stroke|fill|--[\w-]+)$")
+VAR_USE = re.compile(r"var\(\s*(--[a-zA-Z0-9_-]+)\s*(,)?")
+
+
+def collect_defined_tokens() -> set[str]:
+    """Every CSS custom property defined in client/src styles, Svelte `style:--x=`, or TS `setProperty('--x', …)`."""
+    defined: set[str] = set()
+    for p in list(SRC.rglob("*.css")) + list(SRC.rglob("*.svelte")) + list(SRC.rglob("*.ts")):
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        for m in re.finditer(r"(--[a-zA-Z0-9_-]+)\s*:", txt):
+            defined.add(m.group(1))
+        for m in re.finditer(r"setProperty\(\s*['\"](--[a-zA-Z0-9_-]+)['\"]", txt):
+            defined.add(m.group(1))
+        for m in re.finditer(r"style:(--[a-zA-Z0-9_-]+)=", txt):
+            defined.add(m.group(1))
+    return defined
 
 
 def bare_hovers(css: str):
@@ -115,6 +131,7 @@ def on_scale(v: float) -> bool:
 def main():
     show_all = "--all" in sys.argv
     files = sorted(SRC.rglob("*.svelte")) + [SRC / "app.css"]
+    defined_tokens = collect_defined_tokens()
     hits, allowed = [], []
     for f in files:
         has_pin = "pinmark" in f.read_text(encoding="utf-8").lower()
@@ -145,6 +162,10 @@ def main():
                     if abs(int(m.group(1))) > 9:
                         (allowed if ok else hits).append((where, "z-index", line.strip()))
             nc = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
+            for i, line in enumerate(nc.split("\n")):
+                for m in VAR_USE.finditer(line):
+                    if not m.group(2) and m.group(1) not in defined_tokens:
+                        (allowed if commented(lines, i) else hits).append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "token", f"undefined var({m.group(1)})"))
             for m in re.finditer(r"(?<![-\w])box-shadow\s*:([^;{}]+);", nc):
                 i = nc[: m.start()].count("\n")
                 if any(GLOW.search(x) for x in layers(" ".join(m.group(1).split()))):
