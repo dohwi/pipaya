@@ -135,6 +135,13 @@
 	);
 	function pick(h: Hit) {
 		if (h.target.keyFilter !== undefined) keyFilter = h.target.keyFilter;
+		if (h.target.tab === "info") {
+			infoSub = h.target.sub === "devices" ? "devices" : "info";
+		} else if (h.target.tab === "tools") {
+			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
+		} else if (h.target.tab === "sessions") {
+			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
+		}
 		go(h.target.tab);
 		step = "detail";
 		query = "";

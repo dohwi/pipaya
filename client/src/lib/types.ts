@@ -930,4 +930,5 @@ export interface RewindResult {
 	failed: { path: string; reason: string }[];
 	truncatedFromSeq: number | null;
 	rewindId: string | null;
+	historyRevision?: number;
 }

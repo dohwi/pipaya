@@ -63,9 +63,16 @@
 		app.toast(on ? t("화면 확장 업데이트 시 켜 둔 상태를 유지합니다.") : t("화면 확장이 업데이트될 때 다시 승인을 받습니다."), "ok");
 	}
 
+	let safeModeBusy = $state(false);
 	function setSafeMode(on: boolean) {
-		extensions.setSafeMode(on);
-		app.toast(on ? t("모든 확장의 실행을 중지했습니다.") : t("안전 모드를 해제했습니다. 각 확장을 직접 켜세요."), on ? "warn" : "ok");
+		if (safeModeBusy || on === extensions.safeMode) return;
+		safeModeBusy = true;
+		try {
+			extensions.setSafeMode(on);
+			app.toast(on ? t("모든 확장의 실행을 중지했습니다.") : t("안전 모드를 해제했습니다. 각 확장을 직접 켜세요."), on ? "warn" : "ok");
+		} finally {
+			safeModeBusy = false;
+		}
 	}
 </script>
 
@@ -138,7 +145,7 @@
 		<Switch checked={extensions.trustUpdates} label={t("화면 확장 업데이트 자동 유지")} onchange={setTrustUpdates} />
 	</SettingRow>
 	<SettingRow label={t("안전 모드")} hint={t("모든 확장의 실행을 멈춥니다. 꺼도 확장이 저절로 다시 켜지지 않습니다.")}>
-		<Switch checked={extensions.safeMode} label={t("안전 모드")} onchange={setSafeMode} />
+		<Switch checked={extensions.safeMode} label={t("안전 모드")} disabled={safeModeBusy} onchange={setSafeMode} />
 	</SettingRow>
 	<p class="hint ext-safe-hint">{t("이 화면까지 오지 못하면 주소 끝에")} <code>?extensions=off</code>{t("를 붙여 여세요.")}</p>
 </section>

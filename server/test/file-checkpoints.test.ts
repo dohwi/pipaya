@@ -958,4 +958,156 @@ describe("FileCheckpoints HTTP routes", () => {
 		});
 		expect(rewindAfter.statusCode).toBe(200);
 	});
+
+	test("TOCTOU on alreadyClean entries (restore & delete) is caught inside withPathLock", async () => {
+		// Case 1: restore entry is alreadyClean at plan time, then externally edited before lock is acquired.
+		{
+			const { ws, session, ckpt } = makeFixture();
+			const file = join(ws, "clean-restore.txt");
+			writeFileSync(file, "v1", "utf8");
+			const t = makeTools(ws, ckpt, session.id, () => 1);
+			await t.write("clean-restore.txt", "v2");
+			// Revert disk to v1 so plan marks alreadyClean = true
+			writeFileSync(file, "v1", "utf8");
+
+			let releaseLock!: () => void;
+			const lockHeld = new Promise<void>((r) => { releaseLock = r; });
+			let lockAcquired!: () => void;
+			const acquired = new Promise<void>((r) => { lockAcquired = r; });
+			const lockPromise = withPathLock(file, async () => {
+				lockAcquired();
+				await lockHeld;
+			});
+			await acquired;
+
+			const rewindPromise = ckpt.rewind(session.id, 1, ws, { force: false });
+			await new Promise((r) => setTimeout(r, 30));
+			writeFileSync(file, "external-concurrent-edit", "utf8");
+			releaseLock();
+			await lockPromise;
+
+			const res = await rewindPromise;
+			expect(res.applied).toBe(false);
+			expect(res.conflicts).toContain("clean-restore.txt");
+			expect(readFileSync(file, "utf8")).toBe("external-concurrent-edit");
+		}
+
+		// Case 2: delete entry is alreadyClean (file missing at plan time), then another session creates it before lock is acquired.
+		{
+			const { ws, session, ckpt } = makeFixture();
+			const file = join(ws, "clean-delete.txt");
+			const t = makeTools(ws, ckpt, session.id, () => 1);
+			await t.write("clean-delete.txt", "created-by-agent");
+			// Remove disk file so plan marks alreadyClean = true for delete action
+			rmSync(file);
+
+			let releaseLock!: () => void;
+			const lockHeld = new Promise<void>((r) => { releaseLock = r; });
+			let lockAcquired!: () => void;
+			const acquired = new Promise<void>((r) => { lockAcquired = r; });
+			const lockPromise = withPathLock(file, async () => {
+				lockAcquired();
+				await lockHeld;
+			});
+			await acquired;
+
+			const rewindPromise = ckpt.rewind(session.id, 1, ws, { force: false });
+			await new Promise((r) => setTimeout(r, 30));
+			writeFileSync(file, "created-by-other-session", "utf8");
+			releaseLock();
+			await lockPromise;
+
+			const res = await rewindPromise;
+			expect(res.applied).toBe(false);
+			expect(res.conflicts).toContain("clean-delete.txt");
+			expect(readFileSync(file, "utf8")).toBe("created-by-other-session");
+		}
+	});
+
+	test("rewind preview returns historyRevision and CAS rejects stale expectedHistoryRevision with 409", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "cas-test", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "turn 0", timestamp: 1000 });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "reply 0" }], stopReason: "stop", timestamp: 1001 } as never);
+		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2 old", timestamp: 2000 });
+		store.appendMessage(sessionId, 3, { role: "assistant", content: [{ type: "text", text: "reply 2 old" }], stopReason: "stop", timestamp: 2001 } as never);
+
+		// Device A and Device B both preview turnSeq 2 at historyRevision 0.
+		const previewA = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 2, dryRun: true },
+		});
+		expect(previewA.statusCode).toBe(200);
+		const rev0 = previewA.json().historyRevision as number;
+		expect(rev0).toBe(0);
+
+		// Device A confirms files_and_chat rewind with expectedHistoryRevision = 0 -> succeeds and bumps revision to 1.
+		const execA = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 2, mode: "files_and_chat", expectedHistoryRevision: rev0 },
+		});
+		expect(execA.statusCode).toBe(200);
+		expect(execA.json().applied).toBe(true);
+		expect(execA.json().historyRevision).toBe(1);
+
+		// A new turn reuses seq 2.
+		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2 new", timestamp: 3000 });
+
+		// Device B confirms its stale modal with expectedHistoryRevision = 0 -> MUST fail with 409 and preserve the new turn!
+		const execB = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 2, mode: "files_and_chat", expectedHistoryRevision: rev0 },
+		});
+		expect(execB.statusCode).toBe(409);
+		expect(store.messageRoleAt(sessionId, 2)).toBe("user");
+
+		// Legacy client omitting expectedHistoryRevision remains backwards-compatible.
+		const legacyExec = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 2, mode: "files_and_chat" },
+		});
+		expect(legacyExec.statusCode).toBe(200);
+		expect(legacyExec.json().historyRevision).toBe(2);
+	});
+
+	test("isSensitiveRelPath allows secret*.ts source files while blocking secret data files and NTFS bypasses", () => {
+		// Source files must NOT be false-positived
+		expect(isSensitiveRelPath("src/secrets.ts")).toBe(false);
+		expect(isSensitiveRelPath("src/secret.service.ts")).toBe(false);
+		expect(isSensitiveRelPath("server/test/secrets.test.ts")).toBe(false);
+
+		// Secret data files must be blocked
+		expect(isSensitiveRelPath("config/secrets.json")).toBe(true);
+		expect(isSensitiveRelPath("config/secret.yaml")).toBe(true);
+		expect(isSensitiveRelPath("deploy/.secrets.env")).toBe(true);
+		expect(isSensitiveRelPath("secret.txt")).toBe(true);
+		expect(isSensitiveRelPath("secrets.toml")).toBe(true);
+		expect(isSensitiveRelPath("secret.ini")).toBe(true);
+		expect(isSensitiveRelPath("secrets.conf")).toBe(true);
+		expect(isSensitiveRelPath("secret.cfg")).toBe(true);
+
+		// Windows/NTFS trailing dots, spaces, and ADS streams must be blocked
+		expect(isSensitiveRelPath(".env.")).toBe(true);
+		expect(isSensitiveRelPath(".env ")).toBe(true);
+		expect(isSensitiveRelPath(".env::$DATA")).toBe(true);
+		expect(isSensitiveRelPath(".git./config")).toBe(true);
+		expect(isSensitiveRelPath(".ssh /id_rsa")).toBe(true);
+		expect(isSensitiveRelPath("secrets.json::$DATA")).toBe(true);
+		expect(isSensitiveRelPath("server.key.")).toBe(true);
+	});
 });

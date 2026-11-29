@@ -249,6 +249,12 @@ const SENSITIVE_EXACT_NAMES = new Set([
 	"id_dsa",
 ]);
 const SENSITIVE_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"];
+const SECRET_DATA_EXTENSIONS = [".json", ".yml", ".yaml", ".env", ".txt", ".toml", ".ini", ".conf", ".cfg", ".pem", ".key"];
+
+function normalizePathSegment(seg: string): string {
+	// Strip NTFS Alternate Data Streams (`file:$DATA`) and trailing dots/spaces that Windows normalizes away.
+	return seg.split(":")[0]!.replace(/[. ]+$/, "").toLowerCase();
+}
 
 /**
  * Return true if `normRel` (forward-slash normalized workspace-relative path) matches a sensitive
@@ -258,12 +264,18 @@ export function isSensitiveRelPath(normRel: string): boolean {
 	const segments = normRel.split("/").filter(Boolean);
 	if (segments.length === 0) return false;
 	for (const seg of segments) {
-		if (SENSITIVE_DIRS.has(seg.toLowerCase())) return true;
+		if (SENSITIVE_DIRS.has(normalizePathSegment(seg))) return true;
 	}
-	const base = segments[segments.length - 1]!.toLowerCase();
+	const base = normalizePathSegment(segments[segments.length - 1]!);
+	if (!base) return false;
 	if (SENSITIVE_EXACT_NAMES.has(base)) return true;
 	if (base.startsWith(".env.")) return true;
-	if (base.startsWith("secrets.") || base.startsWith(".secrets.") || base.startsWith("secret.")) return true;
+	if (
+		(base.startsWith("secrets.") || base.startsWith(".secrets.") || base.startsWith("secret.")) &&
+		SECRET_DATA_EXTENSIONS.some((ext) => base.endsWith(ext))
+	) {
+		return true;
+	}
 	if (base.endsWith("-credentials.json") || base.endsWith("_credentials.json")) return true;
 	if (!base.endsWith(".pub") && /^(id_rsa|id_ed25519|id_ecdsa|id_dsa)\./.test(base)) return true;
 	for (const ext of SENSITIVE_EXTENSIONS) {
@@ -333,8 +345,15 @@ export function validateWorkspacePath(
 	if (escapesRoot(rootReal, resolvedReal)) {
 		return { ok: false, reason: "symlink_escape", relPath: normRel, canonicalPath: resolvedReal };
 	}
+	const resolvedNormRel = normalizeRelPath(relative(rootReal, resolvedReal));
+	if (!resolvedNormRel || resolvedNormRel === ".") {
+		return { ok: false, reason: "outside_workspace", relPath: normRel, canonicalPath: resolvedReal };
+	}
+	if (isSensitiveRelPath(resolvedNormRel)) {
+		return { ok: false, reason: "sensitive_path", relPath: resolvedNormRel, canonicalPath: resolvedReal };
+	}
 
-	return { ok: true, canonicalPath: resolvedReal, relPath: normRel };
+	return { ok: true, canonicalPath: resolvedReal, relPath: resolvedNormRel };
 }
 
 async function safeRestoreFile(workspaceRoot: string, targetPath: string, content: Uint8Array, mode: number | null): Promise<void> {
@@ -946,7 +965,6 @@ export class FileCheckpoints {
 		let abortedOnConflict = false;
 
 		const verifyNoToctouConflict = async (entry: PlanEntry, canonicalPath: string): Promise<"ok" | "clean" | "conflict" | { failed: string }> => {
-			if (force) return "ok";
 			const cur = await hashFileNoFollow(canonicalPath);
 			if (cur.status === "symlink") return { failed: "symlink_escape" };
 			if (cur.status === "not_a_file") return { failed: "not_a_file" };
@@ -957,6 +975,7 @@ export class FileCheckpoints {
 				(entry.item.action === "restore" && curExists && curHash === entry.first.before_hash) ||
 				(entry.item.action === "delete" && !curExists);
 			if (nowClean) return "clean";
+			if (force) return "ok";
 			if (curExists !== entry.plannedDiskExists || curHash !== entry.plannedDiskHash) {
 				entry.item.conflict = true;
 				entry.item.conflictReason = !curExists ? "deleted" : "modified";
@@ -977,80 +996,76 @@ export class FileCheckpoints {
 			}
 
 			if (entry.item.action === "restore") {
-				if (!entry.alreadyClean) {
-					const content = entry.first.before_content ?? new Uint8Array(0);
-					const status = await withPathLock<"ok" | "conflict" | "failed">(entry.targetPath, async () => {
-						const recheck = validateWorkspacePath(workspaceRoot, entry.targetPath);
-						if (!recheck.ok) {
-							failed.push({ path: entry.item.path, reason: recheck.reason });
-							return "failed";
-						}
-						const toctou = await verifyNoToctouConflict(entry, recheck.canonicalPath);
-						if (toctou === "conflict") return "conflict";
-						if (typeof toctou === "object") {
-							failed.push({ path: entry.item.path, reason: toctou.failed });
-							return "failed";
-						}
-						if (toctou === "clean") return "ok";
-						try {
-							await safeRestoreFile(workspaceRoot, recheck.canonicalPath, content, entry.first.before_mode);
-							touchedPaths.push(recheck.canonicalPath);
-							return "ok";
-						} catch {
-							failed.push({ path: entry.item.path, reason: "write_error" });
-							return "failed";
-						}
-					});
-					if (status === "conflict") {
-						abortedOnConflict = true;
-						if (restored.length > 0 || deleted.length > 0 || failed.length > 0) {
-							failed.push({ path: entry.item.path, reason: "conflict" });
-						}
-						break;
+				const content = entry.first.before_content ?? new Uint8Array(0);
+				const status = await withPathLock<"ok" | "conflict" | "failed">(entry.targetPath, async () => {
+					const recheck = validateWorkspacePath(workspaceRoot, entry.targetPath);
+					if (!recheck.ok) {
+						failed.push({ path: entry.item.path, reason: recheck.reason });
+						return "failed";
 					}
-					if (status === "failed") continue;
+					const toctou = await verifyNoToctouConflict(entry, recheck.canonicalPath);
+					if (toctou === "conflict") return "conflict";
+					if (typeof toctou === "object") {
+						failed.push({ path: entry.item.path, reason: toctou.failed });
+						return "failed";
+					}
+					if (toctou === "clean") return "ok";
+					try {
+						await safeRestoreFile(workspaceRoot, recheck.canonicalPath, content, entry.first.before_mode);
+						touchedPaths.push(recheck.canonicalPath);
+						return "ok";
+					} catch {
+						failed.push({ path: entry.item.path, reason: "write_error" });
+						return "failed";
+					}
+				});
+				if (status === "conflict") {
+					abortedOnConflict = true;
+					if (restored.length > 0 || deleted.length > 0 || failed.length > 0) {
+						failed.push({ path: entry.item.path, reason: "conflict" });
+					}
+					break;
 				}
+				if (status === "failed") continue;
 				restored.push(entry.item.path);
 				succeededPaths.push(entry.first.path);
 			} else if (entry.item.action === "delete") {
-				if (!entry.alreadyClean) {
-					const status = await withPathLock<"ok" | "conflict" | "failed">(entry.targetPath, async () => {
-						const recheck = validateWorkspacePath(workspaceRoot, entry.targetPath);
-						if (!recheck.ok) {
-							failed.push({ path: entry.item.path, reason: recheck.reason });
-							return "failed";
-						}
-						const toctou = await verifyNoToctouConflict(entry, recheck.canonicalPath);
-						if (toctou === "conflict") return "conflict";
-						if (typeof toctou === "object") {
-							failed.push({ path: entry.item.path, reason: toctou.failed });
-							return "failed";
-						}
-						if (toctou === "clean") return "ok";
-						try {
-							const st = await lstat(recheck.canonicalPath);
-							if (st.isSymbolicLink() || !st.isFile()) {
-								failed.push({ path: entry.item.path, reason: st.isSymbolicLink() ? "symlink_escape" : "not_a_file" });
-								return "failed";
-							}
-							await unlink(recheck.canonicalPath);
-							touchedPaths.push(recheck.canonicalPath);
-							return "ok";
-						} catch (err) {
-							if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "ok";
-							failed.push({ path: entry.item.path, reason: "write_error" });
-							return "failed";
-						}
-					});
-					if (status === "conflict") {
-						abortedOnConflict = true;
-						if (restored.length > 0 || deleted.length > 0 || failed.length > 0) {
-							failed.push({ path: entry.item.path, reason: "conflict" });
-						}
-						break;
+				const status = await withPathLock<"ok" | "conflict" | "failed">(entry.targetPath, async () => {
+					const recheck = validateWorkspacePath(workspaceRoot, entry.targetPath);
+					if (!recheck.ok) {
+						failed.push({ path: entry.item.path, reason: recheck.reason });
+						return "failed";
 					}
-					if (status === "failed") continue;
+					const toctou = await verifyNoToctouConflict(entry, recheck.canonicalPath);
+					if (toctou === "conflict") return "conflict";
+					if (typeof toctou === "object") {
+						failed.push({ path: entry.item.path, reason: toctou.failed });
+						return "failed";
+					}
+					if (toctou === "clean") return "ok";
+					try {
+						const st = await lstat(recheck.canonicalPath);
+						if (st.isSymbolicLink() || !st.isFile()) {
+							failed.push({ path: entry.item.path, reason: st.isSymbolicLink() ? "symlink_escape" : "not_a_file" });
+							return "failed";
+						}
+						await unlink(recheck.canonicalPath);
+						touchedPaths.push(recheck.canonicalPath);
+						return "ok";
+					} catch (err) {
+						if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "ok";
+						failed.push({ path: entry.item.path, reason: "write_error" });
+						return "failed";
+					}
+				});
+				if (status === "conflict") {
+					abortedOnConflict = true;
+					if (restored.length > 0 || deleted.length > 0 || failed.length > 0) {
+						failed.push({ path: entry.item.path, reason: "conflict" });
+					}
+					break;
 				}
+				if (status === "failed") continue;
 				deleted.push(entry.item.path);
 				succeededPaths.push(entry.first.path);
 			}

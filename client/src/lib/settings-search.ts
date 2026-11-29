@@ -140,6 +140,7 @@ export function toolLabel(name: string): string {
 		case "grep": return t("내용 검색 (grep)");
 		case "glob": return t("파일 경로 검색 (glob)");
 		case "bash": return t("셸 명령 실행 (bash)");
+		case "bash_job": return t("백그라운드 셸 작업 관리 (bash_job)");
 		case "ask_user": return t("사용자에게 질문하고 답을 기다림 (ask_user)");
 		case "peer": return t("다른 대화와 소통·관리: 메시지·읽기·목록·생성·중지·답변·그룹 (peer)");
 		case "delegate": return t("일회성 서브에이전트에게 작업 위임 (delegate)");

@@ -18,8 +18,8 @@ export const IDLE_EVICT_MS = 30 * 60_000;
 
 /** A follow-up the server keeps itself: a command (the model never sees it), or a message queued behind one. */
 export type Deferred =
-	| { kind: "compact"; text: string; instructions?: string }
-	| { kind: "message"; text: string; message: AgentMessage; origin: RunOrigin };
+	| { kind: "compact"; text: string; instructions?: string; reqKey?: string }
+	| { kind: "message"; text: string; message: AgentMessage; origin: RunOrigin; onStart?: () => void; reqKey?: string };
 
 export type PromptMode = "prompt" | "steer" | "follow_up";
 /**

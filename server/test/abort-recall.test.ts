@@ -375,4 +375,58 @@ describe("abort prompt recall", () => {
 			describer.abort = origAbort;
 		}
 	});
+
+	test("cancelling a queued steer/follow_up message via cancelQueued or abort releases its clientRequestId dedup key", async () => {
+		const { app, api, upstream } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+
+		// 1. Cancel via cancelQueued
+		upstream.setMode("text-hang");
+		const firstStarted = upstream.waitForRequest();
+		expect((await api("POST", `/sessions/${id}/messages`, { text: "run 1" })).status).toBe(202);
+		await firstStarted;
+		await Bun.sleep(30);
+
+		const reqCancel = "req-queued-cancel-1";
+		expect(
+			(await api("POST", `/sessions/${id}/messages`, { text: "queued msg", mode: "follow_up", clientRequestId: reqCancel })).status,
+		).toBe(202);
+		expect(app.sessions.cancelQueued(id, "follow_up", "queued msg")).toBe(true);
+
+		// Stop run 1 so session goes idle
+		await api("POST", `/sessions/${id}/abort`);
+		await untilIdle(api, id);
+
+		// Re-sending with the same clientRequestId must actually run (NOT be swallowed as 202 dedup)
+		upstream.setMode("ok");
+		expect(
+			(await api("POST", `/sessions/${id}/messages`, { text: "queued msg", clientRequestId: reqCancel })).status,
+		).toBe(202);
+		await untilIdle(api, id);
+		const afterCancelRetry = (await api("GET", `/sessions/${id}/messages`)).json.messages;
+		expect(afterCancelRetry.some((m: any) => m.role === "user" && JSON.stringify(m.message?.content ?? "").includes("queued msg"))).toBe(true);
+
+		// 2. Drop via abort (dropQueued)
+		upstream.setMode("text-hang");
+		const secondStarted = upstream.waitForRequest();
+		expect((await api("POST", `/sessions/${id}/messages`, { text: "run 2" })).status).toBe(202);
+		await secondStarted;
+		await Bun.sleep(30);
+
+		const reqDrop = "req-queued-drop-1";
+		expect(
+			(await api("POST", `/sessions/${id}/messages`, { text: "dropped steer", mode: "steer", clientRequestId: reqDrop })).status,
+		).toBe(202);
+		// Abort drops queued steer and must release reqDrop
+		await api("POST", `/sessions/${id}/abort`);
+		await untilIdle(api, id);
+
+		upstream.setMode("ok");
+		expect(
+			(await api("POST", `/sessions/${id}/messages`, { text: "dropped steer", clientRequestId: reqDrop })).status,
+		).toBe(202);
+		await untilIdle(api, id);
+		const afterDropRetry = (await api("GET", `/sessions/${id}/messages`)).json.messages;
+		expect(afterDropRetry.some((m: any) => m.role === "user" && JSON.stringify(m.message?.content ?? "").includes("dropped steer"))).toBe(true);
+	});
 });

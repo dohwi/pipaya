@@ -959,6 +959,7 @@ export const en: Record<string, string> = {
 	"내용 검색 (grep)": "Search contents (grep)",
 	"파일 경로 검색 (glob)": "Find files by pattern (glob)",
 	"셸 명령 실행 (bash)": "Run shell commands (bash)",
+	"백그라운드 셸 작업 관리 (bash_job)": "Manage background shell jobs (bash_job)",
 	"단축키": "Shortcuts",
 	"단축키 검색": "Search shortcuts",
 	"설정·단축키 검색": "Search settings and shortcuts",

@@ -608,4 +608,49 @@ describe("PeerService.onPeerEvent", () => {
 		]);
 		expect(winner).toBe("woke");
 	});
+
+	test("peer(send, notify: true) deferred behind queued /compact registers watch only when the deferred run starts", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			seed("b", "B1");
+
+			let deferredOnStart: (() => void) | undefined;
+			const reports: string[] = [];
+			const { peers, emitFinished } = makeHost(store, {
+				isRunning: (id) => id === "b",
+				deliver: async (id, text, _mode, _busyMode, onAccepted) => {
+					if (id === "b") {
+						// Simulate SessionManager deferring behind a queued /compact: onAccepted is held for drainDeferred.
+						deferredOnStart = onAccepted;
+						return { accepted: "follow_up", deferred: true };
+					}
+					reports.push(text);
+					return { accepted: "prompt" };
+				},
+			});
+
+			await peers.send("a", "B1", "after compact work", { notify: true });
+			// Watch must NOT be registered while the previous run is still active!
+			expect(store.watchers("b")).toEqual([]);
+
+			// Previous run finishes -> must NOT notify watcher A prematurely.
+			emitFinished("b", { status: "ok" });
+			await Bun.sleep(20);
+			expect(reports).toEqual([]);
+
+			// drainDeferred runs /compact, then starts the deferred message's run and invokes onStart.
+			expect(deferredOnStart).toBeDefined();
+			deferredOnStart!();
+			expect(store.watchers("b")).toEqual(["a"]);
+
+			// Now the deferred message's run finishes -> watcher A receives the report!
+			emitFinished("b", { status: "ok" });
+			await Bun.sleep(20);
+			expect(reports.length).toBe(1);
+			expect(reports[0]).toContain("finished its run");
+		} finally {
+			db.close();
+		}
+	});
 });

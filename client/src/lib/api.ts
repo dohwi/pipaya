@@ -739,7 +739,7 @@ export class Api {
 		this.req<Session>("POST", `/sessions/${id}/fork`, { atSeq, title });
 	sessionCheckpoints = (id: string) =>
 		this.req<{ turns: CheckpointTurnSummary[] }>("GET", `/sessions/${encodeURIComponent(id)}/checkpoints`);
-	rewindSession = (id: string, body: { turnSeq: number; mode?: RewindMode; dryRun?: boolean; force?: boolean }) =>
+	rewindSession = (id: string, body: { turnSeq: number; mode?: RewindMode; dryRun?: boolean; force?: boolean; expectedHistoryRevision?: number }) =>
 		this.req<RewindResult>("POST", `/sessions/${encodeURIComponent(id)}/rewind`, body);
 	usage = (id: string) => this.req<Usage>("GET", `/sessions/${id}/usage`);
 

@@ -111,7 +111,7 @@ export interface PeerHost {
 		mode: "prompt" | "steer" | "follow_up" | "auto",
 		busyMode?: "steer" | "follow_up",
 		onAccepted?: () => void,
-	): Promise<{ accepted: "prompt" | "steer" | "follow_up" } | void>;
+	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean } | void>;
 	/** Change a session's name and tell the clients. */
 	rename(id: string, name: string): void;
 	/** Stop a session's current run; false when there was nothing to stop. */
@@ -406,10 +406,10 @@ export class PeerService {
 			const hadReplied = replied?.has(t.id) ?? false;
 			if (!replied) { replied = new Set(); this.repliedTo.set(selfId, replied); }
 			replied.add(t.id);
-			let res: { accepted: "prompt" | "steer" | "follow_up" } | void;
+			let res: { accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean } | void;
 			try {
 				res = await this.host.deliver(t.id, body, "auto", opts.mode, registerWatch);
-				registerWatch();
+				if (!res?.deferred) registerWatch();
 			} catch (e) {
 				if (watchRegistered && !had) this.host.store.unwatch(t.id, selfId);
 				if (!hadReplied) this.repliedTo.get(selfId)?.delete(t.id);

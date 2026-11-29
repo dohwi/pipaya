@@ -415,7 +415,9 @@ async function inspectGitChanges(workDir: string): Promise<{ isRepo: boolean; re
 	const numstatMap = new Map<string, { additions: number; deletions: number }>();
 	const numRes = await runGit(
 		repoRoot,
-		hasHead ? ["diff", "HEAD", "--numstat", "-z"] : ["diff", "--cached", "--numstat", "-z"],
+		hasHead
+			? ["diff", "HEAD", "--numstat", "-z", "--no-ext-diff", "--no-textconv"]
+			: ["diff", "--cached", "--numstat", "-z", "--no-ext-diff", "--no-textconv"],
 	);
 	if (numRes.code === 0 && numRes.stdout) {
 		const parts = numRes.stdout.split("\0");

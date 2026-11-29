@@ -246,15 +246,21 @@ class AppStore {
   }
   /** Update `notificationPolicy` for `serverId` (uses `settingsSync` for the open server, direct PUT for another server). */
   async saveNotificationPolicy(serverId: string, patch: Partial<NotificationPolicy>): Promise<NotificationPolicy> {
-    const next = this.serverPrefs.setNotificationPolicyFor(serverId, patch);
-    if (serverId === this.serverId) return next;
+    if (serverId === this.serverId) {
+      return this.serverPrefs.setNotificationPolicyFor(serverId, patch);
+    }
+    const cur = this.serverPrefs.notificationPolicyFor(serverId);
+    const next: NotificationPolicy = {
+      escalateMinutes: patch.escalateMinutes !== undefined ? patch.escalateMinutes : cur.escalateMinutes,
+      quietPeers: typeof patch.quietPeers === "boolean" ? patch.quietPeers : cur.quietPeers,
+    };
     const api = this.links[serverId]?.api ?? (() => {
       const s = this.servers.find((x) => x.id === serverId);
       return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
     })();
-    if (!api) return next;
+    if (!api) throw new Error(t("서버에 연결할 수 없습니다"));
     await api.putClientSetting("notificationPolicy", next, Date.now(), notifications.id);
-    return next;
+    return this.serverPrefs.setNotificationPolicyFor(serverId, next);
   }
   get favModelList() { return this.serverPrefs.favModelList; }
   isFavModel(provider: string, id: string) { return this.serverPrefs.isFavModel(provider, id); }
@@ -1828,7 +1834,7 @@ class AppStore {
         sidebar: {
           read: () => this.sidebar.shared(serverId),
           apply: (v) => this.sidebar.applyShared(serverId, v),
-          fallback: (v) => this.sidebar.fallbackShared(serverId, v),
+          fallback: (v, err) => this.sidebar.fallbackShared(serverId, v, err),
         },
         extensionStates: {
           read: () => extensions.states(),
@@ -3541,11 +3547,17 @@ class AppStore {
     mode: RewindMode,
     force: boolean,
     userText: string,
+    expectedHistoryRevision?: number,
   ): Promise<RewindResult | null> {
     const link = this.links[serverId];
     if (!link) return null;
     try {
-      const res = await link.api.rewindSession(sessionId, { turnSeq, mode, force });
+      const res = await link.api.rewindSession(sessionId, {
+        turnSeq,
+        mode,
+        force,
+        ...(expectedHistoryRevision !== undefined ? { expectedHistoryRevision } : {}),
+      });
       if (this.links[serverId] !== link) return res;
       const chat = this.serverId === serverId ? this.chats[sessionId] : undefined;
       const toastSid = this.serverId === serverId ? sessionId : null;

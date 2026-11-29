@@ -390,8 +390,22 @@ export class SessionManager {
 	 * holds behind a queued /compact) and say so per message, so the client that queued one can hand it back to its input.
 	 * pi-agent-core keeps its queues across abort(), so without this they would ride along with the next message.
 	 */
+	private releaseRequestKey(reqKey: string | undefined): void {
+		if (!reqKey) return;
+		this.recentSends.delete(reqKey);
+		if (this.inflightSends.has(reqKey)) this.recalledRequestKeys.add(reqKey);
+	}
+
 	private dropQueued(id: string, live: Live): void {
 		const dropped = queuedIn(live);
+		for (const mode of ["steer", "follow_up"] as const) {
+			for (const m of agentQueue(live, mode) ?? []) {
+				this.releaseRequestKey(this.deferredRequestKey.get(m));
+			}
+		}
+		for (const d of live.deferred ?? []) {
+			this.releaseRequestKey(d.reqKey ?? (d.kind === "message" ? this.deferredRequestKey.get(d.message) : undefined));
+		}
 		live.agent.clearAllQueues();
 		live.deferred = [];
 		for (const q of dropped) this.bus.publish(id, "message_dequeued", { mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}), reason: "stopped" });
@@ -596,15 +610,11 @@ export class SessionManager {
 
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
-		if (!(await this.registry.models.checkAuth(record.provider))) {
-			throw badRequest(`provider ${record.provider} is not configured; set its API key first`);
-		}
-
 		if (signal?.aborted) {
 			throw new HttpError(499, "aborted", "request aborted");
 		}
 
-		// Limit /btw to one in-flight upstream call per session: a new request supersedes any previous one.
+		// Limit /btw to one in-flight upstream call per session: preempt before any await (including checkAuth).
 		this.activeBtw.get(id)?.abort();
 		const own = new AbortController();
 		this.activeBtw.set(id, own);
@@ -620,6 +630,12 @@ export class SessionManager {
 		own.signal.addEventListener("abort", release, { once: true });
 
 		try {
+			if (!(await this.registry.models.checkAuth(record.provider))) {
+				throw badRequest(`provider ${record.provider} is not configured; set its API key first`);
+			}
+			if (own.signal.aborted) {
+				throw new HttpError(499, "aborted", "request aborted");
+			}
 			// Read-only snapshot: never call ensureLive() or store.captureContext(), and never mutate live state.
 			const live = this.live.get(id);
 			let systemPrompt: string;
@@ -882,7 +898,10 @@ export class SessionManager {
 			this.activeBtw.delete(id);
 			if (live?.deferred?.length) {
 				const dropped = live.deferred.splice(0);
-				for (const d of dropped) this.bus.publish(id, "message_dequeued", { mode: "follow_up", text: d.text, deferred: true, reason: "stopped" });
+				for (const d of dropped) {
+					this.releaseRequestKey(d.reqKey ?? (d.kind === "message" ? this.deferredRequestKey.get(d.message) : undefined));
+					this.bus.publish(id, "message_dequeued", { mode: "follow_up", text: d.text, deferred: true, reason: "stopped" });
+				}
 			}
 			live?.compacting?.abort();
 			if (live?.running) this.abortRun(id, live, "close"); // closing stops the work
@@ -1021,7 +1040,7 @@ export class SessionManager {
 	 */
 	async rewind(
 		id: string,
-		opts: { turnSeq: number; mode?: RewindMode; dryRun?: boolean; force?: boolean },
+		opts: { turnSeq: number; mode?: RewindMode; dryRun?: boolean; force?: boolean; expectedHistoryRevision?: number },
 	): Promise<{
 		applied: boolean;
 		partial: boolean;
@@ -1036,6 +1055,7 @@ export class SessionManager {
 		failed: { path: string; reason: string }[];
 		truncatedFromSeq: number | null;
 		rewindId: string | null;
+		historyRevision: number;
 	}> {
 		const rec = this.get(id);
 		if (rec.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
@@ -1051,7 +1071,7 @@ export class SessionManager {
 		) {
 			throw conflict("cannot rewind while the session is busy");
 		}
-		if (this.bgBash.list(id).some((j) => j.status === "running")) {
+		if (this.bgBash.hasRunning(id)) {
 			throw conflict("cannot rewind while background bash jobs are running");
 		}
 		if (!Number.isInteger(opts.turnSeq) || opts.turnSeq < 0) {
@@ -1059,6 +1079,10 @@ export class SessionManager {
 		}
 		if (this.store.messageRoleAt(id, opts.turnSeq) !== "user") {
 			throw badRequest("turnSeq must reference an existing user message");
+		}
+		const currentHistoryRevision = this.historyRevision.get(id) ?? 0;
+		if (opts.expectedHistoryRevision !== undefined && opts.expectedHistoryRevision !== currentHistoryRevision) {
+			throw conflict("session history changed since preview; please refresh and try again");
 		}
 		this.rewinding.add(id);
 		try {
@@ -1123,6 +1147,7 @@ export class SessionManager {
 				failed: result.failed,
 				truncatedFromSeq,
 				rewindId,
+				historyRevision: this.historyRevision.get(id) ?? 0,
 			};
 		} finally {
 			this.rewinding.delete(id);
@@ -1144,7 +1169,7 @@ export class SessionManager {
 			clientRequestId?: string;
 			onAccepted?: () => void;
 		},
-	): Promise<{ accepted: "prompt" | "steer" | "follow_up" }> {
+	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
@@ -1188,7 +1213,7 @@ export class SessionManager {
 		id: string,
 		record: SessionRecord,
 		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
-	): Promise<{ accepted: "prompt" | "steer" | "follow_up" }> {
+	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
 		this.activeSends.set(id, (this.activeSends.get(id) ?? 0) + 1);
@@ -1205,7 +1230,7 @@ export class SessionManager {
 		id: string,
 		record: SessionRecord,
 		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
-	): Promise<{ accepted: "prompt" | "steer" | "follow_up" }> {
+	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		this.assertChatModel(record.provider, record.model);
 		const requestedMode = input.mode ?? "prompt";
 		const isAuto = requestedMode === "auto";
@@ -1217,9 +1242,10 @@ export class SessionManager {
 			this.assertJoinable(id, requestedMode);
 			const live = this.live.get(id)!;
 			const instructions = input.command.instructions?.trim() || undefined;
-			(live.deferred ??= []).push({ kind: "compact", text: input.text, ...(instructions ? { instructions } : {}) });
+			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
+			(live.deferred ??= []).push({ kind: "compact", text: input.text, ...(instructions ? { instructions } : {}), ...(reqKey ? { reqKey } : {}) });
 			this.bus.publish(id, "message_queued", { mode: requestedMode, text: input.text, deferred: true });
-			return { accepted: requestedMode };
+			return { accepted: requestedMode, deferred: true };
 		}
 		const rawText = input.text;
 		const pre = await this.preprocess(id, input.text, preMode, workDirOf(record));
@@ -1268,14 +1294,16 @@ export class SessionManager {
 			const saved = await saveUploads(workDirOf(fresh), input.files);
 			content.push({ type: "text", text: filesNote(saved) });
 		}
-		// In auto mode, if the target is mid-abort or mid-compaction, wait for it to settle before deciding mode.
-		if (isAuto) {
+		// After all awaits (refreshChatModels / file uploads), wait for any newly started compaction (or auto-mode abort) to settle.
+		if (isAuto || requestedMode === "prompt") {
 			for (let tries = 0; tries < 20; tries++) {
 				const settleWait = this.settledOrCutLoose.get(live) ?? live.settled;
-				if (live.running && live.stopCause && settleWait) {
+				if (isAuto && live.running && live.stopCause && settleWait) {
 					await settleWait;
 				} else if (live.compacting && !live.running && live.compactSettled) {
+					const job = live.compacting;
 					await live.compactSettled;
+					if (!isAuto && job.signal.aborted) throw conflict("the compaction it waited for was stopped; send it again", { reason: "stopped" });
 				} else {
 					break;
 				}
@@ -1304,12 +1332,29 @@ export class SessionManager {
 			// A person joining a run that another session started makes it a run for the person; a peer never takes it back.
 			if (origin === "user") live.origin = "user";
 			sentText.set(message, input.text);
-			if (input.clientRequestId) this.deferredRequestKey.set(message, `${id}\0${input.clientRequestId}`);
+			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
+			if (reqKey) this.deferredRequestKey.set(message, reqKey);
+			if (mode === "steer") {
+				input.onAccepted?.();
+				live.agent.steer(message);
+				this.bus.publish(id, "message_queued", { mode, text: input.text });
+				return { accepted: mode };
+			}
+			if (live.deferred?.length) {
+				live.deferred.push({
+					kind: "message",
+					text: input.text,
+					message,
+					origin,
+					...(input.onAccepted ? { onStart: input.onAccepted } : {}),
+					...(reqKey ? { reqKey } : {}),
+				});
+				this.bus.publish(id, "message_queued", { mode, text: input.text, deferred: true });
+				return { accepted: mode, deferred: true };
+			}
 			input.onAccepted?.();
-			if (mode === "steer") live.agent.steer(message);
-			else if (live.deferred?.length) live.deferred.push({ kind: "message", text: input.text, message, origin });
-			else live.agent.followUp(message);
-			this.bus.publish(id, "message_queued", { mode, text: input.text, ...(mode === "follow_up" && live.deferred?.length ? { deferred: true } : {}) });
+			live.agent.followUp(message);
+			this.bus.publish(id, "message_queued", { mode, text: input.text });
 			return { accepted: mode };
 		}
 
@@ -1399,7 +1444,10 @@ export class SessionManager {
 		const held = (): boolean => {
 			const j = live.deferred?.findIndex((d) => d.text === text) ?? -1;
 			if (j < 0) return false;
-			live.deferred!.splice(j, 1);
+			const [removed] = live.deferred!.splice(j, 1);
+			if (removed) {
+				this.releaseRequestKey(removed.reqKey ?? (removed.kind === "message" ? this.deferredRequestKey.get(removed.message) : undefined));
+			}
 			this.bus.publish(id, "message_dequeued", { mode: "follow_up", text, deferred: true });
 			return true;
 		};
@@ -1408,7 +1456,8 @@ export class SessionManager {
 		if (!items) return deferred === undefined && mode === "follow_up" && held();
 		const i = items.findIndex((m) => queuedText(m) === text);
 		if (i < 0) return deferred === undefined && mode === "follow_up" && held();
-		items.splice(i, 1);
+		const [removed] = items.splice(i, 1);
+		if (removed) this.releaseRequestKey(this.deferredRequestKey.get(removed));
 		this.bus.publish(id, "message_dequeued", { mode, text });
 		return true;
 	}
@@ -1908,6 +1957,7 @@ export class SessionManager {
 				const reqKey = this.deferredRequestKey.get(first.message);
 				if (reqKey) this.recallRequestKey.set(deferredRecall, reqKey);
 			}
+			for (const m of batch) m.onStart?.();
 			this.run(id, live, "prompt", origin, async () => {
 				for (const r of rest) live.agent.followUp(r.message);
 				await this.autoCompact(id);
@@ -2034,10 +2084,7 @@ export class SessionManager {
 	}
 
 	private clearRecalledRequestDedup(candidate: RecallCandidate): void {
-		const reqKey = this.recallRequestKey.get(candidate);
-		if (!reqKey) return;
-		this.recentSends.delete(reqKey);
-		if (this.inflightSends.has(reqKey)) this.recalledRequestKeys.add(reqKey);
+		this.releaseRequestKey(this.recallRequestKey.get(candidate));
 	}
 
 	private recallAbortedPrompt(
@@ -2931,7 +2978,13 @@ export class SessionManager {
 		const now = Date.now();
 		this.pruneRecentSends(now);
 		for (const [id, live] of this.live) {
-			if (!live.running && now - live.lastActive > IDLE_EVICT_MS) {
+			if (
+				!live.running &&
+				!live.compacting &&
+				!live.deferred?.length &&
+				(this.activeSends.get(id) ?? 0) === 0 &&
+				now - live.lastActive > IDLE_EVICT_MS
+			) {
 				this.dispose(id);
 				this.clearSessionMemory(id);
 			}

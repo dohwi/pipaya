@@ -93,6 +93,7 @@
 
 	/* ---------- notification policy (saved per server, shared across devices of that server) ---------- */
 	let remotePolicy = $state<NotificationPolicy | null>(null);
+	let policyLoading = $state(false);
 	let policyBusy = $state(false);
 	let policyError = $state("");
 	const policy = $derived<NotificationPolicy>(
@@ -110,19 +111,35 @@
 		policyError = "";
 		if (isOpen) {
 			remotePolicy = null;
+			policyLoading = false;
 			return;
 		}
 		remotePolicy = app.notificationPolicy(id);
-		if (!serverOnline) return;
+		if (!serverOnline) {
+			policyLoading = false;
+			return;
+		}
 		const ac = new AbortController();
-		void app.loadNotificationPolicy(id, ac.signal).then((p) => {
-			if (!ac.signal.aborted) remotePolicy = p;
-		});
-		return () => ac.abort();
+		policyLoading = true;
+		void app.loadNotificationPolicy(id, ac.signal).then(
+			(p) => {
+				if (!ac.signal.aborted) {
+					remotePolicy = p;
+					policyLoading = false;
+				}
+			},
+			() => {
+				if (!ac.signal.aborted) policyLoading = false;
+			},
+		);
+		return () => {
+			ac.abort();
+			policyLoading = false;
+		};
 	});
 
 	async function updatePolicy(patch: Partial<NotificationPolicy>) {
-		if (!editing || !serverOnline || policyBusy) return;
+		if (!editing || !serverOnline || policyBusy || policyLoading) return;
 		const id = editing.id;
 		policyError = "";
 		if (isOpen) {
@@ -237,10 +254,10 @@
 			<section class="set-group policy-group">
 				<div class="section-label">{t("알림 정책")}</div>
 				<SettingRow label={t("에이전트 간 대화는 알림 안 함")} hint={t("다른 대화의 메시지로 시작된 작업은 알리지 않습니다. 내 메시지에 대한 답과 확인 질문만 알립니다")}>
-					<Switch checked={policy.quietPeers} label={t("에이전트 간 대화는 알림 안 함")} disabled={!serverOnline || policyBusy} onchange={(on) => void updatePolicy({ quietPeers: on })} />
+					<Switch checked={policy.quietPeers} label={t("에이전트 간 대화는 알림 안 함")} disabled={!serverOnline || policyBusy || policyLoading} onchange={(on) => void updatePolicy({ quietPeers: on })} />
 				</SettingRow>
 				<SettingRow label={t("폰으로 다시 알림")} hint={t("어느 기기에서도 확인하지 않으면 이 시간 뒤 폰으로 보냅니다")} for="escalate">
-					<Select id="escalate" size="sm" width="auto" value={policy.escalateMinutes} disabled={!serverOnline || policyBusy} onchange={(m) => void updatePolicy({ escalateMinutes: m })} options={ESCALATE_CHOICES.map((m) => ({ value: m, label: escalateLabel(m) }))} />
+					<Select id="escalate" size="sm" width="auto" value={policy.escalateMinutes} disabled={!serverOnline || policyBusy || policyLoading} onchange={(m) => void updatePolicy({ escalateMinutes: m })} options={ESCALATE_CHOICES.map((m) => ({ value: m, label: escalateLabel(m) }))} />
 				</SettingRow>
 				{#if policyError}<Notice tone="danger" size="sm" raised>{policyError}</Notice>{/if}
 			</section>

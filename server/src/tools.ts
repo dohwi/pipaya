@@ -1674,6 +1674,7 @@ const bashTool: ToolDef = {
 			executionMode: "sequential",
 			async execute(_id, params: { command: string; timeout?: number; background?: boolean; backgroundOnTimeout?: boolean }, signal, onUpdate) {
 				if (params.background) {
+					if (signal?.aborted) throw new Error("Command aborted");
 					const bg = ctx.bgBash;
 					if (!bg) throw new Error("Background bash jobs are not available in this context");
 					const job = bg.start({ command: params.command, cwd: curCwd(), env: childEnv() });

@@ -605,6 +605,8 @@ const commandShell = pickCommandShell();
  */
 export class BackgroundBashManager {
 	private readonly sessions = new Map<string, Map<string, BgJob>>();
+	/** Jobs sent SIGTERM via `stopSession()` that have not yet settled; tracked so `shutdown()` and `hasRunning()` still see them. */
+	private readonly terminating = new Map<string, Set<BgJob>>();
 	private readonly deletedSessions = new Set<string>();
 	private shuttingDown = false;
 	private readonly maxRunning: number;
@@ -763,6 +765,31 @@ export class BackgroundBashManager {
 		return [...m.values()].map((j) => j.snapshot());
 	}
 
+	/** True when `sessionId` still has any running or terminating (not yet settled) background job. */
+	hasRunning(sessionId: string): boolean {
+		const m = this.sessions.get(sessionId);
+		if (m) {
+			for (const j of m.values()) if (j.status === "running") return true;
+		}
+		const term = this.terminating.get(sessionId);
+		return !!term && term.size > 0;
+	}
+
+	private trackTerminating(sessionId: string, job: BgJob): void {
+		let set = this.terminating.get(sessionId);
+		if (!set) {
+			set = new Set();
+			this.terminating.set(sessionId, set);
+		}
+		set.add(job);
+		void job.waitSettled().finally(() => {
+			const cur = this.terminating.get(sessionId);
+			if (!cur) return;
+			cur.delete(job);
+			if (cur.size === 0) this.terminating.delete(sessionId);
+		});
+	}
+
 	async output(
 		sessionId: string,
 		jobId: string,
@@ -820,7 +847,10 @@ export class BackgroundBashManager {
 		if (!m) return;
 		this.sessions.delete(sessionId);
 		for (const job of m.values()) {
-			if (job.status === "running") job.terminate({ keepAliveUntilKilled: opts.keepAliveUntilKilled });
+			if (job.status === "running") {
+				this.trackTerminating(sessionId, job);
+				job.terminate({ keepAliveUntilKilled: opts.keepAliveUntilKilled });
+			}
 		}
 	}
 
@@ -830,7 +860,7 @@ export class BackgroundBashManager {
 	 */
 	async shutdown(graceMs = KILL_GRACE_MS): Promise<void> {
 		this.shuttingDown = true;
-		const running: BgJob[] = [];
+		const running = new Set<BgJob>();
 		for (const id of [...this.sessions.keys()]) {
 			this.markDeleted(id);
 			const m = this.sessions.get(id);
@@ -838,15 +868,23 @@ export class BackgroundBashManager {
 			this.sessions.delete(id);
 			for (const job of m.values()) {
 				if (job.status === "running") {
+					this.trackTerminating(id, job);
 					job.terminate({ keepAliveUntilKilled: true });
-					running.push(job);
+					running.add(job);
 				}
 			}
 		}
-		if (running.length === 0) return;
+		for (const [id, set] of this.terminating) {
+			this.markDeleted(id);
+			for (const job of set) {
+				job.terminate({ keepAliveUntilKilled: true });
+				running.add(job);
+			}
+		}
+		if (running.size === 0) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([
-			Promise.allSettled(running.map((j) => j.waitSettled())),
+			Promise.allSettled([...running].map((j) => j.waitSettled())),
 			new Promise<void>((res) => {
 				timer = setTimeout(res, Math.max(0, graceMs));
 			}),
