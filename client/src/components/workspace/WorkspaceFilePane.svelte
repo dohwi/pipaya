@@ -1103,7 +1103,7 @@
 														<Button
 															size="sm"
 															variant="ghost"
-															class="hunk-btn tap"
+															class="hunk-btn"
 															disabled={hunkBusyIndex !== null}
 															onclick={() => void runHunkAction(hunkIdx, "unstage", hunkObj.patch!)}
 														>
@@ -1113,7 +1113,7 @@
 														<Button
 															size="sm"
 															variant="ghost"
-															class="hunk-btn tap"
+															class="hunk-btn"
 															disabled={hunkBusyIndex !== null}
 															onclick={() => void runHunkAction(hunkIdx, "stage", hunkObj.patch!)}
 														>
@@ -1121,7 +1121,7 @@
 														</Button>
 														<ConfirmButton
 															size="sm"
-															class="hunk-btn hunk-revert tap"
+															class="hunk-btn hunk-revert"
 															confirmLabel={tc("hunk", "되돌리기 확인")}
 															disabled={hunkBusyIndex !== null}
 															onconfirm={() => void runHunkAction(hunkIdx, "revert", hunkObj.patch!)}
@@ -1182,6 +1182,7 @@
 									bind:this={picImg}
 									src={mediaUrl}
 									alt={fileName}
+									draggable="false"
 									onload={(e) => {
 										const el = e.currentTarget as HTMLImageElement;
 										if (el.naturalWidth && el.naturalHeight) imgDims = { w: el.naturalWidth, h: el.naturalHeight };
@@ -1506,6 +1507,9 @@
 		background: transparent;
 		color: var(--text-dim);
 	}
+	.hunk-acts :global(.hunk-btn:disabled) {
+		color: var(--disabled-fg);
+	}
 	@media (hover: hover) {
 		.hunk-acts :global(.hunk-btn:hover:not(:disabled)) {
 			background: var(--bg-hover);
@@ -1757,6 +1761,8 @@
 		max-width: 100%;
 		max-height: calc(var(--dvh) - 180px);
 		object-fit: contain;
+		user-select: none;
+		-webkit-user-drag: none;
 	}
 	.pdf,
 	.html {

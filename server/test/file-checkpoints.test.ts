@@ -1039,7 +1039,7 @@ describe("FileCheckpoints HTTP routes", () => {
 		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2 old", timestamp: 2000 });
 		store.appendMessage(sessionId, 3, { role: "assistant", content: [{ type: "text", text: "reply 2 old" }], stopReason: "stop", timestamp: 2001 } as never);
 
-		// Device A and Device B both preview turnSeq 2 at historyRevision 0.
+		// Device A and Device B both preview turnSeq 2 at the current persisted historyRevision (4 appends).
 		const previewA = await app.server.inject({
 			method: "POST",
 			url: `/sessions/${sessionId}/rewind`,
@@ -1048,9 +1048,9 @@ describe("FileCheckpoints HTTP routes", () => {
 		});
 		expect(previewA.statusCode).toBe(200);
 		const rev0 = previewA.json().historyRevision as number;
-		expect(rev0).toBe(0);
+		expect(rev0).toBe(4);
 
-		// Device A confirms files_and_chat rewind with expectedHistoryRevision = 0 -> succeeds and bumps revision to 1.
+		// Device A confirms files_and_chat rewind with expectedHistoryRevision = rev0 -> succeeds and bumps revision.
 		const execA = await app.server.inject({
 			method: "POST",
 			url: `/sessions/${sessionId}/rewind`,
@@ -1059,12 +1059,14 @@ describe("FileCheckpoints HTTP routes", () => {
 		});
 		expect(execA.statusCode).toBe(200);
 		expect(execA.json().applied).toBe(true);
-		expect(execA.json().historyRevision).toBe(1);
+		const revAfterA = execA.json().historyRevision as number;
+		expect(revAfterA).toBeGreaterThan(rev0);
 
-		// A new turn reuses seq 2.
+		// A new turn reuses seq 2 (which also bumps history_revision).
 		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2 new", timestamp: 3000 });
+		expect(store.historyRevision(sessionId)).toBeGreaterThan(revAfterA);
 
-		// Device B confirms its stale modal with expectedHistoryRevision = 0 -> MUST fail with 409 and preserve the new turn!
+		// Device B confirms its stale modal with expectedHistoryRevision = rev0 -> MUST fail with 409 and preserve the new turn!
 		const execB = await app.server.inject({
 			method: "POST",
 			url: `/sessions/${sessionId}/rewind`,
@@ -1082,7 +1084,119 @@ describe("FileCheckpoints HTTP routes", () => {
 			payload: { turnSeq: 2, mode: "files_and_chat" },
 		});
 		expect(legacyExec.statusCode).toBe(200);
-		expect(legacyExec.json().historyRevision).toBe(2);
+		expect(legacyExec.json().historyRevision).toBeGreaterThan(revAfterA + 1);
+	});
+
+	test("historyRevision bumps on appendMessage/checkpoint mutations and rejects stale rewind before file I/O", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "rev-append-ckpt", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "turn 0", timestamp: 1000 });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "reply 0" }], stopReason: "stop", timestamp: 1001 } as never);
+
+		const fileA = join(ws, "a.txt");
+		writeFileSync(fileA, "v1", "utf8");
+		const capA = await app.sessions.checkpoints.beforeWrite(sessionId, 0, ws, fileA);
+		writeFileSync(fileA, "v2", "utf8");
+		app.sessions.checkpoints.afterWrite(capA!, "v2");
+
+		// Device A previews turn 0.
+		const previewA = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, dryRun: true },
+		});
+		expect(previewA.statusCode).toBe(200);
+		const revAtPreview = previewA.json().historyRevision as number;
+
+		// Device B appends a new turn and writes a new file checkpoint before Device A confirms.
+		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2", timestamp: 2000 });
+		const fileB = join(ws, "b.txt");
+		const capB = await app.sessions.checkpoints.beforeWrite(sessionId, 2, ws, fileB);
+		writeFileSync(fileB, "created-in-turn-2", "utf8");
+		app.sessions.checkpoints.afterWrite(capB!, "created-in-turn-2");
+
+		// Device A confirms with stale revAtPreview -> MUST fail with 409 BEFORE any file I/O.
+		const execStale = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat", expectedHistoryRevision: revAtPreview },
+		});
+		expect(execStale.statusCode).toBe(409);
+		expect(readFileSync(fileA, "utf8")).toBe("v2");
+		expect(existsSync(fileB)).toBe(true);
+		expect(readFileSync(fileB, "utf8")).toBe("created-in-turn-2");
+		expect(store.messageRoleAt(sessionId, 2)).toBe("user");
+	});
+
+	test("historyRevision persists in SQLite across server restart and blocks stale rewind", async () => {
+		const { app, cfg, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "rev-restart", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "turn 0", timestamp: 1000 });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "reply 0" }], stopReason: "stop", timestamp: 1001 } as never);
+		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2 old", timestamp: 2000 });
+
+		const previewBefore = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 2, dryRun: true },
+		});
+		const staleRev = previewBefore.json().historyRevision as number;
+
+		// Rewind turn 2, then write a new turn 2.
+		const firstRewind = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 2, mode: "files_and_chat", expectedHistoryRevision: staleRev },
+		});
+		expect(firstRewind.statusCode).toBe(200);
+		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2 rewritten", timestamp: 3000 });
+		const revBeforeRestart = store.historyRevision(sessionId);
+		expect(revBeforeRestart).toBeGreaterThan(staleRev);
+
+		// Simulate server restart against the same SQLite database.
+		await app.close();
+		const restarted = await buildApp(cfg);
+		cleanups.push(() => restarted.close());
+
+		const previewAfter = await restarted.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 2, dryRun: true },
+		});
+		expect(previewAfter.statusCode).toBe(200);
+		expect(previewAfter.json().historyRevision).toBe(revBeforeRestart);
+
+		// Stale modal from before restart (both staleRev and 0) must be rejected with 409.
+		for (const badRev of [staleRev, 0]) {
+			const staleExec = await restarted.server.inject({
+				method: "POST",
+				url: `/sessions/${sessionId}/rewind`,
+				headers: auth,
+				payload: { turnSeq: 2, mode: "files_and_chat", expectedHistoryRevision: badRev },
+			});
+			expect(staleExec.statusCode).toBe(409);
+		}
+		const restartedStore = (restarted.sessions as unknown as { store: SessionStore }).store;
+		expect(restartedStore.messageRoleAt(sessionId, 2)).toBe("user");
 	});
 
 	test("isSensitiveRelPath allows secret*.ts source files while blocking secret data files and NTFS bypasses", () => {

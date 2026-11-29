@@ -1962,6 +1962,7 @@ export const en: Record<string, string> = {
 	"알림 꺼짐": "Notifications off",
 	"알림 보내기": "Send notifications",
 	"알림 정책": "Notification policy",
+	"알림 정책을 불러오지 못했습니다: {error}": "Couldn't load notification policy: {error}",
 	"알림 정책을 저장하지 못했습니다: {error}": "Couldn't save notification policy: {error}",
 	"에이전트 간 대화는 알림 안 함": "No notifications for agent-to-agent chat",
 	"다른 대화의 메시지로 시작된 작업은 알리지 않습니다. 내 메시지에 대한 답과 확인 질문만 알립니다": "Work started by another chat's message is not announced. Only replies to your messages and questions for you are",

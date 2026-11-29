@@ -207,6 +207,68 @@ describe("ChatState file checkpoints & rewind", () => {
 		expect(chat.running).toBe(false);
 	});
 
+	test("HTTP rollbackToSeq during load() defers into buffer so stale tail is truncated and reused seq is preserved", async () => {
+		let resolveSession!: (detail: unknown) => void;
+		const sessionPromise = new Promise<unknown>((r) => {
+			resolveSession = r;
+		});
+		const oldTail = [
+			{ seq: 0, role: "user", createdAt: 1000, message: { role: "user", content: "turn 0", timestamp: 1000 } },
+			{ seq: 1, role: "assistant", createdAt: 1001, message: { role: "assistant", content: [{ type: "text", text: "reply 0" }], timestamp: 1001 } },
+			{ seq: 2, role: "user", createdAt: 2000, message: { role: "user", content: "turn 2 OLD", timestamp: 2000 } },
+			{ seq: 3, role: "assistant", createdAt: 2001, message: { role: "assistant", content: [{ type: "text", text: "reply 2 OLD" }], timestamp: 2001 } },
+		];
+		const fakeApi = {
+			sessionCheckpoints: async () => ({ turns: [] }),
+			tailMessages: async () => oldTail,
+			getSession: () => sessionPromise,
+			questions: async () => [],
+			serverExtensionEntries: async () => [],
+		} as unknown as Api;
+
+		const chat = new ChatState("sess-load-http-sse-race", fakeApi);
+		const loadPromise = chat.load();
+		// Let tailMessages resolve while getSession is still pending.
+		await Promise.resolve();
+
+		// 1. SSE session_rewound arrives while load() is syncing -> buffered.
+		chat.apply({
+			id: 100,
+			sessionId: "sess-load-http-sse-race",
+			type: "session_rewound",
+			ts: 3000,
+			data: { rewindId: "rw-race-1", truncatedFromSeq: 2 },
+		});
+		// 2. A new turn reuses seq 2 while load() is still syncing -> buffered.
+		chat.apply({
+			id: 101,
+			sessionId: "sess-load-http-sse-race",
+			type: "message_end",
+			ts: 3001,
+			data: { seq: 2, message: { role: "user", content: "turn 2 NEW", timestamp: 3001 } },
+		});
+		// 3. HTTP executeRewind resolves and calls rollbackToSeq with the same rewindId.
+		chat.rollbackToSeq(2, "rw-race-1");
+
+		// Now getSession finishes and load() installs oldTail then drains the buffer.
+		resolveSession({
+			status: { running: false, pendingToolCalls: [], pendingQuestions: 0, streamingMessage: null, queuedMessages: [] },
+			usage: null,
+			context: null,
+			compaction: null,
+		});
+		await loadPromise;
+
+		// Old turns 2 & 3 must be gone, and the new turn at reused seq 2 must be present!
+		const users = chat.items.filter((i) => i.kind === "user");
+		expect(users.map((u) => ({ seq: u.seq, text: u.text }))).toEqual([
+			{ seq: 0, text: "turn 0" },
+			{ seq: 2, text: "turn 2 NEW" },
+		]);
+		expect(chat.items.filter((i) => i.kind === "assistant")).toHaveLength(1);
+		expect(chat.lastSeq).toBe(2);
+	});
+
 	test("stale loadEarlier rejection/completion does not clobber newer loadEarlier state", async () => {
 		let rejectFirst!: (err: Error) => void;
 		let resolveSecond!: (msgs: unknown[]) => void;

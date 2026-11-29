@@ -429,6 +429,7 @@ export class FileCheckpoints {
 	private readonly stmtDeleteTurn: Statement;
 	private readonly stmtGlobalBytes: Statement;
 	private readonly stmtOldestGlobalTurns: Statement;
+	private readonly stmtBumpHistoryRevision: Statement;
 
 	constructor(private readonly db: Database, limits: CheckpointLimits = {}) {
 		this.maxFileBytes = limits.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
@@ -469,6 +470,7 @@ export class FileCheckpoints {
 		this.stmtOldestGlobalTurns = db.query(
 			"SELECT session_id, turn_seq, MIN(created_at) AS oldest FROM file_checkpoints GROUP BY session_id, turn_seq ORDER BY oldest ASC",
 		);
+		this.stmtBumpHistoryRevision = db.query("UPDATE sessions SET history_revision = history_revision + 1 WHERE id = $sid");
 	}
 
 	/**
@@ -630,12 +632,15 @@ export class FileCheckpoints {
 	afterWrite(capture: PendingCapture, newContent: string): void {
 		const afterHash = capture.skippedReason === "sensitive_path" ? null : sha256(Buffer.from(newContent, "utf8"));
 		if (capture.kind === "existing_row") {
-			this.stmtUpdateAfter.run({
-				sid: capture.sessionId,
-				turn: capture.turnSeq,
-				path: capture.path,
-				ahash: afterHash,
-			});
+			this.db.transaction(() => {
+				this.stmtUpdateAfter.run({
+					sid: capture.sessionId,
+					turn: capture.turnSeq,
+					path: capture.path,
+					ahash: afterHash,
+				});
+				this.stmtBumpHistoryRevision.run({ sid: capture.sessionId });
+			})();
 			return;
 		}
 
@@ -683,6 +688,7 @@ export class FileCheckpoints {
 				path: capture.path,
 				ahash: afterHash,
 			});
+			this.stmtBumpHistoryRevision.run({ sid: capture.sessionId });
 		});
 		tx();
 	}
@@ -707,7 +713,10 @@ export class FileCheckpoints {
 		const turns = this.stmtOldestGlobalTurns.all() as { session_id: string; turn_seq: number }[];
 		for (const { session_id, turn_seq } of turns) {
 			if (session_id === keepSessionId && turn_seq === keepTurnSeq) continue;
-			this.stmtDeleteTurn.run({ sid: session_id, turn: turn_seq });
+			const res = this.stmtDeleteTurn.run({ sid: session_id, turn: turn_seq });
+			if (res.changes > 0 && session_id !== keepSessionId) {
+				this.stmtBumpHistoryRevision.run({ sid: session_id });
+			}
 			const next = this.stmtGlobalBytes.get() as { bytes: number };
 			if (next.bytes + reserveBytes <= this.maxGlobalBytes) break;
 		}
@@ -740,14 +749,22 @@ export class FileCheckpoints {
 
 	/** Delete checkpoints at or after `turnSeq` (used after a full rewind or chat truncation). */
 	deleteFromTurn(sessionId: string, turnSeq: number): void {
-		this.stmtDeleteFromTurn.run({ sid: sessionId, turn: turnSeq });
+		this.db.transaction(() => {
+			const res = this.stmtDeleteFromTurn.run({ sid: sessionId, turn: turnSeq });
+			if (res.changes > 0) this.stmtBumpHistoryRevision.run({ sid: sessionId });
+		})();
 	}
 
 	/** Delete checkpoints at or after `turnSeq` only for specific canonical paths (used after a partial rewind). */
 	deletePathsFromTurn(sessionId: string, turnSeq: number, paths: string[]): void {
-		for (const path of paths) {
-			this.stmtDeletePathFromTurn.run({ sid: sessionId, turn: turnSeq, path });
-		}
+		this.db.transaction(() => {
+			let changed = false;
+			for (const path of paths) {
+				const res = this.stmtDeletePathFromTurn.run({ sid: sessionId, turn: turnSeq, path });
+				if (res.changes > 0) changed = true;
+			}
+			if (changed) this.stmtBumpHistoryRevision.run({ sid: sessionId });
+		})();
 	}
 
 	/**

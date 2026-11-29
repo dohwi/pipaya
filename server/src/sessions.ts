@@ -96,8 +96,6 @@ export class SessionManager {
 	private activeSends = new Map<string, number>();
 	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/retry/workdir/delete). */
 	private rewinding = new Set<string>();
-	/** Monotonic history generation per session, bumped on transcript truncation/delete so in-flight compaction cannot persist a stale summary. */
-	private historyRevision = new Map<string, number>();
 	/** Background title/role generation, follow-up suggestions, and git worktree operations. */
 	private describer: SessionDescriber;
 	private suggester: SessionSuggester;
@@ -711,7 +709,7 @@ export class SessionManager {
 		live.compactSettled = new Promise<void>((r) => { settle = r; });
 
 		try {
-			const revBefore = this.historyRevision.get(id) ?? 0;
+			const revBefore = this.store.historyRevision(id);
 			const stored = this.store.projection(id);
 			const cutAt = pickCut(stored.messages.map((m) => m.message), KEEP_RECENT_TOKENS, reason === "threshold" && live.running, reason === "manual");
 			if (cutAt === null) throw conflict("not enough history to compact yet");
@@ -773,7 +771,7 @@ export class SessionManager {
 				// Verify session history was not rewound/truncated/deleted while summarizing.
 				if (
 					this.rewinding.has(id) ||
-					(this.historyRevision.get(id) ?? 0) !== revBefore ||
+					this.store.historyRevision(id) !== revBefore ||
 					this.store.messageRoleAt(id, uptoSeq) === null
 				) {
 					throw Object.assign(new Error("session history changed during compaction"), { aborted: true });
@@ -990,7 +988,6 @@ export class SessionManager {
 		this.describer.abort(id);
 		this.suggester.clear(id, { forgetBackoff: true });
 		this.bgBash.stopSession(id, { permanent: true });
-		this.historyRevision.delete(id);
 		this.dispose(id);
 		this.clearSessionMemory(id, true);
 		const spillDir = this.spillDir(id);
@@ -1080,7 +1077,7 @@ export class SessionManager {
 		if (this.store.messageRoleAt(id, opts.turnSeq) !== "user") {
 			throw badRequest("turnSeq must reference an existing user message");
 		}
-		const currentHistoryRevision = this.historyRevision.get(id) ?? 0;
+		const currentHistoryRevision = this.store.historyRevision(id);
 		if (opts.expectedHistoryRevision !== undefined && opts.expectedHistoryRevision !== currentHistoryRevision) {
 			throw conflict("session history changed since preview; please refresh and try again");
 		}
@@ -1108,7 +1105,6 @@ export class SessionManager {
 				});
 				commitTx();
 				if (truncatedFromSeq !== null) {
-					this.historyRevision.set(id, (this.historyRevision.get(id) ?? 0) + 1);
 					this.loadedMcpTools.delete(id);
 					this.describer.abort(id);
 					this.suggester.clear(id, { notify: true });
@@ -1147,7 +1143,7 @@ export class SessionManager {
 				failed: result.failed,
 				truncatedFromSeq,
 				rewindId,
-				historyRevision: this.historyRevision.get(id) ?? 0,
+				historyRevision: this.store.historyRevision(id),
 			};
 		} finally {
 			this.rewinding.delete(id);
@@ -1957,7 +1953,13 @@ export class SessionManager {
 				const reqKey = this.deferredRequestKey.get(first.message);
 				if (reqKey) this.recallRequestKey.set(deferredRecall, reqKey);
 			}
-			for (const m of batch) m.onStart?.();
+			for (const m of batch) {
+				try {
+					m.onStart?.();
+				} catch (e) {
+					console.error(`[sessions] deferred onStart hook failed for ${id}:`, e);
+				}
+			}
 			this.run(id, live, "prompt", origin, async () => {
 				for (const r of rest) live.agent.followUp(r.message);
 				await this.autoCompact(id);

@@ -727,8 +727,21 @@ export class ChatState {
 	 * Also invalidates any prefetched/in-flight earlier-page load so stale pages cannot resurrect truncated turns.
 	 */
 	rollbackToSeq(fromSeq: number, rewindId?: string | null): boolean {
+		if (rewindId && this.appliedRewindIds.has(rewindId)) return false;
+		if (this.syncing) {
+			// Enqueue HTTP-triggered rollback onto the same ordered buffer as SSE events so it
+			// runs strictly after `load()` installs its snapshot and deduplicates cleanly with
+			// any buffered `session_rewound` SSE event via `appliedRewindIds`.
+			this.buffer.push({
+				id: 0,
+				sessionId: this.id,
+				type: "session_rewound",
+				ts: Date.now(),
+				data: { truncatedFromSeq: fromSeq, rewindId: rewindId ?? null },
+			});
+			return true;
+		}
 		if (rewindId) {
-			if (this.appliedRewindIds.has(rewindId)) return false;
 			this.appliedRewindIds.add(rewindId);
 			if (this.appliedRewindIds.size > 32) {
 				const oldest = this.appliedRewindIds.values().next().value;

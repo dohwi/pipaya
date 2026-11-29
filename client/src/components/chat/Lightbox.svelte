@@ -442,6 +442,7 @@
 	function pinchMove() {
 		const d = dist();
 		const m = relPoint(mid());
+		dragging = true;
 		apply(pinchStep({ scale, x, y }, pinchMid, m, pinch, d, zoomBounds()));
 		pinch = d;
 		pinchMid = m;
@@ -530,7 +531,7 @@
 		pts.delete(e.pointerId);
 		pinch = pts.size >= 2 ? dist() : 0;
 		if (pts.size >= 2) pinchMid = relPoint(mid());
-		dragging = pts.size >= 2;
+		dragging = pts.size >= 2 || (pts.size === 1 && scale > 1);
 		if (swipe) {
 			const dx = e.clientX - from.x;
 			const dy = e.clientY - from.y;
