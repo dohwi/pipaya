@@ -394,6 +394,10 @@
 			display: none;
 		}
 	}
+	/* narrow <main> (e.g. desktop with both sidebars open, or 641–720px window): move file tools to WorkspaceFilePane's .mbar so Header never clips */
+	:global(main.narrow-main) .ftools {
+		display: none;
+	}
 	.title :global(.header-rename) {
 		flex: none;
 		width: min(100%, 360px);

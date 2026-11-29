@@ -1195,6 +1195,7 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 	color: var(--text-dim);
 	font-size: var(--fs-sm);
 	font-weight: 550;
+	white-space: nowrap;
 	transition: color var(--motion-fast) var(--ease-std);
 }
 /* .sm sits next to a small dropdown in a settings row, so it takes the dropdown's look: the same 34px height (1 border + 2 padding + 28),
@@ -1658,9 +1659,11 @@ html.dnd {
    hides a moment after the last touch while the video plays. Open (`.open`), the player fills the viewport. */
 .wd-video-wrap {
 	position: relative;
-	display: block;
+	display: grid;
+	place-items: center;
 	width: fit-content;
 	min-width: min(320px, 100%);
+	min-height: 64px; /* keeps the 64px control bar unclipped on ultra-short videos */
 	max-width: 100%;
 	overflow: hidden;
 	border-radius: var(--radius);
@@ -1871,6 +1874,11 @@ html.dnd {
 		display: none;
 	}
 }
+@container (max-width: 260px) {
+	.wd-video-wrap.open .wd-video-speed {
+		display: none;
+	}
+}
 @container (max-width: 250px) {
 	.wd-video-wrap:not(.lightbox-mode):not(.open) .wd-video-copy,
 	.wd-video-wrap:not(.lightbox-mode):not(.open) .wd-video-download {
@@ -1879,11 +1887,21 @@ html.dnd {
 }
 @media (pointer: coarse) {
 	/* no hover on touch: a tap on the speaker opens a vertical popup above it */
+	.wd-video-wrap:not(.zoomed):has(.wd-video-volbox.open) {
+		overflow: visible;
+	}
+	.wd-video-wrap:not(.open):not(.lightbox-mode):not(.zoomed):has(.wd-video-volbox.open) .wd-video {
+		border-radius: var(--radius);
+	}
+	.wd-video-wrap:not(.open):not(.lightbox-mode):not(.zoomed):has(.wd-video-volbox.open) .wd-video-bar {
+		border-radius: 0 0 var(--radius) var(--radius);
+	}
 	.wd-video-volpop {
 		display: none;
 		position: absolute;
 		bottom: 40px;
 		left: 0;
+		z-index: 2;
 		width: 32px;
 		height: 96px;
 		border-radius: var(--radius-control);
@@ -1898,6 +1916,10 @@ html.dnd {
 		top: calc(50% - 16px);
 		width: 80px;
 		transform: rotate(-90deg);
+	}
+	/* match Lightbox .ctl.tap: 4px gap between 34px buttons without covering neighbours */
+	.wd-video-top .wd-video-top-btn.tap::after {
+		width: calc(100% + 4px);
 	}
 }
 .wd-video-seek::-webkit-slider-runnable-track {
@@ -1954,6 +1976,7 @@ html.dnd {
 	z-index: var(--z-lightbox);
 	width: auto;
 	min-width: 0;
+	min-height: 0;
 	max-width: none;
 	margin: 0;
 	border-radius: 0;
@@ -1971,7 +1994,7 @@ html.dnd {
 	object-fit: contain;
 }
 .wd-video-wrap.open .wd-video-bar {
-	padding: 24px 16px calc(8px + env(safe-area-inset-bottom, 0px));
+	padding: 24px calc(16px + var(--sar)) calc(8px + env(safe-area-inset-bottom, 0px)) calc(16px + var(--sal));
 }
 .wd-video-wrap.open .wd-video-note {
 	top: calc(64px + var(--sat)); /* under the top bar: 34px buttons + 2x12px padding + 6px */
@@ -1989,7 +2012,7 @@ html.dnd {
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	padding: calc(12px + var(--sat)) 12px 12px;
+	padding: calc(12px + var(--sat)) calc(12px + var(--sar)) 12px calc(12px + var(--sal));
 	background: linear-gradient(to bottom, var(--lb-top-fade), transparent);
 	transition: opacity var(--motion-fast) var(--ease-std);
 }
@@ -2073,6 +2096,11 @@ html.dnd {
 	max-width: 100%;
 	border-radius: var(--radius);
 	overflow: hidden;
+}
+/* tiny icons/badges or narrow strips: drop the corner save button so it never clips or covers the tap target (Lightbox still offers Save) */
+.wd-pic-wrap.compact > .wd-media-dl,
+.imgwrap.compact > .wd-media-dl {
+	display: none;
 }
 .wd-media-dl {
 	position: absolute;
@@ -2257,8 +2285,25 @@ html.dnd {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }
-@container (max-width: 340px) {
+@container (max-width: 380px) {
+	/* drop speed before a long h:mm:ss clock + copy/save buttons squeeze the seek bar */
 	.wd-audio-speed {
+		display: none;
+	}
+}
+@container (max-width: 320px) {
+	.wd-audio-wrap:has(.wd-audio-copy) .wd-audio-time {
+		display: none;
+	}
+}
+@container (max-width: 280px) {
+	.wd-audio-time {
+		display: none;
+	}
+}
+@container (max-width: 200px) {
+	.wd-audio-copy,
+	.wd-audio-download {
 		display: none;
 	}
 }

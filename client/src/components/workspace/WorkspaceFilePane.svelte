@@ -1330,19 +1330,23 @@
 	}
 	.mbar {
 		display: none;
+		flex: none;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px 8px;
+		padding: 4px 12px;
+		min-height: 40px;
+		border-bottom: 1px solid var(--border);
+		background: var(--bg-side);
 	}
 	@media (max-width: 640px) {
 		.mbar {
-			flex: none;
 			display: flex;
-			align-items: center;
-			justify-content: space-between;
-			gap: 8px;
-			padding: 4px 12px;
-			min-height: 40px;
-			border-bottom: 1px solid var(--border);
-			background: var(--bg-side);
 		}
+	}
+	:global(main.narrow-main) .mbar {
+		display: flex;
 	}
 	.mleft,
 	.mtools {
@@ -1616,8 +1620,11 @@
 	}
 	.pic-stage {
 		position: relative;
-		display: block;
+		display: grid;
+		place-items: center;
 		width: fit-content;
+		min-width: min(88px, 100%); /* gives the .pic-zoom reset badge room on tiny icons/images */
+		min-height: 44px;
 		max-width: 100%;
 		overflow: hidden;
 		border-radius: var(--radius);
@@ -1660,7 +1667,7 @@
 		display: inline-flex;
 		padding: 0;
 		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
+		border-radius: var(--radius);
 		background: var(--bg-side);
 		overflow: hidden;
 		cursor: zoom-in;
@@ -1677,9 +1684,9 @@
 		display: block;
 		width: 100%;
 		height: 100%;
-		min-height: 480px;
+		min-height: min(480px, 100%);
 		border: 0;
-		background: var(--bg);
+		background: #fff;
 	}
 	.audiohost {
 		width: min(520px, 100%);
@@ -1695,7 +1702,6 @@
 	.videohost :global(video) {
 		max-width: 100%;
 		max-height: calc(var(--dvh, 100vh) - 180px);
-		border-radius: var(--radius-sm);
 	}
 	.md-wrap {
 		max-width: 820px;
@@ -1733,10 +1739,11 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 8px;
-		padding: 24px 32px;
+		padding: 24px;
 		border-radius: var(--radius-md);
 		border: 1px solid var(--border);
 		background: var(--bg-side);
+		width: 100%;
 		max-width: 420px;
 		text-align: center;
 	}
@@ -1763,6 +1770,8 @@
 	}
 	.bact {
 		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
 		gap: 8px;
 		padding-top: 8px;
 	}
@@ -1866,9 +1875,14 @@
 		gap: 8px;
 	}
 	@media (max-width: 640px) {
-		.cta {
-			font-size: 16px; /* prevent iOS Safari auto-zoom on comment textarea focus */
+		.cta,
+		.earea {
+			font-size: 16px; /* prevent iOS Safari auto-zoom on textarea focus */
 			line-height: 24px;
+		}
+		.egutter,
+		.eln {
+			line-height: 24px; /* match mobile .earea line height so line numbers stay aligned */
 		}
 		.float-pop {
 			left: 0 !important;

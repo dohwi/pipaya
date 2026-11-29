@@ -1901,6 +1901,11 @@
 			right: 12px;
 			bottom: 12px;
 			max-width: calc(100% - 24px);
+			overflow-x: auto;
+			scrollbar-width: none;
+		}
+		.bar::-webkit-scrollbar {
+			display: none;
 		}
 		.legend {
 			right: 12px;

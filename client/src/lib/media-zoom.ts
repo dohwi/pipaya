@@ -384,3 +384,23 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 		},
 	};
 }
+
+/**
+ * Toggle `.compact` on an inline picture wrapper whenever its rendered image is too small for the 32x32 corner save button
+ * (`w < 72 || h < 56`). Tracks both initial load and subsequent layout resizes; returns a cleanup callback.
+ */
+export function watchCompactPicture(wrap: HTMLElement, img: HTMLImageElement): () => void {
+	const sync = () => {
+		const w = img.clientWidth || img.naturalWidth;
+		const h = img.clientHeight || img.naturalHeight;
+		if (w > 0 && h > 0) wrap.classList.toggle("compact", w < 72 || h < 56);
+	};
+	img.addEventListener("load", sync);
+	const ro = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+	ro?.observe(img);
+	if (img.complete && img.naturalWidth > 0) sync();
+	return () => {
+		img.removeEventListener("load", sync);
+		ro?.disconnect();
+	};
+}
