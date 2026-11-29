@@ -200,6 +200,18 @@ export function getEditorSelection(root: HTMLElement): { start: number; end: num
 	return a <= b ? { start: a, end: b } : { start: b, end: a };
 }
 
+function logicalToRawOffset(data: string, logical: number): number {
+	const want = Math.max(0, logical);
+	if (!data.includes("\u200b")) return Math.min(want, data.length);
+	let seen = 0;
+	for (let i = 0; i < data.length; i++) {
+		if (data.charCodeAt(i) === 0x200b) continue;
+		if (seen === want) return i;
+		seen += 1;
+	}
+	return data.length;
+}
+
 /**
  * Resolve a plain-text character offset into a DOM `(node, offset)` inside `root`.
  * Walks browser-inserted block wrappers with the same `needsLineBreakBefore` rule as `readEditorText` / `pointToOffset`.
@@ -211,12 +223,12 @@ function offsetToPoint(root: HTMLElement, target: number): { node: Node; offset:
 		let lastNonSentinel = 0;
 		for (let i = 0; i < kids.length; i++) {
 			const child = kids[i]!;
-			if (isSentinelBr(child)) break;
+			if (isSentinelBr(child)) continue;
 			if (needsLineBreakBefore(kids, i)) {
 				if (target <= acc) return { node: parent, offset: i };
 				acc += 1;
 				if (target === acc) {
-					if (child.nodeType === 3) return { node: child, offset: 0 };
+					if (child.nodeType === 3) return { node: child, offset: logicalToRawOffset(child.nodeValue ?? "", 0) };
 					if (isTokenEl(child) || isBr(child)) return { node: parent, offset: i };
 					if (child.nodeType === 1) {
 						const nested = walk(child);
@@ -230,7 +242,7 @@ function offsetToPoint(root: HTMLElement, target: number): { node: Node; offset:
 				const data = child.nodeValue ?? "";
 				const len = cleanText(data).length;
 				if (target <= acc + len) {
-					return { node: child, offset: Math.max(0, Math.min(target - acc, data.length)) };
+					return { node: child, offset: logicalToRawOffset(data, target - acc) };
 				}
 				acc += len;
 			} else if (isTokenEl(child)) {
@@ -238,7 +250,9 @@ function offsetToPoint(root: HTMLElement, target: number): { node: Node; offset:
 				if (target <= acc) return { node: parent, offset: i };
 				if (target <= acc + len) {
 					const next = kids[i + 1];
-					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) return { node: next, offset: 0 };
+					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) {
+						return { node: next, offset: logicalToRawOffset(next.nodeValue ?? "", 0) };
+					}
 					return { node: parent, offset: i + 1 };
 				}
 				acc += len;
@@ -250,13 +264,16 @@ function offsetToPoint(root: HTMLElement, target: number): { node: Node; offset:
 				if (target <= acc) return { node: parent, offset: i };
 				if (target === acc + 1) {
 					const next = kids[i + 1];
-					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) return { node: next, offset: 0 };
+					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) {
+						return { node: next, offset: logicalToRawOffset(next.nodeValue ?? "", 0) };
+					}
 					return { node: parent, offset: i + 1 };
 				}
 				acc += 1;
 			} else if (child.nodeType === 1) {
 				const nested = walk(child);
 				if (nested) return nested;
+				if (isBlockWrapper(child) && target <= acc) return { node: child, offset: 0 };
 			}
 		}
 		return parent === root ? { node: root, offset: lastNonSentinel } : null;

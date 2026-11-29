@@ -484,6 +484,33 @@ describe("composer editor-dom", () => {
 		setEditorSelection(root, chipSaved.start, chipSaved.end);
 		expect(readEditorText(root)).toBe("a\n@D1");
 		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
+
+		// Empty leading block <div></div><div>b</div> round-trips offset 0, 1, 2
+		root.innerHTML = "<div></div><div>b</div>";
+		expect(readEditorText(root)).toBe("\nb");
+		for (const pos of [0, 1, 2]) {
+			setEditorSelection(root, pos);
+			expect(getEditorSelection(root)).toEqual({ start: pos, end: pos });
+		}
+
+		// U+200B inside Text node maps logical offset to raw UTF-16 index so chip-left click lands after "a"
+		root.innerHTML = '<div>\u200ba<span data-token="@D1" contenteditable="false">@D1</span></div>';
+		const zwsChip = root.querySelector("[data-token]") as HTMLElement;
+		expect(readEditorText(root)).toBe("a@D1");
+		const zwsBefore = tokenBoundaryOffset(root, zwsChip, "before");
+		expect(zwsBefore).toBe(1);
+		setEditorSelection(root, zwsBefore);
+		expect(getEditorSelection(root)).toEqual({ start: 1, end: 1 });
+		win.document.getSelection()!.getRangeAt(0).insertNode(win.document.createTextNode("x") as unknown as Node);
+		expect(readEditorText(root)).toBe("ax@D1");
+
+		// Non-trailing <br data-sentinel> inside unnormalised DOM is skipped without cutting off later siblings
+		root.innerHTML = '<div>a<br data-sentinel="1"><span data-token="@D1" contenteditable="false">@D1</span>z</div>';
+		expect(readEditorText(root)).toBe("a@D1z");
+		for (const pos of [0, 1, 4, 5]) {
+			setEditorSelection(root, pos);
+			expect(getEditorSelection(root)).toEqual({ start: pos, end: pos });
+		}
 	});
 
 	test("scrollCaretIntoView measures first/last line of tall multi-line block wrappers without oscillating", () => {
