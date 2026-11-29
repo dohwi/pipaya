@@ -242,27 +242,20 @@ export interface LayoutOpts {
 	/** When true, keep only active (`working`/`asking`/running-delegate) sessions plus their open spawn parents and ancestors. */
 	activeOnly?: boolean;
 	/**
-	 * When true, keep finished subagent cards past the recent grace window (`ROLE_GRACE_MS`) on the canvas.
-	 * Default `false`: show only currently running subagents and ones finished within `ROLE_GRACE_MS`
-	 * (in `activeOnly` mode, strictly running subagents only).
+	 * When true, also show finished subagent cards on the canvas.
+	 * Default `false`: show only currently running subagents (`activeOnly` always forces running-only).
 	 */
 	showPastRoles?: boolean;
-	/** Reference timestamp (ms) for the recent-completion grace window; defaults to `Date.now()`. */
-	now?: number;
 }
-
-/** How long a finished subagent card stays on the canvas before retracting (time to inspect result/errors/tokens). */
-export const ROLE_GRACE_MS = 2 * 60_000;
 
 /** Whether one delegate run should put its subagent card and edge on the canvas. */
 export function isVisibleDelegateRun(
 	r: DelegateRun,
-	opts: { activeOnly?: boolean; showPastRoles?: boolean; now: number },
+	opts: { activeOnly?: boolean; showPastRoles?: boolean },
 ): boolean {
 	if (r.running) return true;
 	if (opts.activeOnly) return false;
-	if (opts.showPastRoles) return true;
-	return r.doneAt !== null && opts.now - r.doneAt <= ROLE_GRACE_MS;
+	return Boolean(opts.showPastRoles);
 }
 
 /** Collects one subagent card per `(server, role, model)` across `openById` sessions (without layout coordinates). */
@@ -319,8 +312,8 @@ function collectServerRoles(v: GraphServer, openById: Map<string, Session>): Map
 }
 
 /**
- * Every subagent card across all open sessions of `servers`, regardless of canvas filtering (`activeOnly`, `showPastRoles`,
- * `ROLE_GRACE_MS`). Used by detail dialogs so server/model role lists and role stats remain inspectable when hidden on canvas.
+ * Every subagent card across all open sessions of `servers`, regardless of canvas filtering (`activeOnly`, `showPastRoles`).
+ * Used by detail dialogs so server/model role lists and role stats remain inspectable when hidden on canvas.
  */
 export function allRoleCards(servers: GraphServer[]): Map<string, Card> {
 	const out = new Map<string, Card>();
@@ -331,26 +324,8 @@ export function allRoleCards(servers: GraphServer[]): Map<string, Card> {
 	return out;
 }
 
-/**
- * Earliest timestamp (ms) at which a currently graced finished delegate run leaves the `ROLE_GRACE_MS` window,
- * or `null` when no open-session run is waiting to expire.
- */
-export function nextRoleExpiry(servers: GraphServer[], now: number): number | null {
-	let earliest: number | null = null;
-	for (const v of servers) {
-		const openIds = new Set(v.sessions.filter((s) => !s.closed).map((s) => s.id));
-		for (const r of v.runs ?? []) {
-			if (r.running || r.doneAt === null || !openIds.has(r.sessionId)) continue;
-			const exp = r.doneAt + ROLE_GRACE_MS;
-			if (exp >= now && (earliest === null || exp < earliest)) earliest = exp;
-		}
-	}
-	return earliest;
-}
-
 export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph {
-	const now = opts.now ?? Date.now();
-	const runVis = { activeOnly: opts.activeOnly, showPastRoles: opts.showPastRoles, now };
+	const runVis = { activeOnly: opts.activeOnly, showPastRoles: opts.showPastRoles };
 	const cards = new Map<string, Card>();
 	const add = (c: Omit<Card, "children" | "col" | "x" | "y" | "live" | "name"> & Partial<Card>) => {
 		const card: Card = { children: [], col: 0, x: 0, y: 0, live: false, name: c.label, ...c };
