@@ -86,7 +86,7 @@ export function createDragGhost(node: HTMLElement, x: number, y: number, touch: 
 		left: "0",
 		top: "0",
 		pointerEvents: "none",
-		zIndex: "10000",
+		zIndex: "var(--z-drag)",
 		willChange: "transform",
 	});
 	shell.outer.setAttribute("aria-hidden", "true");

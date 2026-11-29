@@ -6,7 +6,7 @@
 	import { highlightCode, onHighlightReady } from "../../lib/code-highlight";
 	import { baseName, extOf, parseTable, previewKind, sizeLabel, type PreviewKind } from "../../lib/files";
 	import { t, tc } from "../../lib/i18n";
-	import { surfaceIn, surfaceOut } from "../../lib/motion";
+	import { isPhone, surfaceIn, surfaceOut } from "../../lib/motion";
 	import { saveFile } from "../../lib/save-file";
 	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
 	import { sharedMedia } from "../../lib/media-urls";
@@ -16,14 +16,26 @@
 	import { buildFullFileDiff, formatLineSpec, splitHighlightedHtml, type FullDiffRow } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import Markdown from "../chat/Markdown.svelte";
+	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
+	import DialogFooter from "../ui/DialogFooter.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
+	import Modal from "../ui/Modal.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 
 	const IMAGE_PREVIEW_MAX = 1600;
+	let phone = $state(isPhone());
+	$effect(() => {
+		if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+		const mq = window.matchMedia("(max-width: 640px)");
+		phone = mq.matches;
+		const onChange = (e: MediaQueryListEvent) => (phone = e.matches);
+		mq.addEventListener("change", onChange);
+		return () => mq.removeEventListener("change", onChange);
+	});
 
 	const sessionId = $derived(app.current?.id ?? workspaceViewer.sessionId);
 	const selectedPath = $derived(workspaceViewer.activeFile ?? workspaceViewer.selectedPath);
@@ -517,13 +529,13 @@
 	}
 
 	/** Place the floating popover/pill right below an anchor rect, clamped safely within the viewport. */
-	function positionBelow(rect: DOMRect, estimatedW = 460, estimatedH = 190, align: "left" | "right" = "left") {
+	function positionBelow(rect: DOMRect, estimatedW = 480, estimatedH = 190, align: "left" | "right" = "left") {
 		if (typeof window === "undefined") return;
 		const margin = 12;
 		const vw = window.innerWidth;
 		const vh = window.innerHeight;
 		const width = Math.min(estimatedW, vw - margin * 2);
-		const rawLeft = vw <= 600 ? (vw - width) / 2 : align === "right" ? rect.right - width : rect.left;
+		const rawLeft = align === "right" ? rect.right - width : rect.left;
 		const left = Math.max(margin, Math.min(rawLeft, vw - width - margin));
 		let top = rect.bottom + 8;
 		if (top + estimatedH > vh - margin) {
@@ -607,9 +619,9 @@
 		};
 	});
 
-	// Close floating popover when clicking outside (unless clicking the left gutter or file comment trigger).
+	// Close floating popover when clicking outside (desktop only; phone uses Modal whose scrim owns outside-click).
 	$effect(() => {
-		if (!selection) return;
+		if (!selection || phone) return;
 		const onDocDown = (e: PointerEvent) => {
 			const target = e.target as HTMLElement | null;
 			if (!target) return;
@@ -705,7 +717,7 @@
 		commentText = "";
 		popoverOpen = true;
 		const btn = e.currentTarget as HTMLElement | null;
-		if (btn) positionBelow(btn.getBoundingClientRect(), 460, 186, "right");
+		if (btn) positionBelow(btn.getBoundingClientRect(), 480, 186, "right");
 		requestAnimationFrame(() => popoverEl?.querySelector<HTMLTextAreaElement>("textarea.cta")?.focus());
 	}
 
@@ -937,11 +949,19 @@
 		clearTimeout(copiedTimer);
 		workspaceViewer.paneControl = null;
 	});
+	const hideMbarForBinary = $derived(
+		!isMediaKind &&
+			Boolean(currentFileData?.binary) &&
+			!editing &&
+			modeOptions.length === 0 &&
+			!(workspaceViewer.viewMode === "diff" && selectedChange && changeAnchors.length > 1),
+	);
 </script>
 
 <section class="fpane" data-part="workspace-file-pane" aria-label={selectedPath ?? t("파일 뷰어")}>
 	{#if selectedPath}
-		<!-- Compact action strip shown on phones (<=640px) only; on desktop all file info & controls live in the top Header -->
+		<!-- Compact action strip shown on phones (<=640px) and narrow panes; omitted for standalone binary cards whose buttons already cover every action -->
+		{#if !hideMbarForBinary}
 		<div class="mbar">
 			{#if editing}
 				<div class="mtools">
@@ -1006,6 +1026,7 @@
 				</div>
 			{/if}
 		</div>
+		{/if}
 
 		{#if editing}
 			<div class="editor-wrap">
@@ -1027,14 +1048,14 @@
 				></textarea>
 			</div>
 		{:else}
-			<div class="cscroll" bind:this={scrollHost} class:media-bg={isMediaKind || showRichPreview}>
+			<div class="cscroll" bind:this={scrollHost} class:media-bg={isMediaKind || showRichPreview || Boolean(currentFileData?.binary)}>
 				{#if workspaceViewer.viewMode === "diff" && selectedChange}
 					{#if (workspaceViewer.fileLoading && !currentFileData) || !workspaceViewer.diffData}
-						<div class="pad"><EmptyState loading compact>{t("Diff를 불러오는 중…")}</EmptyState></div>
+						<div class="stage"><EmptyState tone="plain" loading compact>{t("Diff를 불러오는 중…")}</EmptyState></div>
 					{:else if workspaceViewer.diffData.binary}
-						<div class="pad"><EmptyState compact>{t("바이너리 파일은 Diff로 표시할 수 없습니다.")}</EmptyState></div>
+						<div class="stage"><EmptyState tone="plain" compact>{t("바이너리 파일은 Diff로 표시할 수 없습니다.")}</EmptyState></div>
 					{:else if fullDiffRows.length === 0}
-						<div class="pad"><EmptyState compact>{t("표시할 변경 라인이 없습니다.")}</EmptyState></div>
+						<div class="stage"><EmptyState tone="plain" compact>{t("표시할 변경 라인이 없습니다.")}</EmptyState></div>
 					{:else}
 						{#if workspaceViewer.diffData.isRepo && !workspaceViewer.diffData.untracked && (workspaceViewer.diffData.hasStaged || workspaceViewer.diffData.scope === "staged")}
 							<div class="diff-scope-bar">
@@ -1140,11 +1161,11 @@
 					{/if}
 				{:else if isMediaKind}
 					{#if mediaLoading}
-						<div class="pad"><EmptyState loading compact>{t("파일을 불러오는 중…")}</EmptyState></div>
+						<div class="stage"><EmptyState tone="plain" loading compact>{t("파일을 불러오는 중…")}</EmptyState></div>
 					{:else if mediaError}
-						<div class="pad"><Notice tone="danger" size="sm">{mediaError}</Notice></div>
+						<div class="stage"><Notice tone="danger" size="sm">{mediaError}</Notice></div>
 					{:else if kind === "image" && mediaUrl}
-						<div class="media-wrap">
+						<div class="stage">
 							<div class="pic-stage" bind:this={picStage}>
 							<button
 								type="button"
@@ -1170,35 +1191,40 @@
 					{:else if kind === "pdf" && mediaUrl}
 						<iframe class="pdf" src={mediaUrl} title={fileName}></iframe>
 					{:else if (kind === "audio" || kind === "video") && mediaFailed}
-						<div class="pad">
-							<EmptyState compact>{t("재생할 수 없는 파일입니다. 파일이 깨졌거나 이 기기가 지원하지 않는 코덱일 수 있습니다. 저장해서 열어 보세요.")}</EmptyState>
+						<div class="stage">
+							<EmptyState tone="plain" compact>{t("재생할 수 없는 파일입니다. 파일이 깨졌거나 이 기기가 지원하지 않는 코덱일 수 있습니다. 저장해서 열어 보세요.")}</EmptyState>
 						</div>
 					{:else if kind === "audio" && mediaUrl}
-						<div class="media-wrap">
+						<div class="stage">
 							<div class="audiohost" bind:this={audioHost}></div>
 						</div>
 					{:else if kind === "video" && mediaUrl}
-						<div class="media-wrap">
+						<div class="stage">
 							<div class="videohost" bind:this={videoHost}></div>
 						</div>
 					{/if}
 				{:else if workspaceViewer.fileLoading && !currentFileData}
-					<div class="pad"><EmptyState loading compact>{t("파일을 불러오는 중…")}</EmptyState></div>
+					<div class="stage"><EmptyState tone="plain" loading compact>{t("파일을 불러오는 중…")}</EmptyState></div>
 				{:else if workspaceViewer.fileError}
-					<div class="pad">
+					<div class="stage">
 						<Notice tone="danger" size="sm" onretry={() => selectedPath && workspaceViewer.loadFile(selectedPath)}>
 							{workspaceViewer.fileError}
 						</Notice>
 					</div>
 				{:else if currentFileData?.binary}
-					<div class="bcard-wrap">
+					<div class="stage">
 						<div class="bcard">
-							<span class="bext mono">{extOf(fileName)}</span>
+							<Badge mono>{extOf(fileName)}</Badge>
 							<span class="bname mono">{fileName}</span>
 							{#if displaySize !== undefined}<span class="bsize mono">{sizeLabel(displaySize)}</span>{/if}
 							<div class="bact">
 								<Button size="sm" variant="primary" disabled={saving} onclick={downloadCurrentFile}>{t("저장")}</Button>
-								<Button size="sm" variant="default" onclick={toggleFileComment}>{t("이 파일에 코멘트")}</Button>
+								{#if canCopyCurrentFile}
+									<Button size="sm" variant="default" disabled={copyingFile} onclick={copyFileText}>{copied ? t("복사됨") : t("복사")}</Button>
+								{/if}
+								<span data-file-comment-btn="true">
+									<Button size="sm" variant="default" onclick={toggleFileComment}>{t("이 파일에 코멘트")}</Button>
+								</span>
 							</div>
 						</div>
 					</div>
@@ -1265,56 +1291,88 @@
 		{/if}
 	{/if}
 
-	<!-- Draggable Floating Comment Popover anchored below the clicked left-gutter line/range or file comment button -->
+	<!-- Comment surface: shared Modal bottom sheet on phones (<=640px), draggable popover anchored to line/button on desktop -->
 	{#if selection && popoverOpen && !editing}
-		<div
-			class="float-pop"
-			class:moving={draggingPopover}
-			bind:this={popoverEl}
-			style:top="{popoverPos.top}px"
-			style:left="{popoverPos.left}px"
-			role="dialog"
-			aria-label={t("이 파일에 코멘트")}
-			in:surfaceIn={{ y: 6 }}
-			out:surfaceOut={{ y: 6 }}
-		>
-			<div class="fcard">
-				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="chead" onpointerdown={startPopoverDrag} title={t("드래그하여 이동")}>
-					<span class="cgrip" aria-hidden="true">
-						<svg viewBox="0 0 10 14" fill="currentColor">
-							<circle cx="2.5" cy="3" r="1.2" /><circle cx="7.5" cy="3" r="1.2" />
-							<circle cx="2.5" cy="7" r="1.2" /><circle cx="7.5" cy="7" r="1.2" />
-							<circle cx="2.5" cy="11" r="1.2" /><circle cx="7.5" cy="11" r="1.2" />
-						</svg>
-					</span>
-					<span class="cloc mono" title="{commentParts.path}{commentParts.suffix}">
-						<span class="cpath">{commentParts.path}</span>{#if commentParts.suffix}<span class="clines">{commentParts.suffix}</span>{/if}
-					</span>
-					<IconButton icon="x" size="sm" label={t("닫기")} onclick={clearSelection} />
+		{@const commentHeading = selection.kind === "lines" ? t("선택한 줄에 코멘트") : t("이 파일에 코멘트")}
+		{#if phone}
+			<Modal
+				sheet
+				safeArea
+				compact
+				portal
+				width="m"
+				layer={1}
+				title={commentHeading}
+				sub="{commentParts.path}{commentParts.suffix}"
+				subMono
+				onclose={clearSelection}
+			>
+				<div class="sheet-body">
+					<textarea
+						class="field sheet-ta"
+						rows="3"
+						bind:value={commentText}
+						onkeydown={onCommentKey}
+						aria-label={commentHeading}
+						placeholder={t("수정 요청을 입력하거나 비우고 Enter로 줄 위치만 입력창에 넣으세요…")}
+					></textarea>
 				</div>
-				<!-- svelte-ignore a11y_autofocus -->
-				<textarea
-					class="cta"
-					rows="2"
-					autofocus
-					bind:value={commentText}
-					onkeydown={onCommentKey}
-					placeholder={t("수정 요청을 입력하거나 비우고 Enter로 줄 위치만 입력창에 넣으세요…")}
-				></textarea>
-				<div class="cfoot">
-					<div class="cact">
-						<Button size="sm" variant="primary" onclick={insertToComposer}>{t("입력창에 넣기")}</Button>
-						<Button size="sm" variant="default" disabled={sending || !commentText.trim()} onclick={sendNow}>{t("바로 보내기")}</Button>
+				<DialogFooter fill>
+					<Button variant="primary" onclick={insertToComposer}>{t("입력창에 넣기")}</Button>
+					<Button variant="default" disabled={sending || !commentText.trim()} onclick={sendNow}>{t("바로 보내기")}</Button>
+				</DialogFooter>
+			</Modal>
+		{:else}
+			<div
+				class="float-pop"
+				class:moving={draggingPopover}
+				bind:this={popoverEl}
+				style:top="{popoverPos.top}px"
+				style:left="{popoverPos.left}px"
+				role="dialog"
+				aria-label={commentHeading}
+				in:surfaceIn={{ y: 6 }}
+				out:surfaceOut={{ y: 6 }}
+			>
+				<div class="fcard">
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<div class="chead" onpointerdown={startPopoverDrag} title={t("드래그하여 이동")}>
+						<span class="cgrip" aria-hidden="true">
+							<svg viewBox="0 0 10 14" fill="currentColor">
+								<circle cx="2.5" cy="3" r="1.2" /><circle cx="7.5" cy="3" r="1.2" />
+								<circle cx="2.5" cy="7" r="1.2" /><circle cx="7.5" cy="7" r="1.2" />
+								<circle cx="2.5" cy="11" r="1.2" /><circle cx="7.5" cy="11" r="1.2" />
+							</svg>
+						</span>
+						<span class="cloc mono" title="{commentParts.path}{commentParts.suffix}">
+							<span class="cpath">{commentParts.path}</span>{#if commentParts.suffix}<span class="clines">{commentParts.suffix}</span>{/if}
+						</span>
+						<IconButton icon="x" size="sm" label={t("닫기")} onclick={clearSelection} />
 					</div>
-					<span class="chint">
-						{selection.kind === "lines"
-							? t("Shift·Ctrl+클릭·드래그로 다중 선택")
-							: t("Enter 입력창에 넣기 · Ctrl+Enter 바로 보내기")}
-					</span>
+					<!-- svelte-ignore a11y_autofocus -->
+					<textarea
+						class="cta"
+						rows="2"
+						autofocus
+						bind:value={commentText}
+						onkeydown={onCommentKey}
+						aria-label={commentHeading}
+						placeholder={t("수정 요청을 입력하거나 비우고 Enter로 줄 위치만 입력창에 넣으세요…")}
+					></textarea>
+					<div class="cfoot">
+						<div class="cact">
+							<Button size="sm" variant="primary" onclick={insertToComposer}>{t("입력창에 넣기")}</Button>
+							<Button size="sm" variant="default" disabled={sending || !commentText.trim()} onclick={sendNow}>{t("바로 보내기")}</Button>
+						</div>
+						<span class="chint">
+							{selection.kind === "lines"
+								? t("Shift·Ctrl+클릭·드래그로 다중 선택")
+								: t("Enter 입력창에 넣기 · Ctrl+Enter 바로 보내기")}
+						</span>
+					</div>
 				</div>
 			</div>
-		</div>
+		{/if}
 	{/if}
 </section>
 
@@ -1611,12 +1669,21 @@
 		color: var(--syn-keyword);
 	}
 
-	/* Rich media & document views */
-	.media-wrap {
+	/* Rich media, document, binary card, and loading/error/empty stage: optical center (2:3 vertical split so items sit slightly above geometric midpoint and never jump between loading and loaded) */
+	.stage {
 		min-height: 100%;
 		display: grid;
-		place-items: center;
+		grid-template-rows: minmax(0, 2fr) auto minmax(0, 3fr);
+		justify-items: center;
 		padding: 24px;
+	}
+	.stage > :global(*) {
+		grid-row: 2;
+	}
+	.stage > :global(.es.card),
+	.stage > :global(.notice) {
+		width: 100%;
+		max-width: 420px;
 	}
 	.pic-stage {
 		position: relative;
@@ -1640,24 +1707,6 @@
 	.pic-stage :global(img.zoomed) {
 		cursor: grab;
 	}
-	.pic-zoom {
-		position: absolute;
-		top: 8px;
-		right: 8px;
-		height: 28px;
-		padding: 0 8px;
-		font-size: var(--fs-xs);
-		line-height: 20px;
-		font-variant-numeric: tabular-nums;
-		color: var(--lb-ink, #fff);
-		background: var(--lb-scrim);
-		border-radius: var(--radius);
-	}
-	@media (hover: hover) {
-		.pic-zoom:hover {
-			background: var(--lb-note-bg);
-		}
-	}
 	@media (prefers-reduced-motion: reduce) {
 		.pic-stage :global(img.snap) {
 			transition: none;
@@ -1676,7 +1725,7 @@
 	.pic img {
 		display: block;
 		max-width: 100%;
-		max-height: calc(var(--dvh, 100vh) - 180px);
+		max-height: calc(var(--dvh) - 180px);
 		object-fit: contain;
 	}
 	.pdf,
@@ -1701,12 +1750,12 @@
 	}
 	.videohost :global(video) {
 		max-width: 100%;
-		max-height: calc(var(--dvh, 100vh) - 180px);
+		max-height: calc(var(--dvh) - 180px);
 	}
 	.md-wrap {
 		max-width: 820px;
 		margin: 0 auto;
-		padding: 20px 24px 32px;
+		padding: 24px 24px 32px;
 	}
 	.tablewrap {
 		padding: 12px 16px;
@@ -1728,12 +1777,6 @@
 		background: var(--bg-side);
 		font-weight: 600;
 	}
-	.bcard-wrap {
-		min-height: 100%;
-		display: grid;
-		place-items: center;
-		padding: 24px;
-	}
 	.bcard {
 		display: flex;
 		flex-direction: column;
@@ -1746,15 +1789,6 @@
 		width: 100%;
 		max-width: 420px;
 		text-align: center;
-	}
-	.bext {
-		padding: 4px 8px;
-		border-radius: var(--radius-xs);
-		background: var(--bg-active);
-		color: var(--text-dim);
-		font-size: var(--fs-2xs);
-		font-weight: 600;
-		line-height: 16px;
 	}
 	.bname {
 		font-size: var(--fs-sm);
@@ -1776,11 +1810,11 @@
 		padding-top: 8px;
 	}
 
-	/* Floating comment popover & selection pill */
+	/* Floating comment popover (desktop) & Modal bottom sheet body (phones) */
 	.float-pop {
 		position: fixed;
 		z-index: var(--z-popover);
-		width: min(480px, calc(100vw - 24px));
+		width: min(var(--modal-w-m), calc(var(--vw) - 24px));
 		border-radius: var(--radius);
 		border: 1px solid var(--border-strong);
 		background: var(--bg-elev);
@@ -1859,6 +1893,7 @@
 		line-height: 16px;
 	}
 	.cta {
+		display: block;
 		width: 100%;
 		padding: 8px;
 		border-radius: var(--radius-control);
@@ -1874,62 +1909,32 @@
 		flex-wrap: wrap;
 		gap: 8px;
 	}
+	.sheet-body {
+		padding: 8px var(--dlg-px) 0;
+	}
+	.sheet-ta {
+		display: block;
+		width: 100%;
+		height: auto;
+		padding: 8px 12px;
+		font-size: var(--fs-lg); /* 16px prevents iOS Safari auto-zoom on textarea focus */
+		line-height: 24px;
+		resize: vertical;
+	}
 	@media (max-width: 640px) {
-		.cta,
+		.stage {
+			padding: 16px;
+		}
+		.md-wrap {
+			padding: 16px 16px 24px;
+		}
 		.earea {
-			font-size: 16px; /* prevent iOS Safari auto-zoom on textarea focus */
+			font-size: var(--fs-lg); /* prevent iOS Safari auto-zoom on textarea focus */
 			line-height: 24px;
 		}
 		.egutter,
 		.eln {
 			line-height: 24px; /* match mobile .earea line height so line numbers stay aligned */
 		}
-		.float-pop {
-			left: 0 !important;
-			right: 0 !important;
-			top: auto !important;
-			bottom: 0 !important;
-			width: 100vw;
-			max-height: 75dvh;
-			border-left: 0;
-			border-right: 0;
-			border-bottom: 0;
-			border-radius: var(--radius-panel) var(--radius-panel) 0 0;
-			padding-bottom: var(--sab);
-		}
-		.float-pop::before {
-			content: "";
-			position: absolute;
-			top: 6px;
-			left: 50%;
-			transform: translateX(-50%);
-			width: 36px;
-			height: 4px;
-			border-radius: var(--radius-pill);
-			background: var(--border-strong);
-		}
-		.fcard {
-			padding-top: 16px;
-		}
-		.cgrip {
-			display: none;
-		}
-		.chead {
-			cursor: default;
-		}
-		.cact {
-			width: 100%;
-			display: grid;
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
-		.cact :global(.btn) {
-			width: 100%;
-		}
-		.chint {
-			display: none;
-		}
-	}
-	.pad {
-		padding: 16px;
 	}
 </style>

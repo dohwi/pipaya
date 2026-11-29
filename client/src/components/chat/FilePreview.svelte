@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Button from "../ui/Button.svelte";
+	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 	import { onDestroy, tick, untrack } from "svelte";
@@ -375,7 +377,10 @@
 				<pre>{text}</pre>
 				{#if truncated}<div class="note">{t("파일이 커서 앞부분만 보여 줍니다")}</div>{/if}
 			{:else}
-				<div class="note">{t("미리볼 수 없는 형식입니다. 저장해서 열어 보세요.")}</div>
+				<div class="unsupported">
+					<EmptyState tone="plain" compact>{t("미리볼 수 없는 형식입니다. 저장해서 열어 보세요.")}</EmptyState>
+					<Button size="sm" variant="primary" disabled={!url || saving} onclick={save}>{t("저장")}</Button>
+				</div>
 			{/if}
 		</div>
 	</Modal>
@@ -385,10 +390,11 @@
 	.body {
 		overflow-x: hidden;
 		overflow-y: auto;
-		padding: 12px;
+		padding: var(--dlg-body-t) var(--dlg-px) var(--dlg-body-b);
 		min-height: 120px;
 	}
 	.lines {
+		margin-inline: -8px; /* bleed the 8px .line horizontal padding so code text lands flush on the --dlg-px gutter */
 		font-family: var(--mono);
 		font-size: var(--fs-sm);
 		line-height: 20px;
@@ -408,6 +414,7 @@
 		padding: 4px 8px;
 		font-family: var(--font);
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-faint);
 	}
 	.lno {
@@ -443,24 +450,6 @@
 	.pic-stage :global(img.zoomed) {
 		cursor: grab;
 	}
-	.pic-zoom {
-		position: absolute;
-		top: 8px;
-		right: 8px;
-		height: 28px;
-		padding: 0 8px;
-		font-size: var(--fs-xs);
-		line-height: 20px;
-		font-variant-numeric: tabular-nums;
-		color: var(--lb-ink, #fff);
-		background: var(--lb-scrim);
-		border-radius: var(--radius);
-	}
-	@media (hover: hover) {
-		.pic-zoom:hover {
-			background: var(--lb-note-bg);
-		}
-	}
 	@media (prefers-reduced-motion: reduce) {
 		.pic-stage :global(img.snap) {
 			transition: none;
@@ -492,12 +481,9 @@
 		width: 100%;
 		/* a page's height is unknown (no script can measure it), so keep the frame modest and let long pages scroll inside */
 		height: clamp(240px, calc(var(--dvh) * 0.48), 460px);
-		border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+		border: 1px solid var(--border);
 		border-radius: var(--radius);
 		background: #fff;
-	}
-	:global(.iconbtn.on) {
-		color: var(--accent, inherit);
 	}
 	.audiohost :global(.wd-audio-wrap) {
 		margin: 0 auto;
@@ -520,24 +506,31 @@
 	th,
 	td {
 		padding: 4px 8px;
-		border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+		border: 1px solid var(--border);
 		text-align: left;
 		white-space: nowrap;
 	}
 	th {
 		position: sticky;
 		top: 0;
-		background: var(--bg-elev, var(--bg, #222));
+		background: var(--bg-elev);
 		font-weight: 600;
 	}
 	pre {
 		margin: 0;
 		font-family: var(--mono);
 		font-size: var(--fs-sm);
-		line-height: 1.55;
+		line-height: 20px;
 		tab-size: 2;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
+	}
+	.unsupported {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 8px;
+		padding: 16px 0;
 	}
 	.note {
 		display: grid;

@@ -18,7 +18,9 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (restrained 120-180ms ease-out, transform / opacity)
-  token     `var(--name)` without a fallback whose custom property is never defined anywhere in `client/src` (typos silently resolve to invalid/0)
+  token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
+  viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
+  sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   chip      markup `class="chip …"`: a hand-made state pill (use Badge; a toggle is a Switch, one-of-N a Segmented).
             Allowed when the element carries `data-lint-ok` or the line holds a <!-- comment --> saying why
 Exit code 1 when something is flagged.
@@ -62,6 +64,9 @@ CHIP = re.compile(r'class="(?:[^"]*\s)?chip(?:\s[^"]*)?"')
 CHIP_OK = {"client/src/components/models/ModelField.svelte"}
 TINT = re.compile(r"^(background(-color|-image)?|color|border(-\w+)?-color|box-shadow|text-decoration(-\w+)?|outline(-color)?|filter|stroke|fill|--[\w-]+)$")
 VAR_USE = re.compile(r"var\(\s*(--[a-zA-Z0-9_-]+)\s*(,)?")
+RAW_VP = re.compile(r"(?<![-\w])(?:100v[wh]|\d+(?:\.\d+)?dvh)\b")
+TPL_Z = re.compile(r"style:z-index\s*=\s*(?:\{\s*([0-9]+)\b|['\"]([0-9]+)['\"])")
+TS_Z = re.compile(r"\bzIndex\s*:\s*['\"]?([0-9]+)['\"]?")
 
 
 def collect_defined_tokens() -> set[str]:
@@ -163,9 +168,36 @@ def main():
                         (allowed if ok else hits).append((where, "z-index", line.strip()))
             nc = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
             for i, line in enumerate(nc.split("\n")):
+                where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
                 for m in VAR_USE.finditer(line):
-                    if not m.group(2) and m.group(1) not in defined_tokens:
-                        (allowed if commented(lines, i) else hits).append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "token", f"undefined var({m.group(1)})"))
+                    if m.group(1) not in defined_tokens:
+                        (allowed if commented(lines, i) else hits).append((where, "token", f"undefined var({m.group(1)})"))
+                if f != SRC / "app.css":
+                    for m in RAW_VP.finditer(line):
+                        (allowed if commented(lines, i) else hits).append((where, "viewport", f"raw {m.group(0)} (use --vw / --dvh)"))
+            if f.suffix == ".svelte":
+                raw_text = f.read_text(encoding="utf-8")
+                uses_sheet_infra = f.name == "Modal.svelte" or any(k in raw_text for k in ("data-sheet-root", "sheetPull"))
+                if not uses_sheet_infra:
+                    for m in re.finditer(r"@media\s*\(\s*max-width\s*:\s*640px\s*\)\s*\{", nc):
+                        depth, pos = 1, m.end()
+                        while pos < len(nc) and depth > 0:
+                            if nc[pos] == "{":
+                                depth += 1
+                            elif nc[pos] == "}":
+                                depth -= 1
+                            pos += 1
+                        block = nc[m.end() : pos - 1]
+                        for rm in re.finditer(r"([^{}]+)\{([^{}]*)\}", block):
+                            body = rm.group(2)
+                            is_bottom_sheet = (
+                                re.search(r"position\s*:\s*fixed\b", body)
+                                and re.search(r"(?<![-\w])bottom\s*:\s*0(?:px)?\b", body)
+                                and not re.search(r"(?<![-\w])top\s*:\s*0(?:px)?\b", body)
+                            )
+                            if is_bottom_sheet:
+                                i = nc[: m.end() + rm.start(1)].count("\n")
+                                (allowed if commented(lines, i) else hits).append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "sheet", f"hand-made mobile bottom sheet: {' '.join(rm.group(1).split())[:60]}"))
             for m in re.finditer(r"(?<![-\w])box-shadow\s*:([^;{}]+);", nc):
                 i = nc[: m.start()].count("\n")
                 if any(GLOW.search(x) for x in layers(" ".join(m.group(1).split()))):
@@ -197,10 +229,23 @@ def main():
         if f.suffix != ".svelte":
             continue
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
-        for i, line in enumerate(text.split("\n")):
+        tlines = text.split("\n")
+        for i, line in enumerate(tlines):
             if CHIP.search(line):
                 ok = "data-lint-ok" in line or "<!--" in line or str(f.relative_to(ROOT)) in CHIP_OK
                 (allowed if ok else hits).append((f"{f.relative_to(ROOT)}:{i + 1}", "chip", line.strip()[:90]))
+            for m in TPL_Z.finditer(line):
+                zv = int(m.group(1) or m.group(2))
+                if zv > 9:
+                    ok = "<!--" in line or "/*" in line or "//" in line
+                    (allowed if ok else hits).append((f"{f.relative_to(ROOT)}:{i + 1}", "z-index", line.strip()[:90]))
+    for f in sorted(SRC.rglob("*.ts")):
+        tlines = f.read_text(encoding="utf-8", errors="ignore").split("\n")
+        for i, line in enumerate(tlines):
+            for m in TS_Z.finditer(line):
+                if int(m.group(1)) > 9:
+                    ok = "//" in line or "/*" in line
+                    (allowed if ok else hits).append((f"{f.relative_to(ROOT)}:{i + 1}", "z-index", line.strip()[:90]))
     seen = set()
     for where, kind, what in hits:
         if (where, kind) in seen:

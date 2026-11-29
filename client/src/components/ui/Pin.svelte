@@ -50,8 +50,8 @@
 <style>
 	.pin {
 		position: absolute;
-		top: var(--pin-top, var(--pin-inset, -3px));
-		right: var(--pin-right, var(--pin-inset, -3px));
+		top: var(--pin-top, var(--pin-inset, -3px)); /* optional host overrides (--pin-top / --pin-inset) */
+		right: var(--pin-right, var(--pin-inset, -3px)); /* optional host overrides (--pin-right / --pin-inset) */
 		z-index: 1;
 		box-sizing: content-box;
 		width: 8px;
