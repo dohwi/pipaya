@@ -469,4 +469,85 @@ describe("ChatState file checkpoints & rewind", () => {
 		]);
 		expect(chat.lastSeq).toBe(1);
 	});
+
+	test("overlapping load B failure replays load A's buffered rewind and events before load B's buffer in arrival order", async () => {
+		let resolveLoadA!: (msgs: unknown[]) => void;
+		let rejectLoadB!: (err: Error) => void;
+		let tailCall = 0;
+		const sessionDetail = {
+			status: { running: false, pendingToolCalls: [], pendingQuestions: 0, streamingMessage: null, queuedMessages: [] },
+			usage: null,
+			context: null,
+			compaction: null,
+		};
+		const fakeApi = {
+			sessionCheckpoints: async () => ({ turns: [] }),
+			tailMessages: () => {
+				tailCall++;
+				if (tailCall === 1) {
+					return Promise.resolve([
+						{ seq: 0, role: "user", createdAt: 1000, message: { role: "user", content: "keep", timestamp: 1000 } },
+						{ seq: 1, role: "user", createdAt: 2000, message: { role: "user", content: "old-1", timestamp: 2000 } },
+					]);
+				}
+				if (tailCall === 2) return new Promise<unknown[]>((r) => { resolveLoadA = r; });
+				return new Promise<unknown[]>((_, rej) => { rejectLoadB = rej; });
+			},
+			getSession: async () => sessionDetail,
+			questions: async () => [],
+			serverExtensionEntries: async () => [],
+		} as unknown as Api;
+
+		const chat = new ChatState("sess-overlap-fail", fakeApi);
+		// Initial hydrated state: [keep(0), old-1(1)]
+		await chat.load();
+		expect(chat.items.map((i) => (i.kind === "user" ? { seq: i.seq, text: i.text } : null))).toEqual([
+			{ seq: 0, text: "keep" },
+			{ seq: 1, text: "old-1" },
+		]);
+
+		// 1. Start load A (background refresh), SSE session_rewound(R) arrives in load A's buffer.
+		const loadA = chat.load();
+		chat.apply({
+			id: 40,
+			sessionId: "sess-overlap-fail",
+			type: "session_rewound",
+			ts: 3000,
+			data: { rewindId: "rw-fail-path", truncatedFromSeq: 1 },
+		});
+
+		// 2. Overlapping load B starts; a new message at reused seq=1 arrives during load B.
+		const loadB = chat.load();
+		chat.apply({
+			id: 41,
+			sessionId: "sess-overlap-fail",
+			type: "message_end",
+			ts: 3001,
+			data: { seq: 1, message: { role: "user", content: "new-1", timestamp: 3001 } },
+		});
+
+		// 3. Load B fails! Load A's rewind MUST replay BEFORE load B's new-1 so old-1 is trimmed,
+		//    new-1 is applied, and sseAppliedRewindIds records rw-fail-path.
+		rejectLoadB(new Error("network down"));
+		await loadB;
+		resolveLoadA([
+			{ seq: 0, role: "user", createdAt: 1000, message: { role: "user", content: "keep", timestamp: 1000 } },
+			{ seq: 1, role: "user", createdAt: 2000, message: { role: "user", content: "old-1", timestamp: 2000 } },
+		]);
+		await loadA;
+
+		expect(chat.items.map((i) => (i.kind === "user" ? { seq: i.seq, text: i.text } : null))).toEqual([
+			{ seq: 0, text: "keep" },
+			{ seq: 1, text: "new-1" },
+		]);
+		expect(chat.lastSeq).toBe(1);
+
+		// 4. Late HTTP rollback for rw-fail-path arrives -> MUST be ignored so new-1 is not deleted!
+		expect(chat.rollbackToSeq(1, "rw-fail-path")).toBe(false);
+		expect(chat.items.map((i) => (i.kind === "user" ? { seq: i.seq, text: i.text } : null))).toEqual([
+			{ seq: 0, text: "keep" },
+			{ seq: 1, text: "new-1" },
+		]);
+		expect(chat.lastSeq).toBe(1);
+	});
 });
