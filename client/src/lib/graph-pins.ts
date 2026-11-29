@@ -13,11 +13,19 @@ export type GraphPins = Record<string, GraphPin>;
 export const graphSessionPinKey = (serverId: string, sessionId: string): string => `s:${serverId}/${sessionId}`;
 
 const listeners = new Set<(key: string) => void>();
+const transferListeners = new Set<(fromKey: string, toKey: string, pin: GraphPin) => void>();
 
 export function onGraphPinForgotten(fn: (key: string) => void): () => void {
 	listeners.add(fn);
 	return () => {
 		listeners.delete(fn);
+	};
+}
+
+export function onGraphPinTransferred(fn: (fromKey: string, toKey: string, pin: GraphPin) => void): () => void {
+	transferListeners.add(fn);
+	return () => {
+		transferListeners.delete(fn);
 	};
 }
 
@@ -55,6 +63,21 @@ export function forgetGraphPin(serverId: string, sessionId: string): void {
 		writeGraphPins(pins);
 	}
 	for (const fn of listeners) fn(key);
+}
+
+/** Move a session's saved graph pin to its replacement session (e.g. `/clear`), no-op when absent. */
+export function transferGraphPin(serverId: string, fromSessionId: string, toSessionId: string): boolean {
+	if (!serverId || !fromSessionId || !toSessionId || fromSessionId === toSessionId) return false;
+	const fromKey = graphSessionPinKey(serverId, fromSessionId);
+	const pins = readGraphPins();
+	if (!Object.hasOwn(pins, fromKey)) return false;
+	const pin = pins[fromKey]!;
+	const toKey = graphSessionPinKey(serverId, toSessionId);
+	delete pins[fromKey];
+	pins[toKey] = pin;
+	writeGraphPins(pins);
+	for (const fn of transferListeners) fn(fromKey, toKey, pin);
+	return true;
 }
 
 /** Remove all saved graph pins belonging to a deleted server (sessions, server card, and role cards). */
