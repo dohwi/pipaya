@@ -107,6 +107,7 @@ export class WorkspaceViewerStore {
 	private getSessionDir: ((id: string) => string | null) | null = null;
 	private onMeta: ((meta: { workDir: string; isRepo: boolean; branch: string | null }) => void) | null = null;
 	private recentDiffs = new Map<string, WorkspaceDiffData>();
+	private serverDiff: WorkspaceDiffData | null = null;
 	private liveTurnPaths = new Set<string>();
 	private latestTurnKey: string | null = null;
 	private dismissedTurnKey: string | null = null;
@@ -228,6 +229,7 @@ export class WorkspaceViewerStore {
 			this.selectedPath = null;
 			this.fileData = null;
 			this.diffData = null;
+			this.serverDiff = null;
 			this.treeError = null;
 			this.fileError = null;
 			this.recentDiffs.clear();
@@ -273,9 +275,14 @@ export class WorkspaceViewerStore {
 		this.changes = nextChanges;
 		this.recentDiffs = derived.diffs;
 
-		// If the user is currently looking at the diff of a recently edited file, keep it freshly anchored.
+		// If the user is currently looking at the diff of a recently edited file, keep it freshly anchored
+		// unless a live server Git diff is already active for this path (never overwrite Git hunk actions).
 		const cur = this.selectedPath;
-		if (cur && this.recentDiffs.has(cur)) {
+		const hasServerGitDiff =
+			this.serverDiff !== null &&
+			this.serverDiff.path === cur &&
+			this.serverDiff.isRepo;
+		if (cur && !hasServerGitDiff && this.recentDiffs.has(cur)) {
 			this.diffData = this.recentDiffs.get(cur) ?? null;
 		}
 	}
@@ -333,6 +340,7 @@ export class WorkspaceViewerStore {
 			this.selectedPath = null;
 			this.fileData = null;
 			this.diffData = null;
+			this.serverDiff = null;
 		}
 	}
 
@@ -527,6 +535,7 @@ export class WorkspaceViewerStore {
 		if (changedPath) {
 			this.fileData = null;
 			this.diffData = null;
+			this.serverDiff = null;
 			this.diffScope = undefined;
 			this.fileError = null;
 		}
@@ -538,6 +547,7 @@ export class WorkspaceViewerStore {
 			await this.loadDiff(clean);
 		} else {
 			this.diffData = null;
+			this.serverDiff = null;
 		}
 	}
 
@@ -625,7 +635,7 @@ export class WorkspaceViewerStore {
 			if (action === "revert") {
 				await this.loadFile(path);
 			}
-			await this.loadDiff(path, this.diffScope);
+			await this.loadDiff(path, this.diffScope, { preferServer: true });
 			if (
 				this.selectedPath === path &&
 				this.diffData &&
@@ -633,19 +643,23 @@ export class WorkspaceViewerStore {
 				(this.diffData.hasStaged || this.diffData.hasUnstaged)
 			) {
 				this.diffScope = undefined;
-				await this.loadDiff(path);
+				await this.loadDiff(path, undefined, { preferServer: true });
 			}
 			void this.refreshTree({ preserveOpenDirs: true });
 			return { ok: true };
 		} catch (e) {
 			if (this.selectedPath === path) {
-				void this.loadDiff(path, this.diffScope);
+				void this.loadDiff(path, this.diffScope, { preferServer: true });
 			}
 			return { ok: false, error: errorText(e) };
 		}
 	}
 
-	async loadDiff(path: string, scope: "unstaged" | "staged" | undefined = this.diffScope) {
+	async loadDiff(
+		path: string,
+		scope: "unstaged" | "staged" | undefined = this.diffScope,
+		opts: { preferServer?: boolean } = {},
+	) {
 		const api = this.api;
 		const sid = this.sessionId;
 		if (!api || !sid) return;
@@ -659,18 +673,29 @@ export class WorkspaceViewerStore {
 			try {
 				const data = await api.workspaceDiff(sid, path, scope);
 				if (this.seq.diff !== ticket || this.selectedPath !== path) return;
-				if (data.hunks.length > 0 || data.hasStaged || data.hasUnstaged || data.binary || data.untracked) {
+				if (
+					opts.preferServer ||
+					data.hunks.length > 0 ||
+					data.hasStaged ||
+					data.hasUnstaged ||
+					data.binary ||
+					data.untracked
+				) {
+					this.serverDiff = data;
 					this.diffData = data;
 					return;
 				}
 				if (recent && recent.hunks.length > 0) {
+					this.serverDiff = null;
 					this.diffData = recent;
 					return;
 				}
+				this.serverDiff = data;
 				this.diffData = data;
 				return;
 			} catch {
 				if (this.seq.diff !== ticket || this.selectedPath !== path) return;
+				this.serverDiff = null;
 				if (recent && recent.hunks.length > 0) {
 					this.diffData = recent;
 					return;
@@ -682,6 +707,7 @@ export class WorkspaceViewerStore {
 
 		// Non-git repo or legacy server: prefer recent-turn edit hunks.
 		if (recent && recent.hunks.length > 0) {
+			this.serverDiff = null;
 			this.diffData = recent;
 			return;
 		}
@@ -690,8 +716,10 @@ export class WorkspaceViewerStore {
 			if (this.supported) {
 				const data = await api.workspaceDiff(sid, path, scope);
 				if (this.seq.diff !== ticket || this.selectedPath !== path) return;
+				this.serverDiff = data.isRepo ? data : null;
 				this.diffData = data;
 			} else {
+				this.serverDiff = null;
 				this.diffData = {
 					path,
 					isRepo: false,

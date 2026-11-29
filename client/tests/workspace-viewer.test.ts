@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { buildEditHunk, buildFullFileDiff, deriveLatestTurnEdits, formatCompactCount, formatLineSpec, splitHighlightedHtml } from "../src/lib/workspace-edits";
+import { buildEditHunk, buildFullFileDiff, canUseWorkingTreeHighlight, deriveLatestTurnEdits, formatCompactCount, formatLineSpec, splitHighlightedHtml } from "../src/lib/workspace-edits";
 import type { ChatState } from "../src/lib/chat.svelte";
 import type { WorkspaceViewerStore as WorkspaceViewerStoreType } from "../src/lib/workspace-viewer.svelte";
 
@@ -360,5 +360,87 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.workDir).toBe("/new-worktree");
 		expect(store.branch).toBe("feat/new");
 		expect(store.rootEntries).toEqual([]);
+	});
+
+	it("never reuses working-tree content for staged diff highlighting", () => {
+		expect(canUseWorkingTreeHighlight({ scope: "staged" }, { content: "working tree text", binary: false })).toBeNull();
+		expect(canUseWorkingTreeHighlight({ scope: "unstaged" }, { content: "working tree text", binary: false })).toBe("working tree text");
+		expect(canUseWorkingTreeHighlight({ scope: "unstaged" }, { content: "bin", binary: true })).toBeNull();
+	});
+
+	it("keeps live server Git diff intact when refreshTree runs syncRecentChanges after applyHunk", async () => {
+		const store = new WorkspaceViewerStore();
+		const chat = fakeChat(
+			[
+				{ kind: "user", key: "u1", seq: 1, text: "edit", images: [], files: [], ts: 1 },
+				{
+					kind: "assistant",
+					key: "a1",
+					seq: 2,
+					streaming: false,
+					ts: 2,
+					blocks: [
+						{ type: "tool", id: "t1", name: "edit", args: { path: "a.ts", oldText: "old1", newText: "new1" } },
+					],
+				},
+			],
+			{ t1: { state: "done", output: "" } },
+		);
+		const remainingServerDiff = {
+			path: "a.ts",
+			isRepo: true,
+			scope: "unstaged" as const,
+			hasStaged: true,
+			hasUnstaged: true,
+			untracked: false,
+			hunks: [
+				{
+					header: "@@ -10,1 +10,1 @@",
+					oldStart: 10,
+					newStart: 10,
+					lines: [
+						{ type: "del" as const, oldLine: 10, newLine: null, text: "old2" },
+						{ type: "add" as const, oldLine: null, newLine: 10, text: "new2" },
+					],
+					patch: "@@ -10,1 +10,1 @@\n-old2\n+new2\n",
+				},
+			],
+			additions: 1,
+			deletions: 1,
+			binary: false,
+			truncated: false,
+		};
+		const fakeApi = {
+			baseUrl: "http://example.test",
+			workspaceTree: async () => ({
+				workDir: "/repo",
+				dir: "",
+				isRepo: true,
+				branch: "main",
+				head: "abc1234",
+				entries: [{ name: "a.ts", path: "a.ts", dir: false }],
+				truncated: false,
+				changes: [],
+			}),
+			workspaceFile: async () => ({
+				path: "a.ts",
+				content: "new1\n",
+				binary: false,
+				truncated: false,
+				size: 5,
+				lineCount: 1,
+			}),
+			workspaceDiff: async () => remainingServerDiff,
+			workspaceDiffHunk: async () => ({ ok: true, path: "a.ts", action: "stage" }),
+		} as never;
+
+		store.bind(fakeApi, "s1", "/repo", () => chat, { initialRepo: { branch: "main" } });
+		await store.selectFile("a.ts", "diff");
+		const res = await store.applyHunk("stage", "@@ -1,1 +1,1 @@\n-old1\n+new1\n");
+		expect(res.ok).toBe(true);
+		// Wait for background refreshTree() triggered by applyHunk to complete
+		await store.refreshTree();
+		expect(store.diffData?.isRepo).toBe(true);
+		expect(store.diffData?.hunks[0]?.patch).toBe("@@ -10,1 +10,1 @@\n-old2\n+new2\n");
 	});
 });

@@ -502,7 +502,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		}
 	});
 	registerFileRoutes(server, sessionDirs, (id, path) => sessionMedia.resolve(id, path));
-	registerWorkspaceViewerRoutes(server, { store });
+	registerWorkspaceViewerRoutes(server, { store, isRewinding: (id) => sessions.isRewinding(id) });
 	// A group the client named by default gets a better name from the system model, unless someone renamed it meanwhile.
 	const groupNameAbort = new AbortController();
 	const pendingGroupNames = new Set<Promise<void>>();

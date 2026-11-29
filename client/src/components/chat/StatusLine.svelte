@@ -42,7 +42,7 @@
 		app.skillsTick;
 		const cwd = app.workdirAbs;
 		if (!api) return;
-		return abortable((signal) => (id ? api.sessionContext(id, signal) : api.previewContext(cwd, signal)), {
+		return abortable((signal) => (id ? api.sessionContext(id, signal, { breakdown: false }) : api.previewContext(cwd, signal)), {
 			ok: (r) => (loaded = { key, files: r.instructions.map(i => i.path) }),
 			fail: () => { if (loaded?.key === key) loaded = null; },
 		});

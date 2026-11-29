@@ -213,6 +213,46 @@ describe("hand-made projects", () => {
 			"/w/duckgul/docs",
 		]);
 	});
+
+	test("reordering among 3+ inherited worktrees preserves unrelated sibling worktrees in the same anchor span", () => {
+		const repos: RepoMap = {
+			"/r/a": repo("/r/a", "/r/a", "main"),
+			"/r/x": repo("/r/a", "/r/x", "feat/x"),
+			"/r/y": repo("/r/a", "/r/y", "feat/y"),
+			"/r/w": repo("/r/a", "/r/w", "feat/w"),
+			"/r/z": null,
+		};
+		const dirs = [dir("/r/a", "s1"), dir("/r/x", "s2"), dir("/r/y", "s3"), dir("/r/w", "s4"), dir("/r/z", "s5")];
+		const over: ProjectOverrides = { projects: [{ id: "p1", name: "P1", dirs: ["/r/a", "/r/z"] }] };
+
+		const before = projectBlocks(dirs, repos, over);
+		const vis = before[0]?.kind === "project" ? before[0].dirs.map((d) => d.path) : [];
+		expect(vis).toEqual(["/r/a", "/r/x", "/r/y", "/r/w", "/r/z"]);
+
+		// Move X after Y: W must stay after X (not jump in front of Y)
+		const moved = reorderProjectDir(over, "p1", "/r/x", "/r/y", true, vis);
+		expect(moved).not.toBeNull();
+		const after = projectBlocks(dirs, repos, moved!);
+		expect(after[0]?.kind === "project" ? after[0].dirs.map((d) => d.path) : []).toEqual([
+			"/r/a",
+			"/r/y",
+			"/r/x",
+			"/r/w",
+			"/r/z",
+		]);
+
+		// Move W directly after explicit anchor A: W must land right after A, ahead of X and Y
+		const movedAfterA = reorderProjectDir(over, "p1", "/r/w", "/r/a", true, vis);
+		expect(movedAfterA).not.toBeNull();
+		const afterA = projectBlocks(dirs, repos, movedAfterA!);
+		expect(afterA[0]?.kind === "project" ? afterA[0].dirs.map((d) => d.path) : []).toEqual([
+			"/r/a",
+			"/r/w",
+			"/r/x",
+			"/r/y",
+			"/r/z",
+		]);
+	});
 });
 
 describe("tabLead", () => {

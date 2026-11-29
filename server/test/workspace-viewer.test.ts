@@ -33,7 +33,7 @@ async function initRepo() {
 	return dir;
 }
 
-async function setupServer(cwd: string) {
+async function setupServer(cwd: string, opts?: { isRewinding?: (id: string) => boolean }) {
 	const db = openDb(":memory:");
 	const store = new SessionStore(db);
 	const now = Date.now();
@@ -56,7 +56,7 @@ async function setupServer(cwd: string) {
 		updatedAt: now,
 	});
 	const app = Fastify();
-	registerWorkspaceViewerRoutes(app, { store });
+	registerWorkspaceViewerRoutes(app, { store, isRewinding: opts?.isRewinding });
 	await app.ready();
 	return { app, db };
 }
@@ -252,6 +252,66 @@ describe("workspace viewer routes", () => {
 		} finally {
 			await app2.close();
 			db2.close();
+		}
+	});
+
+	test("blocks .git writes (root and nested), rejects mutations while rewinding, and marks structural diffs", async () => {
+		const repo = await initRepo();
+		mkdirSync(join(repo, "sub", ".git"), { recursive: true });
+		let rewinding = false;
+		const { app, db } = await setupServer(repo, { isRewinding: () => rewinding });
+		try {
+			// PUT /workspace/file blocks root, nested, Windows-normalized, and symlinked .git segments
+			symlinkSync(join(repo, ".git"), join(repo, "gitlink"));
+			for (const badPath of [".git/config", ".GIT/hooks/pre-commit", "sub/.git/config", ".git./config", "gitlink/hooks/post-checkout"]) {
+				const res = await app.inject({
+					method: "PUT",
+					url: "/sessions/s1/workspace/file",
+					payload: { path: badPath, content: "pwned" },
+				});
+				expect(res.statusCode).toBe(400);
+			}
+
+			// Rewinding guard returns 409 for both PUT /file and POST /diff/hunk
+			rewinding = true;
+			const putRewind = await app.inject({
+				method: "PUT",
+				url: "/sessions/s1/workspace/file",
+				payload: { path: "README.md", content: "blocked" },
+			});
+			expect(putRewind.statusCode).toBe(409);
+
+			const hunkRewind = await app.inject({
+				method: "POST",
+				url: "/sessions/s1/workspace/diff/hunk",
+				payload: { path: "README.md", action: "stage", patch: "@@ -1,1 +1,1 @@\n-# Hello\n+# Hi\n" },
+			});
+			expect(hunkRewind.statusCode).toBe(409);
+			rewinding = false;
+
+			// Nested .git segment is also rejected on POST /diff/hunk
+			const nestedGitHunk = await app.inject({
+				method: "POST",
+				url: "/sessions/s1/workspace/diff/hunk",
+				payload: { path: "sub/.git/config", action: "stage", patch: "@@ -1,1 +1,1 @@\n-a\n+b\n" },
+			});
+			expect(nestedGitHunk.statusCode).toBe(400);
+
+			// Structural diff (newly staged file) sets structural: true and omits hunk patch
+			writeFileSync(join(repo, "brand-new.ts"), "export const n = 1;\n");
+			await git(repo, ["add", "brand-new.ts"]);
+			const diffRes = await app.inject({
+				method: "GET",
+				url: "/sessions/s1/workspace/diff?path=brand-new.ts&scope=staged",
+			});
+			expect(diffRes.statusCode).toBe(200);
+			const diffBody = diffRes.json();
+			expect(diffBody.structural).toBe(true);
+			expect(diffBody.hunks).toHaveLength(1);
+			expect(diffBody.hunks[0].patch).toBeUndefined();
+		} finally {
+			await app.close();
+			db.close();
 		}
 	});
 });

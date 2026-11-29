@@ -295,4 +295,50 @@ describe("applyDirDrop", () => {
 			expect(shape(projectBlocks([dir("/w/logo"), dir("/w/studio-wt")], repos, next))).toEqual(["M:manual:dg[/w/logo]", "/w/studio-wt"]);
 		}
 	});
+
+	test("pins symlinked main checkout using the main flag (consistent with projectBlocks)", () => {
+		const repos: RepoMap = {
+			"/link/app": { root: "/real/app", top: "/link/app", branch: "main", main: true },
+			"/real/app-wt": { root: "/real/app", top: "/real/app-wt", branch: "feat/a", main: false },
+		};
+		const dirs = [dir("/real/app-wt"), dir("/link/app")];
+		const blocks = projectBlocks(dirs, repos);
+		expect(shape(blocks)).toEqual(["G:/real/app[/link/app,/real/app-wt]"]);
+
+		// Dragging the symlinked main checkout itself is blocked
+		expect(
+			resolveDirDrop({
+				blocks,
+				repos,
+				dragPath: "/link/app",
+				hit: { kind: "dir", path: "/real/app-wt" },
+				y: 128,
+				headerRect: { top: 100, bottom: 132, height: 32 },
+			}),
+		).toBeNull();
+
+		// Placing a worktree before the symlinked main checkout is blocked
+		expect(
+			resolveDirDrop({
+				blocks,
+				repos,
+				dragPath: "/real/app-wt",
+				hit: { kind: "dir", path: "/link/app" },
+				y: 102,
+				headerRect: { top: 100, bottom: 132, height: 32 },
+			}),
+		).toBeNull();
+
+		// applyDirDrop also refuses both operations
+		const ctx = {
+			blocks,
+			dirOrder: dirs.map((d) => d.path),
+			repos,
+			overrides: {},
+			labelOf: (p: string) => p.slice(p.lastIndexOf("/") + 1),
+			projectNameOf: (r: string) => r.slice(r.lastIndexOf("/") + 1),
+		};
+		expect(applyDirDrop(ctx, "/link/app", { id: "dir:/real/app-wt", place: "after" })).toBeNull();
+		expect(applyDirDrop(ctx, "/real/app-wt", { id: "dir:/link/app", place: "before" })).toBeNull();
+	});
 });
