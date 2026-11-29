@@ -331,6 +331,8 @@ export class ChatState {
 		this.token++;
 		this.earlierToken++;
 		this.ahead = null;
+		this.buffer = [];
+		this.supersededBuffer = [];
 	}
 
 	/** Start fetching the next older page in the background (no-op when there is none or it is already fetched). */
@@ -379,8 +381,8 @@ export class ChatState {
 	private sseAppliedRewindIds = new Set<string>();
 	/** Rewind IDs already applied optimistically via HTTP `rollbackToSeq` (still allows the real SSE barrier to trim delayed pre-rewind events). */
 	private httpAppliedRewindIds = new Set<string>();
-	/** SSE `session_rewound` IDs seen in a superseded `load()` buffer; promoted to `sseAppliedRewindIds` once the newer snapshot installs. */
-	private pendingSupersededSseRewindIds = new Set<string>();
+	/** Events buffered during superseded overlapping `load()` attempts: on a newer snapshot install, SSE rewind IDs are promoted and prior events discarded; if the newer load fails, they replay ahead of the current buffer in exact arrival order. */
+	private supersededBuffer: PipayaEvent[] = [];
 	/** Cancels the requests of the load in progress (a newer load, or its deadline). */
 	private loading: AbortController | null = null;
 
@@ -417,14 +419,7 @@ export class ChatState {
 		this.earlierToken++;
 		this.loadingEarlier = false;
 		if (this.syncing && this.buffer.length > 0) {
-			for (const ev of this.buffer) {
-				if (ev.type === "session_rewound") {
-					const d = ev.data as { rewindId?: unknown; __fromHttp?: unknown };
-					if (!d.__fromHttp && typeof d.rewindId === "string" && d.rewindId.length > 0) {
-						this.pendingSupersededSseRewindIds.add(d.rewindId);
-					}
-				}
-			}
+			this.supersededBuffer.push(...this.buffer);
 		}
 		this.syncing = true;
 		this.buffer = [];
@@ -472,11 +467,15 @@ export class ChatState {
 
 			this.items = items;
 			this.tools = tools;
-			if (this.pendingSupersededSseRewindIds.size > 0) {
-				for (const rid of this.pendingSupersededSseRewindIds) {
-					this.recordRewindId(this.sseAppliedRewindIds, rid);
+			if (this.supersededBuffer.length > 0) {
+				for (const ev of this.supersededBuffer.splice(0)) {
+					if (ev.type === "session_rewound") {
+						const d = ev.data as { rewindId?: unknown; __fromHttp?: unknown };
+						if (!d.__fromHttp && typeof d.rewindId === "string" && d.rewindId.length > 0) {
+							this.recordRewindId(this.sseAppliedRewindIds, d.rewindId);
+						}
+					}
 				}
-				this.pendingSupersededSseRewindIds.clear();
 			}
 			this.lastSeq = msgs.length ? msgs[msgs.length - 1]!.seq : -1;
 			this.firstSeq = msgs.length ? msgs[0]!.seq : 0;
@@ -516,6 +515,9 @@ export class ChatState {
 			if (this.loading === ctl) this.loading = null;
 			if (token === this.token) {
 				this.syncing = false;
+				if (!fetched && this.supersededBuffer.length > 0) {
+					for (const e of this.supersededBuffer.splice(0)) this.reduce(e);
+				}
 				for (const e of this.buffer.splice(0)) this.reduce(e);
 				if (fetched) this.onStatus?.(this, "load");
 			}
