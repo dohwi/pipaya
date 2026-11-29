@@ -32,7 +32,8 @@ export interface ExtensionSource {
 	disable(id: string): void;
 	/** Switched on elsewhere, waiting for this device's approval before it runs here. */
 	needsApproval(id: string): boolean;
-	install(pkg: ExtensionPackage): string;
+	approvalReason(id: string): "new" | "updated" | null;
+	install(pkg: ExtensionPackage, opts?: { keepState?: boolean }): string;
 	remove(id: string, opts: { keepSettings: boolean }): void | Promise<void>;
 	removeUnreadable(index: number, opts: { keepSettings: boolean }): void | Promise<void>;
 	setSettings(id: string, settings: Record<string, unknown>): Promise<void>;
@@ -53,7 +54,8 @@ export function hostSource(host: ExtensionHost): ExtensionSource {
 		enable: (id) => host.enable(id),
 		disable: (id) => host.disable(id),
 		needsApproval: (id) => host.needsApproval(id),
-		install: (pkg) => host.install(pkg),
+		approvalReason: (id) => host.approvalReason(id),
+		install: (pkg, opts) => host.install(pkg, opts),
 		remove: (id, opts) => host.remove(id, opts),
 		removeUnreadable: (index, opts) => host.removeUnreadable(index, opts),
 		setSettings: (id, settings) => host.setSettings(id, settings),
@@ -86,11 +88,12 @@ export function storeSource(store: ServerExtensionStore): ExtensionSource {
 		},
 		disable: (id) => store.setEnabled(id, false),
 		needsApproval: () => false,
-		install: (pkg) => store.install(pkg),
+		approvalReason: () => null,
+		install: (pkg, opts) => store.install(pkg, opts),
 		remove: (id, opts) => store.remove(id, opts),
 		removeUnreadable: (index, opts) => store.removeUnreadable(index, opts),
 		setSettings: (id, settings) => store.setSettings(id, settings),
-		canResume: () => false,
+		canResume: (pkg) => store.canResume(pkg),
 		loadError: () => store.loadError,
 	};
 }

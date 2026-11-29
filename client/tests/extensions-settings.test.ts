@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { packageDigest } from "../src/lib/extensions/approvals";
+import { APPROVALS_KEY, APPROVED_PERMS_KEY, packageDigest } from "../src/lib/extensions/approvals";
 import { fillSettingDefaults, parsePackage, resolveSettings, settingShown, type SettingField } from "../src/lib/extensions/schema";
 import type { ExtensionHost as ExtensionHostType, ExtensionContext, HostAdapter } from "../src/lib/extensions/host.svelte";
 import { setLang } from "../src/lib/i18n";
@@ -473,25 +473,84 @@ describe("server sync", () => {
 		expect(host.find("example.cfg").state).toBe("active");
 		expect(host.find("example.cfg").settings).toEqual({ httpOrigin: "https://server.test", httpToken: "t" });
 	});
-	test("the server's \"on\" never starts a package this device did not approve; turning it on here does", async () => {
-		const pkg = parsePackage(cfg("example.new", null));
-		storage.set("pipaya.extensions.approved", "{}"); // a device that already keeps approvals
+	test("the server's \"on\" never starts a package this device did not approve; turning it on here does, and Worker updates with no new permissions auto-resume", async () => {
+		const pkg = parsePackage(cfg("example.new", null, ["status"]));
+		storage.set(APPROVALS_KEY, "{}"); // a device that already keeps approvals
 		const { host } = await boot();
 		host.applyPackages([pkg]);
 		host.applyStates({ "example.new": true });
 		await flush();
 		expect(host.find("example.new").state).toBe("disabled");
 		expect(host.needsApproval("example.new")).toBe(true);
-		await host.enable("example.new");
-		expect(host.find("example.new").state).toBe("active");
-		expect(host.needsApproval("example.new")).toBe(false);
-		// the same id with other contents (code pushed through the server) is a new approval
-		host.disable("example.new");
-		host.applyPackages([{ ...pkg, manifest: { ...pkg.manifest, version: "9.9.9" } }]);
-		host.applyStates({ "example.new": true });
+		expect(host.approvalReason("example.new")).toBe("new");
+		// Never-approved stays disabled even when trustUpdates is turned on
+		host.setTrustUpdates(true);
 		await flush();
 		expect(host.find("example.new").state).toBe("disabled");
 		expect(host.needsApproval("example.new")).toBe(true);
+		host.setTrustUpdates(false);
+		await host.enable("example.new");
+		expect(host.find("example.new").state).toBe("active");
+		expect(host.needsApproval("example.new")).toBe(false);
+		expect(host.approvalReason("example.new")).toBe(null);
+		// Worker update with same permissions auto-resumes (applyPackages while wanted is already true)
+		const v2 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "2.0.0" } });
+		host.applyPackages([v2]);
+		await flush();
+		expect(host.find("example.new").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["example.new"]).toBe(packageDigest(v2));
+		// Worker update with fewer permissions auto-resumes AND tightens approvedPerms
+		const v3 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "3.0.0", permissions: [] } });
+		host.applyPackages([v3]);
+		await flush();
+		expect(host.find("example.new").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["example.new"]).toEqual([]);
+		// Re-adding the previously dropped permission is now a new permission and requires manual approval
+		const v4 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "4.0.0", permissions: ["status"] } });
+		host.applyPackages([v4]);
+		await flush();
+		expect(host.find("example.new").state).toBe("disabled");
+		expect(host.needsApproval("example.new")).toBe(true);
+		expect(host.approvalReason("example.new")).toBe("updated");
+	});
+	test("worker update auto-resumes in both arrival orders (applyPackages before applyStates, and applyStates before applyPackages)", async () => {
+		const v1 = parsePackage(cfg("example.order", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		const v3 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "3.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const { host } = await boot();
+		host.install(v1);
+		await host.enable("example.order");
+		host.disable("example.order");
+		// Order 1: applyPackages then applyStates
+		host.applyPackages([v2]);
+		host.applyStates({ "example.order": true });
+		await flush();
+		expect(host.find("example.order").state).toBe("active");
+		// Order 2: wanted is already true, then applyPackages arrives
+		host.applyPackages([v3]);
+		await flush();
+		expect(host.find("example.order").state).toBe("active");
+	});
+	test("syncApprovedPerms backfills existing digest-only approvals on load; missing perms falls back to strict", async () => {
+		const v1 = parsePackage(cfg("example.mig", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		// Existing user: approved digest present, approvedPerms absent
+		storage.set(APPROVALS_KEY, JSON.stringify({ "example.mig": packageDigest(v1), "example.orphan": "deadbeef" }));
+		seed([{ package: v1, enabled: true }]);
+		const { host } = await boot();
+		await flush();
+		expect(host.find("example.mig").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["example.mig"]).toEqual(["status"]);
+		// Migrated package can now auto-resume on same-permission update
+		host.applyStates({ "example.mig": true, "example.orphan": true });
+		host.applyPackages([v2, parsePackage(cfg("example.orphan", null, ["status"]))]);
+		await flush();
+		expect(host.find("example.mig").state).toBe("active");
+		// Orphan had a digest without approvedPerms and was not installed for backfill -> strict fallback
+		expect(host.find("example.orphan").state).toBe("disabled");
+		expect(host.needsApproval("example.orphan")).toBe(true);
+		expect(host.approvalReason("example.orphan")).toBe("updated");
 	});
 	test("a stored list switched on but never approved here does not start at launch", async () => {
 		storage.set("pipaya.extensions.approved", "{}");

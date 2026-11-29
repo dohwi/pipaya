@@ -2,7 +2,7 @@
 	import Button from "../ui/Button.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Switch from "../ui/Switch.svelte";
-	import { APPROVAL_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
+	import { APPROVAL_HINT, APPROVAL_UPDATE_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
 	import type { ExtensionRow, ExtensionSource } from "../../lib/extensions/source";
 	import type { ExtensionTasks } from "../../lib/extension-tasks.svelte";
 	import { t } from "../../lib/i18n";
@@ -120,7 +120,7 @@
 		{#if needsServer}<Notice tone="warn" icon="clip" animated role="status">{t("‘{name}’ 확장도 설치해야 동작합니다.", { name: needsServer.name })}{#snippet action()}{#if oninstallserver}<button type="button" onclick={oninstallserver}>{t("설치")}</button>{/if}{/snippet}</Notice>{/if}
 		{#if entry.error}<Notice tone="danger" animated role="status">{entry.error}</Notice>{/if}
 		{#if problem}<Notice tone="warn" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
-		{:else if !on && src.needsApproval(id)}<Notice tone="warn" animated role="status">{t(APPROVAL_HINT)}</Notice>{/if}
+		{:else if !on && src.needsApproval(id)}<Notice tone="warn" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
 	</div>
 	{@render top()}
 

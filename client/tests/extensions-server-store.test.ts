@@ -112,15 +112,33 @@ describe("server extension store", () => {
 		expect(b.configRequired("x")).toBe(true);
 	});
 
-	test("replacing a package that was on switches it off and says so", () => {
+	test("replacing a package that was on switches it off and says so, unless keepState is true", () => {
 		const b = make("b", fakeApi("B", log));
 		b.install(pkg("x"));
+		b.setEnabled("x", true);
+		changes.length = 0;
+		b.install(pkg("x"), { keepState: true });
+		expect(b.find("x").enabled).toBe(false);
+		expect(b.states()).toEqual({ x: true });
+		expect(changes).not.toContain("b:extensionStates");
 		b.setEnabled("x", true);
 		changes.length = 0;
 		b.install(pkg("x"));
 		expect(b.find("x").enabled).toBe(false);
 		expect(b.states()).toEqual({ x: false });
 		expect(changes).toContain("b:extensionStates");
+	});
+
+	test("canResume: only an enabled same-id package that asks for no new permission", () => {
+		const b = make("b", fakeApi("B", log));
+		const v1 = pkg("x");
+		expect(b.canResume(v1 as any)).toBe(false); // not installed
+		b.install(v1);
+		expect(b.canResume(v1 as any)).toBe(false); // disabled
+		b.setEnabled("x", true);
+		expect(b.canResume(pkg("x") as any)).toBe(true); // same perms
+		expect(b.canResume({ ...pkg("x"), manifest: { ...pkg("x").manifest, permissions: ["commands"] } } as any)).toBe(true); // fewer perms
+		expect(b.canResume({ ...pkg("x"), manifest: { ...pkg("x").manifest, permissions: ["commands", "composer", "storage"] } } as any)).toBe(false); // new perm
 	});
 
 	test("an entry this version cannot read is written back unchanged", () => {

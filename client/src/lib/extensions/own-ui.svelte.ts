@@ -44,10 +44,11 @@ export class OwnPageUis {
 	private seen = new Map<string, { sources: OwnUiSources; fp: string }>();
 	private runs = new Map<string, number>();
 
-	constructor(private readonly env: { storage: ConsentStorage; safeMode: () => boolean; loader?: Loader } = {
+	constructor(private readonly env: { storage: ConsentStorage; safeMode: () => boolean; trustUpdates?: () => boolean; loader?: Loader } = {
 		// Without a browser there is nowhere to keep an agreement, so nothing is ever agreed to.
 		storage: typeof localStorage === "undefined" ? { getItem: () => null, setItem: () => {} } : localStorage,
 		safeMode: () => extensions.safeMode,
+		trustUpdates: () => extensions.trustUpdates,
 	}) {
 		this.consent = readOwnUiConsent(env.storage);
 	}
@@ -82,7 +83,11 @@ export class OwnPageUis {
 			this.seen.set(key, { sources, fp });
 			const names = Object.keys(sources.components ?? {});
 			if (!Object.hasOwn(this.consent, key)) { this.put(key, { status: "ask", names }); return; }
-			if (this.consent[key] !== fp) { this.put(key, { status: "changed", names }); return; }
+			if (this.consent[key] !== fp) {
+				if (!this.env.trustUpdates?.()) { this.put(key, { status: "changed", names }); return; }
+				this.consent = { ...this.consent, [key]: fp };
+				writeOwnUiConsent(this.env.storage, this.consent);
+			}
 			await this.start(key, id, name, sources, run);
 		} catch (cause) {
 			if (this.runs.get(key) === run) this.put(key, { status: "error", message: errorText(cause) });

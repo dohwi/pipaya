@@ -6,7 +6,7 @@ import {
   type ConfigurationDocument, type ConfigurationPlan,
 } from "./configuration";
 import { canonical, configurationFingerprint, sha256 } from "./fingerprint";
-import { approve, isApproved, seedApprovals } from "./approvals";
+import { approve, canAutoApproveUpdate, hasApproved, isApproved, readTrustUpdates, seedApprovals, syncApprovedPerms, writeTrustUpdates } from "./approvals";
 import { JsonTransport } from "./transport";
 import { NetClient } from "./net";
 import { NAVBAR_LIMITS, NAVBAR_NODE_TYPES, navbarId, parseNavbarItem, type NavbarItem, type NavbarItemSpec } from "./navbar";
@@ -172,6 +172,7 @@ export const CONFIG_REQUIRED = msg("먼저 설정을 저장해야 켤 수 있습
 export const BOOT_INTERRUPTED = msg("시작이 끝나지 않아 껐습니다");
 export const NEEDS_APPROVAL = msg("이 기기에서 아직 승인하지 않은 확장입니다. 권한을 확인한 뒤 직접 켜 주세요");
 export const APPROVAL_HINT = msg("다른 기기에서 켠 확장입니다. 이 기기에서 실행하려면 권한을 확인한 뒤 직접 켜 주세요.");
+export const APPROVAL_UPDATE_HINT = msg("새 버전으로 업데이트되었습니다. 변경된 내용이나 권한을 확인한 뒤 이 기기에서 다시 켜 주세요.");
 export const SYNC_LOAD_FAILED = msg("서버에서 설정을 불러오지 못해 이 브라우저에 저장된 설정을 사용합니다");
 
 const readShortcuts = readExtensionShortcuts;
@@ -215,6 +216,7 @@ export class ExtensionHost {
   activePanel = $state<string | null>(null);
   panelOpen = $state(false);
   safeMode = $state(false);
+  trustUpdates = $state<boolean>(readTrustUpdates());
   loadError = $state("");
   /** Stored entries this version cannot parse; written back unchanged by save(). */
   unreadable = $state<UnreadableExtension[]>([]);
@@ -322,6 +324,7 @@ export class ExtensionHost {
     this.migrateDeviceList();
     // Upgrading from a version without per-device approval: what was already switched on here keeps starting.
     seedApprovals(this.installed.filter(e => e.enabled).map(e => e.package));
+    syncApprovedPerms(this.installed.map(e => e.package));
     this.pending = new PendingWrites(localStorage, this.pendingKey());
     this.dropLocalSwitches();
     // Only the extensions whose start never finished are switched off; everything else starts normally.
@@ -362,8 +365,8 @@ export class ExtensionHost {
         const id = e.package.manifest.id;
         const problem = this.configRequired(id) ? t(CONFIG_REQUIRED) : this.settingsProblem(id);
         if (problem) { e.enabled = false; e.state = "disabled"; e.error = problem; try { this.save(); } catch { /* ignore */ } continue; }
-        // Switched on in the stored list, but these exact contents were never approved here (the list came from the server).
-        if (!isApproved(e.package)) { e.enabled = false; e.state = "disabled"; try { this.save(); } catch { /* ignore */ } continue; }
+        // Switched on in the stored list, but not approved for auto-start here (e.g. came from the server or requires re-approval).
+        if (!isApproved(e.package) && !canAutoApproveUpdate(e.package, { trustInApp: this.trustUpdates })) { e.enabled = false; e.state = "disabled"; try { this.save(); } catch { /* ignore */ } continue; }
         await this.resume(id).catch(() => {});
       }
       // The server's on/off choices may have arrived before its settings did: follow them again now that both are here.
@@ -396,7 +399,11 @@ export class ExtensionHost {
    */
   needsApproval(id: string): boolean {
     const entry = this.find(id);
-    return !entry.enabled && this.wanted[id] === true && !isApproved(entry.package);
+    return !entry.enabled && this.wanted[id] === true && !isApproved(entry.package) && !canAutoApproveUpdate(entry.package, { trustInApp: this.trustUpdates });
+  }
+  approvalReason(id: string): "new" | "updated" | null {
+    if (!this.needsApproval(id)) return null;
+    return hasApproved(id) ? "updated" : "new";
   }
 
   /** True while a newly installed package with a settings schema still waits for its first explicit save. */
@@ -626,7 +633,7 @@ export class ExtensionHost {
       for (const [id, pkg] of wanted) {
         const old = this.installed.find(e => e.package.manifest.id === id);
         if (old && canonical(old.package) === canonical(pkg)) continue;
-        try { this.install(pkg); } catch { /* over the limit: leave it out */ }
+        try { this.install(pkg, { keepState: true }); } catch { /* over the limit: leave it out */ }
       }
     } finally { this.applyingRemote = false; }
     try { this.save(); } catch { /* cache only */ }
@@ -682,14 +689,17 @@ export class ExtensionHost {
     if (!old || !old.enabled || this.safeMode) return false;
     return next.manifest.permissions.every(p => old.package.manifest.permissions.includes(p));
   }
-  install(input: unknown) {
+  install(input: unknown, opts?: { keepState?: boolean }) {
     const pkg = parsePackage(input);
     const id = pkg.manifest.id;
     const old = this.installed.find(e => e.package.manifest.id === id);
-    // Every replacement loses activation consent, including code-only changes. Other extensions are never touched.
+    // Every replacement stops the running instance. When `keepState` is set (an update that will resume or a remote sync),
+    // `wanted[id]` is preserved so the server is not told to turn the extension off.
     const fields = pkg.manifest.settings;
     if (old) {
-      this.disable(id); old.package = pkg; old.error = undefined;
+      if (opts?.keepState) this.stopEntry(id);
+      else this.disable(id);
+      old.package = pkg; old.error = undefined;
       if (fields) old.settings = fillSettingDefaults(fields, old.settings);
     } else {
       const takeover = this.unreadable.findIndex(u => u.id === id);
@@ -719,10 +729,13 @@ export class ExtensionHost {
     await this.turnOn(id);
     approve(this.find(id).package);
   }
-  /** Start what was switched on before, only when this device approved these exact contents. */
+  /** Start what was switched on before, when this device approved these exact contents or allows this update. */
   private async resume(id: string) {
-    if (!isApproved(this.find(id).package)) throw new LocalizedError(t(NEEDS_APPROVAL));
+    const pkg = this.find(id).package;
+    const approved = isApproved(pkg);
+    if (!approved && !canAutoApproveUpdate(pkg, { trustInApp: this.trustUpdates })) throw new LocalizedError(t(NEEDS_APPROVAL));
     await this.turnOn(id);
+    if (!approved) approve(pkg);
   }
   private async turnOn(id: string) {
     if (!this.adapter) throw new LocalizedError(t("확장 호스트가 준비되지 않았습니다"));
@@ -892,10 +905,13 @@ export class ExtensionHost {
     if (!this.find(id).package.manifest.permissions.includes("system-notifications")) return;
     void this.adapter?.systemNotifications?.revoke(id).catch(() => this.adapter?.notify(t("서버 알림 규칙을 해제하지 못했습니다. 서버에 연결한 뒤 확장을 다시 끄세요.")));
   }
-  disable(id: string) {
+  private stopEntry(id: string) {
     this.revokeNotifications(id);
     const e = this.find(id); e.enabled = false; e.state = "disabled"; e.error = undefined;
     this.cleanup(id); this.applyThemes(); this.save();
+  }
+  disable(id: string) {
+    this.stopEntry(id);
     this.choose(id, false);
   }
   /** Removes the package, its private storage and stops it. `keepSettings` decides what happens to the settings. */
@@ -939,6 +955,11 @@ export class ExtensionHost {
     try { localStorage.removeItem(STORE + id); localStorage.removeItem(CONFIGURATION_GRANT + id); } catch { /* ignore */ }
     if (opts?.keepSettings !== false) { if (settings && Object.keys(settings).length) this.keepLocal(id, settings); }
     else this.discardSettings(id);
+  }
+  setTrustUpdates(on: boolean) {
+    writeTrustUpdates(on);
+    this.trustUpdates = on;
+    if (on && !this.safeMode) this.followStates();
   }
   setSafeMode(on: boolean) {
     // Persist the recovery switch before doing anything else.

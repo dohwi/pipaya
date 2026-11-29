@@ -26,7 +26,7 @@ Only the latest commit on `main` and the newest stable release (`latest`) receiv
 - Model connection URLs are fetched by the server, including private-network addresses. Register only endpoints you trust.
 - Client extensions run in an isolated Worker without network access and communicate through permission-checked messages; an extension that you approve for a permission can use that permission.
 - An extension's own requests (`network`) reach public addresses only; this machine, the LAN and the tailnet need the separate `network-local` permission, and redirects are checked hop by hop. Only the URL is checked, so a public name that resolves to a private address is not caught.
-- The installed client extensions and their on/off states are shared through the server, but a device runs a package only after the user switched those exact contents on **on that device**. Extensions with `ui-components` run inside the app with access to its data, the server tokens included: approve them only from authors you trust.
+- The installed client extensions and their on/off states are shared through the server, but a device never starts an extension until the user switched it on **on that device**. Once approved here, Worker-only extensions resume automatically across updates as long as they request no new permissions (which also allows a server with write access to replace or downgrade them within the already-approved permissions). Extensions with `ui-components` or `ui-style` run inside the app (where `ui-components` can read its data, server tokens included) and require re-approval on every update unless you opt into the device-local auto-keep setting: approve them only from authors you trust.
 - The API is plain HTTP. On a network you do not fully control, bind the server to a private interface only (for example `PIPAYA_HOST=<tailscale IP>`) or put it behind HTTPS.
 
 ## 한국어
@@ -53,5 +53,5 @@ Only the latest commit on `main` and the newest stable release (`latest`) receiv
 - 모델 연결 URL은 사설 네트워크 주소를 포함해 서버가 직접 요청합니다. 신뢰하는 엔드포인트만 등록하세요.
 - 클라이언트 확장은 네트워크가 차단된 격리 Worker에서 실행되고 권한이 검사되는 메시지로만 통신합니다. 다만 사용자가 승인한 권한은 확장이 그대로 사용할 수 있습니다.
 - 확장이 직접 보내는 요청(`network`)은 공개 주소에만 닿습니다. 이 컴퓨터, LAN, Tailscale 주소에는 별도의 `network-local` 권한이 필요하고, 리디렉션도 단계마다 검사합니다. 다만 URL만 검사하므로, 공개 도메인이 사설 주소로 연결되는 경우까지는 막지 못합니다.
-- 설치된 클라이언트 확장 목록과 켜짐 상태는 서버를 통해 공유되지만, 각 기기는 **그 기기에서** 사용자가 같은 내용의 패키지를 직접 켠 뒤에만 실행합니다. `ui-components` 권한을 가진 확장은 앱 안에서 실행되어 서버 토큰을 포함한 앱의 데이터에 접근할 수 있으니, 신뢰하는 개발자의 확장만 승인하세요.
+- 설치된 클라이언트 확장 목록과 켜짐 상태는 서버를 통해 공유되지만, 각 기기는 **그 기기에서** 사용자가 직접 켠 적이 없는 확장은 자동으로 실행하지 않습니다. 한 번 승인한 Worker 전용 확장은 새 권한이 추가되지 않은 업데이트에서 자동으로 다시 켜집니다(따라서 쓰기 권한이 있는 서버가 이미 승인된 권한 범위 안에서 코드를 교체하거나 다운그레이드할 수 있습니다). `ui-components` 또는 `ui-style` 권한을 가진 확장은 앱 안에서 실행되며(`ui-components`는 서버 토큰을 포함한 앱 데이터에 접근 가능), 기기별 자동 유지 설정을 켜지 않는 한 업데이트마다 다시 승인해야 하므로 신뢰하는 개발자의 확장만 승인하세요.
 - API는 평문 HTTP입니다. 완전히 통제하지 않는 네트워크에서는 사설 인터페이스에만 바인드하거나(예: `PIPAYA_HOST=<Tailscale IP>`) HTTPS 뒤에 두세요.
