@@ -509,31 +509,205 @@ function pickVisualLineIndex(
 	return last;
 }
 
-function scrollCaretIntoView(root: HTMLElement, focusPos: number): void {
+interface CaretBounds {
+	top: number;
+	bottom: number;
+	height: number;
+}
+
+function rectToBounds(r: DOMRect | undefined | null): CaretBounds | null {
+	return r && r.height > 0 ? { top: r.top, bottom: r.bottom, height: r.height } : null;
+}
+
+function measureTextCaret(doc: Document, node: Text, offset: number): CaretBounds | null {
+	const raw = node.nodeValue ?? "";
+	const clamped = Math.max(0, Math.min(offset, raw.length));
+	const r = doc.createRange();
+	r.setStart(node, clamped);
+	r.collapse(true);
+	const collapsed = rectToBounds(r.getClientRects()[0]) ?? rectToBounds(r.getBoundingClientRect());
+	if (collapsed) return collapsed;
+	// WebKit/iOS Safari can return a 0x0 rect for a collapsed Range at text boundaries; probe an adjacent character.
+	if (raw.length > 0) {
+		if (clamped < raw.length) {
+			const s = snapCharStart(raw, clamped);
+			const e = stepCharEnd(raw, s);
+			r.setStart(node, s);
+			r.setEnd(node, e);
+		} else {
+			const s = snapCharStart(raw, clamped - 1);
+			r.setStart(node, s);
+			r.setEnd(node, clamped);
+		}
+		const probed = rectToBounds(r.getClientRects()[0]) ?? rectToBounds(r.getBoundingClientRect());
+		if (probed) return probed;
+	}
+	return null;
+}
+
+function measureCaretBounds(
+	root: HTMLElement,
+	node: Node,
+	offset: number,
+	contentOriginTop: number,
+	padTop: number,
+	padBottom: number,
+	lineHeight: number,
+	scale: number,
+): CaretBounds | null {
+	const doc = root.ownerDocument;
+	if (node.nodeType === 3) {
+		const hit = measureTextCaret(doc, node as Text, offset);
+		if (hit) return hit;
+		const parent = node.parentElement;
+		return parent && parent !== root ? rectToBounds(parent.getBoundingClientRect()) : null;
+	}
+	if (node.nodeType !== 1) return null;
+
+	const el = node as HTMLElement;
+	const kids = el.childNodes;
+	const clamped = Math.max(0, Math.min(offset, kids.length));
+	const child = kids[clamped];
+	const scaledLine = lineHeight * scale;
+
+	// Trailing sentinel <br> marks the empty last line; derive its bounds from scrollHeight so WebKit 0x0 <br> rects still reach the bottom.
+	if (el === root && child && isSentinelBr(child)) {
+		const bottom = contentOriginTop + (root.scrollHeight - root.scrollTop - padBottom) * scale;
+		return { top: bottom - scaledLine, bottom, height: scaledLine };
+	}
+
+	if (child) {
+		if (child.nodeType === 3) {
+			const hit = measureTextCaret(doc, child as Text, 0);
+			if (hit) return hit;
+		} else if (child.nodeType === 1) {
+			const hit = rectToBounds((child as HTMLElement).getBoundingClientRect());
+			if (hit) return hit;
+		}
+		const r = doc.createRange();
+		r.setStart(el, clamped);
+		r.collapse(true);
+		const rangeHit = rectToBounds(r.getClientRects()[0]) ?? rectToBounds(r.getBoundingClientRect());
+		if (rangeHit) return rangeHit;
+
+		// WebKit fallback for a 0x0 non-sentinel <br>: use wrapper box if nested, or count back to the nearest anchor in flat `root`.
+		if (isBr(child)) {
+			if (el !== root) {
+				const wrapHit = rectToBounds(el.getBoundingClientRect());
+				if (wrapHit) return wrapHit;
+			} else {
+				let brCount = 0;
+				let idx = clamped - 1;
+				while (idx >= 0 && isBr(kids[idx]!)) {
+					brCount += 1;
+					const prevBr = rectToBounds((kids[idx] as HTMLElement).getBoundingClientRect());
+					if (prevBr) {
+						const top = prevBr.top + brCount * scaledLine;
+						return { top, bottom: top + prevBr.height, height: prevBr.height };
+					}
+					idx -= 1;
+				}
+				if (idx < 0) {
+					const top = contentOriginTop + (padTop - root.scrollTop) * scale + brCount * scaledLine;
+					return { top, bottom: top + scaledLine, height: scaledLine };
+				}
+				const anchor = kids[idx]!;
+				const anchorBounds =
+					anchor.nodeType === 3
+						? measureTextCaret(doc, anchor as Text, (anchor.nodeValue ?? "").length)
+						: anchor.nodeType === 1
+							? rectToBounds((anchor as HTMLElement).getBoundingClientRect())
+							: null;
+				if (anchorBounds) {
+					if (brCount === 0) return anchorBounds;
+					const top = anchorBounds.top + brCount * scaledLine;
+					return { top, bottom: top + anchorBounds.height, height: anchorBounds.height };
+				}
+			}
+		}
+	}
+
+	// Caret after the last child of `el` (or inside an empty browser-inserted wrapper like <div>).
+	const prev = clamped > 0 ? kids[clamped - 1] : undefined;
+	if (prev) {
+		if (prev.nodeType === 3) {
+			const hit = measureTextCaret(doc, prev as Text, (prev.nodeValue ?? "").length);
+			if (hit) return hit;
+		} else if (prev.nodeType === 1) {
+			if (isBr(prev)) {
+				if (el === root) {
+					const bottom = contentOriginTop + (root.scrollHeight - root.scrollTop - padBottom) * scale;
+					return { top: bottom - scaledLine, bottom, height: scaledLine };
+				}
+				return rectToBounds(el.getBoundingClientRect());
+			}
+			const hit = rectToBounds((prev as HTMLElement).getBoundingClientRect());
+			if (hit) return hit;
+		}
+	}
+	if (el !== root) return rectToBounds(el.getBoundingClientRect());
+	return null;
+}
+
+/**
+ * Keep the active caret (or an explicit plain-text `focusPos`) inside `root`'s visible scrollport with its top/bottom
+ * padding preserved. Safe to call during IME composition when `focusPos` is omitted (reads Selection without mutating it).
+ */
+export function scrollCaretIntoView(root: HTMLElement, focusPos?: number): void {
 	if (root.scrollHeight <= root.clientHeight) return;
 	const rootRect = root.getBoundingClientRect();
 	if (rootRect.height <= 0) return;
-	const pt = offsetToPoint(root, Math.max(0, focusPos));
-	let caretRect: DOMRect | null = null;
-	if (pt.node === root) {
-		const adj = root.childNodes[pt.offset] ?? root.childNodes[pt.offset - 1];
-		if (adj && adj.nodeType === 1) {
-			const r = (adj as HTMLElement).getBoundingClientRect();
-			if (r.height > 0) caretRect = r;
+
+	let node: Node;
+	let offset: number;
+	if (focusPos !== undefined) {
+		const pt = offsetToPoint(root, Math.max(0, focusPos));
+		node = pt.node;
+		offset = pt.offset;
+	} else {
+		const sel = root.ownerDocument.getSelection();
+		if (!sel || sel.rangeCount === 0) return;
+		if (sel.focusNode && root.contains(sel.focusNode)) {
+			node = sel.focusNode;
+			offset = sel.focusOffset;
+		} else {
+			const r = sel.getRangeAt(0);
+			if (!root.contains(r.endContainer)) return;
+			node = r.endContainer;
+			offset = r.endOffset;
 		}
 	}
-	if (!caretRect) {
-		const r = root.ownerDocument.createRange();
-		r.setStart(pt.node, pt.offset);
-		r.collapse(true);
-		const cr = r.getClientRects()[0] ?? r.getBoundingClientRect();
-		if (cr && cr.height > 0) caretRect = cr;
-	}
-	if (!caretRect) return;
-	if (caretRect.top < rootRect.top) {
-		root.scrollTop -= rootRect.top - caretRect.top;
-	} else if (caretRect.bottom > rootRect.bottom) {
-		root.scrollTop += caretRect.bottom - rootRect.bottom;
+
+	const view = root.ownerDocument.defaultView;
+	const cs = view ? view.getComputedStyle(root) : null;
+	const padTop = Number.parseFloat(cs?.paddingTop ?? "") || 0;
+	const padBottom = Number.parseFloat(cs?.paddingBottom ?? "") || 0;
+	const borderTop = Number.parseFloat(cs?.borderTopWidth ?? "") || 0;
+	const borderBottom = Number.parseFloat(cs?.borderBottomWidth ?? "") || 0;
+	const lineHeight = Number.parseFloat(cs?.lineHeight ?? "") || 24;
+	const layoutH = root.clientHeight + borderTop + borderBottom;
+	const rawScale = layoutH > 0 ? rootRect.height / layoutH : 1;
+	const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+	const contentOriginTop = rootRect.top + borderTop * scale;
+
+	const caret = measureCaretBounds(root, node, offset, contentOriginTop, padTop, padBottom, lineHeight, scale);
+	if (!caret) return;
+
+	const scaledPadTop = (padTop + borderTop) * scale;
+	const scaledPadBottom = (padBottom + borderBottom) * scale;
+	const scaledLine = lineHeight * scale;
+	const usableH = rootRect.height - scaledPadTop - scaledPadBottom;
+	const viewTop = usableH >= scaledLine ? rootRect.top + scaledPadTop : rootRect.top + borderTop * scale;
+	const viewBottom = usableH >= scaledLine ? rootRect.bottom - scaledPadBottom : rootRect.bottom - borderBottom * scale;
+	const halfLeading = Math.max(0, (scaledLine - caret.height) / 2);
+	const lineTop = caret.top - halfLeading;
+	const lineBottom = caret.bottom + halfLeading;
+	const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+
+	if (lineTop < viewTop) {
+		root.scrollTop = Math.max(0, root.scrollTop - (viewTop - lineTop) / scale);
+	} else if (lineBottom > viewBottom) {
+		root.scrollTop = Math.min(maxScrollTop, root.scrollTop + (lineBottom - viewBottom) / scale);
 	}
 }
 

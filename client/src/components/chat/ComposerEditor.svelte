@@ -7,6 +7,7 @@
 		moveEditorEdge,
 		readEditorText,
 		renderEditorDom,
+		scrollCaretIntoView,
 		setEditorSelection,
 		tokenBoundaryOffset,
 		type WrapAffinity,
@@ -51,24 +52,86 @@
 	let el: HTMLDivElement | undefined = $state();
 	let composing = $state(false);
 	let pendingSelection: { start: number; end: number } | null = null;
+	let pendingScrollOffset: number | null = null;
+	let lastText = "";
 	let wrapAffinity: WrapAffinity | null = null;
 
 	/** Reconcile token chips into the DOM whenever `parts` changes outside an active IME composition. */
 	$effect(() => {
 		const target = el;
 		const nextParts = parts;
+		const currentText = text;
 		if (!target || composing) return;
+		const textChanged = currentText !== lastText;
 		const hadFocus = document.activeElement === target;
-		const saved = pendingSelection ?? (hadFocus ? getEditorSelection(target) : null);
+		const explicitSelection = pendingSelection;
+		const explicitScroll = pendingScrollOffset;
+		const saved = explicitSelection ?? (hadFocus ? getEditorSelection(target) : null);
 		if (!domMatchesParts(target, nextParts)) {
+			const prevScrollTop = target.scrollTop;
 			renderEditorDom(target, nextParts);
 			wrapAffinity = null;
 			if (hadFocus && saved) setEditorSelection(target, saved.start, saved.end);
-		} else if (hadFocus && pendingSelection) {
+			if (explicitScroll !== null) {
+				scrollCaretIntoView(target, explicitScroll);
+			} else if (hadFocus && saved && (textChanged || explicitSelection)) {
+				scrollCaretIntoView(target, saved.end);
+			} else if (explicitSelection) {
+				scrollCaretIntoView(target, explicitSelection.end);
+			} else {
+				// Background re-tokenisation (e.g. skill/mention lists loading) must not yank a user who scrolled up to read.
+				target.scrollTop = prevScrollTop;
+			}
+		} else if (hadFocus && explicitSelection) {
 			wrapAffinity = null;
-			setEditorSelection(target, pendingSelection.start, pendingSelection.end);
+			setEditorSelection(target, explicitSelection.start, explicitSelection.end);
+			scrollCaretIntoView(target, explicitScroll ?? explicitSelection.end);
+		} else if (explicitScroll !== null) {
+			scrollCaretIntoView(target, explicitScroll);
+		} else if (explicitSelection) {
+			scrollCaretIntoView(target, explicitSelection.end);
+		} else if (hadFocus && textChanged) {
+			scrollCaretIntoView(target);
 		}
+		lastText = currentText;
 		pendingSelection = null;
+		pendingScrollOffset = null;
+	});
+
+	/** Keep the caret visible when the editor shrinks or re-wraps (mobile soft keyboard, rotation, split resize). */
+	$effect(() => {
+		const target = el;
+		if (!target) return;
+		let prevW = target.clientWidth;
+		let prevH = target.clientHeight;
+		const syncIfFocused = () => {
+			if (document.activeElement === target) scrollCaretIntoView(target);
+		};
+		let ro: ResizeObserver | undefined;
+		if (typeof ResizeObserver === "function") {
+			ro = new ResizeObserver(() => {
+				const w = target.clientWidth;
+				const h = target.clientHeight;
+				const shrankOrReflowed = (prevH > 0 && h < prevH) || (prevW > 0 && w !== prevW);
+				prevW = w;
+				prevH = h;
+				if (shrankOrReflowed) syncIfFocused();
+			});
+			ro.observe(target);
+		}
+		const vv = window.visualViewport;
+		let prevVvH = vv?.height ?? 0;
+		const onVvResize = () => {
+			const h = vv?.height ?? 0;
+			const shrank = prevVvH > 0 && h < prevVvH;
+			prevVvH = h;
+			if (shrank) syncIfFocused();
+		};
+		vv?.addEventListener("resize", onVvResize);
+		return () => {
+			ro?.disconnect();
+			vv?.removeEventListener("resize", onVvResize);
+		};
 	});
 
 	export function focus() {
@@ -92,7 +155,18 @@
 		pendingSelection = { start: clampedStart, end: clampedEnd };
 		if (el && !composing && domMatchesParts(el, parts)) {
 			setEditorSelection(el, clampedStart, clampedEnd);
+			scrollCaretIntoView(el, clampedEnd);
 			pendingSelection = null;
+		}
+	}
+
+	/** Scroll a plain-text offset into view without taking focus or altering Selection (e.g. live dictation). */
+	export function scrollToOffset(offset: number) {
+		const clamped = Math.max(0, Math.min(offset, text.length));
+		pendingScrollOffset = clamped;
+		if (el && !composing && domMatchesParts(el, parts)) {
+			scrollCaretIntoView(el, clamped);
+			pendingScrollOffset = null;
 		}
 	}
 
@@ -123,6 +197,7 @@
 		if (!el) return;
 		wrapAffinity = null;
 		text = readEditorText(el);
+		scrollCaretIntoView(el);
 		oninput?.();
 	}
 
@@ -156,7 +231,10 @@
 
 	function handleCompositionEnd(e: CompositionEvent) {
 		composing = false;
-		if (el) text = readEditorText(el);
+		if (el) {
+			text = readEditorText(el);
+			scrollCaretIntoView(el);
+		}
 		oncompositionend?.(e);
 	}
 
@@ -200,6 +278,7 @@
 		const side = e.clientX < rect.left + rect.width / 2 ? "before" : "after";
 		const pos = tokenBoundaryOffset(el, chip, side);
 		setEditorSelection(el, pos, pos);
+		scrollCaretIntoView(el, pos);
 		wrapAffinity = { pos, side: side === "before" ? "start" : "end" };
 		onclick?.();
 	}
@@ -250,9 +329,12 @@
 		font-size: var(--fs-lg);
 		line-height: 24px; /* whole-pixel line box matching UserMessage .txt so 20px .tok chips sit identically */
 		min-height: 40px; /* 12px top + 24px line + 4px bottom */
-		max-height: 220px;
+		max-height: min(220px, max(96px, calc(var(--dvh) * 0.36)));
 		overflow-x: hidden;
 		overflow-y: auto;
+		overscroll-behavior: contain;
+		scroll-padding-top: 12px;
+		scroll-padding-bottom: 4px;
 		white-space: pre-wrap;
 		overflow-wrap: break-word;
 		word-break: break-word;
@@ -345,6 +427,7 @@
 		.editor {
 			padding: 8px 12px 4px;
 			min-height: 36px; /* 8px top + 24px line + 4px bottom */
+			scroll-padding-top: 8px;
 		}
 		.editor[data-empty]::before {
 			top: 8px;
