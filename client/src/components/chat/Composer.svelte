@@ -42,7 +42,6 @@
 	import { makeQuote } from "../../lib/quote";
 	import { Attachments, releaseFiles } from "../../lib/attachments.svelte";
 	import DropZone from "./DropZone.svelte";
-	import WhereChip from "./WhereChip.svelte";
 	import ReplyBadge from "./ReplyBadge.svelte";
 	import FileStrip from "./FileStrip.svelte";
 	import { isTouch, uid } from "../../lib/format";
@@ -62,10 +61,6 @@
 	/** This conversation's scheduled tasks (the open server's list, kept current by App), paused ones included. */
 	const scheduled = $derived(app.schedules.listOf(app.serverId, pane.id));
 	const goal = $derived(app.goals.of(app.serverId, pane.id));
-	/** A new chat is a real, still empty session (outside a group); its folder can be changed until the first message. */
-	const freshSession = $derived(!!pane.id && !app.groupOf(pane.id) && !!chat?.ready && !chat.loadError && chat.items.length === 0);
-	const whereShown = $derived(!pane.id || freshSession);
-	const wherePath = $derived(pane.id ? (app.memberDir(pane.id) ?? app.workdirAbs) : app.workdirAbs);
 
 	// Unsent input survives switching to another session and back (kept per session; "" = new chat), and a restart.
 	let text = $state("");
@@ -1005,10 +1000,6 @@
 
 <div class="wrap" data-part="composer">
 	<ExtensionMount slot="composer.top" />
-	<!-- kept while (re)connecting, only disabled: dropping it pushed the composer down and back up on every app open -->
-	{#if whereShown}
-		<WhereChip path={wherePath} disabled={app.net !== "online"} onclick={() => (app.dirPicker = true)} />
-	{/if}
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{/if}
 	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={app.net !== "online"} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined}>

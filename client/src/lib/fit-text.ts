@@ -142,16 +142,20 @@ function fitTail(node: HTMLElement, input: string | readonly string[], keepLast:
 		}
 		node.textContent = keepLast ? candidates[candidates.length - 1]! : "";
 	};
-	const unobserve = observeResize(node, () => schedule(node, fit));
+	const later = () => schedule(node, fit);
+	const stopSelf = observeResize(node, later);
+	// a shrink-to-fit pill/button (e.g. header `.where`) does not grow back by itself once shortened: watch its ancestors too
+	const stopParent = node.parentElement ? observeResize(node.parentElement, later) : () => {};
+	const stopGrand = node.parentElement?.parentElement ? observeResize(node.parentElement.parentElement, later) : () => {};
 	fit();
 	return {
 		update(next: string | readonly string[]) {
 			const list = toList(next);
 			if (sameList(candidates, list)) return;
 			candidates = list;
-			schedule(node, fit);
+			later();
 		},
-		destroy: () => (unobserve(), unschedule(node)),
+		destroy: () => (stopSelf(), stopParent(), stopGrand(), unschedule(node)),
 	};
 }
 
