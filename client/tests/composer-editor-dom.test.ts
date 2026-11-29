@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { tokenizeComposer } from "../src/lib/composer-text";
-import { domMatchesParts, getEditorSelection, moveEditorEdge, readEditorText, renderEditorDom, setEditorSelection, tokenBoundaryOffset } from "../src/lib/composer/editor-dom";
+import { domMatchesParts, getEditorSelection, moveEditorEdge, readEditorText, renderEditorDom, scrollCaretIntoView, setEditorSelection, tokenBoundaryOffset } from "../src/lib/composer/editor-dom";
 
 let win: Window;
 let root: HTMLDivElement;
@@ -279,5 +279,393 @@ describe("composer editor-dom", () => {
 		sel.removeAllRanges();
 		sel.addRange(r);
 		expect(moveEditorEdge(root, "line-end", false)).toEqual({ handled: false, affinity: null });
+	});
+
+	test("scrollCaretIntoView reaches maxScrollTop on trailing sentinel <br> even when <br> reports 0x0 (WebKit)", () => {
+		const raw = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+		renderEditorDom(root, tokenizeComposer(raw, known));
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+
+		const mkRect = (top: number, height: number): DOMRect =>
+			({ top, bottom: top + height, left: 0, right: 300, width: 300, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+		Object.defineProperty(root, "clientHeight", { value: 220, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 328, configurable: true }); // 12 + 13*24 + 4
+		root.scrollTop = 0;
+		root.getBoundingClientRect = () => mkRect(500, 220);
+
+		scrollCaretIntoView(root, raw.length);
+		expect(root.scrollTop).toBe(108); // 328 - 220
+	});
+
+	test("scrollCaretIntoView preserves top/bottom padding and half-leading, handles offset 0, and is a no-op when already visible", () => {
+		const raw = "first line\nmiddle line\nlast line";
+		renderEditorDom(root, tokenizeComposer(raw, known));
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+
+		const mkRect = (top: number, height: number): DOMRect =>
+			({ top, bottom: top + height, left: 0, right: 300, width: 300, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+		Object.defineProperty(root, "clientHeight", { value: 220, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 340, configurable: true }); // maxScrollTop = 120
+		root.getBoundingClientRect = () => mkRect(500, 220); // viewTop=512, viewBottom=716
+
+		const firstText = root.childNodes[0] as Text;
+		const midText = root.childNodes[2] as Text;
+		const lastText = root.childNodes[4] as Text;
+
+		const origCreateRange = win.document.createRange.bind(win.document);
+		win.document.createRange = (() => {
+			const r = origCreateRange();
+			r.getClientRects = (() => {
+				// 18px glyph box inside 24px line box -> 3px half-leading top & bottom
+				if (r.startContainer === firstText) return [mkRect(500 + 12 + 3 - root.scrollTop, 18)] as unknown as DOMRectList;
+				if (r.startContainer === midText) return [mkRect(500 + 12 + 120 + 3 - root.scrollTop, 18)] as unknown as DOMRectList;
+				if (r.startContainer === lastText) return [mkRect(500 + 340 - 4 - 24 + 3 - root.scrollTop, 18)] as unknown as DOMRectList;
+				return [] as unknown as DOMRectList;
+			}) as typeof r.getClientRects;
+			return r;
+		}) as typeof win.document.createRange;
+
+		// Scrolling down to last line lands at exact maxScrollTop (120), including 3px half-leading + 4px padding-bottom
+		root.scrollTop = 0;
+		scrollCaretIntoView(root, raw.length);
+		expect(root.scrollTop).toBe(120);
+
+		// Calling again when already visible is a no-op
+		scrollCaretIntoView(root, raw.length);
+		expect(root.scrollTop).toBe(120);
+
+		// Middle line is already inside [512, 716] when scrollTop=120 -> no-op
+		scrollCaretIntoView(root, "first line\nmid".length);
+		expect(root.scrollTop).toBe(120);
+
+		// Scrolling up to offset 0 (falsy!) lands cleanly at scrollTop=0 with full 12px padding-top
+		scrollCaretIntoView(root, 0);
+		expect(root.scrollTop).toBe(0);
+	});
+
+	test("scrollCaretIntoView reads live Selection when focusPos is omitted (IME / unnormalized <div><br></div>) and handles WebKit 0x0 text/br fallbacks + CSS zoom", () => {
+		const mkRect = (top: number, height: number): DOMRect =>
+			({ top, bottom: top + height, left: 0, right: 300, width: 300, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+		Object.defineProperty(root, "clientHeight", { value: 220, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 340, configurable: true }); // maxScrollTop = 120
+
+		// 1. Unnormalized Android IME <div><br></div> with omitted focusPos
+		root.innerHTML = "<div>first</div><div><br></div>";
+		const secondDiv = root.childNodes[1] as HTMLElement;
+		secondDiv.getBoundingClientRect = () => mkRect(730, 24);
+		root.getBoundingClientRect = () => mkRect(500, 220);
+		root.scrollTop = 10;
+		const sel = win.document.getSelection()!;
+		const r0 = win.document.createRange();
+		r0.setStart(secondDiv, 0);
+		r0.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(r0);
+		scrollCaretIntoView(root);
+		// lineBottom=754, viewBottom=716 -> +38 -> scrollTop=48
+		expect(root.scrollTop).toBe(48);
+
+		// 2. WebKit collapsed text Range returns 0x0, adjacent surrogate-pair probe succeeds, under 1.2x CSS zoom
+		renderEditorDom(root, tokenizeComposer("hi 😀", known));
+		const textNode = root.childNodes[0] as Text;
+		root.getBoundingClientRect = () => mkRect(500, 264); // 220 * 1.2 -> scale = 1.2
+		const origCreateRange = win.document.createRange.bind(win.document);
+		win.document.createRange = (() => {
+			const r = origCreateRange();
+			r.getClientRects = (() => {
+				if (r.startContainer === textNode && r.startOffset === r.endOffset) return [] as unknown as DOMRectList;
+				if (r.startContainer === textNode && r.startOffset === 3 && r.endOffset === 5) {
+					// 18 * 1.2 = 21.6px glyph height, lineBottom = 770 + 21.6 + 3.6 = 795.2, viewBottom = 764 - 4.8 = 759.2 -> delta = 36 / 1.2 = 30
+					return [mkRect(770, 21.6)] as unknown as DOMRectList;
+				}
+				return [] as unknown as DOMRectList;
+			}) as typeof r.getClientRects;
+			return r;
+		}) as typeof win.document.createRange;
+		root.scrollTop = 20;
+		scrollCaretIntoView(root, "hi 😀".length);
+		expect(root.scrollTop).toBeCloseTo(50, 5);
+
+		// 3. WebKit 0x0 consecutive empty middle <br> lines derive Y from top + padTop + brCount * lineHeight
+		win.document.createRange = origCreateRange;
+		renderEditorDom(root, tokenizeComposer("\n\n\nend", known));
+		root.getBoundingClientRect = () => mkRect(500, 220); // scale = 1
+		root.scrollTop = 100; // empty line 2 (index 1) sits at 500 + (12 - 100) + 24 = 436 < viewTop (512)
+		scrollCaretIntoView(root, 1);
+		expect(root.scrollTop).toBe(24);
+	});
+
+	test("reads leading empty block wrappers and agrees with getEditorSelection across round-trips", () => {
+		const setCaret = (node: Node, off: number) => {
+			const sel = win.document.getSelection()!;
+			const r = win.document.createRange();
+			r.setStart(node, off);
+			r.collapse(true);
+			sel.removeAllRanges();
+			sel.addRange(r);
+		};
+
+		// Two visual lines: empty line 1 + "x" on line 2
+		root.innerHTML = "<div><br></div><div>x</div>";
+		expect(readEditorText(root)).toBe("\nx");
+		const div0 = root.childNodes[0] as HTMLElement;
+		const div1 = root.childNodes[1] as HTMLElement;
+		const xText = div1.firstChild as Text;
+
+		setCaret(div0, 0);
+		expect(getEditorSelection(root)).toEqual({ start: 0, end: 0 });
+		setCaret(div1, 0);
+		expect(getEditorSelection(root)).toEqual({ start: 1, end: 1 });
+		setCaret(xText, 1);
+		expect(getEditorSelection(root)).toEqual({ start: 2, end: 2 });
+
+		// Round-trip through reconciliation keeps caret right after "x"
+		const saved = getEditorSelection(root)!;
+		const raw = readEditorText(root);
+		renderEditorDom(root, tokenizeComposer(raw, known));
+		setEditorSelection(root, saved.start, saved.end);
+		expect(readEditorText(root)).toBe("\nx");
+		expect(getEditorSelection(root)).toEqual({ start: 2, end: 2 });
+
+		// Two empty blocks -> single newline (2 visual lines); bare <br> + block -> single newline; block + inline -> newline
+		root.innerHTML = "<div><br></div><div><br></div>";
+		expect(readEditorText(root)).toBe("\n");
+		setCaret(root.childNodes[1]!, 0);
+		expect(getEditorSelection(root)).toEqual({ start: 1, end: 1 });
+
+		root.innerHTML = "a<br><div>b</div>";
+		expect(readEditorText(root)).toBe("a\nb");
+		setCaret(root.childNodes[2]!.firstChild!, 1);
+		expect(getEditorSelection(root)).toEqual({ start: 3, end: 3 });
+
+		root.innerHTML = "<div>a</div>b";
+		expect(readEditorText(root)).toBe("a\nb");
+		setCaret(root.childNodes[1]!, 1);
+		expect(getEditorSelection(root)).toEqual({ start: 3, end: 3 });
+
+		// Token chip directly after a block wrapper includes the implicit newline in both boundary & interior offsets
+		root.innerHTML = '<div>a</div><span data-token="@D1" contenteditable="false">@D1</span>';
+		const chip = root.childNodes[1] as HTMLElement;
+		expect(readEditorText(root)).toBe("a\n@D1");
+		expect(tokenBoundaryOffset(root, chip, "before")).toBe(2);
+		expect(tokenBoundaryOffset(root, chip, "after")).toBe(5);
+		setCaret(chip, 0);
+		expect(getEditorSelection(root)).toEqual({ start: 2, end: 2 });
+		setCaret(chip.firstChild!, 1);
+		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
+
+		// Clicking the left/right side of the chip BEFORE reconciliation places the DOM caret on the matching side of the chip
+		setEditorSelection(root, tokenBoundaryOffset(root, chip, "before"));
+		const beforeRange = win.document.getSelection()!.getRangeAt(0);
+		expect(beforeRange.startContainer).toBe(root);
+		expect(beforeRange.startOffset).toBe(1); // immediately before `chip`
+		expect(getEditorSelection(root)).toEqual({ start: 2, end: 2 });
+		beforeRange.insertNode(win.document.createTextNode("x") as unknown as Node);
+		expect(readEditorText(root)).toBe("a\nx@D1");
+
+		// Restore unnormalised DOM and check the right side + round-trip through reconciliation
+		root.innerHTML = '<div>a</div><span data-token="@D1" contenteditable="false">@D1</span>';
+		const chip2 = root.childNodes[1] as HTMLElement;
+		setEditorSelection(root, tokenBoundaryOffset(root, chip2, "after"));
+		const afterRange = win.document.getSelection()!.getRangeAt(0);
+		expect(afterRange.startContainer).toBe(root);
+		expect(afterRange.startOffset).toBe(2); // immediately after `chip2`
+		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
+
+		const chipSaved = getEditorSelection(root)!;
+		renderEditorDom(root, tokenizeComposer(readEditorText(root), known));
+		setEditorSelection(root, chipSaved.start, chipSaved.end);
+		expect(readEditorText(root)).toBe("a\n@D1");
+		expect(getEditorSelection(root)).toEqual({ start: 5, end: 5 });
+
+		// Empty leading block <div></div><div>b</div> round-trips offset 0, 1, 2
+		root.innerHTML = "<div></div><div>b</div>";
+		expect(readEditorText(root)).toBe("\nb");
+		for (const pos of [0, 1, 2]) {
+			setEditorSelection(root, pos);
+			expect(getEditorSelection(root)).toEqual({ start: pos, end: pos });
+		}
+
+		// U+200B inside Text node maps logical offset to raw UTF-16 index so chip-left click lands after "a"
+		root.innerHTML = '<div>\u200ba<span data-token="@D1" contenteditable="false">@D1</span></div>';
+		const zwsChip = root.querySelector("[data-token]") as HTMLElement;
+		expect(readEditorText(root)).toBe("a@D1");
+		const zwsBefore = tokenBoundaryOffset(root, zwsChip, "before");
+		expect(zwsBefore).toBe(1);
+		setEditorSelection(root, zwsBefore);
+		expect(getEditorSelection(root)).toEqual({ start: 1, end: 1 });
+		win.document.getSelection()!.getRangeAt(0).insertNode(win.document.createTextNode("x") as unknown as Node);
+		expect(readEditorText(root)).toBe("ax@D1");
+
+		// Non-trailing <br data-sentinel> inside unnormalised DOM is skipped without cutting off later siblings
+		root.innerHTML = '<div>a<br data-sentinel="1"><span data-token="@D1" contenteditable="false">@D1</span>z</div>';
+		expect(readEditorText(root)).toBe("a@D1z");
+		for (const pos of [0, 1, 4, 5]) {
+			setEditorSelection(root, pos);
+			expect(getEditorSelection(root)).toEqual({ start: pos, end: pos });
+		}
+	});
+
+	test("scrollCaretIntoView measures first/last line of tall multi-line block wrappers without oscillating", () => {
+		const mkRect = (top: number, height: number): DOMRect =>
+			({ top, bottom: top + height, left: 0, right: 300, width: 300, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+		Object.defineProperty(root, "clientHeight", { value: 220, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 496, configurable: true }); // 12 + 480 + 4 -> maxScrollTop = 276
+		root.getBoundingClientRect = () => mkRect(500, 220);
+
+		// Tall 480px block (taller than 220px scrollport)
+		root.innerHTML = "<div>very long wrapped paragraph</div>";
+		const tallDiv = root.firstChild as HTMLElement;
+		const textNode = tallDiv.firstChild as Text;
+		tallDiv.getBoundingClientRect = () => mkRect(512 - root.scrollTop, 480);
+
+		const origCreateRange = win.document.createRange.bind(win.document);
+		win.document.createRange = (() => {
+			const r = origCreateRange();
+			r.getClientRects = (() => {
+				if (r.startContainer === textNode && r.startOffset === 0) return [mkRect(512 + 3 - root.scrollTop, 18)] as unknown as DOMRectList;
+				if (r.startContainer === textNode && r.startOffset === textNode.length)
+					return [mkRect(512 + 480 - 24 + 3 - root.scrollTop, 18)] as unknown as DOMRectList;
+				return [] as unknown as DOMRectList;
+			}) as typeof r.getClientRects;
+			return r;
+		}) as typeof win.document.createRange;
+
+		const sel = win.document.getSelection()!;
+		// Caret at (root, 1) — right after the tall div — must scroll to bottom (276) and stay idempotent
+		const rEnd = win.document.createRange();
+		rEnd.setStart(root, 1);
+		rEnd.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(rEnd);
+		root.scrollTop = 0;
+		scrollCaretIntoView(root);
+		expect(root.scrollTop).toBe(276);
+		scrollCaretIntoView(root);
+		expect(root.scrollTop).toBe(276);
+
+		// Caret at (root, 0) — right before the tall div — must scroll back to top (0) and stay idempotent
+		const rStart = win.document.createRange();
+		rStart.setStart(root, 0);
+		rStart.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(rStart);
+		scrollCaretIntoView(root);
+		expect(root.scrollTop).toBe(0);
+		scrollCaretIntoView(root);
+		expect(root.scrollTop).toBe(0);
+	});
+
+	test("scrollCaretIntoView handles iOS visualViewport-only shrink (scrolls above keyboard and pans host when maxed or non-scrollable)", () => {
+		const mkRect = (top: number, height: number): DOMRect =>
+			({ top, bottom: top + height, left: 0, right: 300, width: 300, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+		const host = win.document.createElement("div") as unknown as HTMLDivElement;
+		host.dataset.part = "composer.box";
+		let hostScrollCalls = 0;
+		host.scrollIntoView = () => {
+			hostScrollCalls += 1;
+		};
+		host.appendChild(root as unknown as Node);
+		win.document.body.appendChild(host as unknown as Node);
+
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+
+		Object.defineProperty(win, "innerHeight", { value: 844, configurable: true });
+		let vvState = { height: 600, offsetTop: 0, scale: 1 };
+		Object.defineProperty(win, "visualViewport", {
+			get: () => vvState,
+			configurable: true,
+		});
+
+		// Case A: scrollable editor [450..670] straddles keyboard at y=600, caret at y=640..664 (inside editor, behind keyboard)
+		renderEditorDom(root, tokenizeComposer("a\nb\nc", known));
+		const lastText = root.childNodes[4] as Text;
+		Object.defineProperty(root, "clientHeight", { value: 220, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 400, configurable: true }); // maxScrollTop = 180
+		root.getBoundingClientRect = () => mkRect(450, 220);
+
+		const origCreateRange = win.document.createRange.bind(win.document);
+		let caretBaseTop = 640;
+		win.document.createRange = (() => {
+			const r = origCreateRange();
+			r.getClientRects = (() => {
+				if (r.startContainer === lastText) return [mkRect(caretBaseTop + 3 - root.scrollTop, 18)] as unknown as DOMRectList;
+				return [] as unknown as DOMRectList;
+			}) as typeof r.getClientRects;
+			return r;
+		}) as typeof win.document.createRange;
+
+		root.scrollTop = 0;
+		scrollCaretIntoView(root, "a\nb\nc".length);
+		// viewBottom = min(666, 600 - 4) = 596; lineBottom = 664 -> scrolls +68 so caret lifts above keyboard without panning host
+		expect(root.scrollTop).toBe(68);
+		expect(hostScrollCalls).toBe(0);
+
+		// Case B: already at maxScrollTop and caret still sits below vvBottom -> falls back to host.scrollIntoView
+		caretBaseTop = 820; // even at scrollTop=180, lineTop=640, lineBottom=664 > 600
+		root.scrollTop = 180;
+		scrollCaretIntoView(root, "a\nb\nc".length);
+		expect(root.scrollTop).toBe(180);
+		expect(hostScrollCalls).toBe(1);
+
+		// Case C: short non-scrollable draft (scrollHeight === clientHeight) behind keyboard -> pans host
+		hostScrollCalls = 0;
+		Object.defineProperty(root, "clientHeight", { value: 40, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 40, configurable: true });
+		root.getBoundingClientRect = () => mkRect(700, 40);
+		caretBaseTop = 712;
+		root.scrollTop = 0;
+		scrollCaretIntoView(root, "a\nb\nc".length);
+		expect(hostScrollCalls).toBe(1);
+
+		// Case D: iOS already panned visualViewport.offsetTop so caret is inside [offsetTop, offsetTop+height] -> no-op
+		hostScrollCalls = 0;
+		vvState = { height: 444, offsetTop: 400, scale: 1 }; // visible [400..844]
+		scrollCaretIntoView(root, "a\nb\nc".length);
+		expect(hostScrollCalls).toBe(0);
+
+		// Case E: focused empty childless root at (root, 0) occluded by keyboard -> derives first line & pans host
+		hostScrollCalls = 0;
+		renderEditorDom(root, []);
+		expect(root.childNodes.length).toBe(0);
+		const sel = win.document.getSelection()!;
+		const rEmpty = win.document.createRange();
+		rEmpty.setStart(root, 0);
+		rEmpty.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(rEmpty);
+		vvState = { height: 500, offsetTop: 0, scale: 1 }; // keyboard top at 500; empty root sits at 700..740
+		scrollCaretIntoView(root);
+		expect(hostScrollCalls).toBe(1);
+
+		// Once visualViewport pans to cover [400..900], empty root is visible -> no-op
+		hostScrollCalls = 0;
+		vvState = { height: 500, offsetTop: 400, scale: 1 };
+		scrollCaretIntoView(root);
+		expect(hostScrollCalls).toBe(0);
+
+		// Case F: single empty Text child with selection at (root, 1) where Range returns 0x0 -> derives first line & pans host
+		hostScrollCalls = 0;
+		root.appendChild(win.document.createTextNode("") as unknown as Node);
+		const rAfterEmpty = win.document.createRange();
+		rAfterEmpty.setStart(root, 1);
+		rAfterEmpty.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(rAfterEmpty);
+		vvState = { height: 500, offsetTop: 0, scale: 1 };
+		scrollCaretIntoView(root);
+		expect(hostScrollCalls).toBe(1);
 	});
 });

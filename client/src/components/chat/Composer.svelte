@@ -264,6 +264,7 @@
 		text = next.text;
 		caret = next.caret;
 		if (focused) queueMicrotask(() => { editor?.setSelection(next.caret, next.caret); syncCaret(); });
+		else void tick().then(() => editor?.scrollToOffset(next.caret));
 		voiceEnter = !focused;
 	});
 
@@ -287,6 +288,7 @@
 		const head = liveBase.before + pre + said;
 		text = head + liveBase.after;
 		caret = head.length;
+		void tick().then(() => editor?.scrollToOffset(head.length));
 		voiceEnter = true;
 	});
 

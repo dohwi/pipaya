@@ -33,6 +33,36 @@ function isBlockWrapper(node: Node): node is HTMLElement {
 	return tag === "DIV" || tag === "P";
 }
 
+function isIgnorableSibling(node: Node): boolean {
+	if (isSentinelBr(node)) return true;
+	if (node.nodeType === 3) return cleanText(node.nodeValue ?? "").length === 0;
+	return false;
+}
+
+/**
+ * Whether `children[index]` starts a new line relative to its preceding meaningful sibling.
+ * Shared by `readEditorText`, `nodeTextLength`, `pointToOffset`, and `offsetToPoint` so DOM serialisation and caret offsets always agree.
+ */
+function needsLineBreakBefore(children: NodeListOf<ChildNode>, index: number): boolean {
+	const child = children[index];
+	if (!child || isIgnorableSibling(child)) return false;
+	let j = index - 1;
+	while (j >= 0 && isIgnorableSibling(children[j]!)) j -= 1;
+	if (j < 0) return false;
+	const prev = children[j]!;
+	// A preceding bare <br> already emitted the newline ending that line.
+	if (isBr(prev)) return false;
+	return isBlockWrapper(child) || isBlockWrapper(prev);
+}
+
+/** Whether boundary `(parent, index)` already sits after a closed block wrapper before `children[index]`. */
+function isAfterClosedBlock(children: NodeListOf<ChildNode>, index: number): boolean {
+	if (!needsLineBreakBefore(children, index)) return false;
+	let j = index - 1;
+	while (j >= 0 && isIgnorableSibling(children[j]!)) j -= 1;
+	return j >= 0 && isBlockWrapper(children[j]!);
+}
+
 /**
  * Walk `root` and reconstruct the plain draft string. Atomic chips contribute their `data-token` verbatim; `<br>`
  * contributes `\n` (except a trailing `data-sentinel` `<br>` used only so the browser renders an empty last line).
@@ -44,6 +74,7 @@ export function readEditorText(root: HTMLElement): string {
 		const children = parent.childNodes;
 		for (let i = 0; i < children.length; i++) {
 			const child = children[i]!;
+			if (needsLineBreakBefore(children, i)) out += "\n";
 			if (child.nodeType === 3) {
 				out += cleanText(child.nodeValue ?? "");
 			} else if (isTokenEl(child)) {
@@ -53,13 +84,6 @@ export function readEditorText(root: HTMLElement): string {
 				// A single <br> inside an otherwise empty browser-inserted <div><br></div> represents just that line's break.
 				if (isBlockWrapper(parent) && children.length === 1 && i === 0) continue;
 				out += "\n";
-			} else if (isBlockWrapper(child)) {
-				if (out.length > 0) out += "\n";
-				walk(child);
-				// Empty block wrapper like <div><br></div> at the very start still contributes a newline.
-				if (child.childNodes.length === 1 && isBr(child.firstChild!)) {
-					if (i === 0 && out.length === 0) out += "\n";
-				}
 			} else if (child.nodeType === 1) {
 				walk(child);
 			}
@@ -81,10 +105,20 @@ function nodeTextLength(node: Node, parent: Node, siblingIndex: number, siblingC
 	if (node.nodeType === 1) {
 		let total = 0;
 		const kids = node.childNodes;
-		for (let i = 0; i < kids.length; i++) total += nodeTextLength(kids[i]!, node, i, kids.length);
+		for (let i = 0; i < kids.length; i++) {
+			if (needsLineBreakBefore(kids, i)) total += 1;
+			total += nodeTextLength(kids[i]!, node, i, kids.length);
+		}
 		return total;
 	}
 	return 0;
+}
+
+/** Plain-text start offset of `parent.childNodes[idx]`, including any implicit line break before it. */
+function childStartOffset(root: HTMLElement, parent: Node, idx: number): number {
+	const siblings = parent.childNodes;
+	const extra = needsLineBreakBefore(siblings, idx) && !isAfterClosedBlock(siblings, idx) ? 1 : 0;
+	return pointToOffset(root, parent, idx) + extra;
 }
 
 /** Convert a DOM `(container, offset)` point inside `root` into a plain-text character offset. */
@@ -93,7 +127,8 @@ function pointToOffset(root: HTMLElement, targetNode: Node, targetOffset: number
 	let cur: Node | null = targetNode;
 	while (cur && cur !== root) {
 		if (isTokenEl(cur)) {
-			const before = pointToOffset(root, cur.parentNode!, Array.prototype.indexOf.call(cur.parentNode!.childNodes, cur));
+			const parent = cur.parentNode!;
+			const before = childStartOffset(root, parent, Array.prototype.indexOf.call(parent.childNodes, cur));
 			return targetOffset === 0 && targetNode === cur ? before : before + (cur.dataset.token ?? "").length;
 		}
 		cur = cur.parentNode;
@@ -107,29 +142,30 @@ function pointToOffset(root: HTMLElement, targetNode: Node, targetOffset: number
 		if (parent === targetNode) {
 			const limit = Math.min(targetOffset, children.length);
 			for (let i = 0; i < limit; i++) {
-				const child = children[i]!;
-				if (isBlockWrapper(child) && offset > 0) offset += 1;
-				offset += nodeTextLength(child, parent, i, children.length);
+				if (needsLineBreakBefore(children, i)) offset += 1;
+				offset += nodeTextLength(children[i]!, parent, i, children.length);
 			}
+			if (isAfterClosedBlock(children, limit)) offset += 1;
 			found = true;
 			return;
 		}
 		for (let i = 0; i < children.length; i++) {
 			if (found) return;
 			const child = children[i]!;
+			if (needsLineBreakBefore(children, i)) offset += 1;
 			if (child === targetNode) {
 				if (child.nodeType === 3) {
 					const raw = child.nodeValue ?? "";
 					offset += cleanText(raw.slice(0, Math.min(targetOffset, raw.length))).length;
 				} else if (isTokenEl(child)) {
 					offset += targetOffset > 0 ? (child.dataset.token ?? "").length : 0;
-				} else if (isBlockWrapper(child)) {
-					if (offset > 0) offset += 1;
-					const limit = Math.min(targetOffset, child.childNodes.length);
-					for (let j = 0; j < limit; j++) offset += nodeTextLength(child.childNodes[j]!, child, j, child.childNodes.length);
 				} else if (child.nodeType === 1) {
 					const limit = Math.min(targetOffset, child.childNodes.length);
-					for (let j = 0; j < limit; j++) offset += nodeTextLength(child.childNodes[j]!, child, j, child.childNodes.length);
+					for (let j = 0; j < limit; j++) {
+						if (needsLineBreakBefore(child.childNodes, j)) offset += 1;
+						offset += nodeTextLength(child.childNodes[j]!, child, j, child.childNodes.length);
+					}
+					if (isAfterClosedBlock(child.childNodes, limit)) offset += 1;
 				}
 				found = true;
 				return;
@@ -140,9 +176,6 @@ function pointToOffset(root: HTMLElement, targetNode: Node, targetOffset: number
 				offset += (child.dataset.token ?? "").length;
 			} else if (isBr(child)) {
 				if (!isSentinelBr(child) && !(isBlockWrapper(parent) && children.length === 1 && i === 0)) offset += 1;
-			} else if (isBlockWrapper(child)) {
-				if (offset > 0) offset += 1;
-				walk(child);
 			} else if (child.nodeType === 1) {
 				walk(child);
 			}
@@ -167,42 +200,85 @@ export function getEditorSelection(root: HTMLElement): { start: number; end: num
 	return a <= b ? { start: a, end: b } : { start: b, end: a };
 }
 
-/** Resolve a plain-text character offset into a DOM `(node, offset)` inside a normalised flat `root`. */
-function offsetToPoint(root: HTMLElement, target: number): { node: Node; offset: number } {
-	const kids = root.childNodes;
-	let acc = 0;
-	let lastNonSentinel = 0;
-	for (let i = 0; i < kids.length; i++) {
-		const child = kids[i]!;
-		if (isSentinelBr(child)) break;
-		lastNonSentinel = i + 1;
-		if (child.nodeType === 3) {
-			const data = child.nodeValue ?? "";
-			const len = cleanText(data).length;
-			if (target <= acc + len) {
-				return { node: child, offset: Math.max(0, Math.min(target - acc, data.length)) };
-			}
-			acc += len;
-		} else if (isTokenEl(child)) {
-			const len = (child.dataset.token ?? "").length;
-			if (target <= acc) return { node: root, offset: i };
-			if (target <= acc + len) {
-				const next = kids[i + 1];
-				if (next && next.nodeType === 3) return { node: next, offset: 0 };
-				return { node: root, offset: i + 1 };
-			}
-			acc += len;
-		} else if (isBr(child)) {
-			if (target <= acc) return { node: root, offset: i };
-			if (target === acc + 1) {
-				const next = kids[i + 1];
-				if (next && next.nodeType === 3) return { node: next, offset: 0 };
-				return { node: root, offset: i + 1 };
-			}
-			acc += 1;
-		}
+function logicalToRawOffset(data: string, logical: number): number {
+	const want = Math.max(0, logical);
+	if (!data.includes("\u200b")) return Math.min(want, data.length);
+	let seen = 0;
+	for (let i = 0; i < data.length; i++) {
+		if (data.charCodeAt(i) === 0x200b) continue;
+		if (seen === want) return i;
+		seen += 1;
 	}
-	return { node: root, offset: lastNonSentinel };
+	return data.length;
+}
+
+/**
+ * Resolve a plain-text character offset into a DOM `(node, offset)` inside `root`.
+ * Walks browser-inserted block wrappers with the same `needsLineBreakBefore` rule as `readEditorText` / `pointToOffset`.
+ */
+function offsetToPoint(root: HTMLElement, target: number): { node: Node; offset: number } {
+	let acc = 0;
+	const walk = (parent: Node): { node: Node; offset: number } | null => {
+		const kids = parent.childNodes;
+		let lastNonSentinel = 0;
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i]!;
+			if (isSentinelBr(child)) continue;
+			if (needsLineBreakBefore(kids, i)) {
+				if (target <= acc) return { node: parent, offset: i };
+				acc += 1;
+				if (target === acc) {
+					if (child.nodeType === 3) return { node: child, offset: logicalToRawOffset(child.nodeValue ?? "", 0) };
+					if (isTokenEl(child) || isBr(child)) return { node: parent, offset: i };
+					if (child.nodeType === 1) {
+						const nested = walk(child);
+						return nested ?? { node: child, offset: 0 };
+					}
+					return { node: parent, offset: i };
+				}
+			}
+			lastNonSentinel = i + 1;
+			if (child.nodeType === 3) {
+				const data = child.nodeValue ?? "";
+				const len = cleanText(data).length;
+				if (target <= acc + len) {
+					return { node: child, offset: logicalToRawOffset(data, target - acc) };
+				}
+				acc += len;
+			} else if (isTokenEl(child)) {
+				const len = (child.dataset.token ?? "").length;
+				if (target <= acc) return { node: parent, offset: i };
+				if (target <= acc + len) {
+					const next = kids[i + 1];
+					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) {
+						return { node: next, offset: logicalToRawOffset(next.nodeValue ?? "", 0) };
+					}
+					return { node: parent, offset: i + 1 };
+				}
+				acc += len;
+			} else if (isBr(child)) {
+				if (isBlockWrapper(parent) && kids.length === 1 && i === 0) {
+					if (target <= acc) return { node: parent, offset: 0 };
+					continue;
+				}
+				if (target <= acc) return { node: parent, offset: i };
+				if (target === acc + 1) {
+					const next = kids[i + 1];
+					if (next && next.nodeType === 3 && !needsLineBreakBefore(kids, i + 1)) {
+						return { node: next, offset: logicalToRawOffset(next.nodeValue ?? "", 0) };
+					}
+					return { node: parent, offset: i + 1 };
+				}
+				acc += 1;
+			} else if (child.nodeType === 1) {
+				const nested = walk(child);
+				if (nested) return nested;
+				if (isBlockWrapper(child) && target <= acc) return { node: child, offset: 0 };
+			}
+		}
+		return parent === root ? { node: root, offset: lastNonSentinel } : null;
+	};
+	return walk(root) ?? { node: root, offset: 0 };
 }
 
 /** Move the browser Selection inside `root` to plain-text offsets `[start, end]`. */
@@ -220,9 +296,11 @@ export function setEditorSelection(root: HTMLElement, start: number, end = start
 
 /** Plain-text offset right before or right after a rendered token chip inside `root`. */
 export function tokenBoundaryOffset(root: HTMLElement, chip: HTMLElement, side: "before" | "after"): number {
-	const idx = Array.prototype.indexOf.call(root.childNodes, chip);
+	const parent = chip.parentNode;
+	if (!parent || !root.contains(parent)) return readEditorText(root).length;
+	const idx = Array.prototype.indexOf.call(parent.childNodes, chip);
 	if (idx < 0) return readEditorText(root).length;
-	const before = pointToOffset(root, root, idx);
+	const before = childStartOffset(root, parent, idx);
 	return side === "before" ? before : before + (chip.dataset.token ?? "").length;
 }
 
@@ -509,31 +587,307 @@ function pickVisualLineIndex(
 	return last;
 }
 
-function scrollCaretIntoView(root: HTMLElement, focusPos: number): void {
-	if (root.scrollHeight <= root.clientHeight) return;
-	const rootRect = root.getBoundingClientRect();
-	if (rootRect.height <= 0) return;
-	const pt = offsetToPoint(root, Math.max(0, focusPos));
-	let caretRect: DOMRect | null = null;
-	if (pt.node === root) {
-		const adj = root.childNodes[pt.offset] ?? root.childNodes[pt.offset - 1];
-		if (adj && adj.nodeType === 1) {
-			const r = (adj as HTMLElement).getBoundingClientRect();
-			if (r.height > 0) caretRect = r;
+interface CaretBounds {
+	top: number;
+	bottom: number;
+	height: number;
+}
+
+function rectToBounds(r: DOMRect | undefined | null): CaretBounds | null {
+	return r && r.height > 0 ? { top: r.top, bottom: r.bottom, height: r.height } : null;
+}
+
+function measureTextCaret(doc: Document, node: Text, offset: number): CaretBounds | null {
+	const raw = node.nodeValue ?? "";
+	const clamped = Math.max(0, Math.min(offset, raw.length));
+	const r = doc.createRange();
+	r.setStart(node, clamped);
+	r.collapse(true);
+	const collapsed = rectToBounds(r.getClientRects()[0]) ?? rectToBounds(r.getBoundingClientRect());
+	if (collapsed) return collapsed;
+	// WebKit/iOS Safari can return a 0x0 rect for a collapsed Range at text boundaries; probe an adjacent character.
+	if (raw.length > 0) {
+		if (clamped < raw.length) {
+			const s = snapCharStart(raw, clamped);
+			const e = stepCharEnd(raw, s);
+			r.setStart(node, s);
+			r.setEnd(node, e);
+		} else {
+			const s = snapCharStart(raw, clamped - 1);
+			r.setStart(node, s);
+			r.setEnd(node, clamped);
+		}
+		const probed = rectToBounds(r.getClientRects()[0]) ?? rectToBounds(r.getBoundingClientRect());
+		if (probed) return probed;
+	}
+	return null;
+}
+
+function sliceEdgeLine(bounds: CaretBounds, edge: "start" | "end", scaledLine: number): CaretBounds {
+	if (bounds.height <= scaledLine) return bounds;
+	return edge === "start"
+		? { top: bounds.top, bottom: bounds.top + scaledLine, height: scaledLine }
+		: { top: bounds.bottom - scaledLine, bottom: bounds.bottom, height: scaledLine };
+}
+
+function measureElementEdge(
+	root: HTMLElement,
+	el: HTMLElement,
+	edge: "start" | "end",
+	contentOriginTop: number,
+	padTop: number,
+	padBottom: number,
+	lineHeight: number,
+	scale: number,
+): CaretBounds | null {
+	const scaledLine = lineHeight * scale;
+	if (el.dataset?.token === undefined && el.tagName !== "BR" && el.childNodes.length > 0) {
+		const inner = measureCaretBounds(
+			root,
+			el,
+			edge === "start" ? 0 : el.childNodes.length,
+			contentOriginTop,
+			padTop,
+			padBottom,
+			lineHeight,
+			scale,
+		);
+		if (inner) return inner;
+	}
+	const box = rectToBounds(el.getBoundingClientRect());
+	return box ? sliceEdgeLine(box, edge, scaledLine) : null;
+}
+
+function isEmptyRoot(root: HTMLElement): boolean {
+	for (let i = 0; i < root.childNodes.length; i++) {
+		const c = root.childNodes[i]!;
+		if (c.nodeType !== 3 || (c.nodeValue ?? "").length > 0) return false;
+	}
+	return true;
+}
+
+function measureCaretBounds(
+	root: HTMLElement,
+	node: Node,
+	offset: number,
+	contentOriginTop: number,
+	padTop: number,
+	padBottom: number,
+	lineHeight: number,
+	scale: number,
+): CaretBounds | null {
+	const doc = root.ownerDocument;
+	const scaledLine = lineHeight * scale;
+	if (node.nodeType === 3) {
+		const hit = measureTextCaret(doc, node as Text, offset);
+		if (hit) return hit;
+		const parent = node.parentElement;
+		if (parent === root && isEmptyRoot(root)) {
+			const top = contentOriginTop + (padTop - root.scrollTop) * scale;
+			return { top, bottom: top + scaledLine, height: scaledLine };
+		}
+		const pBox = parent && parent !== root ? rectToBounds(parent.getBoundingClientRect()) : null;
+		return pBox ? sliceEdgeLine(pBox, offset === 0 ? "start" : "end", scaledLine) : null;
+	}
+	if (node.nodeType !== 1) return null;
+
+	const el = node as HTMLElement;
+	const kids = el.childNodes;
+	const clamped = Math.max(0, Math.min(offset, kids.length));
+	const child = kids[clamped];
+
+	// Trailing sentinel <br> marks the empty last line; derive its bounds from scrollHeight so WebKit 0x0 <br> rects still reach the bottom.
+	if (el === root && child && isSentinelBr(child)) {
+		const bottom = contentOriginTop + (root.scrollHeight - root.scrollTop - padBottom) * scale;
+		return { top: bottom - scaledLine, bottom, height: scaledLine };
+	}
+
+	if (child) {
+		if (child.nodeType === 3) {
+			const hit = measureTextCaret(doc, child as Text, 0);
+			if (hit) return hit;
+		} else if (child.nodeType === 1) {
+			const hit = measureElementEdge(root, child as HTMLElement, "start", contentOriginTop, padTop, padBottom, lineHeight, scale);
+			if (hit) return hit;
+		}
+		const r = doc.createRange();
+		r.setStart(el, clamped);
+		r.collapse(true);
+		const rangeHit = rectToBounds(r.getClientRects()[0]) ?? rectToBounds(r.getBoundingClientRect());
+		if (rangeHit) return rangeHit;
+
+		// WebKit fallback for a 0x0 non-sentinel <br>: use single-line wrapper box if alone, or count back to the nearest anchor.
+		if (isBr(child)) {
+			if (el !== root && kids.length === 1) {
+				const wrapHit = rectToBounds(el.getBoundingClientRect());
+				if (wrapHit) return sliceEdgeLine(wrapHit, "start", scaledLine);
+			}
+			let brCount = 0;
+			let idx = clamped - 1;
+			while (idx >= 0 && isBr(kids[idx]!)) {
+				brCount += 1;
+				const prevBr = rectToBounds((kids[idx] as HTMLElement).getBoundingClientRect());
+				if (prevBr) {
+					const top = prevBr.top + brCount * scaledLine;
+					return { top, bottom: top + prevBr.height, height: prevBr.height };
+				}
+				idx -= 1;
+			}
+			if (idx < 0) {
+				if (el === root) {
+					const top = contentOriginTop + (padTop - root.scrollTop) * scale + brCount * scaledLine;
+					return { top, bottom: top + scaledLine, height: scaledLine };
+				}
+				const wrapHit = rectToBounds(el.getBoundingClientRect());
+				if (wrapHit) {
+					const top = wrapHit.top + brCount * scaledLine;
+					return { top, bottom: top + scaledLine, height: scaledLine };
+				}
+			} else {
+				const anchor = kids[idx]!;
+				const anchorBounds =
+					anchor.nodeType === 3
+						? measureTextCaret(doc, anchor as Text, (anchor.nodeValue ?? "").length)
+						: anchor.nodeType === 1
+							? measureElementEdge(root, anchor as HTMLElement, "end", contentOriginTop, padTop, padBottom, lineHeight, scale)
+							: null;
+				if (anchorBounds) {
+					if (brCount === 0) return anchorBounds;
+					const top = anchorBounds.top + brCount * scaledLine;
+					return { top, bottom: top + anchorBounds.height, height: anchorBounds.height };
+				}
+			}
 		}
 	}
-	if (!caretRect) {
-		const r = root.ownerDocument.createRange();
-		r.setStart(pt.node, pt.offset);
-		r.collapse(true);
-		const cr = r.getClientRects()[0] ?? r.getBoundingClientRect();
-		if (cr && cr.height > 0) caretRect = cr;
+
+	// Caret after the last child of `el` (or inside an empty browser-inserted wrapper like <div>).
+	const prev = clamped > 0 ? kids[clamped - 1] : undefined;
+	if (prev) {
+		if (prev.nodeType === 3) {
+			const hit = measureTextCaret(doc, prev as Text, (prev.nodeValue ?? "").length);
+			if (hit) return hit;
+		} else if (prev.nodeType === 1) {
+			if (isBr(prev)) {
+				if (el === root) {
+					const bottom = contentOriginTop + (root.scrollHeight - root.scrollTop - padBottom) * scale;
+					return { top: bottom - scaledLine, bottom, height: scaledLine };
+				}
+				const wrapHit = rectToBounds(el.getBoundingClientRect());
+				return wrapHit ? sliceEdgeLine(wrapHit, "end", scaledLine) : null;
+			}
+			const hit = measureElementEdge(root, prev as HTMLElement, "end", contentOriginTop, padTop, padBottom, lineHeight, scale);
+			if (hit) return hit;
+		}
 	}
-	if (!caretRect) return;
-	if (caretRect.top < rootRect.top) {
-		root.scrollTop -= rootRect.top - caretRect.top;
-	} else if (caretRect.bottom > rootRect.bottom) {
-		root.scrollTop += caretRect.bottom - rootRect.bottom;
+	if (el !== root) {
+		const wrapHit = rectToBounds(el.getBoundingClientRect());
+		return wrapHit ? sliceEdgeLine(wrapHit, clamped === 0 ? "start" : "end", scaledLine) : null;
+	}
+	if (isEmptyRoot(root)) {
+		const top = contentOriginTop + (padTop - root.scrollTop) * scale;
+		return { top, bottom: top + scaledLine, height: scaledLine };
+	}
+	return null;
+}
+
+/**
+ * Keep the active caret (or an explicit plain-text `focusPos`) inside `root`'s visible scrollport with its top/bottom
+ * padding preserved, and account for visualViewport occlusion (e.g. iOS soft keyboard shrinking visualViewport without
+ * resizing the layout viewport). Safe to call during IME composition when `focusPos` is omitted.
+ */
+export function scrollCaretIntoView(root: HTMLElement, focusPos?: number): void {
+	const view = root.ownerDocument.defaultView;
+	const vv = view?.visualViewport;
+	const vvActive = Boolean(
+		vv && vv.height > 0 && (vv.scale ?? 1) <= 1.01 && (vv.height < view!.innerHeight - 1 || vv.offsetTop > 0.5),
+	);
+	const canScrollRoot = root.scrollHeight > root.clientHeight;
+	if (!canScrollRoot && !vvActive) return;
+
+	const rootRect = root.getBoundingClientRect();
+	if (rootRect.height <= 0) return;
+
+	let node: Node;
+	let offset: number;
+	if (focusPos !== undefined) {
+		const pt = offsetToPoint(root, Math.max(0, focusPos));
+		node = pt.node;
+		offset = pt.offset;
+	} else {
+		const sel = root.ownerDocument.getSelection();
+		if (!sel || sel.rangeCount === 0) return;
+		if (sel.focusNode && root.contains(sel.focusNode)) {
+			node = sel.focusNode;
+			offset = sel.focusOffset;
+		} else {
+			const r = sel.getRangeAt(0);
+			if (!root.contains(r.endContainer)) return;
+			node = r.endContainer;
+			offset = r.endOffset;
+		}
+	}
+
+	const cs = view ? view.getComputedStyle(root) : null;
+	const padTop = Number.parseFloat(cs?.paddingTop ?? "") || 0;
+	const padBottom = Number.parseFloat(cs?.paddingBottom ?? "") || 0;
+	const borderTop = Number.parseFloat(cs?.borderTopWidth ?? "") || 0;
+	const borderBottom = Number.parseFloat(cs?.borderBottomWidth ?? "") || 0;
+	const lineHeight = Number.parseFloat(cs?.lineHeight ?? "") || 24;
+	const layoutH = root.clientHeight + borderTop + borderBottom;
+	const rawScale = layoutH > 0 ? rootRect.height / layoutH : 1;
+	const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+	const contentOriginTop = rootRect.top + borderTop * scale;
+
+	const caret = measureCaretBounds(root, node, offset, contentOriginTop, padTop, padBottom, lineHeight, scale);
+	if (!caret) return;
+
+	const scaledPadTop = (padTop + borderTop) * scale;
+	const scaledPadBottom = (padBottom + borderBottom) * scale;
+	const scaledLine = lineHeight * scale;
+	const halfLeading = Math.max(0, (scaledLine - caret.height) / 2);
+	const lineTop = caret.top - halfLeading;
+	const lineBottom = caret.bottom + halfLeading;
+	const vvTop = vvActive ? vv!.offsetTop : 0;
+	const vvBottom = vvActive ? vv!.offsetTop + vv!.height : Number.POSITIVE_INFINITY;
+	const prevScrollTop = root.scrollTop;
+
+	if (canScrollRoot) {
+		const usableH = rootRect.height - scaledPadTop - scaledPadBottom;
+		let viewTop = usableH >= scaledLine ? rootRect.top + scaledPadTop : rootRect.top + borderTop * scale;
+		let viewBottom = usableH >= scaledLine ? rootRect.bottom - scaledPadBottom : rootRect.bottom - borderBottom * scale;
+		if (vvActive) {
+			const visTop = vvTop > rootRect.top ? Math.max(viewTop, vvTop + scaledPadTop) : viewTop;
+			const visBottom = vvBottom < rootRect.bottom ? Math.min(viewBottom, vvBottom - scaledPadBottom) : viewBottom;
+			if (visBottom - visTop >= scaledLine) {
+				viewTop = visTop;
+				viewBottom = visBottom;
+			} else {
+				const tightTop = Math.max(rootRect.top + borderTop * scale, vvTop);
+				const tightBottom = Math.min(rootRect.bottom - borderBottom * scale, vvBottom);
+				if (tightBottom - tightTop >= scaledLine) {
+					viewTop = tightTop;
+					viewBottom = tightBottom;
+				}
+			}
+		}
+		const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+		if (lineTop < viewTop) {
+			root.scrollTop = Math.max(0, root.scrollTop - (viewTop - lineTop) / scale);
+		} else if (lineBottom > viewBottom) {
+			root.scrollTop = Math.min(maxScrollTop, root.scrollTop + (lineBottom - viewBottom) / scale);
+		}
+	}
+
+	// If the caret still sits outside the visualViewport (e.g. short draft with no internal scroll, or already at maxScrollTop),
+	// ask the browser to pan/scroll the composer host into view above the soft keyboard.
+	if (vvActive) {
+		const scrolled = root.scrollTop - prevScrollTop;
+		const afterTop = lineTop - scrolled * scale;
+		const afterBottom = lineBottom - scrolled * scale;
+		if (afterBottom > vvBottom || afterTop < vvTop) {
+			const host = root.closest<HTMLElement>('[data-part="composer.box"]') ?? root;
+			host.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+		}
 	}
 }
 

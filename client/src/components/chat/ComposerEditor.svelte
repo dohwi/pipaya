@@ -7,6 +7,7 @@
 		moveEditorEdge,
 		readEditorText,
 		renderEditorDom,
+		scrollCaretIntoView,
 		setEditorSelection,
 		tokenBoundaryOffset,
 		type WrapAffinity,
@@ -50,25 +51,108 @@
 
 	let el: HTMLDivElement | undefined = $state();
 	let composing = $state(false);
+	let reconcileSeq = $state(0);
 	let pendingSelection: { start: number; end: number } | null = null;
+	let pendingScrollOffset: number | null = null;
+	let lastText = "";
 	let wrapAffinity: WrapAffinity | null = null;
 
 	/** Reconcile token chips into the DOM whenever `parts` changes outside an active IME composition. */
 	$effect(() => {
 		const target = el;
 		const nextParts = parts;
+		const currentText = text;
+		void reconcileSeq;
 		if (!target || composing) return;
+		const textChanged = currentText !== lastText;
 		const hadFocus = document.activeElement === target;
-		const saved = pendingSelection ?? (hadFocus ? getEditorSelection(target) : null);
+		const explicitSelection = pendingSelection;
+		const explicitScroll = pendingScrollOffset;
+		const saved = explicitSelection ?? (hadFocus ? getEditorSelection(target) : null);
 		if (!domMatchesParts(target, nextParts)) {
+			const prevScrollTop = target.scrollTop;
 			renderEditorDom(target, nextParts);
 			wrapAffinity = null;
 			if (hadFocus && saved) setEditorSelection(target, saved.start, saved.end);
-		} else if (hadFocus && pendingSelection) {
+			if (explicitScroll !== null) {
+				scrollCaretIntoView(target, explicitScroll);
+			} else if (hadFocus && saved && (textChanged || explicitSelection)) {
+				scrollCaretIntoView(target, saved.end);
+			} else if (explicitSelection) {
+				scrollCaretIntoView(target, explicitSelection.end);
+			} else {
+				// Background re-tokenisation (e.g. skill/mention lists loading) must not yank a user who scrolled up to read.
+				target.scrollTop = prevScrollTop;
+			}
+		} else if (hadFocus && explicitSelection) {
 			wrapAffinity = null;
-			setEditorSelection(target, pendingSelection.start, pendingSelection.end);
+			setEditorSelection(target, explicitSelection.start, explicitSelection.end);
+			scrollCaretIntoView(target, explicitScroll ?? explicitSelection.end);
+		} else if (explicitScroll !== null) {
+			scrollCaretIntoView(target, explicitScroll);
+		} else if (explicitSelection) {
+			scrollCaretIntoView(target, explicitSelection.end);
+		} else if (hadFocus && textChanged) {
+			scrollCaretIntoView(target);
 		}
+		lastText = currentText;
 		pendingSelection = null;
+		pendingScrollOffset = null;
+	});
+
+	/** Keep the caret visible when the editor shrinks or re-wraps (mobile soft keyboard, rotation, split resize). */
+	$effect(() => {
+		const target = el;
+		if (!target) return;
+		let prevW = target.clientWidth;
+		let prevH = target.clientHeight;
+		const syncIfFocused = () => {
+			if (document.activeElement === target) scrollCaretIntoView(target);
+		};
+		let ro: ResizeObserver | undefined;
+		if (typeof ResizeObserver === "function") {
+			ro = new ResizeObserver(() => {
+				const w = target.clientWidth;
+				const h = target.clientHeight;
+				const shrankOrReflowed = (prevH > 0 && h < prevH) || (prevW > 0 && w !== prevW);
+				prevW = w;
+				prevH = h;
+				if (shrankOrReflowed) syncIfFocused();
+			});
+			ro.observe(target);
+		}
+		const vv = window.visualViewport;
+		let prevVvH = vv?.height ?? 0;
+		let vvShrunk = false;
+		const syncVvCap = () => {
+			if (!vv) return false;
+			const scale = vv.scale ?? 1;
+			const shrunk = scale <= 1.01 && vv.height > 0 && vv.height < window.innerHeight - 1;
+			if (shrunk) {
+				const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
+				target.style.setProperty("--editor-vh", `${Math.round(vv.height / zoom)}px`);
+			} else {
+				target.style.removeProperty("--editor-vh");
+				// iOS Safari can leave window.scrollY panned after scrollIntoView once the soft keyboard dismisses.
+				if (vvShrunk && scale <= 1.01 && window.scrollY > 0) window.scrollTo(0, 0);
+			}
+			vvShrunk = shrunk;
+			return shrunk;
+		};
+		syncVvCap();
+		const onVvResize = () => {
+			syncVvCap();
+			const h = vv?.height ?? 0;
+			const shrank = prevVvH > 0 && h < prevVvH;
+			prevVvH = h;
+			if (shrank) syncIfFocused();
+		};
+		vv?.addEventListener("resize", onVvResize);
+		return () => {
+			ro?.disconnect();
+			vv?.removeEventListener("resize", onVvResize);
+			target.style.removeProperty("--editor-vh");
+		};
 	});
 
 	export function focus() {
@@ -90,9 +174,25 @@
 		const clampedEnd = Math.max(0, Math.min(end, text.length));
 		wrapAffinity = null;
 		pendingSelection = { start: clampedStart, end: clampedEnd };
+		pendingScrollOffset = null;
 		if (el && !composing && domMatchesParts(el, parts)) {
 			setEditorSelection(el, clampedStart, clampedEnd);
+			scrollCaretIntoView(el, clampedEnd);
 			pendingSelection = null;
+		} else if (el && !composing) {
+			reconcileSeq += 1;
+		}
+	}
+
+	/** Scroll a plain-text offset into view without taking focus or altering Selection (e.g. live dictation). */
+	export function scrollToOffset(offset: number) {
+		const clamped = Math.max(0, Math.min(offset, text.length));
+		pendingScrollOffset = clamped;
+		if (el && !composing && domMatchesParts(el, parts)) {
+			scrollCaretIntoView(el, clamped);
+			pendingScrollOffset = null;
+		} else if (el && !composing) {
+			reconcileSeq += 1;
 		}
 	}
 
@@ -101,8 +201,20 @@
 		const sel = isFocused() ? getSelection() : { start: text.length, end: text.length };
 		const nextText = text.slice(0, sel.start) + str + text.slice(sel.end);
 		const nextCaret = sel.start + str.length;
+		wrapAffinity = null;
 		pendingSelection = { start: nextCaret, end: nextCaret };
-		text = nextText;
+		pendingScrollOffset = null;
+		if (nextText === text) {
+			if (el && !composing && domMatchesParts(el, parts)) {
+				if (isFocused()) setEditorSelection(el, nextCaret, nextCaret);
+				scrollCaretIntoView(el, nextCaret);
+				pendingSelection = null;
+			} else {
+				reconcileSeq += 1;
+			}
+		} else {
+			text = nextText;
+		}
 		oninput?.();
 		return { text: nextText, caret: nextCaret };
 	}
@@ -122,7 +234,9 @@
 	function handleInput() {
 		if (!el) return;
 		wrapAffinity = null;
+		pendingScrollOffset = null;
 		text = readEditorText(el);
+		scrollCaretIntoView(el);
 		oninput?.();
 	}
 
@@ -151,12 +265,16 @@
 	function handleCompositionStart() {
 		composing = true;
 		wrapAffinity = null;
+		pendingScrollOffset = null;
 		oncompositionstart?.();
 	}
 
 	function handleCompositionEnd(e: CompositionEvent) {
 		composing = false;
-		if (el) text = readEditorText(el);
+		if (el) {
+			text = readEditorText(el);
+			scrollCaretIntoView(el);
+		}
 		oncompositionend?.(e);
 	}
 
@@ -200,6 +318,7 @@
 		const side = e.clientX < rect.left + rect.width / 2 ? "before" : "after";
 		const pos = tokenBoundaryOffset(el, chip, side);
 		setEditorSelection(el, pos, pos);
+		scrollCaretIntoView(el, pos);
 		wrapAffinity = { pos, side: side === "before" ? "start" : "end" };
 		onclick?.();
 	}
@@ -250,9 +369,13 @@
 		font-size: var(--fs-lg);
 		line-height: 24px; /* whole-pixel line box matching UserMessage .txt so 20px .tok chips sit identically */
 		min-height: 40px; /* 12px top + 24px line + 4px bottom */
-		max-height: 220px;
+		/* Phone keyboard-open cap: 36% of viewport leaves room for the message list; 96px floor (~3⅓ lines: 12 + 80 + 4) hints scrollability. */
+		max-height: min(220px, max(96px, calc(var(--editor-vh, var(--dvh)) * 0.36)));
 		overflow-x: hidden;
 		overflow-y: auto;
+		overscroll-behavior: contain;
+		scroll-padding-top: 12px;
+		scroll-padding-bottom: 4px;
 		white-space: pre-wrap;
 		overflow-wrap: break-word;
 		word-break: break-word;
@@ -345,6 +468,7 @@
 		.editor {
 			padding: 8px 12px 4px;
 			min-height: 36px; /* 8px top + 24px line + 4px bottom */
+			scroll-padding-top: 8px;
 		}
 		.editor[data-empty]::before {
 			top: 8px;
