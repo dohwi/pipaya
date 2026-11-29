@@ -358,7 +358,7 @@
 			...templateMatches.map((template) => ({ template })),
 			...familyMatches.map((family) => ({ family })),
 		];
-		return orderSlashEntries(entries, app.favSkills, inlineSkills).map((e) => ("command" in e ? e.command : e) as SlashItem);
+		return orderSlashEntries(entries, app.favSkills, inlineSkills, slashQuery ?? "").map((e) => ("command" in e ? e.command : e) as SlashItem);
 	});
 	const skillsWanted = $derived((slashQuery !== null && !!slashScope?.skills) || text.includes(`/${SKILL_PREFIX}`));
 	const templatesWanted = $derived((slashQuery !== null && !!slashScope?.startMacros) || /(^|\s)\/prompt:/.test(text));
@@ -481,7 +481,7 @@
 					? mentionRows(atMatches)
 					: argSuggestions
 						? optionRows(argSuggestions.options)
-						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it ? it : { command: it })), inlineSkills, app.favSkills),
+						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
 		(r) => r.id,
 	));
 

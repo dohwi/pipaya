@@ -31,6 +31,14 @@ describe("pinned skills", () => {
 		expect(ids(slashRows(entries, picked, ["c"]))).toEqual(["skill:c", "model", "skill:a", "skill:b", "prompt:t"]);
 		expect(after.length).toBe(entries.length);
 	});
+	test("a query that names a command exactly keeps the command first; otherwise a star wins index 0", () => {
+		const entries = [{ command: { name: "new", aliases: ["clear"], desc: "n" } }, sk("new-feature"), sk("orchestrate")];
+		expect(ids(slashRows(entries, undefined, ["new-feature"], "new"))[0]).toBe("new");
+		expect(ids(slashRows(entries, undefined, ["new-feature"], "CLEAR"))[0]).toBe("new");
+		expect(ids(slashRows(entries, undefined, ["new-feature"], "ne"))[0]).toBe("skill:new-feature");
+		expect(ids(slashRows(entries, undefined, ["orchestrate"], "orch"))[0]).toBe("skill:orchestrate");
+		expect(ids(slashRows(entries, undefined, ["orchestrate"], ""))[0]).toBe("skill:orchestrate");
+	});
 	test("without stars nothing changes for unpicked skills", () => {
 		expect(ids(slashRows([cmd, sk("a"), sk("b")]))).toEqual(["model", "skill:a", "skill:b"]);
 	});

@@ -42,9 +42,9 @@
 			<div class="head" class:first={i === 0} role="presentation">{t(item.group)}</div>
 		{/if}
 		<!-- The row is a div so the pick button and the star button are siblings (no button inside a button). -->
-		<div class="row" class:on={i === index} id={optionId(i)} role="option" aria-selected={i === index} data-i={i} tabindex="-1" onmousedown={(e) => e.preventDefault()} onmousemove={() => onhover(i)}>
+		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
-			<button type="button" class="cmd" tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => onpick(i)}>
+			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => onpick(i)}>
 				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}
@@ -52,7 +52,7 @@
 			{#if item.pinKey && onpin}
 				<button
 					type="button"
-					class="pin"
+					class="pin tap"
 					class:on={item.pinned}
 					tabindex="-1"
 					aria-pressed={!!item.pinned}
