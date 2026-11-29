@@ -51,6 +51,7 @@
 
 	let el: HTMLDivElement | undefined = $state();
 	let composing = $state(false);
+	let reconcileSeq = $state(0);
 	let pendingSelection: { start: number; end: number } | null = null;
 	let pendingScrollOffset: number | null = null;
 	let lastText = "";
@@ -61,6 +62,7 @@
 		const target = el;
 		const nextParts = parts;
 		const currentText = text;
+		void reconcileSeq;
 		if (!target || composing) return;
 		const textChanged = currentText !== lastText;
 		const hadFocus = document.activeElement === target;
@@ -121,7 +123,19 @@
 		}
 		const vv = window.visualViewport;
 		let prevVvH = vv?.height ?? 0;
+		const syncVvCap = () => {
+			if (!vv) return;
+			const scale = vv.scale ?? 1;
+			if (scale <= 1.01 && vv.height > 0 && vv.height < window.innerHeight - 1) {
+				const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
+				target.style.setProperty("--editor-vh", `${Math.round(vv.height / zoom)}px`);
+			} else {
+				target.style.removeProperty("--editor-vh");
+			}
+		};
+		syncVvCap();
 		const onVvResize = () => {
+			syncVvCap();
 			const h = vv?.height ?? 0;
 			const shrank = prevVvH > 0 && h < prevVvH;
 			prevVvH = h;
@@ -131,6 +145,7 @@
 		return () => {
 			ro?.disconnect();
 			vv?.removeEventListener("resize", onVvResize);
+			target.style.removeProperty("--editor-vh");
 		};
 	});
 
@@ -153,10 +168,13 @@
 		const clampedEnd = Math.max(0, Math.min(end, text.length));
 		wrapAffinity = null;
 		pendingSelection = { start: clampedStart, end: clampedEnd };
+		pendingScrollOffset = null;
 		if (el && !composing && domMatchesParts(el, parts)) {
 			setEditorSelection(el, clampedStart, clampedEnd);
 			scrollCaretIntoView(el, clampedEnd);
 			pendingSelection = null;
+		} else if (el && !composing) {
+			reconcileSeq += 1;
 		}
 	}
 
@@ -167,6 +185,8 @@
 		if (el && !composing && domMatchesParts(el, parts)) {
 			scrollCaretIntoView(el, clamped);
 			pendingScrollOffset = null;
+		} else if (el && !composing) {
+			reconcileSeq += 1;
 		}
 	}
 
@@ -175,8 +195,20 @@
 		const sel = isFocused() ? getSelection() : { start: text.length, end: text.length };
 		const nextText = text.slice(0, sel.start) + str + text.slice(sel.end);
 		const nextCaret = sel.start + str.length;
+		wrapAffinity = null;
 		pendingSelection = { start: nextCaret, end: nextCaret };
-		text = nextText;
+		pendingScrollOffset = null;
+		if (nextText === text) {
+			if (el && !composing && domMatchesParts(el, parts)) {
+				if (isFocused()) setEditorSelection(el, nextCaret, nextCaret);
+				scrollCaretIntoView(el, nextCaret);
+				pendingSelection = null;
+			} else {
+				reconcileSeq += 1;
+			}
+		} else {
+			text = nextText;
+		}
 		oninput?.();
 		return { text: nextText, caret: nextCaret };
 	}
@@ -196,6 +228,7 @@
 	function handleInput() {
 		if (!el) return;
 		wrapAffinity = null;
+		pendingScrollOffset = null;
 		text = readEditorText(el);
 		scrollCaretIntoView(el);
 		oninput?.();
@@ -226,6 +259,7 @@
 	function handleCompositionStart() {
 		composing = true;
 		wrapAffinity = null;
+		pendingScrollOffset = null;
 		oncompositionstart?.();
 	}
 
@@ -329,7 +363,8 @@
 		font-size: var(--fs-lg);
 		line-height: 24px; /* whole-pixel line box matching UserMessage .txt so 20px .tok chips sit identically */
 		min-height: 40px; /* 12px top + 24px line + 4px bottom */
-		max-height: min(220px, max(96px, calc(var(--dvh) * 0.36)));
+		/* Phone keyboard-open cap: 36% of viewport leaves room for the message list; 96px floor (~3.5 lines) hints scrollability. */
+		max-height: min(220px, max(96px, calc(var(--editor-vh, var(--dvh)) * 0.36)));
 		overflow-x: hidden;
 		overflow-y: auto;
 		overscroll-behavior: contain;
