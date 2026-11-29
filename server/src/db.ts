@@ -404,6 +404,8 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	`DROP INDEX IF EXISTS idx_file_checkpoints_session_turn;
 	CREATE INDEX IF NOT EXISTS idx_file_checkpoints_created_at
 		ON file_checkpoints(created_at, session_id, turn_seq);`,
+	// Persisted per-session history revision for rewind CAS across restarts and transcript/checkpoint mutations.
+	(db) => addColumn(db, "sessions", "history_revision", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

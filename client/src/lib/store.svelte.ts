@@ -237,31 +237,20 @@ class AppStore {
       const s = this.servers.find((x) => x.id === serverId);
       return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
     })();
-    if (!api) return this.serverPrefs.notificationPolicyFor(serverId);
-    try {
-      const res = await api.clientSetting("notificationPolicy", signal);
-      return this.serverPrefs.applyNotificationPolicyFor(serverId, res.value);
-    } catch {
-      return this.serverPrefs.notificationPolicyFor(serverId);
-    }
+    if (!api) throw new Error(t("서버에 연결할 수 없습니다"));
+    return this.serverPrefs.loadRemoteNotificationPolicy(serverId, api, signal);
   }
   /** Update `notificationPolicy` for `serverId` (uses `settingsSync` for the open server, direct PUT for another server). */
   async saveNotificationPolicy(serverId: string, patch: Partial<NotificationPolicy>): Promise<NotificationPolicy> {
     if (serverId === this.serverId) {
       return this.serverPrefs.setNotificationPolicyFor(serverId, patch);
     }
-    const cur = this.serverPrefs.notificationPolicyFor(serverId);
-    const next: NotificationPolicy = {
-      escalateMinutes: patch.escalateMinutes !== undefined ? patch.escalateMinutes : cur.escalateMinutes,
-      quietPeers: typeof patch.quietPeers === "boolean" ? patch.quietPeers : cur.quietPeers,
-    };
     const api = this.links[serverId]?.api ?? (() => {
       const s = this.servers.find((x) => x.id === serverId);
       return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
     })();
     if (!api) throw new Error(t("서버에 연결할 수 없습니다"));
-    await api.putClientSetting("notificationPolicy", next, Date.now(), notifications.id);
-    return this.serverPrefs.setNotificationPolicyFor(serverId, next);
+    return this.serverPrefs.saveRemoteNotificationPolicy(serverId, api, notifications.id, patch);
   }
   get favModelList() { return this.serverPrefs.favModelList; }
   isFavModel(provider: string, id: string) { return this.serverPrefs.isFavModel(provider, id); }
@@ -1836,6 +1825,7 @@ class AppStore {
           read: () => this.sidebar.shared(serverId),
           apply: (v) => this.sidebar.applyShared(serverId, v),
           fallback: (v, err) => this.sidebar.fallbackShared(serverId, v, err),
+          onFallbackAccepted: () => this.sidebar.markLegacyNoProjectNames(serverId),
         },
         extensionStates: {
           read: () => extensions.states(),

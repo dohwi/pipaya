@@ -146,23 +146,32 @@
 		app.api
 			.fetchFile(f.sessionId, f.file.path, ctl.signal, reqKind === "image" ? { max: FILE_PREVIEW_IMAGE_MAX } : undefined)
 			.then(async (blob) => {
+				if (ctl.signal.aborted) return;
 				// Keep the known original file size when loading a downscaled image preview.
 				if (reqKind !== "image") size = blob.size;
 				// the server names the type; trust the file name for the preview kind, and always hand the browser the right type
 				const k = previewKind(f.file.name, blob.type || f.file.mimeType);
 				if (k === "text" || k === "markdown" || k === "table" || k === "html") {
 					const raw = await blob.text();
+					if (ctl.signal.aborted) return;
 					truncated = raw.length > MAX_TEXT;
 					text = truncated ? raw.slice(0, MAX_TEXT) : raw;
 				}
-				url = URL.createObjectURL(blob);
 				// the server sends html as text/plain; the frame needs the real type
-				if (k === "html") htmlUrl = URL.createObjectURL(new Blob([await blob.arrayBuffer()], { type: "text/html;charset=utf-8" }));
+				const nextHtmlUrl = k === "html" ? URL.createObjectURL(new Blob([await blob.arrayBuffer()], { type: "text/html;charset=utf-8" })) : null;
+				if (ctl.signal.aborted) {
+					if (nextHtmlUrl) URL.revokeObjectURL(nextHtmlUrl);
+					return;
+				}
+				url = URL.createObjectURL(blob);
+				if (nextHtmlUrl) htmlUrl = nextHtmlUrl;
 			})
 			.catch((e) => {
-				if ((e as Error).name !== "AbortError") failed = errorText(e);
+				if (!ctl.signal.aborted && (e as Error).name !== "AbortError") failed = errorText(e);
 			})
-			.finally(() => (loading = false));
+			.finally(() => {
+				if (!ctl.signal.aborted) loading = false;
+			});
 		return () => ctl.abort();
 	});
 
@@ -323,7 +332,7 @@
 			{:else if kind === "image" && url}
 <div class="pic-stage" bind:this={picStage}>
 					<button type="button" class="pic" onclick={() => openViewer()} aria-label={t("이미지 크게 보기")}>
-						<img bind:this={picImg} src={url} alt={open.file.name} />
+						<img bind:this={picImg} src={url} alt={open.file.name} draggable="false" />
 					</button>
 					{#if picScale > 1}
 						<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} title={t("맞춤")}>{Math.round(picScale * 100)}%</button>
@@ -475,6 +484,8 @@
 		max-width: 100%;
 		max-height: min(calc(var(--dvh) * 0.70), max(120px, calc(var(--dvh) * 0.85 - 112px)));
 		border-radius: var(--radius);
+		user-select: none;
+		-webkit-user-drag: none;
 	}
 	.pdf {
 		display: block;

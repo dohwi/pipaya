@@ -5,7 +5,7 @@
  * The store owns one instance and calls `load` / `clear` when the server in view changes; this class knows nothing else of it.
  */
 import { DEFAULT_ESCALATE, ESCALATE_CHOICES } from "./notification-contract";
-import type { SyncAdapter, SyncKey } from "./server-settings";
+import type { SyncAdapter, SyncApi, SyncKey } from "./server-settings";
 import { K, read, write } from "./persist";
 import type { ModelInfo } from "./types";
 
@@ -162,6 +162,54 @@ export class ServerPrefs {
       write(`${K.quietPeers}.${serverId}`, patch.quietPeers);
     }
     return this.notificationPolicyFor(serverId);
+  }
+
+  /**
+   * Fetch `notificationPolicy` from a non-active server.
+   * Treats HTTP 404 (unset on server) as clean defaults; rethrows transient network/server errors
+   * so the UI locks editing instead of overwriting with stale local cache.
+   */
+  async loadRemoteNotificationPolicy(
+    serverId: string,
+    api: Pick<SyncApi, "clientSetting">,
+    signal?: AbortSignal,
+  ): Promise<NotificationPolicy> {
+    try {
+      const res = await api.clientSetting("notificationPolicy", signal);
+      return this.applyNotificationPolicyFor(serverId, res.value);
+    } catch (e) {
+      if ((e as { status?: unknown } | null)?.status === 404) {
+        return this.applyNotificationPolicyFor(serverId, {
+          escalateMinutes: DEFAULT_ESCALATE,
+          quietPeers: true,
+        });
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Save `notificationPolicy` to a non-active server via PUT.
+   * When the server responds `{ applied: false, value }` (another device had a newer write),
+   * adopts the server's winning `value` into the local cache and returns it.
+   */
+  async saveRemoteNotificationPolicy(
+    serverId: string,
+    api: Pick<SyncApi, "putClientSetting">,
+    origin: string,
+    patch: Partial<NotificationPolicy>,
+    now = Date.now(),
+  ): Promise<NotificationPolicy> {
+    const cur = this.notificationPolicyFor(serverId);
+    const next: NotificationPolicy = {
+      escalateMinutes: patch.escalateMinutes !== undefined ? patch.escalateMinutes : cur.escalateMinutes,
+      quietPeers: typeof patch.quietPeers === "boolean" ? patch.quietPeers : cur.quietPeers,
+    };
+    const res = await api.putClientSetting("notificationPolicy", next, now, origin);
+    if (!res.applied) {
+      return this.applyNotificationPolicyFor(serverId, res.value);
+    }
+    return this.applyNotificationPolicyFor(serverId, res.value ?? next);
   }
 
   /** How each shared key reads from and writes to this browser, for `ServerSettingsSync`. */

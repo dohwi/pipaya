@@ -535,9 +535,10 @@ export class SidebarState {
 
   /**
    * Compatibility fallback for older servers (e.g. v0.10.9) that reject unknown `projectNames` with 400:
-   * remember this server lacks `projectNames` support, keep local `projectNames` in `localStorage`, and retry without it.
+   * return a payload without `projectNames` for retry. Call `markLegacyNoProjectNames(serverId)` only after
+   * the retry actually succeeds so unrelated 400s never poison this server's capability flag.
    */
-  fallbackShared(serverId: string, value: unknown, err?: unknown): SidebarShared | undefined {
+  fallbackShared(_serverId: string, value: unknown, err?: unknown): SidebarShared | undefined {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const rec = value as Record<string, unknown>;
     if (!Object.hasOwn(rec, "projectNames")) return undefined;
@@ -551,16 +552,25 @@ export class SidebarState {
         if (typeof o.code === "string") parts.push(o.code);
       }
       const msg = parts.join(" ").toLowerCase();
-      if (!msg.includes("projectnames") && !msg.includes("additional properties") && !msg.includes("unknown property")) {
+      if (
+        !msg.includes("projectnames") &&
+        !msg.includes("unknown field") &&
+        !msg.includes("additional properties") &&
+        !msg.includes("unknown property")
+      ) {
         return undefined;
       }
     }
+    const { projectNames: _, ...rest } = rec;
+    return rest as unknown as SidebarShared;
+  }
+
+  /** Persist that `serverId` lacks `projectNames` support (called only after the fallback retry succeeds). */
+  markLegacyNoProjectNames(serverId: string): void {
     if (!this.legacyNoProjectNames.has(serverId)) {
       this.legacyNoProjectNames.add(serverId);
       this.saveLegacyNoProjectNames();
     }
-    const { projectNames: _, ...rest } = rec;
-    return rest as unknown as SidebarShared;
   }
 
   /** Show what the server holds for `serverId`, and keep it on this device. */

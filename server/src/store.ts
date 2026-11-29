@@ -130,6 +130,8 @@ const usageSums = (col: string, base: string, cost: string) => {
 export class SessionStore {
 	private stmtGet: Statement;
 	private stmtTouch: Statement;
+	private stmtHistoryRevision: Statement;
+	private stmtBumpHistoryRevision: Statement;
 	private stmtContext: Statement;
 	private stmtAppendMessage: Statement;
 	private stmtReplaceMessage: Statement;
@@ -160,6 +162,8 @@ export class SessionStore {
 	constructor(private db: Database) {
 		this.stmtGet = db.query("SELECT * FROM sessions WHERE id = $id");
 		this.stmtTouch = db.query("UPDATE sessions SET updated_at = $t WHERE id = $id");
+		this.stmtHistoryRevision = db.query("SELECT history_revision AS r FROM sessions WHERE id = $id");
+		this.stmtBumpHistoryRevision = db.query("UPDATE sessions SET history_revision = history_revision + 1 WHERE id = $id");
 		this.stmtContext = db.query("SELECT data FROM session_contexts WHERE session_id = $id");
 		this.stmtAppendMessage = db.query("INSERT INTO messages (session_id, seq, role, data, created_at) VALUES ($sid, $seq, $role, $data, $t)");
 		this.stmtReplaceMessage = db.query("UPDATE messages SET role = $role, data = $data WHERE session_id = $sid AND seq = $seq");
@@ -204,10 +208,12 @@ export class SessionStore {
 			const t = Date.now();
 			this.stmtAppendMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message), t });
 			this.stmtTouch.run({ id: sessionId, t });
+			this.stmtBumpHistoryRevision.run({ id: sessionId });
 		});
 		this.replaceMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			this.stmtReplaceMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message) });
 			this.stmtTouch.run({ id: sessionId, t: Date.now() });
+			this.stmtBumpHistoryRevision.run({ id: sessionId });
 		});
 	}
 
@@ -266,9 +272,17 @@ export class SessionStore {
 		return new Set((this.db.query("SELECT DISTINCT name FROM sessions WHERE name != ''").all() as { name: string }[]).map((r) => nameKey(r.name)));
 	}
 
-	/** `watcher` wants a report about `target` (its end, its questions). */
-	watch(target: string, watcher: string): void {
-		this.db.query("INSERT OR IGNORE INTO peer_watch (target_id, watcher_id) VALUES ($target, $watcher)").run({ target, watcher });
+	/** `watcher` wants a report about `target` (its end, its questions). No-op if either session was deleted or closed. */
+	watch(target: string, watcher: string): boolean {
+		const res = this.db
+			.query(
+				`INSERT OR IGNORE INTO peer_watch (target_id, watcher_id)
+				 SELECT $target, $watcher
+				 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = $target AND closed = 0)
+				   AND EXISTS (SELECT 1 FROM sessions WHERE id = $watcher AND closed = 0)`,
+			)
+			.run({ target, watcher });
+		return res.changes > 0;
 	}
 
 	unwatch(target: string, watcher?: string): void {
@@ -434,8 +448,20 @@ export class SessionStore {
 		this.replaceMessageTx(sessionId, seq, message);
 	}
 
+	historyRevision(sessionId: string): number {
+		const row = this.stmtHistoryRevision.get({ id: sessionId }) as { r: number } | null;
+		return row && typeof row.r === "number" ? row.r : 0;
+	}
+
+	bumpHistoryRevision(sessionId: string): void {
+		this.stmtBumpHistoryRevision.run({ id: sessionId });
+	}
+
 	deleteLastMessage(sessionId: string): void {
-		this.stmtDeleteLastMessage.run({ sid: sessionId });
+		this.db.transaction(() => {
+			const res = this.stmtDeleteLastMessage.run({ sid: sessionId });
+			if (res.changes > 0) this.stmtBumpHistoryRevision.run({ id: sessionId });
+		})();
 	}
 
 	get database(): Database {
@@ -443,7 +469,10 @@ export class SessionStore {
 	}
 
 	deleteMessagesFrom(sessionId: string, fromSeq: number): void {
-		this.stmtDeleteMessagesFrom.run({ sid: sessionId, fromSeq });
+		this.db.transaction(() => {
+			const res = this.stmtDeleteMessagesFrom.run({ sid: sessionId, fromSeq });
+			if (res.changes > 0) this.stmtBumpHistoryRevision.run({ id: sessionId });
+		})();
 	}
 
 	/** Transactionally truncate messages and compactions from `fromSeq` onwards (used by `files_and_chat` rewind). */
@@ -452,6 +481,7 @@ export class SessionStore {
 			this.stmtDeleteMessagesFrom.run({ sid: sessionId, fromSeq });
 			this.stmtDeleteCompactionsFrom.run({ sid: sessionId, fromSeq });
 			this.stmtTouch.run({ id: sessionId, t: Date.now() });
+			this.stmtBumpHistoryRevision.run({ id: sessionId });
 		});
 		tx();
 	}
@@ -556,6 +586,7 @@ export class SessionStore {
 			// Messages at or before uptoSeq are never sent back to the model and UI fetches with omitToolImages=true;
 			// strip bulky inline base64 toolResult images now while keeping text and user images intact.
 			this.stripToolImages(sessionId, c.uptoSeq);
+			this.stmtBumpHistoryRevision.run({ id: sessionId });
 		})();
 	}
 

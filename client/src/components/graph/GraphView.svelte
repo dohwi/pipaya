@@ -1250,12 +1250,12 @@
 		{/if}
 
 		<div class="bar">
-			<span class="active-toggle" title={t("작업 중이거나 답을 기다리는 세션만 표시")}>
+			<label class="active-toggle" title={t("작업 중이거나 답을 기다리는 세션만 표시")}>
 				<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
 				<span class="at-lbl">{t("진행 중")}</span>
-			</span>
+			</label>
 			<span class="sep"></span>
-			<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}><Icon name="columns" /><span class="arrange-lbl">{t("다시 배치")}</span></button>
+			<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} aria-label={t("다시 배치")} title={t("옮긴 카드를 제자리로")}><Icon name="columns" /><span class="arrange-lbl">{t("다시 배치")}</span></button>
 			<span class="sep"></span>
 			<button class="tbtn icon tap" onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}>−</button>
 			<span class="pct mono">{Math.round(view.k * 100)}%</span>
@@ -1891,6 +1891,7 @@
 		gap: 8px;
 		height: 32px;
 		padding: 0 8px;
+		cursor: pointer;
 	}
 	.at-lbl {
 		font-size: var(--fs-xs);

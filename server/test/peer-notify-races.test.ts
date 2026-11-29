@@ -377,6 +377,47 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		}
 	});
 
+	test("bug 5c: deleted watcher and throwing onStart in deferred /compact batch do not drop co-batched user follow-up", async () => {
+		const [watcher, target] = [await mk(), await mk()];
+		const finished: string[] = [];
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "run_finished" && e.sessionId === target) {
+				finished.push(String((e.data as { status?: string }).status));
+			}
+		});
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		try {
+			await app.sessions.send(target, { text: "!bash sleep 0.25", mode: "prompt", origin: "user" });
+			await app.sessions.send(target, { text: "/compact", mode: "follow_up", command: { name: "compact" }, origin: "user" });
+			await app.sessions.send(target, {
+				text: "peer msg after compact",
+				mode: "follow_up",
+				origin: "peer",
+				onAccepted: () => { store.watch(target, watcher); },
+			});
+			await app.sessions.send(target, {
+				text: "hook throws",
+				mode: "follow_up",
+				origin: "peer",
+				onAccepted: () => { throw new Error("onStart boom"); },
+			});
+			await app.sessions.send(target, { text: "user msg must still run", mode: "follow_up", origin: "user" });
+
+			// Delete watcher before /compact drains the deferred batch.
+			app.sessions.delete(watcher);
+
+			await idle(target);
+			for (let i = 0; i < 100 && finished.length < 2; i++) await Bun.sleep(25);
+			await idle(target);
+			expect(finished.length).toBe(2);
+			expect(store.watchers(target)).toEqual([]);
+			const msgs = (await api("GET", `/sessions/${target}/messages`)).json.messages as { seq: number; message: { role: string; content: unknown } }[];
+			expect(msgs.some((m) => m.message.role === "user" && JSON.stringify(m.message.content).includes("user msg must still run"))).toBe(true);
+		} finally {
+			off();
+		}
+	});
+
 	test("bug 5b: closing a session while sendInner is suspended in await rejects with 409 and does not start a run", async () => {
 		const a = await mk();
 		await expect(
@@ -649,6 +690,39 @@ describe("PeerService.onPeerEvent", () => {
 			await Bun.sleep(20);
 			expect(reports.length).toBe(1);
 			expect(reports[0]).toContain("finished its run");
+		} finally {
+			db.close();
+		}
+	});
+
+	test("deleted watcher in deferred /compact batch does not throw FK error or drop co-batched user follow-up", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			seed("b", "B1");
+
+			// Directly verify store.watch is a no-op when watcher is deleted or closed (no FK exception).
+			store.delete("a");
+			expect(() => store.watch("b", "a")).not.toThrow();
+			expect(store.watch("b", "a")).toBe(false);
+			expect(store.watchers("b")).toEqual([]);
+
+			// Re-seed A, register deferred watch, then delete A before drainDeferred promotes the batch alongside a user follow-up.
+			seed("a", "A1");
+			let deferredOnStart: (() => void) | undefined;
+			const { peers } = makeHost(store, {
+				isRunning: (id) => id === "b",
+				deliver: async (_id, _text, _mode, _busyMode, onAccepted) => {
+					deferredOnStart = onAccepted;
+					return { accepted: "follow_up", deferred: true };
+				},
+			});
+			await peers.send("a", "B1", "deferred peer msg", { notify: true });
+			store.delete("a");
+
+			// Invoking the deferred onStart callback after A is deleted must not throw.
+			expect(() => deferredOnStart?.()).not.toThrow();
+			expect(store.watchers("b")).toEqual([]);
 		} finally {
 			db.close();
 		}

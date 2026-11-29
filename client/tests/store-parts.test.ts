@@ -752,3 +752,87 @@ describe("session close guard", () => {
 		expect(await asked).toBe(true);
 	});
 });
+
+describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () => {
+	test("SidebarState.fallbackShared matches v0.10.9 'sidebar has an unknown field' and only persists legacy flag via markLegacyNoProjectNames", () => {
+		const prevStorage = (globalThis as any).localStorage;
+		const mem = new Map<string, string>();
+		(globalThis as any).localStorage = {
+			getItem: (k: string) => mem.get(k) ?? null,
+			setItem: (k: string, v: string) => { mem.set(k, v); },
+			removeItem: (k: string) => { mem.delete(k); },
+		};
+		try {
+			const sb = new SidebarState();
+			sb.setProjectName("srv-legacy", "/repo", "My Repo");
+			sb.setDirName("srv-legacy", "/repo", "Repo Dir");
+			const payload = sb.shared("srv-legacy")!;
+			expect(payload.projectNames).toEqual({ "/repo": "My Repo" });
+
+			// Unrelated 400 error returns undefined and does not mark legacy
+			expect(sb.fallbackShared("srv-legacy", payload, new Error("invalid json"))).toBeUndefined();
+
+			// Actual v0.10.9 error "sidebar has an unknown field" strips projectNames without marking legacy yet
+			const stripped = sb.fallbackShared("srv-legacy", payload, new Error("sidebar has an unknown field"));
+			expect(stripped).toBeDefined();
+			expect(stripped?.projectNames).toBeUndefined();
+			expect(stripped?.dirNames).toEqual({ "/repo": "Repo Dir" });
+			// Before markLegacyNoProjectNames, shared() still includes projectNames
+			expect(sb.shared("srv-legacy")?.projectNames).toEqual({ "/repo": "My Repo" });
+
+			// Once retry succeeds, markLegacyNoProjectNames persists the flag
+			sb.markLegacyNoProjectNames("srv-legacy");
+			expect(sb.shared("srv-legacy")?.projectNames).toBeUndefined();
+			expect(sb.projectName("srv-legacy", "/repo")).toBe("My Repo");
+		} finally {
+			(globalThis as any).localStorage = prevStorage;
+		}
+	});
+
+	test("loadRemoteNotificationPolicy treats 404 as default, surfaces transient errors, and saveRemoteNotificationPolicy adopts applied:false value", async () => {
+		const prevStorage = (globalThis as any).localStorage;
+		const mem = new Map<string, string>();
+		(globalThis as any).localStorage = {
+			getItem: (k: string) => mem.get(k) ?? null,
+			setItem: (k: string, v: string) => { mem.set(k, v); },
+			removeItem: (k: string) => { mem.delete(k); },
+		};
+		try {
+			const serverPrefs = new ServerPrefs();
+			// Seed a stale local cache for remote server "srv-remote"
+			serverPrefs.setNotificationPolicyFor("srv-remote", { escalateMinutes: 30, quietPeers: false });
+
+			let getHandler: () => Promise<{ value: unknown; updatedAt: number }> = async () => ({
+				value: { escalateMinutes: 5, quietPeers: true },
+				updatedAt: 100,
+			});
+			let putHandler: (v: unknown) => Promise<{ value: unknown; updatedAt: number; applied: boolean }> = async (v) => ({
+				value: v,
+				updatedAt: 200,
+				applied: true,
+			});
+			const api = {
+				clientSetting: async () => getHandler(),
+				putClientSetting: async (_key: string, value: unknown) => putHandler(value),
+			};
+
+			// 1. Transient 500 error MUST reject instead of falling back to stale cache
+			getHandler = async () => { throw Object.assign(new Error("internal error"), { status: 500 }); };
+			await expect(serverPrefs.loadRemoteNotificationPolicy("srv-remote", api)).rejects.toThrow(/internal error/);
+
+			// 2. 404 (setting unset on server) resolves to clean defaults and updates cache
+			getHandler = async () => { throw Object.assign(new Error("not found"), { status: 404 }); };
+			const def = await serverPrefs.loadRemoteNotificationPolicy("srv-remote", api);
+			expect(def).toEqual({ escalateMinutes: 3, quietPeers: true });
+			expect(serverPrefs.notificationPolicyFor("srv-remote")).toEqual({ escalateMinutes: 3, quietPeers: true });
+
+			// 3. PUT returning applied: false adopts the server's winning value instead of local next
+			putHandler = async () => ({ value: { escalateMinutes: 10, quietPeers: false }, updatedAt: 9999, applied: false });
+			const adopted = await serverPrefs.saveRemoteNotificationPolicy("srv-remote", api, "origin-1", { escalateMinutes: 0, quietPeers: true });
+			expect(adopted).toEqual({ escalateMinutes: 10, quietPeers: false });
+			expect(serverPrefs.notificationPolicyFor("srv-remote")).toEqual({ escalateMinutes: 10, quietPeers: false });
+		} finally {
+			(globalThis as any).localStorage = prevStorage;
+		}
+	});
+});

@@ -241,7 +241,7 @@
 	const visible = $derived(visibleFooter(footer));
 	// Whether any folded count item exists at all (otherwise the "more" button would open nothing).
 	const hasMore = $derived(
-		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length)),
+		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
 	);
 
 	const ring = 2 * Math.PI * 7;

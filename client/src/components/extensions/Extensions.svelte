@@ -124,12 +124,11 @@
 		if (!api) return Promise.reject(new LocalizedError(t("서버에 연결되어 있지 않습니다.")));
 		return api.serverExtensionPanelEvent(ext.name, event);
 	}
-	$effect(() => { void srvApi; void market; if (listed) void app.serverExtensionFeed.reloadTick(listed); untrack(() => { void loadServerSide(); }); });
+	$effect(() => { void srvApi; if (listed) void app.serverExtensionFeed.reloadTick(listed); untrack(() => { void loadServerSide(); }); });
 	/** The catalog, read quietly in the background so updates can be offered without opening the marketplace. */
 	let catalog = $state<MarketCatalog | null>(null);
 	$effect(() => {
 		const ctrl = new AbortController();
-		void market;
 		fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal).then((c) => { catalog = c; }).catch(() => { /* offline: no update hints */ });
 		return () => ctrl.abort();
 	});

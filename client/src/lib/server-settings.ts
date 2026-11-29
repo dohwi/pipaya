@@ -20,6 +20,8 @@ export interface SyncAdapter {
 	apply(value: unknown): void;
 	/** Optional fallback payload when an older server rejects a newer schema field with 400. */
 	fallback?(value: unknown, err?: unknown): unknown;
+	/** Called only after a `fallback` retry succeeds on the server. */
+	onFallbackAccepted?(): void;
 }
 
 export interface StoredSetting {
@@ -188,6 +190,7 @@ export class ServerSettingsSync {
 				if (alt === undefined || same(alt, value)) throw err;
 				sent = alt;
 				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
+				a.onFallbackAccepted?.();
 			}
 			if (this.dead) return;
 			if (!res.applied) {

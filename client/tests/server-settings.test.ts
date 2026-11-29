@@ -253,4 +253,50 @@ describe("server settings sync", () => {
 		await sync.pull();
 		expect(localProjectNames).toEqual({ "/repo": "My Repo" });
 	});
+
+	test("onFallbackAccepted fires only when the 400 fallback retry actually succeeds", async () => {
+		const s = fakeServer();
+		let failAll = true;
+		const origPut = s.api.putClientSetting;
+		s.api.putClientSetting = async (key, value, at, origin, signal) => {
+			if (failAll) throw Object.assign(new Error("sidebar has an unknown field"), { status: 400 });
+			if (key === "sidebar" && value && typeof value === "object" && "projectNames" in (value as Record<string, unknown>)) {
+				throw Object.assign(new Error("sidebar has an unknown field"), { status: 400 });
+			}
+			return origPut(key, value, at, origin, signal);
+		};
+		let acceptedCount = 0;
+		const makeSync = (storageKey: string) =>
+			new ServerSettingsSync({
+				api: s.api,
+				adapters: {
+					sidebar: {
+						read: () => ({ pinnedDirs: ["/repo"], projectNames: { "/repo": "Repo" } }),
+						apply: () => {},
+						fallback: (v) => {
+							const { projectNames: _, ...rest } = v as Record<string, unknown>;
+							return rest;
+						},
+						onFallbackAccepted: () => { acceptedCount++; },
+					},
+				},
+				storage: (() => {
+					const m = new Map<string, string>();
+					return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v); } };
+				})(),
+				storageKey,
+				origin: "A",
+				now: () => 1000,
+				debounceMs: 5,
+			});
+
+		// Retry also fails -> onFallbackAccepted MUST NOT be called.
+		await makeSync("meta:fail").pull();
+		expect(acceptedCount).toBe(0);
+
+		// Retry succeeds -> onFallbackAccepted fires once.
+		failAll = false;
+		await makeSync("meta:ok").pull();
+		expect(acceptedCount).toBe(1);
+	});
 });
