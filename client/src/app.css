@@ -1660,6 +1660,7 @@ html.dnd {
 	position: relative;
 	display: block;
 	width: fit-content;
+	min-width: min(320px, 100%);
 	max-width: 100%;
 	overflow: hidden;
 	border-radius: var(--radius);
@@ -1706,7 +1707,7 @@ html.dnd {
 	display: block;
 	max-width: 100%;
 	max-height: 420px;
-	margin: 0;
+	margin: 0 auto;
 	background: #000;
 	transform-origin: center center;
 	will-change: transform;
@@ -1842,15 +1843,37 @@ html.dnd {
 	display: contents;
 }
 @media (pointer: fine) {
-	@container (max-width: 480px) {
+	@container (max-width: 520px) {
 		/* narrow desktop windows / portrait videos: drop the inline volume slider so the seek bar and the copy / save / full-screen buttons never clip */
 		.wd-video-vol {
 			display: none;
 		}
 	}
 }
+@container (max-width: 420px) {
+	/* inline desktop players carry copy + save + full-screen, so hide the clock before the seek bar collapses */
+	.wd-video-wrap:not(.lightbox-mode):not(.open) .wd-video-bar:has(.wd-video-copy) .wd-video-time {
+		display: none;
+	}
+}
+@container (max-width: 340px) {
+	/* inline players without copy still carry save + full-screen */
+	.wd-video-wrap:not(.lightbox-mode):not(.open) .wd-video-time {
+		display: none;
+	}
+}
 @container (max-width: 300px) {
 	.wd-video-time {
+		display: none;
+	}
+	/* very narrow containers (split panes, nested blocks): drop secondary buttons so play, seek, mute, and full-screen stay usable */
+	.wd-video-wrap:not(.lightbox-mode):not(.open) .wd-video-speed {
+		display: none;
+	}
+}
+@container (max-width: 250px) {
+	.wd-video-wrap:not(.lightbox-mode):not(.open) .wd-video-copy,
+	.wd-video-wrap:not(.lightbox-mode):not(.open) .wd-video-download {
 		display: none;
 	}
 }
@@ -1930,6 +1953,7 @@ html.dnd {
 	inset: 0;
 	z-index: var(--z-lightbox);
 	width: auto;
+	min-width: 0;
 	max-width: none;
 	margin: 0;
 	border-radius: 0;
