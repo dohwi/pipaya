@@ -97,16 +97,20 @@ export function storeSource(
 		approvalReason: () => null,
 		install: (pkg, installOpts) => store.install(pkg, installOpts),
 		remove: (id, removeOpts) => {
+			store.remove(id, removeOpts);
 			revokeApproval(id, { serverId: store.serverId, storage });
-			return store.remove(id, removeOpts);
 		},
-		removeUnreadable: (index, removeOpts) => store.removeUnreadable(index, removeOpts),
+		removeUnreadable: (index, removeOpts) => {
+			const id = store.unreadable[index]?.id;
+			store.removeUnreadable(index, removeOpts);
+			if (id && !store.installed.some((e) => e.package.manifest.id === id)) revokeApproval(id, { serverId: store.serverId, storage });
+		},
 		setSettings: (id, settings) => store.setSettings(id, settings),
 		canResume: (pkg) => {
 			if (safeMode()) return false;
 			const old = store.installed.find((x) => x.package.manifest.id === pkg.manifest.id);
 			if (!old) return false;
-			if (!isApproved(old.package, storage) && !canAutoApproveUpdate(old.package, { serverId: store.serverId, trustInApp: trustUpdates(), storage })) return false;
+			if (!isApproved(old.package, { serverId: store.serverId, storage }) && !canAutoApproveUpdate(old.package, { serverId: store.serverId, trustInApp: trustUpdates(), storage })) return false;
 			return store.canResume(pkg);
 		},
 		loadError: () => store.loadError,

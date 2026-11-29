@@ -8,18 +8,19 @@
  * that request no new permissions, while in-app UI packages (`ui-components`, `ui-style`) require re-approval on
  * updates unless this device opted into `TRUST_UPDATES_KEY`. Turning a package on by hand is the approval.
  *
- * Kept per device (not per server): the same bytes approved once are the same code wherever they come from.
+ * Stored per device and scoped per server: approving an extension on one server never grants approval on another.
  */
 import { canonical, sha256 } from "./fingerprint";
 import type { ExtensionPackage, Permission } from "./schema";
 
 export const APPROVALS_KEY = "pipaya.extensions.approved";
 export const APPROVED_PERMS_KEY = "pipaya.extensions.approvedPerms";
+export const APPROVED_PERMS_MIGRATED_KEY = "pipaya.extensions.approvedPermsMigrated";
 /** Device-local opt-in to keep in-app UI extensions enabled on same-permission updates (never synced to the server). */
 export const TRUST_UPDATES_KEY = "pipaya.extensions.trustUpdates";
 export const IN_APP_PERMISSIONS: readonly Permission[] = ["ui-components", "ui-style"];
-/** An id is never approved for more packages than this; the oldest entries make room. */
-const MAX_ENTRIES = 200;
+/** An id is never approved for more entries than this; the oldest entries make room. */
+const MAX_ENTRIES = 400;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export interface ApprovalOpts {
@@ -103,35 +104,61 @@ function writePerms(storage: Storage | undefined, map: Record<string, Permission
 	try { store.setItem(APPROVED_PERMS_KEY, JSON.stringify(out)); } catch { /* storage full: asked again next time */ }
 }
 
-export function isApproved(pkg: ExtensionPackage, storage?: Storage): boolean {
+function readMigrated(storage?: Storage): string[] {
+	const store = storage ?? defaultStorage();
+	if (!store) return [];
+	try {
+		const raw = store.getItem(APPROVED_PERMS_MIGRATED_KEY);
+		if (raw === null) return [];
+		const value: unknown = JSON.parse(raw);
+		if (!Array.isArray(value)) return [];
+		return value.filter((s): s is string => typeof s === "string");
+	} catch {
+		return [];
+	}
+}
+
+function writeMigrated(storage: Storage | undefined, scopes: string[]) {
+	const store = storage ?? defaultStorage();
+	if (!store) return;
+	try { store.setItem(APPROVED_PERMS_MIGRATED_KEY, JSON.stringify(scopes.slice(-MAX_ENTRIES))); } catch { /* ignore */ }
+}
+
+export function isApproved(pkg: ExtensionPackage, opts?: ApprovalOpts | Storage): boolean {
+	const { serverId, storage } = resolveOpts(opts);
 	const map = read(storage);
+	if (map === null) return false;
 	const id = pkg.manifest.id;
-	return map !== null && !UNSAFE_KEYS.has(id) && map[id] === packageDigest(pkg);
+	const pKey = permKey(id, serverId);
+	const digest = packageDigest(pkg);
+	if (!UNSAFE_KEYS.has(pKey) && map[pKey] === digest) return true;
+	if (serverId && !UNSAFE_KEYS.has(id) && !readMigrated(storage).includes(serverId) && map[id] === digest) return true;
+	return false;
 }
 
 /** True if this device has ever approved any version of `id` for this server (distinguishes an update from a first-time install). */
 export function hasApproved(id: string, opts?: ApprovalOpts | Storage): boolean {
 	const { serverId, storage } = resolveOpts(opts);
+	const pKey = permKey(id, serverId);
 	const perms = readPerms(storage);
 	if (perms !== null) {
-		const key = permKey(id, serverId);
-		return !UNSAFE_KEYS.has(key) && Object.hasOwn(perms, key);
+		return !UNSAFE_KEYS.has(pKey) && Object.hasOwn(perms, pKey);
 	}
 	const map = read(storage);
-	return map !== null && !UNSAFE_KEYS.has(id) && Object.hasOwn(map, id);
+	if (map === null) return false;
+	if (!UNSAFE_KEYS.has(pKey) && Object.hasOwn(map, pKey)) return true;
+	if (serverId && !UNSAFE_KEYS.has(id) && !readMigrated(storage).includes(serverId) && Object.hasOwn(map, id)) return true;
+	return false;
 }
 
 export function approve(pkg: ExtensionPackage, opts?: ApprovalOpts | Storage): void {
 	const { serverId, storage } = resolveOpts(opts);
 	const map: Record<string, string> = read(storage) ?? Object.create(null);
 	const perms: Record<string, Permission[]> = readPerms(storage) ?? Object.create(null);
-	const id = pkg.manifest.id;
-	const pKey = permKey(id, serverId);
-	if (!UNSAFE_KEYS.has(id)) {
-		delete map[id]; // re-insert last, so trimming drops the oldest
-		map[id] = packageDigest(pkg);
-	}
+	const pKey = permKey(pkg.manifest.id, serverId);
 	if (!UNSAFE_KEYS.has(pKey)) {
+		delete map[pKey]; // re-insert last, so trimming drops the oldest
+		map[pKey] = packageDigest(pkg);
 		delete perms[pKey];
 		perms[pKey] = [...pkg.manifest.permissions];
 	}
@@ -139,37 +166,59 @@ export function approve(pkg: ExtensionPackage, opts?: ApprovalOpts | Storage): v
 	writePerms(storage, perms);
 }
 
-/** Forget per-server update permissions when the user explicitly removes an extension. */
+/** Forget per-server digest and update permissions when an extension is removed. */
 export function revokeApproval(id: string, opts?: ApprovalOpts | Storage): void {
 	const { serverId, storage } = resolveOpts(opts);
-	const perms = readPerms(storage);
-	if (!perms) return;
 	const pKey = permKey(id, serverId);
-	if (UNSAFE_KEYS.has(pKey) || !Object.hasOwn(perms, pKey)) return;
-	delete perms[pKey];
-	writePerms(storage, perms);
+	if (UNSAFE_KEYS.has(pKey)) return;
+	const perms = readPerms(storage);
+	if (perms && Object.hasOwn(perms, pKey)) {
+		delete perms[pKey];
+		writePerms(storage, perms);
+	}
+	const map = read(storage);
+	if (map && Object.hasOwn(map, pKey)) {
+		delete map[pKey];
+		write(storage, map);
+	}
 }
 
 /**
- * Backfill `approvedPerms` on load for users upgrading from a version that only stored package digests:
- * any installed package whose exact digest is already approved gets its current permissions recorded once.
+ * One-time per-server migration on load for users upgrading from a version that only stored global digests:
+ * any currently-enabled package whose exact digest was already approved gets its per-server digest and permissions
+ * recorded once, then this server scope is marked migrated so later loads never re-backfill.
  */
-export function syncApprovedPerms(pkgs: readonly ExtensionPackage[], opts?: ApprovalOpts | Storage): void {
+export function syncApprovedPerms(enabledPkgs: readonly ExtensionPackage[], opts?: ApprovalOpts | Storage): void {
 	const { serverId, storage } = resolveOpts(opts);
+	const scope = serverId ?? "";
+	const migrated = readMigrated(storage);
+	if (migrated.includes(scope)) return;
 	const digestsMap = read(storage);
 	if (!digestsMap) return;
 	const perms: Record<string, Permission[]> = readPerms(storage) ?? Object.create(null);
-	let changed = false;
-	for (const pkg of pkgs) {
+	let digestsChanged = false;
+	let permsChanged = false;
+	for (const pkg of enabledPkgs) {
 		const id = pkg.manifest.id;
 		const pKey = permKey(id, serverId);
 		if (UNSAFE_KEYS.has(id) || UNSAFE_KEYS.has(pKey)) continue;
-		if (digestsMap[id] === packageDigest(pkg) && !Object.hasOwn(perms, pKey)) {
-			perms[pKey] = [...pkg.manifest.permissions];
-			changed = true;
+		const digest = packageDigest(pkg);
+		if (digestsMap[pKey] === digest || digestsMap[id] === digest) {
+			if (digestsMap[pKey] !== digest) {
+				delete digestsMap[pKey];
+				digestsMap[pKey] = digest;
+				digestsChanged = true;
+			}
+			if (!Object.hasOwn(perms, pKey)) {
+				perms[pKey] = [...pkg.manifest.permissions];
+				permsChanged = true;
+			}
 		}
 	}
-	if (changed) writePerms(storage, perms);
+	if (digestsChanged) write(storage, digestsMap);
+	if (permsChanged) writePerms(storage, perms);
+	migrated.push(scope);
+	writeMigrated(storage, migrated);
 }
 
 /**
@@ -211,11 +260,18 @@ export function seedApprovals(running: readonly ExtensionPackage[], opts?: Appro
 	const map: Record<string, string> = Object.create(null);
 	const perms: Record<string, Permission[]> = Object.create(null);
 	for (const pkg of running) {
-		const id = pkg.manifest.id;
-		const pKey = permKey(id, serverId);
-		if (!UNSAFE_KEYS.has(id)) map[id] = packageDigest(pkg);
-		if (!UNSAFE_KEYS.has(pKey)) perms[pKey] = [...pkg.manifest.permissions];
+		const pKey = permKey(pkg.manifest.id, serverId);
+		if (!UNSAFE_KEYS.has(pKey)) {
+			map[pKey] = packageDigest(pkg);
+			perms[pKey] = [...pkg.manifest.permissions];
+		}
 	}
 	write(storage, map);
 	writePerms(storage, perms);
+	const scope = serverId ?? "";
+	const migrated = readMigrated(storage);
+	if (!migrated.includes(scope)) {
+		migrated.push(scope);
+		writeMigrated(storage, migrated);
+	}
 }

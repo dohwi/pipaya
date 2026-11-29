@@ -106,6 +106,27 @@ describe("a server extension's own page code", () => {
 		expect(loaded).toEqual(["Top,Section"]);
 		expect(JSON.parse(m.get(OWN_UI_CONSENT_KEY)!)).toEqual({ "s1:demo": ownUiFingerprint(changed) });
 	});
+	test("acceptChanged auto-starts waiting changed entries when trustUpdates is turned on, leaving ask entries untouched", async () => {
+		const { storage } = mem(); const loaded: string[] = [];
+		let trust = false;
+		const ui = make(storage, { loaded, trustUpdates: () => trust });
+		// Approve demo once, then serve changed code -> status becomes "changed"
+		await ui.ensure("s1", apiOf(() => SOURCES), "demo", "demo");
+		await ui.allow("s1", "demo", "demo");
+		const changed = { ...SOURCES, components: { ...SOURCES.components, Top: "<p>v2</p>" } };
+		await ui.ensure("s1", apiOf(() => changed), "demo", "demo");
+		// Another extension never approved -> status is "ask"
+		await ui.ensure("s1", apiOf(() => SOURCES), "fresh", "fresh");
+		expect(ui.stateOf("s1", "demo")).toEqual({ status: "changed", names: ["Top", "Section"] });
+		expect(ui.stateOf("s1", "fresh")).toEqual({ status: "ask", names: ["Top", "Section"] });
+		// Turning trustUpdates on and calling acceptChanged starts only "changed"
+		loaded.length = 0;
+		trust = true;
+		await ui.acceptChanged();
+		expect(ui.stateOf("s1", "demo").status).toBe("ready");
+		expect(ui.stateOf("s1", "fresh")).toEqual({ status: "ask", names: ["Top", "Section"] });
+		expect(loaded).toEqual(["Top,Section"]);
+	});
 	test("safe mode runs none of it, even what was agreed to", async () => {
 		const { storage } = mem(); const loaded: string[] = [];
 		let safe = false;

@@ -13,6 +13,7 @@
 	import { tick, untrack } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { APPROVAL_HINT, APPROVAL_UPDATE_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
+	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
 	import { hostSource, storeSource, type ExtensionRow as Installed } from "../../lib/extensions/source";
 	import { parsePackage, PackageError, MAX_PACKAGE_BYTES, type ExtensionPackage } from "../../lib/extensions/schema";
 	import type { StoredExtensionSettings } from "../../lib/extensions/settings-store";
@@ -429,6 +430,7 @@
 
 	function setTrustUpdates(on: boolean) {
 		extensions.setTrustUpdates(on);
+		if (on) void ownPageUis.acceptChanged();
 		app.toast(on ? t("화면 확장 업데이트 시 켜 둔 상태를 유지합니다.") : t("화면 확장이 업데이트될 때 다시 승인을 받습니다."), "ok");
 	}
 

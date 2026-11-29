@@ -327,8 +327,9 @@ export class ExtensionHost {
     this.migrateDeviceList();
     // Upgrading from a version without per-device approval: what was already switched on here keeps starting.
     const serverId = this.currentServerId();
-    seedApprovals(this.installed.filter(e => e.enabled).map(e => e.package), { serverId });
-    syncApprovedPerms(this.installed.map(e => e.package), { serverId });
+    const running = this.installed.filter(e => e.enabled).map(e => e.package);
+    seedApprovals(running, { serverId });
+    syncApprovedPerms(running, { serverId });
     this.pending = new PendingWrites(localStorage, this.pendingKey());
     this.dropLocalSwitches();
     // Only the extensions whose start never finished are switched off; everything else starts normally.
@@ -370,7 +371,8 @@ export class ExtensionHost {
         const problem = this.configRequired(id) ? t(CONFIG_REQUIRED) : this.settingsProblem(id);
         if (problem) { e.enabled = false; e.state = "disabled"; e.error = problem; try { this.save(); } catch { /* ignore */ } continue; }
         // Switched on in the stored list, but not approved for auto-start here (e.g. came from the server or requires re-approval).
-        if (!isApproved(e.package) && !canAutoApproveUpdate(e.package, { serverId: this.currentServerId(), trustInApp: this.trustUpdates })) { e.enabled = false; e.state = "disabled"; try { this.save(); } catch { /* ignore */ } continue; }
+        const serverId = this.currentServerId();
+        if (!isApproved(e.package, { serverId }) && !canAutoApproveUpdate(e.package, { serverId, trustInApp: this.trustUpdates })) { e.enabled = false; e.state = "disabled"; try { this.save(); } catch { /* ignore */ } continue; }
         await this.resume(id).catch(() => {});
       }
       // The server's on/off choices may have arrived before its settings did: follow them again now that both are here.
@@ -403,7 +405,8 @@ export class ExtensionHost {
    */
   needsApproval(id: string): boolean {
     const entry = this.find(id);
-    return !entry.enabled && this.wanted[id] === true && !isApproved(entry.package) && !canAutoApproveUpdate(entry.package, { serverId: this.currentServerId(), trustInApp: this.trustUpdates });
+    const serverId = this.currentServerId();
+    return !entry.enabled && this.wanted[id] === true && !isApproved(entry.package, { serverId }) && !canAutoApproveUpdate(entry.package, { serverId, trustInApp: this.trustUpdates });
   }
   approvalReason(id: string): "new" | "updated" | null {
     if (!this.needsApproval(id)) return null;
@@ -737,7 +740,7 @@ export class ExtensionHost {
   private async resume(id: string) {
     const pkg = this.find(id).package;
     const serverId = this.currentServerId();
-    const approved = isApproved(pkg);
+    const approved = isApproved(pkg, { serverId });
     if (!approved && !canAutoApproveUpdate(pkg, { serverId, trustInApp: this.trustUpdates })) throw new LocalizedError(t(NEEDS_APPROVAL));
     await this.turnOn(id);
     if (!approved) approve(pkg, { serverId });
@@ -932,7 +935,7 @@ export class ExtensionHost {
     const settings = removed.settings;
     this.unpublishLocales(removed.package);
     this.disable(id); this.installed = this.installed.filter(e => e.package.manifest.id !== id);
-    if (!this.applyingRemote) revokeApproval(id, { serverId: this.currentServerId() });
+    revokeApproval(id, { serverId: this.currentServerId() });
     if (Object.hasOwn(this.wanted, id)) { delete this.wanted[id]; if (!this.applyingRemote) this.adapter?.statesChanged?.(); }
     localStorage.removeItem(STORE + id); localStorage.removeItem(CONFIGURATION_GRANT + id); this.save();
     if (keep) {
@@ -958,6 +961,7 @@ export class ExtensionHost {
     this.save();
     const id = item.id;
     if (!id || this.installed.some(e => e.package.manifest.id === id)) return;
+    revokeApproval(id, { serverId: this.currentServerId() });
     try { localStorage.removeItem(STORE + id); localStorage.removeItem(CONFIGURATION_GRANT + id); } catch { /* ignore */ }
     if (opts?.keepSettings !== false) { if (settings && Object.keys(settings).length) this.keepLocal(id, settings); }
     else this.discardSettings(id);
