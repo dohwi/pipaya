@@ -41,13 +41,14 @@ export class OwnPageUis {
 	/** The settings the components read as `ext.settings`, by key: kept current by the page showing them */
 	private settings = $state.raw<Record<string, Record<string, unknown>>>({});
 	/** Fetched sources by key, so agreeing does not fetch again */
-	private seen = new Map<string, { sources: OwnUiSources; fp: string }>();
+	private seen = new Map<string, { serverId: string; name: string; id: string; sources: OwnUiSources; fp: string }>();
 	private runs = new Map<string, number>();
 
-	constructor(private readonly env: { storage: ConsentStorage; safeMode: () => boolean; loader?: Loader } = {
+	constructor(private readonly env: { storage: ConsentStorage; safeMode: () => boolean; trustUpdates?: () => boolean; loader?: Loader } = {
 		// Without a browser there is nowhere to keep an agreement, so nothing is ever agreed to.
 		storage: typeof localStorage === "undefined" ? { getItem: () => null, setItem: () => {} } : localStorage,
 		safeMode: () => extensions.safeMode,
+		trustUpdates: () => extensions.trustUpdates,
 	}) {
 		this.consent = readOwnUiConsent(env.storage);
 	}
@@ -79,10 +80,14 @@ export class OwnPageUis {
 			const sources = await api.serverExtensionUi(name);
 			if (this.runs.get(key) !== run) return;
 			const fp = ownUiFingerprint(sources);
-			this.seen.set(key, { sources, fp });
+			this.seen.set(key, { serverId, name, id, sources, fp });
 			const names = Object.keys(sources.components ?? {});
 			if (!Object.hasOwn(this.consent, key)) { this.put(key, { status: "ask", names }); return; }
-			if (this.consent[key] !== fp) { this.put(key, { status: "changed", names }); return; }
+			if (this.consent[key] !== fp) {
+				if (!this.env.trustUpdates?.()) { this.put(key, { status: "changed", names }); return; }
+				this.consent = { ...this.consent, [key]: fp };
+				writeOwnUiConsent(this.env.storage, this.consent);
+			}
 			await this.start(key, id, name, sources, run);
 		} catch (cause) {
 			if (this.runs.get(key) === run) this.put(key, { status: "error", message: errorText(cause) });
@@ -99,6 +104,18 @@ export class OwnPageUis {
 		const run = (this.runs.get(key) ?? 0) + 1;
 		this.runs.set(key, run);
 		await this.start(key, id, name, seen.sources, run);
+	}
+
+	/** Auto-accept all waiting `"changed"` UIs when the user turns `trustUpdates` on; never touches first-time `"ask"`. */
+	async acceptChanged(): Promise<void> {
+		if (this.env.safeMode() || !this.env.trustUpdates?.()) return;
+		for (const key of Object.keys(untrack(() => this.states))) {
+			if (this.env.safeMode() || !this.env.trustUpdates?.()) return;
+			if (untrack(() => this.states)[key]?.status !== "changed") continue;
+			const seen = this.seen.get(key);
+			if (!seen) continue;
+			await this.allow(seen.serverId, seen.name, seen.id);
+		}
 	}
 
 	/** The user took it back: the code stops and the agreement is forgotten. */

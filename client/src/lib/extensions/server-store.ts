@@ -1,5 +1,6 @@
 import { describeSettingErrors, parsePackage, resolveSettings, type ExtensionPackage } from "./schema";
 import { canonical } from "./fingerprint";
+import { revokeApproval } from "./approvals";
 import { adoptServerValue, PendingWrites, splitSettings, WriteClock, keepUnowned, writableKeys } from "./settings-store";
 import { clone, identify, plain, within } from "./host-values";
 import { LocalizedError, t } from "../i18n";
@@ -148,15 +149,21 @@ export class ServerExtensionStore {
 		this.o.changed("extensionStates");
 	}
 
-	/** Add or replace a package. A replacement loses its on-switch: the new code needs the user's consent again. */
-	install(input: unknown): string {
+	canResume(next: ExtensionPackage): boolean {
+		const old = this.installed.find((e) => e.package.manifest.id === next.manifest.id);
+		if (!old || !old.enabled) return false;
+		return next.manifest.permissions.every((p) => old.package.manifest.permissions.includes(p));
+	}
+
+	/** Add or replace a package. A replacement loses its on-switch unless `keepState` is set (for an update that will resume). */
+	install(input: unknown, opts?: { keepState?: boolean }): string {
 		const pkg = parsePackage(input);
 		const id = pkg.manifest.id;
 		const old = this.installed.find((e) => e.package.manifest.id === id);
 		if (old) {
 			const was = old.enabled;
 			old.package = pkg; old.enabled = false;
-			if (was) this.choose(id, false);
+			if (was && !opts?.keepState) this.choose(id, false);
 		} else {
 			if (this.installed.length + this.unreadable.length >= MAX_ENTRIES) throw new LocalizedError(t("확장은 최대 50개까지 설치할 수 있습니다"));
 			const remote = pkg.manifest.settingsScope !== "local" ? plain(this.remote[id]) : undefined;
@@ -261,7 +268,13 @@ export class ServerExtensionStore {
 		if (!Array.isArray(value) || value.length > MAX_ENTRIES) return;
 		const wanted = new Map<string, ExtensionPackage>();
 		for (const item of value) { try { const pkg = parsePackage(item); wanted.set(pkg.manifest.id, pkg); } catch { /* a package this version cannot read stays out */ } }
-		for (const e of this.installed) if (!wanted.has(e.package.manifest.id)) delete this.wanted[e.package.manifest.id];
+		for (const e of this.installed) {
+			const id = e.package.manifest.id;
+			if (!wanted.has(id)) {
+				delete this.wanted[id];
+				revokeApproval(id, { serverId: this.o.serverId, storage: this.o.storage });
+			}
+		}
 		this.installed = this.installed.filter((e) => wanted.has(e.package.manifest.id));
 		for (const [id, pkg] of wanted) {
 			const old = this.installed.find((e) => e.package.manifest.id === id);

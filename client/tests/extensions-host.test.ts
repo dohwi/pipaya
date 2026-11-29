@@ -320,6 +320,28 @@ describe("declarative extensions", () => {
 		expect(host.canResume(narrow as never)).toBe(false); // was not running
 	});
 
+	test("install with keepState stops the running entry without flipping wanted state to false", async () => {
+		let stateChanges = 0;
+		const host = new ExtensionHost();
+		const a = makeAdapter();
+		a.adapter.statesChanged = () => { stateChanges++; };
+		host.init(a.adapter);
+		const v1 = code("example.keep", ["status"], { code: "/* v1 */" });
+		const v2 = code("example.keep", ["status"], { code: "/* v2 */" });
+		const { id } = await activate(host, v1);
+		stateChanges = 0;
+		host.install(v2, { keepState: true });
+		expect(host.find(id).enabled).toBe(false);
+		expect(host.states()).toEqual({ [id]: true });
+		expect(stateChanges).toBe(0);
+		// Without keepState, replacing an enabled entry flips wanted to false and notifies statesChanged
+		await host.enable(id);
+		stateChanges = 0;
+		host.install(v1);
+		expect(host.states()).toEqual({ [id]: false });
+		expect(stateChanges).toBe(1);
+	});
+
 	test("unsupported permissions and malformed packages are rejected without being installed", () => {
 		const { host } = newHost();
 		expect(() => host.install(pkg("example.bad", ["filesystem"], { code: "x" }))).toThrow();
@@ -1441,6 +1463,33 @@ describe("trusted UI (ui-style / ui-components)", () => {
 		const { host } = newHost();
 		expect(() => host.install(ui("example.skin", {}, ["ui-style"]))).toThrow(/ui-components/);
 		expect(() => host.install(ui("example.skin", {}, ["ui-components"]))).toThrow(/ui-style/);
+	});
+	test("ui-components and ui-style updates require re-approval by default, and auto-resume when trustUpdates is enabled", async () => {
+		const { host } = newHost();
+		const styleV1 = pkg("example.style", ["ui-style"], { styles: "body { color: red; }" }, "1.0.0");
+		const styleV2 = pkg("example.style", ["ui-style"], { styles: "body { color: blue; }" }, "2.0.0");
+		const compV1 = pkg("example.comp", ["ui-components"], { components: { Box: "<p>1</p>" }, mounts: [{ slot: "composer.top", component: "Box" }] }, "1.0.0");
+		const compV2 = pkg("example.comp", ["ui-components"], { components: { Box: "<p>2</p>" }, mounts: [{ slot: "composer.top", component: "Box" }] }, "2.0.0");
+		host.install(styleV1);
+		host.install(compV1);
+		await host.enable("example.style");
+		await host.enable("example.comp");
+		host.applyPackages([styleV2, compV2]);
+		await flush();
+		expect(host.find("example.style").state).toBe("disabled");
+		expect(host.needsApproval("example.style")).toBe(true);
+		expect(host.approvalReason("example.style")).toBe("updated");
+		expect(host.find("example.comp").state).toBe("disabled");
+		expect(host.needsApproval("example.comp")).toBe(true);
+		expect(host.approvalReason("example.comp")).toBe("updated");
+		// Toggling trustUpdates on persists the device-local flag and immediately resumes waiting UI extensions
+		host.setTrustUpdates(true);
+		await flush();
+		expect(storage.get("pipaya.extensions.trustUpdates")).toBe("1");
+		expect(host.find("example.style").state).toBe("active");
+		expect(host.find("example.comp").state).toBe("active");
+		expect(host.needsApproval("example.style")).toBe(false);
+		expect(host.needsApproval("example.comp")).toBe(false);
 	});
 	test("components.setData needs ui-components, is bounded and is dropped with the extension", async () => {
 		const { host } = newHost();

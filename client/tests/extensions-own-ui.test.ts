@@ -35,8 +35,8 @@ afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true });
 const SOURCES: OwnUiSources = { components: { Top: "<p/>", Section: "<p/>" }, mounts: [{ slot: "extension.page.top", component: "Top" }], replaces: { "extension.settings": "Section" } };
 const mem = () => { const m = new Map<string, string>(); return { m, storage: { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) } }; };
 const apiOf = (get: () => OwnUiSources | Promise<OwnUiSources>, calls: string[] = []) => ({ serverExtensionUi: async (name: string) => { calls.push(name); return get(); } }) as any;
-const make = (storage: ReturnType<typeof mem>["storage"], opts: { safe?: () => boolean; loaded?: string[] } = {}) => new OwnPageUis({
-	storage, safeMode: opts.safe ?? (() => false),
+const make = (storage: ReturnType<typeof mem>["storage"], opts: { safe?: () => boolean; trustUpdates?: () => boolean; loaded?: string[] } = {}) => new OwnPageUis({
+	storage, safeMode: opts.safe ?? (() => false), trustUpdates: opts.trustUpdates,
 	loader: async () => ({ load: (pkg: any) => { opts.loaded?.push(Object.keys(pkg.components).join(",")); return Object.fromEntries(Object.keys(pkg.components).map((n) => [n, { name: n } as any])); } }),
 });
 
@@ -88,6 +88,44 @@ describe("a server extension's own page code", () => {
 		await again.ensure("s1", apiOf(() => changed), "demo", "demo");
 		expect(again.stateOf("s1", "demo")).toEqual({ status: "changed", names: ["Top", "Section"] });
 		expect(loaded).toEqual([]);
+	});
+	test("with trustUpdates enabled, changed code auto-updates consent and runs, while first-time code still asks", async () => {
+		const { storage, m } = mem(); const loaded: string[] = [];
+		const ui = make(storage, { loaded, trustUpdates: () => true });
+		// First time: still asks even with trustUpdates
+		await ui.ensure("s1", apiOf(() => SOURCES), "demo", "demo");
+		expect(ui.stateOf("s1", "demo")).toEqual({ status: "ask", names: ["Top", "Section"] });
+		expect(loaded).toEqual([]);
+		await ui.allow("s1", "demo", "demo");
+		loaded.length = 0;
+		// Updated code: auto-updates stored fingerprint and runs
+		const changed = { ...SOURCES, components: { ...SOURCES.components, Top: "<p>v2</p>" } };
+		const again = make(storage, { loaded, trustUpdates: () => true });
+		await again.ensure("s1", apiOf(() => changed), "demo", "demo");
+		expect(again.stateOf("s1", "demo").status).toBe("ready");
+		expect(loaded).toEqual(["Top,Section"]);
+		expect(JSON.parse(m.get(OWN_UI_CONSENT_KEY)!)).toEqual({ "s1:demo": ownUiFingerprint(changed) });
+	});
+	test("acceptChanged auto-starts waiting changed entries when trustUpdates is turned on, leaving ask entries untouched", async () => {
+		const { storage } = mem(); const loaded: string[] = [];
+		let trust = false;
+		const ui = make(storage, { loaded, trustUpdates: () => trust });
+		// Approve demo once, then serve changed code -> status becomes "changed"
+		await ui.ensure("s1", apiOf(() => SOURCES), "demo", "demo");
+		await ui.allow("s1", "demo", "demo");
+		const changed = { ...SOURCES, components: { ...SOURCES.components, Top: "<p>v2</p>" } };
+		await ui.ensure("s1", apiOf(() => changed), "demo", "demo");
+		// Another extension never approved -> status is "ask"
+		await ui.ensure("s1", apiOf(() => SOURCES), "fresh", "fresh");
+		expect(ui.stateOf("s1", "demo")).toEqual({ status: "changed", names: ["Top", "Section"] });
+		expect(ui.stateOf("s1", "fresh")).toEqual({ status: "ask", names: ["Top", "Section"] });
+		// Turning trustUpdates on and calling acceptChanged starts only "changed"
+		loaded.length = 0;
+		trust = true;
+		await ui.acceptChanged();
+		expect(ui.stateOf("s1", "demo").status).toBe("ready");
+		expect(ui.stateOf("s1", "fresh")).toEqual({ status: "ask", names: ["Top", "Section"] });
+		expect(loaded).toEqual(["Top,Section"]);
 	});
 	test("safe mode runs none of it, even what was agreed to", async () => {
 		const { storage } = mem(); const loaded: string[] = [];

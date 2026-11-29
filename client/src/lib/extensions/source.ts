@@ -1,8 +1,8 @@
-import { CONFIG_REQUIRED, type ExtensionHost, type InstalledExtension } from "./host.svelte";
+import { CONFIG_REQUIRED, extensions, type ExtensionHost, type InstalledExtension } from "./host.svelte";
 import { LocalizedError, t } from "../i18n";
 import type { ServerExtensionStore, StoredExtension } from "./server-store";
 import type { ExtensionPackage } from "./schema";
-import { approve } from "./approvals";
+import { approve, canAutoApproveUpdate, isApproved, revokeApproval } from "./approvals";
 
 /**
  * Where the extension pane reads and writes: the extension host (the open server's extensions, which run here) or the
@@ -32,7 +32,8 @@ export interface ExtensionSource {
 	disable(id: string): void;
 	/** Switched on elsewhere, waiting for this device's approval before it runs here. */
 	needsApproval(id: string): boolean;
-	install(pkg: ExtensionPackage): string;
+	approvalReason(id: string): "new" | "updated" | null;
+	install(pkg: ExtensionPackage, opts?: { keepState?: boolean }): string;
 	remove(id: string, opts: { keepSettings: boolean }): void | Promise<void>;
 	removeUnreadable(index: number, opts: { keepSettings: boolean }): void | Promise<void>;
 	setSettings(id: string, settings: Record<string, unknown>): Promise<void>;
@@ -53,7 +54,8 @@ export function hostSource(host: ExtensionHost): ExtensionSource {
 		enable: (id) => host.enable(id),
 		disable: (id) => host.disable(id),
 		needsApproval: (id) => host.needsApproval(id),
-		install: (pkg) => host.install(pkg),
+		approvalReason: (id) => host.approvalReason(id),
+		install: (pkg, opts) => host.install(pkg, opts),
 		remove: (id, opts) => host.remove(id, opts),
 		removeUnreadable: (index, opts) => host.removeUnreadable(index, opts),
 		setSettings: (id, settings) => host.setSettings(id, settings),
@@ -66,7 +68,13 @@ export function hostSource(host: ExtensionHost): ExtensionSource {
  * A server that is not open. Its extensions are never running here (`state` stays "disabled"), "on" only records the
  * choice for the next time that server is opened.
  */
-export function storeSource(store: ServerExtensionStore): ExtensionSource {
+export function storeSource(
+	store: ServerExtensionStore,
+	opts?: { safeMode?: () => boolean; trustUpdates?: () => boolean; storage?: Storage },
+): ExtensionSource {
+	const safeMode = opts?.safeMode ?? (() => extensions.safeMode);
+	const trustUpdates = opts?.trustUpdates ?? (() => extensions.trustUpdates);
+	const storage = opts?.storage;
 	const row = (e: StoredExtension): ExtensionRow => ({ package: e.package, enabled: e.enabled, state: "disabled", settings: e.settings, configured: e.configured });
 	return {
 		runs: false,
@@ -81,16 +89,30 @@ export function storeSource(store: ServerExtensionStore): ExtensionSource {
 			if (problem) throw new Error(problem);
 			// Switched on here by the user: this device agrees to run it once that server is open.
 			const entry = store.installed.find((x) => x.package.manifest.id === id);
-			if (entry) approve(entry.package);
+			if (entry) approve(entry.package, { serverId: store.serverId, storage });
 			store.setEnabled(id, true);
 		},
 		disable: (id) => store.setEnabled(id, false),
 		needsApproval: () => false,
-		install: (pkg) => store.install(pkg),
-		remove: (id, opts) => store.remove(id, opts),
-		removeUnreadable: (index, opts) => store.removeUnreadable(index, opts),
+		approvalReason: () => null,
+		install: (pkg, installOpts) => store.install(pkg, installOpts),
+		remove: async (id, removeOpts) => {
+			await store.remove(id, removeOpts);
+			revokeApproval(id, { serverId: store.serverId, storage });
+		},
+		removeUnreadable: async (index, removeOpts) => {
+			const id = store.unreadable[index]?.id;
+			await store.removeUnreadable(index, removeOpts);
+			if (id && !store.installed.some((e) => e.package.manifest.id === id)) revokeApproval(id, { serverId: store.serverId, storage });
+		},
 		setSettings: (id, settings) => store.setSettings(id, settings),
-		canResume: () => false,
+		canResume: (pkg) => {
+			if (safeMode()) return false;
+			const old = store.installed.find((x) => x.package.manifest.id === pkg.manifest.id);
+			if (!old) return false;
+			if (!isApproved(old.package, { serverId: store.serverId, storage }) && !canAutoApproveUpdate(old.package, { serverId: store.serverId, trustInApp: trustUpdates(), storage })) return false;
+			return store.canResume(pkg);
+		},
 		loadError: () => store.loadError,
 	};
 }

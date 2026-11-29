@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { packageDigest } from "../src/lib/extensions/approvals";
+import { APPROVALS_KEY, APPROVED_PERMS_KEY, canAutoApproveUpdate, packageDigest } from "../src/lib/extensions/approvals";
+import type { ServerExtensionStore as ServerExtensionStoreType } from "../src/lib/extensions/server-store";
+import type { storeSource as storeSourceFn } from "../src/lib/extensions/source";
 import { fillSettingDefaults, parsePackage, resolveSettings, settingShown, type SettingField } from "../src/lib/extensions/schema";
 import type { ExtensionHost as ExtensionHostType, ExtensionContext, HostAdapter } from "../src/lib/extensions/host.svelte";
 import { setLang } from "../src/lib/i18n";
@@ -194,6 +196,8 @@ export class ExtensionRuntime {
 }
 `;
 let ExtensionHost: new () => ExtensionHostType;
+let ServerExtensionStore: typeof ServerExtensionStoreType;
+let storeSource: typeof storeSourceFn;
 let i18nModule: typeof import("../src/lib/i18n");
 let dir: string;
 const storage = new Map<string, string>();
@@ -215,7 +219,7 @@ beforeAll(async () => {
 	await writeFile(fakeFile, FAKE_RUNTIME);
 	// Host and i18n go into one bundle, so the tests and the host share a single i18n instance.
 	const entry = join(dir, "entry.ts");
-	await writeFile(entry, `export { ExtensionHost } from ${JSON.stringify(resolve("src/lib/extensions/host.svelte.ts"))};\nexport * from ${JSON.stringify(resolve("src/lib/i18n.ts"))};\n`);
+	await writeFile(entry, `export { ExtensionHost } from ${JSON.stringify(resolve("src/lib/extensions/host.svelte.ts"))};\nexport { ServerExtensionStore } from ${JSON.stringify(resolve("src/lib/extensions/server-store.ts"))};\nexport { storeSource } from ${JSON.stringify(resolve("src/lib/extensions/source.ts"))};\nexport * from ${JSON.stringify(resolve("src/lib/i18n.ts"))};\n`);
 	const build = await Bun.build({
 		entrypoints: [entry], target: "bun",
 		plugins: [{ name: "runes", setup(builder) {
@@ -231,6 +235,8 @@ beforeAll(async () => {
 	await writeFile(file, await build.outputs[0]!.text());
 	const bundle = await import(file);
 	ExtensionHost = bundle.ExtensionHost;
+	ServerExtensionStore = bundle.ServerExtensionStore;
+	storeSource = bundle.storeSource;
 	i18nModule = bundle;
 });
 afterAll(async () => { globalThis.fetch = realFetch; if (dir) await rm(dir, { recursive: true, force: true }); });
@@ -253,15 +259,15 @@ beforeEach(() => {
 
 const CONTEXT: ExtensionContext = { sessionId: "s1", model: "m", provider: "p", running: false, online: true };
 const CONN = { baseUrl: "http://srv.test", token: "tok" };
-function makeAdapter(connection: HostAdapter["connection"] = () => CONN) {
+function makeAdapter(connection: HostAdapter["connection"] = () => CONN, serverId?: () => string | null) {
 	const notices: string[] = [];
-	const adapter: HostAdapter = { prefill() {}, notify: t => { notices.push(t); }, context: () => ({ ...CONTEXT }), dark: () => true, reservedCommands: () => [], connection };
+	const adapter: HostAdapter = { prefill() {}, notify: t => { notices.push(t); }, context: () => ({ ...CONTEXT }), dark: () => true, reservedCommands: () => [], connection, serverId };
 	return { adapter, notices };
 }
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise<void>(r => setTimeout(r, 0)); };
-async function boot(connection?: HostAdapter["connection"]) {
+async function boot(connection?: HostAdapter["connection"], serverId?: () => string | null) {
 	const host = new ExtensionHost();
-	const a = makeAdapter(connection);
+	const a = makeAdapter(connection, serverId);
 	host.init(a.adapter);
 	await flush();
 	return { host, ...a };
@@ -272,8 +278,8 @@ const SCHEMA = [
 ];
 const cfg = (id = "example.cfg", settings: unknown = SCHEMA, permissions = ["http"]) =>
 	({ manifest: { id, name: id, version: "1.0.0", sdkVersion: 1, permissions, ...(settings === null ? {} : { settings }) }, code: "/* x */" });
-const seed = (entries: { package: unknown; enabled?: boolean; settings?: unknown }[]) =>
-	storage.set("pipaya.extensions.v1", JSON.stringify(entries.map(e => ({ enabled: false, settings: {}, ...e }))));
+const seed = (entries: { package: unknown; enabled?: boolean; settings?: unknown }[], serverId?: string) =>
+	storage.set(serverId ? `pipaya.extensions.v1.${serverId}` : "pipaya.extensions.v1", JSON.stringify(entries.map(e => ({ enabled: false, settings: {}, ...e }))));
 const request = (host: ExtensionHostType, id: string, method: string, args: unknown[] = []) =>
 	(host as unknown as { request(id: string, m: string, a: unknown[], r: unknown): any }).request(id, method, args, {});
 
@@ -459,7 +465,7 @@ describe("server sync", () => {
 		];
 		const pkg = parsePackage(cfg("example.cfg", schema));
 		// this device switched these exact contents on before (approvals.ts)
-		storage.set("pipaya.extensions.approved", JSON.stringify({ "example.cfg": packageDigest(pkg) }));
+		storage.set("pipaya.extensions.approved", JSON.stringify({ "_local:example.cfg": packageDigest(pkg) }));
 		const { host } = await boot();
 		const value = { httpOrigin: "https://server.test", httpToken: "t" };
 		respond = req => req.path === "/extensions/settings" ? json({ settings: { "example.cfg": { value, updatedAt: 1000 } } })
@@ -473,25 +479,212 @@ describe("server sync", () => {
 		expect(host.find("example.cfg").state).toBe("active");
 		expect(host.find("example.cfg").settings).toEqual({ httpOrigin: "https://server.test", httpToken: "t" });
 	});
-	test("the server's \"on\" never starts a package this device did not approve; turning it on here does", async () => {
-		const pkg = parsePackage(cfg("example.new", null));
-		storage.set("pipaya.extensions.approved", "{}"); // a device that already keeps approvals
+	test("the server's \"on\" never starts a package this device did not approve; turning it on here does, and Worker updates with no new permissions auto-resume", async () => {
+		const pkg = parsePackage(cfg("example.new", null, ["status"]));
+		storage.set(APPROVALS_KEY, "{}"); // a device that already keeps approvals
 		const { host } = await boot();
 		host.applyPackages([pkg]);
 		host.applyStates({ "example.new": true });
 		await flush();
 		expect(host.find("example.new").state).toBe("disabled");
 		expect(host.needsApproval("example.new")).toBe(true);
-		await host.enable("example.new");
-		expect(host.find("example.new").state).toBe("active");
-		expect(host.needsApproval("example.new")).toBe(false);
-		// the same id with other contents (code pushed through the server) is a new approval
-		host.disable("example.new");
-		host.applyPackages([{ ...pkg, manifest: { ...pkg.manifest, version: "9.9.9" } }]);
-		host.applyStates({ "example.new": true });
+		expect(host.approvalReason("example.new")).toBe("new");
+		// Never-approved stays disabled even when trustUpdates is turned on
+		host.setTrustUpdates(true);
 		await flush();
 		expect(host.find("example.new").state).toBe("disabled");
 		expect(host.needsApproval("example.new")).toBe(true);
+		host.setTrustUpdates(false);
+		await host.enable("example.new");
+		expect(host.find("example.new").state).toBe("active");
+		expect(host.needsApproval("example.new")).toBe(false);
+		expect(host.approvalReason("example.new")).toBe(null);
+		// Worker update with same permissions auto-resumes (applyPackages while wanted is already true)
+		const v2 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "2.0.0" } });
+		host.applyPackages([v2]);
+		await flush();
+		expect(host.find("example.new").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["_local:example.new"]).toBe(packageDigest(v2));
+		// Worker update with fewer permissions auto-resumes AND tightens approvedPerms
+		const v3 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "3.0.0", permissions: [] } });
+		host.applyPackages([v3]);
+		await flush();
+		expect(host.find("example.new").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["_local:example.new"]).toEqual([]);
+		// Re-adding the previously dropped permission is now a new permission and requires manual approval
+		const v4 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "4.0.0", permissions: ["status"] } });
+		host.applyPackages([v4]);
+		await flush();
+		expect(host.find("example.new").state).toBe("disabled");
+		expect(host.needsApproval("example.new")).toBe(true);
+		expect(host.approvalReason("example.new")).toBe("updated");
+	});
+	test("worker update auto-resumes in both arrival orders (applyPackages before applyStates, and applyStates before applyPackages)", async () => {
+		const v1 = parsePackage(cfg("example.order", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		const v3 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "3.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const { host } = await boot();
+		host.install(v1);
+		await host.enable("example.order");
+		host.disable("example.order");
+		// Order 1: applyPackages then applyStates
+		host.applyPackages([v2]);
+		host.applyStates({ "example.order": true });
+		await flush();
+		expect(host.find("example.order").state).toBe("active");
+		// Order 2: wanted is already true, then applyPackages arrives
+		host.applyPackages([v3]);
+		await flush();
+		expect(host.find("example.order").state).toBe("active");
+	});
+	test("syncApprovedPerms migrates legacy global digests once for enabled packages only, never disabled ones", async () => {
+		const v1 = parsePackage(cfg("example.mig", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		const off = parsePackage(cfg("example.off", null, ["status"]));
+		// Existing user: legacy global digests present, approvedPerms absent
+		storage.set(APPROVALS_KEY, JSON.stringify({
+			"example.mig": packageDigest(v1),
+			"example.off": packageDigest(off),
+			"example.orphan": "deadbeef",
+		}));
+		seed([{ package: v1, enabled: true }, { package: off, enabled: false }], "server-m");
+		const { host } = await boot(undefined, () => "server-m");
+		await flush();
+		expect(host.find("example.mig").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-m:example.mig"]).toEqual(["status"]);
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-m:example.off"]).toBeUndefined();
+		// All legacy bare keys are purged after migration so no later/untrusted server can inherit them
+		const afterMig = JSON.parse(storage.get(APPROVALS_KEY)!);
+		expect(afterMig["example.mig"]).toBeUndefined();
+		expect(afterMig["example.off"]).toBeUndefined();
+		expect(afterMig["example.orphan"]).toBeUndefined();
+		expect(afterMig["server-m:example.mig"]).toBe(packageDigest(v1));
+		// A brand-new server added after upgrade cannot inherit legacy bare approvals even with matching bytes
+		seed([{ package: v1, enabled: true }], "server-new");
+		const { host: newServerHost } = await boot(undefined, () => "server-new");
+		await flush();
+		expect(newServerHost.find("example.mig").state).toBe("disabled");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-new:example.mig"]).toBeUndefined();
+		// Migrated enabled package can auto-resume on same-permission update
+		host.applyStates({ "example.mig": true, "example.off": true, "example.orphan": true });
+		host.applyPackages([v2, off, parsePackage(cfg("example.orphan", null, ["status"]))]);
+		await flush();
+		expect(host.find("example.mig").state).toBe("active");
+		// Disabled package and orphan were NOT migrated and stay disabled even on reload
+		expect(host.find("example.off").state).toBe("disabled");
+		expect(host.needsApproval("example.off")).toBe(true);
+		expect(host.find("example.orphan").state).toBe("disabled");
+		expect(host.needsApproval("example.orphan")).toBe(true);
+		// Reloading does NOT re-run migration for server-m
+		const { host: reloaded } = await boot(undefined, () => "server-m");
+		reloaded.applyStates({ "example.off": true });
+		await flush();
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-m:example.off"]).toBeUndefined();
+		expect(reloaded.find("example.off").state).toBe("disabled");
+	});
+	test("cross-server isolation: server-b copying exact v1 approved on server-a and reloading still cannot auto-approve v1 or v2", async () => {
+		const v1 = parsePackage(cfg("example.iso", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const { host: hostA } = await boot(undefined, () => "server-a");
+		hostA.install(v1);
+		await hostA.enable("example.iso");
+		expect(hostA.find("example.iso").state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-a:example.iso"]).toEqual(["status"]);
+		// Server B installs exact same v1, reloads, then pushes v1 and v2 with enabled state -> must NOT auto-approve either
+		const { host: hostB1 } = await boot(undefined, () => "server-b");
+		hostB1.applyPackages([v1]);
+		hostB1.applyStates({ "example.iso": true });
+		await flush();
+		expect(hostB1.find("example.iso").state).toBe("disabled");
+		expect(hostB1.needsApproval("example.iso")).toBe(true);
+		const { host: hostB2 } = await boot(undefined, () => "server-b");
+		hostB2.applyStates({ "example.iso": true });
+		await flush();
+		expect(hostB2.find("example.iso").state).toBe("disabled");
+		expect(hostB2.needsApproval("example.iso")).toBe(true);
+		hostB2.applyPackages([v2]);
+		await flush();
+		expect(hostB2.find("example.iso").state).toBe("disabled");
+		expect(hostB2.needsApproval("example.iso")).toBe(true);
+		expect(hostB2.approvalReason("example.iso")).toBe("new");
+	});
+	test("uninstalling locally or remotely revokes both digest and perms on server-a without affecting server-b", async () => {
+		const v1 = parsePackage(cfg("example.rev", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const { host: hostA } = await boot(undefined, () => "server-a");
+		hostA.install(v1);
+		await hostA.enable("example.rev");
+		const { host: hostB } = await boot(undefined, () => "server-b");
+		hostB.install(v1);
+		await hostB.enable("example.rev");
+		// Local remove on server-a revokes both digest and perms on server-a only
+		hostA.remove("example.rev", { keepSettings: false });
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-a:example.rev"]).toBeUndefined();
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["server-a:example.rev"]).toBeUndefined();
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-b:example.rev"]).toEqual(["status"]);
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["server-b:example.rev"]).toBe(packageDigest(v1));
+		// Re-pushing exact v1 on server-a now requires fresh approval
+		hostA.applyPackages([v1]);
+		hostA.applyStates({ "example.rev": true });
+		await flush();
+		expect(hostA.find("example.rev").state).toBe("disabled");
+		expect(hostA.needsApproval("example.rev")).toBe(true);
+		// Re-approve on server-a, then remote removal via applyPackages([]) also revokes both digest and perms
+		await hostA.enable("example.rev");
+		hostA.applyPackages([]);
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-a:example.rev"]).toBeUndefined();
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["server-a:example.rev"]).toBeUndefined();
+		hostA.applyPackages([v2]);
+		hostA.applyStates({ "example.rev": true });
+		await flush();
+		expect(hostA.find("example.rev").state).toBe("disabled");
+		expect(hostA.needsApproval("example.rev")).toBe(true);
+	});
+	test("storeSource.canResume requires per-device approval and !safeMode, and storeSource.remove revokes approvedPerms", async () => {
+		const v1 = parsePackage(cfg("example.idle", null, ["status"]));
+		const v2 = parsePackage({ ...v1, manifest: { ...v1.manifest, version: "2.0.0" } });
+		storage.set(APPROVALS_KEY, "{}");
+		const store = new ServerExtensionStore({
+			serverId: "server-idle",
+			storage: globalThis.localStorage,
+			api: () => null,
+			changed: () => {},
+		});
+		let safe = false;
+		const src = storeSource(store, { safeMode: () => safe, trustUpdates: () => false, storage: globalThis.localStorage });
+		// Server-synced enabled=true for a never-approved package -> must NOT allow resume
+		store.applyPackages([v1]);
+		store.applyStates({ "example.idle": true });
+		expect(store.find("example.idle").enabled).toBe(true);
+		expect(src.canResume(v2)).toBe(false);
+		// User explicitly enables on this device -> now approved, canResume is true unless safeMode is on
+		await src.enable("example.idle");
+		expect(src.canResume(v2)).toBe(true);
+		safe = true;
+		expect(src.canResume(v2)).toBe(false);
+		safe = false;
+		// Removing via storeSource awaits store.remove and revokes approvedPerms
+		await src.remove("example.idle", { keepSettings: false });
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-idle:example.idle"]).toBeUndefined();
+		// Remote removal on an idle store also revokes per-server approval
+		store.install(v1);
+		await src.enable("example.idle");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-idle:example.idle"]).toEqual(["status"]);
+		store.applyPackages([]);
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-idle:example.idle"]).toBeUndefined();
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["server-idle:example.idle"]).toBeUndefined();
+		// Failed remove rejects and does not silently revoke
+		await expect(src.remove("example.missing", { keepSettings: false })).rejects.toThrow();
+	});
+	test("unsafe prototype keys in stored APPROVED_PERMS_KEY are ignored safely", () => {
+		const v1 = parsePackage(cfg("example.proto", null, ["status"]));
+		storage.set(APPROVED_PERMS_KEY, '{"__proto__":["status"],"constructor":["status"],"prototype":["status"]}');
+		expect(canAutoApproveUpdate(v1, { storage: globalThis.localStorage })).toBe(false);
+		expect(({} as Record<string, unknown>)["example.proto"]).toBeUndefined();
+		expect(canAutoApproveUpdate({ ...v1, manifest: { ...v1.manifest, id: "__proto__" } }, { storage: globalThis.localStorage })).toBe(false);
 	});
 	test("a stored list switched on but never approved here does not start at launch", async () => {
 		storage.set("pipaya.extensions.approved", "{}");
@@ -505,7 +698,7 @@ describe("server sync", () => {
 		const { host } = await boot();
 		await flush();
 		expect(host.find("example.was-on").state).toBe("active");
-		expect(Object.keys(JSON.parse(storage.get("pipaya.extensions.approved")!))).toEqual(["example.was-on"]);
+		expect(Object.keys(JSON.parse(storage.get("pipaya.extensions.approved")!))).toEqual(["_local:example.was-on"]);
 	});
 	test("old per-device switches are dropped: the server holds every extension's settings", async () => {
 		seed([{ package: parsePackage(cfg("example.one")), settings: { httpOrigin: "https://one.test" } }]);

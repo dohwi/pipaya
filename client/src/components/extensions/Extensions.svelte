@@ -12,7 +12,8 @@
 	import { download } from "../../lib/download";
 	import { tick, untrack } from "svelte";
 	import { app } from "../../lib/store.svelte";
-	import { APPROVAL_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
+	import { APPROVAL_HINT, APPROVAL_UPDATE_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
+	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
 	import { hostSource, storeSource, type ExtensionRow as Installed } from "../../lib/extensions/source";
 	import { parsePackage, PackageError, MAX_PACKAGE_BYTES, type ExtensionPackage } from "../../lib/extensions/schema";
 	import type { StoredExtensionSettings } from "../../lib/extensions/settings-store";
@@ -185,8 +186,10 @@
 						const pkg = await fetchPackage(entry);
 						if (!old || !pkg.manifest.permissions.every((p) => old.package.manifest.permissions.includes(p))) { needsConsent++; continue; }
 						const resume = src.canResume(pkg);
-						src.install(pkg);
-						if (resume) await src.enable(entry.id);
+						src.install(pkg, { keepState: resume });
+						if (resume) {
+							try { await src.enable(entry.id); } catch (cause) { src.disable(entry.id); throw cause; }
+						}
 					} else {
 						const api = srvApi;
 						if (!api || entry.source.type !== "git") throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
@@ -281,7 +284,7 @@
 			const replaced = !!replacement;
 			// Same id, was running, and no new permission: swap in place and start it again without a second consent.
 			const resume = src.canResume(pkg);
-			src.install(pkg);
+			src.install(pkg, { keepState: resume });
 			delete drafts[id];
 			if (tasks.removing === id) tasks.closeRemove();
 			preview = null;
@@ -301,6 +304,7 @@
 				await src.enable(id);
 				tasks.result = { tone: "ok", title: t("확장을 교체하고 다시 실행했습니다"), detail: t("새 권한이 없어 다시 동의를 받지 않고 바로 실행했습니다."), pkg, running: true, replaced };
 			} catch (cause) {
+				src.disable(id);
 				const why = errorText(cause);
 				tasks.result = { tone: "warn", title: t("교체했지만 실행하지 못했습니다"), detail: `${t("꺼진 상태로 남아 있습니다.")} ${why}`, pkg, running: false, replaced };
 			}
@@ -424,6 +428,12 @@
 		});
 	}
 
+	function setTrustUpdates(on: boolean) {
+		extensions.setTrustUpdates(on);
+		if (on) void ownPageUis.acceptChanged();
+		app.toast(on ? t("화면 확장 업데이트 시 켜 둔 상태를 유지합니다.") : t("화면 확장이 업데이트될 때 다시 승인을 받습니다."), "ok");
+	}
+
 	function setSafeMode(on: boolean) {
 		void run("$safe", () => {
 			extensions.setSafeMode(on);
@@ -474,7 +484,7 @@
 		{#snippet notices()}
 			{#if entry.error}<Notice tone="danger" size="sm" animated role="status">{entry.error}</Notice>{/if}
 			{#if problem}<Notice tone="warn" size="sm" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
-			{:else if !on && src.needsApproval(id)}<Notice tone="warn" size="sm" animated role="status">{t(APPROVAL_HINT)}</Notice>{/if}
+			{:else if !on && src.needsApproval(id)}<Notice tone="warn" size="sm" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
 		{/snippet}
 	</ExtensionRow>
 {/snippet}
@@ -600,6 +610,13 @@
 				<Icon name="plus" /> {t("파일로 추가")}
 			</label>
 		</div>
+	</section>
+
+	<section class="set-group" aria-labelledby="extensions-updates">
+		<h3 id="extensions-updates" class="section-label">{t("업데이트")}</h3>
+		<SettingRow label={t("화면 확장 업데이트 자동 유지")} hint={t("이 기기에서 이미 켠 화면 확장(ui-components·ui-style·서버 확장 화면)이 새 권한 없이 업데이트되면 다시 묻지 않고 켜 둔 상태를 유지합니다. 이 기기에만 저장됩니다.")}>
+			<Switch checked={extensions.trustUpdates} label={t("화면 확장 업데이트 자동 유지")} onchange={setTrustUpdates} />
+		</SettingRow>
 	</section>
 
 	<!-- The same settings group as the other panes: a heading, a SettingRow and a hint line. Not folded: the switch is the way back when an extension misbehaves. -->
