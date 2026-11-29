@@ -164,7 +164,7 @@ FIND = r"""() => {
     const rr = host.getBoundingClientRect();
     if (rr.width < 16 || rr.height < 8 || rr.height > 90 || rr.width > 1400) continue;
     if (rr.bottom < 1 || rr.top > innerHeight-1) continue;
-    // only what is on top: a row under an open dialog or sheet (the composer's path chip behind the folder picker) is painted
+    // only what is on top: a row under an open dialog or sheet (the header folder line behind the folder picker) is painted
     // over, so its pixels are the dialog's. Asked at the icon's centre: the topmost element there must be the icon or inside the host.
     const found = iconOf(host);
     if (!found) continue;

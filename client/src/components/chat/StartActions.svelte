@@ -4,7 +4,7 @@
 	import { app } from "../../lib/store.svelte";
 
 	/** Under the empty conversation: a way to connect a model when there is none, and the `/` `@` hint. Folder and reopen
-	    stay where they live (the where-chip above the composer, `/cd`, `/resume`); repeating them here was too much. */
+	    stay where they live (the header's folder line, `/cd`, `/resume`); repeating them here was too much. */
 	const noModel = $derived(!app.models.some((m) => m.configured));
 </script>
 

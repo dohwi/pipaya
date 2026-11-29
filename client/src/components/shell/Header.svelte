@@ -26,6 +26,10 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { closeContextMenu, openContextMenu } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
+	import { tailKeepLast } from "../../lib/fit-text";
+	import { tilde } from "../../lib/format";
+	import { chooseWorkdir } from "../../lib/workdir-picker";
+	import { headerWorkdir, workdirMenuLabel } from "../../lib/header-workdir";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
 	const filesHint = $derived(app.prefs.bindings.toggleFiles ? ` (${formatCombo(app.prefs.bindings.toggleFiles)})` : "");
 
@@ -75,13 +79,57 @@
 		else if (app.terminal(done.id)) void app.renameTerminal(done.id, done.name);
 		else void app.rename(done.id, done.name);
 	}
+	/** The chat whose folder the second line shows: the group's single shown chat, or the open session. */
+	const targetChat = $derived(group ? (crumb && !("shell" in crumb) ? crumb : null) : term ? null : (s ?? null));
+	const renaming = $derived(!!(target && rename.is(target.id)) || !!(groupTarget && rename.is(groupTarget.id)));
+	const freshSession = $derived(!!s && !group && !!app.chat?.ready && !app.chat.loadError && app.chat.items.length === 0);
+	const link = $derived(app.serverId ? app.links[app.serverId] : null);
+	const wherePath = $derived(targetChat && !freshSession ? workDir(targetChat) : s ? (app.memberDir(s.id) ?? workDir(s)) : app.workdirAbs);
+	const moved = $derived(!!targetChat?.activeDir && targetChat.activeDir !== targetChat.cwd);
+	const repo = $derived(targetChat ? (link?.repos[wherePath] ?? link?.repos[targetChat.cwd]) : undefined);
+	const wd = $derived(
+		headerWorkdir({
+			activeFile: !!activeFile,
+			renaming,
+			hasSession: !!s,
+			hasTerm: !!term,
+			inGroup: !!group,
+			crumb: group && crumb ? ("shell" in crumb ? "shell" : "chat") : null,
+			empty: freshSession,
+			repo: !!repo || moved,
+			moved,
+			running: !!targetChat && !!app.running[targetChat.id],
+			offline: app.net !== "online",
+		}),
+	);
+	const shownPath = $derived(tilde(wherePath, app.workspace?.home) || t("서버 기본 폴더"));
+	const whereLabel = $derived(wherePath || t("서버 기본 폴더"));
+	const whereTitle = $derived.by(() => {
+		const hintText =
+			wd.kind === "pick" ? t("새 대화가 작업할 폴더 (눌러서 바꾸기)")
+			: targetChat && app.running[targetChat.id] ? t("실행 중에는 작업 폴더를 옮길 수 없습니다")
+			: app.net !== "online" ? ""
+			: t("작업 폴더 옮기기 (같은 저장소 worktree)");
+		return wherePath && hintText ? `${wherePath} — ${hintText}` : wherePath || hintText;
+	});
+	const canChangeWorkdir = $derived((wd.kind === "pick" || wd.kind === "move") && !wd.disabled);
+	function openWorkdir() {
+		if (!canChangeWorkdir) return;
+		if (wd.kind === "pick") app.dirPicker = true;
+		else if (wd.kind === "move" && targetChat) void chooseWorkdir({ id: targetChat.id, title: sessionTitle(targetChat.title) });
+	}
 	function titleMenu(pt: Point) {
-		if (!target) return;
-		const { id, name } = target;
-		const items = [{ icon: "pencil" as const, label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) }];
-		// on a path both steps can be renamed from here
-		if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
-		openContextMenu(pt, `title:${id}`, items);
+		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택…"), move: t("작업 폴더 옮기기…") });
+		if (!target && !wdLabel) return;
+		const items: { icon: "pencil" | "folder" | "fork"; label: string; title: string; run: () => void }[] = [];
+		if (target) {
+			const { id, name } = target;
+			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });
+			// on a path both steps can be renamed from here
+			if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
+		}
+		if (wdLabel) items.push({ icon: wd.kind === "move" ? "fork" : "folder", label: wdLabel, title: "", run: openWorkdir });
+		openContextMenu(pt, `title:${target?.id ?? "new"}`, items);
 		return closeContextMenu;
 	}
 	/** What the title shows, also handed to an extension that replaces it. */
@@ -89,9 +137,35 @@
 		activeFile ? { title: fileName, sub: fileSub }
 		: group ? { title: crumb ? `${group.name} › ${crumbTitle}` : group.name, sub: crumb ? workDir(crumb).split(/[\\/]/).slice(-2).join("/") : t("대화 {n}개", { n: panesOf(group.layout).length }) }
 		: term ? { title: term.title, sub: `${t("터미널")} · ${term.cwd.split(/[\\/]/).slice(-2).join("/")}` }
-		: { title: sessionTitle(s?.title), sub: s ? workDir(s).split(/[\\/]/).slice(-2).join("/") : "" },
+		: { title: sessionTitle(s?.title), sub: !s || freshSession ? shownPath : workDir(s).split(/[\\/]/).slice(-2).join("/") },
 	);
 </script>
+
+{#snippet whereLine()}
+	{#if wd.kind === "readonly"}
+		<span class="where-ro mono" title={whereLabel}>
+			<Icon name="folder" />
+			<span class="wp" use:tailKeepLast={shownPath}></span>
+		</span>
+	{:else}
+		<button
+			type="button"
+			class="where mono tap"
+			disabled={wd.disabled}
+			title={whereTitle}
+			aria-label={t("작업 폴더: {path}", { path: whereLabel })}
+			onpointerdown={(e) => e.stopPropagation()}
+			onclick={(e) => {
+				e.stopPropagation();
+				openWorkdir();
+			}}
+		>
+			<Icon name={wd.icon} />
+			<span class="wp" use:tailKeepLast={shownPath}></span>
+			<span class="chev" aria-hidden="true"><Icon name="chevron-down" /></span>
+		</button>
+	{/if}
+{/snippet}
 
 <header class:group={!!group && !activeFile} data-part="header">
 	<div class="capsule">
@@ -101,7 +175,7 @@
 			<Icon name="sidebar" />
 		</button>
 
-		<ExtensionPart part="header.title" props={{ title: heading.title, subtitle: heading.sub, kind: activeFile ? "file" : group ? "group" : term ? "terminal" : "chat" }}>
+		<ExtensionPart part="header.title" props={{ title: heading.title, subtitle: heading.sub, kind: activeFile ? "file" : group ? "group" : term ? "terminal" : "chat", onChangeWorkdir: canChangeWorkdir ? openWorkdir : undefined }}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="title" data-part="header.title" tabindex="-1" onkeydown={(e) => e.key === RENAME_KEY && target && !rename.is(target.id) && (e.preventDefault(), rename.start(target.id, target.name))} use:pressMenu={titleMenu}>
 			{#if activeFile}
@@ -136,13 +210,17 @@
 					<span class="gname">{group.name}</span>
 					{#if crumb}<span class="sep" aria-hidden="true"><Icon name="chevron-right" /></span><span class="cur">{crumbTitle}</span>{/if}
 				</span>
-				<span class="sub mono">{crumb ? workDir(crumb).split(/[\\/]/).slice(-2).join("/") : t("대화 {n}개", { n: panesOf(group.layout).length })}</span>
+				{#if crumb && wd.kind !== "none"}
+					{@render whereLine()}
+				{:else}
+					<span class="sub mono">{crumb ? workDir(crumb).split(/[\\/]/).slice(-2).join("/") : t("대화 {n}개", { n: panesOf(group.layout).length })}</span>
+				{/if}
 			{:else if term}
 				<span class="t">{term.title}</span>
 				<span class="sub mono">{t("터미널")} · {term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 			{:else}
 				<span class="t">{sessionTitle(s?.title)}</span>
-				{#if s}<span class="sub mono">{workDir(s).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
+				{#if wd.kind !== "none"}{@render whereLine()}{/if}
 			{/if}
 		</div>
 
@@ -259,6 +337,9 @@
 			:global(main:has(> [data-part="tabbar"])) > header .tool.files-toggle:hover .fico {
 				--pin-ring: var(--bg-tabbar-hover);
 			}
+			:global(main:has(> [data-part="tabbar"])) > header .where:hover:not(:disabled) {
+				background: var(--bg-tabbar-hover);
+			}
 		}
 	}
 	.capsule {
@@ -318,7 +399,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		line-height: 17px;
+		line-height: 20px;
 	}
 	.fhead {
 		display: flex;
@@ -410,6 +491,73 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		line-height: 13px;
+	}
+	.where,
+	.where-ro {
+		display: inline-flex;
+		align-items: center;
+		align-self: flex-start;
+		gap: 4px;
+		max-width: calc(100% + 4px);
+		height: 20px;
+		padding: 0 4px;
+		margin-left: -4px; /* aligns the folder glyph with the title's 16px gutter */
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-dim);
+		border-radius: var(--radius-xs);
+	}
+	.where {
+		transition:
+			background var(--motion-fast) var(--ease-std),
+			color var(--motion-fast) var(--ease-std);
+	}
+	@media (pointer: coarse) {
+		/* Keep touch hit box inside the 44px header and below `.t` so title rename and tab-bar taps stay unobstructed */
+		.where.tap::after {
+			top: -2px;
+			bottom: -2px;
+			left: 0;
+			width: max(100%, 44px);
+			height: auto;
+			transform: none;
+		}
+	}
+	.where:focus-visible {
+		outline-offset: -1px;
+	}
+	.where:disabled {
+		color: var(--disabled-fg);
+		cursor: default;
+	}
+	.where :global(svg),
+	.where-ro :global(svg) {
+		width: 12px;
+		height: 12px;
+		flex: none;
+		stroke-width: 1.8;
+	}
+	.where .chev {
+		display: inline-flex;
+		align-items: center;
+		flex: none;
+		color: var(--text-faint);
+	}
+	.wp {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		text-align: left;
+	}
+	@media (hover: hover) {
+		.where:hover:not(:disabled) {
+			color: var(--text);
+			background: var(--bg-hover);
+		}
+		.where:hover:not(:disabled) .chev {
+			color: currentColor;
+		}
 	}
 	.tool {
 		display: grid;
