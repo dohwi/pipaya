@@ -406,7 +406,7 @@
 	}
 	.winnote {
 		padding: 4px 8px;
-		font-family: var(--sans);
+		font-family: var(--font);
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 	}

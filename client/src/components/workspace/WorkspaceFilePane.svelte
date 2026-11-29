@@ -1740,7 +1740,7 @@
 		align-items: center;
 		gap: 8px;
 		padding: 24px;
-		border-radius: var(--radius-md);
+		border-radius: var(--radius);
 		border: 1px solid var(--border);
 		background: var(--bg-side);
 		width: 100%;
@@ -1861,7 +1861,7 @@
 	.cta {
 		width: 100%;
 		padding: 8px;
-		border-radius: var(--radius-xs);
+		border-radius: var(--radius-control);
 		border: 1px solid var(--border-strong);
 		background: var(--bg);
 		color: var(--text);
@@ -1894,7 +1894,7 @@
 			border-left: 0;
 			border-right: 0;
 			border-bottom: 0;
-			border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+			border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 			padding-bottom: var(--sab);
 		}
 		.float-pop::before {
