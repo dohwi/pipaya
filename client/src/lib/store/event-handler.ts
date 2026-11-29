@@ -298,7 +298,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
   const chat = sid ? ctx.chats[sid] : undefined;
   if (chat) {
     chat.apply(e);
-    if (e.type === "run_finished" || e.type === "compaction_finished") {
+    if (e.type === "run_finished" || e.type === "compaction_finished" || e.type === "session_rewound") {
       ctx.refreshUsage(chat);
       void chat.refreshContext();
       if (e.type === "run_finished") void chat.loadCheckpoints();

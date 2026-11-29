@@ -11,6 +11,8 @@ export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_MAX_CHECKPOINTS_PER_SESSION = 200;
 /** Maximum total snapshot content bytes retained per session before oldest turns are pruned. */
 export const DEFAULT_MAX_BYTES_PER_SESSION = 32 * 1024 * 1024;
+/** Maximum total snapshot content bytes retained globally across all sessions (LRU by turn created_at). */
+export const DEFAULT_MAX_GLOBAL_BYTES = 128 * 1024 * 1024;
 
 export type SkippedReason =
 	| "too_large"
@@ -40,6 +42,7 @@ export interface CheckpointTurnSummary {
 }
 
 export interface RewindFileItem {
+	id: number;
 	path: string;
 	action: "restore" | "delete" | "skip";
 	conflict: boolean;
@@ -49,6 +52,7 @@ export interface RewindFileItem {
 
 export interface RewindExecutionResult {
 	applied: boolean;
+	partial: boolean;
 	dryRun: boolean;
 	mode: RewindMode;
 	turnSeq: number;
@@ -57,14 +61,18 @@ export interface RewindExecutionResult {
 	restored: string[];
 	deleted: string[];
 	skipped: { path: string; reason: string }[];
+	failed: { path: string; reason: string }[];
 	/** Canonical paths touched on disk so callers can invalidate read trackers. */
 	touchedPaths: string[];
+	/** Canonical paths whose disk restore/delete succeeded (used for selective DB cleanup on partial failure). */
+	succeededPaths: string[];
 }
 
 export interface CheckpointLimits {
 	maxFileBytes?: number;
 	maxCheckpointsPerSession?: number;
 	maxBytesPerSession?: number;
+	maxGlobalBytes?: number;
 }
 
 interface CheckpointRow {
@@ -106,7 +114,7 @@ function isBinaryBuffer(buf: Uint8Array): boolean {
 	return buf.includes(0);
 }
 
-const NOFOLLOW_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+const NOFOLLOW_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
 
 /**
  * Safely read a regular file without following leaf symlinks (`O_NOFOLLOW`) and without buffering
@@ -137,6 +145,7 @@ async function readBoundedNoFollow(
 		const code = (err as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT") return { status: "enoent" };
 		if (code === "ELOOP") return { status: "symlink" };
+		if (code === "ENXIO") return { status: "not_a_file" };
 		return { status: "error" };
 	} finally {
 		await fh?.close().catch(() => {});
@@ -175,6 +184,7 @@ async function hashFileNoFollow(
 		const code = (err as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT") return { status: "enoent" };
 		if (code === "ELOOP") return { status: "symlink" };
+		if (code === "ENXIO") return { status: "not_a_file" };
 		return { status: "error" };
 	} finally {
 		await fh?.close().catch(() => {});
@@ -206,9 +216,65 @@ function realWithTail(abs: string): string {
 	}
 }
 
+const SENSITIVE_DIRS = new Set([".git", ".ssh", ".gnupg", ".aws", ".kube", ".docker"]);
+const SENSITIVE_EXACT_NAMES = new Set([
+	".env",
+	".npmrc",
+	".yarnrc",
+	".yarnrc.yml",
+	".pypirc",
+	".netrc",
+	"_netrc",
+	".git-credentials",
+	".htpasswd",
+	".pgpass",
+	".my.cnf",
+	"credentials",
+	"credentials.json",
+	"service-account.json",
+	"service_account.json",
+	"token",
+	".token",
+	"token.json",
+	"token.txt",
+	"secrets",
+	".secrets",
+	"master.key",
+	"vault.json",
+	"vault.yml",
+	"vault.yaml",
+	"id_rsa",
+	"id_ed25519",
+	"id_ecdsa",
+	"id_dsa",
+]);
+const SENSITIVE_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"];
+
+/**
+ * Return true if `normRel` (forward-slash normalized workspace-relative path) matches a sensitive
+ * secret/credential/key path that must never be read or snapshotted into SQLite.
+ */
+export function isSensitiveRelPath(normRel: string): boolean {
+	const segments = normRel.split("/").filter(Boolean);
+	if (segments.length === 0) return false;
+	for (const seg of segments) {
+		if (SENSITIVE_DIRS.has(seg.toLowerCase())) return true;
+	}
+	const base = segments[segments.length - 1]!.toLowerCase();
+	if (SENSITIVE_EXACT_NAMES.has(base)) return true;
+	if (base.startsWith(".env.")) return true;
+	if (base.startsWith("secrets.") || base.startsWith(".secrets.") || base.startsWith("secret.")) return true;
+	if (base.endsWith("-credentials.json") || base.endsWith("_credentials.json")) return true;
+	if (!base.endsWith(".pub") && /^(id_rsa|id_ed25519|id_ecdsa|id_dsa)\./.test(base)) return true;
+	for (const ext of SENSITIVE_EXTENSIONS) {
+		if (base.endsWith(ext)) return true;
+	}
+	return false;
+}
+
 /**
  * Inspect whether `rawFile` is safely contained within `workspaceRoot` without traversing or
- * targeting a symlink, and is not inside `.git/`.
+ * targeting a symlink, and is not inside `.git/` or a sensitive credential/key path.
  */
 export function validateWorkspacePath(
 	workspaceRoot: string,
@@ -238,7 +304,7 @@ export function validateWorkspacePath(
 	}
 
 	const normRel = normalizeRelPath(relFromRoot);
-	if (normRel.split("/").some((seg) => seg.toLowerCase() === ".git")) {
+	if (isSensitiveRelPath(normRel)) {
 		return { ok: false, reason: "sensitive_path", relPath: normRel, canonicalPath: rootedAbs };
 	}
 
@@ -282,13 +348,35 @@ async function safeRestoreFile(workspaceRoot: string, targetPath: string, conten
 	if (!postDirCheck.ok) {
 		throw new Error(`refusing to restore unsafe path (${postDirCheck.reason})`);
 	}
+	let existingStat: Awaited<ReturnType<typeof lstat>> | null = null;
 	try {
 		const st = await lstat(postDirCheck.canonicalPath);
 		if (st.isSymbolicLink() || !st.isFile()) {
 			throw new Error("refusing to overwrite non-regular file or symlink");
 		}
+		existingStat = st;
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+	}
+
+	const myUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+	const writeInPlace = existingStat !== null && (existingStat.nlink > 1 || (myUid !== undefined && existingStat.uid !== myUid));
+	if (writeInPlace) {
+		// Preserve hardlink inode and file ownership (mirrors tools.ts atomicWriteFile).
+		const flags = fsConstants.O_WRONLY | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+		let fh: Awaited<ReturnType<typeof open>> | null = null;
+		try {
+			fh = await open(postDirCheck.canonicalPath, flags);
+			const st = await fh.stat();
+			if (!st.isFile()) throw new Error("refusing to overwrite non-regular file");
+			await fh.writeFile(content);
+			if (mode !== null && Number.isInteger(mode) && (myUid === undefined || st.uid === myUid)) {
+				await fh.chmod(mode & 0o777).catch(() => {});
+			}
+		} finally {
+			await fh?.close().catch(() => {});
+		}
+		return;
 	}
 
 	const tmp = join(dirname(postDirCheck.canonicalPath), `.pipaya-rewind-${process.pid}-${randomBytes(6).toString("hex")}`);
@@ -308,6 +396,7 @@ export class FileCheckpoints {
 	private readonly maxFileBytes: number;
 	private readonly maxCheckpointsPerSession: number;
 	private readonly maxBytesPerSession: number;
+	private readonly maxGlobalBytes: number;
 
 	private readonly stmtHasRow: Statement;
 	private readonly stmtInsert: Statement;
@@ -315,14 +404,18 @@ export class FileCheckpoints {
 	private readonly stmtListSession: Statement;
 	private readonly stmtListFromTurn: Statement;
 	private readonly stmtDeleteFromTurn: Statement;
+	private readonly stmtDeletePathFromTurn: Statement;
 	private readonly stmtSessionStats: Statement;
 	private readonly stmtOldestTurns: Statement;
 	private readonly stmtDeleteTurn: Statement;
+	private readonly stmtGlobalBytes: Statement;
+	private readonly stmtOldestGlobalTurns: Statement;
 
 	constructor(private readonly db: Database, limits: CheckpointLimits = {}) {
 		this.maxFileBytes = limits.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
 		this.maxCheckpointsPerSession = limits.maxCheckpointsPerSession ?? DEFAULT_MAX_CHECKPOINTS_PER_SESSION;
 		this.maxBytesPerSession = limits.maxBytesPerSession ?? DEFAULT_MAX_BYTES_PER_SESSION;
+		this.maxGlobalBytes = limits.maxGlobalBytes ?? DEFAULT_MAX_GLOBAL_BYTES;
 
 		this.stmtHasRow = db.query("SELECT id FROM file_checkpoints WHERE session_id = $sid AND turn_seq = $turn AND path = $path LIMIT 1");
 		this.stmtInsert = db.query(`
@@ -349,9 +442,14 @@ export class FileCheckpoints {
 			ORDER BY turn_seq ASC, id ASC
 		`);
 		this.stmtDeleteFromTurn = db.query("DELETE FROM file_checkpoints WHERE session_id = $sid AND turn_seq >= $turn");
+		this.stmtDeletePathFromTurn = db.query("DELETE FROM file_checkpoints WHERE session_id = $sid AND turn_seq >= $turn AND path = $path");
 		this.stmtSessionStats = db.query("SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(before_content)), 0) AS bytes FROM file_checkpoints WHERE session_id = $sid");
 		this.stmtOldestTurns = db.query("SELECT DISTINCT turn_seq FROM file_checkpoints WHERE session_id = $sid ORDER BY turn_seq ASC");
 		this.stmtDeleteTurn = db.query("DELETE FROM file_checkpoints WHERE session_id = $sid AND turn_seq = $turn");
+		this.stmtGlobalBytes = db.query("SELECT COALESCE(SUM(LENGTH(before_content)), 0) AS bytes FROM file_checkpoints");
+		this.stmtOldestGlobalTurns = db.query(
+			"SELECT session_id, turn_seq, MIN(created_at) AS oldest FROM file_checkpoints GROUP BY session_id, turn_seq ORDER BY oldest ASC",
+		);
 	}
 
 	/**
@@ -376,7 +474,7 @@ export class FileCheckpoints {
 				beforeHash: null,
 				beforeMode: null,
 				sizeBytes: 0,
-				skippedReason: null,
+				skippedReason: check.ok ? null : check.reason,
 			};
 		}
 
@@ -511,7 +609,7 @@ export class FileCheckpoints {
 	 * after `write`/`edit` succeeds.
 	 */
 	afterWrite(capture: PendingCapture, newContent: string): void {
-		const afterHash = sha256(Buffer.from(newContent, "utf8"));
+		const afterHash = capture.skippedReason === "sensitive_path" ? null : sha256(Buffer.from(newContent, "utf8"));
 		if (capture.kind === "existing_row") {
 			this.stmtUpdateAfter.run({
 				sid: capture.sessionId,
@@ -525,16 +623,20 @@ export class FileCheckpoints {
 		const now = Date.now();
 		const tx = this.db.transaction(() => {
 			const incomingBytes = capture.beforeContent ? capture.beforeContent.byteLength : 0;
-			// Prune older turns first so room is made for this incoming snapshot (reserve 1 row + incomingBytes).
+			// Prune older turns first (per-session, then global LRU) so room is made for this incoming snapshot.
 			this.pruneSession(capture.sessionId, capture.turnSeq, 1, incomingBytes);
+			this.pruneGlobal(capture.sessionId, capture.turnSeq, incomingBytes);
 			const stats = this.stmtSessionStats.get({ sid: capture.sessionId }) as { cnt: number; bytes: number };
+			const globalStats = this.stmtGlobalBytes.get() as { bytes: number };
 			let beforeContent = capture.beforeContent;
 			let beforeHash = capture.beforeHash;
 			let skippedReason = capture.skippedReason;
-			// Enforce per-session row & byte caps even when the current turn alone exceeds the budget.
+			// Enforce per-session and global caps even when the current turn alone exceeds the budget.
 			if (
 				!skippedReason &&
-				(stats.cnt + 1 > this.maxCheckpointsPerSession || stats.bytes + incomingBytes > this.maxBytesPerSession)
+				(stats.cnt + 1 > this.maxCheckpointsPerSession ||
+					stats.bytes + incomingBytes > this.maxBytesPerSession ||
+					globalStats.bytes + incomingBytes > this.maxGlobalBytes)
 			) {
 				beforeContent = null;
 				beforeHash = null;
@@ -579,6 +681,19 @@ export class FileCheckpoints {
 		}
 	}
 
+	private pruneGlobal(keepSessionId: string, keepTurnSeq: number, reserveBytes = 0): void {
+		const stats = this.stmtGlobalBytes.get() as { bytes: number };
+		if (stats.bytes + reserveBytes <= this.maxGlobalBytes) return;
+
+		const turns = this.stmtOldestGlobalTurns.all() as { session_id: string; turn_seq: number }[];
+		for (const { session_id, turn_seq } of turns) {
+			if (session_id === keepSessionId && turn_seq === keepTurnSeq) continue;
+			this.stmtDeleteTurn.run({ sid: session_id, turn: turn_seq });
+			const next = this.stmtGlobalBytes.get() as { bytes: number };
+			if (next.bytes + reserveBytes <= this.maxGlobalBytes) break;
+		}
+	}
+
 	/** List turns that have checkpoints for `sessionId`, ordered oldest-first. */
 	listTurns(sessionId: string): CheckpointTurnSummary[] {
 		const rows = this.stmtListSession.all({ sid: sessionId }) as Omit<CheckpointRow, "before_content" | "before_mode">[];
@@ -604,9 +719,16 @@ export class FileCheckpoints {
 		return [...byTurn.values()];
 	}
 
-	/** Delete checkpoints at or after `turnSeq` (used after a rewind or chat truncation). */
+	/** Delete checkpoints at or after `turnSeq` (used after a full rewind or chat truncation). */
 	deleteFromTurn(sessionId: string, turnSeq: number): void {
 		this.stmtDeleteFromTurn.run({ sid: sessionId, turn: turnSeq });
+	}
+
+	/** Delete checkpoints at or after `turnSeq` only for specific canonical paths (used after a partial rewind). */
+	deletePathsFromTurn(sessionId: string, turnSeq: number, paths: string[]): void {
+		for (const path of paths) {
+			this.stmtDeletePathFromTurn.run({ sid: sessionId, turn: turnSeq, path });
+		}
 	}
 
 	/**
@@ -629,6 +751,7 @@ export class FileCheckpoints {
 		if (rows.length === 0) {
 			return {
 				applied: !dryRun && mode === "files_and_chat",
+				partial: false,
 				dryRun,
 				mode,
 				turnSeq,
@@ -637,7 +760,9 @@ export class FileCheckpoints {
 				restored: [],
 				deleted: [],
 				skipped: [],
+				failed: [],
 				touchedPaths: [],
+				succeededPaths: [],
 			};
 		}
 
@@ -659,6 +784,12 @@ export class FileCheckpoints {
 			targetPath: string;
 			item: RewindFileItem;
 			alreadyClean: boolean;
+			/** True when the checkpoint was skipped at capture time (binary/too_large/sensitive/etc.), so no snapshot exists. */
+			captureSkipped: boolean;
+			/** Non-null when a real snapshot exists in DB but cannot be restored in the current workspace/state. */
+			planBlockedReason: string | null;
+			plannedDiskExists: boolean;
+			plannedDiskHash: string | null;
 		}
 
 		const plan: PlanEntry[] = [];
@@ -671,6 +802,7 @@ export class FileCheckpoints {
 					last,
 					targetPath: first.path,
 					item: {
+						id: first.id,
 						path: first.rel_path,
 						action: "skip",
 						conflict: false,
@@ -678,11 +810,16 @@ export class FileCheckpoints {
 						skippedReason: first.skipped_reason,
 					},
 					alreadyClean: false,
+					captureSkipped: true,
+					planBlockedReason: null,
+					plannedDiskExists: false,
+					plannedDiskHash: null,
 				});
 				continue;
 			}
 
-			// Re-validate path against current workspace root to prevent symlink escape / path traversal.
+			// Re-validate path against current workspace root to prevent symlink escape / path traversal
+			// and to detect snapshots captured in a different worktree root.
 			const check = validateWorkspacePath(workspaceRoot, first.path);
 			if (!check.ok) {
 				plan.push({
@@ -690,6 +827,7 @@ export class FileCheckpoints {
 					last,
 					targetPath: first.path,
 					item: {
+						id: first.id,
 						path: first.rel_path,
 						action: "skip",
 						conflict: false,
@@ -697,6 +835,10 @@ export class FileCheckpoints {
 						skippedReason: check.reason,
 					},
 					alreadyClean: false,
+					captureSkipped: false,
+					planBlockedReason: check.reason,
+					plannedDiskExists: false,
+					plannedDiskHash: null,
 				});
 				continue;
 			}
@@ -706,51 +848,25 @@ export class FileCheckpoints {
 			let diskHash: string | null = null;
 
 			const hashRes = await hashFileNoFollow(check.canonicalPath);
-			if (hashRes.status === "symlink") {
+			if (hashRes.status === "symlink" || hashRes.status === "not_a_file" || hashRes.status === "error") {
+				const reason = hashRes.status === "symlink" ? "symlink_escape" : hashRes.status === "not_a_file" ? "not_a_file" : "read_error";
 				plan.push({
 					first,
 					last,
 					targetPath: check.canonicalPath,
 					item: {
+						id: first.id,
 						path: first.rel_path,
 						action: "skip",
 						conflict: false,
 						conflictReason: null,
-						skippedReason: "symlink_escape",
+						skippedReason: reason,
 					},
 					alreadyClean: false,
-				});
-				continue;
-			}
-			if (hashRes.status === "not_a_file") {
-				plan.push({
-					first,
-					last,
-					targetPath: check.canonicalPath,
-					item: {
-						path: first.rel_path,
-						action: "skip",
-						conflict: false,
-						conflictReason: null,
-						skippedReason: "not_a_file",
-					},
-					alreadyClean: false,
-				});
-				continue;
-			}
-			if (hashRes.status === "error") {
-				plan.push({
-					first,
-					last,
-					targetPath: check.canonicalPath,
-					item: {
-						path: first.rel_path,
-						action: "skip",
-						conflict: false,
-						conflictReason: null,
-						skippedReason: "read_error",
-					},
-					alreadyClean: false,
+					captureSkipped: false,
+					planBlockedReason: reason,
+					plannedDiskExists: false,
+					plannedDiskHash: null,
 				});
 				continue;
 			}
@@ -784,6 +900,7 @@ export class FileCheckpoints {
 				last,
 				targetPath: check.canonicalPath,
 				item: {
+					id: first.id,
 					path: first.rel_path,
 					action,
 					conflict: hasConflict,
@@ -791,6 +908,10 @@ export class FileCheckpoints {
 					skippedReason: null,
 				},
 				alreadyClean,
+				captureSkipped: false,
+				planBlockedReason: null,
+				plannedDiskExists: diskExists,
+				plannedDiskHash: diskHash,
 			});
 		}
 
@@ -799,6 +920,7 @@ export class FileCheckpoints {
 		if (dryRun || (conflicts.length > 0 && !force)) {
 			return {
 				applied: false,
+				partial: false,
 				dryRun,
 				mode,
 				turnSeq,
@@ -809,77 +931,163 @@ export class FileCheckpoints {
 				skipped: plan
 					.filter((p) => p.item.action === "skip")
 					.map((p) => ({ path: p.item.path, reason: p.item.skippedReason ?? "skipped" })),
+				failed: [],
 				touchedPaths: [],
+				succeededPaths: [],
 			};
 		}
 
 		const restored: string[] = [];
 		const deleted: string[] = [];
 		const skipped: { path: string; reason: string }[] = [];
+		const failed: { path: string; reason: string }[] = [];
 		const touchedPaths: string[] = [];
+		const succeededPaths: string[] = [];
+		let abortedOnConflict = false;
+
+		const verifyNoToctouConflict = async (entry: PlanEntry, canonicalPath: string): Promise<"ok" | "clean" | "conflict" | { failed: string }> => {
+			if (force) return "ok";
+			const cur = await hashFileNoFollow(canonicalPath);
+			if (cur.status === "symlink") return { failed: "symlink_escape" };
+			if (cur.status === "not_a_file") return { failed: "not_a_file" };
+			if (cur.status === "error") return { failed: "read_error" };
+			const curExists = cur.status === "ok";
+			const curHash = cur.status === "ok" ? cur.hash : null;
+			const nowClean =
+				(entry.item.action === "restore" && curExists && curHash === entry.first.before_hash) ||
+				(entry.item.action === "delete" && !curExists);
+			if (nowClean) return "clean";
+			if (curExists !== entry.plannedDiskExists || curHash !== entry.plannedDiskHash) {
+				entry.item.conflict = true;
+				entry.item.conflictReason = !curExists ? "deleted" : "modified";
+				if (!conflicts.includes(entry.item.path)) conflicts.push(entry.item.path);
+				return "conflict";
+			}
+			return "ok";
+		};
 
 		for (const entry of plan) {
-			if (entry.item.action === "skip") {
+			if (entry.captureSkipped) {
 				skipped.push({ path: entry.item.path, reason: entry.item.skippedReason ?? "skipped" });
+				continue;
+			}
+			if (entry.planBlockedReason) {
+				failed.push({ path: entry.item.path, reason: entry.planBlockedReason });
 				continue;
 			}
 
 			if (entry.item.action === "restore") {
 				if (!entry.alreadyClean) {
 					const content = entry.first.before_content ?? new Uint8Array(0);
-					const ok = await withPathLock(entry.targetPath, async () => {
+					const status = await withPathLock<"ok" | "conflict" | "failed">(entry.targetPath, async () => {
 						const recheck = validateWorkspacePath(workspaceRoot, entry.targetPath);
 						if (!recheck.ok) {
-							skipped.push({ path: entry.item.path, reason: recheck.reason });
-							return false;
+							failed.push({ path: entry.item.path, reason: recheck.reason });
+							return "failed";
 						}
+						const toctou = await verifyNoToctouConflict(entry, recheck.canonicalPath);
+						if (toctou === "conflict") return "conflict";
+						if (typeof toctou === "object") {
+							failed.push({ path: entry.item.path, reason: toctou.failed });
+							return "failed";
+						}
+						if (toctou === "clean") return "ok";
 						try {
 							await safeRestoreFile(workspaceRoot, recheck.canonicalPath, content, entry.first.before_mode);
 							touchedPaths.push(recheck.canonicalPath);
-							return true;
+							return "ok";
 						} catch {
-							skipped.push({ path: entry.item.path, reason: "write_error" });
-							return false;
+							failed.push({ path: entry.item.path, reason: "write_error" });
+							return "failed";
 						}
 					});
-					if (!ok) continue;
+					if (status === "conflict") {
+						abortedOnConflict = true;
+						if (restored.length > 0 || deleted.length > 0 || failed.length > 0) {
+							failed.push({ path: entry.item.path, reason: "conflict" });
+						}
+						break;
+					}
+					if (status === "failed") continue;
 				}
 				restored.push(entry.item.path);
+				succeededPaths.push(entry.first.path);
 			} else if (entry.item.action === "delete") {
 				if (!entry.alreadyClean) {
-					const ok = await withPathLock(entry.targetPath, async () => {
+					const status = await withPathLock<"ok" | "conflict" | "failed">(entry.targetPath, async () => {
 						const recheck = validateWorkspacePath(workspaceRoot, entry.targetPath);
 						if (!recheck.ok) {
-							skipped.push({ path: entry.item.path, reason: recheck.reason });
-							return false;
+							failed.push({ path: entry.item.path, reason: recheck.reason });
+							return "failed";
 						}
+						const toctou = await verifyNoToctouConflict(entry, recheck.canonicalPath);
+						if (toctou === "conflict") return "conflict";
+						if (typeof toctou === "object") {
+							failed.push({ path: entry.item.path, reason: toctou.failed });
+							return "failed";
+						}
+						if (toctou === "clean") return "ok";
 						try {
 							const st = await lstat(recheck.canonicalPath);
 							if (st.isSymbolicLink() || !st.isFile()) {
-								skipped.push({ path: entry.item.path, reason: st.isSymbolicLink() ? "symlink_escape" : "not_a_file" });
-								return false;
+								failed.push({ path: entry.item.path, reason: st.isSymbolicLink() ? "symlink_escape" : "not_a_file" });
+								return "failed";
 							}
 							await unlink(recheck.canonicalPath);
 							touchedPaths.push(recheck.canonicalPath);
-							return true;
+							return "ok";
 						} catch (err) {
-							if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return true;
-							skipped.push({ path: entry.item.path, reason: "write_error" });
-							return false;
+							if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "ok";
+							failed.push({ path: entry.item.path, reason: "write_error" });
+							return "failed";
 						}
 					});
-					if (!ok) continue;
+					if (status === "conflict") {
+						abortedOnConflict = true;
+						if (restored.length > 0 || deleted.length > 0 || failed.length > 0) {
+							failed.push({ path: entry.item.path, reason: "conflict" });
+						}
+						break;
+					}
+					if (status === "failed") continue;
 				}
 				deleted.push(entry.item.path);
+				succeededPaths.push(entry.first.path);
 			}
 		}
 
+		if (abortedOnConflict && restored.length === 0 && deleted.length === 0 && failed.length === 0) {
+			return {
+				applied: false,
+				partial: false,
+				dryRun: false,
+				mode,
+				turnSeq,
+				files,
+				conflicts,
+				restored,
+				deleted,
+				skipped,
+				failed,
+				touchedPaths,
+				succeededPaths,
+			};
+		}
+
+		const partial = failed.length > 0;
+		const applied = !partial ? true : (restored.length > 0 || deleted.length > 0);
+
 		if (!opts.deferCleanup) {
-			this.deleteFromTurn(sessionId, turnSeq);
+			if (partial) {
+				this.deletePathsFromTurn(sessionId, turnSeq, succeededPaths);
+			} else if (applied) {
+				this.deleteFromTurn(sessionId, turnSeq);
+			}
 		}
 
 		return {
-			applied: true,
+			applied,
+			partial,
 			dryRun: false,
 			mode,
 			turnSeq,
@@ -888,7 +1096,9 @@ export class FileCheckpoints {
 			restored,
 			deleted,
 			skipped,
+			failed,
 			touchedPaths,
+			succeededPaths,
 		};
 	}
 }
