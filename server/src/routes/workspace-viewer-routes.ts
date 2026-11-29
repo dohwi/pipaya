@@ -1,10 +1,11 @@
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
-import { badRequest, notFound } from "../errors.ts";
+import { badRequest, conflict, notFound } from "../errors.ts";
 import { applyGitHunk, type HunkAction } from "../git-hunk.ts";
 import type { SessionStore } from "../store.ts";
+import { buildChildEnv, withPathLock } from "../tools.ts";
 import { workDirOf } from "../work-tree.ts";
 
 export interface DiffLine {
@@ -61,6 +62,49 @@ function realpathSafe(p: string): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/** Resolve the deepest existing ancestor of `p` via `realpathSync` and re-append any non-existent tail segments. */
+function realWithTail(p: string): string {
+	const direct = realpathSafe(p);
+	if (direct) return direct;
+	const tail: string[] = [];
+	let cur = resolve(p);
+	while (true) {
+		const parent = dirname(cur);
+		if (parent === cur) return resolve(p);
+		tail.push(basename(cur));
+		cur = parent;
+		const real = realpathSafe(cur);
+		if (real) return join(real, ...tail.reverse());
+	}
+}
+
+/** Write UTF-8 text without following a final symlink component (mitigates TOCTOU symlink swaps). */
+function writeFileNoFollow(absPath: string, content: string): void {
+	const flags =
+		fsConstants.O_WRONLY |
+		fsConstants.O_CREAT |
+		fsConstants.O_TRUNC |
+		(typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+	const fd = openSync(absPath, flags, 0o666);
+	try {
+		const buf = Buffer.from(content, "utf-8");
+		let written = 0;
+		while (written < buf.length) {
+			written += writeSync(fd, buf, written, buf.length - written);
+		}
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** True when any path segment is `.git` (case-insensitive, stripping Windows trailing dots/spaces and ADS suffixes). */
+export function hasGitSegment(relPath: string): boolean {
+	return relPath
+		.replace(/\\/g, "/")
+		.split("/")
+		.some((seg) => seg.split(":")[0]!.replace(/[. ]+$/, "").toLowerCase() === ".git");
 }
 
 function lstatSafe(p: string) {
@@ -128,9 +172,9 @@ function readHeadBytes(absPath: string, maxBytes: number): { buf: Buffer; trunca
 async function runGit(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): Promise<{ code: number; stdout: string; truncated: boolean }> {
 	let proc: ReturnType<typeof Bun.spawn>;
 	try {
-		proc = Bun.spawn(["git", ...args], {
+		proc = Bun.spawn(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", ...args], {
 			cwd,
-			env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
+			env: { ...buildChildEnv(), GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
 			stdout: "pipe",
 			stderr: "ignore",
 		});
@@ -182,8 +226,8 @@ async function runGit(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): P
 	return { code: timedOut ? 124 : code, stdout: new TextDecoder().decode(merged), truncated };
 }
 
-export function parseUnifiedDiff(raw: string): { hunks: DiffHunk[]; additions: number; deletions: number; binary: boolean } {
-	if (!raw) return { hunks: [], additions: 0, deletions: 0, binary: false };
+export function parseUnifiedDiff(raw: string): { hunks: DiffHunk[]; additions: number; deletions: number; binary: boolean; structural: boolean } {
+	if (!raw) return { hunks: [], additions: 0, deletions: 0, binary: false, structural: false };
 	const rawLines = raw.split("\n");
 	if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
 		rawLines.pop();
@@ -196,9 +240,10 @@ export function parseUnifiedDiff(raw: string): { hunks: DiffHunk[]; additions: n
 	let additions = 0;
 	let deletions = 0;
 	let binary = false;
+	let structural = false;
 
 	const finalizeCurrent = () => {
-		if (current && currentRaw.length > 0) {
+		if (current && currentRaw.length > 0 && !structural) {
 			current.patch = `${currentRaw.join("\n")}\n`;
 		}
 		current = null;
@@ -213,6 +258,20 @@ export function parseUnifiedDiff(raw: string): { hunks: DiffHunk[]; additions: n
 		}
 		if (line.startsWith("Binary files ") || line === "GIT binary patch") {
 			binary = true;
+			continue;
+		}
+		if (
+			!current &&
+			(line.startsWith("new file mode ") ||
+				line.startsWith("deleted file mode ") ||
+				line.startsWith("rename from ") ||
+				line.startsWith("rename to ") ||
+				line.startsWith("copy from ") ||
+				line.startsWith("copy to ") ||
+				line === "--- /dev/null" ||
+				line === "+++ /dev/null")
+		) {
+			structural = true;
 			continue;
 		}
 		const hm = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
@@ -243,7 +302,7 @@ export function parseUnifiedDiff(raw: string): { hunks: DiffHunk[]; additions: n
 		}
 	}
 	finalizeCurrent();
-	return { hunks, additions, deletions, binary };
+	return { hunks, additions, deletions, binary, structural };
 }
 
 function mapStatus(x: string, y: string): WorkspaceChange["status"] {
@@ -420,8 +479,11 @@ async function inspectGitChanges(workDir: string): Promise<{ isRepo: boolean; re
 	return { isRepo: true, repoRoot: realRoot, branch, head, changes };
 }
 
-export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { store: SessionStore }): void {
-	const { store } = deps;
+export function registerWorkspaceViewerRoutes(
+	server: FastifyInstance,
+	deps: { store: SessionStore; isRewinding?: (sessionId: string) => boolean },
+): void {
+	const { store, isRewinding } = deps;
 
 	const workDirFor = (sessionId: string): string => {
 		const rec = store.get(sessionId);
@@ -505,17 +567,36 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 		const { id } = req.params as { id: string };
 		const { path, content } = req.body as { path: string; content: string };
 		const root = workDirFor(id);
+		if (isRewinding?.(id)) throw conflict("cannot modify files while the session is rewinding");
 		const abs = safeInsideRoot(root, path);
 		if (!abs) throw badRequest("invalid path");
+		const realRoot = realpathSafe(root) ?? resolve(root);
+		const realAbs = realWithTail(abs);
+		const rootRel = relative(realRoot, realAbs).replace(/\\/g, "/");
+		if (!rootRel || isAbsolute(rootRel) || rootRel === ".." || rootRel.startsWith("../") || hasGitSegment(rootRel)) {
+			throw badRequest("invalid path");
+		}
 		if (Buffer.byteLength(content, "utf-8") > 2 * 1024 * 1024) {
 			throw badRequest("file content too large");
 		}
-		const st = lstatSafe(abs);
-		if (st && !st.isFile()) throw badRequest("not a regular file");
-		writeFileSync(abs, content, "utf-8");
-		const size = Buffer.byteLength(content, "utf-8");
-		const lineCount = content ? content.split(/\r?\n/).length : 0;
-		return { path, size, lineCount };
+		return withPathLock(realAbs, async () => {
+			if (isRewinding?.(id)) throw conflict("cannot modify files while the session is rewinding");
+			// Re-verify canonical target inside the path lock to close TOCTOU ancestor/leaf symlink swaps.
+			const lockedAbs = safeInsideRoot(root, path);
+			if (!lockedAbs) throw badRequest("invalid path");
+			const lockedRealRoot = realpathSafe(root) ?? resolve(root);
+			const lockedRealAbs = realWithTail(lockedAbs);
+			const lockedRel = relative(lockedRealRoot, lockedRealAbs).replace(/\\/g, "/");
+			if (!lockedRel || isAbsolute(lockedRel) || lockedRel === ".." || lockedRel.startsWith("../") || hasGitSegment(lockedRel)) {
+				throw badRequest("invalid path");
+			}
+			const st = lstatSafe(lockedRealAbs);
+			if (st && !st.isFile()) throw badRequest("not a regular file");
+			writeFileNoFollow(lockedRealAbs, content);
+			const size = Buffer.byteLength(content, "utf-8");
+			const lineCount = content ? content.split(/\r?\n/).length : 0;
+			return { path, size, lineCount };
+		});
 	});
 
 	server.get("/sessions/:id/workspace/diff", {
@@ -632,6 +713,7 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 			additions: parsed.additions,
 			deletions: parsed.deletions,
 			binary: parsed.binary,
+			structural: parsed.structural,
 			truncated: diffRes.truncated,
 		};
 	});
@@ -662,6 +744,7 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 		}
 
 		const root = workDirFor(id);
+		if (isRewinding?.(id)) throw conflict("cannot modify git hunks while the session is rewinding");
 		const abs = safeInsideRoot(root, path);
 		if (!abs) throw badRequest("invalid path");
 
@@ -671,9 +754,9 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 		}
 
 		const realRoot = realpathSafe(root) ?? resolve(root);
-		const realAbs = realpathSafe(abs) ?? abs;
+		const realAbs = realWithTail(abs);
 		const rootRel = relative(realRoot, realAbs).replace(/\\/g, "/");
-		if (!rootRel || isAbsolute(rootRel) || rootRel === ".." || rootRel.startsWith("../")) {
+		if (!rootRel || isAbsolute(rootRel) || rootRel === ".." || rootRel.startsWith("../") || hasGitSegment(rootRel)) {
 			throw badRequest("invalid path");
 		}
 
@@ -683,19 +766,20 @@ export function registerWorkspaceViewerRoutes(server: FastifyInstance, deps: { s
 		}
 		const repoRoot = realpathSafe(top.stdout.trim()) ?? resolve(top.stdout.trim());
 		const repoRel = relative(repoRoot, realAbs).replace(/\\/g, "/");
-		const repoRelLower = repoRel.toLowerCase();
 		if (
 			!repoRel ||
 			isAbsolute(repoRel) ||
 			repoRel === ".." ||
 			repoRel.startsWith("../") ||
-			repoRelLower === ".git" ||
-			repoRelLower.startsWith(".git/")
+			hasGitSegment(repoRel)
 		) {
 			throw badRequest("path outside repository");
 		}
 
-		await applyGitHunk(repoRoot, repoRel, action, patch);
+		await withPathLock(realAbs, async () => {
+			if (isRewinding?.(id)) throw conflict("cannot modify git hunks while the session is rewinding");
+			await applyGitHunk(repoRoot, repoRel, action, patch);
+		});
 		return { ok: true, path, action };
 	});
 }

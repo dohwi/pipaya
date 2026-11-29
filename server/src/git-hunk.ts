@@ -1,4 +1,5 @@
 import { HttpError } from "./errors.ts";
+import { buildChildEnv } from "./tools.ts";
 
 export type HunkAction = "stage" | "unstage" | "revert";
 
@@ -73,7 +74,9 @@ export function buildCanonicalHunkPatch(
 			clean.startsWith("copy from ") ||
 			clean.startsWith("copy to ") ||
 			clean.startsWith("new file mode ") ||
-			clean.startsWith("deleted file mode ")
+			clean.startsWith("deleted file mode ") ||
+			clean === "--- /dev/null" ||
+			clean === "+++ /dev/null"
 		) {
 			return { ok: false, error: "binary or structural file patches are not supported" };
 		}
@@ -185,12 +188,12 @@ async function runGitWithStdin(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
 	let proc: ReturnType<typeof Bun.spawn>;
 	try {
-		proc = Bun.spawn(["git", ...args], {
+		proc = Bun.spawn(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", ...args], {
 			cwd,
 			stdin: stdinText !== undefined ? new Blob([stdinText]) : "ignore",
 			stdout: "pipe",
 			stderr: "pipe",
-			env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
+			env: { ...buildChildEnv(), GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
 		});
 	} catch {
 		throw new HttpError(500, "git_unavailable", "git command is not available");
@@ -257,6 +260,26 @@ export async function applyGitHunk(
 	const trackedRes = await runGitWithStdin(repoRoot, ["ls-files", "--error-unmatch", "--", repoRel]);
 	if (trackedRes.code !== 0) {
 		throw new HttpError(422, "untracked_file", "untracked or ignored files do not support hunk actions");
+	}
+
+	// Reject structural file changes (additions, deletions, renames, copies, conflicts) that cannot be safely applied as single-file content hunks.
+	const statusRes = await runGitWithStdin(repoRoot, ["status", "--porcelain=v1", "-z", "--", repoRel]);
+	if (statusRes.code === 0 && statusRes.stdout) {
+		const entry = statusRes.stdout.split("\0")[0] ?? "";
+		if (entry.length >= 2) {
+			const x = entry[0]!;
+			const y = entry[1]!;
+			if (x === "?" && y === "?") {
+				throw new HttpError(422, "untracked_file", "untracked or ignored files do not support hunk actions");
+			}
+			const isStructural =
+				action === "unstage"
+					? x === "A" || x === "D" || x === "R" || x === "C" || x === "U"
+					: y === "D" || y === "U" || x === "D" || x === "U";
+			if (isStructural) {
+				throw new HttpError(422, "structural_change", "file additions, deletions, renames, and conflicts do not support hunk actions");
+			}
+		}
 	}
 
 	const args =

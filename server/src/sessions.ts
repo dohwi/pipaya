@@ -454,7 +454,11 @@ export class SessionManager {
 		return advertisedSkills(snapshot.tools, this.skills?.active(snapshot.cwd, id) ?? []);
 	}
 
-	context(id: string, auth: { anthropicOAuth?: boolean } = {}): SessionContext {
+	isRewinding(id: string): boolean {
+		return this.rewinding.has(id);
+	}
+
+	context(id: string, opts: { anthropicOAuth?: boolean; includeBreakdown?: boolean } = {}): SessionContext {
 		const record = this.get(id);
 		const snapshot = this.store.context(id);
 		const base = snapshot ?? previewContext(record, this.skills?.active(record.cwd, id), undefined);
@@ -465,7 +469,17 @@ export class SessionManager {
 		const sysPrompt = snapshot ? snapshot.systemPrompt : base.systemPrompt;
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
 		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
-		const historyBytes = measureHistoryBytes(this.projectedMessages(id));
+		const includeBreakdown = opts.includeBreakdown !== false;
+		const breakdown = includeBreakdown
+			? buildContextBreakdown({
+					systemPrompt: sysPrompt,
+					envContext,
+					skillsPrompt: renderedSkillsPrompt,
+					instructions,
+					toolSpecs,
+					historyBytes: measureHistoryBytes(this.projectedMessages(id)),
+				})
+			: undefined;
 		return {
 			...base,
 			instructions,
@@ -482,17 +496,10 @@ export class SessionManager {
 			state: snapshot ? "applied" : "preview",
 			capturedAt: snapshot?.capturedAt ?? null,
 			toolSpecs,
-			systemPrompts: this.systemPromptList(record.provider, record.model, auth.anthropicOAuth),
+			systemPrompts: this.systemPromptList(record.provider, record.model, opts.anthropicOAuth),
 			readFiles: aggregateReadFiles(record.cwd, this.store.toolResults(id, "read")),
 			...(cacheStats && cacheStats.turns > 0 ? { cache: { ...cacheStats } } : {}),
-			breakdown: buildContextBreakdown({
-				systemPrompt: sysPrompt,
-				envContext,
-				skillsPrompt: renderedSkillsPrompt,
-				instructions,
-				toolSpecs,
-				historyBytes,
-			}),
+			...(breakdown ? { breakdown } : {}),
 		};
 	}
 

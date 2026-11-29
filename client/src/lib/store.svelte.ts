@@ -1828,6 +1828,7 @@ class AppStore {
         sidebar: {
           read: () => this.sidebar.shared(serverId),
           apply: (v) => this.sidebar.applyShared(serverId, v),
+          fallback: (v) => this.sidebar.fallbackShared(serverId, v),
         },
         extensionStates: {
           read: () => extensions.states(),

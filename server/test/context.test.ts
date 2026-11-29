@@ -214,6 +214,10 @@ describe("context API and application", () => {
 			writeFileSync(join(f.cwd, "sample.txt"), "one\ntwo\nthree\nfour\n");
 			await run(id, '!read {"path":"sample.txt","offset":2,"limit":2}');
 			const applied = (await api("GET", `/sessions/${id}/context`)).json;
+			expect(applied.breakdown).toBeDefined();
+			const light = (await api("GET", `/sessions/${id}/context?breakdown=0`)).json;
+			expect(light.breakdown).toBeUndefined();
+			expect(light.instructions).toEqual(applied.instructions);
 			expect(applied.state).toBe("applied");
 			expect(applied.systemPrompt).toBe("Updated base");
 			expect(applied.capturedAt).toBeGreaterThan(0);

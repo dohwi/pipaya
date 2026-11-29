@@ -105,13 +105,22 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 	});
 	app.get("/sessions/:id/context", {
-		schema: { params: S.IdParams, response: { 200: S.SessionContext, ...S.errors(401, 404) } },
+		schema: {
+			params: S.IdParams,
+			querystring: Type.Object({
+				breakdown: Type.Optional(Type.Union([Type.Literal("0"), Type.Literal("1")])),
+			}),
+			response: { 200: S.SessionContext, ...S.errors(401, 404) },
+		},
 		handler: async (req) => {
 			// The Claude Code identity line is only added for a subscription (OAuth) sign-in, not an API key.
 			const provider = sessions.get(req.params.id).provider;
 			const credential = await credentials.read(provider).catch(() => undefined);
 			await sessions.refreshChatModels();
-			return sessions.context(req.params.id, { anthropicOAuth: credential?.type === "oauth" });
+			return sessions.context(req.params.id, {
+				anthropicOAuth: credential?.type === "oauth",
+				includeBreakdown: req.query.breakdown !== "0",
+			});
 		},
 	});
 	app.get("/context", {

@@ -182,4 +182,73 @@ describe("server settings sync", () => {
 		await a.sync.onEvent({ key: 7 });
 		expect(a.local).toEqual({});
 	});
+
+	test("falls back on 400 when an older server rejects unknown fields (e.g. projectNames) while keeping local data", async () => {
+		const s = fakeServer();
+		const origPut = s.api.putClientSetting;
+		let rejected400 = 0;
+		s.api.putClientSetting = async (key, value, at, origin, signal) => {
+			if (key === "sidebar" && value && typeof value === "object" && "projectNames" in (value as Record<string, unknown>)) {
+				rejected400++;
+				const err = Object.assign(new Error("unknown property projectNames"), { status: 400 });
+				throw err;
+			}
+			return origPut(key, value, at, origin, signal);
+		};
+
+		let legacy = false;
+		let localProjectNames: Record<string, string> = { "/repo": "My Repo" };
+		let localPinned: string[] = ["/repo"];
+		const readSidebar = () => ({
+			pinnedDirs: localPinned,
+			...(legacy ? {} : { projectNames: localProjectNames }),
+		});
+		const sync = new ServerSettingsSync({
+			api: s.api,
+			adapters: {
+				sidebar: {
+					read: readSidebar,
+					apply: (v) => {
+						const o = (v ?? {}) as Record<string, unknown>;
+						localPinned = (o.pinnedDirs as string[]) ?? [];
+						if (o.projectNames !== undefined) {
+							legacy = false;
+							localProjectNames = o.projectNames as Record<string, string>;
+						}
+					},
+					fallback: (v) => {
+						const rec = v as Record<string, unknown>;
+						if (!("projectNames" in rec)) return undefined;
+						legacy = true;
+						const { projectNames: _, ...rest } = rec;
+						return rest;
+					},
+				},
+			},
+			storage: (() => {
+				const m = new Map<string, string>();
+				return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v); } };
+			})(),
+			storageKey: "meta:legacy",
+			origin: "A",
+			now: () => 1000,
+			debounceMs: 5,
+		});
+
+		await sync.pull();
+		expect(rejected400).toBe(1);
+		expect(s.data.get("sidebar")?.value).toEqual({ pinnedDirs: ["/repo"] });
+		expect(localProjectNames).toEqual({ "/repo": "My Repo" });
+
+		// Subsequent edits sync without hitting 400 again
+		localPinned = ["/repo", "/other"];
+		sync.changed("sidebar");
+		await tick();
+		expect(rejected400).toBe(1);
+		expect(s.data.get("sidebar")?.value).toEqual({ pinnedDirs: ["/repo", "/other"] });
+
+		// Re-pulling from the older server preserves local projectNames
+		await sync.pull();
+		expect(localProjectNames).toEqual({ "/repo": "My Repo" });
+	});
 });

@@ -18,6 +18,8 @@ export interface SyncAdapter {
 	read(): unknown;
 	/** Show a value that came from the server. The engine does not treat anything done inside as a local edit. */
 	apply(value: unknown): void;
+	/** Optional fallback payload when an older server rejects a newer schema field with 400. */
+	fallback?(value: unknown): unknown;
 }
 
 export interface StoredSetting {
@@ -176,17 +178,27 @@ export class ServerSettingsSync {
 				return;
 			}
 			const rev = this.revs.get(key) ?? 0;
-			const res = await this.within((signal) => this.o.api.putClientSetting(key, value, m.at, this.o.origin, signal));
+			let sent = value;
+			let res: WrittenSetting;
+			try {
+				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
+			} catch (err) {
+				const status = (err as { status?: unknown } | null)?.status;
+				const alt = status === 400 ? a.fallback?.(value) : undefined;
+				if (alt === undefined || same(alt, value)) throw err;
+				sent = alt;
+				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
+			}
 			if (this.dead) return;
 			if (!res.applied) {
 				// the server holds something newer than this edit: it wins
 				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
 				this.save();
-				if (!same(res.value, value)) this.show(key, res.value);
+				if (!same(res.value, sent)) this.show(key, res.value);
 				else this.known[key] = JSON.stringify(res.value);
 				return;
 			}
-			this.known[key] = JSON.stringify(value);
+			this.known[key] = JSON.stringify(sent);
 			// edited again while the request was in flight: that newer edit has its own push scheduled and keeps the mark
 			this.meta[key] = (this.revs.get(key) ?? 0) === rev ? { at: res.updatedAt, dirty: false, base: res.updatedAt } : { at: this.meta[key]?.at ?? res.updatedAt, dirty: true, base: res.updatedAt };
 			this.save();

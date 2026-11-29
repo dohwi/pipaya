@@ -215,5 +215,72 @@ describe("git-hunk", () => {
 		// C-style quoting for special/non-ASCII paths
 		expect(quoteGitPath("a/plain.ts")).toBe("a/plain.ts");
 		expect(quoteGitPath('a/with "quote".ts')).toBe('"a/with \\"quote\\".ts"');
+
+		// /dev/null structural headers rejected
+		expect(
+			buildCanonicalHunkPatch("new.txt", "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,1 @@\n+hello\n").ok,
+		).toBe(false);
+		expect(
+			buildCanonicalHunkPatch("del.txt", "--- a/del.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-hello\n").ok,
+		).toBe(false);
+	});
+
+	it("rejects hunk actions on newly added or deleted files and omits patch on structural diffs", async () => {
+		writeFileSync(join(repoDir, "existing.txt"), "keep\n", "utf-8");
+		git(repoDir, "add", "existing.txt");
+		git(repoDir, "commit", "-m", "initial");
+
+		// Newly staged file (A)
+		writeFileSync(join(repoDir, "added.txt"), "brand new\n", "utf-8");
+		git(repoDir, "add", "added.txt");
+		const addedDiff = git(repoDir, "diff", "--cached", "--no-color", "--unified=3", "--", "added.txt");
+		const parsedAdded = parseUnifiedDiff(addedDiff);
+		expect(parsedAdded.structural).toBe(true);
+		expect(parsedAdded.hunks).toHaveLength(1);
+		expect(parsedAdded.hunks[0]?.patch).toBeUndefined();
+
+		let err: unknown;
+		try {
+			await applyGitHunk(repoDir, "added.txt", "unstage", "@@ -0,0 +1,1 @@\n+brand new\n");
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toBeInstanceOf(HttpError);
+		expect((err as HttpError).status).toBe(422);
+		expect((err as HttpError).code).toBe("structural_change");
+
+		// Deleted file in working tree (D)
+		rmSync(join(repoDir, "existing.txt"));
+		const deletedDiff = git(repoDir, "diff", "--no-color", "--unified=3", "--", "existing.txt");
+		const parsedDeleted = parseUnifiedDiff(deletedDiff);
+		expect(parsedDeleted.structural).toBe(true);
+		expect(parsedDeleted.hunks).toHaveLength(1);
+		expect(parsedDeleted.hunks[0]?.patch).toBeUndefined();
+
+		let delErr: unknown;
+		try {
+			await applyGitHunk(repoDir, "existing.txt", "stage", "@@ -1,1 +0,0 @@\n-keep\n");
+		} catch (e) {
+			delErr = e;
+		}
+		expect(delErr).toBeInstanceOf(HttpError);
+		expect((delErr as HttpError).status).toBe(422);
+		expect((delErr as HttpError).code).toBe("structural_change");
+	});
+
+	it("disables repo core.fsmonitor when running git hunk commands", async () => {
+		writeFileSync(join(repoDir, "tracked.txt"), "one\n", "utf-8");
+		git(repoDir, "add", "tracked.txt");
+		git(repoDir, "commit", "-m", "init");
+
+		writeFileSync(join(repoDir, "tracked.txt"), "two\n", "utf-8");
+		const parsed = parseUnifiedDiff(git(repoDir, "diff", "--no-color", "--unified=3", "--", "tracked.txt"));
+
+		const marker = join(repoDir, "fsmonitor-pwned");
+		git(repoDir, "config", "core.fsmonitor", `sh -c 'touch "${marker}"'`);
+		await applyGitHunk(repoDir, "tracked.txt", "stage", parsed.hunks[0]!.patch!);
+
+		const { existsSync } = await import("node:fs");
+		expect(existsSync(marker)).toBe(false);
 	});
 });

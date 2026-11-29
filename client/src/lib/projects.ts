@@ -38,6 +38,12 @@ export interface ProjectOverrides {
 	ungrouped?: readonly string[];
 }
 
+/** True when `path` is the repository's main checkout (matches `projectBlocks` leading-folder pinning, including symlinked checkouts). */
+export function isMainCheckout(path: string, root: string, repos: RepoMap): boolean {
+	const r = repos[path];
+	return r?.main !== undefined ? r.main && path === r.top : path === root;
+}
+
 /** The `root` a hand-made project goes by (fold key, rename key): never a path, so it cannot clash with a repository root. */
 export const manualRoot = (id: string) => `manual:${id}`;
 export const isManualRoot = (root: string) => root.startsWith("manual:");
@@ -174,10 +180,7 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 			keyed.sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1] || a.k[2] - b.k[2]);
 			blocks.push({ kind: "project", root, dirs: keyed.map((e) => e.x), manual: true });
 		} else {
-			const isMain = (x: DirBlock) => {
-				const r = repos[x.path];
-				return r?.main !== undefined ? r.main && x.path === r.top : x.path === root;
-			};
+			const isMain = (x: DirBlock) => isMainCheckout(x.path, root, repos);
 			const main = members.filter(isMain);
 			blocks.push({ kind: "project", root, dirs: [...main, ...members.filter((x) => !isMain(x))] });
 		}
@@ -247,8 +250,8 @@ export function joinProject(over: ProjectOverrides, path: string, target: JoinTa
 			const id = target.root.slice("manual:".length);
 			for (const p of projects) {
 				if (p.id !== id) continue;
-				const baseDirs = target.at && target.visibleOrder && !p.dirs.includes(target.at.path) && target.visibleOrder.includes(target.at.path)
-					? materializeInherited(p.dirs, target.at.path, target.visibleOrder)
+				const baseDirs = target.at && target.visibleOrder && target.visibleOrder.includes(target.at.path)
+					? materializeInherited(p.dirs, target.at.path, target.visibleOrder, target.at.after)
 					: p.dirs;
 				p.dirs = insertDir(baseDirs, path, target.at);
 			}
@@ -269,26 +272,53 @@ export function joinProject(over: ProjectOverrides, path: string, target: JoinTa
 	return { projects: cleanManualProjects(projects), ungrouped };
 }
 
-/** Insert an inherited folder into `dirs` at the slot matching its current position in `visibleOrder`. */
-function materializeInherited(dirs: readonly string[], path: string, visibleOrder: readonly string[]): string[] {
-	if (dirs.includes(path)) return [...dirs];
-	const visIdx = visibleOrder.indexOf(path);
+/**
+ * Materialize the contiguous inherited-folder span around `anchorPath` in `visibleOrder` into `dirs`,
+ * so reordering or inserting relative to an inherited folder (or directly after an explicit anchor that
+ * owns trailing inherited worktrees) never causes unrelated sibling worktrees to jump ahead.
+ */
+function materializeInherited(
+	dirs: readonly string[],
+	anchorPath: string,
+	visibleOrder: readonly string[],
+	afterAnchor = false,
+): string[] {
+	const visIdx = visibleOrder.indexOf(anchorPath);
+	if (visIdx < 0) return [...dirs];
+	const explicit = new Set(dirs);
+
+	let lo: number;
+	let hi: number;
+	if (!explicit.has(anchorPath)) {
+		lo = visIdx;
+		hi = visIdx;
+		while (lo > 0 && !explicit.has(visibleOrder[lo - 1]!)) lo--;
+		while (hi + 1 < visibleOrder.length && !explicit.has(visibleOrder[hi + 1]!)) hi++;
+	} else if (afterAnchor && visIdx + 1 < visibleOrder.length && !explicit.has(visibleOrder[visIdx + 1]!)) {
+		lo = visIdx + 1;
+		hi = lo;
+		while (hi + 1 < visibleOrder.length && !explicit.has(visibleOrder[hi + 1]!)) hi++;
+	} else {
+		return [...dirs];
+	}
+
+	const span = visibleOrder.slice(lo, hi + 1);
 	const out = [...dirs];
-	for (let i = visIdx - 1; i >= 0; i--) {
+	for (let i = lo - 1; i >= 0; i--) {
 		const at = out.indexOf(visibleOrder[i]!);
 		if (at >= 0) {
-			out.splice(at + 1, 0, path);
+			out.splice(at + 1, 0, ...span);
 			return out;
 		}
 	}
-	for (let i = visIdx + 1; i < visibleOrder.length; i++) {
+	for (let i = hi + 1; i < visibleOrder.length; i++) {
 		const at = out.indexOf(visibleOrder[i]!);
 		if (at >= 0) {
-			out.splice(at, 0, path);
+			out.splice(at, 0, ...span);
 			return out;
 		}
 	}
-	out.push(path);
+	out.push(...span);
 	return out;
 }
 
@@ -312,13 +342,16 @@ export function reorderProjectDir(
 		const visWithout = visibleOrder.filter((d) => d !== path);
 		const visTo = visWithout.indexOf(target) + (after ? 1 : 0);
 		if (visTo === visibleOrder.indexOf(path)) return null;
-		const baseDirs = materializeInherited(cur, target, visibleOrder);
+		const baseDirs = materializeInherited(cur, target, visibleOrder, after);
 		const nextDirs = insertDir(baseDirs, path, { path: target, after });
 		const projects = src.map((p, i) => (i === idx ? { ...p, dirs: nextDirs } : { ...p, dirs: [...p.dirs] }));
 		const ungrouped = (over.ungrouped ?? []).filter((d) => d !== path && d !== target);
 		return { projects, ungrouped };
 	}
-	const nextDirs = insertDir(cur, path, { path: target, after });
+	const baseDirs = visibleOrder && visibleOrder.includes(target)
+		? materializeInherited(cur, target, visibleOrder, after)
+		: cur;
+	const nextDirs = insertDir(baseDirs, path, { path: target, after });
 	if (nextDirs.length === cur.length && nextDirs.every((d, i) => d === cur[i])) return null;
 	const projects = src.map((p, i) => (i === idx ? { ...p, dirs: nextDirs } : { ...p, dirs: [...p.dirs] }));
 	return { projects, ungrouped: [...(over.ungrouped ?? [])] };

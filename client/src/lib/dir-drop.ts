@@ -7,7 +7,7 @@
  *    across top-level blocks, inserting into a project at a specific slot, or pulling a folder out of its project)
  */
 import type { BlockDrop, BlockPlace } from "./drag-marks.svelte";
-import { flattenBlocks, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, projectBlocks, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
+import { flattenBlocks, isMainCheckout, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, projectBlocks, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
 import { edgeOf } from "./sidebar-model";
 
 export type { BlockDrop, BlockPlace };
@@ -150,8 +150,8 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 		if (sameProj && dstProj) {
 			if (!dstProj.manual) {
 				// Git projects pin the main checkout first: moving it or placing anything before it would snap right back.
-				if (dragPath === dstProj.root) return null;
-				if (hit.path === dstProj.root && place === "before") return null;
+				if (isMainCheckout(dragPath, dstProj.root, repos)) return null;
+				if (isMainCheckout(hit.path, dstProj.root, repos) && place === "before") return null;
 			}
 			const paths = dstProj.dirs.map((d) => d.path);
 			if (isAdjacentInPlace(paths.indexOf(dragPath), paths.indexOf(hit.path), place)) return null;
@@ -165,7 +165,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 			return { id: `dir:${hit.path}`, place };
 		}
 
-		if (dstProj && !dstProj.manual && hit.path === dstProj.root && place === "before") {
+		if (dstProj && !dstProj.manual && isMainCheckout(hit.path, dstProj.root, repos) && place === "before") {
 			// Rejoining the same repository keeps it a git project where the main checkout stays first.
 			if ((repos[dragPath]?.root ?? null) === dstProj.root) return null;
 		}
@@ -346,7 +346,7 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 			if (!overrides) return null;
 			return { overrides };
 		}
-		if (dragPath === dstProj.root || (targetPath === dstProj.root && !after)) return null;
+		if (isMainCheckout(dragPath, dstProj.root, ctx.repos) || (isMainCheckout(targetPath, dstProj.root, ctx.repos) && !after)) return null;
 		const dirOrder = reorderWithinSlots(
 			ctx.dirOrder,
 			dstProj.dirs.map((d) => d.path),
@@ -360,7 +360,7 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 
 	if (dstProj) {
 		const isGitRejoin = !dstProj.manual && (ctx.repos[dragPath]?.root ?? null) === dstProj.root;
-		if (isGitRejoin && targetPath === dstProj.root && !after) return null;
+		if (isGitRejoin && isMainCheckout(targetPath, dstProj.root, ctx.repos) && !after) return null;
 		const { overrides, revealRoot } = joinIntoProject(ctx, dragPath, dstProj, { path: targetPath, after });
 		if (isGitRejoin) {
 			const dirOrder = reorderList(ctx.dirOrder, dragPath, targetPath, after) ?? undefined;

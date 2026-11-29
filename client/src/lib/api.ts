@@ -683,8 +683,13 @@ export class Api {
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
 	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
-	sessionContext = (id: string, signal?: AbortSignal) =>
-		this.req<SessionContext>("GET", `/sessions/${encodeURIComponent(id)}/context`, undefined, signal);
+	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
+		this.req<SessionContext>(
+			"GET",
+			`/sessions/${encodeURIComponent(id)}/context${opts?.breakdown === false ? "?breakdown=0" : ""}`,
+			undefined,
+			signal,
+		);
 	/** What a new conversation in `cwd` would start with (no session yet). */
 	previewContext = (cwd?: string, signal?: AbortSignal) =>
 		this.req<SessionContext>("GET", `/context${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);

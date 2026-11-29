@@ -55,6 +55,7 @@ export interface WorkspaceDiffData {
 	additions: number;
 	deletions: number;
 	binary: boolean;
+	structural?: boolean;
 	truncated: boolean;
 }
 
@@ -67,6 +68,14 @@ export interface FullDiffRow {
 	changeStart?: boolean;
 	/** Marks the first row emitted for a hunk, carrying its index in `diffData.hunks` and `@@ ... @@` header. */
 	hunkStart?: { index: number; header: string };
+}
+
+export function canUseWorkingTreeHighlight(
+	diff: Pick<WorkspaceDiffData, "scope"> | null | undefined,
+	fileData: Pick<WorkspaceFileData, "content" | "binary"> | null | undefined,
+): string | null {
+	if (!fileData || fileData.binary || diff?.scope === "staged") return null;
+	return fileData.content;
 }
 
 export function normalizeRelPath(raw: string, workDir: string): string {

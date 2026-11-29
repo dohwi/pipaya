@@ -13,7 +13,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { audioPlayer, disposeAudioPlayer } from "../../lib/audio-view";
 	import { applyVideoState, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
-	import { buildFullFileDiff, formatLineSpec, splitHighlightedHtml, type FullDiffRow } from "../../lib/workspace-edits";
+	import { buildFullFileDiff, canUseWorkingTreeHighlight, formatLineSpec, splitHighlightedHtml, type FullDiffRow } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import Markdown from "../chat/Markdown.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -342,7 +342,7 @@
 		if (workspaceViewer.viewMode !== "diff" || !selectedChange) return null;
 		if (fullDiffRows.length === 0 || fullDiffRows.length > MAX_HIGHLIGHT_LINES) return null;
 
-		const content = currentFileData && !currentFileData.binary ? currentFileData.content : null;
+		const content = canUseWorkingTreeHighlight(workspaceViewer.diffData, currentFileData);
 		const fileHl = content ? highlightBlockLines(content, fileExt) : null;
 		if (content && !fileHl) return null;
 
@@ -1090,6 +1090,7 @@
 										workspaceViewer.diffData.isRepo &&
 										!workspaceViewer.diffData.untracked &&
 										!workspaceViewer.diffData.binary &&
+										!workspaceViewer.diffData.structural &&
 										!workspaceViewer.diffData.truncated &&
 										hunkObj?.patch
 									)}
