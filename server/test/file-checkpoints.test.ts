@@ -1224,4 +1224,124 @@ describe("FileCheckpoints HTTP routes", () => {
 		expect(isSensitiveRelPath("secrets.json::$DATA")).toBe(true);
 		expect(isSensitiveRelPath("server.key.")).toBe(true);
 	});
+
+	test("preview rejects with 409 if historyRevision changes during async plan, and conflict response returns revisionBefore", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "rev-capture-race", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "turn 0", timestamp: 1000 });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "reply 0" }], stopReason: "stop", timestamp: 1001 } as never);
+
+		const fileA = join(ws, "a.txt");
+		writeFileSync(fileA, "v1", "utf8");
+		const capA = await app.sessions.checkpoints.beforeWrite(sessionId, 0, ws, fileA);
+		writeFileSync(fileA, "v2", "utf8");
+		app.sessions.checkpoints.afterWrite(capA!, "v2");
+
+		// Simulate concurrent checkpoint prune (e.g. pruneGlobal) incrementing historyRevision while dry-run is in flight.
+		const origRewind = app.sessions.checkpoints.rewind.bind(app.sessions.checkpoints);
+		let pruneOnCall = true;
+		app.sessions.checkpoints.rewind = async (sid, turnSeq, workDir, opts) => {
+			const res = await origRewind(sid, turnSeq, workDir, opts);
+			if (pruneOnCall) {
+				pruneOnCall = false;
+				// Prune the checkpoint row mid-flight, bumping historyRevision from revBefore -> revBefore + 1.
+				app.sessions.checkpoints.deleteFromTurn(sid, 0);
+			}
+			return res;
+		};
+
+		const previewRes = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, dryRun: true },
+		});
+		// Dry-run MUST reject with 409 instead of returning the post-prune revision paired with the pre-prune file plan.
+		expect(previewRes.statusCode).toBe(409);
+
+		// Now test conflict (!applied) response: restore checkpoint, create external edit conflict, and prune mid-flight.
+		writeFileSync(fileA, "v1", "utf8");
+		const capA2 = await app.sessions.checkpoints.beforeWrite(sessionId, 0, ws, fileA);
+		writeFileSync(fileA, "v2", "utf8");
+		app.sessions.checkpoints.afterWrite(capA2!, "v2");
+		// Modify fileA externally so non-force rewind returns applied: false with conflicts.
+		writeFileSync(fileA, "user-edited", "utf8");
+
+		const revBeforeConflict = store.historyRevision(sessionId);
+		pruneOnCall = true;
+		const conflictRes = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat", expectedHistoryRevision: revBeforeConflict },
+		});
+		expect(conflictRes.statusCode).toBe(200);
+		const conflictBody = conflictRes.json();
+		expect(conflictBody.applied).toBe(false);
+		expect(conflictBody.conflicts.length).toBe(1);
+		// Must return revBeforeConflict, NOT the newer post-prune revision.
+		expect(conflictBody.historyRevision).toBe(revBeforeConflict);
+		expect(store.historyRevision(sessionId)).toBeGreaterThan(revBeforeConflict);
+
+		// Confirming with the returned historyRevision MUST fail with 409 instead of deleting chat with 0 files restored.
+		app.sessions.checkpoints.rewind = origRewind;
+		const staleForceRes = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat", force: true, expectedHistoryRevision: conflictBody.historyRevision },
+		});
+		expect(staleForceRes.statusCode).toBe(409);
+		expect(store.messageRoleAt(sessionId, 0)).toBe("user");
+		expect(readFileSync(fileA, "utf8")).toBe("user-edited");
+	});
+
+	test("expectedHistoryRevision CAS runs before messageRoleAt so already-truncated turn returns 409 instead of 400", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "cas-before-role", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "turn 0", timestamp: 1000 });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "reply 0" }], stopReason: "stop", timestamp: 1001 } as never);
+
+		const preview = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, dryRun: true },
+		});
+		expect(preview.statusCode).toBe(200);
+		const revAtPreview = preview.json().historyRevision as number;
+
+		// Device A rewinds turn 0 (deleting turn 0 from messages and bumping historyRevision).
+		const first = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat", expectedHistoryRevision: revAtPreview },
+		});
+		expect(first.statusCode).toBe(200);
+		expect(store.messageRoleAt(sessionId, 0)).toBeNull();
+
+		// Device B confirms with stale revAtPreview for turn 0 -> MUST return 409 Conflict, NOT 400 Bad Request.
+		const second = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat", expectedHistoryRevision: revAtPreview },
+		});
+		expect(second.statusCode).toBe(409);
+	});
 });

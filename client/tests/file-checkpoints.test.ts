@@ -320,4 +320,153 @@ describe("ChatState file checkpoints & rewind", () => {
 		expect(chat.loadingEarlier).toBe(false);
 		expect(chat.items.map((i) => (i.kind === "user" ? i.seq : null))).toEqual([2, 4]);
 	});
+
+	test("HTTP-before-SSE ordering: delayed old SSE message_end is trimmed at the real SSE session_rewound barrier (Case A & Case B)", async () => {
+		const fakeApi = {
+			sessionCheckpoints: async () => ({ turns: [] }),
+		} as unknown as Api;
+
+		// Case A: SSE(R, cut=1) -> new SSE(1) -> late HTTP(R) => [keep, new-1]
+		const chatA = new ChatState("sess-order-a", fakeApi);
+		chatA.items = [
+			{ kind: "user", key: "u0", seq: 0, text: "keep", images: [], ts: 1000 },
+			{ kind: "assistant", key: "a1", seq: 1, blocks: [{ type: "text", text: "old-1" }], ts: 1001 },
+		];
+		chatA.lastSeq = 1;
+
+		chatA.apply({
+			id: 10,
+			sessionId: "sess-order-a",
+			type: "session_rewound",
+			ts: 2000,
+			data: { rewindId: "rw-order-a", truncatedFromSeq: 1 },
+		});
+		chatA.apply({
+			id: 11,
+			sessionId: "sess-order-a",
+			type: "message_end",
+			ts: 2001,
+			data: { seq: 1, message: { role: "user", content: "new-1", timestamp: 2001 } },
+		});
+		expect(chatA.rollbackToSeq(1, "rw-order-a")).toBe(false);
+		expect(chatA.items.map((i) => (i.kind === "user" ? { seq: i.seq, text: i.text } : null))).toEqual([
+			{ seq: 0, text: "keep" },
+			{ seq: 1, text: "new-1" },
+		]);
+		expect(chatA.lastSeq).toBe(1);
+
+		// Case B: HTTP(R, cut=1) -> delayed old SSE(2) -> SSE(R, cut=1) -> new SSE(1) => [keep, new-1]
+		const chatB = new ChatState("sess-order-b", fakeApi);
+		chatB.items = [
+			{ kind: "user", key: "u0", seq: 0, text: "keep", images: [], ts: 1000 },
+			{ kind: "assistant", key: "a1", seq: 1, blocks: [{ type: "text", text: "old-1" }], ts: 1001 },
+		];
+		chatB.lastSeq = 1;
+
+		// 1. HTTP response arrives before the SSE stream catches up -> optimistic trim
+		expect(chatB.rollbackToSeq(1, "rw-order-b")).toBe(true);
+		expect(chatB.items.map((i) => (i.kind === "user" ? i.seq : null))).toEqual([0]);
+		expect(chatB.lastSeq).toBe(0);
+
+		// 2. Delayed pre-rewind SSE message_end (seq=2) arrives before the SSE barrier
+		chatB.apply({
+			id: 20,
+			sessionId: "sess-order-b",
+			type: "message_end",
+			ts: 1500,
+			data: { seq: 2, message: { role: "user", content: "old-2", timestamp: 1500 } },
+		});
+		expect(chatB.items.length).toBe(2);
+		expect(chatB.lastSeq).toBe(2);
+
+		// 3. True SSE session_rewound barrier arrives -> MUST still trim old-2!
+		chatB.apply({
+			id: 21,
+			sessionId: "sess-order-b",
+			type: "session_rewound",
+			ts: 2000,
+			data: { rewindId: "rw-order-b", truncatedFromSeq: 1 },
+		});
+		expect(chatB.items.map((i) => (i.kind === "user" ? i.seq : null))).toEqual([0]);
+		expect(chatB.lastSeq).toBe(0);
+
+		// 4. Post-rewind new message reusing seq=1 arrives -> MUST be ingested cleanly
+		chatB.apply({
+			id: 22,
+			sessionId: "sess-order-b",
+			type: "message_end",
+			ts: 2001,
+			data: { seq: 1, message: { role: "user", content: "new-1", timestamp: 2001 } },
+		});
+		expect(chatB.items.map((i) => (i.kind === "user" ? { seq: i.seq, text: i.text } : null))).toEqual([
+			{ seq: 0, text: "keep" },
+			{ seq: 1, text: "new-1" },
+		]);
+		expect(chatB.lastSeq).toBe(1);
+	});
+
+	test("overlapping load() preserves buffered SSE rewindId so a late HTTP rollbackToSeq cannot wipe the fresh snapshot", async () => {
+		let resolveLoadA!: (msgs: unknown[]) => void;
+		let resolveLoadB!: (msgs: unknown[]) => void;
+		let tailCall = 0;
+		const sessionDetail = {
+			status: { running: false, pendingToolCalls: [], pendingQuestions: 0, streamingMessage: null, queuedMessages: [] },
+			usage: null,
+			context: null,
+			compaction: null,
+		};
+		const fakeApi = {
+			sessionCheckpoints: async () => ({ turns: [] }),
+			tailMessages: () => {
+				tailCall++;
+				if (tailCall === 1) return new Promise<unknown[]>((r) => { resolveLoadA = r; });
+				return new Promise<unknown[]>((r) => { resolveLoadB = r; });
+			},
+			getSession: async () => sessionDetail,
+			questions: async () => [],
+			serverExtensionEntries: async () => [],
+		} as unknown as Api;
+
+		const chat = new ChatState("sess-overlap-load", fakeApi);
+
+		// 1. Start load A (syncing = true)
+		const loadA = chat.load();
+
+		// 2. While load A is in flight, SSE session_rewound(R) and reused-seq new(1) arrive and are buffered.
+		chat.apply({
+			id: 30,
+			sessionId: "sess-overlap-load",
+			type: "session_rewound",
+			ts: 3000,
+			data: { rewindId: "rw-overlap", truncatedFromSeq: 1 },
+		});
+		chat.apply({
+			id: 31,
+			sessionId: "sess-overlap-load",
+			type: "message_end",
+			ts: 3001,
+			data: { seq: 1, message: { role: "user", content: "new-1", timestamp: 3001 } },
+		});
+
+		// 3. Overlapping load B starts before load A finishes, superseding load A's buffer.
+		const loadB = chat.load();
+		resolveLoadB([
+			{ seq: 0, role: "user", createdAt: 1000, message: { role: "user", content: "keep", timestamp: 1000 } },
+			{ seq: 1, role: "user", createdAt: 3001, message: { role: "user", content: "new-1", timestamp: 3001 } },
+		]);
+		await loadB;
+		resolveLoadA([
+			{ seq: 0, role: "user", createdAt: 1000, message: { role: "user", content: "keep", timestamp: 1000 } },
+			{ seq: 1, role: "user", createdAt: 2000, message: { role: "user", content: "old-1", timestamp: 2000 } },
+		]);
+		await loadA;
+
+		// 4. Late HTTP rewind response arrives -> MUST be ignored so new-1 in the fresh snapshot is preserved!
+		expect(chat.rollbackToSeq(1, "rw-overlap")).toBe(false);
+		expect(chat.items.map((i) => (i.kind === "user" ? { seq: i.seq, text: i.text } : null))).toEqual([
+			{ seq: 0, text: "keep" },
+			{ seq: 1, text: "new-1" },
+		]);
+		expect(chat.lastSeq).toBe(1);
+	});
 });

@@ -26,6 +26,20 @@ export interface NotificationPolicy {
   quietPeers: boolean;
 }
 
+const DEFAULT_NOTIFICATION_POLICY: NotificationPolicy = {
+  escalateMinutes: DEFAULT_ESCALATE,
+  quietPeers: true,
+};
+
+/** Resolve a partial/untrusted server `notificationPolicy` payload against server defaults so omitted fields never merge with stale local cache. */
+const resolveRemoteNotificationPolicy = (raw: unknown): NotificationPolicy => {
+  const { escalateMinutes: m, quietPeers: q } = (raw ?? {}) as { escalateMinutes?: unknown; quietPeers?: unknown };
+  return {
+    escalateMinutes: isChoice(m) ? m : DEFAULT_NOTIFICATION_POLICY.escalateMinutes,
+    quietPeers: typeof q === "boolean" ? q : DEFAULT_NOTIFICATION_POLICY.quietPeers,
+  };
+};
+
 export class ServerPrefs {
   /** Starred models of the open server: `<provider>\u0000<modelId>`. */
   favModels = $state<string[]>([]);
@@ -176,13 +190,10 @@ export class ServerPrefs {
   ): Promise<NotificationPolicy> {
     try {
       const res = await api.clientSetting("notificationPolicy", signal);
-      return this.applyNotificationPolicyFor(serverId, res.value);
+      return this.applyNotificationPolicyFor(serverId, resolveRemoteNotificationPolicy(res.value));
     } catch (e) {
       if ((e as { status?: unknown } | null)?.status === 404) {
-        return this.applyNotificationPolicyFor(serverId, {
-          escalateMinutes: DEFAULT_ESCALATE,
-          quietPeers: true,
-        });
+        return this.applyNotificationPolicyFor(serverId, DEFAULT_NOTIFICATION_POLICY);
       }
       throw e;
     }
@@ -207,9 +218,12 @@ export class ServerPrefs {
     };
     const res = await api.putClientSetting("notificationPolicy", next, now, origin);
     if (!res.applied) {
-      return this.applyNotificationPolicyFor(serverId, res.value);
+      return this.applyNotificationPolicyFor(serverId, resolveRemoteNotificationPolicy(res.value));
     }
-    return this.applyNotificationPolicyFor(serverId, res.value ?? next);
+    return this.applyNotificationPolicyFor(
+      serverId,
+      res.value !== undefined ? resolveRemoteNotificationPolicy(res.value) : next,
+    );
   }
 
   /** How each shared key reads from and writes to this browser, for `ServerSettingsSync`. */
