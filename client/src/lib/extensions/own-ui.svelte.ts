@@ -109,8 +109,9 @@ export class OwnPageUis {
 	/** Auto-accept all waiting `"changed"` UIs when the user turns `trustUpdates` on; never touches first-time `"ask"`. */
 	async acceptChanged(): Promise<void> {
 		if (this.env.safeMode() || !this.env.trustUpdates?.()) return;
-		for (const [key, state] of Object.entries(untrack(() => this.states))) {
-			if (state.status !== "changed") continue;
+		for (const key of Object.keys(untrack(() => this.states))) {
+			if (this.env.safeMode() || !this.env.trustUpdates?.()) return;
+			if (untrack(() => this.states)[key]?.status !== "changed") continue;
 			const seen = this.seen.get(key);
 			if (!seen) continue;
 			await this.allow(seen.serverId, seen.name, seen.id);

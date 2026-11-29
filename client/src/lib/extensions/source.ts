@@ -96,13 +96,13 @@ export function storeSource(
 		needsApproval: () => false,
 		approvalReason: () => null,
 		install: (pkg, installOpts) => store.install(pkg, installOpts),
-		remove: (id, removeOpts) => {
-			store.remove(id, removeOpts);
+		remove: async (id, removeOpts) => {
+			await store.remove(id, removeOpts);
 			revokeApproval(id, { serverId: store.serverId, storage });
 		},
-		removeUnreadable: (index, removeOpts) => {
+		removeUnreadable: async (index, removeOpts) => {
 			const id = store.unreadable[index]?.id;
-			store.removeUnreadable(index, removeOpts);
+			await store.removeUnreadable(index, removeOpts);
 			if (id && !store.installed.some((e) => e.package.manifest.id === id)) revokeApproval(id, { serverId: store.serverId, storage });
 		},
 		setSettings: (id, settings) => store.setSettings(id, settings),

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { APPROVALS_KEY, APPROVED_PERMS_KEY, APPROVED_PERMS_MIGRATED_KEY, canAutoApproveUpdate, packageDigest } from "../src/lib/extensions/approvals";
+import { APPROVALS_KEY, APPROVED_PERMS_KEY, canAutoApproveUpdate, packageDigest } from "../src/lib/extensions/approvals";
 import type { ServerExtensionStore as ServerExtensionStoreType } from "../src/lib/extensions/server-store";
 import type { storeSource as storeSourceFn } from "../src/lib/extensions/source";
 import { fillSettingDefaults, parsePackage, resolveSettings, settingShown, type SettingField } from "../src/lib/extensions/schema";
@@ -465,7 +465,7 @@ describe("server sync", () => {
 		];
 		const pkg = parsePackage(cfg("example.cfg", schema));
 		// this device switched these exact contents on before (approvals.ts)
-		storage.set("pipaya.extensions.approved", JSON.stringify({ "example.cfg": packageDigest(pkg) }));
+		storage.set("pipaya.extensions.approved", JSON.stringify({ "_local:example.cfg": packageDigest(pkg) }));
 		const { host } = await boot();
 		const value = { httpOrigin: "https://server.test", httpToken: "t" };
 		respond = req => req.path === "/extensions/settings" ? json({ settings: { "example.cfg": { value, updatedAt: 1000 } } })
@@ -504,13 +504,13 @@ describe("server sync", () => {
 		host.applyPackages([v2]);
 		await flush();
 		expect(host.find("example.new").state).toBe("active");
-		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["example.new"]).toBe(packageDigest(v2));
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["_local:example.new"]).toBe(packageDigest(v2));
 		// Worker update with fewer permissions auto-resumes AND tightens approvedPerms
 		const v3 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "3.0.0", permissions: [] } });
 		host.applyPackages([v3]);
 		await flush();
 		expect(host.find("example.new").state).toBe("active");
-		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["example.new"]).toEqual([]);
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["_local:example.new"]).toEqual([]);
 		// Re-adding the previously dropped permission is now a new permission and requires manual approval
 		const v4 = parsePackage({ ...pkg, manifest: { ...pkg.manifest, version: "4.0.0", permissions: ["status"] } });
 		host.applyPackages([v4]);
@@ -554,7 +554,18 @@ describe("server sync", () => {
 		expect(host.find("example.mig").state).toBe("active");
 		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-m:example.mig"]).toEqual(["status"]);
 		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-m:example.off"]).toBeUndefined();
-		expect(JSON.parse(storage.get(APPROVED_PERMS_MIGRATED_KEY)!)).toContain("server-m");
+		// All legacy bare keys are purged after migration so no later/untrusted server can inherit them
+		const afterMig = JSON.parse(storage.get(APPROVALS_KEY)!);
+		expect(afterMig["example.mig"]).toBeUndefined();
+		expect(afterMig["example.off"]).toBeUndefined();
+		expect(afterMig["example.orphan"]).toBeUndefined();
+		expect(afterMig["server-m:example.mig"]).toBe(packageDigest(v1));
+		// A brand-new server added after upgrade cannot inherit legacy bare approvals even with matching bytes
+		seed([{ package: v1, enabled: true }], "server-new");
+		const { host: newServerHost } = await boot(undefined, () => "server-new");
+		await flush();
+		expect(newServerHost.find("example.mig").state).toBe("disabled");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-new:example.mig"]).toBeUndefined();
 		// Migrated enabled package can auto-resume on same-permission update
 		host.applyStates({ "example.mig": true, "example.off": true, "example.orphan": true });
 		host.applyPackages([v2, off, parsePackage(cfg("example.orphan", null, ["status"]))]);
@@ -655,9 +666,18 @@ describe("server sync", () => {
 		safe = true;
 		expect(src.canResume(v2)).toBe(false);
 		safe = false;
-		// Removing via storeSource revokes approvedPerms
-		src.remove("example.idle", { keepSettings: false });
+		// Removing via storeSource awaits store.remove and revokes approvedPerms
+		await src.remove("example.idle", { keepSettings: false });
 		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-idle:example.idle"]).toBeUndefined();
+		// Remote removal on an idle store also revokes per-server approval
+		store.install(v1);
+		await src.enable("example.idle");
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-idle:example.idle"]).toEqual(["status"]);
+		store.applyPackages([]);
+		expect(JSON.parse(storage.get(APPROVED_PERMS_KEY)!)["server-idle:example.idle"]).toBeUndefined();
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)["server-idle:example.idle"]).toBeUndefined();
+		// Failed remove rejects and does not silently revoke
+		await expect(src.remove("example.missing", { keepSettings: false })).rejects.toThrow();
 	});
 	test("unsafe prototype keys in stored APPROVED_PERMS_KEY are ignored safely", () => {
 		const v1 = parsePackage(cfg("example.proto", null, ["status"]));
@@ -678,7 +698,7 @@ describe("server sync", () => {
 		const { host } = await boot();
 		await flush();
 		expect(host.find("example.was-on").state).toBe("active");
-		expect(Object.keys(JSON.parse(storage.get("pipaya.extensions.approved")!))).toEqual(["example.was-on"]);
+		expect(Object.keys(JSON.parse(storage.get("pipaya.extensions.approved")!))).toEqual(["_local:example.was-on"]);
 	});
 	test("old per-device switches are dropped: the server holds every extension's settings", async () => {
 		seed([{ package: parsePackage(cfg("example.one")), settings: { httpOrigin: "https://one.test" } }]);

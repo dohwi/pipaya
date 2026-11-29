@@ -15,7 +15,6 @@ import type { ExtensionPackage, Permission } from "./schema";
 
 export const APPROVALS_KEY = "pipaya.extensions.approved";
 export const APPROVED_PERMS_KEY = "pipaya.extensions.approvedPerms";
-export const APPROVED_PERMS_MIGRATED_KEY = "pipaya.extensions.approvedPermsMigrated";
 /** Device-local opt-in to keep in-app UI extensions enabled on same-permission updates (never synced to the server). */
 export const TRUST_UPDATES_KEY = "pipaya.extensions.trustUpdates";
 export const IN_APP_PERMISSIONS: readonly Permission[] = ["ui-components", "ui-style"];
@@ -23,18 +22,20 @@ export const IN_APP_PERMISSIONS: readonly Permission[] = ["ui-components", "ui-s
 const MAX_ENTRIES = 400;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+export type ApprovalStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
 export interface ApprovalOpts {
 	serverId?: string | null;
-	storage?: Storage;
+	storage?: ApprovalStorage;
 }
 
 export function permKey(id: string, serverId?: string | null): string {
-	return serverId ? `${serverId}:${id}` : id;
+	return `${serverId ? serverId : "_local"}:${id}`;
 }
 
-function resolveOpts(opts?: ApprovalOpts | Storage): ApprovalOpts {
+function resolveOpts(opts?: ApprovalOpts | ApprovalStorage): ApprovalOpts {
 	if (!opts) return {};
-	if (typeof (opts as Storage).getItem === "function") return { storage: opts as Storage };
+	if (typeof (opts as ApprovalStorage).getItem === "function") return { storage: opts as ApprovalStorage };
 	return opts as ApprovalOpts;
 }
 
@@ -46,11 +47,11 @@ export function packageDigest(pkg: ExtensionPackage): string {
 	return d;
 }
 
-function defaultStorage(): Storage | undefined {
+function defaultStorage(): ApprovalStorage | undefined {
 	return typeof localStorage !== "undefined" ? localStorage : undefined;
 }
 
-function read(storage?: Storage): Record<string, string> | null {
+function read(storage?: ApprovalStorage): Record<string, string> | null {
 	const store = storage ?? defaultStorage();
 	if (!store) return Object.create(null);
 	try {
@@ -68,7 +69,7 @@ function read(storage?: Storage): Record<string, string> | null {
 	}
 }
 
-function write(storage: Storage | undefined, map: Record<string, string>) {
+function write(storage: ApprovalStorage | undefined, map: Record<string, string>) {
 	const store = storage ?? defaultStorage();
 	if (!store) return;
 	const entries = Object.entries(map).filter(([k]) => !UNSAFE_KEYS.has(k)).slice(-MAX_ENTRIES);
@@ -77,7 +78,7 @@ function write(storage: Storage | undefined, map: Record<string, string>) {
 	try { store.setItem(APPROVALS_KEY, JSON.stringify(out)); } catch { /* storage full: asked again next time */ }
 }
 
-function readPerms(storage?: Storage): Record<string, Permission[]> | null {
+function readPerms(storage?: ApprovalStorage): Record<string, Permission[]> | null {
 	const store = storage ?? defaultStorage();
 	if (!store) return Object.create(null);
 	try {
@@ -95,7 +96,7 @@ function readPerms(storage?: Storage): Record<string, Permission[]> | null {
 	}
 }
 
-function writePerms(storage: Storage | undefined, map: Record<string, Permission[]>) {
+function writePerms(storage: ApprovalStorage | undefined, map: Record<string, Permission[]>) {
 	const store = storage ?? defaultStorage();
 	if (!store) return;
 	const entries = Object.entries(map).filter(([k]) => !UNSAFE_KEYS.has(k)).slice(-MAX_ENTRIES);
@@ -104,54 +105,26 @@ function writePerms(storage: Storage | undefined, map: Record<string, Permission
 	try { store.setItem(APPROVED_PERMS_KEY, JSON.stringify(out)); } catch { /* storage full: asked again next time */ }
 }
 
-function readMigrated(storage?: Storage): string[] {
-	const store = storage ?? defaultStorage();
-	if (!store) return [];
-	try {
-		const raw = store.getItem(APPROVED_PERMS_MIGRATED_KEY);
-		if (raw === null) return [];
-		const value: unknown = JSON.parse(raw);
-		if (!Array.isArray(value)) return [];
-		return value.filter((s): s is string => typeof s === "string");
-	} catch {
-		return [];
-	}
-}
-
-function writeMigrated(storage: Storage | undefined, scopes: string[]) {
-	const store = storage ?? defaultStorage();
-	if (!store) return;
-	try { store.setItem(APPROVED_PERMS_MIGRATED_KEY, JSON.stringify(scopes.slice(-MAX_ENTRIES))); } catch { /* ignore */ }
-}
-
-export function isApproved(pkg: ExtensionPackage, opts?: ApprovalOpts | Storage): boolean {
+export function isApproved(pkg: ExtensionPackage, opts?: ApprovalOpts | ApprovalStorage): boolean {
 	const { serverId, storage } = resolveOpts(opts);
 	const map = read(storage);
 	if (map === null) return false;
-	const id = pkg.manifest.id;
-	const pKey = permKey(id, serverId);
-	const digest = packageDigest(pkg);
-	if (!UNSAFE_KEYS.has(pKey) && map[pKey] === digest) return true;
-	if (serverId && !UNSAFE_KEYS.has(id) && !readMigrated(storage).includes(serverId) && map[id] === digest) return true;
-	return false;
+	const pKey = permKey(pkg.manifest.id, serverId);
+	return !UNSAFE_KEYS.has(pKey) && map[pKey] === packageDigest(pkg);
 }
 
 /** True if this device has ever approved any version of `id` for this server (distinguishes an update from a first-time install). */
-export function hasApproved(id: string, opts?: ApprovalOpts | Storage): boolean {
+export function hasApproved(id: string, opts?: ApprovalOpts | ApprovalStorage): boolean {
 	const { serverId, storage } = resolveOpts(opts);
 	const pKey = permKey(id, serverId);
+	if (UNSAFE_KEYS.has(pKey)) return false;
 	const perms = readPerms(storage);
-	if (perms !== null) {
-		return !UNSAFE_KEYS.has(pKey) && Object.hasOwn(perms, pKey);
-	}
+	if (perms !== null) return Object.hasOwn(perms, pKey);
 	const map = read(storage);
-	if (map === null) return false;
-	if (!UNSAFE_KEYS.has(pKey) && Object.hasOwn(map, pKey)) return true;
-	if (serverId && !UNSAFE_KEYS.has(id) && !readMigrated(storage).includes(serverId) && Object.hasOwn(map, id)) return true;
-	return false;
+	return map !== null && Object.hasOwn(map, pKey);
 }
 
-export function approve(pkg: ExtensionPackage, opts?: ApprovalOpts | Storage): void {
+export function approve(pkg: ExtensionPackage, opts?: ApprovalOpts | ApprovalStorage): void {
 	const { serverId, storage } = resolveOpts(opts);
 	const map: Record<string, string> = read(storage) ?? Object.create(null);
 	const perms: Record<string, Permission[]> = readPerms(storage) ?? Object.create(null);
@@ -167,7 +140,7 @@ export function approve(pkg: ExtensionPackage, opts?: ApprovalOpts | Storage): v
 }
 
 /** Forget per-server digest and update permissions when an extension is removed. */
-export function revokeApproval(id: string, opts?: ApprovalOpts | Storage): void {
+export function revokeApproval(id: string, opts?: ApprovalOpts | ApprovalStorage): void {
 	const { serverId, storage } = resolveOpts(opts);
 	const pKey = permKey(id, serverId);
 	if (UNSAFE_KEYS.has(pKey)) return;
@@ -177,55 +150,52 @@ export function revokeApproval(id: string, opts?: ApprovalOpts | Storage): void 
 		writePerms(storage, perms);
 	}
 	const map = read(storage);
-	if (map && Object.hasOwn(map, pKey)) {
-		delete map[pKey];
-		write(storage, map);
+	if (map) {
+		let changed = false;
+		if (Object.hasOwn(map, pKey)) { delete map[pKey]; changed = true; }
+		if (!UNSAFE_KEYS.has(id) && Object.hasOwn(map, id)) { delete map[id]; changed = true; }
+		if (changed) write(storage, map);
 	}
 }
 
 /**
- * One-time per-server migration on load for users upgrading from a version that only stored global digests:
- * any currently-enabled package whose exact digest was already approved gets its per-server digest and permissions
- * recorded once, then this server scope is marked migrated so later loads never re-backfill.
+ * One-time global upgrade migration on first load from versions that stored unscoped bare `id` digests:
+ * any currently-enabled package on the open server whose exact digest was already approved is promoted to
+ * `serverId:id` (both digest and permissions), and all legacy bare keys are deleted so no future or untrusted
+ * server can ever inherit approvals from another server.
  */
-export function syncApprovedPerms(enabledPkgs: readonly ExtensionPackage[], opts?: ApprovalOpts | Storage): void {
+export function syncApprovedPerms(enabledPkgs: readonly ExtensionPackage[], opts?: ApprovalOpts | ApprovalStorage): void {
 	const { serverId, storage } = resolveOpts(opts);
-	const scope = serverId ?? "";
-	const migrated = readMigrated(storage);
-	if (migrated.includes(scope)) return;
 	const digestsMap = read(storage);
 	if (!digestsMap) return;
+	const bareKeys = Object.keys(digestsMap).filter((k) => !k.includes(":"));
+	if (bareKeys.length === 0) return;
 	const perms: Record<string, Permission[]> = readPerms(storage) ?? Object.create(null);
-	let digestsChanged = false;
 	let permsChanged = false;
 	for (const pkg of enabledPkgs) {
 		const id = pkg.manifest.id;
 		const pKey = permKey(id, serverId);
 		if (UNSAFE_KEYS.has(id) || UNSAFE_KEYS.has(pKey)) continue;
 		const digest = packageDigest(pkg);
-		if (digestsMap[pKey] === digest || digestsMap[id] === digest) {
-			if (digestsMap[pKey] !== digest) {
-				delete digestsMap[pKey];
-				digestsMap[pKey] = digest;
-				digestsChanged = true;
-			}
+		if (digestsMap[id] === digest) {
+			delete digestsMap[pKey];
+			digestsMap[pKey] = digest;
 			if (!Object.hasOwn(perms, pKey)) {
 				perms[pKey] = [...pkg.manifest.permissions];
 				permsChanged = true;
 			}
 		}
 	}
-	if (digestsChanged) write(storage, digestsMap);
+	for (const k of bareKeys) delete digestsMap[k];
+	write(storage, digestsMap);
 	if (permsChanged) writePerms(storage, perms);
-	migrated.push(scope);
-	writeMigrated(storage, migrated);
 }
 
 /**
  * True when an updated package for an already-approved id on this server may resume automatically without asking again.
  * Never-approved packages (or missing `approvedPerms`) and packages requesting any new permission always return false.
  */
-export function canAutoApproveUpdate(pkg: ExtensionPackage, opts?: { serverId?: string | null; trustInApp?: boolean; storage?: Storage }): boolean {
+export function canAutoApproveUpdate(pkg: ExtensionPackage, opts?: { serverId?: string | null; trustInApp?: boolean; storage?: ApprovalStorage }): boolean {
 	const perms = readPerms(opts?.storage);
 	const pKey = permKey(pkg.manifest.id, opts?.serverId);
 	if (!perms || UNSAFE_KEYS.has(pKey) || !Object.hasOwn(perms, pKey)) return false;
@@ -235,13 +205,13 @@ export function canAutoApproveUpdate(pkg: ExtensionPackage, opts?: { serverId?: 
 	return true;
 }
 
-export function readTrustUpdates(storage?: Storage): boolean {
+export function readTrustUpdates(storage?: ApprovalStorage): boolean {
 	const store = storage ?? defaultStorage();
 	if (!store) return false;
 	try { return store.getItem(TRUST_UPDATES_KEY) === "1"; } catch { return false; }
 }
 
-export function writeTrustUpdates(on: boolean, storage?: Storage): void {
+export function writeTrustUpdates(on: boolean, storage?: ApprovalStorage): void {
 	const store = storage ?? defaultStorage();
 	if (!store) return;
 	try {
@@ -254,7 +224,7 @@ export function writeTrustUpdates(on: boolean, storage?: Storage): void {
  * First run of a version that asks: the packages already switched on here were running with this device's consent, so
  * they are recorded once and keep starting. Does nothing once any record exists.
  */
-export function seedApprovals(running: readonly ExtensionPackage[], opts?: ApprovalOpts | Storage): void {
+export function seedApprovals(running: readonly ExtensionPackage[], opts?: ApprovalOpts | ApprovalStorage): void {
 	const { serverId, storage } = resolveOpts(opts);
 	if (read(storage) !== null) return;
 	const map: Record<string, string> = Object.create(null);
@@ -268,10 +238,4 @@ export function seedApprovals(running: readonly ExtensionPackage[], opts?: Appro
 	}
 	write(storage, map);
 	writePerms(storage, perms);
-	const scope = serverId ?? "";
-	const migrated = readMigrated(storage);
-	if (!migrated.includes(scope)) {
-		migrated.push(scope);
-		writeMigrated(storage, migrated);
-	}
 }

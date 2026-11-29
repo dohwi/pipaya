@@ -1,5 +1,6 @@
 import { describeSettingErrors, parsePackage, resolveSettings, type ExtensionPackage } from "./schema";
 import { canonical } from "./fingerprint";
+import { revokeApproval } from "./approvals";
 import { adoptServerValue, PendingWrites, splitSettings, WriteClock, keepUnowned, writableKeys } from "./settings-store";
 import { clone, identify, plain, within } from "./host-values";
 import { LocalizedError, t } from "../i18n";
@@ -267,7 +268,13 @@ export class ServerExtensionStore {
 		if (!Array.isArray(value) || value.length > MAX_ENTRIES) return;
 		const wanted = new Map<string, ExtensionPackage>();
 		for (const item of value) { try { const pkg = parsePackage(item); wanted.set(pkg.manifest.id, pkg); } catch { /* a package this version cannot read stays out */ } }
-		for (const e of this.installed) if (!wanted.has(e.package.manifest.id)) delete this.wanted[e.package.manifest.id];
+		for (const e of this.installed) {
+			const id = e.package.manifest.id;
+			if (!wanted.has(id)) {
+				delete this.wanted[id];
+				revokeApproval(id, { serverId: this.o.serverId, storage: this.o.storage });
+			}
+		}
 		this.installed = this.installed.filter((e) => wanted.has(e.package.manifest.id));
 		for (const [id, pkg] of wanted) {
 			const old = this.installed.find((e) => e.package.manifest.id === id);
