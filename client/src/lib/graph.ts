@@ -241,9 +241,116 @@ export interface LayoutOpts {
 	maxW?: number;
 	/** When true, keep only active (`working`/`asking`/running-delegate) sessions plus their open spawn parents and ancestors. */
 	activeOnly?: boolean;
+	/**
+	 * When true, keep finished subagent cards past the recent grace window (`ROLE_GRACE_MS`) on the canvas.
+	 * Default `false`: show only currently running subagents and ones finished within `ROLE_GRACE_MS`
+	 * (in `activeOnly` mode, strictly running subagents only).
+	 */
+	showPastRoles?: boolean;
+	/** Reference timestamp (ms) for the recent-completion grace window; defaults to `Date.now()`. */
+	now?: number;
+}
+
+/** How long a finished subagent card stays on the canvas before retracting (time to inspect result/errors/tokens). */
+export const ROLE_GRACE_MS = 2 * 60_000;
+
+/** Whether one delegate run should put its subagent card and edge on the canvas. */
+export function isVisibleDelegateRun(
+	r: DelegateRun,
+	opts: { activeOnly?: boolean; showPastRoles?: boolean; now: number },
+): boolean {
+	if (r.running) return true;
+	if (opts.activeOnly) return false;
+	if (opts.showPastRoles) return true;
+	return r.doneAt !== null && opts.now - r.doneAt <= ROLE_GRACE_MS;
+}
+
+/** Collects one subagent card per `(server, role, model)` across `openById` sessions (without layout coordinates). */
+function collectServerRoles(v: GraphServer, openById: Map<string, Session>): Map<string, Card> {
+	const out = new Map<string, Card>();
+	const nameOf = (provider: string, id: string) => v.modelName?.(provider, id) || id;
+	for (const r of v.runs ?? []) {
+		if (!openById.has(r.sessionId)) continue;
+		const rid = roleCardId(v.id, r.role, r.model);
+		const provider = r.model.includes("/") ? r.model.slice(0, r.model.indexOf("/")) : "";
+		const model = { model: r.model, name: nameOf(provider, modelName(r.model)), brand: brandOf(provider, modelName(r.model)) };
+		let role = out.get(rid);
+		if (!role) {
+			role = {
+				id: rid,
+				kind: "subagent",
+				server: v.id,
+				label: r.role,
+				name: r.role,
+				count: 0,
+				parent: null,
+				children: [],
+				col: 0,
+				x: 0,
+				y: 0,
+				w: CARD_W.subagent,
+				h: CARD_H,
+				live: false,
+				model,
+				running: 0,
+				calls: [],
+				asked: 0,
+				free: true,
+				last: 0,
+			};
+			out.set(rid, role);
+		}
+		role.count++;
+		role.last = Math.max(role.last!, r.at);
+		if (r.running) {
+			role.running!++;
+			const s = openById.get(r.sessionId)!;
+			role.calls!.push({ sessionId: r.sessionId, who: s.name ? `@${s.name}` : s.title, at: r.at });
+		}
+		if (r.asked) role.asked!++;
+		role.free = role.free! && r.free;
+	}
+	for (const c of out.values()) {
+		c.calls!.sort((a, b) => b.at - a.at);
+		c.live = c.running! > 0;
+		if (c.running) c.h = CARD_H_LIVE;
+	}
+	return out;
+}
+
+/**
+ * Every subagent card across all open sessions of `servers`, regardless of canvas filtering (`activeOnly`, `showPastRoles`,
+ * `ROLE_GRACE_MS`). Used by detail dialogs so server/model role lists and role stats remain inspectable when hidden on canvas.
+ */
+export function allRoleCards(servers: GraphServer[]): Map<string, Card> {
+	const out = new Map<string, Card>();
+	for (const v of servers) {
+		const openById = new Map(v.sessions.filter((s) => !s.closed).map((s) => [s.id, s]));
+		for (const [id, card] of collectServerRoles(v, openById)) out.set(id, card);
+	}
+	return out;
+}
+
+/**
+ * Earliest timestamp (ms) at which a currently graced finished delegate run leaves the `ROLE_GRACE_MS` window,
+ * or `null` when no open-session run is waiting to expire.
+ */
+export function nextRoleExpiry(servers: GraphServer[], now: number): number | null {
+	let earliest: number | null = null;
+	for (const v of servers) {
+		const openIds = new Set(v.sessions.filter((s) => !s.closed).map((s) => s.id));
+		for (const r of v.runs ?? []) {
+			if (r.running || r.doneAt === null || !openIds.has(r.sessionId)) continue;
+			const exp = r.doneAt + ROLE_GRACE_MS;
+			if (exp >= now && (earliest === null || exp < earliest)) earliest = exp;
+		}
+	}
+	return earliest;
 }
 
 export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph {
+	const now = opts.now ?? Date.now();
+	const runVis = { activeOnly: opts.activeOnly, showPastRoles: opts.showPastRoles, now };
 	const cards = new Map<string, Card>();
 	const add = (c: Omit<Card, "children" | "col" | "x" | "y" | "live" | "name"> & Partial<Card>) => {
 		const card: Card = { children: [], col: 0, x: 0, y: 0, live: false, name: c.label, ...c };
@@ -411,35 +518,26 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 				}
 			}
 		}
+		const roleCards = collectServerRoles(v, byId);
+		const visibleRoles = new Set<string>();
 		for (const r of v.runs ?? []) {
 			const from = `s:${v.id}/${r.sessionId}`;
 			if (!cards.has(from)) continue; // a closed chat's calls are not on the map
+			if (!isVisibleDelegateRun(r, runVis)) continue;
 			// one card per role and model per server (role files and the delegate policy belong to a server), so the line from
 			// a chat says which model its subagent ran on
 			const rid = roleCardId(v.id, r.role, r.model);
-			const provider = r.model.includes("/") ? r.model.slice(0, r.model.indexOf("/")) : "";
-			const model = { model: r.model, name: nameOf(provider, modelName(r.model)), brand: brandOf(provider, modelName(r.model)) };
-			const role = cards.get(rid) ?? add({ id: rid, kind: "subagent", server: v.id, label: r.role, count: 0, parent: null, w: CARD_W.subagent, h: CARD_H, model, running: 0, calls: [], asked: 0, free: true, last: 0 });
-			role.count++;
-			role.last = Math.max(role.last!, r.at);
-			if (r.running) {
-				role.running!++;
-				const s = byId.get(r.sessionId)!;
-				role.calls!.push({ sessionId: r.sessionId, who: s.name ? `@${s.name}` : s.title, at: r.at });
-			}
-			if (r.asked) role.asked!++;
-			role.free = role.free! && r.free;
+			visibleRoles.add(rid);
 			const k = `${from}|${rid}`;
 			const e = delegateEdges.get(k) ?? { id: `d:${k}`, kind: "delegate" as const, from, to: rid, weight: 0, live: false };
 			e.weight++;
 			if (r.running) e.live = true;
 			delegateEdges.set(k, e);
 		}
-	}
-	for (const c of cards.values()) {
-		if (c.kind !== "subagent") continue;
-		c.calls!.sort((a, b) => b.at - a.at);
-		if (c.running) c.h = CARD_H_LIVE;
+		for (const rid of visibleRoles) {
+			const role = roleCards.get(rid);
+			if (role) cards.set(rid, role);
+		}
 	}
 	return layout(cards, activeServers, [...serverProviderPairs.values()], serverOpenCounts, spawnEdges, [...delegateEdges.values()], opts);
 }

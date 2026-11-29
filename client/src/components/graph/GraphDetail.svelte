@@ -8,7 +8,7 @@
 	import { sessionTitle } from "../../lib/session-title";
 	import { BRAND_LABEL } from "../../lib/brand";
 	import { connectionState } from "../../lib/sidebar-model";
-	import { ROLE_STALE_MS, type Card, type DelegateRun, type Graph } from "../../lib/graph";
+	import type { Card, DelegateRun, Graph } from "../../lib/graph";
 	import { modelDisplayName, modelIcon, providerDisplayName, splitModelRef } from "../../lib/model-name";
 	import { callState, roleStats, settingsTarget, splitLive, under, type CallState } from "../../lib/graph-detail";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
@@ -30,8 +30,10 @@
 	 * a chat its quick look, a provider, model or role this dialog for that card. It reads the live graph, so its counts
 	 * move with the view; a card that leaves the graph closes it. (A chat card opens the chat itself: `SessionQuickModal`.)
 	 */
-	let { graph, id, onpick, onopen, onclose }: {
+	let { graph, allRoles = new Map(), id, onpick, onopen, onclose }: {
 		graph: Graph;
+		/** Every subagent card across open sessions, including ones hidden from the canvas past the grace window. */
+		allRoles?: Map<string, Card>;
 		id: string;
 		/** Show another card here instead (a provider's model, a server's role). */
 		onpick: (id: string) => void;
@@ -41,7 +43,7 @@
 	} = $props();
 	const goKey = (e: MouseEvent) => (isMac ? e.metaKey : e.ctrlKey);
 
-	const card = $derived(graph.cards.get(id));
+	const card = $derived(allRoles.get(id) ?? graph.cards.get(id));
 	$effect(() => {
 		if (!card) onclose();
 	});
@@ -66,18 +68,29 @@
 	const chatGroups = $derived(splitLive(chats));
 	const providers = $derived(card?.kind === "server" ? under(graph, card.id, "provider") : []);
 	const models = $derived(card?.kind === "provider" ? under(graph, card.id, "model") : []);
-	/** The subagent cards that ran on this model (across any server sharing it). */
+	const rolePool = $derived(allRoles.size ? [...allRoles.values()] : [...graph.cards.values()].filter((c) => c.kind === "subagent"));
+	/** The subagent cards that ran on this model (across any server sharing it), including past ones hidden on canvas. */
 	const modelRoles = $derived.by(() => {
 		if (card?.kind !== "model") return [];
 		const refs = new Map(cardServers.map((sid) => [sid, `${providerIdOn(sid)}/${card.label}`]));
-		return [...graph.cards.values()].filter((c) => c.kind === "subagent" && refs.get(c.server) === c.model?.model);
+		return rolePool
+			.filter((c) => refs.get(c.server) === c.model?.model)
+			.sort((a, b) => Number(!!b.running) - Number(!!a.running) || (b.last ?? 0) - (a.last ?? 0) || a.label.localeCompare(b.label, localeTag()));
 	});
 	/** The same role's cards on other models, the one used last first. */
 	const siblings = $derived(
-		card?.kind === "subagent" ? [...graph.cards.values()].filter((c) => c.kind === "subagent" && c.server === card.server && c.label === card.label && c.id !== card.id).sort((a, b) => b.last! - a.last!) : [],
+		card?.kind === "subagent" ? rolePool.filter((c) => c.server === card.server && c.label === card.label && c.id !== card.id).sort((a, b) => (b.last ?? 0) - (a.last ?? 0)) : [],
 	);
-	// one row per role and model, a role's models together (the one used last first)
-	const roles = $derived(card?.kind === "server" ? [...graph.cards.values()].filter((c) => c.kind === "subagent" && c.server === card.server).sort((a, b) => a.label.localeCompare(b.label, localeTag()) || b.last! - a.last!) : []);
+	// one row per role and model: running roles lead, then grouped by name (most recently used model first)
+	const roles = $derived(
+		card?.kind === "server"
+			? rolePool
+					.filter((c) => c.server === card.server)
+					.sort((a, b) => Number(!!b.running) - Number(!!a.running) || a.label.localeCompare(b.label, localeTag()) || (b.last ?? 0) - (a.last ?? 0))
+			: [],
+	);
+	const serverRoleCalls = $derived(roles.reduce((n, c) => n + c.count, 0));
+	const serverRoleRunning = $derived(roles.reduce((n, c) => n + (c.running ?? 0), 0));
 
 	const STATE_TEXT = { online: () => t("연결됨"), offline: () => t("연결 안 됨"), unauthorized: () => t("토큰 거부됨"), incompatible: () => t("앱 업데이트 필요"), checking: () => t("확인 중") };
 	const serverState = $derived(connectionState(link?.net ?? "connecting"));
@@ -121,15 +134,25 @@
 		return undefined;
 	});
 
-	// the calls of this card (its role on its model), counted like the card (calls from open chats), and its file (read from
+	// the calls of this card (its role on its model), counted across open chats on its server, and its file (read from
 	// the folder of the chat that called it last: a project's role files win over the global ones)
 	const stats = $derived.by(() => {
 		if (card?.kind !== "subagent") return null;
 		const server = card.server, model = card.model?.model;
-		return roleStats((graphRuns.runs[server] ?? []).filter((r) => r.model === model), card.label, (sid) => graph.cards.has(`s:${server}/${sid}`));
+		return roleStats(
+			(graphRuns.runs[server] ?? []).filter((r) => r.model === model),
+			card.label,
+			(sid) => {
+				const s = app.links[server]?.sessionById.get(sid);
+				return s ? !s.closed : graph.cards.has(`s:${server}/${sid}`);
+			},
+		);
 	});
-	/** A role card's row end: its calls, and when it was last used if that was a while ago (a model the role moved off). */
-	const roleEnd = (c: Card) => (c.last && Date.now() - c.last > ROLE_STALE_MS ? `${t("{n}회", { n: c.count })} · ${ago(c.last)}` : t("{n}회", { n: c.count }));
+	/** A role card's row end: running count or last-used time beside its call count. */
+	const roleEnd = (c: Card) => {
+		if (c.running) return `${t("실행 중 {n}", { n: c.running })} · ${t("{n}회", { n: c.count })}`;
+		return c.last ? `${t("{n}회", { n: c.count })} · ${ago(c.last)}` : t("{n}회", { n: c.count });
+	};
 	/** Calls of the role on every model, when it ran on more than this one. */
 	const roleTotal = $derived(siblings.length ? siblings.reduce((n, c) => n + c.count, card?.count ?? 0) : 0);
 	const callerCwd = $derived(stats?.callers[0] ? link?.sessionById.get(stats.callers[0].sessionId)?.cwd : undefined);
@@ -273,6 +296,10 @@
 					{#if link?.workspace?.root}<dt>{t("기본 작업 폴더")}</dt><dd><span class="mono">{tilde(link.workspace.root, link.workspace.home)}</span></dd>{/if}
 					<dt>{t("대화")}</dt>
 					<dd>{t("대화 {n}개", { n: card.count })}{#if card.live}<span class="faint">{" · "}{t("작업 중")}</span>{/if}</dd>
+					{#if roles.length}
+						<dt>{t("서브에이전트")}</dt>
+						<dd>{t("호출 {n}회", { n: serverRoleCalls })}{#if serverRoleRunning}<span class="run">{" · "}{t("실행 중 {n}", { n: serverRoleRunning })}</span>{/if}</dd>
+					{/if}
 				{:else if card.kind === "provider"}
 					<dt>ID</dt>
 					<dd><span class="mono">{card.label}</span></dd>
@@ -379,7 +406,7 @@
 			{/if}
 			{#if modelRoles.length}
 				<ListGroup title={t("서브에이전트")} count={String(modelRoles.length)}>
-					<ul class="list">{#each modelRoles as c (c.id)}{@render cardRow(c, t("{n}회", { n: c.count }))}{/each}</ul>
+					<ul class="list">{#each modelRoles as c (c.id)}{@render cardRow(c, roleEnd(c))}{/each}</ul>
 				</ListGroup>
 			{/if}
 			{#if roles.length}
