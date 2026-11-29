@@ -66,7 +66,7 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 | `POST` | `/server-extensions/reload` | Admin-only; reload all server extensions without restarting the server |
 | `DELETE` | `/server-extensions/:extension` | Admin-only; uninstall from `<dataDir>/extensions` and reload |
 | `GET` / `PUT` | `/extensions/:id/settings` | Shared settings object for one extension (`GET /extensions/settings` lists all) |
-| `GET` / `PUT` | `/client-settings/:key` | Shared client settings (`favModels`, `favDirs`, `extensions`, `extensionStates`, `notificationPolicy`, `sidebar`); `PUT` takes `{ value, at?, origin? }` |
+| `GET` / `PUT` | `/client-settings/:key` | Shared client settings (`favModels`, `favDirs`, `favSkills`, `extensions`, `extensionStates`, `notificationPolicy`, `sidebar`); `PUT` takes `{ value, at?, origin? }` |
 
 ## Startup-only environment variables
 
