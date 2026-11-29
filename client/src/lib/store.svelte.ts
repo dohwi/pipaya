@@ -217,6 +217,9 @@ class AppStore {
   private readonly serverPrefs = new ServerPrefs((key) => this.settingsSync?.changed(key), () => this.models);
   get favModels() { return this.serverPrefs.favModels; }
   get favDirs() { return this.serverPrefs.favDirs; }
+  get favSkills() { return this.serverPrefs.favSkills; }
+  isFavSkill(name: string) { return this.serverPrefs.isFavSkill(name); }
+  toggleFavSkill(name: string) { this.serverPrefs.toggleFavSkill(name); }
   /** Minutes an unread PC notification waits before the phone is pushed too (server scope: the server acts on it) */
   get escalateMinutes() { return this.serverPrefs.escalateMinutes; }
   setEscalateMinutes(minutes: number) { this.serverPrefs.setEscalateMinutes(minutes); }

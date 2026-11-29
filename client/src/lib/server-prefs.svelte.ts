@@ -11,6 +11,7 @@ import type { ModelInfo } from "./types";
 
 const MAX_FAV_MODELS = 200;
 const MAX_FAV_DIRS = 100;
+const MAX_FAV_SKILLS = 200;
 
 /** A stored or synced list of strings, without repeats (each is drawn as a keyed row: a repeat would crash the list). */
 const strings = (v: unknown, max: number): string[] => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string"))].slice(0, max) : []);
@@ -18,13 +19,15 @@ const isChoice = (v: unknown): v is number => typeof v === "number" && (ESCALATE
 const modelKey = (provider: string, id: string) => `${provider}\u0000${id}`;
 
 /** Every localStorage key this class keeps for a server (the store clears them when the server is removed). */
-export const serverPrefKeys = (serverId: string): string[] => [`${K.favModels}.${serverId}`, `${K.favDirs}.${serverId}`, `${K.escalate}.${serverId}`, `${K.quietPeers}.${serverId}`];
+export const serverPrefKeys = (serverId: string): string[] => [`${K.favModels}.${serverId}`, `${K.favDirs}.${serverId}`, `${K.favSkills}.${serverId}`, `${K.escalate}.${serverId}`, `${K.quietPeers}.${serverId}`];
 
 export class ServerPrefs {
   /** Starred models of the open server: `<provider>\u0000<modelId>`. */
   favModels = $state<string[]>([]);
   /** Starred working directories (absolute paths) of the open server, shown in the directory picker. */
   favDirs = $state<string[]>([]);
+  /** Starred skill names of the open server, in the order they were starred (pinned to the top of the `/` menu). */
+  favSkills = $state<string[]>([]);
   /** Minutes an unread PC notification waits before the phone is pushed too (the server acts on it). */
   escalateMinutes = $state<number>(DEFAULT_ESCALATE);
   /**
@@ -47,6 +50,7 @@ export class ServerPrefs {
     this.serverId = serverId;
     this.favModels = strings(read<unknown>(`${K.favModels}.${serverId}`, []), MAX_FAV_MODELS);
     this.favDirs = strings(read<unknown>(`${K.favDirs}.${serverId}`, []), MAX_FAV_DIRS);
+    this.favSkills = strings(read<unknown>(`${K.favSkills}.${serverId}`, []), MAX_FAV_SKILLS);
     const v = read<unknown>(`${K.escalate}.${serverId}`, null);
     this.escalateMinutes = isChoice(v) ? v : DEFAULT_ESCALATE;
     this.quietPeers = read<unknown>(`${K.quietPeers}.${serverId}`, null) !== false;
@@ -57,6 +61,7 @@ export class ServerPrefs {
     this.serverId = null;
     this.favModels = [];
     this.favDirs = [];
+    this.favSkills = [];
     this.escalateMinutes = DEFAULT_ESCALATE;
     this.quietPeers = true;
   }
@@ -85,6 +90,16 @@ export class ServerPrefs {
     this.changed("favDirs");
   }
 
+  isFavSkill(name: string) {
+    return this.favSkills.includes(name);
+  }
+  toggleFavSkill(name: string) {
+    if (!this.favSkills.includes(name) && this.favSkills.length >= MAX_FAV_SKILLS) return;
+    this.favSkills = this.favSkills.includes(name) ? this.favSkills.filter((x) => x !== name) : [...this.favSkills, name];
+    if (this.serverId) write(`${K.favSkills}.${this.serverId}`, this.favSkills);
+    this.changed("favSkills");
+  }
+
   setEscalateMinutes(minutes: number) {
     if (!isChoice(minutes) || minutes === this.escalateMinutes) return;
     this.escalateMinutes = minutes;
@@ -103,6 +118,7 @@ export class ServerPrefs {
   adapters(serverId: string): Partial<Record<SyncKey, SyncAdapter>> {
     const favKey = `${K.favModels}.${serverId}`;
     const favDirKey = `${K.favDirs}.${serverId}`;
+    const favSkillKey = `${K.favSkills}.${serverId}`;
     const escKey = `${K.escalate}.${serverId}`;
     const quietKey = `${K.quietPeers}.${serverId}`;
     return {
@@ -119,6 +135,13 @@ export class ServerPrefs {
         apply: (v) => {
           this.favDirs = strings(v, MAX_FAV_DIRS);
           write(favDirKey, this.favDirs);
+        },
+      },
+      favSkills: {
+        read: () => (localStorage.getItem(favSkillKey) !== null || this.favSkills.length ? this.favSkills : undefined),
+        apply: (v) => {
+          this.favSkills = strings(v, MAX_FAV_SKILLS);
+          write(favSkillKey, this.favSkills);
         },
       },
       notificationPolicy: {

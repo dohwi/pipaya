@@ -1,5 +1,48 @@
 import { describe, expect, test } from "bun:test";
-import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, slashRows, slashScopeOf } from "../src/lib/slash-menu";
+import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, slashRows, slashScopeOf, starredFirst } from "../src/lib/slash-menu";
+
+describe("pinned skills", () => {
+	const sk = (name: string) => ({ skill: { name, description: name } });
+	const cmd = { command: { name: "model", desc: "m" } };
+	const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
+
+	test("starred skills come before the commands, in the order given (the composer feeds starred order), under their own heading", () => {
+		const rows = slashRows([cmd, ...starredFirst([sk("a").skill, sk("b").skill, sk("c").skill], ["c", "a"]).map((skill) => ({ skill }))], undefined, ["c", "a"]);
+		expect(ids(rows)).toEqual(["skill:c", "skill:a", "model", "skill:b"]);
+		expect(rows[0]).toMatchObject({ group: "즐겨찾기", pinned: true, pinKey: "c", accent: true });
+		expect(rows[3]).toMatchObject({ group: "스킬", pinned: false, pinKey: "b" });
+		expect(rows[2]!.pinKey).toBeUndefined();
+	});
+	test("an already picked starred skill goes to the end of the skills, keeps its filled star and badge", () => {
+		const rows = slashRows([cmd, sk("a"), sk("b"), sk("c")], new Set(["a"]), ["a", "c"]);
+		expect(ids(rows)).toEqual(["skill:c", "model", "skill:b", "skill:a"]);
+		expect(rows[3]).toMatchObject({ group: "스킬", pinned: true, badge: "선택됨" });
+	});
+	test("a starred name that no longer exists is ignored", () => {
+		expect(ids(slashRows([sk("a")], undefined, ["gone", "a"]))).toEqual(["skill:a"]);
+		expect(starredFirst([{ name: "a" }, { name: "b" }], ["gone", "b"]).map((s) => s.name)).toEqual(["b", "a"]);
+	});
+	test("the entry order matches the row order one to one, and toggling a star keeps the rest stable", () => {
+		const entries = [cmd, sk("a"), sk("b"), sk("c"), { template: { name: "t", description: "" } }];
+		const picked = new Set(["b"]);
+		const before = orderSlashEntries(entries, ["b"], picked);
+		expect(ids(slashRows(before, picked, ["b"]))).toEqual(ids(slashRows(entries, picked, ["b"])));
+		const after = orderSlashEntries(entries, ["c"], picked);
+		expect(ids(slashRows(entries, picked, ["c"]))).toEqual(["skill:c", "model", "skill:a", "skill:b", "prompt:t"]);
+		expect(after.length).toBe(entries.length);
+	});
+	test("a query that names a command exactly keeps the command first; otherwise a star wins index 0", () => {
+		const entries = [{ command: { name: "new", aliases: ["clear"], desc: "n" } }, sk("new-feature"), sk("orchestrate")];
+		expect(ids(slashRows(entries, undefined, ["new-feature"], "new"))[0]).toBe("new");
+		expect(ids(slashRows(entries, undefined, ["new-feature"], "CLEAR"))[0]).toBe("new");
+		expect(ids(slashRows(entries, undefined, ["new-feature"], "ne"))[0]).toBe("skill:new-feature");
+		expect(ids(slashRows(entries, undefined, ["orchestrate"], "orch"))[0]).toBe("skill:orchestrate");
+		expect(ids(slashRows(entries, undefined, ["orchestrate"], ""))[0]).toBe("skill:orchestrate");
+	});
+	test("without stars nothing changes for unpicked skills", () => {
+		expect(ids(slashRows([cmd, sk("a"), sk("b")]))).toEqual(["model", "skill:a", "skill:b"]);
+	});
+});
 
 describe("recommendation menu rows", () => {
 	test("commands, skills, prompt templates and extension commands each get their own heading and text", () => {
@@ -11,7 +54,7 @@ describe("recommendation menu rows", () => {
 		]);
 		expect(rows).toEqual([
 			{ id: "model", text: "/model", args: "[name]", desc: "pick a model", group: "명령" },
-			{ id: "skill:review", text: "/skill:review", desc: "review code", accent: true, group: "스킬" },
+			{ id: "skill:review", text: "/skill:review", desc: "review code", accent: true, group: "스킬", pinned: false, pinKey: "review" },
 			{ id: "prompt:standup", text: "/prompt:standup", desc: "daily note", accent: true, group: "프롬프트 템플릿" },
 			{ id: "snip:fix", text: "/snip:fix", args: "<what>", desc: "fix it",
 				accent: true, group: "Snippets" },

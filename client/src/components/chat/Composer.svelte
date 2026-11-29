@@ -15,7 +15,7 @@
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
 	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
-	import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, PROMPT_PREFIX, slashRows, slashScopeOf } from "../../lib/slash-menu";
+	import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
 	import { baseName, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
@@ -339,9 +339,8 @@
 	const inlineSkills = $derived(new Set(extractSkillNames(text)));
 	const skillMatches = $derived.by(() => {
 		if (slashQuery === null || !slashScope?.skills) return [];
-		const matched = matchSkills(skillList, slashQuery);
-		if (!inlineSkills.size) return matched;
-		return [...matched.filter((k) => !inlineSkills.has(k.name)), ...matched.filter((k) => inlineSkills.has(k.name))];
+		// starred skills go in first, so on equal relevance they keep the order they were starred in
+		return matchSkills(starredFirst(skillList, app.favSkills), slashQuery);
 	});
 	// Built-in prompt templates (`/prompt:name`) follow the skills.
 	let templateList = $state<{ name: string; description: string }[]>([]);
@@ -350,12 +349,17 @@
 	type FamilyEntry = { prefix: string; label: string; name: string; description: string; args?: string };
 	let familyList = $state<FamilyEntry[]>([]);
 	const familyMatches = $derived(slashQuery !== null && slashScope?.startMacros ? matchFamilyEntries(familyList, slashQuery) : []);
-	const slashList = $derived<(SlashCommand | { skill: { name: string; description: string } } | { template: { name: string; description: string } } | { family: FamilyEntry })[]>([
-		...commandList,
-		...skillMatches.map((skill) => ({ skill })),
-		...templateMatches.map((template) => ({ template })),
-		...familyMatches.map((family) => ({ family })),
-	]);
+	type SlashItem = SlashCommand | { skill: { name: string; description: string } } | { template: { name: string; description: string } } | { family: FamilyEntry };
+	// Same order as the menu rows (starred skills on top, picked skills last): row i is always slashList[i].
+	const slashList = $derived.by<SlashItem[]>(() => {
+		const entries = [
+			...commandList.map((command) => ({ command })),
+			...skillMatches.map((skill) => ({ skill })),
+			...templateMatches.map((template) => ({ template })),
+			...familyMatches.map((family) => ({ family })),
+		];
+		return orderSlashEntries(entries, app.favSkills, inlineSkills, slashQuery ?? "").map((e) => ("command" in e ? e.command : e) as SlashItem);
+	});
 	const skillsWanted = $derived((slashQuery !== null && !!slashScope?.skills) || text.includes(`/${SKILL_PREFIX}`));
 	const templatesWanted = $derived((slashQuery !== null && !!slashScope?.startMacros) || /(^|\s)\/prompt:/.test(text));
 	const familiesWanted = $derived((slashQuery !== null && !!slashScope?.startMacros) || /(^|\s)\/[a-z][a-z0-9-]*:/.test(text));
@@ -477,7 +481,7 @@
 					? mentionRows(atMatches)
 					: argSuggestions
 						? optionRows(argSuggestions.options)
-						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it ? it : { command: it })), inlineSkills),
+						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
 		(r) => r.id,
 	));
 
@@ -570,6 +574,14 @@
 		if (!cdTarget || !d) return false;
 		void runSlash(allCommands().find((c) => c.name === "cd")!, `${cdTarget.prefix}${d.name}`);
 		return true;
+	}
+
+	/** Star or unstar a skill from the menu: the menu stays open, the highlight follows the row to its new place. */
+	function pinSkill(name: string) {
+		app.toggleFavSkill(name);
+		const at = menuItems.findIndex((r) => r.pinKey === name);
+		if (at >= 0) slashIndex = at;
+		editor?.focus();
 	}
 
 	function pickRecommendation(index: number, completeOnly = false) {
@@ -992,7 +1004,7 @@
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{/if}
 	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={app.net !== "online"} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined}>
 		{#if slashOpen}
-			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} />
+			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" ? pinSkill : undefined} />
 		{/if}
 		{#if chat?.waiting.length || ((scheduled.length || goal) && app.serverId && pane.id)}
 			<!-- keyed by session: a height pulled in one conversation does not carry over when the pane switches to another.

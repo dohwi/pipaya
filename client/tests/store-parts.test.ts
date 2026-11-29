@@ -440,6 +440,29 @@ describe("server preferences", () => {
 		expect(b.prefs.isFavModel("openai", "gpt")).toBe(false);
 	});
 
+	test("starred skills are kept per server, in starred order, synced and cleared", () => {
+		store.clear();
+		const a = make();
+		a.prefs.load("s1");
+		a.prefs.toggleFavSkill("b");
+		a.prefs.toggleFavSkill("a");
+		expect(a.changed).toEqual(["favSkills", "favSkills"]);
+		expect(a.prefs.favSkills).toEqual(["b", "a"]);
+		expect(a.prefs.isFavSkill("a")).toBe(true);
+		const b = make();
+		b.prefs.load("s1");
+		expect(b.prefs.favSkills).toEqual(["b", "a"]);
+		b.prefs.toggleFavSkill("b");
+		expect(b.prefs.favSkills).toEqual(["a"]);
+		b.prefs.load("s2");
+		expect(b.prefs.favSkills).toEqual([]);
+		const ad = b.prefs.adapters("s1");
+		ad.favSkills!.apply(["x", "x", 5, "y"]);
+		expect(b.prefs.favSkills).toEqual(["x", "y"]);
+		b.prefs.clear();
+		expect(b.prefs.favSkills).toEqual([]);
+	});
+
 	test("only models that still exist are listed, in the order they were starred", () => {
 		store.clear();
 		const { prefs } = make([model("a", "1"), model("b", "2")]);

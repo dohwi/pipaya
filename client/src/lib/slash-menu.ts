@@ -12,11 +12,15 @@ export interface MenuRow {
 	/** Name drawn in the accent colour (skills and extension commands). */
 	accent?: boolean;
 	group?: string;
+	/** A starred skill (filled star; drawn in the top "즐겨찾기" group unless already picked). */
+	pinned?: boolean;
+	/** When set, the row shows a star toggle for this key (the skill name). */
+	pinKey?: string;
 }
 
 /** A built-in command, a skill (`/skill:name`), a prompt template (`/prompt:name`) or a command found by a server extension (`/prefix:name`). */
 export type SlashEntry =
-	| { command: { name: string; args?: string; desc: string } }
+	| { command: { name: string; aliases?: readonly string[]; args?: string; desc: string } }
 	| { skill: { name: string; description: string } }
 	| { template: { name: string; description: string } }
 	| { family: { prefix: string; label: string; name: string; description: string; args?: string } };
@@ -46,17 +50,55 @@ export function optionRows(options: readonly { value: string; desc: string; curr
 	return options.map((o) => ({ id: o.value, text: o.value, desc: o.desc, current: o.current }));
 }
 
-export function slashRows(entries: readonly SlashEntry[], selectedSkills?: ReadonlySet<string>): MenuRow[] {
-	return entries.map((it): MenuRow => {
+/** `skills` with the starred ones first, in the order they were starred (feed this to `matchSkills` so stars break relevance ties). */
+export function starredFirst<T extends { name: string }>(skills: readonly T[], favs: readonly string[]): T[] {
+	const byName = new Map(skills.map((s) => [s.name, s]));
+	const starred = [...new Set(favs)].map((n) => byName.get(n)).filter((s): s is T => !!s);
+	const set = new Set(starred.map((s) => s.name));
+	return [...starred, ...skills.filter((s) => !set.has(s.name))];
+}
+
+/**
+ * Menu order: starred skills not yet picked, then commands, then the other skills (unpicked first, picked last, so a picked
+ * skill never sits at index 0 and blocks Enter), then templates and extension commands. Idempotent; the composer's list and
+ * the rows must share this order so row `i` is always entry `i`.
+ */
+export function orderSlashEntries<E extends SlashEntry>(entries: readonly E[], favs: readonly string[] = [], picked?: ReadonlySet<string>, query = ""): E[] {
+	const fav = new Set(favs);
+	const nameOf = (e: SlashEntry) => ("skill" in e ? e.skill.name : "");
+	const isPicked = (e: E) => !!picked?.has(nameOf(e));
+	const skills = entries.filter((e) => "skill" in e);
+	const pinned = skills.filter((e) => fav.has(nameOf(e)) && !isPicked(e));
+	const rest = skills.filter((e) => !pinned.includes(e));
+	// a query that names a command (or its alias) exactly keeps that command first, so Enter still runs it
+	const q = query.trim().toLowerCase();
+	const commands = entries.filter((e) => "command" in e);
+	const exact = !!q && entries.some((e: SlashEntry) => "command" in e && (e.command.name.toLowerCase() === q || !!e.command.aliases?.some((a) => a.toLowerCase() === q)));
+	return [
+		...(exact ? commands : pinned),
+		...(exact ? pinned : commands),
+		...rest.filter((e) => !isPicked(e)),
+		...rest.filter(isPicked),
+		...entries.filter((e) => !("skill" in e) && !("command" in e)),
+	];
+}
+
+export function slashRows(entries: readonly SlashEntry[], selectedSkills?: ReadonlySet<string>, favSkills: readonly string[] = [], query = ""): MenuRow[] {
+	const fav = new Set(favSkills);
+	return orderSlashEntries(entries, favSkills, selectedSkills, query).map((it): MenuRow => {
 		if ("skill" in it) {
-			const picked = selectedSkills?.has(it.skill.name);
+			const name = it.skill.name;
+			const picked = selectedSkills?.has(name);
+			const starred = fav.has(name);
 			return {
-				id: `skill:${it.skill.name}`,
-				text: slash(`${SKILL_PREFIX}${it.skill.name}`),
+				id: `skill:${name}`,
+				text: slash(`${SKILL_PREFIX}${name}`),
 				desc: it.skill.description,
 				accent: true,
 				...(picked ? { badge: msg("선택됨") } : {}),
-				group: msg("스킬"),
+				group: starred && !picked ? msg("즐겨찾기") : msg("스킬"),
+				pinned: starred,
+				pinKey: name,
 			};
 		}
 		if ("template" in it) return { id: `prompt:${it.template.name}`, text: slash(`${PROMPT_PREFIX}${it.template.name}`), desc: it.template.description, accent: true, group: msg("프롬프트 템플릿") };

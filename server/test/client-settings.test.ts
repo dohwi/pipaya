@@ -86,6 +86,12 @@ describe("client settings (server scoped)", () => {
 		expect((await api("PUT", "/client-settings/favDirs", { value: [1] })).status).toBe(400);
 	});
 
+	test("favorite skills must be a list of strings", async () => {
+		expect((await api("PUT", "/client-settings/favSkills", { value: ["review", "debug"] })).status).toBe(200);
+		expect((await api("PUT", "/client-settings/favSkills", { value: "review" })).status).toBe(400);
+		expect((await api("PUT", "/client-settings/favSkills", { value: [1] })).status).toBe(400);
+	});
+
 	test("the notification policy is checked, because the server acts on it", async () => {
 		expect((await api("PUT", "/client-settings/notificationPolicy", { value: { escalateMinutes: 5 } })).status).toBe(200);
 		for (const value of [{ escalateMinutes: 4 }, { escalateMinutes: "5" }, { escalateMinutes: -1 }, { escalateMinutes: 5, extra: 1 }, [], "5", null]) {
