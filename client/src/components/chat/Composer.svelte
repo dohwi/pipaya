@@ -1083,7 +1083,7 @@
 
 <style>
 	/* Floats in the gap above the box (4px clear of it) so showing or hiding it never moves the chat or the input */
-	.extension-widgets { max-height: min(40dvh, 320px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+	.extension-widgets { max-height: min(calc(var(--dvh) * 0.40), 320px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 	.extension-widgets:not(:empty) { margin-bottom: 8px; }
 	.extension-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 	.wrap {

@@ -213,12 +213,12 @@
 		gap: 8px;
 		margin: 8px 16px;
 		padding: 0 12px;
-		height: 36px;
+		height: var(--control-h-sm);
 		border: 1px solid var(--border);
 		border-radius: var(--radius-control);
 		color: var(--text-faint);
 	}
-	/* the field fills its 36px row: at its natural 24px a tap on the row's edge missed it */
+	/* the field fills its 34px row: at its natural 24px a tap on the row's edge missed it */
 	.sw input {
 		flex: 1;
 		align-self: stretch;

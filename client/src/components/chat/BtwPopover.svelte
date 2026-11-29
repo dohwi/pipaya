@@ -136,7 +136,7 @@
 		box-shadow: var(--shadow-overlay);
 		display: flex;
 		flex-direction: column;
-		max-height: min(48dvh, 420px);
+		max-height: min(calc(var(--dvh) * 0.48), 420px);
 		overflow: hidden;
 	}
 
@@ -203,7 +203,7 @@
 			padding: 0 12px;
 		}
 		.btw-card {
-			max-height: min(56dvh, 380px);
+			max-height: min(calc(var(--dvh) * 0.56), 380px);
 		}
 		.btw-body {
 			padding: 12px;

@@ -107,12 +107,17 @@
 		padding: 0 12px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-control);
-		background: var(--bg-input, transparent);
-		color: inherit;
+		background: var(--bg);
+		color: var(--text);
 		font-size: var(--fs-sm);
 	}
 	input:focus-visible {
 		outline: 2px solid var(--accent);
-		outline-offset: 1px;
+		outline-offset: -1px;
+	}
+	@media (max-width: 640px) {
+		input {
+			font-size: var(--fs-lg); /* prevent iOS Safari auto-zoom on input focus */
+		}
 	}
 </style>

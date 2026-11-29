@@ -35,7 +35,7 @@
 </svelte:boundary>
 
 <style>
-	.crash { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; height: 100dvh; padding: 24px; text-align: center; background: var(--bg); color: var(--text); }
+	.crash { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; height: 100dvh; /* crash boundary: app.css (--dvh) may not have loaded */ padding: 24px; text-align: center; background: var(--bg); color: var(--text); }
 	.crash p { margin: 0; font-size: 16px; }
 	.crash small { max-width: 480px; opacity: 0.7; word-break: break-word; }
 	.row { display: flex; gap: 8px; }

@@ -311,10 +311,9 @@
 		gap: 8px;
 		align-items: center;
 		margin-top: 4px;
-		font-size: 12px;
+		font-size: var(--fs-xs);
 		line-height: 16px;
-		color: var(--muted, inherit);
-		opacity: 0.8;
+		color: var(--text-faint);
 	}
 	.more,
 	.notelink {

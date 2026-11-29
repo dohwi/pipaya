@@ -222,7 +222,7 @@
 <style>
 	.sbmenu {
 		position: fixed;
-		z-index: var(--z-modal-3);
+		z-index: var(--z-modal-3); /* sits above the sidebar drawer (50) and layer 1-2 modals */
 		display: flex;
 		flex-direction: column;
 		gap: 4px;

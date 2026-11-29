@@ -10,25 +10,31 @@
 	 *  safe     add the home-indicator inset below it (a phone sheet whose Modal does not pad it with `safeArea`)
 	 *  compact  the tighter 8 / 16 spacing of a picker stacked over another dialog (its header is `compact` too)
 	 *  wrap     let the buttons wrap onto a second line on a narrow screen instead of squeezing
+	 *  fill     stretch `children` equally across the full footer width (phone action sheets; ignores `start`)
 	 */
 	let {
 		rule = false,
 		safe = false,
 		compact = false,
 		wrap = false,
+		fill = false,
 		above,
 		start,
 		children,
-	}: { rule?: boolean; safe?: boolean; compact?: boolean; wrap?: boolean; above?: Snippet; start?: Snippet; children: Snippet } = $props();
+	}: { rule?: boolean; safe?: boolean; compact?: boolean; wrap?: boolean; fill?: boolean; above?: Snippet; start?: Snippet; children: Snippet } = $props();
 </script>
 
 {#snippet buttons()}
-	{@render start?.()}
-	<span class="grow"></span>
-	{@render children()}
+	{#if fill}
+		{@render children()}
+	{:else}
+		{@render start?.()}
+		<span class="grow"></span>
+		{@render children()}
+	{/if}
 {/snippet}
 
-<footer class="df" class:rule class:safe class:compact class:wrap class:stack={!!above}>
+<footer class="df" class:rule class:safe class:compact class:wrap class:fill class:stack={!!above}>
 	{#if above}
 		{@render above()}
 		<div class="df-row">{@render buttons()}</div>
@@ -69,6 +75,10 @@
 		flex-wrap: wrap;
 	}
 	.grow {
+		flex: 1;
+	}
+	.fill > :global(*),
+	.fill .df-row > :global(*) {
 		flex: 1;
 	}
 </style>

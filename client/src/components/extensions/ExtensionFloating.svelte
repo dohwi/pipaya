@@ -92,7 +92,7 @@
 {#each shown as p (key(p))}
 	{@const b = boxOf(p)}
 	<section class="float sheet" data-part="floating" data-sheet-root="" aria-label={p.title}
-		style:--fx="{b.x}px" style:--fy="{b.y}px" style:--fw="{b.w}px" style:--fh="{b.h}px" style:z-index={30 + Math.max(0, order.indexOf(key(p)))}
+		style:--fx="{b.x}px" style:--fy="{b.y}px" style:--fw="{b.w}px" style:--fh="{b.h}px" style:z-index="calc(var(--z-float) + {Math.min(Math.max(0, order.indexOf(key(p))), 8)})"
 		in:floatIn out:floatOut
 		onpointerdowncapture={() => raise(p)}>
 		<!-- The title bar is a drag handle; its keyboard twin is the arrow keys (named in its label). -->
@@ -131,6 +131,7 @@
 			max-height: calc(var(--dvh) * 0.8);
 			border-bottom: 0;
 			border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+			background: var(--bg-elev);
 			box-shadow: none;
 			padding-bottom: var(--sab);
 		}
