@@ -268,20 +268,9 @@ export class ExtensionHost {
     const srv = this.currentServerId();
     return srv ? `${STORE}${srv}:${id}` : `${STORE}${id}`;
   }
-  /** Read `sdk.storage` for `id`, migrating a pre-upgrade un-scoped key once onto the active server and removing the global key. */
+  /** Read `sdk.storage` for `id`, strictly scoped to the active server (`serverId`). */
   private readExtensionStoreRaw(id: string): string {
-    const target = this.storeKey(id);
-    const cur = localStorage.getItem(target);
-    if (cur !== null) return cur;
-    const legacyKey = STORE + id;
-    const legacy = localStorage.getItem(legacyKey);
-    if (legacy !== null) {
-      if (this.currentServerId()) {
-        try { localStorage.setItem(target, legacy); localStorage.removeItem(legacyKey); } catch { /* best effort */ }
-      }
-      return legacy;
-    }
-    return "{}";
+    return localStorage.getItem(this.storeKey(id)) ?? "{}";
   }
   /** Per-server key for `configuration-background` grant so authorizing on one server does not grant it on another. */
   private grantStorageKey(id: string): string {
@@ -1138,13 +1127,14 @@ export class ExtensionHost {
   closePanel() { this.panelOpen = false; }
   /** The four operations of a configuration transfer. `id` is the extension asking (left out of it); "" for the user. */
   private configIO(id: string): {
-    capture(): ConfigurationDocument; backup(): unknown; apply(document: ConfigurationDocument): void; restore(value: unknown): void;
+    serverId(): string | null; capture(): ConfigurationDocument; backup(): unknown; apply(document: ConfigurationDocument): void; restore(value: unknown): void;
   } {
     const adapter = this.adapter?.configuration;
     if (!adapter) throw new LocalizedError(t("이 클라이언트는 설정 내보내기를 지원하지 않습니다"));
     return {
+      serverId: () => this.currentServerId(),
       capture: () => ({ schemaVersion: 1 as const, ...withoutKeybindings(adapter.capture(), id !== ""), extensions: this.installed.filter(e => e.package.manifest.id !== id).map(e => ({ package: clone(e.package), enabled: e.enabled, settings: publicSettings(e.settings, e.package.manifest.settings ?? []) })) }),
-      backup: () => ({ app: adapter.backup(), entries: clone(this.installed.filter(e => e.package.manifest.id !== id).map(e => ({ package: e.package, enabled: e.enabled, settings: e.settings, configured: e.configured }))), unreadable: clone(this.unreadable) }),
+      backup: () => ({ serverId: this.currentServerId(), app: adapter.backup(), entries: clone(this.installed.filter(e => e.package.manifest.id !== id).map(e => ({ package: e.package, enabled: e.enabled, settings: e.settings, configured: e.configured }))), unreadable: clone(this.unreadable) }),
       apply: document => {
         const newCount = document.extensions.filter(e => !this.installed.some(old => old.package.manifest.id === e.package.manifest.id) && !this.unreadable.some(old => old.id === e.package.manifest.id)).length;
         if (this.installed.length + this.unreadable.length + newCount > MAX_ENTRIES) throw new LocalizedError(t("확장 최대 50개 한도를 초과합니다"));
@@ -1164,6 +1154,7 @@ export class ExtensionHost {
       },
       restore: value => {
         const raw = object(value);
+        if (Object.hasOwn(raw, "serverId") && raw.serverId !== this.currentServerId()) throw new LocalizedError(t("잘못된 로컬 백업"));
         if (!Array.isArray(raw.entries) || !Array.isArray(raw.unreadable)) throw new LocalizedError(t("잘못된 로컬 백업"));
         const entries = raw.entries.map(item => { const e = object(item); return { package: parsePackage(e.package), enabled: false, state: "disabled" as const, settings: clone(object(e.settings)), configured: e.configured !== false }; });
         const kept = this.installed.filter(e => e.package.manifest.id === id);
@@ -1195,25 +1186,7 @@ export class ExtensionHost {
     this.configurations.set(id, client); return client;
   }
   private grantKey(id: string): string { return sha256(canonical({ serverId: this.currentServerId(), package: this.find(id).package, settings: this.effectiveSettings(id) })); }
-  private granted(id: string): boolean {
-    const key = this.grantStorageKey(id);
-    const expected = this.grantKey(id);
-    const cur = localStorage.getItem(key);
-    if (cur !== null) return cur === expected;
-    if (this.currentServerId()) {
-      const legacyKey = CONFIGURATION_GRANT + id;
-      const legacy = localStorage.getItem(legacyKey);
-      if (legacy !== null) {
-        const legacyExpected = sha256(canonical({ package: this.find(id).package, settings: this.effectiveSettings(id) }));
-        localStorage.removeItem(legacyKey);
-        if (legacy === legacyExpected) {
-          try { localStorage.setItem(key, expected); } catch { /* best effort */ }
-          return true;
-        }
-      }
-    }
-    return false;
-  }
+  private granted(id: string): boolean { return localStorage.getItem(this.grantStorageKey(id)) === this.grantKey(id); }
   private requireGrant(id: string) { this.require(id, "configuration-background"); if (!this.granted(id)) throw new LocalizedError(t("자동 설정 접근 승인이 필요합니다")); }
   /** Settings-only background apply; new code/activation always needs explicit consent. */
   private applyBackground(id: string, input: unknown, expected: unknown) {
@@ -1767,8 +1740,8 @@ export class ExtensionHost {
       case "messages.setHeader": {
         this.require(id, "messages");
         const source = string(args[0], 200);
-        // Reject nested quantifiers / backreferences that can trigger catastrophic backtracking on message lines.
-        if (/(\([^)]*[+*?][^)]*\))[+*?{]|\\[1-9]/.test(source)) throw new LocalizedError(t("잘못된 패턴"));
+        // Reject backreferences, lookarounds, and quantified groups (`(...)+`, `(...)*`, `(...)?`, `(...){...}`) so matching stays linear on the UI thread.
+        if (/\\[1-9]|\(\?[=!<]|\((?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{)/.test(source)) throw new LocalizedError(t("잘못된 패턴"));
         let first: RegExp;
         try { first = new RegExp(source); } catch { throw new LocalizedError(t("잘못된 패턴")); }
         this.headerRules = [...this.headerRules.filter(x => x.owner !== id), { owner: id, first }]; return;

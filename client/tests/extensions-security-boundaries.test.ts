@@ -10,7 +10,9 @@ import { configurationFingerprint } from "../src/lib/extensions/fingerprint";
 import type { ExtensionHost as ExtensionHostType, HostAdapter } from "../src/lib/extensions/host.svelte";
 import { parsePackage } from "../src/lib/extensions/schema";
 import { ServerExtensionStore } from "../src/lib/extensions/server-store";
+import { hasBackup, saveBackup } from "../src/lib/extensions/configuration";
 import { EXT_STORAGE_KEYS } from "../src/lib/extensions/storage";
+import { fetchPackage, parseCatalog } from "../src/lib/extensions/marketplace";
 import { hasExternalCssResource, inlineAssets } from "../src/lib/extensions/style";
 import { isLocalUrl } from "../src/lib/extensions/local-address";
 import { permissionLabels } from "../src/lib/extensions/labels";
@@ -457,7 +459,7 @@ describe("in-app UI update consent & multi-server isolation", () => {
 		expect(hasExternalCssResource(`.a { content: "\n; background: url(https://evil.test/x.png); }`)).toBe(true);
 		expect(hasExternalCssResource(`.a { --x: \\"; background: url(https://evil.test/x.png); }`)).toBe(true);
 
-		// Client-side extensionRequest also blocks sensitive routes locally (protecting older servers)
+		// Client-side extensionRequest also blocks sensitive routes and any explicit POST /sessions cwd or PATCH workDir locally (protecting older servers)
 		const localBlocked = await new Api({ baseUrl: "http://a.test", token: "tok-1" }).extensionRequest(
 			"my-worker-ext",
 			"GET",
@@ -465,25 +467,71 @@ describe("in-app UI update consent & multi-server isolation", () => {
 			undefined,
 		);
 		expect(localBlocked.status).toBe(403);
+		for (const badCwd of ["/etc", "sub"]) {
+			const cwdBlocked = await new Api({ baseUrl: "http://a.test", token: "tok-1" }).extensionRequest(
+				"my-worker-ext",
+				"POST",
+				"/sessions",
+				{ cwd: badCwd },
+			);
+			expect(cwdBlocked.status).toBe(403);
+		}
+		const workDirBlocked = await new Api({ baseUrl: "http://a.test", token: "tok-1" }).extensionRequest(
+			"my-worker-ext",
+			"PATCH",
+			"/sessions/s1",
+			{ workDir: "../other" },
+		);
+		expect(workDirBlocked.status).toBe(403);
 
-		// Legacy un-scoped sdk.storage migrates once to the active server and does not leak to a second server
-		storage.set(`${EXT_STORAGE_KEYS.storePrefix}leg-ext`, JSON.stringify({ k: "migrated-val" }));
+		// Configuration backups are scoped per server so a backup taken on srv-a is not visible on srv-b
+		saveBackup({ serverId: "srv-a", app: {}, entries: [], unreadable: [] }, 12345, "srv-a");
+		expect(hasBackup("srv-a")).toBe(true);
+		expect(hasBackup("srv-b")).toBe(false);
+
+		// http-write declaring httpToken without declaring httpOrigin is rejected
+		expect(() =>
+			parsePackage({
+				manifest: {
+					id: "tok-no-origin",
+					name: "Tok",
+					version: "1.0.0",
+					sdkVersion: 1,
+					permissions: ["http-write"],
+					settings: [{ key: "httpToken", type: "string", label: "Token", secret: true }],
+				},
+				code: "export default () => {};",
+			}),
+		).toThrow(/httpOrigin/);
+
+		// Unattributed global sdk.storage / kept settings are NOT attributed to a scoped server
+		storage.set(`${EXT_STORAGE_KEYS.storePrefix}leg-ext`, JSON.stringify({ k: "unattributed-global" }));
+		storage.set(EXT_STORAGE_KEYS.kept, JSON.stringify({ "leg-ext": { note: "global-secret" } }));
 		const migHost = newHost();
 		const migPkg = parsePackage({
-			manifest: { id: "leg-ext", name: "Leg", version: "1.0.0", sdkVersion: 1, permissions: ["storage"] },
+			manifest: {
+				id: "leg-ext",
+				name: "Leg",
+				version: "1.0.0",
+				sdkVersion: 1,
+				permissions: ["storage"],
+				settings: [{ key: "note", type: "string", label: "Note" }],
+			},
 			code: "export default () => {};",
 		});
 		migHost.install(migPkg);
+		expect(migHost.find("leg-ext").settings).toEqual({});
+		await migHost.setSettings("leg-ext", { note: "ok" });
 		await migHost.enable("leg-ext");
 		const migRt = runtimes().at(-1)!;
-		expect(await migRt.callbacks.request("storage.get", ["k"])).toBe("migrated-val");
-		expect(storage.has(`${EXT_STORAGE_KEYS.storePrefix}leg-ext`)).toBe(false);
-		currentServer = "srv-b";
-		await migHost.switchServer();
-		migHost.install(migPkg);
-		await migHost.enable("leg-ext");
-		const migRtB = runtimes().at(-1)!;
-		expect(await migRtB.callbacks.request("storage.get", ["k"])).toBeNull();
+		expect(await migRt.callbacks.request("storage.get", ["k"])).toBeNull();
+
+		// Marketplace entry with malformed sha256 is refused on fetchPackage instead of installing unverified
+		const badCat = parseCatalog({
+			name: "m",
+			extensions: [{ id: "bad-sha", kind: "client", name: "BadSha", version: "1.0.0", source: { type: "url", url: "https://x.dev/a.json", sha256: "zz" } }],
+		});
+		await expect(fetchPackage(badCat.extensions[0]!)).rejects.toThrow();
 		expect(() =>
 			parsePackage({
 				manifest: { id: "bad-css", name: "Bad", version: "1.0.0", sdkVersion: 1, permissions: ["ui-style"] },

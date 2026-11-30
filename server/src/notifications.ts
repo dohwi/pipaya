@@ -124,7 +124,7 @@ export class NotificationService {
   canManageDevice(id: string, callerToken: string | null): boolean {
     if (callerToken === null) return true;
     const owner = this.storedOwner(id);
-    return owner === undefined || owner === null || owner === callerToken;
+    return owner === undefined || owner === callerToken;
   }
   heartbeat(id: string, presence: DevicePresence, registration?: PushRegistration | null, ownerToken: string | null = null) {
     const ownerTag = ownerToken ?? ADMIN_OWNER;
@@ -135,6 +135,9 @@ export class NotificationService {
     if (presence.platform === "desktop" || presence.platform === "web") {
       this.presence.set(id, { ...presence, ...this.known(id, presence), at: this.now(), ownerToken: ownerTag });
       return; // Browser refreshes must not exhaust the durable mobile registration limit.
+    }
+    if (this.storedOwner(id) === null) {
+      this.db.query("UPDATE notification_devices SET token = NULL WHERE id = ? AND owner_token IS NULL").run(id);
     }
     const count = (this.db.query("SELECT COUNT(*) AS n FROM notification_devices").get() as { n: number }).n;
     if (count >= 100 && !this.db.query("SELECT id FROM notification_devices WHERE id = ?").get(id)) throw new Error("device limit reached");

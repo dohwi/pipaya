@@ -94,8 +94,8 @@
 			extensions.importConfiguration(doc);
 			const summary = planSummary(plan).join(" · ") || t("변경 사항이 없습니다.");
 			loaded = null;
-			savedAt = backupSavedAt();
-			canRestore = hasBackup();
+			savedAt = backupSavedAt(app.serverId);
+			canRestore = hasBackup(app.serverId);
 			app.toast(`${t("가져왔습니다.")} ${summary}`, "ok");
 		} catch (e) {
 			app.toast(errorText(e, t("가져오지 못했습니다")), "error");
@@ -103,8 +103,13 @@
 	}
 
 	/* ---------- restore ---------- */
-	let canRestore = $state(hasBackup());
-	let savedAt = $state(backupSavedAt());
+	let canRestore = $state(hasBackup(app.serverId));
+	let savedAt = $state(backupSavedAt(app.serverId));
+	$effect(() => {
+		const sid = app.serverId;
+		canRestore = hasBackup(sid);
+		savedAt = backupSavedAt(sid);
+	});
 	let confirmingRestore = $state(false);
 	function restore() {
 		try {

@@ -25,6 +25,7 @@
 	let {
 		ext,
 		settings,
+		configuredSecrets,
 		page,
 		api = null,
 		onsavepartial,
@@ -53,6 +54,8 @@
 		serverId?: string | null;
 		/** Saved settings of this extension (`GET /extensions/settings`, by `settingsId`) */
 		settings: Record<string, unknown> | undefined;
+		/** Secret keys currently holding a non-empty value on the server (so required secrets stay valid without re-entry) */
+		configuredSecrets?: readonly string[];
 		/** The page the extension shows (`pi.ui.setPanel`) as the server holds it now; unset when it has none */
 		page?: unknown;
 		/** The connection of the server this page belongs to, to fetch the extension's own components from */
@@ -115,6 +118,11 @@
 		}
 		return out;
 	});
+	const effectiveConfiguredSecrets = $derived.by(() => {
+		if (configuredSecrets) return configuredSecrets;
+		const raw = settings ?? {};
+		return (form.fields ?? []).filter((f) => f.secret && typeof raw[f.key] === "string" && raw[f.key] !== "").map((f) => f.key);
+	});
 	$effect(() => { const server = uiServer, name = ext.name, value = projectedSettings; if (server) untrack(() => ownPageUis.setSettings(server, name, value)); });
 	const pageProps = $derived({
 		id: ext.settingsId, extension: ext.name, serverId: serverId ?? app.serverId, settings: projectedSettings, fields: form.fields ?? [],
@@ -139,7 +147,7 @@
 {#snippet settingsSection()}
 	<ExtensionPart part="extension.settings" {owners} props={pageProps}>
 		{#if form.fields}
-			<SettingsForm id={ext.settingsId} fields={form.fields} value={settings ?? {}} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
+			<SettingsForm id={ext.settingsId} fields={form.fields} value={projectedSettings} configuredSecrets={effectiveConfiguredSecrets} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
 		{:else if form.problem}
 			<Notice tone="warn" size="sm" raised role="status">{form.problem}</Notice>
 		{:else}

@@ -96,13 +96,28 @@
 		const api = srvApi;
 		if (!api) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
 		const saved = await api.saveExtensionSettings(ext.settingsId, settings, undefined, undefined, undefined, keys);
-		serverSettings[ext.settingsId] = { value: saved.value, updatedAt: saved.updatedAt };
+		serverSettings[ext.settingsId] = {
+			value: saved.value,
+			updatedAt: saved.updatedAt,
+			...(saved.configuredSecrets ? { configuredSecrets: saved.configuredSecrets } : {}),
+		};
 	}
-	function saveServerSettings(ext: ServerExt, settings: Record<string, unknown>) {
+	function saveServerSettings(ext: ServerExt, next: Record<string, unknown>) {
 		void run(srvKey(ext.name), async () => {
 			const fields = serverFields(ext).fields;
+			const raw = serverSettings[ext.settingsId]?.value ?? {};
+			let keys = formKeys(fields) ?? Object.keys(next);
+			if (fields) {
+				const configured = serverSettings[ext.settingsId]?.configuredSecrets;
+				const untouchedSecrets = new Set(
+					fields
+						.filter((f) => f.secret && (!Object.hasOwn(next, f.key) || next[f.key] === "") && (configured?.includes(f.key) || (typeof raw[f.key] === "string" && raw[f.key] !== "")))
+						.map((f) => f.key),
+				);
+				if (untouchedSecrets.size) keys = keys.filter((k) => !untouchedSecrets.has(k));
+			}
 			// The JSON editor may carry keys of the form's read-only fields; only the form's own keys are written.
-			await putServerSettings(ext, settings, formKeys(fields) ?? Object.keys(settings));
+			await putServerSettings(ext, next, keys);
 			app.toast(t("설정을 저장했습니다."), "ok");
 		});
 	}
@@ -529,6 +544,7 @@
 			ext={openServer}
 			{serverId}
 			settings={serverSettings[openServer.settingsId]?.value}
+			configuredSecrets={serverSettings[openServer.settingsId]?.configuredSecrets}
 			page={pageOf(openServer)}
 			api={srvApi}
 			onsavepartial={(partial) => saveServerPartial(openServer, partial)}

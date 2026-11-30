@@ -73,17 +73,7 @@ export function readKeptSettingsMap(
   const out = new Map<string, Record<string, unknown>>();
   const key = serverId ? `${EXT_STORAGE_KEYS.kept}.${serverId}` : EXT_STORAGE_KEYS.kept;
   try {
-    let raw = storage.getItem(key);
-    // One-time legacy migration: claim pre-upgrade un-scoped `kept` onto the active server and delete the global key.
-    if (raw === null && serverId) {
-      const legacy = storage.getItem(EXT_STORAGE_KEYS.kept);
-      if (legacy !== null) {
-        storage.setItem(key, legacy);
-        storage.removeItem(EXT_STORAGE_KEYS.kept);
-        raw = legacy;
-      }
-    }
-    const stored: unknown = JSON.parse(raw ?? "{}");
+    const stored: unknown = JSON.parse(storage.getItem(key) ?? "{}");
     if (!isPlainRecord(stored)) return out;
     for (const [id, value] of Object.entries(stored)) {
       if (isPlainRecord(value)) out.set(id, value);

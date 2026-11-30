@@ -72,6 +72,7 @@ export interface ExtensionHostOptions {
 	settings?: {
 		get(id: string): Record<string, unknown> | undefined;
 		save(id: string, value: unknown, at?: number, now?: number, opts?: { by?: "extension" }): { value: Record<string, unknown>; updatedAt: number; applied: boolean };
+		writeServerMeta?(id: string, fields?: readonly { key: string; secret?: boolean; readonly?: boolean }[]): void;
 	};
 }
 
@@ -583,6 +584,14 @@ export class ExtensionHost {
 			const ext = this.blank(name, entry);
 			Object.assign(ext, meta);
 			this.loaded.push(ext);
+			if (this.opts.settings?.writeServerMeta) {
+				if (Array.isArray(ext.settings)) {
+					const fields = this.serverSettingsSchema(ext.settingsId);
+					if (fields) this.opts.settings.writeServerMeta(ext.settingsId, fields);
+				} else if (this.opts.settings.get(ext.settingsId) !== undefined) {
+					this.opts.settings.writeServerMeta(ext.settingsId);
+				}
+			}
 			try {
 				const mod = await import(`${entry}?v=${v}`);
 				const factory: ExtensionFactory | undefined = typeof mod.default === "function" ? mod.default : undefined;
@@ -694,7 +703,9 @@ export class ExtensionHost {
 					id,
 					get: () => store().get(id) ?? {},
 					set: (value) => {
-						const saved = store().save(id, value, undefined, undefined, { by: "extension" });
+						const s = store();
+						s.writeServerMeta?.(id, this.serverSettingsSchema(id));
+						const saved = s.save(id, value, undefined, undefined, { by: "extension" });
 						if (saved.applied) this.opts.bus.publish(null, "extension_settings_updated", { id, action: "saved", updatedAt: saved.updatedAt });
 						return saved.value;
 					},
@@ -1101,30 +1112,23 @@ export class ExtensionHost {
 			const entries = Object.entries(values as Record<string, unknown>);
 			if (entries.length > 50) throw new Error("event.values: at most 50 fields");
 			const declaredFields = collectFormFields(node as ExtensionPanelNode);
-			const strictFieldList = Array.isArray(node.fields);
 			const clean: Record<string, string | boolean> = {};
 			for (const [k, v] of entries) {
 				if (!PANEL_ID.test(k) || k === "__proto__" || k === "constructor" || k === "prototype") {
 					throw new Error(`event.values: invalid field id ${k}`);
 				}
 				const declared = declaredFields.get(k);
-				if (declared) {
-					if (declared.disabled) throw new Error(`event.values: field ${k} is disabled`);
-					if (declared.node.type === "checkbox") {
-						if (typeof v !== "boolean") throw new Error(`event.values.${k}: checkbox expects a boolean`);
-					} else {
-						if (typeof v !== "string") throw new Error(`event.values.${k}: field expects a string`);
-						if (declared.node.type === "select" && Array.isArray(declared.node.options)) {
-							const opts = (declared.node.options as Record<string, unknown>[]).map((o) => o?.value).filter((x): x is string => typeof x === "string");
-							if (opts.length && !opts.includes(v)) throw new Error(`event.values.${k}: not one of the select options`);
-						}
-					}
+				if (!declared) throw new Error(`event.values: unknown field ${k}`);
+				if (declared.disabled) throw new Error(`event.values: field ${k} is disabled`);
+				if (declared.node.type === "checkbox") {
+					if (typeof v !== "boolean") throw new Error(`event.values.${k}: checkbox expects a boolean`);
 				} else {
-					const nonField = findPanelTarget(node as ExtensionPanelNode, k);
-					if (nonField) throw new Error(`event.values: target ${k} is not a field`);
-					if (strictFieldList) throw new Error(`event.values: unknown field ${k}`);
+					if (typeof v !== "string") throw new Error(`event.values.${k}: field expects a string`);
+					if (declared.node.type === "select" && Array.isArray(declared.node.options)) {
+						const opts = (declared.node.options as Record<string, unknown>[]).map((o) => o?.value).filter((x): x is string => typeof x === "string");
+						if (opts.length && !opts.includes(v)) throw new Error(`event.values.${k}: not one of the select options`);
+					}
 				}
-				if (typeof v !== "string" && typeof v !== "boolean") throw new Error("event.values: expected an object of strings and booleans");
 				if (typeof v === "string" && v.length > 16_000) throw new Error(`event.values.${k}: exceeds 16000 characters`);
 				Object.defineProperty(clean, k, { value: v, enumerable: true, writable: true, configurable: true });
 			}

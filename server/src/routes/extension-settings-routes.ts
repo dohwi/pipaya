@@ -10,6 +10,7 @@ const SettingsObject = Type.Record(Type.String(), Type.Unknown(), { description:
 const Stored = Type.Object({
 	value: SettingsObject,
 	updatedAt: Type.Integer({ description: "Unix ms of the write that produced this value" }),
+	configuredSecrets: Type.Optional(Type.Array(Type.String(), { description: "Declared secret keys that currently hold a non-empty value on the server" })),
 });
 const AllSettings = Type.Object({ settings: Type.Record(Type.String(), Stored, { description: "Settings keyed by extension id" }) });
 const SaveBody = Type.Object({
@@ -22,6 +23,7 @@ const SaveResult = Type.Object({
 	value: SettingsObject,
 	updatedAt: Type.Integer(),
 	applied: Type.Boolean({ description: "false when a newer value was already stored; the caller should adopt the returned one" }),
+	configuredSecrets: Type.Optional(Type.Array(Type.String())),
 });
 
 /** Generic per-extension settings store shared by every client of this server. */
@@ -30,19 +32,40 @@ export interface ServerSettingsCatalog {
 	hasServerSettingsOwner(id: string): boolean;
 }
 
-function projectServerStored(
+function resolveServerInfo(
 	id: string,
-	stored: { value: Record<string, unknown>; updatedAt: number },
+	store: ExtensionSettings,
 	catalog?: ServerSettingsCatalog,
-): { value: Record<string, unknown>; updatedAt: number } {
-	const schema = catalog?.serverSettingsSchema(id);
+): { serverOwned: boolean; schema?: { key: string; secret?: boolean; readonly?: boolean }[] } {
+	const meta = store.readServerMeta(id);
+	const schema = catalog?.serverSettingsSchema(id) ?? meta?.fields;
+	const serverOwned = schema !== undefined || Boolean(meta?.serverOwned) || Boolean(catalog?.hasServerSettingsOwner(id));
+	return { serverOwned, ...(schema !== undefined ? { schema } : {}) };
+}
+
+function projectServerStored(
+	stored: { value: Record<string, unknown>; updatedAt: number },
+	schema?: { key: string; secret?: boolean; readonly?: boolean }[],
+): { value: Record<string, unknown>; updatedAt: number; configuredSecrets?: string[] } {
 	if (!schema) return stored;
 	const projected: Record<string, unknown> = {};
+	const configuredSecrets: string[] = [];
 	for (const field of schema) {
 		if (!Object.hasOwn(stored.value, field.key)) continue;
-		projected[field.key] = field.secret ? "" : stored.value[field.key];
+		if (field.secret) {
+			if (typeof stored.value[field.key] === "string" && stored.value[field.key] !== "") {
+				configuredSecrets.push(field.key);
+			}
+			projected[field.key] = "";
+		} else {
+			projected[field.key] = stored.value[field.key];
+		}
 	}
-	return { value: projected, updatedAt: stored.updatedAt };
+	return {
+		value: projected,
+		updatedAt: stored.updatedAt,
+		...(configuredSecrets.length ? { configuredSecrets } : {}),
+	};
 }
 
 export function registerExtensionSettingsRoutes(
@@ -59,28 +82,39 @@ export function registerExtensionSettingsRoutes(
 		handler: async (req) => {
 			const raw = store.listStored();
 			if (isInternalCall(req.raw) || !catalog) return { settings: raw };
-			const settings: Record<string, { value: Record<string, unknown>; updatedAt: number }> = {};
+			const isDevice = deviceOf(req.raw) !== null;
+			const settings: Record<string, { value: Record<string, unknown>; updatedAt: number; configuredSecrets?: string[] }> = {};
 			for (const [id, item] of Object.entries(raw)) {
-				settings[id] = projectServerStored(id, item, catalog);
+				const info = resolveServerInfo(id, store, catalog);
+				if (!info.schema && info.serverOwned && isDevice) continue;
+				settings[id] = projectServerStored(item, info.schema);
 			}
 			return { settings };
 		},
 	});
 	app.get("/extensions/:id/settings", {
-		schema: { params: IdParams, response: { 200: Stored, ...errors(400, 401, 404) } },
+		schema: { params: IdParams, response: { 200: Stored, ...errors(400, 401, 403, 404) } },
 		handler: async (req) => {
 			const stored = store.getStored(req.params.id);
 			if (!stored) throw notFound("settings");
 			if (isInternalCall(req.raw) || !catalog) return stored;
-			return projectServerStored(req.params.id, stored, catalog);
+			const info = resolveServerInfo(req.params.id, store, catalog);
+			if (!info.schema && info.serverOwned && deviceOf(req.raw) !== null) {
+				throw new HttpError(403, "admin_only", "server extension settings require the admin token");
+			}
+			return projectServerStored(stored, info.schema);
 		},
 	});
 	app.put("/extensions/:id/settings", {
-		schema: { params: IdParams, body: SaveBody, response: { 200: SaveResult, ...errors(400, 401, 409, 413) } },
+		schema: { params: IdParams, body: SaveBody, response: { 200: SaveResult, ...errors(400, 401, 403, 409, 413) } },
 		handler: async (req) => {
 			const id = req.params.id;
 			const internal = isInternalCall(req.raw);
-			const schema = !internal ? catalog?.serverSettingsSchema(id) : undefined;
+			const info = !internal ? resolveServerInfo(id, store, catalog) : { serverOwned: false };
+			if (!internal && deviceOf(req.raw) !== null && info.serverOwned) {
+				throw new HttpError(403, "admin_only", "server extension settings require the admin token");
+			}
+			const schema = info.schema;
 			let incoming: Record<string, unknown> = req.body.settings;
 			let keys: readonly string[] | undefined = req.body.keys;
 			if (schema) {
@@ -106,14 +140,14 @@ export function registerExtensionSettingsRoutes(
 			const res = store.save(id, incoming, req.body.at, undefined, { keys });
 			if (res.applied) bus.publish(null, "extension_settings_updated", { id, action: "saved", updatedAt: res.updatedAt, origin: req.body.origin });
 			if (internal || !catalog) return res;
-			const projected = projectServerStored(id, { value: res.value, updatedAt: res.updatedAt }, catalog);
+			const projected = projectServerStored({ value: res.value, updatedAt: res.updatedAt }, schema);
 			return { ...projected, applied: res.applied };
 		},
 	});
 	app.delete("/extensions/:id", {
 		schema: { params: IdParams, response: { 200: Ok, ...errors(400, 401, 403) } },
 		handler: async (req) => {
-			if (!isInternalCall(req.raw) && deviceOf(req.raw) !== null && catalog?.hasServerSettingsOwner(req.params.id)) {
+			if (!isInternalCall(req.raw) && deviceOf(req.raw) !== null && resolveServerInfo(req.params.id, store, catalog).serverOwned) {
 				throw new HttpError(403, "admin_only", "server extension settings can only be deleted with the admin token");
 			}
 			store.delete(req.params.id);

@@ -53,19 +53,41 @@ export function removeInstalled(id: string, extensionsDir: string, keepSettings:
 	if (!/^[\w.-]+$/.test(id) || id.startsWith(".")) throw new Error("invalid extension name");
 	if (existsSync(extensionsDir) && lstatSync(extensionsDir).isSymbolicLink()) throw new Error("extensions directory must not be a symlink");
 	const dir = join(extensionsDir, id);
+	const hadSiblingCode = [".ts", ".js", ".mjs"].some((ext) => existsSync(join(extensionsDir, id + ext)));
 	let found = false;
 	if (existsSync(dir)) {
 		found = true;
 		const dirStat = lstatSync(dir);
 		const settings = join(dir, "settings.json");
 		const stamp = join(dir, "settings.at");
+		const serverMeta = join(dir, "settings.server.json");
 		const kept = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(settings) : undefined;
 		const keptStamp = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(stamp) : undefined;
+		let keptMeta = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(serverMeta) : undefined;
+		if (keepSettings && kept && !keptMeta && !dirStat.isSymbolicLink()) {
+			const pkgBuf = readPlainIfSafe(join(dir, "package.json"));
+			const hadDirCode = Boolean(pkgBuf) || ["index.ts", "index.js", "index.mjs"].some((f) => existsSync(join(dir, f)));
+			if (pkgBuf) {
+				try {
+					const json = JSON.parse(pkgBuf.toString("utf8"));
+					if (Array.isArray(json?.pipaya?.settings)) {
+						const fields = json.pipaya.settings
+							.filter((f: unknown): f is Record<string, unknown> => Boolean(f && typeof f === "object" && !Array.isArray(f) && typeof (f as Record<string, unknown>).key === "string"))
+							.map((f: Record<string, unknown>) => ({ key: f.key as string, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) }));
+						keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, fields }), "utf8");
+					}
+				} catch { /* ignore malformed package.json */ }
+			}
+			if (!keptMeta && (hadDirCode || hadSiblingCode)) {
+				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true }), "utf8");
+			}
+		}
 		rmSync(dir, { recursive: true, force: true });
 		if (kept) {
 			mkdirSync(dir, { recursive: true, mode: 0o700 });
 			writeFileSync(settings, kept, { mode: 0o600 });
 			if (keptStamp) writeFileSync(stamp, keptStamp, { mode: 0o600 });
+			if (keptMeta) writeFileSync(serverMeta, keptMeta, { mode: 0o600 });
 		}
 	}
 	for (const ext of [".ts", ".js", ".mjs"]) {
@@ -75,7 +97,7 @@ export function removeInstalled(id: string, extensionsDir: string, keepSettings:
 	return found;
 }
 
-const SKIPPED_INSTALL_ENTRIES = new Set([".git", "node_modules", "tests", "settings.json", "settings.at"]);
+const SKIPPED_INSTALL_ENTRIES = new Set([".git", "node_modules", "tests", "settings.json", "settings.at", "settings.server.json"]);
 
 /** Refuse symlinks anywhere in the copied tree so an archive cannot point files outside the extension folder. */
 export function assertNoSymlinks(root: string): void {
@@ -137,10 +159,10 @@ export async function installFromGit(id: string, src: GitSource, extensionsDir: 
 				throw new Error("extensions directory must not be a symlink");
 			}
 			mkdirSync(extensionsDir, { recursive: true });
-			cpSync(from, staging, { recursive: true, filter: (f) => !/(^|[/\\])(\.git|node_modules|tests|settings\.json|settings\.at)([/\\]|$)/.test(f.slice(from.length)) });
+			cpSync(from, staging, { recursive: true, filter: (f) => !/(^|[/\\])(\.git|node_modules|tests|settings\.json|settings\.at|settings\.server\.json)([/\\]|$)/.test(f.slice(from.length)) });
 			// The shared settings of this id live in the same folder (extension-settings.ts): an update keeps them and their timestamp.
 			if (existsSync(to) && !lstatSync(to).isSymbolicLink()) {
-				for (const name of ["settings.json", "settings.at"]) {
+				for (const name of ["settings.json", "settings.at", "settings.server.json"]) {
 					const existing = join(to, name);
 					if (existsSync(existing) && !lstatSync(existing).isSymbolicLink() && lstatSync(existing).isFile()) {
 						cpSync(existing, join(staging, name));

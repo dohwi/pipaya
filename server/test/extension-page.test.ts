@@ -32,7 +32,7 @@ const call = async (method: any, url: string, payload?: unknown) => {
 };
 const method = async (name: string, params: unknown = {}) => (await call("POST", `/server-extensions/page/methods/${name}`, params)).json?.result;
 const listed = async (name: string) => (await call("GET", "/server-extensions")).json.extensions.find((e: any) => e.name === name);
-const button = (extra: object = {}) => ({ type: "stack", id: "root", children: [{ type: "button", id: "go", label: "Go" }, { type: "form", id: "f", submitLabel: "Save", children: [{ type: "input", id: "name", label: "Name" }] }, ...[extra].filter((x) => Object.keys(x).length)] });
+const button = (extra: object = {}) => ({ type: "stack", id: "root", children: [{ type: "button", id: "go", label: "Go" }, { type: "form", id: "f", submitLabel: "Save", children: [{ type: "input", id: "name", label: "Name" }, { type: "checkbox", id: "on", label: "On" }] }, ...[extra].filter((x) => Object.keys(x).length)] });
 
 beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "pipaya-ext-page-"));

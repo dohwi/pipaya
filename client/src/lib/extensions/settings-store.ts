@@ -15,6 +15,7 @@ import type { SettingField } from "./schema";
 export interface StoredExtensionSettings {
 	value: Record<string, unknown>;
 	updatedAt: number;
+	configuredSecrets?: string[];
 }
 export interface ExtensionSaveResult extends StoredExtensionSettings {
 	/** false when a newer value was already stored; the caller should adopt the returned one */
@@ -43,18 +44,19 @@ export function adoptServerValue(
 	const { local } = splitSettings(current, fields);
 	const next = mergeSettings(stored, local);
 	let carried = false;
-	const hasOriginField = Boolean(fields?.some((f) => f.key === "httpOrigin"));
-	const normOrigin = (v: unknown): string | null => {
+	const validOrigin = (v: unknown): string | null => {
 		if (typeof v !== "string" || !v.trim()) return null;
-		try { return httpOrigin(v); } catch { return v.trim(); }
+		try { return httpOrigin(v); } catch { return null; }
 	};
-	const storedOrigin = hasOriginField ? normOrigin(stored.httpOrigin) : null;
-	const currentOrigin = hasOriginField ? normOrigin(current.httpOrigin) : null;
-	const originChanged = hasOriginField && storedOrigin !== currentOrigin;
+	const sameValidOrigin = (() => {
+		const s = validOrigin(stored.httpOrigin);
+		const c = validOrigin(current.httpOrigin);
+		return Boolean(s && c && s === c);
+	})();
 	for (const field of fields ?? []) {
 		const value = current[field.key];
 		if (!wasDeviceOnly(field) || Object.hasOwn(stored, field.key) || value === undefined || value === "") continue;
-		if (field.key === "httpToken" && originChanged) continue;
+		if (field.key === "httpToken" && !sameValidOrigin) continue;
 		next[field.key] = value;
 		carried = true;
 	}

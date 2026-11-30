@@ -590,7 +590,12 @@ export function parsePackage(input: unknown): ExtensionPackage {
 	if (Object.hasOwn(manifest, "settings")) {
 		const keys = new Map<string, SettingField>();
 		result.manifest.settings = array(manifest.settings, "manifest.settings", MAX_SETTING_FIELDS).map((value, index) => settingField(value, `manifest.settings[${index}]`, keys));
-		if ((permissions.includes("http") || permissions.includes("http-write")) && keys.has("httpOrigin")) {
+		if (permissions.includes("http-write") && keys.has("httpToken")) {
+			const originField = keys.get("httpOrigin");
+			if (!originField || originField.type !== "string" || originField.format !== "origin") {
+				fail("manifest.settings.httpOrigin", "httpOrigin must be declared as a string setting with format: \"origin\" when httpToken is used");
+			}
+		} else if (keys.has("httpOrigin")) {
 			const originField = keys.get("httpOrigin")!;
 			if (originField.type !== "string" || originField.format !== "origin") {
 				fail("manifest.settings.httpOrigin", "httpOrigin must be a string setting with format: \"origin\"");

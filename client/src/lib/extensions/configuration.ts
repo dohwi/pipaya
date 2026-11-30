@@ -22,19 +22,25 @@ export interface ConfigurationJob {
   error?: string;
 }
 export const CONFIGURATION_GRANT = "pipaya.extensions.background-grant.";
-/** Keep `backup` as the state to go back to, and remember when it was taken. */
-export function saveBackup(backup: unknown, now = Date.now()) {
-  localStorage.setItem(CONFIGURATION_BACKUP, JSON.stringify(backup));
-  localStorage.setItem(CONFIGURATION_BACKUP_AT, String(now));
+function backupKey(serverId?: string | null): string {
+  return serverId ? `${CONFIGURATION_BACKUP}.${serverId}` : CONFIGURATION_BACKUP;
+}
+function backupAtKey(serverId?: string | null): string {
+  return serverId ? `${CONFIGURATION_BACKUP_AT}.${serverId}` : CONFIGURATION_BACKUP_AT;
+}
+/** Keep `backup` as the state to go back to, and remember when it was taken (scoped per server when `serverId` is set). */
+export function saveBackup(backup: unknown, now = Date.now(), serverId?: string | null) {
+  localStorage.setItem(backupKey(serverId), JSON.stringify(backup));
+  localStorage.setItem(backupAtKey(serverId), String(now));
 }
 /** When the saved backup was taken; null when there is none (or it predates the timestamp). */
-export function backupSavedAt(): number | null {
-  if (!localStorage.getItem(CONFIGURATION_BACKUP)) return null;
-  const at = Number(localStorage.getItem(CONFIGURATION_BACKUP_AT));
+export function backupSavedAt(serverId?: string | null): number | null {
+  if (!localStorage.getItem(backupKey(serverId))) return null;
+  const at = Number(localStorage.getItem(backupAtKey(serverId)));
   return Number.isFinite(at) && at > 0 ? at : null;
 }
-export function hasBackup(): boolean {
-  return localStorage.getItem(CONFIGURATION_BACKUP) !== null;
+export function hasBackup(serverId?: string | null): boolean {
+  return localStorage.getItem(backupKey(serverId)) !== null;
 }
 
 export function publicSettings(settings: Record<string, unknown>, fields: readonly SettingField[]): Record<string, unknown> {
@@ -100,16 +106,16 @@ export function parseKeybindings(input: unknown): Record<string, string> {
 }
 /** Back up the current state, then apply; if applying fails, put the backup back and rethrow. */
 export function applyWithBackup(
-  a: { backup(): unknown; apply(document: ConfigurationDocument): void; restore(value: unknown): void },
+  a: { serverId?(): string | null; backup(): unknown; apply(document: ConfigurationDocument): void; restore(value: unknown): void },
   document: ConfigurationDocument,
 ) {
   const backup = a.backup();
-  saveBackup(backup);
+  saveBackup(backup, Date.now(), a.serverId?.() ?? null);
   try { a.apply(document); } catch (error) { a.restore(backup); throw error; }
 }
 /** Go back to the state saved before the last import. */
-export function restoreBackup(a: { restore(value: unknown): void }) {
-  const backup = localStorage.getItem(CONFIGURATION_BACKUP);
+export function restoreBackup(a: { serverId?(): string | null; restore(value: unknown): void }) {
+  const backup = localStorage.getItem(backupKey(a.serverId?.() ?? null));
   if (!backup) throw new LocalizedError(t("백업이 없습니다"));
   a.restore(JSON.parse(backup));
 }
@@ -185,6 +191,7 @@ export class ConfigurationManager {
   private job: ConfigurationJob | null = null;
   private generation = 0;
   constructor(private adapter: {
+    serverId?(): string | null;
     capture(): ConfigurationDocument; apply(document: ConfigurationDocument): void;
     backup(): unknown; restore(value: unknown): void; confirm(message: string): Promise<boolean>;
     authorize?(): void;

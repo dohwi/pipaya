@@ -49,15 +49,21 @@ import type { RepoInfo } from "./projects";
 import { uniqueBy } from "./unique";
 import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER, PROTOCOL_HEADER, PROTOCOL_QUERY, PROTOCOL_VERSION, type ServerUpdateStatus, type ServerVersions } from "./protocol";
 
+function normalizeClientRoutePath(rawPath: string): string | null {
+	const raw = rawPath.split("?")[0] ?? "";
+	try {
+		const pathname = new URL(decodeURIComponent(raw), "http://pipaya.local").pathname;
+		return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+	} catch {
+		return null;
+	}
+}
+
 /** Client-side defense-in-depth route filter matching `server/src/auth-policy.ts` (`isExtensionForbiddenRoute`) so older servers are also protected. */
 export function isExtensionForbiddenClientPath(method: string, rawPath: string): boolean {
 	const m = method.toUpperCase();
-	let path = rawPath.split("?")[0] ?? "";
-	try {
-		path = new URL(decodeURIComponent(path), "http://pipaya.local").pathname;
-	} catch {
-		return true;
-	}
+	const path = normalizeClientRoutePath(rawPath);
+	if (path === null) return true;
 	return (
 		(path === "/pairing" && (m === "POST" || m === "DELETE")) ||
 		path === "/pairing/redeem" ||
@@ -80,6 +86,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		/^\/sessions\/[^/]+\/workspace\//.test(path) ||
 		path === "/fs" ||
 		path.startsWith("/fs/") ||
+		path === "/context" ||
 		/^\/skills\/[^/]+\/source$/.test(path) ||
 		((path === "/skills" || path.startsWith("/skills/")) && m !== "GET") ||
 		((path === "/templates" || path.startsWith("/templates/")) && m !== "GET") ||
@@ -586,8 +593,24 @@ export class Api {
 	 * over. A non-2xx answer is returned, not thrown, so the extension can read the server's error.
 	 */
 	async extensionRequest(extensionId: string, method: string, path: string, body: unknown, signal?: AbortSignal): Promise<{ status: number; body: unknown }> {
-		if (isExtensionForbiddenClientPath(method, path)) {
+		const m = method.toUpperCase();
+		const cleanPath = normalizeClientRoutePath(path);
+		if (cleanPath === null || isExtensionForbiddenClientPath(m, path)) {
 			return { status: 403, body: { error: { code: "extension_forbidden", message: "this endpoint cannot be called through server-api" } } };
+		}
+		if (m === "POST" && cleanPath === "/sessions") {
+			if (body !== undefined && (!body || typeof body !== "object" || Array.isArray(body))) {
+				return { status: 400, body: { error: { code: "invalid_request", message: "body must be an object" } } };
+			}
+			const rawCwd = body ? (body as Record<string, unknown>).cwd : undefined;
+			if (rawCwd !== undefined && (typeof rawCwd !== "string" || rawCwd.trim() !== "")) {
+				return { status: 403, body: { error: { code: "extension_forbidden", message: "extensions may not specify an explicit session cwd through server-api" } } };
+			}
+		}
+		if (m === "PATCH" && /^\/sessions\/[^/]+$/.test(cleanPath) && body && typeof body === "object" && !Array.isArray(body)) {
+			if (Object.hasOwn(body, "workDir") && (body as Record<string, unknown>).workDir !== undefined) {
+				return { status: 403, body: { error: { code: "extension_forbidden", message: "extensions may not move session working directories" } } };
+			}
 		}
 		const MAX_EXT_RESPONSE_BYTES = 4 * 1024 * 1024;
 		const res = await fetch(this.conn.baseUrl + path, {

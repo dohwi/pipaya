@@ -528,9 +528,24 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {
 		const url = realtimeSocketOf(rt);
 		if (!url) return { error: "set the Realtime API address" };
-		const credential = (await credentials.read(VOICE_REALTIME_CREDENTIAL_ID)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
 		const targetOrigin = voiceOriginOf(url);
-		const key = credential?.type === "api_key" && credential.key && (!credential.origin || (Boolean(targetOrigin) && credential.origin === targetOrigin)) ? credential.key : "";
+		if (!targetOrigin) return { error: "set the Realtime API address" };
+		let credential = (await credentials.read(VOICE_REALTIME_CREDENTIAL_ID)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+		if (credential?.type === "api_key" && credential.key && !credential.origin) {
+			const savedOrigin = voiceOriginOf(realtimeSocketOf(voice.get().realtime));
+			if (savedOrigin) {
+				await credentials.modify(VOICE_REALTIME_CREDENTIAL_ID, async (cur) => {
+					const c = cur as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+					if (c?.type !== "api_key" || !c.key || c.origin) return cur;
+					return { ...c, origin: savedOrigin } as import("@earendil-works/pi-ai").Credential;
+				});
+				credential = (await credentials.read(VOICE_REALTIME_CREDENTIAL_ID)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+			} else {
+				await credentials.delete(VOICE_REALTIME_CREDENTIAL_ID);
+				credential = undefined;
+			}
+		}
+		const key = credential?.type === "api_key" && credential.key && credential.origin === targetOrigin ? credential.key : "";
 		return { url, key };
 	};
 	registerVoiceRoutes(server, voice, credentials, bus, async (current) => {

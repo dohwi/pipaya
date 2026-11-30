@@ -26,6 +26,18 @@ export const MAX_EXTENSIONS = 100;
 const FILE = "settings.json";
 /** The timestamp of a value, kept next to the file so the file itself stays the plain object extensions read. */
 const STAMP = "settings.at";
+export const SERVER_META_FILE = "settings.server.json";
+
+export interface ServerSettingFieldMeta {
+	key: string;
+	secret?: boolean;
+	readonly?: boolean;
+}
+
+export interface ServerSettingsMeta {
+	serverOwned: true;
+	fields?: ServerSettingFieldMeta[];
+}
 
 /** Names the client refuses too (they would collide with object internals in id-keyed maps). */
 const RESERVED_IDS = new Set(["constructor", "prototype"]);
@@ -251,7 +263,55 @@ export class ExtensionSettings {
 		const dir = this.dir(id);
 		rmSync(join(dir, FILE), { force: true });
 		rmSync(join(dir, STAMP), { force: true });
+		rmSync(join(dir, SERVER_META_FILE), { force: true });
 		try { if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true }); } catch { /* no folder */ }
+	}
+
+	/** Persist server-extension ownership and field sensitivity metadata alongside `settings.json` so removing code with `keepSettings` never unmasks secrets. */
+	writeServerMeta(id: string, fields?: readonly ServerSettingFieldMeta[]): void {
+		if (!isValidExtensionId(id)) return;
+		const dir = this.dir(id);
+		mkdirSync(this.root, { recursive: true, mode: 0o700 });
+		chmodSync(this.root, 0o700);
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		chmodSync(dir, 0o700);
+		const clean = fields?.map((f) => ({
+			key: f.key,
+			...(f.secret === true ? { secret: true } : {}),
+			...(f.readonly === true ? { readonly: true } : {}),
+		}));
+		const target = join(dir, SERVER_META_FILE);
+		const tmp = join(dir, `.${SERVER_META_FILE}.${randomBytes(6).toString("hex")}.tmp`);
+		try {
+			writeFileSync(tmp, JSON.stringify({ serverOwned: true, ...(clean !== undefined ? { fields: clean } : {}) }), { mode: 0o600 });
+			chmodSync(tmp, 0o600);
+			renameSync(tmp, target);
+		} catch {
+			rmSync(tmp, { force: true });
+		}
+	}
+
+	readServerMeta(id: string): ServerSettingsMeta | undefined {
+		if (!isValidExtensionId(id)) return undefined;
+		try {
+			const dir = this.dir(id);
+			const file = join(dir, SERVER_META_FILE);
+			const st = lstatSync(file);
+			if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_SETTINGS_CHARS) return undefined;
+			const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown> | null;
+			if (!parsed || typeof parsed !== "object" || parsed.serverOwned !== true) return undefined;
+			if (!Array.isArray(parsed.fields)) return { serverOwned: true };
+			const out: ServerSettingFieldMeta[] = [];
+			for (const raw of parsed.fields) {
+				if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+				const f = raw as Record<string, unknown>;
+				if (typeof f.key !== "string" || !f.key) continue;
+				out.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
+			}
+			return { serverOwned: true, fields: out };
+		} catch {
+			return undefined;
+		}
 	}
 
 	private count(): number {

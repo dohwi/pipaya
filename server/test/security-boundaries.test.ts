@@ -6,6 +6,7 @@ import { buildApp, type App } from "../src/app.ts";
 import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER } from "../src/auth-policy.ts";
 import type { Config } from "../src/config.ts";
 import { ExtensionSettings } from "../src/extension-settings.ts";
+import { removeInstalled } from "../src/extensions/install.ts";
 
 describe("extension & device security boundaries", () => {
 	let dir: string;
@@ -216,9 +217,15 @@ describe("extension & device security boundaries", () => {
 			expect(r.json?.error?.code).toBe("extension_forbidden");
 		}
 
-		// Extension callers cannot create a session outside the default workspace root (e.g. pointing at dataDir)
+		// Extension callers cannot create a session outside the default workspace root (including through a symlinked ancestor inside ws) or move workDir
 		const outsideSession = await req("POST", "/sessions", { ext: "my-ext", body: { cwd: dir } });
 		expect(outsideSession.status).toBe(403);
+		mkdirSync(join(dir, "ws"), { recursive: true });
+		symlinkSync(outsideDir, join(dir, "ws", "escape-link"));
+		const symlinkEscapeSession = await req("POST", "/sessions", { ext: "my-ext", body: { cwd: "escape-link/new-child" } });
+		expect(symlinkEscapeSession.status).toBe(403);
+		expect((await req("GET", "/context?cwd=/etc", { ext: "my-ext" })).status).toBe(403);
+		expect((await req("PATCH", "/sessions/any-id", { ext: "my-ext", body: { workDir: outsideDir } })).status).toBe(403);
 
 		// X-Pipaya-Extension-Rpc is accepted ONLY for POST /server-extensions/:ext/methods/:method and tags caller.extension
 		const rpcWho = await req("POST", "/server-extensions/sec-pkg/methods/whoami", { rpcExt: "companion-ext", body: {} });
@@ -314,9 +321,29 @@ describe("extension & device security boundaries", () => {
 		const clientGet = await req("GET", "/extensions/client-only-ext/settings");
 		expect(clientGet.json.value).toEqual({ httpOrigin: "http://localhost:8317", httpToken: "client-sync-secret" });
 
-		// Paired devices cannot DELETE settings owned by a server extension (`sec-pkg`), though they can delete client-extension settings
+		// Paired devices cannot DELETE or PUT settings owned by a server extension (`sec-pkg`), though they can manage client-extension settings
+		expect((await req("PUT", "/extensions/sec-pkg/settings", { token: deviceToken, body: { settings: { endpoint: "https://x.test" } } })).status).toBe(403);
 		expect((await req("DELETE", "/extensions/sec-pkg", { token: deviceToken })).status).toBe(403);
 		expect((await req("DELETE", "/extensions/client-only-ext", { token: deviceToken })).status).toBe(200);
+
+		// Removing a server extension from `<dataDir>/extensions` with `keepSettings: true` preserves `settings.server.json` so secrets remain masked!
+		const installedDir = join(dir, "extensions", "removed-srv");
+		mkdirSync(installedDir, { recursive: true });
+		writeFileSync(
+			join(installedDir, "package.json"),
+			JSON.stringify({
+				name: "removed-srv",
+				version: "1.0.0",
+				pipaya: { settings: [{ key: "url", type: "string", label: "URL" }, { key: "tok", type: "string", label: "Token", secret: true }] },
+			}),
+		);
+		writeFileSync(join(installedDir, "index.js"), "export default () => {};");
+		writeFileSync(join(installedDir, "settings.json"), JSON.stringify({ url: "https://srv.test", tok: "secret-kept-after-remove", internal: "priv" }));
+		expect(removeInstalled("removed-srv", join(dir, "extensions"), true)).toBe(true);
+		const afterKeepRemove = await req("GET", "/extensions/removed-srv/settings");
+		expect(afterKeepRemove.status).toBe(200);
+		expect(afterKeepRemove.json.value).toEqual({ url: "https://srv.test", tok: "" });
+		expect(afterKeepRemove.json.configuredSecrets).toEqual(["tok"]);
 	});
 
 	test("server extension methods, panel events, and `{ as: caller }` preserve caller identity and enforce boundaries", async () => {
@@ -376,6 +403,11 @@ describe("extension & device security boundaries", () => {
 		expect(
 			(await req("POST", "/server-extensions/sec-pkg/panel/event", {
 				body: { event: { type: "submit", id: "cfg-form", values: { allowed: "ok", "disabled-field": "bad" } } },
+			})).status,
+		).toBe(400);
+		expect(
+			(await req("POST", "/server-extensions/sec-pkg/panel/event", {
+				body: { event: { type: "submit", id: "cfg-form", values: { allowed: "ok", "nonexistent-field": "bad" } } },
 			})).status,
 		).toBe(400);
 
@@ -509,6 +541,16 @@ describe("extension & device security boundaries", () => {
 			const afterMove = await req("GET", "/configuration");
 			const moved = afterMove.json.providers.find((p: { id: string }) => p.id === "pinned-test");
 			expect(moved.hasStoredKey).toBe(false);
+
+			// Saving an API key without setting `baseUrl` / `realtime.url` is rejected with 400
+			expect(
+				(await req("PUT", "/voice", {
+					body: {
+						settings: { enabled: false, baseUrl: "", path: "", model: "", language: "" },
+						apiKey: "sk-orphan-key",
+					},
+				})).status,
+			).toBe(400);
 
 			// Voice STT key pinning: save key for `https://voice-legit.example.com`, then move `baseUrl` to `sinkUrl` without re-entering `apiKey`
 			expect(

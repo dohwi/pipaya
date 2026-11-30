@@ -62,6 +62,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	/^\/sessions\/[^/]+\/workspace\//.test(path) ||
 	path === "/fs" ||
 	path.startsWith("/fs/") ||
+	path === "/context" ||
 	path === "/skills/:name/source" ||
 	/^\/skills\/[^/]+\/source$/.test(path) ||
 	((path === "/skills" || path.startsWith("/skills/")) && method !== "GET") ||

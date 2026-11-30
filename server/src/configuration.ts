@@ -438,7 +438,7 @@ export class Configuration {
 		expectedOrigin: string | null,
 	): cred is { type: "api_key"; key: string; origin?: string } {
 		if (!cred || cred.type !== "api_key" || typeof cred.key !== "string" || !cred.key) return false;
-		if (cred.origin && expectedOrigin && cred.origin !== expectedOrigin) return false;
+		if (cred.origin) return Boolean(expectedOrigin && cred.origin === expectedOrigin);
 		return true;
 	}
 
@@ -692,8 +692,8 @@ export class Configuration {
 				name: `${p.name} API key`,
 				resolve: async ({ credential }) => {
 					const pinned = credential as (typeof credential & { origin?: string }) | undefined;
-					const currentOrigin = httpOriginOf(this.get(p.id)?.baseUrl ?? p.baseUrl);
-					const usableKey = pinned?.key && (!pinned.origin || !currentOrigin || pinned.origin === currentOrigin) ? pinned.key : undefined;
+					const runtimeOrigin = httpOriginOf(p.baseUrl);
+					const usableKey = pinned?.key && (!pinned.origin || (Boolean(runtimeOrigin) && pinned.origin === runtimeOrigin)) ? pinned.key : undefined;
 					if (p.authRequired && !usableKey) return undefined;
 					// OpenAI SDK needs a nonempty apiKey even on keyless local endpoints.
 					return { auth: { apiKey: usableKey ?? "keyless-local" } };

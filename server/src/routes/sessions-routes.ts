@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import type { CompactionSettings } from "../compaction.ts";
@@ -11,7 +11,6 @@ import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { SessionStore } from "../store.ts";
-import { isInside } from "../tools.ts";
 import { stripToolMessageImages } from "../tool-images.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { UnreadTracker } from "../unread.ts";
@@ -64,14 +63,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions", {
 		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 502) } },
 		handler: async (req, reply) => {
-			if (extensionCallerOf?.has(req.raw) && req.body.cwd) {
-				const base = configuration.defaultWorkdir();
-				const target = resolve(base, req.body.cwd);
-				if (!isInside(base, target)) {
-					throw new HttpError(403, "extension_forbidden", "extensions may only create sessions inside the default working directory");
-				}
-			}
-			return reply.status(201).send(await sessions.create(req.body));
+			return reply.status(201).send(await sessions.create(req.body, null, { extensionCaller: Boolean(extensionCallerOf?.has(req.raw)) }));
 		},
 	});
 	app.get("/sessions", {
@@ -146,10 +138,13 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			params: S.IdParams,
 			querystring: S.PatchSessionQuery,
 			body: S.PatchSessionBody,
-			response: { 200: S.Session, 204: Type.Null(), ...S.errors(400, 401, 404, 409, 502) },
+			response: { 200: S.Session, 204: Type.Null(), ...S.errors(400, 401, 403, 404, 409, 502) },
 		},
 		handler: async (req, reply) => {
 			const { workDir, ...rest } = req.body;
+			if (workDir !== undefined && extensionCallerOf?.has(req.raw)) {
+				throw new HttpError(403, "extension_forbidden", "extensions may not move session working directories");
+			}
 			if (rest.closed && req.query.deleteIfEmpty && sessions.isEmpty(req.params.id)) {
 				sessions.delete(req.params.id);
 				return reply.status(204).send();

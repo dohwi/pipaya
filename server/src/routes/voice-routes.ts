@@ -199,23 +199,33 @@ export type RealtimeProbe = (settings: Required<VoiceSettingsValue>, key: string
 export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSettings, credentials: SqliteCredentialStore, bus: EventBus, probe?: RealtimeProbe): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	type PinnedCredential = import("@earendil-works/pi-ai").Credential & { origin?: string };
-	const readPinnedKey = async (credId: string, targetOrigin: string | null): Promise<string> => {
-		const credential = (await credentials.read(credId)) as PinnedCredential | undefined;
-		if (credential?.type !== "api_key" || !credential.key) return "";
-		if (credential.origin) {
-			if (!targetOrigin || credential.origin !== targetOrigin) return "";
+	const ensureLegacyPin = async (credId: string, savedOrigin: string | null): Promise<void> => {
+		const existing = (await credentials.read(credId)) as PinnedCredential | undefined;
+		if (existing?.type !== "api_key" || existing.origin) return;
+		if (!savedOrigin || !existing.key) {
+			await credentials.delete(credId);
+			return;
 		}
-		return credential.key;
-	};
-	const keyOf = async (current = settings.get()): Promise<string> => readPinnedKey(VOICE_CREDENTIAL_ID, voiceOriginOf(endpointOf(current)));
-	const realtimeKeyOf = async (current = settings.get()): Promise<string> => readPinnedKey(VOICE_REALTIME_CREDENTIAL_ID, voiceOriginOf(realtimeSocketOf(current.realtime)));
-	const reconcileOrigin = async (credId: string, beforeOrigin: string | null): Promise<void> => {
-		if (!beforeOrigin) return;
-		await credentials.modify(credId, async (existing) => {
-			const c = existing as PinnedCredential | undefined;
-			if (c?.type !== "api_key" || !c.key || c.origin) return existing;
-			return { ...c, origin: beforeOrigin } as import("@earendil-works/pi-ai").Credential;
+		await credentials.modify(credId, async (cur) => {
+			const c = cur as PinnedCredential | undefined;
+			if (c?.type !== "api_key" || !c.key || c.origin) return cur;
+			return { ...c, origin: savedOrigin } as import("@earendil-works/pi-ai").Credential;
 		});
+	};
+	const readPinnedKey = async (credId: string, targetOrigin: string | null, savedOrigin: string | null): Promise<string> => {
+		await ensureLegacyPin(credId, savedOrigin);
+		if (!targetOrigin) return "";
+		const credential = (await credentials.read(credId)) as PinnedCredential | undefined;
+		if (credential?.type !== "api_key" || !credential.key || !credential.origin) return "";
+		return credential.origin === targetOrigin ? credential.key : "";
+	};
+	const keyOf = async (current = settings.get()): Promise<string> => {
+		const savedOrigin = voiceOriginOf(endpointOf(settings.get()));
+		return readPinnedKey(VOICE_CREDENTIAL_ID, voiceOriginOf(endpointOf(current)), savedOrigin);
+	};
+	const realtimeKeyOf = async (current = settings.get()): Promise<string> => {
+		const savedOrigin = voiceOriginOf(realtimeSocketOf(settings.get().realtime));
+		return readPinnedKey(VOICE_REALTIME_CREDENTIAL_ID, voiceOriginOf(realtimeSocketOf(current.realtime)), savedOrigin);
 	};
 	const view = async () => {
 		const current = settings.get();
@@ -241,26 +251,34 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 			const before = settings.get();
 			const beforeFileOrigin = voiceOriginOf(endpointOf(before));
 			const beforeRtOrigin = voiceOriginOf(realtimeSocketOf(before.realtime));
+			// Pin pre-upgrade unpinned keys to their confirmed saved origin BEFORE changing settings.
+			await ensureLegacyPin(VOICE_CREDENTIAL_ID, beforeFileOrigin);
+			await ensureLegacyPin(VOICE_REALTIME_CREDENTIAL_ID, beforeRtOrigin);
+
 			const saved = settings.set(req.body.settings);
 			const nextFileOrigin = voiceOriginOf(endpointOf(saved));
 			const nextRtOrigin = voiceOriginOf(realtimeSocketOf(saved.realtime));
+			if (req.body.apiKey !== undefined && req.body.apiKey.trim() && !nextFileOrigin) {
+				settings.set(before);
+				throw new HttpError(400, "invalid_request", "set the transcription server address before saving an API key");
+			}
+			if (req.body.realtimeApiKey !== undefined && req.body.realtimeApiKey.trim() && !nextRtOrigin) {
+				settings.set(before);
+				throw new HttpError(400, "invalid_request", "set the Realtime API address before saving an API key");
+			}
 			if (req.body.apiKey !== undefined) {
 				const key = req.body.apiKey.trim();
 				if (key) {
-					const pinned: PinnedCredential = { type: "api_key", key, ...(nextFileOrigin ? { origin: nextFileOrigin } : {}) };
+					const pinned: PinnedCredential = { type: "api_key", key, origin: nextFileOrigin! };
 					await credentials.modify(VOICE_CREDENTIAL_ID, async () => pinned);
 				} else await credentials.delete(VOICE_CREDENTIAL_ID);
-			} else {
-				await reconcileOrigin(VOICE_CREDENTIAL_ID, beforeFileOrigin);
 			}
 			if (req.body.realtimeApiKey !== undefined) {
 				const key = req.body.realtimeApiKey.trim();
 				if (key) {
-					const pinned: PinnedCredential = { type: "api_key", key, ...(nextRtOrigin ? { origin: nextRtOrigin } : {}) };
+					const pinned: PinnedCredential = { type: "api_key", key, origin: nextRtOrigin! };
 					await credentials.modify(VOICE_REALTIME_CREDENTIAL_ID, async () => pinned);
 				} else await credentials.delete(VOICE_REALTIME_CREDENTIAL_ID);
-			} else {
-				await reconcileOrigin(VOICE_REALTIME_CREDENTIAL_ID, beforeRtOrigin);
 			}
 			// any change of address, path, model, language or key invalidates the test
 			settings.clearTest();
