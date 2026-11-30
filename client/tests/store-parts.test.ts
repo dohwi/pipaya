@@ -1801,6 +1801,207 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sbR13b.isPinned("srv13", "/q")).toBe(true);
 			expect(sbR13b.wantsProjectNamesMerge("srv13")).toBe(false);
 
+			// Part 3i (R15 H1 #1): `push()` confirmation GET reads Delta @220 (> base 210) while held; A writes Epsilon @220
+			// and SSE arrives (held). Releasing confirmation GET MUST NOT bypass `arrivalRaced` via `220 > 210` -> PUT #2 keeps Epsilon!
+			let r15aVal: Record<string, unknown> = { projects: [] };
+			let r15aAt = 100;
+			const r15aPut1Gate = Promise.withResolvers<void>();
+			const r15aC1Started = Promise.withResolvers<void>();
+			const r15aC1Gate = Promise.withResolvers<void>();
+			const r15aSseStarted = Promise.withResolvers<void>();
+			const r15aSseGate = Promise.withResolvers<void>();
+			let r15aPuts = 0;
+			let r15aGets = 0;
+			const r15aApi = {
+				clientSettings: async () => ({ settings: { sidebar: { value: JSON.parse(JSON.stringify(r15aVal)), updatedAt: r15aAt } } }),
+				clientSetting: async () => {
+					r15aGets++;
+					const snap = { value: JSON.parse(JSON.stringify(r15aVal)), updatedAt: r15aAt };
+					if (r15aGets === 2) {
+						// Confirm attempt #1 reads Delta @220 (held)
+						r15aC1Started.resolve();
+						await r15aC1Gate.promise;
+					} else if (r15aGets === 3) {
+						// Concurrent SSE GET reads Epsilon @220 (held)
+						r15aSseStarted.resolve();
+						await r15aSseGate.promise;
+					}
+					return snap;
+				},
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					r15aPuts++;
+					const inc = v as Record<string, unknown>;
+					if (r15aAt > at) {
+						const rejSnap = JSON.parse(JSON.stringify(r15aVal));
+						const rejAt = r15aAt;
+						if (r15aPuts === 1) await r15aPut1Gate.promise;
+						return { value: rejSnap, updatedAt: rejAt, applied: false };
+					}
+					let next = inc;
+					if (extra?.mergeProjectNames && r15aVal.projectNames && typeof r15aVal.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r15aVal.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					r15aVal = snap;
+					r15aAt = at;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const sbR15a = new SidebarState();
+			sbR15a.setProjectName("srv15a", "/x", "Old");
+			sbR15a.setProjectName("srv15a", "/y", "Beta");
+			sbR15a.markLegacyNoProjectNames("srv15a");
+			let clk15a = 200;
+			const sync15a = new ServerSettingsSync({
+				api: r15aApi,
+				origin: "B",
+				storage,
+				storageKey: "meta:r15-confirm-arrival",
+				now: () => clk15a,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR15a.clearLegacyNoProjectNames("srv15a") && sbR15a.hasProjectNames("srv15a")) {
+						sync15a.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR15a.shared("srv15a", includeEmpty),
+						apply: (v) => sbR15a.applyShared("srv15a", v),
+						deferPush: () => sbR15a.isLegacyNoProjectNames("srv15a"),
+						beforeDirtyPush: (rv, sv) => sbR15a.mergeLegacyProjectNamesBeforePush("srv15a", rv, sv),
+						onRemoteMatched: (rv, sv) => sbR15a.confirmRemoteProjectNames("srv15a", rv, sv),
+						putExtra: () => (sbR15a.wantsProjectNamesMerge("srv15a") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR15a.clearProjectNamesMerge("srv15a"),
+					},
+				},
+			});
+			await sync15a.pull();
+			// A writes { /x: "New", /y: "Beta" } @210 -> PUT #1 snapshots rejection @210 (held)
+			r15aVal = { projects: [], projectNames: { "/x": "New", "/y": "Beta" } };
+			r15aAt = 210;
+			await new Promise((r) => setTimeout(r, 20));
+			expect(r15aPuts).toBe(1);
+			// SSE #1 (GET #1 -> Gamma @210) + local pin `/p` @250
+			r15aVal = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Gamma" } };
+			r15aAt = 210;
+			clk15a = 250;
+			sbR15a.togglePinned("srv15a", "/p");
+			sync15a.changed("sidebar");
+			await sync15a.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			// Server moves to Delta @220 (> base 210), release PUT #1 -> confirm attempt #1 (GET #2) reads Delta @220 (held)
+			r15aVal = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Delta" } };
+			r15aAt = 220;
+			r15aPut1Gate.resolve();
+			await r15aC1Started.promise;
+			// A writes Epsilon @220 and SSE arrives (GET #3 holds Epsilon @220)
+			r15aVal = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Epsilon" } };
+			r15aAt = 220;
+			const r15aEpsSse = sync15a.onEvent({ key: "sidebar", updatedAt: 220, origin: "A" });
+			await r15aSseStarted.promise;
+			// Release stale confirm attempt #1 (Delta @220) BEFORE SSE -> MUST NOT accept Delta via `220 > 210`!
+			r15aC1Gate.resolve();
+			await new Promise((r) => setTimeout(r, 40));
+			r15aSseGate.resolve();
+			await r15aEpsSse;
+			await new Promise((r) => setTimeout(r, 40));
+			expect(r15aPuts).toBe(2);
+			expect(r15aVal.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Epsilon" });
+			expect(r15aVal.pinnedDirs).toEqual(["/p"]);
+			expect(sbR15a.projectName("srv15a", "/z")).toBe("Epsilon");
+			expect(sbR15a.isPinned("srv15a", "/p")).toBe(true);
+
+			// Part 3j (R15 H1 #2): Legacy sidebar with offline dirty pin `@255` (NO pendingTie). During cold `pull()`,
+			// SSE #1 reads Delta @210 (held), A writes Epsilon @210 and SSE #2 arrives -> SSE #1 MUST yield to SSE #2
+			// instead of pushing Delta @255 before SSE #2 reads!
+			let r15bVal: Record<string, unknown> = { projects: [], projectNames: { "/z": "Delta" } };
+			let r15bAt = 210;
+			const r15bPullStarted = Promise.withResolvers<void>();
+			const r15bPullGate = Promise.withResolvers<void>();
+			const r15bSse1Started = Promise.withResolvers<void>();
+			const r15bSse1Gate = Promise.withResolvers<void>();
+			let r15bPuts = 0;
+			let r15bGets = 0;
+			const r15bApi = {
+				clientSettings: async () => {
+					const snap = { settings: { sidebar: { value: JSON.parse(JSON.stringify(r15bVal)), updatedAt: r15bAt } } };
+					r15bPullStarted.resolve();
+					await r15bPullGate.promise;
+					return snap;
+				},
+				clientSetting: async () => {
+					r15bGets++;
+					const snap = { value: JSON.parse(JSON.stringify(r15bVal)), updatedAt: r15bAt };
+					if (r15bGets === 1) {
+						r15bSse1Started.resolve();
+						await r15bSse1Gate.promise;
+					}
+					return snap;
+				},
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					r15bPuts++;
+					const inc = v as Record<string, unknown>;
+					if (r15bAt > at) return { value: JSON.parse(JSON.stringify(r15bVal)), updatedAt: r15bAt, applied: false };
+					let next = inc;
+					if (extra?.mergeProjectNames && r15bVal.projectNames && typeof r15bVal.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r15bVal.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					r15bVal = snap;
+					r15bAt = at;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const sbR15b = new SidebarState();
+			sbR15b.setProjectName("srv15b", "/y", "Beta");
+			sbR15b.togglePinned("srv15b", "/p");
+			sbR15b.markLegacyNoProjectNames("srv15b");
+			markSyncDirty(storage, "meta:r15-deferred-sse", "sidebar", 255);
+			const sync15b = new ServerSettingsSync({
+				api: r15bApi,
+				origin: "B",
+				storage,
+				storageKey: "meta:r15-deferred-sse",
+				now: () => 260,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR15b.clearLegacyNoProjectNames("srv15b") && sbR15b.hasProjectNames("srv15b")) {
+						sync15b.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR15b.shared("srv15b", includeEmpty),
+						apply: (v) => sbR15b.applyShared("srv15b", v),
+						deferPush: () => sbR15b.isLegacyNoProjectNames("srv15b"),
+						beforeDirtyPush: (rv, sv) => sbR15b.mergeLegacyProjectNamesBeforePush("srv15b", rv, sv),
+						onRemoteMatched: (rv, sv) => sbR15b.confirmRemoteProjectNames("srv15b", rv, sv),
+						putExtra: () => (sbR15b.wantsProjectNamesMerge("srv15b") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR15b.clearProjectNamesMerge("srv15b"),
+					},
+				},
+			});
+			const r15bPull = sync15b.pull();
+			await r15bPullStarted.promise;
+			// SSE #1 starts and holds Delta @210
+			const r15bSse1 = sync15b.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			await r15bSse1Started.promise;
+			// A writes Epsilon @210 and SSE #2 arrives (queued behind SSE #1 in serialEvent)
+			r15bVal = { projects: [], projectNames: { "/z": "Epsilon" } };
+			r15bAt = 210;
+			const r15bSse2 = sync15b.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			// Release pull and SSE #1 -> NEITHER may push Delta @255; SSE #2 reads Epsilon and pushes `{ /y: "Beta", /z: "Epsilon" }`!
+			r15bPullGate.resolve();
+			await r15bPull;
+			r15bSse1Gate.resolve();
+			await Promise.all([r15bSse1, r15bSse2]);
+			expect(r15bPuts).toBe(1);
+			expect(r15bVal.projectNames).toEqual({ "/y": "Beta", "/z": "Epsilon" });
+			expect(r15bVal.pinnedDirs).toEqual(["/p"]);
+			expect(sbR15b.projectName("srv15b", "/z")).toBe("Epsilon");
+			expect(sbR15b.projectName("srv15b", "/y")).toBe("Beta");
+			expect(sbR15b.isPinned("srv15b", "/p")).toBe(true);
+
 			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha
 			let r6H2Val: Record<string, unknown> = { projects: [] };
 			let r6H2At = 100;

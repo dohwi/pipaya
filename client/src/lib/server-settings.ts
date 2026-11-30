@@ -329,8 +329,8 @@ export class ServerSettingsSync {
 						tieUnresolved = true;
 						break;
 					}
-					const sseRaced =
-						(this.sseSeq.get(key) ?? 0) !== startSseSeq || (this.eventArrivalSeq.get(key) ?? 0) !== startArrival;
+					const arrivalRaced = (this.eventArrivalSeq.get(key) ?? 0) !== startArrival;
+					const sseRaced = (this.sseSeq.get(key) ?? 0) !== startSseSeq || arrivalRaced;
 					if (!sseRaced && (!cur || latest.updatedAt >= cur.base)) {
 						remoteForMerge = latest.value;
 						remoteForMergeAt = latest.updatedAt;
@@ -338,7 +338,7 @@ export class ServerSettingsSync {
 						usedAuthoritative = true;
 						break;
 					}
-					if (cur && latest.updatedAt > cur.base) {
+					if (!arrivalRaced && cur && latest.updatedAt > cur.base) {
 						remoteForMerge = latest.value;
 						remoteForMergeAt = latest.updatedAt;
 						this.known[key] = JSON.stringify(latest.value);
@@ -470,13 +470,14 @@ export class ServerSettingsSync {
 				}
 				return;
 			}
+			// A newer SSE arrived while this refetch GET was in flight and is already queued behind us in `serialEvent`.
+			if (startArrival !== (this.eventArrivalSeq.get(key) ?? 0)) return;
 			const m = this.meta[key];
 			const tieEntry = this.pendingTie.get(key);
 			const hasPendingTie =
 				!!tieEntry &&
 				startTieSeq === tieEntry.seq &&
 				startWriteRev === (this.writeRevs.get(key) ?? 0) &&
-				startArrival === (this.eventArrivalSeq.get(key) ?? 0) &&
 				(!m || remote.updatedAt >= m.base);
 			if (tieEntry && !hasPendingTie) return;
 			if ((this.refetchSeq.get(key) ?? 0) === startRefetch) this.needsRefetch.delete(key);
@@ -680,13 +681,15 @@ export class ServerSettingsSync {
 				}
 				return;
 			}
+			// A newer SSE arrived while this GET was in flight and is already queued behind us in `serialEvent`:
+			// defer merging, clearing `pendingTie`/deferred state, and pushing to that fresher queued read.
+			if (startArrival !== (this.eventArrivalSeq.get(k) ?? 0)) return;
 			const m = this.meta[k];
 			const tieEntry = this.pendingTie.get(k);
 			const hasPendingTie =
 				!!tieEntry &&
 				startTieSeq === tieEntry.seq &&
 				startWriteRev === (this.writeRevs.get(k) ?? 0) &&
-				startArrival === (this.eventArrivalSeq.get(k) ?? 0) &&
 				(!m || remote.updatedAt >= m.base);
 			if (tieEntry && !hasPendingTie) return;
 			if ((this.refetchSeq.get(k) ?? 0) === startRefetch) this.needsRefetch.delete(k);
