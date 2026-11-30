@@ -28,7 +28,7 @@ const SaveResult = Type.Object({
 
 /** Generic per-extension settings store shared by every client of this server. */
 export interface ServerSettingsCatalog {
-	serverSettingsSchema(id: string): { key: string; secret?: boolean; readonly?: boolean }[] | undefined;
+	serverSettingsSchema(id: string): { key: string; secret?: boolean; readonly?: boolean }[] | "corrupt" | undefined;
 	hasServerSettingsOwner(id: string): boolean;
 }
 
@@ -39,6 +39,9 @@ function resolveServerInfo(
 ): { serverOwned: boolean; corrupt?: boolean; schema?: { key: string; secret?: boolean; readonly?: boolean }[] } {
 	const meta = store.readServerMeta(id);
 	const liveSchema = catalog?.serverSettingsSchema(id);
+	if (liveSchema === "corrupt") {
+		return { serverOwned: true, corrupt: true, schema: [] };
+	}
 	const schema = liveSchema ?? meta?.fields;
 	const serverOwned = schema !== undefined || Boolean(meta?.serverOwned) || Boolean(catalog?.hasServerSettingsOwner(id));
 	return { serverOwned, ...(liveSchema === undefined && meta?.corrupt ? { corrupt: true } : {}), ...(schema !== undefined ? { schema } : {}) };

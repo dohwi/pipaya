@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, extname, join, resolve, sep } from "node:path";
 import Type from "typebox";
 import type { EventBus } from "../events.ts";
-import { CATALOG_ID_PATTERN, isValidExtensionId, MAX_EXTENSION_ID_LENGTH } from "../extension-settings.ts";
+import { CATALOG_ID_PATTERN, isValidExtensionId, MAX_EXTENSION_ID_LENGTH, validateServerSettingsFields } from "../extension-settings.ts";
 import type { ModelRegistry } from "../models.ts";
 import { DEFAULT_TOOLS, TOOL_DEFS, type ToolContext, type ToolDef } from "../tools.ts";
 import { RETIRED_EXTENSIONS } from "./retired.ts";
@@ -72,7 +72,7 @@ export interface ExtensionHostOptions {
 	settings?: {
 		get(id: string): Record<string, unknown> | undefined;
 		save(id: string, value: unknown, at?: number, now?: number, opts?: { by?: "extension" }): { value: Record<string, unknown>; updatedAt: number; applied: boolean };
-		writeServerMeta?(id: string, fields?: readonly { key: string; secret?: boolean; readonly?: boolean }[]): void;
+		writeServerMeta?(id: string, fields?: readonly { key: string; secret?: boolean; readonly?: boolean }[] | "corrupt"): void;
 	};
 }
 
@@ -586,7 +586,7 @@ export class ExtensionHost {
 			this.loaded.push(ext);
 			try {
 				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta) {
-					if (Array.isArray(ext.settings)) {
+					if (ext.settings !== undefined) {
 						const fields = this.serverSettingsSchema(ext.settingsId);
 						if (fields) this.opts.settings.writeServerMeta(ext.settingsId, fields);
 					} else if (this.opts.settings.get(ext.settingsId) !== undefined) {
@@ -1188,29 +1188,28 @@ export class ExtensionHost {
 		return JSON.parse(text);
 	}
 
-	/** Returns the declared `pipaya.settings` schema for a server extension owning `settingsId` (loaded or on disk during reload). */
-	serverSettingsSchema(settingsId: string): { key: string; secret?: boolean; readonly?: boolean }[] | undefined {
-		const toFields = (list: unknown[]) => {
-			const fields: { key: string; secret?: boolean; readonly?: boolean }[] = [];
-			for (const raw of list) {
-				if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-				const f = raw as Record<string, unknown>;
-				if (typeof f.key !== "string" || !f.key) continue;
-				fields.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
-			}
-			return fields;
-		};
-		const ext = this.loaded.find((e) => e.settingsId === settingsId && Array.isArray(e.settings));
-		if (ext?.settings) return toFields(ext.settings);
+	/** Returns the declared `pipaya.settings` schema for a server extension owning `settingsId` (loaded or on disk), or `"corrupt"` when malformed. */
+	serverSettingsSchema(settingsId: string): { key: string; secret?: boolean; readonly?: boolean }[] | "corrupt" | undefined {
+		const ext = this.loaded.find((e) => e.settingsId === settingsId && e.settings !== undefined);
+		if (ext?.settings !== undefined) return validateServerSettingsFields(ext.settings);
 		if (!/^[\w.-]+$/.test(settingsId) || settingsId.startsWith(".")) return undefined;
 		for (const dir of this.opts.dirs) {
 			const pkgFile = safeContainedFile(join(dir, settingsId), "package.json", 512 * 1024);
 			if (!pkgFile) continue;
 			try {
-				const json = JSON.parse(readFileSync(pkgFile, "utf8"));
-				const sid = typeof json?.pipaya?.settingsId === "string" ? json.pipaya.settingsId : settingsId;
-				if (sid === settingsId && Array.isArray(json?.pipaya?.settings)) return toFields(json.pipaya.settings);
-			} catch { /* ignore malformed disk manifest */ }
+				const json = JSON.parse(readFileSync(pkgFile, "utf8")) as unknown;
+				if (!json || typeof json !== "object" || Array.isArray(json)) return "corrupt";
+				const rec = json as Record<string, unknown>;
+				if (!Object.hasOwn(rec, "pipaya") || rec.pipaya === undefined) continue;
+				if (!rec.pipaya || typeof rec.pipaya !== "object" || Array.isArray(rec.pipaya)) return "corrupt";
+				const pipaya = rec.pipaya as Record<string, unknown>;
+				const sid = typeof pipaya.settingsId === "string" ? pipaya.settingsId : settingsId;
+				if (sid !== settingsId) continue;
+				if (!Object.hasOwn(pipaya, "settings") || pipaya.settings === undefined) continue;
+				return validateServerSettingsFields(pipaya.settings);
+			} catch {
+				return "corrupt";
+			}
 		}
 		return undefined;
 	}

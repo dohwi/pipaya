@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CATALOG_ID_PATTERN as ID, MAX_SETTINGS_CHARS, parseServerSettingsMetaJson, type ServerSettingFieldMeta } from "../extension-settings.ts";
+import { CATALOG_ID_PATTERN as ID, MAX_SETTINGS_CHARS, parseServerSettingsMetaJson, validateServerSettingsFields } from "../extension-settings.ts";
 
 export interface GitSource {
 	/** `owner/name` on the git host. */
@@ -47,19 +47,15 @@ function readPlainIfSafe(file: string, maxBytes: number): Buffer | undefined {
 
 function deriveMetaFromPackageJson(raw: string): Buffer | "corrupt" | undefined {
 	try {
-		const json = JSON.parse(raw) as Record<string, unknown> | null;
-		const pipaya = json && typeof json === "object" && !Array.isArray(json) ? (json.pipaya as Record<string, unknown> | undefined) : undefined;
-		if (!pipaya || typeof pipaya !== "object" || Array.isArray(pipaya) || pipaya.settings === undefined) return undefined;
-		if (!Array.isArray(pipaya.settings) || pipaya.settings.length > 50) return "corrupt";
-		const fields: ServerSettingFieldMeta[] = [];
-		for (const item of pipaya.settings) {
-			if (!item || typeof item !== "object" || Array.isArray(item)) return "corrupt";
-			const f = item as Record<string, unknown>;
-			if (typeof f.key !== "string" || !f.key || f.key.length > 80) return "corrupt";
-			if (f.secret !== undefined && typeof f.secret !== "boolean") return "corrupt";
-			if (f.readonly !== undefined && typeof f.readonly !== "boolean") return "corrupt";
-			fields.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
-		}
+		const json = JSON.parse(raw) as unknown;
+		if (!json || typeof json !== "object" || Array.isArray(json)) return "corrupt";
+		const rec = json as Record<string, unknown>;
+		if (!Object.hasOwn(rec, "pipaya") || rec.pipaya === undefined) return undefined;
+		if (!rec.pipaya || typeof rec.pipaya !== "object" || Array.isArray(rec.pipaya)) return "corrupt";
+		const pipaya = rec.pipaya as Record<string, unknown>;
+		if (!Object.hasOwn(pipaya, "settings") || pipaya.settings === undefined) return undefined;
+		const fields = validateServerSettingsFields(pipaya.settings);
+		if (fields === "corrupt") return "corrupt";
 		const serialized = JSON.stringify({ serverOwned: true, fields });
 		return serialized.length <= MAX_SETTINGS_CHARS ? Buffer.from(serialized, "utf8") : "corrupt";
 	} catch {

@@ -348,12 +348,17 @@ describe("extension & device security boundaries", () => {
 		expect(afterKeepRemove.json.value).toEqual({ url: "https://srv.test", tok: "" });
 		expect(afterKeepRemove.json.configuredSecrets).toEqual(["tok"]);
 
-		// Corrupt `settings.server.json` (bad JSON, wrong field `secret` type, or symlink) fails closed even across `removeInstalled(..., true)`
-		for (const badMeta of ["{corrupt-json", JSON.stringify({ serverOwned: true, fields: [{ key: "tok", secret: "yes" }] })]) {
+		// Corrupt `settings.server.json` (bad JSON, wrong field `secret` type, or duplicate key) fails closed even across `removeInstalled(..., true)`
+		for (const badMeta of [
+			"{corrupt-json",
+			JSON.stringify({ serverOwned: true, fields: [{ key: "tok", secret: "yes" }] }),
+			JSON.stringify({ serverOwned: true, fields: [{ key: "tok", secret: true }, { key: "tok" }] }),
+		]) {
 			writeFileSync(join(installedDir, "settings.server.json"), badMeta);
 			const corruptGet = await req("GET", "/extensions/removed-srv/settings");
 			expect(corruptGet.status).toBe(200);
 			expect(corruptGet.json.value).toEqual({});
+			expect((await req("GET", "/extensions/removed-srv/settings", { token: deviceToken })).status).toBe(403);
 			expect((await req("PUT", "/extensions/removed-srv/settings", { body: { settings: { url: "https://x.test" } } })).status).toBe(409);
 			expect((await req("DELETE", "/extensions/removed-srv", { token: deviceToken })).status).toBe(403);
 		}

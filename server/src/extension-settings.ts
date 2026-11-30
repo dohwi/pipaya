@@ -40,6 +40,25 @@ export interface ServerSettingsMeta {
 	corrupt?: boolean;
 }
 
+const SERVER_SETTING_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
+
+export function validateServerSettingsFields(rawList: unknown): ServerSettingFieldMeta[] | "corrupt" {
+	if (!Array.isArray(rawList) || rawList.length > 50) return "corrupt";
+	const seen = new Set<string>();
+	const out: ServerSettingFieldMeta[] = [];
+	for (const item of rawList) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return "corrupt";
+		const f = item as Record<string, unknown>;
+		if (typeof f.key !== "string" || !SERVER_SETTING_KEY.test(f.key) || seen.has(f.key)) return "corrupt";
+		if (f.secret !== undefined && typeof f.secret !== "boolean") return "corrupt";
+		if (f.readonly !== undefined && typeof f.readonly !== "boolean") return "corrupt";
+		if (f.secret === true && f.readonly === true) return "corrupt";
+		seen.add(f.key);
+		out.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
+	}
+	return out;
+}
+
 export function parseServerSettingsMetaJson(raw: string): ServerSettingsMeta {
 	try {
 		const parsed = JSON.parse(raw) as Record<string, unknown> | null;
@@ -49,27 +68,9 @@ export function parseServerSettingsMetaJson(raw: string): ServerSettingsMeta {
 		if (parsed.corrupt === true) return { serverOwned: true, fields: [], corrupt: true };
 		if (parsed.corrupt !== undefined) return { serverOwned: true, fields: [], corrupt: true };
 		if (parsed.fields === undefined) return { serverOwned: true };
-		if (!Array.isArray(parsed.fields) || parsed.fields.length > 50) {
-			return { serverOwned: true, fields: [], corrupt: true };
-		}
-		const out: ServerSettingFieldMeta[] = [];
-		for (const item of parsed.fields) {
-			if (!item || typeof item !== "object" || Array.isArray(item)) {
-				return { serverOwned: true, fields: [], corrupt: true };
-			}
-			const f = item as Record<string, unknown>;
-			if (typeof f.key !== "string" || !f.key || f.key.length > 80) {
-				return { serverOwned: true, fields: [], corrupt: true };
-			}
-			if (f.secret !== undefined && typeof f.secret !== "boolean") {
-				return { serverOwned: true, fields: [], corrupt: true };
-			}
-			if (f.readonly !== undefined && typeof f.readonly !== "boolean") {
-				return { serverOwned: true, fields: [], corrupt: true };
-			}
-			out.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
-		}
-		return { serverOwned: true, fields: out };
+		const fields = validateServerSettingsFields(parsed.fields);
+		if (fields === "corrupt") return { serverOwned: true, fields: [], corrupt: true };
+		return { serverOwned: true, fields };
 	} catch {
 		return { serverOwned: true, fields: [], corrupt: true };
 	}
@@ -304,19 +305,24 @@ export class ExtensionSettings {
 	}
 
 	/** Persist server-extension ownership and field sensitivity metadata alongside `settings.json` so removing code with `keepSettings` never unmasks secrets. */
-	writeServerMeta(id: string, fields?: readonly ServerSettingFieldMeta[]): void {
+	writeServerMeta(id: string, fields?: readonly ServerSettingFieldMeta[] | "corrupt"): void {
 		if (!isValidExtensionId(id)) return;
 		const dir = this.dir(id);
 		mkdirSync(this.root, { recursive: true, mode: 0o700 });
 		chmodSync(this.root, 0o700);
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
 		chmodSync(dir, 0o700);
-		const clean = fields?.slice(0, 50).map((f) => ({
-			key: f.key.slice(0, 80),
-			...(f.secret === true ? { secret: true } : {}),
-			...(f.readonly === true ? { readonly: true } : {}),
-		}));
-		const serialized = JSON.stringify({ serverOwned: true, ...(clean !== undefined ? { fields: clean } : {}) });
+		let serialized: string;
+		if (fields === "corrupt") {
+			serialized = JSON.stringify({ serverOwned: true, corrupt: true });
+		} else {
+			const clean = fields?.slice(0, 50).map((f) => ({
+				key: f.key.slice(0, 80),
+				...(f.secret === true ? { secret: true } : {}),
+				...(f.readonly === true ? { readonly: true } : {}),
+			}));
+			serialized = JSON.stringify({ serverOwned: true, ...(clean !== undefined ? { fields: clean } : {}) });
+		}
 		if (serialized.length > MAX_SETTINGS_CHARS) return;
 		const target = join(dir, SERVER_META_FILE);
 		const tmp = join(dir, `.${SERVER_META_FILE}.${randomBytes(6).toString("hex")}.tmp`);
