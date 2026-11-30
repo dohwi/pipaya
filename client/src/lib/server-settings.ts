@@ -282,28 +282,36 @@ export class ServerSettingsSync {
 			}
 			if (!res.applied) {
 				this.tieVerifyAt.delete(key);
-				if (!remoteMoved || !cur || res.updatedAt >= cur.base) {
+				if (!cur || res.updatedAt >= cur.base) {
 					this.known[key] = JSON.stringify(res.value);
 				}
+				const remoteForMerge =
+					cur && cur.base > res.updatedAt && this.known[key] !== undefined
+						? (JSON.parse(this.known[key]) as unknown)
+						: res.value;
 				if (editedAgain && cur?.dirty) {
 					// Preserve the newer local edit's real timestamp (never inflate it to `res.updatedAt`):
 					// if the remote value is strictly newer than even the newer local edit, remote still wins.
 					if (cur.at >= res.updatedAt) {
-						if (!same(res.value, sent) && a.beforeDirtyPush) {
+						if (!same(remoteForMerge, sent) && a.beforeDirtyPush) {
 							this.applying = true;
 							try {
-								a.beforeDirtyPush(res.value, sent);
+								a.beforeDirtyPush(remoteForMerge, sent);
 							} finally {
 								this.applying = false;
 							}
 						}
-						a.onRemoteMatched?.(res.value, sent);
+						a.onRemoteMatched?.(remoteForMerge, sent);
 						this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
 						this.save();
 						return;
 					}
 					clearTimeout(this.timers.get(key));
 					this.timers.delete(key);
+				}
+				if (cur && cur.base > res.updatedAt) {
+					void this.refetchKey(key);
+					return;
 				}
 				// the server holds something newer than this edit: it wins. Keep migration merge armed during applyRemote
 				// so any unmigrated local keys can re-trigger migration if the server lacked mergeProjectNames support.
@@ -313,20 +321,24 @@ export class ServerSettingsSync {
 			}
 			// Mark this key as having advanced so a slow initial `pull()` that started earlier cannot revert this PUT.
 			this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-			const serverMerged = !same(res.value, sent);
-			if (!remoteMoved) this.known[key] = JSON.stringify(res.value);
+			const remoteForMerge =
+				cur && cur.base > res.updatedAt && this.known[key] !== undefined
+					? (JSON.parse(this.known[key]) as unknown)
+					: res.value;
+			const serverMerged = !same(remoteForMerge, sent);
+			if (!remoteMoved && (!cur || res.updatedAt >= cur.base)) this.known[key] = JSON.stringify(res.value);
 			// edited again while the request was in flight: fold any server-merged keys into the pending local edit
 			// BEFORE clearing one-shot migration flags via `onPutSettled`.
 			if (editedAgain && cur?.dirty) {
 				if (serverMerged && a.beforeDirtyPush) {
 					this.applying = true;
 					try {
-						a.beforeDirtyPush(res.value, sent);
+						a.beforeDirtyPush(remoteForMerge, sent);
 					} finally {
 						this.applying = false;
 					}
 				}
-				a.onPutSettled?.(true, res.value);
+				a.onPutSettled?.(true, remoteForMerge);
 				this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
 			} else {
 				a.onPutSettled?.(true, res.value);

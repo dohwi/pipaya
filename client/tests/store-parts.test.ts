@@ -1147,15 +1147,16 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sbR8.projectName("srv8", "/x")).toBe("New");
 			expect(sbR8.projectName("srv8", "/y")).toBe("Beta");
 
-			// Part 3c (R9 H1): Same setup as Part 3b, except A's @210 ALREADY has `/y: "Beta"` too -> server returns `applied: false`
-			// with `{ /x: "New", /y: "Beta" }@210`! While PUT #1 is held, B pins `/p` @250 -> PUT #2 MUST keep `/x: "New"`, `/y: "Beta"`, and `/p`!
+			// Part 3c (R9/R10 H1): A's @210 ALREADY has `/x: "New", /y: "Beta"` -> server snapshots `applied: false` @210 (held).
+			// While PUT #1 is held, A adds `/z: "Gamma"` @230, B pins `/p` @250, and B processes A's SSE @230 BEFORE the stale @210
+			// rejection returns -> PUT #2 MUST merge from @230 and keep `/x: "New"`, `/y: "Beta"`, `/z: "Gamma"`, and `/p`!
 			let r9Val: Record<string, unknown> = { projects: [] };
 			let r9At = 100;
 			const r9Put1Gate = Promise.withResolvers<void>();
 			let r9Puts = 0;
 			const r9Api = {
-				clientSettings: async () => ({ settings: { sidebar: { value: r9Val, updatedAt: r9At } } }),
-				clientSetting: async () => ({ value: r9Val, updatedAt: r9At }),
+				clientSettings: async () => ({ settings: { sidebar: { value: JSON.parse(JSON.stringify(r9Val)), updatedAt: r9At } } }),
+				clientSetting: async () => ({ value: JSON.parse(JSON.stringify(r9Val)), updatedAt: r9At }),
 				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
 					r9Puts++;
 					const inc = v as Record<string, unknown>;
@@ -1173,8 +1174,10 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 								return { value: nextVal, updatedAt: nextAt, applied: true };
 							}
 						}
+						const rejSnap = JSON.parse(JSON.stringify(r9Val));
+						const rejAt = r9At;
 						if (r9Puts === 1) await r9Put1Gate.promise;
-						return { value: r9Val, updatedAt: r9At, applied: false };
+						return { value: rejSnap, updatedAt: rejAt, applied: false };
 					}
 					let next = inc;
 					if (extra?.mergeProjectNames && r9Val.projectNames && typeof r9Val.projectNames === "object") {
@@ -1216,21 +1219,26 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 				},
 			});
 			await sync9.pull();
-			// Before PUT #1 (@200) hits server, A already wrote BOTH `/x: "New"` and `/y: "Beta"` at @210 -> PUT #1 returns applied: false
+			// Before PUT #1 (@200) hits server, A already wrote BOTH `/x: "New"` and `/y: "Beta"` at @210 -> PUT #1 snapshots applied: false @210
 			r9Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta" } };
 			r9At = 210;
 			await new Promise((r) => setTimeout(r, 20));
 			expect(r9Puts).toBe(1);
+			// While PUT #1's @210 rejection is held: A adds `/z: "Gamma"` @230, B pins `/p` @250, and B processes SSE @230 first!
+			r9Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Gamma" } };
+			r9At = 230;
 			clk9 = 250;
 			sbR9.togglePinned("srv9", "/p");
 			sync9.changed("sidebar");
+			await sync9.onEvent({ key: "sidebar", updatedAt: 230, origin: "A" });
 			r9Put1Gate.resolve();
 			await new Promise((r) => setTimeout(r, 50));
 			expect(r9Puts).toBe(2);
-			expect(r9Val.projectNames).toEqual({ "/x": "New", "/y": "Beta" });
+			expect(r9Val.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Gamma" });
 			expect(r9Val.pinnedDirs).toEqual(["/p"]);
 			expect(sbR9.projectName("srv9", "/x")).toBe("New");
 			expect(sbR9.projectName("srv9", "/y")).toBe("Beta");
+			expect(sbR9.projectName("srv9", "/z")).toBe("Gamma");
 			expect(sbR9.wantsProjectNamesMerge("srv9")).toBe(false);
 
 			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha
