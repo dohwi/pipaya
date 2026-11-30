@@ -658,20 +658,27 @@ export class SidebarState {
     const localNames = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
     let merged: Record<string, string>;
     if (sentValue !== undefined) {
+      // 3-way merge (`base = sentNames`, `ours = localNames`, `theirs = remoteNames`):
+      // keys touched locally since `sent` keep the local edit (including deletions); untouched keys adopt the server's
+      // authoritative value (both newly added keys and newer same-key values preserved by the server).
       const sentObj = (sentValue && typeof sentValue === "object" ? sentValue : {}) as Record<string, unknown>;
       const sentNames = strMap(sentObj.projectNames);
-      const serverAdded: Record<string, string> = {};
-      for (const [k, v] of Object.entries(remoteNames)) {
-        if (!Object.hasOwn(sentNames, k) && !Object.hasOwn(localNames, k)) serverAdded[k] = v;
+      const keys = new Set([...Object.keys(sentNames), ...Object.keys(localNames), ...Object.keys(remoteNames)]);
+      merged = {};
+      for (const k of keys) {
+        const val = localNames[k] !== sentNames[k] ? localNames[k] : remoteNames[k];
+        if (val !== undefined) merged[k] = val;
       }
-      merged = { ...serverAdded, ...localNames };
     } else {
       merged = wasLegacy ? { ...localNames, ...remoteNames } : { ...remoteNames, ...localNames };
     }
     if (Object.keys(merged).length) {
       this.projectNames = { ...this.projectNames, [serverId]: merged };
-      write(K.projectNames, this.projectNames);
+    } else {
+      const { [serverId]: _, ...rest } = this.projectNames;
+      this.projectNames = rest;
     }
+    write(K.projectNames, this.projectNames);
   }
 
   /**

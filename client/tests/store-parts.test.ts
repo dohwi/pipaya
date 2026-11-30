@@ -1052,16 +1052,100 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			r6At = 150;
 			await new Promise((r) => setTimeout(r, 20)); // PUT #1 now in flight (merged Alpha + Beta on server, response held)
 			expect(putCount).toBe(1);
-			// User DELETES Beta while PUT #1 is still in flight -> PUT #2 must keep server-merged Alpha AND keep Beta deleted!
+			// User DELETES Beta while PUT #1 is still in flight, AND a delayed SSE GET arrives reading { Alpha, Beta }@200 before PUT #1 resolves!
 			clk3 = 210;
 			sbR6.setProjectName("srv3", "/r2", "");
 			sync3.changed("sidebar");
+			await sync3.onEvent({ key: "sidebar", updatedAt: 150, origin: "A" });
 			put1Gate.resolve();
 			await new Promise((r) => setTimeout(r, 50));
 			expect(putCount).toBe(2);
 			expect(r6Val.projectNames).toEqual({ "/r1": "Alpha" });
 			expect(sbR6.projectName("srv3", "/r1")).toBe("Alpha");
 			expect(sbR6.projectName("srv3", "/r2")).toBeUndefined();
+
+			// Part 3b (R8 H1 same-key preservation): Server's older-timestamp merge branch keeps newer `x: "New"` and adds `y: "Beta"` (applied: true).
+			// While PUT #1 is in flight, B pins `/p` without touching `x` or `y` -> PUT #2 MUST keep `x: "New"`, `y: "Beta"`, and pinned `/p`!
+			let r8Val: Record<string, unknown> = { projects: [] };
+			let r8At = 100;
+			const r8Put1Gate = Promise.withResolvers<void>();
+			let r8Puts = 0;
+			const r8Api = {
+				clientSettings: async () => ({ settings: { sidebar: { value: r8Val, updatedAt: r8At } } }),
+				clientSetting: async () => ({ value: r8Val, updatedAt: r8At }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					r8Puts++;
+					const inc = v as Record<string, unknown>;
+					if (r8At > at) {
+						// Mirror real server `ClientSettings.put` older-timestamp mergeProjectNames branch: keep server's newer same-key values and add missing keys!
+						if (extra?.mergeProjectNames && inc.projectNames && typeof inc.projectNames === "object") {
+							const curNames = (r8Val.projectNames ?? {}) as Record<string, string>;
+							const incNames = inc.projectNames as Record<string, string>;
+							const merged = { ...incNames, ...curNames };
+							if (Object.keys(merged).length > Object.keys(curNames).length) {
+								const nextVal = JSON.parse(JSON.stringify({ ...r8Val, projectNames: merged }));
+								const nextAt = Math.max(r8At, at) + 1;
+								r8Val = nextVal;
+								r8At = nextAt;
+								if (r8Puts === 1) await r8Put1Gate.promise;
+								return { value: nextVal, updatedAt: nextAt, applied: true };
+							}
+						}
+						return { value: r8Val, updatedAt: r8At, applied: false };
+					}
+					const snap = JSON.parse(JSON.stringify(inc));
+					r8Val = snap;
+					r8At = at;
+					if (r8Puts === 1) await r8Put1Gate.promise;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const sbR8 = new SidebarState();
+			sbR8.setProjectName("srv8", "/x", "Old");
+			sbR8.setProjectName("srv8", "/y", "Beta");
+			sbR8.markLegacyNoProjectNames("srv8");
+			let clk8 = 200;
+			const sync8 = new ServerSettingsSync({
+				api: r8Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r8-samekey",
+				now: () => clk8,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR8.clearLegacyNoProjectNames("srv8") && sbR8.hasProjectNames("srv8")) {
+						sync8.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR8.shared("srv8", includeEmpty),
+						apply: (v) => sbR8.applyShared("srv8", v),
+						deferPush: () => sbR8.isLegacyNoProjectNames("srv8"),
+						beforeDirtyPush: (rv, sv) => sbR8.mergeLegacyProjectNamesBeforePush("srv8", rv, sv),
+						onRemoteMatched: (rv) => sbR8.confirmRemoteProjectNames("srv8", rv),
+						putExtra: () => (sbR8.wantsProjectNamesMerge("srv8") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR8.clearProjectNamesMerge("srv8"),
+					},
+				},
+			});
+			await sync8.pull();
+			// Before PUT #1 (@200) hits server, A writes { /x: "New" }@210
+			r8Val = { projects: [], projectNames: { "/x": "New" } };
+			r8At = 210;
+			await new Promise((r) => setTimeout(r, 20)); // PUT #1 runs older-timestamp merge -> { /x: "New", /y: "Beta" }@211, response held
+			expect(r8Puts).toBe(1);
+			// While PUT #1 is held, B pins `/p` without editing `/x` or `/y`
+			clk8 = 250;
+			sbR8.togglePinned("srv8", "/p");
+			sync8.changed("sidebar");
+			r8Put1Gate.resolve();
+			await new Promise((r) => setTimeout(r, 50));
+			expect(r8Puts).toBe(2);
+			expect(r8Val.projectNames).toEqual({ "/x": "New", "/y": "Beta" });
+			expect(r8Val.pinnedDirs).toEqual(["/p"]);
+			expect(sbR8.projectName("srv8", "/x")).toBe("New");
+			expect(sbR8.projectName("srv8", "/y")).toBe("Beta");
 
 			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha
 			let r6H2Val: Record<string, unknown> = { projects: [] };
@@ -1270,20 +1354,21 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sbM2.projectName("srv6", "/r2")).toBeUndefined();
 			expect(m2Val.projectNames).toBeUndefined();
 
-			// R7 M1: Initial pull is held while a newer SSE GET (without projectNames) SUCCEEDS first -> must still trigger legacy migration without edits or restart!
+			// R7/R8 M1: Initial pull @100 had Ghost (deleted by @150 SSE without projectNames); SSE succeeds first and triggers
+			// Beta migration, then late pull @100 arrives -> must NOT revive Ghost via beforeDirtyPush!
 			const sbM3 = new SidebarState();
 			sbM3.setProjectName("srv7", "/r2", "Beta");
 			sbM3.markLegacyNoProjectNames("srv7");
 			const m3PullGate = Promise.withResolvers<void>();
-			let m3Val: Record<string, unknown> = { dirOrder: ["/r2"] };
+			let m3Val: Record<string, unknown> = { dirOrder: ["/r2"], projectNames: { "/ghost": "Ghost" } };
 			let m3At = 100;
 			const m3Api = {
 				clientSettings: async () => {
-					const snap = { settings: { sidebar: { value: m3Val, updatedAt: m3At } } };
+					const snap = { settings: { sidebar: { value: JSON.parse(JSON.stringify(m3Val)), updatedAt: m3At } } };
 					await m3PullGate.promise;
 					return snap;
 				},
-				clientSetting: async () => ({ value: m3Val, updatedAt: m3At }),
+				clientSetting: async () => ({ value: JSON.parse(JSON.stringify(m3Val)), updatedAt: m3At }),
 				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
 					const inc = v as Record<string, unknown>;
 					if (m3At > at) return { value: m3Val, updatedAt: m3At, applied: false };
@@ -1313,14 +1398,15 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 						read: (includeEmpty) => sbM3.shared("srv7", includeEmpty),
 						apply: (v) => sbM3.applyShared("srv7", v),
 						deferPush: () => sbM3.isLegacyNoProjectNames("srv7"),
+						beforeDirtyPush: (rv, sv) => sbM3.mergeLegacyProjectNamesBeforePush("srv7", rv, sv),
 						onRemoteMatched: (rv) => sbM3.confirmRemoteProjectNames("srv7", rv),
 						putExtra: () => (sbM3.wantsProjectNamesMerge("srv7") ? { mergeProjectNames: true } : undefined),
 						onPutSettled: () => sbM3.clearProjectNamesMerge("srv7"),
 					},
 				},
 			});
-			const m3Pull = syncM3.pull(); // reads snapshot @100, held on gate
-			// Newer SSE (still without projectNames) succeeds BEFORE initial pull resolves
+			const m3Pull = syncM3.pull(); // reads snapshot @100 containing Ghost, held on gate
+			// Newer SSE @150 deletes Ghost (no projectNames field) and succeeds BEFORE initial pull resolves
 			m3Val = { dirOrder: ["/r2", "/r3"] };
 			m3At = 150;
 			await syncM3.onEvent({ key: "sidebar", updatedAt: 150, origin: "A" });
