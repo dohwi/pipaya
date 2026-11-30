@@ -1540,7 +1540,12 @@ class AppStore {
     else if (e.type === "client_settings_updated") {
       const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
       if (data.key === "sidebar") {
-        void this.sidebarSyncs.get(link.id)?.onEvent(data).then(() => this.prunePinnedTabsOn(link.id));
+        const sync = this.sidebarSyncs.get(link.id);
+        void sync?.onEvent(data).then(() => {
+          if (this.sidebarSyncs.get(link.id) !== sync) return;
+          if (this.sidebar.consumeProjectNamesMigration(link.id)) sync.changed("sidebar");
+          this.prunePinnedTabsOn(link.id);
+        });
       }
     }
     if (link.id === this.serverId) return this.handle(e);
@@ -1591,10 +1596,10 @@ class AppStore {
     // Bounded: an unreachable server must not hold up opening it.
     await Promise.race([this.idleExtensions.settled, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
     if (link.id !== this.serverId || token !== this.attachToken) return;
-    // A warm reconnect already has its settings sync running (and the editor holds nothing new): flush any offline dirty
-    // edits (or retry initial pull if it failed) without rebuilding the whole sync engine on every window return.
-    if (!warm) this.startSettingsSync(api, link.id);
-    else void this.settingsSync?.reconnect().catch(() => {});
+    // A warm reconnect already has its settings sync running: flush any offline dirty edits (or retry initial pull if
+    // it failed); if the initial stream failed before `startSettingsSync` ever ran, start it now.
+    if (!warm || !this.settingsSync) this.startSettingsSync(api, link.id);
+    else void this.settingsSync.reconnect().catch(() => {});
     // Restore (or refresh) the open conversation. A warm reconnect keeps what is on screen: the replayed events already
     // brought it up to date, and a reload would rebuild the whole transcript under the reader.
     const want = this.activeId ?? read<string | null>(this.activeKey, null);
@@ -1680,7 +1685,7 @@ class AppStore {
         forgetInGroups: (id) => this.forgetInGroups(id),
         leave: (next) => this.leave(next),
         dropFull: (id) => this.dropFull(id),
-        dropTerminal: (id) => this.dropTerminal(id),
+        dropTerminal: (id) => this.dropTerminal(id, true),
         onSessionClosed: (id) => { if (this.serverId) this.cleanupClosedSession(this.serverId, id, true); },
         onSessionDeleted: (id) => { if (this.serverId) this.cleanupDeletedSession(this.serverId, id, true); },
         onGroupDeleted: (id) => { if (this.serverId) this.cleanupDeletedGroup(this.serverId, id, true); },
@@ -1803,6 +1808,22 @@ class AppStore {
     return `pipaya.sidebar-sync.${serverId}`;
   }
 
+  private onSidebarPulled(serverId: string, sync: ServerSettingsSync, serverVersion?: string) {
+    if (this.sidebarSyncs.get(serverId) !== sync) return;
+    // Clear the v0.10.9 legacy flag AFTER initial pull so `applyShared` merges remote edits while preserving local
+    // `projectNames`, then push once to migrate those preserved names onto the upgraded server.
+    const migratedFromApply = this.sidebar.consumeProjectNamesMigration(serverId);
+    const clearedLegacy =
+      !!serverVersion &&
+      (compareVersions(serverVersion, "0.10.10") ?? -1) >= 0 &&
+      this.sidebar.clearLegacyNoProjectNames(serverId) &&
+      this.sidebar.hasProjectNames(serverId);
+    if (migratedFromApply || clearedLegacy) {
+      sync.changed("sidebar");
+    }
+    this.prunePinnedTabsOn(serverId);
+  }
+
   private startSidebarSync(api: Api, serverId: string, serverVersion?: string) {
     this.sidebarSyncs.get(serverId)?.dispose();
     const key = this.sidebarSyncKey(serverId);
@@ -1812,6 +1833,7 @@ class AppStore {
       origin: notifications.id,
       storage: localStorage,
       storageKey: key,
+      onPulled: () => this.onSidebarPulled(serverId, sync, serverVersion),
       adapters: {
         sidebar: {
           read: () => this.sidebar.shared(serverId),
@@ -1822,17 +1844,7 @@ class AppStore {
       },
     });
     this.sidebarSyncs.set(serverId, sync);
-    void sync.pull().then(() => {
-      if (this.sidebarSyncs.get(serverId) !== sync) return;
-      // Clear the v0.10.9 legacy flag AFTER initial pull so `applyShared` merges remote edits while preserving local
-      // `projectNames`, then push once to migrate those preserved names onto the upgraded server.
-      if (serverVersion && (compareVersions(serverVersion, "0.10.10") ?? -1) >= 0) {
-        if (this.sidebar.clearLegacyNoProjectNames(serverId) && this.sidebar.hasProjectNames(serverId)) {
-          sync.changed("sidebar");
-        }
-      }
-      this.prunePinnedTabsOn(serverId);
-    }).catch(() => {});
+    void sync.pull().catch(() => {});
   }
 
   private onSidebarEdit(serverId: string) {
@@ -2136,20 +2148,21 @@ class AppStore {
   }
 
   /** Unpin a closed session so resuming it later starts unpinned, and drop its manual graph pin. */
-  cleanupClosedSession(serverId: string, id: string, remote = false) {
-    if (!serverId || !id) return;
+  cleanupClosedSession(serverId: string, id: string, remote = false): boolean {
+    if (!serverId || !id) return false;
     this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
-    this.sidebar.unpinTab(serverId, id, remote);
+    const changed = this.sidebar.unpinTab(serverId, id, remote);
     forgetGraphPin(serverId, id);
+    return changed;
   }
 
   /** Drop every persisted and in-memory trace of a permanently deleted session. */
-  cleanupDeletedSession(serverId: string, id: string, remote = false) {
-    if (!serverId || !id) return;
+  cleanupDeletedSession(serverId: string, id: string, remote = false): boolean {
+    if (!serverId || !id) return false;
     this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
-    this.sidebar.forgetTab(serverId, id, remote);
+    const changed = this.sidebar.forgetTab(serverId, id, remote);
     forgetGraphPin(serverId, id);
     forgetDraft(id);
     forgetMemoryDraft(id);
@@ -2169,12 +2182,13 @@ class AppStore {
       this.previousId = null;
       this.previousServer = null;
     }
+    return changed;
   }
 
   /** Drop every persisted and in-memory trace of a dissolved split group. */
-  cleanupDeletedGroup(serverId: string, id: string, remote = false) {
-    if (!serverId || !id) return;
-    this.sidebar.forgetTab(serverId, id, remote);
+  cleanupDeletedGroup(serverId: string, id: string, remote = false): boolean {
+    if (!serverId || !id) return false;
+    const changed = this.sidebar.forgetTab(serverId, id, remote);
     this.dropFull(id);
     delete this.lastPane[id];
     const key = `${serverId}\u0000${id}`;
@@ -2182,13 +2196,14 @@ class AppStore {
     if (queued) for (const r of queued.resolvers) r(false);
     this.layoutSavePending.delete(key);
     this.layoutSaveBusy.delete(key);
+    return changed;
   }
 
   /** Drop sidebar state of a closed terminal (terminals cannot be resumed). */
-  cleanupClosedTerminal(serverId: string, id: string, remote = false) {
-    if (!serverId || !id) return;
+  cleanupClosedTerminal(serverId: string, id: string, remote = false): boolean {
+    if (!serverId || !id) return false;
     this.sessionClosing.cancelTarget(serverId, id);
-    this.sidebar.forgetTab(serverId, id, remote);
+    return this.sidebar.forgetTab(serverId, id, remote);
   }
 
   /* ---------- close / resume ---------- */
@@ -2206,6 +2221,9 @@ class AppStore {
     if (!force && !(await this.sessionClosing.request(id, sid))) return;
     if (this.links[sid] !== link) return;
     const next = this.serverId === sid ? this.neighbourOf(id) : undefined;
+    // Snapshot shared sidebar membership before the HTTP call so if SSE cleans it silently first, the requester still syncs once.
+    const hadPin = this.sidebar.isTabPinned(sid, id);
+    const hadShared = this.sidebar.hasSharedTab(sid, id);
     try {
       const closed = await api.closeSession(id);
       if (this.links[sid] !== link) return;
@@ -2219,8 +2237,8 @@ class AppStore {
       link.data.awaiting[id] = 0;
       delete link.data.unread[id];
       delete link.data.failed[id];
-      if (closed === undefined) this.cleanupDeletedSession(sid, id);
-      else this.cleanupClosedSession(sid, id);
+      const changed = closed === undefined ? this.cleanupDeletedSession(sid, id) : this.cleanupClosedSession(sid, id);
+      if (!changed && (closed === undefined ? hadShared : hadPin)) this.onSidebarEdit(sid);
       if (this.graphPeek?.server === sid && this.graphPeek?.session === id) this.ui.closePeek();
       if (this.ui.chatPeek?.server === sid && this.ui.chatPeek?.session === id) this.ui.closeChatPeek();
       if (this.graphFrom?.server === sid && this.graphFrom?.session === id) this.graphFrom = next ? { server: sid, session: next } : null;
@@ -3152,6 +3170,7 @@ class AppStore {
     const link = this.linkOf(serverId);
     if (!link) return false;
     const sid = link.id;
+    const hadShared = this.sidebar.hasSharedTab(sid, id);
     try {
       const next = this.serverId === sid ? this.neighbourOf(id) : undefined;
       await link.api.deleteSession(id);
@@ -3164,7 +3183,7 @@ class AppStore {
       delete link.data.awaiting[id];
       delete link.data.unread[id];
       delete link.data.failed[id];
-      this.cleanupDeletedSession(sid, id);
+      if (!this.cleanupDeletedSession(sid, id) && hadShared) this.onSidebarEdit(sid);
       if (this.graphPeek?.server === sid && this.graphPeek?.session === id) this.ui.closePeek();
       if (this.ui.chatPeek?.server === sid && this.ui.chatPeek?.session === id) this.ui.closeChatPeek();
       if (this.graphFrom?.server === sid && this.graphFrom?.session === id) this.graphFrom = next ? { server: sid, session: next } : null;
@@ -3470,6 +3489,7 @@ class AppStore {
     const sid = link.id;
     if (!force && !(await this.sessionClosing.request(id, sid))) return;
     if (this.links[sid] !== link) return;
+    const hadShared = this.sidebar.hasSharedTab(sid, id);
     try {
       await link.api.closeTerminal(id);
     } catch (e) {
@@ -3479,12 +3499,12 @@ class AppStore {
       }
     }
     if (this.links[sid] !== link) return;
-    this.dropTerminalOn(link, id);
+    if (!this.dropTerminalOn(link, id, false) && hadShared) this.onSidebarEdit(sid);
   }
 
-  private dropTerminalOn(link: ServerLink, id: string) {
-    this.cleanupClosedTerminal(link.id, id);
-    if (!link.data.terminals.some((x) => x.id === id)) return;
+  private dropTerminalOn(link: ServerLink, id: string, remote = false): boolean {
+    const changed = this.cleanupClosedTerminal(link.id, id, remote);
+    if (!link.data.terminals.some((x) => x.id === id)) return changed;
     const isOpen = this.serverId === link.id;
     const next = isOpen ? this.neighbourOf(id) : undefined;
     this.forgetInGroupsOn(link, id);
@@ -3493,11 +3513,12 @@ class AppStore {
       if (this.zoomId === id) this.zoomId = null;
       if (this.activeId === id) this.leave(next);
     }
+    return changed;
   }
 
   /** The shell is gone (closed here, elsewhere, or it exited): forget it and move focus on. */
-  dropTerminal(id: string) {
-    if (this.link) this.dropTerminalOn(this.link, id);
+  dropTerminal(id: string, remote = false) {
+    if (this.link) this.dropTerminalOn(this.link, id, remote);
   }
 
   async createGroup(layout: Layout, name?: string): Promise<Group | null> {
@@ -3576,6 +3597,7 @@ class AppStore {
     const sid = link.id;
     const g = link.data.groups.find((x) => x.id === id);
     const before = this.dirsByServer[sid] ?? NO_DIRS;
+    const hadShared = this.sidebar.hasSharedTab(sid, id);
     try {
       await link.api.deleteGroup(id);
       if (this.links[sid] !== link) return;
@@ -3583,7 +3605,7 @@ class AppStore {
       const showsOnLink = (x: string) => link.sessionById.has(x) || link.data.terminals.some((t) => t.id === x);
       if (g) this.replaceTabs(before, [id], panesOf(g.layout).filter(showsOnLink), sid);
       link.data.groups = link.data.groups.filter((x) => x.id !== id);
-      this.cleanupDeletedGroup(sid, id);
+      if (!this.cleanupDeletedGroup(sid, id) && hadShared) this.onSidebarEdit(sid);
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("그룹을 해제하지 못했습니다"));

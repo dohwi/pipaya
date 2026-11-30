@@ -260,12 +260,14 @@ export class ServerLink {
 		} catch (e) {
 			if (this.reposGen === gen && isUnsupportedRoute(e)) this.reposUnsupported = true;
 		} finally {
-			const retry: string[] = [];
-			for (const p of ask) {
-				this.reposAsked.delete(p);
-				if (this.reposPendingRefresh.delete(p)) retry.push(p);
+			if (this.reposGen === gen) {
+				const retry: string[] = [];
+				for (const p of ask) {
+					this.reposAsked.delete(p);
+					if (this.reposPendingRefresh.delete(p)) retry.push(p);
+				}
+				if (retry.length && !this.stopped && !this.reposUnsupported) void this.lookUpRepos(retry, true);
 			}
-			if (retry.length && !this.stopped && !this.reposUnsupported && this.reposGen === gen) void this.lookUpRepos(retry, true);
 		}
 	}
 

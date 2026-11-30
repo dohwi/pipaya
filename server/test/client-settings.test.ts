@@ -126,5 +126,9 @@ describe("sidebar setting", () => {
 		const missing = await api("GET", "/client-settings?keys=extensionStates");
 		expect(missing.status).toBe(200);
 		expect(missing.json.settings).toEqual({});
+		// Unknown keys from future clients are silently ignored so forward-compatible pulls never 400
+		const future = await api("GET", "/client-settings?keys=sidebar,futureClientKey");
+		expect(future.status).toBe(200);
+		expect(Object.keys(future.json.settings)).toEqual(["sidebar"]);
 	});
 });

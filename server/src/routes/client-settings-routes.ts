@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
-import { MAX_SETTING_BODY, type ClientSettings } from "../client-settings.ts";
+import { isServerScopedKey, MAX_SETTING_BODY, type ClientSettings } from "../client-settings.ts";
 import { notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { errors } from "../schemas.ts";
@@ -26,7 +26,7 @@ export function registerClientSettingsRoutes(server: FastifyInstance, store: Cli
 			const out: Record<string, { value: unknown; updatedAt: number }> = {};
 			for (const raw of req.query.keys.split(",")) {
 				const k = raw.trim();
-				if (!k) continue;
+				if (!k || !isServerScopedKey(k)) continue;
 				const hit = store.get(k);
 				if (hit) out[k] = hit;
 			}

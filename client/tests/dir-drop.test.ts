@@ -554,4 +554,50 @@ describe("applyDirDrop", () => {
 			),
 		).toBeNull();
 	});
+
+	test("worktree-only git promotion never pulls in an ungrouped main checkout or steals from a contested manual project, and git rejoin verifies automatic postcondition", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r/sub": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-1": { root: "/r", top: "/r-1", branch: "f1", main: false },
+			"/r-2": { root: "/r", top: "/r-2", branch: "f2", main: false },
+			"/notes": null,
+			"/docs": null,
+			"/x": null,
+		};
+		// Case 1: R is explicitly ungrouped while W1/W2 form G:R. Dropping X onto G:R must NOT pull R back in!
+		const ungroupedMain: ProjectOverrides = { ungrouped: ["/r"] };
+		const p1 = runDrop([dir("/r"), dir("/r-1"), dir("/r-2"), dir("/x")], repos, ungroupedMain, "/x", { id: "project:/r", place: "over" }, "m1");
+		expect(p1.over.projects[0]?.dirs).toEqual(["/r-1", "/r-2", "/x"]);
+		expect(p1.over.ungrouped).toEqual(["/r"]);
+		expect(shape(p1.blocks)).toEqual(["/r", "M:manual:m1[/r-1,/r-2,/x]"]);
+
+		// Case 2: P=[/r, /notes], Q=[/r/sub, /docs] (contested), W1/W2 in G:R. Promoting G:R with /x must NOT steal /r or dissolve P!
+		const contested: ProjectOverrides = {
+			projects: [
+				{ id: "p", name: "P", dirs: ["/r", "/notes"] },
+				{ id: "q", name: "Q", dirs: ["/r/sub", "/docs"] },
+			],
+		};
+		const p2 = runDrop([dir("/r"), dir("/notes"), dir("/r/sub"), dir("/docs"), dir("/r-1"), dir("/r-2"), dir("/x")], repos, contested, "/x", { id: "project:/r", place: "over" }, "m2");
+		expect(p2.over.projects.find((p) => p.id === "p")?.dirs).toEqual(["/r", "/notes"]);
+		expect(p2.over.projects.find((p) => p.id === "m2")?.dirs).toEqual(["/r-1", "/r-2", "/x"]);
+
+		// Case 3: In the same contested setup, dropping /r from P onto G:R header would remove P's claim and let Q swallow G:R -> blocked as safe no-op!
+		const blocksContested = projectBlocks([dir("/r"), dir("/notes"), dir("/r/sub"), dir("/docs"), dir("/r-1"), dir("/r-2")], repos, contested);
+		expect(
+			applyDirDrop(
+				{
+					blocks: blocksContested,
+					dirOrder: ["/r", "/notes", "/r/sub", "/docs", "/r-1", "/r-2"],
+					repos,
+					overrides: contested,
+					labelOf: (p) => p,
+					projectNameOf: (r) => r,
+				},
+				"/r",
+				{ id: "project:/r", place: "over" },
+			),
+		).toBeNull();
+	});
 });

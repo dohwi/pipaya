@@ -154,6 +154,8 @@ export class SidebarState {
   ungrouped = $state<Record<string, string[]>>(read<Record<string, string[]>>(K.ungrouped, {}));
   /** Servers observed to reject `projectNames` with 400 (older than v0.10.10): omit it on upload and preserve local names on pull. */
   private legacyNoProjectNames = new Set<string>(strs(read<unknown>(K.legacyNoProjectNames, [])));
+  /** Servers whose v0.10.9 -> v0.10.10+ migration merged local-only `projectNames` that should be uploaded once. */
+  private pendingProjectNamesMigration = new Set<string>();
 
   private saveLegacyNoProjectNames() {
     write(K.legacyNoProjectNames, [...this.legacyNoProjectNames]);
@@ -322,7 +324,9 @@ export class SidebarState {
       this.projectNames = allRest;
     }
     write(K.projectNames, this.projectNames);
-    this.onEdit(serverId);
+    // On a legacy v0.10.9 server `shared()` omits `projectNames`, so calling `onEdit` would only upload a stale
+    // sidebar blob under a fresh timestamp and risk clobbering another device's manual projects.
+    if (!this.legacyNoProjectNames.has(serverId)) this.onEdit(serverId);
   }
 
   isTabPinned(serverId: string, id: string): boolean {
@@ -345,14 +349,25 @@ export class SidebarState {
     return rest;
   }
 
-  /** Unpin a tab if it is pinned (e.g. when a session is closed, so resuming it later does not auto-pin it). Pass `silent` when reacting to a remote server event so passive observers never re-upload stale sidebar blobs. */
-  unpinTab(serverId: string, id: string, silent = false) {
-    if (!serverId || !id) return;
+  /** True when `id` currently appears in any shared tab state (`pinnedTabs`, `tabOrder`, or `groupDir`) for `serverId`. */
+  hasSharedTab(serverId: string, id: string): boolean {
+    if (!serverId || !id) return false;
+    return (
+      (this.pinnedTabs[serverId]?.includes(id) ?? false) ||
+      (this.tabOrder[serverId]?.includes(id) ?? false) ||
+      Object.hasOwn(this.groupDir[serverId] ?? {}, id)
+    );
+  }
+
+  /** Unpin a tab if it is pinned (e.g. when a session is closed, so resuming it later does not auto-pin it). Pass `silent` when reacting to a remote server event so passive observers never re-upload stale sidebar blobs. Returns whether shared state changed. */
+  unpinTab(serverId: string, id: string, silent = false): boolean {
+    if (!serverId || !id) return false;
     const next = this.dropFromList(this.pinnedTabs, serverId, id);
-    if (!next) return;
+    if (!next) return false;
     this.pinnedTabs = next;
     write(K.pinnedTabs, this.pinnedTabs);
     if (!silent) this.onEdit(serverId);
+    return true;
   }
 
   /**
@@ -413,9 +428,9 @@ export class SidebarState {
     if (!silent) this.onEdit(serverId);
   }
 
-  /** Forget a permanently removed tab (deleted session, closed terminal, or dissolved group) from sidebar state. Pass `silent` when reacting to a remote server event. */
-  forgetTab(serverId: string, id: string, silent = false) {
-    if (!serverId || !id) return;
+  /** Forget a permanently removed tab (deleted session, closed terminal, or dissolved group) from sidebar state. Pass `silent` when reacting to a remote server event. Returns whether shared state changed. */
+  forgetTab(serverId: string, id: string, silent = false): boolean {
+    if (!serverId || !id) return false;
     let sharedChanged = false;
     const nextPinned = this.dropFromList(this.pinnedTabs, serverId, id);
     if (nextPinned) {
@@ -446,6 +461,7 @@ export class SidebarState {
       write(K.folded, this.folded);
     }
     if (sharedChanged && !silent) this.onEdit(serverId);
+    return sharedChanged;
   }
 
   /** Put directory `path` before/after `target` within `visible` (the directories as listed now) and remember it. */
@@ -592,6 +608,11 @@ export class SidebarState {
     return Object.keys(this.projectNames[serverId] ?? {}).length > 0;
   }
 
+  /** Consume and return whether `applyShared` preserved local-only legacy `projectNames` that should be pushed once. */
+  consumeProjectNamesMigration(serverId: string): boolean {
+    return this.pendingProjectNamesMigration.delete(serverId);
+  }
+
   /** Show what the server holds for `serverId`, and keep it on this device. */
   applyShared(serverId: string, v: unknown) {
     const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
@@ -600,12 +621,21 @@ export class SidebarState {
     this.dirOrder = { ...this.dirOrder, [serverId]: strs(o.dirOrder) };
     this.tabOrder = { ...this.tabOrder, [serverId]: strs(o.tabOrder) };
     this.dirNames = { ...this.dirNames, [serverId]: strMap(o.dirNames) };
+    const wasLegacy = this.legacyNoProjectNames.has(serverId);
     const hasRemoteProjectNames = o.projectNames !== undefined;
-    if (hasRemoteProjectNames && this.legacyNoProjectNames.delete(serverId)) {
+    if (hasRemoteProjectNames && wasLegacy) {
+      this.legacyNoProjectNames.delete(serverId);
       this.saveLegacyNoProjectNames();
     }
-    if (hasRemoteProjectNames || !this.legacyNoProjectNames.has(serverId)) {
-      const nextProjectNames = strMap(o.projectNames);
+    if (hasRemoteProjectNames || !wasLegacy) {
+      const remoteNames = strMap(o.projectNames);
+      // When upgrading from a legacy v0.10.9 server after another device already uploaded `projectNames`, keep any
+      // local-only keys (remote wins on collision) and flag a one-time upload so this device's unique names survive.
+      const localNames = wasLegacy && Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
+      const nextProjectNames = wasLegacy && hasRemoteProjectNames ? { ...localNames, ...remoteNames } : remoteNames;
+      if (wasLegacy && hasRemoteProjectNames && Object.keys(localNames).some((k) => !Object.hasOwn(remoteNames, k))) {
+        this.pendingProjectNamesMigration.add(serverId);
+      }
       if (Object.keys(nextProjectNames).length) this.projectNames = { ...this.projectNames, [serverId]: nextProjectNames };
       else {
         const { [serverId]: _, ...rest } = this.projectNames;
@@ -632,6 +662,7 @@ export class SidebarState {
   /** Drop every persisted sidebar entry belonging to a removed server so stale keys do not accumulate. */
   forgetServer(serverId: string) {
     if (!serverId) return;
+    this.pendingProjectNamesMigration.delete(serverId);
     if (this.legacyNoProjectNames.delete(serverId)) this.saveLegacyNoProjectNames();
     const prefix = `${serverId}\u0000`;
     const projPrefix = `project\u0000${serverId}\u0000`;

@@ -308,15 +308,34 @@ function joinIntoProject(
 	}
 	const dragGitRoot = repoRootOf(dragPath, ctx.blocks, ctx.repos);
 	if (dragGitRoot === dstProj.root) {
-		return { overrides: joinProject(ctx.overrides, dragPath, { root: dstProj.root, gitRoot: dragGitRoot }) };
+		const candidate = joinProject(ctx.overrides, dragPath, { root: dstProj.root, gitRoot: dragGitRoot });
+		// Verify that removing `dragPath` from its previous project leaves `dstProj.root` as an automatic git project
+		// holding `dragPath` (e.g. not dissolving contested ownership so another manual project swallows the repo).
+		const preview = projectBlocks(flattenBlocks(ctx.blocks), ctx.repos, candidate);
+		const auto = preview.find((b) => b.kind === "project" && !b.manual && b.root === dstProj.root);
+		if (!auto || auto.kind !== "project" || !auto.dirs.some((d) => d.path === dragPath)) return null;
+		return { overrides: candidate };
 	}
 	const id = (ctx.newId ?? newProjectId)();
 	const visibleMembers = dstProj.dirs.map((d) => d.path);
-	// If a non-bare git project had only linked worktrees open when promoted, include its main checkout path so
-	// future worktrees and the main checkout itself keep inheriting the promoted manual project.
+	// If a non-bare git project had only linked worktrees open when promoted, include its main checkout path so future
+	// worktrees keep inheriting the promoted manual project — ONLY when `dstProj.root` is genuinely unassigned (never
+	// pulling in an explicitly ungrouped main checkout, stealing from another manual project, or breaking a bare/legacy repo).
 	const hasMain = visibleMembers.some((p) => isMainRepoFolder(ctx.repos[p]) || p === dstProj.root);
-	const isBare = dstProj.dirs.some((d) => ctx.repos[d.path]?.bare);
-	const members = !hasMain && !isBare ? [dstProj.root, ...visibleMembers] : visibleMembers;
+	const hasBareMetadata = dstProj.dirs.some((d) => ctx.repos[d.path]?.bare !== undefined || ctx.repos[d.path]?.main !== undefined);
+	const isBare =
+		dstProj.dirs.some((d) => ctx.repos[d.path]?.bare) ||
+		(!hasBareMetadata && (dstProj.root.endsWith(".git") || dstProj.root.endsWith("/.bare")));
+	const existingManual = cleanManualProjects(ctx.overrides.projects ?? []);
+	const rootIsUngrouped = (ctx.overrides.ungrouped ?? []).includes(dstProj.root);
+	const rootInOtherManual = existingManual.some((p) =>
+		p.dirs.some((d) => d === dstProj.root || (ctx.repos[d]?.root === dstProj.root && isMainRepoFolder(ctx.repos[d]))),
+	);
+	const rootConfirmedNull = ctx.repos[dstProj.root] === null;
+	const rootVisibleOutside = !visibleMembers.includes(dstProj.root) && hasPath(ctx.blocks, dstProj.root);
+	const canIncludeRoot =
+		!hasMain && !isBare && !rootIsUngrouped && !rootInOtherManual && !rootConfirmedNull && !rootVisibleOutside;
+	const members = canIncludeRoot ? [dstProj.root, ...visibleMembers] : visibleMembers;
 	const overrides = joinProject(ctx.overrides, dragPath, {
 		root: dstProj.root,
 		members,

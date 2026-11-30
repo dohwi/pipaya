@@ -5,7 +5,7 @@
 	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
-	import { isManualRoot, projectKey } from "../../../lib/projects";
+	import { isMainCheckout, isManualRoot, projectKey } from "../../../lib/projects";
 	import { asWorkdir, parentPath } from "../../../lib/sidebar-model";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import Icon from "../../ui/Icon.svelte";
@@ -48,16 +48,30 @@
 	});
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
-	/** Where "+" starts: the repository's main checkout (or first visible worktree's top for bare repos), or a hand-made project's first explicit folder */
+	/** Where "+" starts: the repository's main checkout (lexical when visible; first worktree's top for bare repos or symlinked confined workspaces), or a hand-made project's first explicit folder */
+	const hasNewRepoMeta = $derived(dirs.some((d) => n.repos[d.path]?.bare !== undefined || n.repos[d.path]?.main !== undefined));
 	const isBareGit = $derived(
-		!manual && (dirs.some((d) => n.repos[d.path]?.bare) || gitDisplayRoot.endsWith(".git") || gitDisplayRoot.endsWith("/.bare")),
+		!manual &&
+			(dirs.some((d) => n.repos[d.path]?.bare) ||
+				(!hasNewRepoMeta && (gitDisplayRoot.endsWith(".git") || gitDisplayRoot.endsWith("/.bare")))),
 	);
+	const mainVisiblePath = $derived(
+		!manual ? (dirs.find((d) => isMainCheckout(d.path, root, n.repos))?.path ?? null) : null,
+	);
+	const canonicalOutsideLexicalRoot = $derived.by(() => {
+		if (manual || !n.root || !dirs[0]) return false;
+		const prefix = n.root.endsWith("/") ? n.root : `${n.root}/`;
+		const firstInside = dirs[0].path === n.root || dirs[0].path.startsWith(prefix);
+		const rootInside = gitDisplayRoot === n.root || gitDisplayRoot.startsWith(prefix);
+		return firstInside && !rootInside;
+	});
 	const home = $derived(
 		manual
 			? (dirs.find((d) => manualDirs.includes(d.path))?.path ?? manualDirs[0] ?? dirs[0]?.path ?? n.root ?? ".")
-			: isBareGit && dirs[0]
-				? (n.repos[dirs[0].path]?.top ?? dirs[0].path)
-				: gitDisplayRoot,
+			: mainVisiblePath ??
+				((isBareGit || canonicalOutsideLexicalRoot) && dirs[0]
+					? (n.repos[dirs[0].path]?.top ?? dirs[0].path)
+					: gitDisplayRoot),
 	);
 	const workdir = $derived(asWorkdir(home, n.root));
 	const total = $derived(dirs.reduce((k, d) => k + dirPaneCount(d), 0));

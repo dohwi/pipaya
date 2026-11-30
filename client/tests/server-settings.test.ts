@@ -469,6 +469,114 @@ describe("server settings sync", () => {
 		expect(local).toEqual({ pinnedDirs: ["/a"] });
 	});
 
+	test("slow initial pull never reverts a local edit that already succeeded via PUT while GET was in flight", async () => {
+		const s = fakeServer();
+		s.data.set("favModels", { value: ["old-10"], updatedAt: 10 });
+		const gate = Promise.withResolvers<void>();
+		const origList = s.api.clientSettings;
+		s.api.clientSettings = async (signal) => {
+			const snap = await origList(signal);
+			await gate.promise;
+			return snap;
+		};
+		const a = device(s, "A", { t: 20 });
+		const pulling = a.sync.pull();
+		// User edits and PUT succeeds at t=20 before the slow initial GET finishes
+		a.edit("favModels", ["new-20"]);
+		await tick(40);
+		expect(s.data.get("favModels")).toEqual({ value: ["new-20"], updatedAt: 20 });
+
+		// Stale GET(old-10) now resolves: must NOT roll local back to old-10
+		gate.resolve();
+		await pulling;
+		expect(a.local.favModels).toEqual(["new-20"]);
+	});
+
+	test("skipped older SSE still refreshes known so reverting locally back to pre-remote value uploads, and failed SSE GET recovers on warm reconnect()", async () => {
+		const s = fakeServer();
+		s.data.set("favModels", { value: ["X"], updatedAt: 10 });
+		const clock = { t: 20 };
+		const a = device(s, "A", clock);
+		await a.sync.pull();
+
+		// Device B writes Y@20 on server
+		s.data.set("favModels", { value: ["Y"], updatedAt: 20 });
+		// Device A edits X -> Z@22 -> X@23 before B's SSE GET finishes
+		const getGate = Promise.withResolvers<void>();
+		const origGet = s.api.clientSetting;
+		let hold = true;
+		s.api.clientSetting = async (key, signal) => {
+			if (hold) {
+				hold = false;
+				await getGate.promise;
+			}
+			return origGet(key, signal);
+		};
+		const ev = a.sync.onEvent({ key: "favModels", updatedAt: 20, origin: "B" });
+		clock.t = 22;
+		a.edit("favModels", ["Z"]);
+		clock.t = 23;
+		a.edit("favModels", ["X"]);
+		getGate.resolve();
+		await ev;
+		await tick(40);
+		// Because known updated to "Y", A's revert to "X"@23 MUST upload and win over "Y"@20
+		expect(s.data.get("favModels")).toEqual({ value: ["X"], updatedAt: 23 });
+
+		// Now an SSE GET fails transiently; warm reconnect() must refetch that missed key
+		s.data.set("favModels", { value: ["B-30"], updatedAt: 30 });
+		s.api.clientSetting = async () => { throw new Error("net"); };
+		await a.sync.onEvent({ key: "favModels", updatedAt: 30, origin: "B" });
+		expect(a.local.favModels).toEqual(["X"]);
+		s.api.clientSetting = origGet;
+		await a.sync.reconnect();
+		expect(a.local.favModels).toEqual(["B-30"]);
+	});
+
+	test("same-ms tie SSE arriving during an in-flight local PUT triggers re-verification so client converges with server winner, and onPulled fires on warm reconnect recovery", async () => {
+		const s = fakeServer();
+		const clock = { t: 100 };
+		let pulledCalls = 0;
+		const bag = new Map<string, string>();
+		let local: unknown;
+		const sync = new ServerSettingsSync({
+			api: s.api,
+			origin: "A",
+			storage: { getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v) },
+			storageKey: "meta:tie",
+			now: () => clock.t,
+			debounceMs: 5,
+			onPulled: () => { pulledCalls++; },
+			adapters: { favModels: { read: () => local, apply: (v) => { local = v; } } },
+		});
+
+		// Initial pull fails, then warm reconnect() recovers and fires onPulled
+		s.state.down = true;
+		await sync.pull().catch(() => {});
+		expect(pulledCalls).toBe(0);
+		s.state.down = false;
+		await sync.reconnect();
+		expect(pulledCalls).toBe(1);
+
+		// Gate A's PUT(at=100) response while B overwrites at the exact same ms t=100
+		const putGate = Promise.withResolvers<void>();
+		const origPut = s.api.putClientSetting;
+		s.api.putClientSetting = async (key, value, at, origin, signal) => {
+			const res = await origPut(key, value, at, origin, signal);
+			await putGate.promise;
+			return res;
+		};
+		local = ["A-100"];
+		sync.changed("favModels");
+		await tick(20); // PUT succeeded on server, response held
+		s.data.set("favModels", { value: ["B-100"], updatedAt: 100 });
+		await sync.onEvent({ key: "favModels", updatedAt: 100, origin: "B" });
+		putGate.resolve();
+		await tick(40);
+		// Client must have re-fetched the authoritative tie winner B-100
+		expect(local).toEqual(["B-100"]);
+	});
+
 	test("a slow initial pull does not overwrite a newer SSE onEvent that arrived while pull was in flight", async () => {
 		const s = fakeServer();
 		s.data.set("favModels", { value: ["v10"], updatedAt: 10 });

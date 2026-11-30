@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
@@ -109,6 +109,39 @@ describe("repoOf", () => {
 		writeFileSync(join(fakeWt, ".git"), `gitdir: ${join(fakeMod, "worktrees/w1")}\n`);
 		expect(repoOf(fakeWt, "/nowhere")).toEqual({ root: fakeMod, top: fakeWt, branch: "spoof", main: false, bare: true });
 	});
+	test("a broken .git pointer whose target gitdir is gone returns null instead of a fake detached-HEAD main repo", () => {
+		const broken = join(dir, "broken-wt");
+		mkdirSync(broken, { recursive: true });
+		writeFileSync(join(broken, ".git"), `gitdir: ${join(dir, "does-not-exist")}\n`);
+		expect(repoOf(broken, "/nowhere")).toBeNull();
+	});
+	test("a symlink inside repo A pointing to a plain non-repo directory outside returns null (not repo A)", () => {
+		const plain = join(dir, "plain-outside");
+		mkdirSync(plain, { recursive: true });
+		const linkToPlain = join(main, "link-to-plain");
+		symlinkSync(plain, linkToPlain);
+		expect(repoOf(linkToPlain, "/nowhere")).toBeNull();
+	});
+	test("readCoreConfig ignores [core \"subsection\"] and recognizes git boolean bare = yes", () => {
+		const bareDir = join(dir, "bare-yes");
+		const wt = join(dir, "bare-yes-wt");
+		mkdirSync(join(bareDir, "worktrees/w1"), { recursive: true });
+		mkdirSync(wt, { recursive: true });
+		writeFileSync(join(bareDir, "config"), '[core]\n\tbare = yes\n[core "sub"]\n\tbare = false\n\tworktree = /wrong\n');
+		writeFileSync(join(bareDir, "worktrees/w1/HEAD"), "ref: refs/heads/by\n");
+		writeFileSync(join(bareDir, "worktrees/w1/commondir"), "../..\n");
+		writeFileSync(join(wt, ".git"), `gitdir: ${join(bareDir, "worktrees/w1")}\n`);
+		expect(repoOf(wt, "/nowhere")).toEqual({ root: bareDir, top: wt, branch: "by", main: false, bare: true });
+	});
+	test("a non-regular FIFO at .git/HEAD never blocks repoOf and returns null", () => {
+		if (process.platform === "win32") return;
+		const fifoRepo = join(dir, "fifo-repo");
+		mkdirSync(join(fifoRepo, ".git"), { recursive: true });
+		const headPath = join(fifoRepo, ".git/HEAD");
+		const mk = Bun.spawnSync(["mkfifo", headPath]);
+		if (mk.exitCode !== 0 || !existsSync(headPath)) return;
+		expect(repoOf(fifoRepo, "/nowhere")).toBeNull();
+	});
 	test("worktreesOf enumerates linked worktrees of a bare repo without listing the bare gitdir itself, and repoOf marks it bare", () => {
 		const bare = join(dir, "bare.git");
 		const bareWt = join(dir, "bare-wt");
@@ -186,6 +219,18 @@ describe("POST /fs/repos", () => {
 			});
 			expect(r.statusCode).toBe(200);
 			expect(r.json().repos[join(ws, "escaped")]).toBeNull();
+
+			// Even when `.git` directory sits inside workspace, a symlinked HEAD pointing outside is refused
+			mkdirSync(join(ws, "head-escape/.git"), { recursive: true });
+			symlinkSync(join(outside, ".git/HEAD"), join(ws, "head-escape/.git/HEAD"));
+			const r2 = await confined.server.inject({
+				method: "POST",
+				url: "/fs/repos",
+				headers: { authorization: `Bearer ${TOKEN}` },
+				payload: { paths: [join(ws, "head-escape")] },
+			});
+			expect(r2.statusCode).toBe(200);
+			expect(r2.json().repos[join(ws, "head-escape")]).toBeNull();
 		} finally {
 			await confined.close();
 		}

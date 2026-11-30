@@ -855,6 +855,42 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 		}
 	});
 
+	test("multi-device v0.10.9 upgrade merges local-only projectNames with already-migrated remote names and skips onEdit while legacy", () => {
+		const prevStorage = (globalThis as any).localStorage;
+		const mem = new Map<string, string>();
+		(globalThis as any).localStorage = {
+			getItem: (k: string) => mem.get(k) ?? null,
+			setItem: (k: string, v: string) => { mem.set(k, v); },
+			removeItem: (k: string) => { mem.delete(k); },
+		};
+		try {
+			const sb = new SidebarState();
+			const edits: string[] = [];
+			sb.onEdit = (id) => edits.push(id);
+			sb.markLegacyNoProjectNames("srv1");
+
+			// Editing projectName on a v0.10.9 legacy server saves locally WITHOUT emitting onEdit (never clobbers remote projects)
+			sb.setProjectName("srv1", "/r2", "Beta");
+			sb.setProjectName("srv1", "/shared", "LocalShared");
+			expect(edits).toEqual([]);
+
+			// Device A already upgraded and uploaded { /r1: "Alpha", /shared: "RemoteShared" }.
+			// Device B pulls it: remote wins on collision, local-only /r2 is preserved, and migration upload is flagged!
+			sb.applyShared("srv1", { projectNames: { "/r1": "Alpha", "/shared": "RemoteShared" } });
+			expect(sb.projectName("srv1", "/r1")).toBe("Alpha");
+			expect(sb.projectName("srv1", "/r2")).toBe("Beta");
+			expect(sb.projectName("srv1", "/shared")).toBe("RemoteShared");
+			expect(sb.consumeProjectNamesMigration("srv1")).toBe(true);
+			expect(sb.consumeProjectNamesMigration("srv1")).toBe(false);
+
+			// Subsequent remote delete (no longer legacy) propagates normally
+			sb.applyShared("srv1", { projectNames: { "/r1": "Alpha" } });
+			expect(sb.projectName("srv1", "/r2")).toBeUndefined();
+		} finally {
+			(globalThis as any).localStorage = prevStorage;
+		}
+	});
+
 	test("passive SidebarState.pin() and silent remote cleanup never emit onEdit so they never clobber another device's manual projects", () => {
 		const prevStorage = (globalThis as any).localStorage;
 		const mem = new Map<string, string>();

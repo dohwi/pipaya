@@ -197,17 +197,6 @@ export function splitPathQuery(raw: string, root: string): { dir: string; prefix
 /** Directory browsing for the client's working-directory picker. Folders only, never file contents. */
 export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => string, confinedTo?: string): void {
 	const inBounds = (path: string) => !confinedTo || isInside(confinedTo, path);
-	const confinedReal = confinedTo
-		? (() => {
-				try {
-					return realpathSync(confinedTo);
-				} catch {
-					return resolve(confinedTo);
-				}
-			})()
-		: undefined;
-	// `repoOf` canonicalizes paths; when `--workspace` itself is a symlink, compare against its cached real path too.
-	const inRepoBounds = (path: string) => !confinedTo || isInside(confinedTo, path) || (confinedReal !== undefined && isInside(confinedReal, path));
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/fs/dirs", {
@@ -308,11 +297,23 @@ export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => 
 		schema: { body: ReposBody, response: { 200: ReposResult, ...errors(400, 401) } },
 		handler: async (req) => {
 			const repos: Record<string, { root: string; top: string; branch: string | null; main?: boolean; bare?: boolean } | null> = {};
-			const allowed = confinedTo ? inRepoBounds : undefined;
+			// Resolve the workspace symlink target fresh per request so retargeted workspace aliases never retain stale roots.
+			const confinedReal = confinedTo
+				? (() => {
+						try {
+							return realpathSync(confinedTo);
+						} catch {
+							return resolve(confinedTo);
+						}
+					})()
+				: undefined;
+			const allowed = confinedTo
+				? (path: string) => isInside(confinedTo, path) || (confinedReal !== undefined && isInside(confinedReal, path))
+				: undefined;
 			for (const p of new Set(req.body.paths)) {
 				if (!isAbsolute(p) || !inBounds(resolve(p))) { repos[p] = null; continue; }
 				const r = repoOf(p, undefined, allowed);
-				repos[p] = r && inRepoBounds(r.root) ? r : null;
+				repos[p] = r && (!allowed || allowed(r.root)) ? r : null;
 			}
 			return { repos };
 		},
