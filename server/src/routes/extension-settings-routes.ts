@@ -36,11 +36,12 @@ function resolveServerInfo(
 	id: string,
 	store: ExtensionSettings,
 	catalog?: ServerSettingsCatalog,
-): { serverOwned: boolean; schema?: { key: string; secret?: boolean; readonly?: boolean }[] } {
+): { serverOwned: boolean; corrupt?: boolean; schema?: { key: string; secret?: boolean; readonly?: boolean }[] } {
 	const meta = store.readServerMeta(id);
-	const schema = catalog?.serverSettingsSchema(id) ?? meta?.fields;
+	const liveSchema = catalog?.serverSettingsSchema(id);
+	const schema = liveSchema ?? meta?.fields;
 	const serverOwned = schema !== undefined || Boolean(meta?.serverOwned) || Boolean(catalog?.hasServerSettingsOwner(id));
-	return { serverOwned, ...(schema !== undefined ? { schema } : {}) };
+	return { serverOwned, ...(liveSchema === undefined && meta?.corrupt ? { corrupt: true } : {}), ...(schema !== undefined ? { schema } : {}) };
 }
 
 function projectServerStored(
@@ -113,6 +114,9 @@ export function registerExtensionSettingsRoutes(
 			const info = !internal ? resolveServerInfo(id, store, catalog) : { serverOwned: false };
 			if (!internal && deviceOf(req.raw) !== null && info.serverOwned) {
 				throw new HttpError(403, "admin_only", "server extension settings require the admin token");
+			}
+			if (!internal && info.corrupt) {
+				throw new HttpError(409, "corrupt_metadata", "server extension settings metadata is unreadable; reinstall the extension or delete its settings");
 			}
 			const schema = info.schema;
 			let incoming: Record<string, unknown> = req.body.settings;

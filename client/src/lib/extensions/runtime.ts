@@ -161,6 +161,22 @@ export interface RuntimeCallbacks {
 const MAX_PAYLOAD_NODES = 20_000;
 const MAX_PAYLOAD_DEPTH = 32;
 
+function addUtf8StringBytes(str: string, currentBytes: number, maxBytes: number, overhead: number): number {
+  if (currentBytes + str.length + overhead > maxBytes) return maxBytes + 1;
+  let total = currentBytes + overhead;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) total += 1;
+    else if (c < 0x800) total += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length && str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff) {
+      total += 4;
+      i++;
+    } else total += 3;
+    if (total > maxBytes) return total;
+  }
+  return total;
+}
+
 /** Bounded, linear-time structured-clone payload validator & byte estimator on the UI thread (blocks sparse arrays, cycles, DAG amplification, non-JSON built-ins, and oversized backing ArrayBuffers). */
 function measurePayloadBytes(value: unknown, maxBytes: number): number {
   let bytes = 0;
@@ -174,7 +190,7 @@ function measurePayloadBytes(value: unknown, maxBytes: number): number {
     if (++nodes > MAX_PAYLOAD_NODES) return maxBytes + 1;
     const cur = frame.v;
     if (cur === null || cur === undefined) { bytes += 4; }
-    else if (typeof cur === "string") { bytes += cur.length * 3 + 2; }
+    else if (typeof cur === "string") { bytes = addUtf8StringBytes(cur, bytes, maxBytes, 2); }
     else if (typeof cur === "number" || typeof cur === "boolean") { bytes += 8; }
     else if (typeof cur === "object") {
       if (frame.depth > MAX_PAYLOAD_DEPTH || active.has(cur)) return maxBytes + 1;
@@ -198,7 +214,8 @@ function measurePayloadBytes(value: unknown, maxBytes: number): number {
         const rec = cur as Record<string, unknown>;
         for (let i = keys.length - 1; i >= 0; i--) {
           const k = keys[i]!;
-          bytes += k.length * 3 + 3;
+          bytes = addUtf8StringBytes(k, bytes, maxBytes, 3);
+          if (bytes > maxBytes) return bytes;
           stack.push({ v: rec[k], depth: frame.depth + 1 });
         }
       }
@@ -268,7 +285,7 @@ export class ExtensionRuntime {
       if (p) {
         clearTimeout(p.timer);
         this.pending.delete(m.id);
-        if (m.error) p.reject(new Error(String(m.error).slice(0, 500)));
+        if (m.error !== undefined && m.error !== null) p.reject(new Error(typeof m.error === "string" ? m.error.slice(0, 500) : t("확장 실행 오류")));
         else if (measurePayloadBytes(m.value, 4 * 1024 * 1024) > 4 * 1024 * 1024) p.reject(new LocalizedError(t("SDK 요청 크기 제한 초과")));
         else p.resolve(m.value);
       }

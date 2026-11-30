@@ -123,7 +123,11 @@
 	}
 	/** `save(partial)` of an extension's own settings section: same rules as the form, no busy state or notice of its own. */
 	async function saveServerPartial(ext: ServerExt, partial: unknown) {
-		const plan = planPartialSave(serverFields(ext).fields, serverSettings[ext.settingsId]?.value ?? {}, partial);
+		const entry = serverSettings[ext.settingsId];
+		const raw = entry?.value ?? {};
+		const fields = serverFields(ext).fields;
+		const configured = entry?.configuredSecrets ?? (fields ?? []).filter((f) => f.secret && typeof raw[f.key] === "string" && raw[f.key] !== "").map((f) => f.key);
+		const plan = planPartialSave(fields, raw, partial, configured);
 		await putServerSettings(ext, plan.changed, plan.keys);
 	}
 	/** `call(method, params)` of an extension's own settings section: its method on the server this page belongs to. */

@@ -305,8 +305,13 @@ export class NotificationService {
     for (const [sid, at] of this.pushed) if (this.now() - at > CLEAR_WINDOW_MS) this.pushed.delete(sid);
     const ids = sessionIds.filter(sid => this.pushed.delete(sid));
     if (!ids.length || !this.pushConfigured) return;
-    const devices = this.db.query("SELECT id, token, platform, provider FROM notification_devices WHERE platform = 'android' AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider }[];
+    const devices = this.db.query("SELECT id, token, platform, provider, owner_token FROM notification_devices WHERE platform = 'android' AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; owner_token: string | null }[];
     for (const device of devices) {
+      if (!device.owner_token) { this.forget(device.id); continue; }
+      if (device.owner_token !== ADMIN_OWNER && !this.isTokenActive(device.owner_token)) {
+        this.forgetByTokenId(device.owner_token);
+        continue;
+      }
       if (device.id === reader) continue;
       const clear = this.push[device.provider]?.clear;
       if (!clear) continue;

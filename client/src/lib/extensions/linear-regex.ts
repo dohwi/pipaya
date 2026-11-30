@@ -269,7 +269,9 @@ export function compileHeaderPattern(source: string): (line: string) => string |
 	emit({ op: "jmp", x: 0 });
 	emit({ op: "save", slot: 0 });
 
+	let compileSteps = 0;
 	const compile = (node: Ast): void => {
+		if (++compileSteps > MAX_INST * 2) throw new Error("pattern too complex");
 		switch (node.kind) {
 			case "empty": return;
 			case "bol": emit({ op: "bol" }); return;

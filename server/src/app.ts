@@ -541,8 +541,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 				});
 				credential = (await credentials.read(VOICE_REALTIME_CREDENTIAL_ID)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
 			} else {
-				await credentials.delete(VOICE_REALTIME_CREDENTIAL_ID);
-				credential = undefined;
+				await credentials.deleteIf(VOICE_REALTIME_CREDENTIAL_ID, (c) => c?.type === "api_key" && !(c as { origin?: string }).origin);
+				credential = (await credentials.read(VOICE_REALTIME_CREDENTIAL_ID)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
 			}
 		}
 		const key = credential?.type === "api_key" && credential.key && credential.origin === targetOrigin ? credential.key : "";

@@ -37,6 +37,7 @@ export interface ServerSettingFieldMeta {
 export interface ServerSettingsMeta {
 	serverOwned: true;
 	fields?: ServerSettingFieldMeta[];
+	corrupt?: boolean;
 }
 
 /** Names the client refuses too (they would collide with object internals in id-keyed maps). */
@@ -275,15 +276,17 @@ export class ExtensionSettings {
 		chmodSync(this.root, 0o700);
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
 		chmodSync(dir, 0o700);
-		const clean = fields?.map((f) => ({
-			key: f.key,
+		const clean = fields?.slice(0, 50).map((f) => ({
+			key: f.key.slice(0, 80),
 			...(f.secret === true ? { secret: true } : {}),
 			...(f.readonly === true ? { readonly: true } : {}),
 		}));
+		const serialized = JSON.stringify({ serverOwned: true, ...(clean !== undefined ? { fields: clean } : {}) });
+		if (serialized.length > MAX_SETTINGS_CHARS) return;
 		const target = join(dir, SERVER_META_FILE);
 		const tmp = join(dir, `.${SERVER_META_FILE}.${randomBytes(6).toString("hex")}.tmp`);
 		try {
-			writeFileSync(tmp, JSON.stringify({ serverOwned: true, ...(clean !== undefined ? { fields: clean } : {}) }), { mode: 0o600 });
+			writeFileSync(tmp, serialized, { mode: 0o600 });
 			chmodSync(tmp, 0o600);
 			renameSync(tmp, target);
 		} catch {
@@ -293,13 +296,23 @@ export class ExtensionSettings {
 
 	readServerMeta(id: string): ServerSettingsMeta | undefined {
 		if (!isValidExtensionId(id)) return undefined;
+		const dir = this.dir(id);
+		const file = join(dir, SERVER_META_FILE);
+		let st: ReturnType<typeof lstatSync>;
 		try {
-			const dir = this.dir(id);
-			const file = join(dir, SERVER_META_FILE);
-			const st = lstatSync(file);
-			if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_SETTINGS_CHARS) return undefined;
+			st = lstatSync(file);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
+		if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_SETTINGS_CHARS) {
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
+		try {
 			const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown> | null;
-			if (!parsed || typeof parsed !== "object" || parsed.serverOwned !== true) return undefined;
+			if (!parsed || typeof parsed !== "object" || parsed.serverOwned !== true) {
+				return { serverOwned: true, fields: [], corrupt: true };
+			}
 			if (!Array.isArray(parsed.fields)) return { serverOwned: true };
 			const out: ServerSettingFieldMeta[] = [];
 			for (const raw of parsed.fields) {
@@ -310,7 +323,7 @@ export class ExtensionSettings {
 			}
 			return { serverOwned: true, fields: out };
 		} catch {
-			return undefined;
+			return { serverOwned: true, fields: [], corrupt: true };
 		}
 	}
 

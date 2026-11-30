@@ -142,6 +142,9 @@ describe("extension & device security boundaries", () => {
 			};`,
 		);
 
+		// Schemaless server extension whose filename contains uppercase/underscores must not break ExtensionHost.load()
+		writeFileSync(join(extsDir, "My_Upper_Ext.js"), "export default () => {};");
+
 		const cfg: Config = {
 			host: "127.0.0.1",
 			port: 0,
@@ -344,6 +347,14 @@ describe("extension & device security boundaries", () => {
 		expect(afterKeepRemove.status).toBe(200);
 		expect(afterKeepRemove.json.value).toEqual({ url: "https://srv.test", tok: "" });
 		expect(afterKeepRemove.json.configuredSecrets).toEqual(["tok"]);
+
+		// Corrupt `settings.server.json` fails closed (never unmasks kept secrets or drops server ownership)
+		writeFileSync(join(installedDir, "settings.server.json"), "{corrupt-json");
+		const corruptGet = await req("GET", "/extensions/removed-srv/settings");
+		expect(corruptGet.status).toBe(200);
+		expect(corruptGet.json.value).toEqual({});
+		expect((await req("PUT", "/extensions/removed-srv/settings", { body: { settings: { url: "https://x.test" } } })).status).toBe(409);
+		expect((await req("DELETE", "/extensions/removed-srv", { token: deviceToken })).status).toBe(403);
 	});
 
 	test("server extension methods, panel events, and `{ as: caller }` preserve caller identity and enforce boundaries", async () => {

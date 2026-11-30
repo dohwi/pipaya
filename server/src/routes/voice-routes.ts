@@ -203,7 +203,7 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 		const existing = (await credentials.read(credId)) as PinnedCredential | undefined;
 		if (existing?.type !== "api_key" || existing.origin) return;
 		if (!savedOrigin || !existing.key) {
-			await credentials.delete(credId);
+			await credentials.deleteIf(credId, (c) => c?.type === "api_key" && !(c as { origin?: string }).origin);
 			return;
 		}
 		await credentials.modify(credId, async (cur) => {

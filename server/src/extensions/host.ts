@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, extname, join, resolve, sep } from "node:path";
 import Type from "typebox";
 import type { EventBus } from "../events.ts";
-import { CATALOG_ID_PATTERN, MAX_EXTENSION_ID_LENGTH } from "../extension-settings.ts";
+import { CATALOG_ID_PATTERN, isValidExtensionId, MAX_EXTENSION_ID_LENGTH } from "../extension-settings.ts";
 import type { ModelRegistry } from "../models.ts";
 import { DEFAULT_TOOLS, TOOL_DEFS, type ToolContext, type ToolDef } from "../tools.ts";
 import { RETIRED_EXTENSIONS } from "./retired.ts";
@@ -584,15 +584,15 @@ export class ExtensionHost {
 			const ext = this.blank(name, entry);
 			Object.assign(ext, meta);
 			this.loaded.push(ext);
-			if (this.opts.settings?.writeServerMeta) {
-				if (Array.isArray(ext.settings)) {
-					const fields = this.serverSettingsSchema(ext.settingsId);
-					if (fields) this.opts.settings.writeServerMeta(ext.settingsId, fields);
-				} else if (this.opts.settings.get(ext.settingsId) !== undefined) {
-					this.opts.settings.writeServerMeta(ext.settingsId);
-				}
-			}
 			try {
+				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta) {
+					if (Array.isArray(ext.settings)) {
+						const fields = this.serverSettingsSchema(ext.settingsId);
+						if (fields) this.opts.settings.writeServerMeta(ext.settingsId, fields);
+					} else if (this.opts.settings.get(ext.settingsId) !== undefined) {
+						this.opts.settings.writeServerMeta(ext.settingsId);
+					}
+				}
 				const mod = await import(`${entry}?v=${v}`);
 				const factory: ExtensionFactory | undefined = typeof mod.default === "function" ? mod.default : undefined;
 				if (!factory) throw new Error("the file must `export default` a function (pi) => { ... }");

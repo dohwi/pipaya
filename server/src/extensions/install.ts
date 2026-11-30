@@ -64,7 +64,9 @@ export function removeInstalled(id: string, extensionsDir: string, keepSettings:
 		const kept = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(settings) : undefined;
 		const keptStamp = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(stamp) : undefined;
 		let keptMeta = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(serverMeta) : undefined;
+		let hadMetaOnDisk = false;
 		if (keepSettings && kept && !keptMeta && !dirStat.isSymbolicLink()) {
+			try { lstatSync(serverMeta); hadMetaOnDisk = true; } catch { /* ENOENT */ }
 			const pkgBuf = readPlainIfSafe(join(dir, "package.json"));
 			const hadDirCode = Boolean(pkgBuf) || ["index.ts", "index.js", "index.mjs"].some((f) => existsSync(join(dir, f)));
 			if (pkgBuf) {
@@ -73,12 +75,15 @@ export function removeInstalled(id: string, extensionsDir: string, keepSettings:
 					if (Array.isArray(json?.pipaya?.settings)) {
 						const fields = json.pipaya.settings
 							.filter((f: unknown): f is Record<string, unknown> => Boolean(f && typeof f === "object" && !Array.isArray(f) && typeof (f as Record<string, unknown>).key === "string"))
-							.map((f: Record<string, unknown>) => ({ key: f.key as string, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) }));
+							.slice(0, 50)
+							.map((f: Record<string, unknown>) => ({ key: (f.key as string).slice(0, 80), ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) }));
 						keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, fields }), "utf8");
 					}
 				} catch { /* ignore malformed package.json */ }
 			}
-			if (!keptMeta && (hadDirCode || hadSiblingCode)) {
+			if (!keptMeta && hadMetaOnDisk) {
+				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, fields: [] }), "utf8");
+			} else if (!keptMeta && (hadDirCode || hadSiblingCode)) {
 				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true }), "utf8");
 			}
 		}

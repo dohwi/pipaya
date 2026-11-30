@@ -443,8 +443,8 @@ export class Configuration {
 		const cur = (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
 		if (!cur || cur.type !== "api_key" || cur.origin) return cur;
 		if (!savedOrigin || !cur.key) {
-			await this.credentials.delete(id);
-			return undefined;
+			await this.credentials.deleteIf(id, (c) => c?.type === "api_key" && !(c as { origin?: string }).origin);
+			return (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
 		}
 		await this.credentials.modify(id, async (existing) => {
 			const e = existing as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
@@ -521,7 +521,7 @@ export class Configuration {
 		await this.ensureCustomPin(id, previousOrigin);
 		// Changing a provider's origin (or shadowing a built-in provider with a different origin) must never forward the old API key to the new host.
 		if (previousOrigin !== url.origin && (await this.credentials.read(id)) !== undefined) {
-			await this.credentials.delete(id);
+			await this.credentials.deleteIf(id, (c) => c?.type !== "api_key" || (c as { origin?: string }).origin !== url.origin);
 		}
 		this.db.query("INSERT INTO custom_providers (id, data) VALUES ($id, $data) ON CONFLICT(id) DO UPDATE SET data = $data")
 			.run({ id, data: JSON.stringify(p) });

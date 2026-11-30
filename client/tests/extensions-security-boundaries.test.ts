@@ -12,6 +12,7 @@ import { parsePackage } from "../src/lib/extensions/schema";
 import { ServerExtensionStore } from "../src/lib/extensions/server-store";
 import { hasBackup, saveBackup } from "../src/lib/extensions/configuration";
 import { compileHeaderPattern } from "../src/lib/extensions/linear-regex";
+import { planPartialSave } from "../src/lib/extensions/settings-save";
 import { adoptServerValue } from "../src/lib/extensions/settings-store";
 import { EXT_STORAGE_KEYS } from "../src/lib/extensions/storage";
 import { fetchPackage, parseCatalog } from "../src/lib/extensions/marketplace";
@@ -567,6 +568,19 @@ describe("in-app UI update consent & multi-server isolation", () => {
 		expect(evilHeader(`${"a".repeat(500)}!`)).toBeNull();
 		expect(performance.now() - t0).toBeLessThan(100);
 		expect(evilHeader("aaaa")).toBe("aaaa");
+		expect(() => compileHeaderPattern("((((?:){20}){20}){20}){20}")).toThrow(/pattern too complex/);
+
+		// planPartialSave preserves required masked secrets when untouched and forwards explicit `null` to clear optional secrets
+		const partialFields = [
+			{ key: "url", type: "string" as const, label: "URL", required: true },
+			{ key: "reqSecret", type: "string" as const, label: "ReqSecret", secret: true, required: true },
+			{ key: "optSecret", type: "string" as const, label: "OptSecret", secret: true },
+		];
+		const partialUpdate = planPartialSave(partialFields, { url: "https://a.test", reqSecret: "", optSecret: "" }, { url: "https://b.test" }, ["reqSecret", "optSecret"]);
+		expect(partialUpdate.changed).toEqual({ url: "https://b.test" });
+		const partialClear = planPartialSave(partialFields, { url: "https://b.test", reqSecret: "", optSecret: "" }, { optSecret: null }, ["reqSecret", "optSecret"]);
+		expect(partialClear.changed).toEqual({ optSecret: null });
+		expect(partialClear.keys).toEqual(["optSecret"]);
 		expect(() =>
 			parsePackage({
 				manifest: { id: "bad-css", name: "Bad", version: "1.0.0", sdkVersion: 1, permissions: ["ui-style"] },
