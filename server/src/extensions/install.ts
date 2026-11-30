@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CATALOG_ID_PATTERN as ID } from "../extension-settings.ts";
+import { CATALOG_ID_PATTERN as ID, MAX_SETTINGS_CHARS, parseServerSettingsMetaJson, type ServerSettingFieldMeta } from "../extension-settings.ts";
 
 export interface GitSource {
 	/** `owner/name` on the git host. */
@@ -35,13 +35,35 @@ const REF = /^\w[\w./-]*$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const DIR = /^(?!.*(^|\/)\.\.?(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 
-function readPlainIfSafe(file: string): Buffer | undefined {
+function readPlainIfSafe(file: string, maxBytes: number): Buffer | undefined {
 	try {
 		const st = lstatSync(file);
-		if (st.isSymbolicLink() || !st.isFile()) return undefined;
+		if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return undefined;
 		return readFileSync(file);
 	} catch {
 		return undefined;
+	}
+}
+
+function deriveMetaFromPackageJson(raw: string): Buffer | "corrupt" | undefined {
+	try {
+		const json = JSON.parse(raw) as Record<string, unknown> | null;
+		const pipaya = json && typeof json === "object" && !Array.isArray(json) ? (json.pipaya as Record<string, unknown> | undefined) : undefined;
+		if (!pipaya || typeof pipaya !== "object" || Array.isArray(pipaya) || pipaya.settings === undefined) return undefined;
+		if (!Array.isArray(pipaya.settings) || pipaya.settings.length > 50) return "corrupt";
+		const fields: ServerSettingFieldMeta[] = [];
+		for (const item of pipaya.settings) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) return "corrupt";
+			const f = item as Record<string, unknown>;
+			if (typeof f.key !== "string" || !f.key || f.key.length > 80) return "corrupt";
+			if (f.secret !== undefined && typeof f.secret !== "boolean") return "corrupt";
+			if (f.readonly !== undefined && typeof f.readonly !== "boolean") return "corrupt";
+			fields.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
+		}
+		const serialized = JSON.stringify({ serverOwned: true, fields });
+		return serialized.length <= MAX_SETTINGS_CHARS ? Buffer.from(serialized, "utf8") : "corrupt";
+	} catch {
+		return "corrupt";
 	}
 }
 
@@ -61,30 +83,30 @@ export function removeInstalled(id: string, extensionsDir: string, keepSettings:
 		const settings = join(dir, "settings.json");
 		const stamp = join(dir, "settings.at");
 		const serverMeta = join(dir, "settings.server.json");
-		const kept = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(settings) : undefined;
-		const keptStamp = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(stamp) : undefined;
-		let keptMeta = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(serverMeta) : undefined;
-		let hadMetaOnDisk = false;
-		if (keepSettings && kept && !keptMeta && !dirStat.isSymbolicLink()) {
+		const pkgPath = join(dir, "package.json");
+		const kept = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(settings, MAX_SETTINGS_CHARS * 4) : undefined;
+		const keptStamp = keepSettings && !dirStat.isSymbolicLink() ? readPlainIfSafe(stamp, 1024) : undefined;
+		let keptMeta: Buffer | undefined;
+		if (keepSettings && kept && !dirStat.isSymbolicLink()) {
+			let hadMetaOnDisk = false;
 			try { lstatSync(serverMeta); hadMetaOnDisk = true; } catch { /* ENOENT */ }
-			const pkgBuf = readPlainIfSafe(join(dir, "package.json"));
-			const hadDirCode = Boolean(pkgBuf) || ["index.ts", "index.js", "index.mjs"].some((f) => existsSync(join(dir, f)));
-			if (pkgBuf) {
-				try {
-					const json = JSON.parse(pkgBuf.toString("utf8"));
-					if (Array.isArray(json?.pipaya?.settings)) {
-						const fields = json.pipaya.settings
-							.filter((f: unknown): f is Record<string, unknown> => Boolean(f && typeof f === "object" && !Array.isArray(f) && typeof (f as Record<string, unknown>).key === "string"))
-							.slice(0, 50)
-							.map((f: Record<string, unknown>) => ({ key: (f.key as string).slice(0, 80), ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) }));
-						keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, fields }), "utf8");
-					}
-				} catch { /* ignore malformed package.json */ }
-			}
-			if (!keptMeta && hadMetaOnDisk) {
-				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, fields: [] }), "utf8");
-			} else if (!keptMeta && (hadDirCode || hadSiblingCode)) {
-				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true }), "utf8");
+			const rawMetaBuf = readPlainIfSafe(serverMeta, MAX_SETTINGS_CHARS);
+			const parsedMeta = rawMetaBuf ? parseServerSettingsMetaJson(rawMetaBuf.toString("utf8")) : hadMetaOnDisk ? { serverOwned: true as const, fields: [], corrupt: true } : undefined;
+			if (parsedMeta && !parsedMeta.corrupt && rawMetaBuf) {
+				keptMeta = rawMetaBuf;
+			} else {
+				let hadPkgOnDisk = false;
+				try { lstatSync(pkgPath); hadPkgOnDisk = true; } catch { /* ENOENT */ }
+				const pkgBuf = readPlainIfSafe(pkgPath, 256_000);
+				const hadDirCode = hadPkgOnDisk || ["index.ts", "index.js", "index.mjs"].some((f) => existsSync(join(dir, f)));
+				const derived = pkgBuf ? deriveMetaFromPackageJson(pkgBuf.toString("utf8")) : hadPkgOnDisk ? "corrupt" : undefined;
+				if (derived === "corrupt" || parsedMeta?.corrupt) {
+					keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, corrupt: true }), "utf8");
+				} else if (derived) {
+					keptMeta = derived;
+				} else if (hadDirCode || hadSiblingCode) {
+					keptMeta = Buffer.from(JSON.stringify({ serverOwned: true }), "utf8");
+				}
 			}
 		}
 		rmSync(dir, { recursive: true, force: true });

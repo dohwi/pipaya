@@ -87,7 +87,7 @@ export function registerExtensionSettingsRoutes(
 			const settings: Record<string, { value: Record<string, unknown>; updatedAt: number; configuredSecrets?: string[] }> = {};
 			for (const [id, item] of Object.entries(raw)) {
 				const info = resolveServerInfo(id, store, catalog);
-				if (!info.schema && info.serverOwned && isDevice) continue;
+				if ((!info.schema || info.corrupt) && info.serverOwned && isDevice) continue;
 				settings[id] = projectServerStored(item, info.schema);
 			}
 			return { settings };
@@ -100,7 +100,7 @@ export function registerExtensionSettingsRoutes(
 			if (!stored) throw notFound("settings");
 			if (isInternalCall(req.raw) || !catalog) return stored;
 			const info = resolveServerInfo(req.params.id, store, catalog);
-			if (!info.schema && info.serverOwned && deviceOf(req.raw) !== null) {
+			if ((!info.schema || info.corrupt) && info.serverOwned && deviceOf(req.raw) !== null) {
 				throw new HttpError(403, "admin_only", "server extension settings require the admin token");
 			}
 			return projectServerStored(stored, info.schema);

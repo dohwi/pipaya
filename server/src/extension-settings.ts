@@ -40,6 +40,41 @@ export interface ServerSettingsMeta {
 	corrupt?: boolean;
 }
 
+export function parseServerSettingsMetaJson(raw: string): ServerSettingsMeta {
+	try {
+		const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.serverOwned !== true) {
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
+		if (parsed.corrupt === true) return { serverOwned: true, fields: [], corrupt: true };
+		if (parsed.corrupt !== undefined) return { serverOwned: true, fields: [], corrupt: true };
+		if (parsed.fields === undefined) return { serverOwned: true };
+		if (!Array.isArray(parsed.fields) || parsed.fields.length > 50) {
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
+		const out: ServerSettingFieldMeta[] = [];
+		for (const item of parsed.fields) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) {
+				return { serverOwned: true, fields: [], corrupt: true };
+			}
+			const f = item as Record<string, unknown>;
+			if (typeof f.key !== "string" || !f.key || f.key.length > 80) {
+				return { serverOwned: true, fields: [], corrupt: true };
+			}
+			if (f.secret !== undefined && typeof f.secret !== "boolean") {
+				return { serverOwned: true, fields: [], corrupt: true };
+			}
+			if (f.readonly !== undefined && typeof f.readonly !== "boolean") {
+				return { serverOwned: true, fields: [], corrupt: true };
+			}
+			out.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
+		}
+		return { serverOwned: true, fields: out };
+	} catch {
+		return { serverOwned: true, fields: [], corrupt: true };
+	}
+}
+
 /** Names the client refuses too (they would collide with object internals in id-keyed maps). */
 const RESERVED_IDS = new Set(["constructor", "prototype"]);
 
@@ -309,19 +344,7 @@ export class ExtensionSettings {
 			return { serverOwned: true, fields: [], corrupt: true };
 		}
 		try {
-			const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown> | null;
-			if (!parsed || typeof parsed !== "object" || parsed.serverOwned !== true) {
-				return { serverOwned: true, fields: [], corrupt: true };
-			}
-			if (!Array.isArray(parsed.fields)) return { serverOwned: true };
-			const out: ServerSettingFieldMeta[] = [];
-			for (const raw of parsed.fields) {
-				if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-				const f = raw as Record<string, unknown>;
-				if (typeof f.key !== "string" || !f.key) continue;
-				out.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
-			}
-			return { serverOwned: true, fields: out };
+			return parseServerSettingsMetaJson(readFileSync(file, "utf8"));
 		} catch {
 			return { serverOwned: true, fields: [], corrupt: true };
 		}
