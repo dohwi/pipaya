@@ -67,9 +67,11 @@ const CLEAR_WINDOW_MS = 24 * 60 * 60_000;
 /** A push waiting to go out. `first`: is a live device going to show it? `escalate`: it was shown on a PC; send to the phone if nobody looks. */
 interface Pending { payload: NotificationPayload; target: DevicePlatform | null; phase: "first" | "escalate"; looksAtStart: number }
 
+const ADMIN_OWNER = "__admin__";
+
 /** The server token is the account boundary: every connected device belongs to that user. */
 export class NotificationService {
-  private presence = new Map<string, DevicePresence & { at: number }>();
+  private presence = new Map<string, DevicePresence & { at: number; ownerToken?: string }>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private queued = new Map<string, Pending>();
   /** Counts the moments a window was looked at. A notification remembers the count when it came up; a higher count later means somebody looked. */
@@ -80,6 +82,8 @@ export class NotificationService {
   private pushed = new Map<string, number>();
   private rates = new Map<string, number[]>();
   private unsubscribe: () => void;
+  /** Optional check whether a paired-device token id is still valid (catches idle-expired tokens before sending pushes). */
+  isTokenActive: (tokenId: string) => boolean = () => true;
   /** Called with the sessions a focused device is showing (they count as read). */
   onLook?: (sessionIds: string[]) => void;
   /** Is a focused device showing this session right now? */
@@ -111,21 +115,37 @@ export class NotificationService {
   }
   get providers() { return Object.keys(this.push) as PushProvider[]; }
   get pushConfigured() { return this.providers.length > 0; }
-  heartbeat(id: string, presence: DevicePresence, registration?: PushRegistration | null) {
+  private storedOwner(id: string): string | null | undefined {
+    const mem = this.presence.get(id)?.ownerToken;
+    if (mem !== undefined) return mem;
+    const row = this.db.query("SELECT owner_token FROM notification_devices WHERE id = ?").get(id) as { owner_token: string | null } | null;
+    return row ? row.owner_token : undefined;
+  }
+  canManageDevice(id: string, callerToken: string | null): boolean {
+    if (callerToken === null) return true;
+    const owner = this.storedOwner(id);
+    return owner === undefined || owner === callerToken;
+  }
+  heartbeat(id: string, presence: DevicePresence, registration?: PushRegistration | null, ownerToken: string | null = null) {
+    const ownerTag = ownerToken ?? ADMIN_OWNER;
+    if (!this.canManageDevice(id, ownerToken)) throw new Error("device belongs to another token");
     if (presence.focused) { this.looks++; this.clearPushed(presence.visibleSessionIds, id); this.onLook?.(presence.activeSessionId ? [presence.activeSessionId] : presence.visibleSessionIds); }
     for (const [key, p] of this.presence) if (this.now() - p.at >= LEASE_MS) this.presence.delete(key);
     if (this.presence.size >= 100 && !this.presence.has(id)) throw new Error("live device limit reached");
     if (presence.platform === "desktop" || presence.platform === "web") {
-      this.presence.set(id, { ...presence, ...this.known(id, presence), at: this.now() });
+      this.presence.set(id, { ...presence, ...this.known(id, presence), at: this.now(), ownerToken: ownerTag });
       return; // Browser refreshes must not exhaust the durable mobile registration limit.
+    }
+    if (this.storedOwner(id) === null) {
+      this.db.query("UPDATE notification_devices SET token = NULL WHERE id = ? AND owner_token IS NULL").run(id);
     }
     const count = (this.db.query("SELECT COUNT(*) AS n FROM notification_devices").get() as { n: number }).n;
     if (count >= 100 && !this.db.query("SELECT id FROM notification_devices WHERE id = ?").get(id)) throw new Error("device limit reached");
     // A rotated/reinstalled native device must not leave two registrations for the same token.
     if (registration) this.db.query("UPDATE notification_devices SET token = NULL WHERE token = ? AND provider = ? AND id != ?").run(registration.token, registration.provider, id);
-    this.presence.set(id, { ...presence, ...this.known(id, presence), at: this.now() });
-    this.db.query("INSERT INTO notification_devices (id, platform, enabled, token, provider, lang, name, os, app, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET platform = excluded.platform, enabled = excluded.enabled, lang = COALESCE(excluded.lang, lang), name = COALESCE(excluded.name, name), os = COALESCE(excluded.os, os), app = COALESCE(excluded.app, app), last_seen = excluded.last_seen, token = CASE WHEN ? THEN excluded.token ELSE token END, provider = CASE WHEN ? THEN excluded.provider ELSE provider END")
-      .run(id, presence.platform, presence.enabled ? 1 : 0, registration?.token ?? null, registration?.provider ?? "fcm", presence.lang ?? null, presence.name ?? null, presence.os ?? null, presence.app ?? null, this.now(), registration !== undefined ? 1 : 0, registration !== undefined ? 1 : 0);
+    this.presence.set(id, { ...presence, ...this.known(id, presence), at: this.now(), ownerToken: ownerTag });
+    this.db.query("INSERT INTO notification_devices (id, platform, enabled, token, provider, lang, name, os, app, last_seen, owner_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET platform = excluded.platform, enabled = excluded.enabled, lang = COALESCE(excluded.lang, lang), name = COALESCE(excluded.name, name), os = COALESCE(excluded.os, os), app = COALESCE(excluded.app, app), last_seen = excluded.last_seen, owner_token = excluded.owner_token, token = CASE WHEN ? THEN excluded.token ELSE token END, provider = CASE WHEN ? THEN excluded.provider ELSE provider END")
+      .run(id, presence.platform, presence.enabled ? 1 : 0, registration?.token ?? null, registration?.provider ?? "fcm", presence.lang ?? null, presence.name ?? null, presence.os ?? null, presence.app ?? null, this.now(), ownerTag, registration !== undefined ? 1 : 0, registration !== undefined ? 1 : 0);
   }
   /**
    * Every device this server's token has been used from: the registered phones (kept across restarts) and the PC / browser windows
@@ -149,6 +169,18 @@ export class NotificationService {
     if (known) this.bus.publish(null, "device_revoked", { deviceId: id }, { ephemeral: true });
     return known;
   }
+	/** Drop every live presence and push registration bound to a revoked paired-device token. */
+	forgetByTokenId(tokenId: string): void {
+		const ids = new Set<string>(
+			(this.db.query("SELECT id FROM notification_devices WHERE owner_token = ?").all(tokenId) as { id: string }[]).map(r => r.id),
+		);
+		for (const [id, p] of this.presence) if (p.ownerToken === tokenId) ids.add(id);
+		this.db.query("DELETE FROM notification_devices WHERE owner_token = ?").run(tokenId);
+		for (const id of ids) {
+			this.presence.delete(id);
+			this.bus.publish(null, "device_revoked", { deviceId: id }, { ephemeral: true });
+		}
+	}
   setRule(owner: string, id: string, rule: NotificationRule) {
     const count = (this.db.query("SELECT COUNT(*) AS n FROM notification_rules WHERE owner = ?").get(owner) as { n: number }).n;
     if (count >= 5 && !this.db.query("SELECT id FROM notification_rules WHERE owner = ? AND id = ?").get(owner, id)) throw new Error("rule limit reached");
@@ -247,8 +279,13 @@ export class NotificationService {
   private async deliverPush({ payload, looksAtStart }: Pending) {
     // Someone has looked at a window since this notification came up: it has been seen, wherever it was shown.
     if (!this.pushConfigured || this.attended() || this.looks > looksAtStart) return;
-    const devices = this.db.query("SELECT id, token, platform, provider, lang FROM notification_devices WHERE platform IN ('android', 'ios') AND enabled = 1 AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; lang: string | null }[];
+    const devices = this.db.query("SELECT id, token, platform, provider, lang, owner_token FROM notification_devices WHERE platform IN ('android', 'ios') AND enabled = 1 AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; lang: string | null; owner_token: string | null }[];
     for (const device of devices) {
+      if (!device.owner_token) { this.forget(device.id); continue; }
+      if (device.owner_token !== ADMIN_OWNER && !this.isTokenActive(device.owner_token)) {
+        this.forgetByTokenId(device.owner_token);
+        continue;
+      }
       if (this.attended()) continue;
       try {
         const transport = this.push[device.provider];
@@ -268,8 +305,13 @@ export class NotificationService {
     for (const [sid, at] of this.pushed) if (this.now() - at > CLEAR_WINDOW_MS) this.pushed.delete(sid);
     const ids = sessionIds.filter(sid => this.pushed.delete(sid));
     if (!ids.length || !this.pushConfigured) return;
-    const devices = this.db.query("SELECT id, token, platform, provider FROM notification_devices WHERE platform = 'android' AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider }[];
+    const devices = this.db.query("SELECT id, token, platform, provider, owner_token FROM notification_devices WHERE platform = 'android' AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; owner_token: string | null }[];
     for (const device of devices) {
+      if (!device.owner_token) { this.forget(device.id); continue; }
+      if (device.owner_token !== ADMIN_OWNER && !this.isTokenActive(device.owner_token)) {
+        this.forgetByTokenId(device.owner_token);
+        continue;
+      }
       if (device.id === reader) continue;
       const clear = this.push[device.provider]?.clear;
       if (!clear) continue;

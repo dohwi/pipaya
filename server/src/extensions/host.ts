@@ -1,18 +1,18 @@
 import type { Database } from "bun:sqlite";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve, sep } from "node:path";
 import Type from "typebox";
 import type { EventBus } from "../events.ts";
-import { CATALOG_ID_PATTERN, MAX_EXTENSION_ID_LENGTH } from "../extension-settings.ts";
+import { CATALOG_ID_PATTERN, isValidExtensionId, MAX_EXTENSION_ID_LENGTH, validateServerSettingsFields } from "../extension-settings.ts";
 import type { ModelRegistry } from "../models.ts";
 import { DEFAULT_TOOLS, TOOL_DEFS, type ToolContext, type ToolDef } from "../tools.ts";
 import { RETIRED_EXTENSIONS } from "./retired.ts";
 import { markExtensionImports } from "./loader.ts";
 import { ExtensionStore } from "./store.ts";
 import type {
-	ApiMethod, AskRequest, EventHandler, EventName, CommandResult, ExtensionAPI, ExtensionCommand, ExtensionCommandFamily, ExtensionContext, MessageNote, ExtensionFactory, ExtensionFlag, ExtensionPanelEvent, ExtensionPanelNode, ExtensionGroups, ExtensionServerInfo, ExtensionModels, ExtensionTerminals, ExtensionSessions, ExtensionSessionData, ExtensionTool, PromptMode, RouteContext, RouteMethod, ServerEvent, ToolResult,
+	ApiMethod, AskRequest, EventHandler, EventName, CommandResult, ExtensionAPI, ExtensionCaller, ExtensionCommand, ExtensionCommandFamily, ExtensionContext, MessageNote, ExtensionFactory, ExtensionFlag, ExtensionPanelEvent, ExtensionPanelNode, ExtensionGroups, ExtensionServerInfo, ExtensionModels, ExtensionTerminals, ExtensionSessions, ExtensionSessionData, ExtensionTool, PromptMode, RouteContext, RouteMethod, ServerEvent, ToolResult,
 } from "./types.ts";
 
 /** What the host needs from the session layer (set after both exist, to avoid a construction cycle). */
@@ -40,6 +40,10 @@ export interface InternalRequest {
 	url: string;
 	body?: unknown;
 	signal: AbortSignal;
+	/** Optional paired-device identity when the extension delegates a client caller via `{ as: caller }`. */
+	asDevice?: string;
+	/** Optional client extension id when `{ as: caller }` delegates a `sdk.server.call` caller. */
+	asExtension?: string;
 }
 
 /** What the host needs from the HTTP server (set once the server exists). */
@@ -68,6 +72,8 @@ export interface ExtensionHostOptions {
 	settings?: {
 		get(id: string): Record<string, unknown> | undefined;
 		save(id: string, value: unknown, at?: number, now?: number, opts?: { by?: "extension" }): { value: Record<string, unknown>; updatedAt: number; applied: boolean };
+		writeServerMeta?(id: string, fields?: readonly { key: string; secret?: boolean; readonly?: boolean }[] | "corrupt"): void;
+		readServerMeta?(id: string): { serverOwned: true; corrupt?: boolean } | undefined;
 	};
 }
 
@@ -113,7 +119,55 @@ export interface ExtensionInfo {
 /** A client package a server extension carries is at most this big (the client's MAX_PACKAGE_BYTES plus slack for formatting). */
 export const MAX_CLIENT_PACKAGE_BYTES = 2 * 1024 * 1024;
 
-type PackageMeta = Pick<ExtensionInfo, "companion" | "title" | "version" | "description" | "descriptions" | "translations" | "settings" | "ui"> & { clientFile?: string; uiFiles?: Record<string, string> };
+type PackageMeta = Pick<ExtensionInfo, "companion" | "title" | "version" | "description" | "descriptions" | "translations" | "settings" | "ui"> & { rootDir?: string; clientFile?: string; uiFiles?: Record<string, string> };
+
+/** Resolves `rel` inside `dir` while rejecting symlinks on any path component and verifying `realpathSync` confinement. */
+function safeContainedFile(dir: string, rel: string, maxBytes?: number): string | undefined {
+	if (!rel || rel.includes("\0") || rel.includes("\\")) return undefined;
+	const resolvedDir = resolve(dir);
+	const candidate = resolve(resolvedDir, rel);
+	if (!candidate.startsWith(resolvedDir + sep)) return undefined;
+	try {
+		if (lstatSync(resolvedDir).isSymbolicLink()) return undefined;
+		const realDir = realpathSync(resolvedDir);
+		let cur = resolvedDir;
+		for (const seg of rel.split("/").filter(Boolean)) {
+			if (seg === ".") continue;
+			if (seg === "..") return undefined;
+			cur = join(cur, seg);
+			if (lstatSync(cur).isSymbolicLink()) return undefined;
+		}
+		const st = lstatSync(candidate);
+		if (st.isSymbolicLink() || !st.isFile()) return undefined;
+		if (maxBytes !== undefined && st.size > maxBytes) return undefined;
+		const realFile = realpathSync(candidate);
+		if (!realFile.startsWith(realDir + sep)) return undefined;
+		return candidate;
+	} catch {
+		return undefined;
+	}
+}
+
+function assertContainedRegularFile(rootDir: string | undefined, file: string, maxBytes: number, label: string): string {
+	let st;
+	try { st = lstatSync(file); } catch { throw new Error(`${label}: the file is missing`); }
+	if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) {
+		throw new Error(`${label}: the file is missing, a symlink, or over ${maxBytes} bytes`);
+	}
+	if (rootDir) {
+		let realDir: string;
+		let realFile: string;
+		try {
+			if (lstatSync(rootDir).isSymbolicLink()) throw new Error(`${label}: extension folder is a symlink`);
+			realDir = realpathSync(rootDir);
+			realFile = realpathSync(file);
+		} catch (e) {
+			throw e instanceof Error ? e : new Error(`${label}: the file is missing`);
+		}
+		if (!realFile.startsWith(realDir + sep)) throw new Error(`${label}: file escapes the extension directory`);
+	}
+	return readFileSync(file, "utf8");
+}
 
 /** What a server extension may ask of its own page (`pipaya.components`, `pipaya.mounts`, `pipaya.replaces`). */
 export const OWN_PAGE_SLOT = "extension.page.top";
@@ -134,10 +188,9 @@ function ownUi(meta: any, dir?: string): { ui?: NonNullable<ExtensionInfo["ui"]>
 	const files: Record<string, string> = {};
 	for (const [name, rel] of Object.entries(raw).slice(0, MAX_UI_COMPONENTS)) {
 		if (!COMPONENT_NAME.test(name) || typeof rel !== "string" || !SVELTE_PATH.test(rel)) continue;
-		const file = resolve(dir, rel);
-		if (!file.startsWith(resolve(dir) + sep)) continue;
-		// A file that is missing or too big is left out here, so one bad component never breaks the others.
-		try { const st = statSync(file); if (!st.isFile() || st.size > MAX_UI_SOURCE_BYTES) continue; } catch { continue; }
+		// A file that is missing, a symlink, outside the folder, or too big is left out here, so one bad component never breaks the others.
+		const file = safeContainedFile(dir, rel, MAX_UI_SOURCE_BYTES);
+		if (!file) continue;
 		files[name] = file;
 	}
 	const components = Object.keys(files);
@@ -156,20 +209,21 @@ function ownUi(meta: any, dir?: string): { ui?: NonNullable<ExtensionInfo["ui"]>
 }
 
 interface Loaded extends ExtensionInfo {
+	rootDir?: string;
 	clientFile?: string;
 	uiFiles?: Record<string, string>;
 	handlers: Map<EventName, EventHandler<any>[]>;
 	toolDefs: Map<string, ExtensionTool>;
 	commandDefs: Map<string, ExtensionCommand>;
 	familyDefs: Map<string, ExtensionCommandFamily>;
-	methodDefs: Map<string, (params: unknown, ctx: ExtensionContext | null) => unknown>;
+	methodDefs: Map<string, (params: unknown, ctx: ExtensionContext | null, caller: ExtensionCaller) => unknown>;
 	routeDefs: CompiledRoute[];
 	providerIds: Set<string>;
 	flagDefs: Map<string, ExtensionFlag>;
 	busOff: (() => void)[];
 	/** Aborted when the extension unloads: its `pi.api` requests still running are given up. */
 	life: AbortController;
-	panelHandler?: (event: ExtensionPanelEvent) => void | Promise<void>;
+	panelHandler?: (event: ExtensionPanelEvent, caller: ExtensionCaller) => void | Promise<void>;
 }
 
 /** The limits of a page tree: the same numbers as the client's `UI_LIMITS` (nodes, depth, bytes, id pattern). */
@@ -221,16 +275,57 @@ export function checkPanel(input: unknown): ExtensionPanelNode {
 	return root as ExtensionPanelNode;
 }
 
-/** The node with this id, anywhere in the tree (tab ids are not nodes). */
-function panelNode(root: ExtensionPanelNode, id: string): Record<string, unknown> | undefined {
-	const stack: Record<string, unknown>[] = [root];
+/** Finds the node with `id` and whether any ancestor container (`form`, `tabs`, etc.) is disabled. */
+function findPanelTarget(root: ExtensionPanelNode, id: string): { node: Record<string, unknown>; ancestorDisabled: boolean } | undefined {
+	const stack: { node: Record<string, unknown>; disabled: boolean }[] = [{ node: root, disabled: false }];
 	while (stack.length) {
-		const n = stack.pop()!;
-		if (n.id === id) return n;
-		if (Array.isArray(n.children)) stack.push(...(n.children as Record<string, unknown>[]));
-		if (n.type === "tabs" && Array.isArray(n.items)) for (const item of n.items as Record<string, unknown>[]) if (Array.isArray(item.children)) stack.push(...(item.children as Record<string, unknown>[]));
+		const { node: n, disabled } = stack.pop()!;
+		if (n.id === id) return { node: n, ancestorDisabled: disabled };
+		const nextDisabled = disabled || n.disabled === true;
+		if (Array.isArray(n.children)) {
+			for (const child of n.children as Record<string, unknown>[]) stack.push({ node: child, disabled: nextDisabled });
+		}
+		if (Array.isArray(n.fields)) {
+			for (const child of n.fields as Record<string, unknown>[]) stack.push({ node: child, disabled: nextDisabled });
+		}
+		if (n.type === "tabs" && Array.isArray(n.items)) {
+			for (const item of n.items as Record<string, unknown>[]) {
+				const itemDisabled = nextDisabled || item.disabled === true;
+				if (Array.isArray(item.children)) {
+					for (const child of item.children as Record<string, unknown>[]) stack.push({ node: child, disabled: itemDisabled });
+				}
+			}
+		}
 	}
 	return undefined;
+}
+
+/** Collects every declared field node (`input`, `textarea`, `select`, `checkbox`) inside a `form` subtree. */
+function collectFormFields(form: ExtensionPanelNode): Map<string, { node: Record<string, unknown>; disabled: boolean }> {
+	const out = new Map<string, { node: Record<string, unknown>; disabled: boolean }>();
+	const stack: { node: Record<string, unknown>; disabled: boolean }[] = [{ node: form, disabled: form.disabled === true }];
+	while (stack.length) {
+		const { node: n, disabled } = stack.pop()!;
+		const nextDisabled = disabled || n.disabled === true;
+		if (n !== form && typeof n.id === "string" && PANEL_FIELDS.has(String(n.type))) {
+			out.set(n.id, { node: n, disabled: nextDisabled });
+		}
+		if (Array.isArray(n.children)) {
+			for (const child of n.children as Record<string, unknown>[]) stack.push({ node: child, disabled: nextDisabled });
+		}
+		if (Array.isArray(n.fields)) {
+			for (const child of n.fields as Record<string, unknown>[]) stack.push({ node: child, disabled: nextDisabled });
+		}
+		if (n.type === "tabs" && Array.isArray(n.items)) {
+			for (const item of n.items as Record<string, unknown>[]) {
+				const itemDisabled = nextDisabled || item.disabled === true;
+				if (Array.isArray(item.children)) {
+					for (const child of item.children as Record<string, unknown>[]) stack.push({ node: child, disabled: itemDisabled });
+				}
+			}
+		}
+	}
+	return out;
 }
 
 const ENTRY_FILES = ["index.ts", "index.js", "index.mjs"];
@@ -249,6 +344,8 @@ interface CompiledRoute {
 	methods: RouteMethod[];
 	path: string;
 	public: boolean;
+	maxBodyBytes?: number;
+	timeoutMs?: number;
 	segments: string[];
 	handler: (req: Request, ctx: RouteContext) => unknown;
 }
@@ -306,7 +403,7 @@ function translationTable(raw: unknown): Record<string, Record<string, string>> 
 /** What a folder extension's package.json tells the settings page (all optional, none of it trusted). */
 function packageMeta(json: any, dir?: string): PackageMeta {
 	const meta = json?.pipaya;
-	const out: PackageMeta = {};
+	const out: PackageMeta = { ...(dir ? { rootDir: resolve(dir) } : {}) };
 	const c = meta?.companion;
 	if (typeof c === "string" && CATALOG_ID_PATTERN.test(c) && c.length <= MAX_EXTENSION_ID_LENGTH) out.companion = c;
 	const title = str(meta?.title, 80); if (title) out.title = title;
@@ -321,19 +418,23 @@ function packageMeta(json: any, dir?: string): PackageMeta {
 	if (Array.isArray(meta?.settings) && meta.settings.length <= 20) out.settings = meta.settings;
 	const own = ownUi(meta, dir);
 	if (own.ui) { out.ui = own.ui; out.uiFiles = own.files; }
-	// `pipaya.client`: a built client package inside the folder (relative, never outside it).
+	// `pipaya.client`: a built client package inside the folder (relative, no symlinks, never outside it).
 	const client = meta?.client;
 	if (dir && typeof client === "string" && /^(?!.*(^|\/)\.\.?(\/|$))[\w.-]+(\/[\w.-]+)*\.json$/.test(client)) {
-		const file = resolve(dir, client);
-		if (file.startsWith(resolve(dir) + sep)) out.clientFile = file;
+		const file = safeContainedFile(dir, client, MAX_CLIENT_PACKAGE_BYTES);
+		if (file) out.clientFile = file;
 	}
 	return out;
 }
+
+const ROUTE_TIMEOUT_MS = 30_000;
+const DEFAULT_CALLER: ExtensionCaller = Object.freeze({ role: "admin", device: null });
 
 export class ExtensionHost {
 	private loaded: Loaded[] = [];
 	/** The extensions that loaded without an error; asked on every tool call and model call, so kept rather than filtered each time. */
 	private running: Loaded[] = [];
+	private loadChain: Promise<ExtensionInfo[]> | null = null;
 	private bridge?: SessionBridge;
 	private serverBridge?: ServerBridge;
 	private channels = new Map<string, Set<(data: unknown) => void>>();
@@ -356,7 +457,7 @@ export class ExtensionHost {
 	}
 
 	/** `pi.api.request`: checks the call, then runs it through the server within the method time limit. */
-	private async apiRequest(ext: Loaded, method: unknown, path: unknown, body: unknown, o: { query?: Record<string, unknown>; signal?: AbortSignal } = {}): Promise<{ status: number; body: any }> {
+	private async apiRequest(ext: Loaded, method: unknown, path: unknown, body: unknown, o: { query?: Record<string, unknown>; signal?: AbortSignal; as?: ExtensionCaller } = {}): Promise<{ status: number; body: any }> {
 		const server = this.serverBridge;
 		if (!server) throw new Error("the server API is not ready");
 		if (typeof method !== "string" || !API_METHODS.includes(method.toUpperCase() as ApiMethod)) throw new Error(`invalid method; use ${API_METHODS.join(", ")}`);
@@ -374,9 +475,20 @@ export class ExtensionHost {
 		o.signal?.throwIfAborted();
 		const ms = this.opts.methodTimeoutMs ?? METHOD_TIMEOUT_MS;
 		const signal = AbortSignal.any([ext.life.signal, AbortSignal.timeout(ms), ...(o.signal ? [o.signal] : [])]);
+		if (o.as && o.as.role !== "admin" && o.as.role !== "device") throw new Error("invalid caller for pi.api.request");
+		const asDevice = o.as?.role === "device" ? (o.as.device ?? "paired") : undefined;
+		const asExtension = o.as?.extension;
 		let res;
 		try {
-			res = await server.request({ extension: ext.name, method: method.toUpperCase() as ApiMethod, url, ...(body !== undefined ? { body } : {}), signal });
+			res = await server.request({
+				extension: ext.name,
+				method: method.toUpperCase() as ApiMethod,
+				url,
+				...(body !== undefined ? { body } : {}),
+				...(asDevice !== undefined ? { asDevice } : {}),
+				...(asExtension !== undefined ? { asExtension } : {}),
+				signal,
+			});
 		} catch (e) {
 			if (signal.aborted) throw signal.reason instanceof Error && signal.reason.name !== "TimeoutError" ? signal.reason : new Error(`${method} ${path} did not answer within ${ms} ms`);
 			throw e;
@@ -401,34 +513,48 @@ export class ExtensionHost {
 		const add = (name: string, entry: string, meta: PackageMeta = {}) => { if (!seen.has(entry)) { seen.add(entry); out.push({ name, entry, meta }); } };
 		const fromDir = (dir: string, name: string) => {
 			const pkg = join(dir, "package.json");
-			let companion: PackageMeta = {};
+			let companion: PackageMeta = { rootDir: resolve(dir) };
 			if (existsSync(pkg)) {
 				try {
-					const json = JSON.parse(readFileSync(pkg, "utf8"));
-					const meta = json?.pipaya;
-					companion = packageMeta(json, dir);
-					const listed = meta?.extensions;
-					if (Array.isArray(listed)) {
-						for (const rel of listed) if (typeof rel === "string") add(`${name}/${basename(rel, extname(rel))}`, resolve(dir, rel), companion);
-						return;
+					const pkgFile = safeContainedFile(dir, "package.json");
+					if (pkgFile) {
+						const json = JSON.parse(readFileSync(pkgFile, "utf8"));
+						const meta = json?.pipaya;
+						companion = packageMeta(json, dir);
+						const listed = meta?.extensions;
+						if (Array.isArray(listed)) {
+							for (const rel of listed) {
+								if (typeof rel !== "string" || !SCRIPT_EXT.has(extname(rel))) continue;
+								const entryFile = safeContainedFile(dir, rel);
+								if (entryFile) add(`${name}/${basename(rel, extname(rel))}`, entryFile, companion);
+							}
+							return;
+						}
 					}
 				} catch { /* fall through to index */ }
 			}
-			const index = ENTRY_FILES.map((f) => join(dir, f)).find((f) => existsSync(f));
+			const index = ENTRY_FILES.map((f) => safeContainedFile(dir, f)).find((f): f is string => Boolean(f));
 			if (index) add(name, index, companion);
 		};
-		const fromPath = (p: string) => {
+		const fromPath = (p: string, explicit = false) => {
 			let st;
-			try { st = statSync(p); } catch { return; }
+			try { st = lstatSync(p); } catch { return; }
+			if (st.isSymbolicLink()) {
+				if (!explicit) {
+					this.log(`skipping symlink extension path: ${p}`);
+					return;
+				}
+				try { st = statSync(p); } catch { return; }
+			}
 			if (st.isDirectory()) fromDir(p, basename(p));
-			else if (SCRIPT_EXT.has(extname(p))) add(basename(p, extname(p)), p);
+			else if (st.isFile() && SCRIPT_EXT.has(extname(p))) add(basename(p, extname(p)), p);
 		};
 		for (const dir of this.opts.dirs) {
 			let names: string[];
 			try { names = readdirSync(dir).sort(); } catch { continue; }
-			for (const n of names) if (!n.startsWith(".") && n !== "node_modules") fromPath(join(dir, n));
+			for (const n of names) if (!n.startsWith(".") && n !== "node_modules") fromPath(join(dir, n), false);
 		}
-		for (const p of this.opts.paths ?? []) fromPath(resolve(p));
+		for (const p of this.opts.paths ?? []) fromPath(resolve(p), true);
 		// One extension per name: the same folder name in two places (installed into the data folder and also kept in
 		// ~/.agents/extensions) would load twice, run its hooks twice and list one name twice. The first place wins.
 		const names = new Set<string>();
@@ -440,6 +566,15 @@ export class ExtensionHost {
 	}
 
 	async load(): Promise<ExtensionInfo[]> {
+		const next = (this.loadChain ?? Promise.resolve([] as ExtensionInfo[])).catch(() => []).then(() => this.loadOnce());
+		this.loadChain = next;
+		void next.then(() => {}, () => {}).then(() => {
+			if (this.loadChain === next) this.loadChain = null;
+		});
+		return next;
+	}
+
+	private async loadOnce(): Promise<ExtensionInfo[]> {
 		await this.unloadAll();
 		const v = ++this.version;
 		const entries = this.discover();
@@ -451,6 +586,14 @@ export class ExtensionHost {
 			Object.assign(ext, meta);
 			this.loaded.push(ext);
 			try {
+				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta && !this.opts.settings.readServerMeta?.(ext.settingsId)?.corrupt) {
+					const schema = this.serverSettingsSchema(ext.settingsId);
+					if (schema !== undefined) {
+						this.opts.settings.writeServerMeta(ext.settingsId, schema);
+					} else if (this.opts.settings.get(ext.settingsId) !== undefined) {
+						this.opts.settings.writeServerMeta(ext.settingsId);
+					}
+				}
 				const mod = await import(`${entry}?v=${v}`);
 				const factory: ExtensionFactory | undefined = typeof mod.default === "function" ? mod.default : undefined;
 				if (!factory) throw new Error("the file must `export default` a function (pi) => { ... }");
@@ -561,14 +704,19 @@ export class ExtensionHost {
 					id,
 					get: () => store().get(id) ?? {},
 					set: (value) => {
-						const saved = store().save(id, value, undefined, undefined, { by: "extension" });
+						const s = store();
+						if (!s.readServerMeta?.(id)?.corrupt) {
+							s.writeServerMeta?.(id, this.serverSettingsSchema(id));
+						}
+						const saved = s.save(id, value, undefined, undefined, { by: "extension" });
 						if (saved.applied) this.opts.bus.publish(null, "extension_settings_updated", { id, action: "saved", updatedAt: saved.updatedAt });
 						return saved.value;
 					},
 					onChange: (handler) => {
 						const off = this.opts.bus.subscribe((e) => {
 							if (e.type !== "extension_settings_updated" || (e.data as { id?: string })?.id !== id) return;
-							try { handler(store().get(id) ?? {}); } catch (err) { this.recordError(ext.name, "settings:onChange", err); }
+							try { void Promise.resolve(handler(store().get(id) ?? {})).catch((err) => this.recordError(ext.name, "settings:onChange", err)); }
+							catch (err) { this.recordError(ext.name, "settings:onChange", err); }
 						});
 						ext.busOff.push(off);
 						return off;
@@ -656,7 +804,9 @@ export class ExtensionHost {
 					if (r.segments.map((s) => (s.startsWith(":") ? ":" : s)).join("/") === key && r.methods.some((m) => methods.includes(m))) throw new Error(`route ${route.path} is already registered by this extension`);
 				}
 				const path = "/" + segments.join("/");
-				ext.routeDefs.push({ methods, path, public: route.public === true, segments, handler: route.handler });
+				const maxBodyBytes = route.maxBodyBytes !== undefined && Number.isInteger(route.maxBodyBytes) && route.maxBodyBytes > 0 ? Math.min(route.maxBodyBytes, 16 * 1024 * 1024) : undefined;
+				const timeoutMs = route.timeoutMs !== undefined && Number.isInteger(route.timeoutMs) && route.timeoutMs > 0 ? Math.min(route.timeoutMs, 300_000) : undefined;
+				ext.routeDefs.push({ methods, path, public: route.public === true, ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}), segments, handler: route.handler });
 				ext.routes.push({ methods, path, public: route.public === true });
 			},
 			registerProvider: (provider) => {
@@ -866,13 +1016,13 @@ export class ExtensionHost {
 		return { handled: true, prompt: res.prompt, ...(res.note ? { note: res.note } : {}), ...(typeof res.title === "string" ? { title: res.title } : {}) };
 	}
 
-	async callMethod(extension: string, name: string, params: unknown, sessionId: string | null): Promise<{ found: boolean; result?: unknown }> {
+	async callMethod(extension: string, name: string, params: unknown, sessionId: string | null, caller: ExtensionCaller = DEFAULT_CALLER): Promise<{ found: boolean; result?: unknown }> {
 		const ext = this.active().find((e) => e.name === extension);
 		const fn = ext?.methodDefs.get(name);
 		if (!ext || !fn) return { found: false };
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			const call = Promise.resolve(fn(params, sessionId ? this.context(sessionId, ext.name) : null));
+			const call = Promise.resolve(fn(params, sessionId ? this.context(sessionId, ext.name) : null, caller));
 			const ms = this.opts.methodTimeoutMs ?? METHOD_TIMEOUT_MS;
 			const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`method ${name} did not answer within ${ms} ms`)), ms); });
 			return { found: true, result: (await Promise.race([call, late])) ?? null };
@@ -911,13 +1061,20 @@ export class ExtensionHost {
 		return this.findRoute(method === "HEAD" ? "GET" : method, path)?.route.public === true;
 	}
 
-	/** Runs a route handler; its errors are recorded and become a 500. */
+	/** Runs a route handler with a bounded timeout; its errors are recorded and become a 500. */
 	async runRoute(extension: string, route: CompiledRoute, req: Request, ctx: RouteContext): Promise<unknown> {
+		const ms = route.timeoutMs ?? ROUTE_TIMEOUT_MS;
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			return await route.handler(req, ctx);
+			const late = new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`route ${route.path} did not answer within ${ms} ms`)), ms);
+			});
+			return await Promise.race([Promise.resolve(route.handler(req, ctx)), late]);
 		} catch (e) {
 			this.recordError(extension, `route:${route.path}`, e);
 			throw e;
+		} finally {
+			clearTimeout(timer);
 		}
 	}
 
@@ -925,33 +1082,72 @@ export class ExtensionHost {
 	 * What the user did on an extension's page (a button, a form). The event must name a node of the page as it is now,
 	 * of the right kind, so a stale or invented one is refused before the extension sees it.
 	 */
-	async panelEvent(extension: string, event: unknown): Promise<{ found: boolean }> {
+	async panelEvent(extension: string, event: unknown, caller: ExtensionCaller = DEFAULT_CALLER): Promise<{ found: boolean }> {
 		const ext = this.active().find((e) => e.name === extension);
 		if (!ext?.panel || !ext.panelHandler) return { found: false };
 		const e = event as Record<string, unknown> | null;
 		if (!e || typeof e !== "object" || typeof e.id !== "string") throw new Error("event.id: expected a string");
-		const node = panelNode(ext.panel, e.id);
-		if (!node) throw new Error(`event.id: unknown target ${e.id}`);
+		const found = findPanelTarget(ext.panel, e.id);
+		if (!found) throw new Error(`event.id: unknown target ${e.id}`);
+		const { node, ancestorDisabled } = found;
+		if (ancestorDisabled || node.disabled === true) throw new Error(`event.id: target ${e.id} is disabled`);
 		let safe: ExtensionPanelEvent;
 		if (e.type === "action") {
 			if (node.type !== "button") throw new Error("event.type: action needs a button");
 			safe = { type: "action", id: e.id };
 		} else if (e.type === "change") {
 			if (!PANEL_FIELDS.has(String(node.type))) throw new Error("event.type: change needs a field");
-			if (typeof e.value !== "string" && typeof e.value !== "boolean") throw new Error("event.value: expected a string or a boolean");
+			if (node.type === "checkbox") {
+				if (typeof e.value !== "boolean") throw new Error("event.value: checkbox expects a boolean");
+			} else {
+				if (typeof e.value !== "string") throw new Error("event.value: field expects a string");
+				if (e.value.length > 16_000) throw new Error("event.value: exceeds 16000 characters");
+				if (node.type === "select" && Array.isArray(node.options)) {
+					const opts = (node.options as Record<string, unknown>[]).map((o) => o?.value).filter((v): v is string => typeof v === "string");
+					if (opts.length && !opts.includes(e.value)) throw new Error("event.value: not one of the select options");
+				}
+			}
 			safe = { type: "change", id: e.id, value: e.value };
 		} else if (e.type === "submit") {
 			if (node.type !== "form") throw new Error("event.type: submit needs a form");
 			const values = e.values;
-			if (!values || typeof values !== "object" || Array.isArray(values) || Object.values(values).some((v) => typeof v !== "string" && typeof v !== "boolean")) throw new Error("event.values: expected an object of strings and booleans");
-			safe = { type: "submit", id: e.id, values: { ...(values as Record<string, string | boolean>) } };
+			if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("event.values: expected an object of strings and booleans");
+			const entries = Object.entries(values as Record<string, unknown>);
+			if (entries.length > 50) throw new Error("event.values: at most 50 fields");
+			const declaredFields = collectFormFields(node as ExtensionPanelNode);
+			const clean: Record<string, string | boolean> = {};
+			for (const [k, v] of entries) {
+				if (!PANEL_ID.test(k) || k === "__proto__" || k === "constructor" || k === "prototype") {
+					throw new Error(`event.values: invalid field id ${k}`);
+				}
+				const declared = declaredFields.get(k);
+				if (!declared) throw new Error(`event.values: unknown field ${k}`);
+				if (declared.disabled) throw new Error(`event.values: field ${k} is disabled`);
+				if (declared.node.type === "checkbox") {
+					if (typeof v !== "boolean") throw new Error(`event.values.${k}: checkbox expects a boolean`);
+				} else {
+					if (typeof v !== "string") throw new Error(`event.values.${k}: field expects a string`);
+					if (declared.node.type === "select" && Array.isArray(declared.node.options)) {
+						const opts = (declared.node.options as Record<string, unknown>[]).map((o) => o?.value).filter((x): x is string => typeof x === "string");
+						if (opts.length && !opts.includes(v)) throw new Error(`event.values.${k}: not one of the select options`);
+					}
+				}
+				if (typeof v === "string" && v.length > 16_000) throw new Error(`event.values.${k}: exceeds 16000 characters`);
+				Object.defineProperty(clean, k, { value: v, enumerable: true, writable: true, configurable: true });
+			}
+			for (const [fid, f] of declaredFields) {
+				if (!f.disabled && f.node.required === true) {
+					const val = clean[fid];
+					if (val === undefined || val === "") throw new Error(`event.values.${fid}: required field missing`);
+				}
+			}
+			safe = { type: "submit", id: e.id, values: clean };
 		} else throw new Error("event.type: expected action, change or submit");
-		if (node.disabled === true) throw new Error(`event.id: target ${e.id} is disabled`);
 		const ms = this.opts.methodTimeoutMs ?? METHOD_TIMEOUT_MS;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the page handler did not answer within ${ms} ms`)), ms); });
-			await Promise.race([Promise.resolve(ext.panelHandler(safe)), late]);
+			await Promise.race([Promise.resolve(ext.panelHandler(safe, caller)), late]);
 			return { found: true };
 		} catch (err) {
 			this.recordError(ext.name, "panel:event", err);
@@ -975,22 +1171,72 @@ export class ExtensionHost {
 		if (!ext?.ui || !ext.uiFiles) return undefined;
 		const components: Record<string, string> = {};
 		for (const [name, file] of Object.entries(ext.uiFiles)) {
-			let st;
-			try { st = statSync(file); } catch { throw new Error(`component ${name}: the file is missing`); }
-			if (!st.isFile() || st.size > MAX_UI_SOURCE_BYTES) throw new Error(`component ${name}: the file is missing or over ${MAX_UI_SOURCE_BYTES} bytes`);
-			components[name] = readFileSync(file, "utf8");
+			components[name] = assertContainedRegularFile(ext.rootDir, file, MAX_UI_SOURCE_BYTES, `component ${name}`);
 		}
 		return { components, mounts: ext.ui.mounts, replaces: ext.ui.replaces };
 	}
 
 	/** The client package a server extension carries (`pipaya.client`), as parsed JSON; undefined when it has none. */
 	clientPackage(extension: string): unknown {
-		const file = this.loaded.find((e) => e.name === extension || e.name.split("/")[0] === extension)?.clientFile;
+		const ext = this.loaded.find((e) => e.name === extension || e.name.split("/")[0] === extension);
+		const file = ext?.clientFile;
 		if (!file) return undefined;
-		let st;
-		try { st = statSync(file); } catch { return undefined; }
-		if (!st.isFile() || st.size > MAX_CLIENT_PACKAGE_BYTES) throw new Error(`the client package is missing or over ${MAX_CLIENT_PACKAGE_BYTES} bytes`);
-		return JSON.parse(readFileSync(file, "utf8"));
+		let text: string;
+		try {
+			text = assertContainedRegularFile(ext.rootDir, file, MAX_CLIENT_PACKAGE_BYTES, "client package");
+		} catch (e) {
+			if (e instanceof Error && e.message.includes("is missing")) return undefined;
+			throw e;
+		}
+		return JSON.parse(text);
+	}
+
+	/** Returns the declared `pipaya.settings` schema for a server extension owning `settingsId` (loaded or on disk), or `"corrupt"` when malformed. */
+	serverSettingsSchema(settingsId: string): { key: string; secret?: boolean; readonly?: boolean }[] | "corrupt" | undefined {
+		const loadedMatches = this.loaded.filter((e) => e.settingsId === settingsId);
+		const candidateFolders = new Set<string>();
+		for (const e of loadedMatches) {
+			if (e.rootDir) candidateFolders.add(e.rootDir);
+		}
+		if (/^[\w.-]+$/.test(settingsId) && !settingsId.startsWith(".")) {
+			for (const dir of this.opts.dirs) candidateFolders.add(join(dir, settingsId));
+		}
+		for (const folder of candidateFolders) {
+			let hasPkgOnDisk = false;
+			try { lstatSync(join(folder, "package.json")); hasPkgOnDisk = true; } catch { /* ENOENT */ }
+			if (!hasPkgOnDisk) continue;
+			const pkgFile = safeContainedFile(folder, "package.json", 512 * 1024);
+			if (!pkgFile) return "corrupt";
+			try {
+				const json = JSON.parse(readFileSync(pkgFile, "utf8")) as unknown;
+				if (!json || typeof json !== "object" || Array.isArray(json)) return "corrupt";
+				const rec = json as Record<string, unknown>;
+				if (!Object.hasOwn(rec, "pipaya") || rec.pipaya === undefined) continue;
+				if (!rec.pipaya || typeof rec.pipaya !== "object" || Array.isArray(rec.pipaya)) return "corrupt";
+				const pipaya = rec.pipaya as Record<string, unknown>;
+				const sid = typeof pipaya.settingsId === "string" ? pipaya.settingsId : settingsId;
+				if (sid !== settingsId) continue;
+				if (!Object.hasOwn(pipaya, "settings") || pipaya.settings === undefined) continue;
+				return validateServerSettingsFields(pipaya.settings);
+			} catch {
+				return "corrupt";
+			}
+		}
+		const extWithSettings = loadedMatches.find((e) => e.settings !== undefined);
+		if (extWithSettings?.settings !== undefined) return validateServerSettingsFields(extWithSettings.settings);
+		return undefined;
+	}
+
+	/** Whether any server extension (loaded or on disk) owns `settingsId`. */
+	hasServerSettingsOwner(settingsId: string): boolean {
+		if (this.loaded.some((e) => e.settingsId === settingsId)) return true;
+		if (!/^[\w.-]+$/.test(settingsId) || settingsId.startsWith(".")) return false;
+		for (const dir of this.opts.dirs) {
+			const folder = join(dir, settingsId);
+			if (safeContainedFile(folder, "package.json", 512 * 1024)) return true;
+			if (ENTRY_FILES.some((f) => Boolean(safeContainedFile(folder, f)))) return true;
+		}
+		return false;
 	}
 
 	ensureDataDir(extension: string): string {

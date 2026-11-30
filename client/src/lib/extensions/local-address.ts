@@ -78,11 +78,12 @@ function privateV6(host: string): boolean {
 	}
 	// 6to4 (2002::/16) embeds an IPv4 address in bits 16..47
 	if (w0 === 0x2002) return v4In6(w1);
-	// Discard-only (100::/64), benchmarking (2001:2::/48) and documentation (2001:db8::/32)
+	// Discard-only (100::/64), Teredo (2001::/32, embeds obfuscated IPv4), benchmarking (2001:2::/48) and documentation (2001:db8::/32)
 	if (w0 === 0x0100 && w1 === 0 && w2 === 0 && w3 === 0) return true;
-	if (w0 === 0x2001 && ((w1 === 0x0002 && w2 === 0) || w1 === 0x0db8)) return true;
+	if (w0 === 0x2001 && (w1 === 0x0000 || (w1 === 0x0002 && w2 === 0) || w1 === 0x0db8)) return true;
 	return (w0 & 0xfe00) === 0xfc00 || // unique local fc00::/7 (includes Tailscale fd7a:115c:a1e0::/48)
 		(w0 & 0xffc0) === 0xfe80 || // link-local fe80::/10
+		(w0 & 0xffc0) === 0xfec0 || // deprecated site-local fec0::/10
 		(w0 & 0xff00) === 0xff00; // multicast
 }
 

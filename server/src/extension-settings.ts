@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { HttpError, badRequest, conflict } from "./errors.ts";
@@ -26,6 +26,55 @@ export const MAX_EXTENSIONS = 100;
 const FILE = "settings.json";
 /** The timestamp of a value, kept next to the file so the file itself stays the plain object extensions read. */
 const STAMP = "settings.at";
+export const SERVER_META_FILE = "settings.server.json";
+
+export interface ServerSettingFieldMeta {
+	key: string;
+	secret?: boolean;
+	readonly?: boolean;
+}
+
+export interface ServerSettingsMeta {
+	serverOwned: true;
+	fields?: ServerSettingFieldMeta[];
+	corrupt?: boolean;
+}
+
+const SERVER_SETTING_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
+
+export function validateServerSettingsFields(rawList: unknown): ServerSettingFieldMeta[] | "corrupt" {
+	if (!Array.isArray(rawList) || rawList.length > 20) return "corrupt";
+	const seen = new Set<string>();
+	const out: ServerSettingFieldMeta[] = [];
+	for (const item of rawList) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return "corrupt";
+		const f = item as Record<string, unknown>;
+		if (typeof f.key !== "string" || !SERVER_SETTING_KEY.test(f.key) || seen.has(f.key)) return "corrupt";
+		if (f.secret !== undefined && typeof f.secret !== "boolean") return "corrupt";
+		if (f.readonly !== undefined && typeof f.readonly !== "boolean") return "corrupt";
+		if (f.secret === true && f.readonly === true) return "corrupt";
+		seen.add(f.key);
+		out.push({ key: f.key, ...(f.secret === true ? { secret: true } : {}), ...(f.readonly === true ? { readonly: true } : {}) });
+	}
+	return out;
+}
+
+export function parseServerSettingsMetaJson(raw: string): ServerSettingsMeta {
+	try {
+		const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.serverOwned !== true) {
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
+		if (parsed.corrupt === true) return { serverOwned: true, fields: [], corrupt: true };
+		if (parsed.corrupt !== undefined) return { serverOwned: true, fields: [], corrupt: true };
+		if (parsed.fields === undefined) return { serverOwned: true };
+		const fields = validateServerSettingsFields(parsed.fields);
+		if (fields === "corrupt") return { serverOwned: true, fields: [], corrupt: true };
+		return { serverOwned: true, fields };
+	} catch {
+		return { serverOwned: true, fields: [], corrupt: true };
+	}
+}
 
 /** Names the client refuses too (they would collide with object internals in id-keyed maps). */
 const RESERVED_IDS = new Set(["constructor", "prototype"]);
@@ -80,18 +129,28 @@ export class ExtensionSettings {
 		this.root = resolve(dataDir, "extensions");
 	}
 
-	/** Validates the id first, then resolves the folder and asserts it stays inside the root. */
+	/** Validates the id first, then resolves the folder and asserts neither root nor target escapes via symlinks. */
 	private dir(id: string): string {
 		if (!isValidExtensionId(id)) throw badRequest("invalid extension id");
 		const dir = resolve(this.root, id);
 		if (!dir.startsWith(this.root + sep) || resolve(dir, "..") !== this.root) throw badRequest("invalid extension id");
+		if (existsSync(this.root)) {
+			if (lstatSync(this.root).isSymbolicLink()) throw badRequest("extensions root must not be a symlink");
+			const realRoot = realpathSync(this.root);
+			if (existsSync(dir)) {
+				const st = lstatSync(dir);
+				if (st.isSymbolicLink() || !st.isDirectory()) throw badRequest("extension settings directory must be a plain directory");
+				const realDir = realpathSync(dir);
+				if (!realDir.startsWith(realRoot + sep)) throw badRequest("extension settings directory escapes root");
+			}
+		}
 		return dir;
 	}
 
 	private readFile(file: string): ExtensionSettingsValue | undefined {
 		try {
 			const st = lstatSync(file);
-			if (!st.isFile()) return undefined;
+			if (st.isSymbolicLink() || !st.isFile()) return undefined;
 			// Anything bigger than the cap (even at 4 bytes/char, plus slack) cannot be a valid store.
 			if (st.size > MAX_SETTINGS_CHARS * 4 + 1024) return {};
 			const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
@@ -107,8 +166,12 @@ export class ExtensionSettings {
 	 */
 	private readStamp(dir: string, file: string): number {
 		try {
-			const at = Number.parseInt(readFileSync(join(dir, STAMP), "utf8"), 10);
-			if (Number.isFinite(at) && at > 0) return at;
+			const stampFile = join(dir, STAMP);
+			const st = lstatSync(stampFile);
+			if (!st.isSymbolicLink() && st.isFile()) {
+				const at = Number.parseInt(readFileSync(stampFile, "utf8"), 10);
+				if (Number.isFinite(at) && at > 0) return at;
+			}
 		} catch { /* no stamp yet */ }
 		try {
 			return Math.floor(statSync(file).mtimeMs);
@@ -124,9 +187,13 @@ export class ExtensionSettings {
 	 */
 	private readUserStamp(dir: string, updatedAt: number): number {
 		try {
-			const second = readFileSync(join(dir, STAMP), "utf8").trim().split(/\s+/)[1];
-			const at = second === undefined ? Number.NaN : Number.parseInt(second, 10);
-			if (Number.isFinite(at) && at >= 0) return at;
+			const stampFile = join(dir, STAMP);
+			const st = lstatSync(stampFile);
+			if (!st.isSymbolicLink() && st.isFile()) {
+				const second = readFileSync(stampFile, "utf8").trim().split(/\s+/)[1];
+				const at = second === undefined ? Number.NaN : Number.parseInt(second, 10);
+				if (Number.isFinite(at) && at >= 0) return at;
+			}
 		} catch { /* no stamp yet */ }
 		return updatedAt;
 	}
@@ -233,7 +300,60 @@ export class ExtensionSettings {
 		const dir = this.dir(id);
 		rmSync(join(dir, FILE), { force: true });
 		rmSync(join(dir, STAMP), { force: true });
+		rmSync(join(dir, SERVER_META_FILE), { force: true });
 		try { if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true }); } catch { /* no folder */ }
+	}
+
+	/** Persist server-extension ownership and field sensitivity metadata alongside `settings.json` so removing code with `keepSettings` never unmasks secrets. */
+	writeServerMeta(id: string, fields?: readonly ServerSettingFieldMeta[] | "corrupt"): void {
+		if (!isValidExtensionId(id)) return;
+		const dir = this.dir(id);
+		mkdirSync(this.root, { recursive: true, mode: 0o700 });
+		chmodSync(this.root, 0o700);
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		chmodSync(dir, 0o700);
+		let serialized: string;
+		if (fields === "corrupt") {
+			serialized = JSON.stringify({ serverOwned: true, corrupt: true });
+		} else {
+			const clean = fields?.slice(0, 50).map((f) => ({
+				key: f.key.slice(0, 80),
+				...(f.secret === true ? { secret: true } : {}),
+				...(f.readonly === true ? { readonly: true } : {}),
+			}));
+			serialized = JSON.stringify({ serverOwned: true, ...(clean !== undefined ? { fields: clean } : {}) });
+		}
+		if (serialized.length > MAX_SETTINGS_CHARS) return;
+		const target = join(dir, SERVER_META_FILE);
+		const tmp = join(dir, `.${SERVER_META_FILE}.${randomBytes(6).toString("hex")}.tmp`);
+		try {
+			writeFileSync(tmp, serialized, { mode: 0o600 });
+			chmodSync(tmp, 0o600);
+			renameSync(tmp, target);
+		} catch {
+			rmSync(tmp, { force: true });
+		}
+	}
+
+	readServerMeta(id: string): ServerSettingsMeta | undefined {
+		if (!isValidExtensionId(id)) return undefined;
+		const dir = this.dir(id);
+		const file = join(dir, SERVER_META_FILE);
+		let st: ReturnType<typeof lstatSync>;
+		try {
+			st = lstatSync(file);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
+		if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_SETTINGS_CHARS) {
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
+		try {
+			return parseServerSettingsMetaJson(readFileSync(file, "utf8"));
+		} catch {
+			return { serverOwned: true, fields: [], corrupt: true };
+		}
 	}
 
 	private count(): number {

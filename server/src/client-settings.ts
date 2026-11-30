@@ -21,6 +21,7 @@ export const DEFAULT_ESCALATE_MINUTES = 3;
 const VALIDATORS: Partial<Record<ClientSettingKey, (value: unknown) => string | null>> = {
 	favDirs: (v) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? null : "favDirs must be a list of strings"),
 	favSkills: (v) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? null : "favSkills must be a list of strings"),
+	extensions: (v) => (Array.isArray(v) && v.length <= 50 ? null : "extensions must be a list of at most 50 entries"),
 	extensionStates: (v) => {
 		if (!v || typeof v !== "object" || Array.isArray(v)) return "extensionStates must be an object";
 		return Object.values(v).every((x) => typeof x === "boolean") ? null : "extensionStates values must be booleans";

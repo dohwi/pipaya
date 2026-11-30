@@ -4,9 +4,13 @@ import { REALTIME_SOCKET } from "./voice-realtime.ts";
 /** Paths reachable without the access token (the one-time pairing code is the credential). */
 export const PUBLIC_PAIRING_PATH = "/pairing/redeem";
 
+/** Sent by the client's `server-api` and `server.call` bridges so the server can enforce tighter boundaries on sandboxed Worker extensions. */
+import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER } from "./shared/protocol.ts";
+export { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER };
+
 /**
  * Only the admin token may open the door for another device: a paired phone must not be able to pair more phones,
- * install/remove server extensions, reconfigure stdio MCP servers, or trigger server self-updates.
+ * install/remove server extensions, reconfigure stdio MCP servers, disable command guards, or trigger server self-updates.
  *
  * `path` must be the route pattern the router matched (`req.routeOptions.url`, e.g. `/devices/tokens/:id`), never the raw
  * request URL: the router decodes percent-escapes, so `/devices/token%73` reaches `/devices/tokens`.
@@ -20,7 +24,63 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/mcp" && (method === "PUT" || method === "POST")) ||
 	(path === "/mcp/:name" && (method === "PATCH" || method === "DELETE")) ||
 	(path === "/mcp/reload" && method === "POST") ||
+	(path === "/guard" && method === "PUT") ||
 	path === "/server/update";
+
+/**
+ * Endpoints a sandboxed client extension holding `server-api` may NOT invoke through `serverApi.request`.
+ * Blocks admin actions, other extensions' settings/packages, command-guard & approval answers, shell terminals,
+ * stream tickets, push spoofing, and model/voice credential management.
+ */
+export const isExtensionForbiddenRoute = (method: string, path: string): boolean =>
+	isAdminOnlyRoute(method, path) ||
+	path === PUBLIC_PAIRING_PATH ||
+	path === "/x/*" ||
+	path.startsWith("/x/") ||
+	path === "/extensions/settings" ||
+	path === "/extensions/:id/settings" ||
+	path === "/extensions/:id" ||
+	path.startsWith("/extensions/") ||
+	path === "/client-settings" ||
+	path === "/client-settings/:key" ||
+	path.startsWith("/client-settings/") ||
+	path === "/server-extensions/:extension/ui" ||
+	path === "/server-extensions/:extension/client" ||
+	path === "/server-extensions/:extension/methods/:method" ||
+	path === "/server-extensions/:extension/panel" ||
+	path === "/server-extensions/:extension/panel/event" ||
+	path === "/server-extensions" ||
+	path.startsWith("/server-extensions/") ||
+	path === "/mcp" ||
+	path.startsWith("/mcp/") ||
+	(path === "/guard" && method !== "GET") ||
+	path === "/sessions/:id/questions/:toolCallId" ||
+	/^\/sessions\/[^/]+\/questions\//.test(path) ||
+	path === "/sessions/:id/files" ||
+	/^\/sessions\/[^/]+\/files$/.test(path) ||
+	path.startsWith("/sessions/:id/workspace/") ||
+	/^\/sessions\/[^/]+\/workspace\//.test(path) ||
+	path === "/fs" ||
+	path.startsWith("/fs/") ||
+	path === "/context" ||
+	path === "/skills/:name/source" ||
+	/^\/skills\/[^/]+\/source$/.test(path) ||
+	((path === "/skills" || path.startsWith("/skills/")) && method !== "GET") ||
+	((path === "/templates" || path.startsWith("/templates/")) && method !== "GET") ||
+	((path === "/schedules" || path.startsWith("/schedules/")) && method !== "GET") ||
+	path === "/terminals" ||
+	path.startsWith("/terminals/") ||
+	TERMINAL_SOCKET.test(path) ||
+	path === "/stream-tickets" ||
+	path === "/notifications" ||
+	path.startsWith("/notifications/") ||
+	((path === "/providers" || path.startsWith("/providers/")) && method !== "GET") ||
+	path === "/logins" ||
+	path.startsWith("/logins/") ||
+	path === "/configuration/discover" ||
+	(path.startsWith("/configuration/") && method !== "GET") ||
+	((path === "/voice" || path.startsWith("/voice/")) && method !== "GET") ||
+	((path === "/locales" || path.startsWith("/locales/")) && method !== "GET");
 
 /** Long-lived streaming endpoints (SSE or WebSocket) where browsers cannot send custom Authorization headers. */
 export const isStreamPath = (path: string): boolean =>
@@ -28,4 +88,4 @@ export const isStreamPath = (path: string): boolean =>
 	path === "/events" ||
 	path === REALTIME_SOCKET ||
 	TERMINAL_SOCKET.test(path) ||
-	/^\/sessions\/[^/]+\/events$/.test(path);
+	/^\/sessions\/[^/]+\/(?:events|btw)$/.test(path);

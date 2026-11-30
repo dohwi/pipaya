@@ -3,12 +3,13 @@ import type { FastifyInstance } from "fastify";
 import { AccountEmails } from "../account-email.ts";
 import type { Configuration } from "../configuration.ts";
 import type { SqliteCredentialStore } from "../credential-store.ts";
-import { notFound } from "../errors.ts";
+import { HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { builtinProvider, type ModelRegistry } from "../models.ts";
 import { deviceId, ProviderLogins } from "../provider-login.ts";
 import * as S from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
+import { RESERVED_CREDENTIAL_IDS } from "../voice-input.ts";
 
 export interface ProviderRoutesDeps {
 	db: Database;
@@ -79,17 +80,24 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 		schema: { params: S.IdParams, body: S.CredentialBody, response: { 200: S.Ok, ...S.errors(400, 401, 404) } },
 		handler: async (req) => {
 			const { id } = req.params;
-			if (!registry.models.getProvider(id)) throw notFound("provider");
-			await credentials.modify(id, async () => ({ type: "api_key", key: req.body.key }));
+			if (RESERVED_CREDENTIAL_IDS.has(id) || !registry.models.getProvider(id)) throw notFound("provider");
+			const origin = configuration.providerOrigin(id);
+			if (configuration.list().some((c) => c.id === id) && !origin) throw new HttpError(400, "invalid_request", "provider baseUrl has no valid origin");
+			await credentials.modify(id, async () => ({
+				type: "api_key",
+				key: req.body.key,
+				...(origin ? { origin } : {}),
+			} as import("@earendil-works/pi-ai").Credential));
 			accountEmails.clear(id);
 			bus.publish(null, "provider_updated", { id, configured: true });
 			return { ok: true };
 		},
 	});
 	app.delete("/providers/:id/credential", {
-		schema: { params: S.IdParams, response: { 200: S.Ok, ...S.errors(401) } },
+		schema: { params: S.IdParams, response: { 200: S.Ok, ...S.errors(400, 401, 404) } },
 		handler: async (req) => {
 			const { id } = req.params;
+			if (RESERVED_CREDENTIAL_IDS.has(id)) throw notFound("provider");
 			await credentials.delete(id);
 			accountEmails.clear(id);
 			bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id)) });

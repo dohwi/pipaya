@@ -259,3 +259,16 @@ export const VOICE_REALTIME_CREDENTIAL_ID = "voice_realtime";
 
 /** The key lives in the credentials table, like provider keys, so it is never part of the settings row the client reads. */
 export const VOICE_CREDENTIAL_ID = "voice_input";
+
+export const RESERVED_CREDENTIAL_IDS: ReadonlySet<string> = new Set([VOICE_CREDENTIAL_ID, VOICE_REALTIME_CREDENTIAL_ID]);
+
+export function voiceOriginOf(url: string | null | undefined): string | null {
+	if (!url) return null;
+	try {
+		const u = new URL(url);
+		const proto = u.protocol === "wss:" ? "https:" : u.protocol === "ws:" ? "http:" : u.protocol;
+		return `${proto}//${u.host.toLowerCase()}`;
+	} catch {
+		return null;
+	}
+}

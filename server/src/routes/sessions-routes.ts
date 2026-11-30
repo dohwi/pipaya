@@ -5,7 +5,7 @@ import Type from "typebox";
 import type { CompactionSettings } from "../compaction.ts";
 import type { Configuration } from "../configuration.ts";
 import type { SqliteCredentialStore } from "../credential-store.ts";
-import { badRequest, notFound } from "../errors.ts";
+import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
@@ -26,11 +26,12 @@ export interface SessionRoutesDeps {
 	busy: (id: string) => boolean;
 	corsPolicy: CorsPolicy;
 	imageBodyLimit: number;
+	extensionCallerOf?: WeakMap<object, string>;
 }
 
 /** Workspace, session lifecycle, messaging, compaction, context, and ask_user question routes. */
 export function registerSessionRoutes(server: FastifyInstance, deps: SessionRoutesDeps): void {
-	const { sessions, store, unread, questions, credentials, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit } = deps;
+	const { sessions, store, unread, questions, credentials, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit, extensionCallerOf } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/workspace", {
@@ -60,8 +61,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 	});
 	app.post("/sessions", {
-		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 502) } },
-		handler: async (req, reply) => reply.status(201).send(await sessions.create(req.body)),
+		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 502) } },
+		handler: async (req, reply) => {
+			return reply.status(201).send(await sessions.create(req.body, null, { extensionCaller: Boolean(extensionCallerOf?.has(req.raw)) }));
+		},
 	});
 	app.get("/sessions", {
 		schema: { querystring: S.ListSessionsQuery, response: { 200: S.SessionList, ...S.errors(400, 401) } },
@@ -135,10 +138,13 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			params: S.IdParams,
 			querystring: S.PatchSessionQuery,
 			body: S.PatchSessionBody,
-			response: { 200: S.Session, 204: Type.Null(), ...S.errors(400, 401, 404, 409, 502) },
+			response: { 200: S.Session, 204: Type.Null(), ...S.errors(400, 401, 403, 404, 409, 502) },
 		},
 		handler: async (req, reply) => {
 			const { workDir, ...rest } = req.body;
+			if (workDir !== undefined && extensionCallerOf?.has(req.raw)) {
+				throw new HttpError(403, "extension_forbidden", "extensions may not move session working directories");
+			}
 			if (rest.closed && req.query.deleteIfEmpty && sessions.isEmpty(req.params.id)) {
 				sessions.delete(req.params.id);
 				return reply.status(204).send();

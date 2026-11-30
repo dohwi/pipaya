@@ -158,6 +158,75 @@ export interface RuntimeCallbacks {
   failed(error: string): void;
 }
 
+const MAX_PAYLOAD_NODES = 20_000;
+const MAX_PAYLOAD_DEPTH = 32;
+
+function addUtf8StringBytes(str: string, currentBytes: number, maxBytes: number, overhead: number): number {
+  if (currentBytes + str.length + overhead > maxBytes) return maxBytes + 1;
+  let total = currentBytes + overhead;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) total += 1;
+    else if (c < 0x800) total += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length && str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff) {
+      total += 4;
+      i++;
+    } else total += 3;
+    if (total > maxBytes) return total;
+  }
+  return total;
+}
+
+/** Bounded, linear-time structured-clone payload validator & byte estimator on the UI thread (blocks sparse arrays, cycles, DAG amplification, non-JSON built-ins, and oversized backing ArrayBuffers). */
+function measurePayloadBytes(value: unknown, maxBytes: number): number {
+  let bytes = 0;
+  let nodes = 0;
+  const active = new Set<object>();
+  type Frame = { v: unknown; depth: number; exit?: object };
+  const stack: Frame[] = [{ v: value, depth: 0 }];
+  while (stack.length) {
+    const frame = stack.pop()!;
+    if (frame.exit) { active.delete(frame.exit); continue; }
+    if (++nodes > MAX_PAYLOAD_NODES) return maxBytes + 1;
+    const cur = frame.v;
+    if (cur === null || cur === undefined) { bytes += 4; }
+    else if (typeof cur === "string") { bytes = addUtf8StringBytes(cur, bytes, maxBytes, 2); }
+    else if (typeof cur === "number" || typeof cur === "boolean") { bytes += 8; }
+    else if (typeof cur === "object") {
+      if (frame.depth > MAX_PAYLOAD_DEPTH || active.has(cur)) return maxBytes + 1;
+      if (cur instanceof ArrayBuffer) { bytes += cur.byteLength; }
+      else if (ArrayBuffer.isView(cur)) { bytes += Math.max(cur.byteLength, cur.buffer.byteLength); }
+      else if (typeof Blob !== "undefined" && cur instanceof Blob) { bytes += cur.size; }
+      else if (Array.isArray(cur)) {
+        if (cur.length > MAX_PAYLOAD_NODES) return maxBytes + 1;
+        bytes += 2 + cur.length * 2;
+        active.add(cur);
+        stack.push({ v: null, depth: frame.depth, exit: cur });
+        for (let i = cur.length - 1; i >= 0; i--) stack.push({ v: cur[i], depth: frame.depth + 1 });
+      } else {
+        const proto = Object.getPrototypeOf(cur);
+        if (proto !== Object.prototype && proto !== null) return maxBytes + 1;
+        const keys = Object.keys(cur);
+        if (keys.length > MAX_PAYLOAD_NODES) return maxBytes + 1;
+        bytes += 2;
+        active.add(cur);
+        stack.push({ v: null, depth: frame.depth, exit: cur });
+        const rec = cur as Record<string, unknown>;
+        for (let i = keys.length - 1; i >= 0; i--) {
+          const k = keys[i]!;
+          bytes = addUtf8StringBytes(k, bytes, maxBytes, 3);
+          if (bytes > maxBytes) return bytes;
+          stack.push({ v: rec[k], depth: frame.depth + 1 });
+        }
+      }
+    } else {
+      return maxBytes + 1;
+    }
+    if (bytes > maxBytes) return bytes;
+  }
+  return bytes;
+}
+
 export class ExtensionRuntime {
   private frame: HTMLIFrameElement | null = null;
   private port: MessagePort | null = null;
@@ -213,12 +282,20 @@ export class ExtensionRuntime {
       this.fail(typeof m.error === "string" ? m.error.slice(0, 500) : t("확장 실행 오류"));
     } else if (m.type === "executed" && typeof m.id === "number") {
       const p = this.pending.get(m.id);
-      if (p) { clearTimeout(p.timer); this.pending.delete(m.id); m.error ? p.reject(new Error(String(m.error).slice(0, 500))) : p.resolve(m.value); }
+      if (p) {
+        clearTimeout(p.timer);
+        this.pending.delete(m.id);
+        if (m.error !== undefined && m.error !== null) p.reject(new Error(typeof m.error === "string" ? m.error.slice(0, 500) : t("확장 실행 오류")));
+        else if (measurePayloadBytes(m.value, 4 * 1024 * 1024) > 4 * 1024 * 1024) p.reject(new LocalizedError(t("SDK 요청 크기 제한 초과")));
+        else p.resolve(m.value);
+      }
     } else if (m.type === "request" && Number.isSafeInteger(m.id) && typeof m.method === "string" && Array.isArray(m.args)) {
       try {
         const limit = ["configuration.apply", "configuration.applyBackground", "http.requestJson", "serverApi.request", "components.setData", "storage.set"].includes(m.method) ? 4 * 1024 * 1024 + 4096
           : m.method === "net.fetch" ? 6 * 1024 * 1024 : 70000; // base64 bodies are a third larger than the 4 MiB they carry
-        if (m.args.length > 10 || new TextEncoder().encode(JSON.stringify(m.args)).length > limit) throw new LocalizedError(t("SDK 요청 크기 제한 초과"));
+        if (m.args.length > 10 || measurePayloadBytes(m.args, limit) > limit) {
+          throw new LocalizedError(t("SDK 요청 크기 제한 초과"));
+        }
         const value = await this.callbacks.request(m.method, m.args);
         if (!this.stopped) this.port?.postMessage({ type: "response", id: m.id, value });
       } catch (e) {

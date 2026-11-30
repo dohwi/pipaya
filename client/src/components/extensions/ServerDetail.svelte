@@ -25,6 +25,7 @@
 	let {
 		ext,
 		settings,
+		configuredSecrets,
 		page,
 		api = null,
 		onsavepartial,
@@ -53,6 +54,8 @@
 		serverId?: string | null;
 		/** Saved settings of this extension (`GET /extensions/settings`, by `settingsId`) */
 		settings: Record<string, unknown> | undefined;
+		/** Secret keys currently holding a non-empty value on the server (so required secrets stay valid without re-entry) */
+		configuredSecrets?: readonly string[];
 		/** The page the extension shows (`pi.ui.setPanel`) as the server holds it now; unset when it has none */
 		page?: unknown;
 		/** The connection of the server this page belongs to, to fetch the extension's own components from */
@@ -103,10 +106,26 @@
 		const server = uiServer, name = ext.name, id = ext.settingsId;
 		if (ext.ui && api && server) untrack(() => { void ownPageUis.ensure(server, api, name, id); });
 	});
-	$effect(() => { const server = uiServer, name = ext.name, value = settings ?? {}; if (server) untrack(() => ownPageUis.setSettings(server, name, value)); });
 	const ownReady = $derived(own.status === "ready" ? own.ui : null);
+	/** Only expose declared fields of this extension's schema (with `secret` values masked) to its Svelte components (`ext.settings` and `props.settings`). */
+	const projectedSettings = $derived.by(() => {
+		const raw = settings ?? {};
+		if (!form.fields?.length) return {};
+		const out: Record<string, unknown> = {};
+		for (const f of form.fields) {
+			if (!Object.hasOwn(raw, f.key)) continue;
+			out[f.key] = f.secret ? "" : raw[f.key];
+		}
+		return out;
+	});
+	const effectiveConfiguredSecrets = $derived.by(() => {
+		if (configuredSecrets) return configuredSecrets;
+		const raw = settings ?? {};
+		return (form.fields ?? []).filter((f) => f.secret && typeof raw[f.key] === "string" && raw[f.key] !== "").map((f) => f.key);
+	});
+	$effect(() => { const server = uiServer, name = ext.name, value = projectedSettings; if (server) untrack(() => ownPageUis.setSettings(server, name, value)); });
 	const pageProps = $derived({
-		id: ext.settingsId, extension: ext.name, serverId: serverId ?? app.serverId, settings: settings ?? {}, fields: form.fields ?? [],
+		id: ext.settingsId, extension: ext.name, serverId: serverId ?? app.serverId, settings: projectedSettings, fields: form.fields ?? [],
 		panel: shownPage.view, disabled: busy, save: onsavepartial, call: oncall,
 	});
 </script>
@@ -128,7 +147,7 @@
 {#snippet settingsSection()}
 	<ExtensionPart part="extension.settings" {owners} props={pageProps}>
 		{#if form.fields}
-			<SettingsForm id={ext.settingsId} fields={form.fields} value={settings ?? {}} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
+			<SettingsForm id={ext.settingsId} fields={form.fields} value={projectedSettings} configuredSecrets={effectiveConfiguredSecrets} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
 		{:else if form.problem}
 			<Notice tone="warn" size="sm" raised role="status">{form.problem}</Notice>
 		{:else}
@@ -171,13 +190,14 @@
 		{/if}
 
 		{#if own.status === "ask" || own.status === "changed"}
+			{@const shownFp = uiServer ? ownPageUis.seenFingerprint(uiServer, ext.name) : undefined}
 			<Notice tone="danger" icon="shield" animated role="status">
 				<span>
 					{own.status === "changed" ? t("이 확장이 화면 코드를 바꿨습니다.") : t("이 확장은 자기 설정 화면을 직접 그리는 코드를 가지고 있습니다.")}
 					{t("격리 없이 앱 안에서 직접 실행되어 대화와 서버 토큰을 포함한 모든 데이터에 접근합니다. 신뢰하는 확장만 허용하세요.")}
 					<code>{own.names.join(", ")}</code>
 				</span>
-				{#snippet action()}<button type="button" disabled={busy} onclick={() => ownPageUis.allow(uiServer, ext.name, ext.settingsId)}>{t("이 기기에서 허용")}</button>{/snippet}
+				{#snippet action()}<button type="button" disabled={busy} onclick={() => ownPageUis.allow(uiServer, ext.name, ext.settingsId, shownFp)}>{t("이 기기에서 허용")}</button>{/snippet}
 			</Notice>
 		{:else if own.status === "ready"}
 			<Notice tone="info" icon="shield" animated role="status">

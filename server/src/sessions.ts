@@ -1,10 +1,10 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
 import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, measureHistoryBytes, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
@@ -427,13 +427,14 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean }): Promise<SessionRecord> {
+		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		const { provider, model } = await this.resolveModel(input.provider, input.model);
 		this.assertChatModel(provider, model);
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
 		const id = randomUUID();
-		const cwd = this.resolveCwd(input.cwd);
+		const cwd = this.resolveCwd(extConfined ?? input.cwd, extConfined !== undefined);
 		const now = Date.now();
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
@@ -2941,9 +2942,33 @@ export class SessionManager {
 		return { provider: pick.provider, model: pick.id };
 	}
 
-	private resolveCwd(cwd?: string): string {
-		const base = this.defaultWorkdir();
+	private checkExtensionCwd(cwd?: string): string {
+		const base = resolve(this.defaultWorkdir());
 		const abs = resolve(base, cwd?.trim() || ".");
+		if (!isInside(base, abs)) {
+			throw new HttpError(403, "extension_forbidden", "extensions may only create sessions inside the default working directory");
+		}
+		let realBase = base;
+		try { realBase = realpathSync(base); } catch { /* base may not exist yet */ }
+		let probe = abs;
+		while (!existsSync(probe)) {
+			const parent = dirname(probe);
+			if (parent === probe) break;
+			probe = parent;
+		}
+		let realProbe = probe;
+		try { realProbe = realpathSync(probe); } catch { /* fallback to lexical */ }
+		const tail = relative(probe, abs);
+		const realTarget = tail ? resolve(realProbe, tail) : realProbe;
+		if (!isInside(realBase, realTarget)) {
+			throw new HttpError(403, "extension_forbidden", "extensions may only create sessions inside the default working directory");
+		}
+		return abs;
+	}
+
+	private resolveCwd(cwd?: string, confineToDefaultWorkdir = false): string {
+		const base = resolve(this.defaultWorkdir());
+		const abs = confineToDefaultWorkdir ? this.checkExtensionCwd(cwd) : resolve(base, cwd?.trim() || ".");
 		if (this.cfg.restrictWorkspace && !isInside(this.cfg.workspaceRoot, abs)) {
 			throw badRequest(`cwd must be inside the workspace (${this.cfg.workspaceRoot}): ${abs}`);
 		}
@@ -2951,12 +2976,21 @@ export class SessionManager {
 		try { found = statSync(abs); } catch { /* does not exist yet */ }
 		if (found) {
 			if (!found.isDirectory()) throw badRequest(`cwd is not a directory: ${abs}`);
-			return abs;
+			return confineToDefaultWorkdir ? realpathSync(abs) : abs;
 		}
 		// Only the default working directory grows new folders on demand; elsewhere a missing path is a typo.
 		const rel = relative(base, abs);
 		if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw badRequest(`directory does not exist: ${abs}`);
 		mkdirSync(abs, { recursive: true });
+		if (confineToDefaultWorkdir) {
+			let realBase = base;
+			try { realBase = realpathSync(base); } catch { /* ignore */ }
+			const realCreated = realpathSync(abs);
+			if (!isInside(realBase, realCreated)) {
+				throw new HttpError(403, "extension_forbidden", "extensions may only create sessions inside the default working directory");
+			}
+			return realCreated;
+		}
 		return abs;
 	}
 

@@ -1,4 +1,5 @@
 import { LocalizedError, t } from "../i18n";
+import { sha256Bytes } from "./fingerprint";
 import { MAX_PACKAGE_BYTES, parsePackage, type ExtensionPackage } from "./schema";
 
 /** The public catalog the app reads (browse, updates, companion installs). */
@@ -7,7 +8,7 @@ export const MAX_CATALOG_BYTES = 512 * 1024;
 
 export type MarketSource =
   | { type: "path"; path: string }
-  | { type: "url"; url: string; sha256?: string }
+  | { type: "url"; url: string; sha256?: string; invalidSha256?: boolean }
   /** A server extension: a GitHub repository, or the folder `dir` of one, pinned to the commit its tag pointed at. */
   | { type: "git"; repo: string; dir?: string; ref: string; commit: string };
 export type MarketEntry = {
@@ -61,7 +62,8 @@ export function parseCatalog(input: unknown): MarketCatalog {
       source = { type: "git", repo: s.repo, ...(typeof s.dir === "string" ? { dir: s.dir } : {}), ref: s.ref, commit: s.commit.toLowerCase() };
     } else if (s?.type === "url" && typeof s.url === "string" && safeUrl(s.url)) {
       const sha = typeof s.sha256 === "string" && /^[0-9a-f]{64}$/i.test(s.sha256) ? s.sha256.toLowerCase() : undefined;
-      source = { type: "url", url: s.url, ...(sha ? { sha256: sha } : {}) };
+      const invalidSha256 = s.sha256 !== undefined && !sha;
+      source = { type: "url", url: s.url, ...(sha ? { sha256: sha } : {}), ...(invalidSha256 ? { invalidSha256: true } : {}) };
     }
     if (!source) continue;
     seen.add(id);
@@ -81,15 +83,39 @@ export function parseCatalog(input: unknown): MarketCatalog {
 }
 
 export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  return sha256Bytes(new Uint8Array(bytes));
 }
 
 async function readLimited(res: Response, limit: number): Promise<ArrayBuffer> {
   if (!res.ok) throw new LocalizedError(t("다운로드하지 못했습니다 ({status})", { status: res.status }));
-  const buf = await res.arrayBuffer();
-  if (buf.byteLength > limit) throw new LocalizedError(t("파일이 너무 큽니다."));
-  return buf;
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) throw new LocalizedError(t("파일이 너무 큽니다."));
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > limit) throw new LocalizedError(t("파일이 너무 큽니다."));
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      throw new LocalizedError(t("파일이 너무 큽니다."));
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out.buffer as ArrayBuffer;
 }
 
 export async function fetchCatalog(url: string, signal?: AbortSignal): Promise<MarketCatalog> {
@@ -102,11 +128,13 @@ export async function fetchCatalog(url: string, signal?: AbortSignal): Promise<M
 /** Download a client extension, check its hash when the catalog gives one, and validate it as a package. */
 export async function fetchPackage(entry: MarketEntry, signal?: AbortSignal): Promise<ExtensionPackage> {
   if (entry.kind !== "client" || entry.source.type !== "url") throw new LocalizedError(t("이 확장은 앱에서 설치할 수 없습니다."));
+  if (entry.source.invalidSha256) throw new LocalizedError(t("패키지가 카탈로그의 해시와 다릅니다. 설치하지 않았습니다."));
   const res = await fetch(entry.source.url, { signal, cache: "no-cache", credentials: "omit", referrerPolicy: "no-referrer" });
   const buf = await readLimited(res, MAX_PACKAGE_BYTES);
   if (entry.source.sha256 && (await sha256Hex(buf)) !== entry.source.sha256) throw new LocalizedError(t("패키지가 카탈로그의 해시와 다릅니다. 설치하지 않았습니다."));
   const pkg = parsePackage(JSON.parse(new TextDecoder().decode(buf)));
   if (pkg.manifest.id !== entry.id) throw new LocalizedError(t("패키지 ID가 카탈로그와 다릅니다. 설치하지 않았습니다."));
+  if (pkg.manifest.version !== entry.version) throw new LocalizedError(t("패키지 버전이 카탈로그와 다릅니다. 설치하지 않았습니다."));
   return pkg;
 }
 

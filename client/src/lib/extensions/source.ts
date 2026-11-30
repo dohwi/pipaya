@@ -2,7 +2,7 @@ import { CONFIG_REQUIRED, extensions, type ExtensionHost, type InstalledExtensio
 import { LocalizedError, t } from "../i18n";
 import type { ServerExtensionStore, StoredExtension } from "./server-store";
 import type { ExtensionPackage } from "./schema";
-import { approve, canAutoApproveUpdate, isApproved, revokeApproval } from "./approvals";
+import { approve, canAutoApproveUpdate, IN_APP_PERMISSIONS, isApproved, revokeApproval } from "./approvals";
 
 /**
  * Where the extension pane reads and writes: the extension host (the open server's extensions, which run here) or the
@@ -111,6 +111,7 @@ export function storeSource(
 			const old = store.installed.find((x) => x.package.manifest.id === pkg.manifest.id);
 			if (!old) return false;
 			if (!isApproved(old.package, { serverId: store.serverId, storage }) && !canAutoApproveUpdate(old.package, { serverId: store.serverId, trustInApp: trustUpdates(), storage })) return false;
+			if (!trustUpdates() && pkg.manifest.permissions.some((p) => IN_APP_PERMISSIONS.includes(p))) return false;
 			return store.canResume(pkg);
 		},
 		loadError: () => store.loadError,

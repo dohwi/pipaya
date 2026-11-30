@@ -49,6 +49,19 @@ export class SqliteCredentialStore implements CredentialStore {
 		return this.deleteWithCleanup(providerId);
 	}
 
+	/** Atomically delete a credential inside the per-provider queue only when `predicate` still holds on the latest stored value. */
+	async deleteIf(providerId: string, predicate: (current: Credential | undefined) => boolean): Promise<void> {
+		await this.enqueue(providerId, async () => {
+			this.db.transaction(() => {
+				const row = this.db.query("SELECT data FROM credentials WHERE provider_id = $id").get({ id: providerId }) as { data: string } | null;
+				const current = row ? (JSON.parse(row.data) as Credential) : undefined;
+				if (predicate(current)) {
+					this.db.query("DELETE FROM credentials WHERE provider_id = $id").run({ id: providerId });
+				}
+			})();
+		});
+	}
+
 	/** Optional synchronous cleanup participates in the same SQLite transaction as key deletion. */
 	async deleteWithCleanup(providerId: string, cleanup?: () => void): Promise<void> {
 		await this.enqueue(providerId, async () => {

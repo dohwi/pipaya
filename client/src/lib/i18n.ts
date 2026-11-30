@@ -259,14 +259,21 @@ export function format(text: string, params?: Params): string {
 export const CONTEXT_SEP = "\u0004";
 
 const dictionary = (lang: Lang): Record<string, string> | undefined => BUILT_IN[lang]?.dictionary ?? pack(lang)?.messages;
+const protectedKeys = new Set<string>();
+
+/** Register UI strings (permission descriptions, consent warnings) that custom or extension language packs must never override. */
+export function protectI18nKeys(keys: Iterable<string>): void {
+	for (const k of keys) protectedKeys.add(k);
+}
 
 /**
  * Lookup order: the language's own entry (context-specific first), then, for a pack, English (a half-finished pack should
- * not fall back to Korean), then the Korean source text.
+ * not fall back to Korean), then the Korean source text. Protected security keys ignore non-built-in packs.
  */
 export function translate(lang: Lang, key: string, params?: Params, context?: string): string {
 	const find = (dict: Record<string, string> | undefined) => (context !== undefined ? dict?.[key + CONTEXT_SEP + context] : undefined) ?? dict?.[key];
-	const text = find(dictionary(lang)) ?? (lang === "ko" || lang in BUILT_IN ? undefined : find(en)) ?? key;
+	const sourceDict = protectedKeys.has(key) ? BUILT_IN[lang]?.dictionary : dictionary(lang);
+	const text = find(sourceDict) ?? (lang === "ko" || lang in BUILT_IN ? undefined : find(en)) ?? key;
 	return format(text, params);
 }
 

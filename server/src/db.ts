@@ -406,6 +406,12 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		ON file_checkpoints(created_at, session_id, turn_seq);`,
 	// Persisted per-session history revision for rewind CAS across restarts and transcript/checkpoint mutations.
 	(db) => addColumn(db, "sessions", "history_revision", "INTEGER NOT NULL DEFAULT 0"),
+	// Bind mobile notification device registrations to the token that registered them ("__admin__" or paired token id);
+	// clear pre-upgrade unattributed rows once so revoked/unknown legacy devices cannot keep receiving pushes.
+	(db) => {
+		addColumn(db, "notification_devices", "owner_token", "TEXT");
+		db.exec("DELETE FROM notification_devices WHERE owner_token IS NULL");
+	},
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

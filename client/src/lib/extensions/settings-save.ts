@@ -16,7 +16,12 @@ export interface PartialSave {
 
 const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 
-export function planPartialSave(fields: readonly SettingField[] | undefined, current: Record<string, unknown>, partial: unknown): PartialSave {
+export function planPartialSave(
+	fields: readonly SettingField[] | undefined,
+	current: Record<string, unknown>,
+	partial: unknown,
+	configuredSecrets: readonly string[] = [],
+): PartialSave {
 	if (!isPlain(partial)) throw new LocalizedError(t("설정은 객체여야 합니다"));
 	const keys = Object.keys(partial);
 	if (keys.length > 100) throw new LocalizedError(t("한 번에 바꿀 수 있는 설정이 너무 많습니다"));
@@ -37,13 +42,21 @@ export function planPartialSave(fields: readonly SettingField[] | undefined, cur
 		if (!field) throw new LocalizedError(t("선언되지 않은 설정입니다 — {key}", { key }));
 		if (field.readonly) throw new LocalizedError(t("{label}은(는) 확장이 직접 쓰는 값이라 바꿀 수 없습니다", { label: field.label }));
 	}
-	const { values, errors, ok } = resolveSettings(fields, next);
+	const configuredSet = new Set(configuredSecrets);
+	const effectiveFields = fields.map((f) =>
+		f.secret && f.required && configuredSet.has(f.key) && !Object.hasOwn(partial, f.key) ? { ...f, required: false } : f,
+	);
+	const { values, errors, ok } = resolveSettings(effectiveFields, next);
 	if (!ok) throw new LocalizedError(t("설정이 올바르지 않습니다 — {detail}", { detail: describeSettingErrors(fields, errors) }));
 	const changed: Record<string, unknown> = {};
-	for (const key of keys) if (Object.hasOwn(values, key)) changed[key] = values[key];
+	for (const key of keys) {
+		const field = fields.find((f) => f.key === key);
+		if (Object.hasOwn(values, key)) changed[key] = values[key];
+		else if (field?.secret && partial[key] === null) changed[key] = null;
+	}
 	// Keys outside the form (undeclared, readonly) stay exactly as they are; the declared ones take their validated value.
 	const whole = { ...current };
-	for (const key of keys) { if (Object.hasOwn(changed, key)) whole[key] = changed[key]; else delete whole[key]; }
+	for (const key of keys) { if (Object.hasOwn(values, key)) whole[key] = values[key]; else delete whole[key]; }
 	if (JSON.stringify(whole).length > 16000) throw new LocalizedError(t("설정은 최대 16KB입니다"));
 	return { whole, changed, keys };
 }

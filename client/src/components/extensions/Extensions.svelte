@@ -96,19 +96,38 @@
 		const api = srvApi;
 		if (!api) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
 		const saved = await api.saveExtensionSettings(ext.settingsId, settings, undefined, undefined, undefined, keys);
-		serverSettings[ext.settingsId] = { value: saved.value, updatedAt: saved.updatedAt };
+		serverSettings[ext.settingsId] = {
+			value: saved.value,
+			updatedAt: saved.updatedAt,
+			...(saved.configuredSecrets ? { configuredSecrets: saved.configuredSecrets } : {}),
+		};
 	}
-	function saveServerSettings(ext: ServerExt, settings: Record<string, unknown>) {
+	function saveServerSettings(ext: ServerExt, next: Record<string, unknown>) {
 		void run(srvKey(ext.name), async () => {
 			const fields = serverFields(ext).fields;
+			const raw = serverSettings[ext.settingsId]?.value ?? {};
+			let keys = formKeys(fields) ?? Object.keys(next);
+			if (fields) {
+				const configured = serverSettings[ext.settingsId]?.configuredSecrets;
+				const untouchedSecrets = new Set(
+					fields
+						.filter((f) => f.secret && (!Object.hasOwn(next, f.key) || next[f.key] === "") && (configured?.includes(f.key) || (typeof raw[f.key] === "string" && raw[f.key] !== "")))
+						.map((f) => f.key),
+				);
+				if (untouchedSecrets.size) keys = keys.filter((k) => !untouchedSecrets.has(k));
+			}
 			// The JSON editor may carry keys of the form's read-only fields; only the form's own keys are written.
-			await putServerSettings(ext, settings, formKeys(fields) ?? Object.keys(settings));
+			await putServerSettings(ext, next, keys);
 			app.toast(t("설정을 저장했습니다."), "ok");
 		});
 	}
 	/** `save(partial)` of an extension's own settings section: same rules as the form, no busy state or notice of its own. */
 	async function saveServerPartial(ext: ServerExt, partial: unknown) {
-		const plan = planPartialSave(serverFields(ext).fields, serverSettings[ext.settingsId]?.value ?? {}, partial);
+		const entry = serverSettings[ext.settingsId];
+		const raw = entry?.value ?? {};
+		const fields = serverFields(ext).fields;
+		const configured = entry?.configuredSecrets ?? (fields ?? []).filter((f) => f.secret && typeof raw[f.key] === "string" && raw[f.key] !== "").map((f) => f.key);
+		const plan = planPartialSave(fields, raw, partial, configured);
 		await putServerSettings(ext, plan.changed, plan.keys);
 	}
 	/** `call(method, params)` of an extension's own settings section: its method on the server this page belongs to. */
@@ -174,18 +193,25 @@
 	 * user consents to the new permissions.
 	 */
 	function updateAll() {
+		const targetServer = serverId;
 		void run("$all", async () => {
 			let done = 0, needsConsent = 0, failed = 0;
 			for (const entry of pending) {
+				if (serverId !== targetServer) break;
 				try {
 					if (entry.kind === "client") {
 						const old = src.find(entry.id);
 						const pkg = await fetchPackage(entry);
+						if (serverId !== targetServer) break;
 						if (!old || !pkg.manifest.permissions.every((p) => old.package.manifest.permissions.includes(p))) { needsConsent++; continue; }
 						const resume = src.canResume(pkg);
+						const wasEnabled = old.enabled;
 						src.install(pkg, { keepState: resume });
 						if (resume) {
 							try { await src.enable(entry.id); } catch (cause) { src.disable(entry.id); throw cause; }
+						} else if (wasEnabled) {
+							needsConsent++;
+							continue;
 						}
 					} else {
 						const api = srvApi;
@@ -196,7 +222,7 @@
 					done++;
 				} catch { failed++; }
 			}
-			await reloadServer();
+			if (serverId === targetServer) await reloadServer();
 			const summary = [
 				t("{n}개를 업데이트했습니다.", { n: done }),
 				needsConsent ? t("새 권한이 필요한 {n}개는 각각 확인해 주세요.", { n: needsConsent }) : "",
@@ -223,7 +249,12 @@
 	async function companionPackage(id: string): Promise<ExtensionPackage> {
 		const owner = serverSide.find((e) => e.companion === id && e.clientPackage);
 		if (owner && srvApi) {
-			try { return parsePackage(await srvApi.serverExtensionClient(owner.name)); } catch { /* fall back to the catalog */ }
+			const raw = await srvApi.serverExtensionClient(owner.name).catch(() => null);
+			if (raw !== null) {
+				const pkg = parsePackage(raw);
+				if (pkg.manifest.id !== id) throw new LocalizedError(t("패키지 ID가 카탈로그와 다릅니다. 설치하지 않았습니다."));
+				return pkg;
+			}
 		}
 		return fetchCompanion(id);
 	}
@@ -517,6 +548,7 @@
 			ext={openServer}
 			{serverId}
 			settings={serverSettings[openServer.settingsId]?.value}
+			configuredSecrets={serverSettings[openServer.settingsId]?.configuredSecrets}
 			page={pageOf(openServer)}
 			api={srvApi}
 			onsavepartial={(partial) => saveServerPartial(openServer, partial)}

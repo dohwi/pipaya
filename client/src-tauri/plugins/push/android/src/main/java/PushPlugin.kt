@@ -128,12 +128,27 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
      * Start downloading the APK into the app's cache. Only a link under this repository's `latest` release is taken: the
      * JS side checks it too, but this is the side that writes the file, so it does not rely on that.
      */
+    private fun isAllowedApkUrl(url: String): Boolean {
+        if (!url.startsWith("https://github.com/dohwi/pipaya/releases/download/latest/")) return false
+        if (url.contains("..") || url.contains('\\')) return false
+        val uri = try { java.net.URI(url) } catch (_: Exception) { return false }
+        val norm = uri.normalize()
+        if (norm.scheme != "https" || norm.host != "github.com" || norm.port != -1) return false
+        if (norm.userInfo != null || norm.query != null || norm.fragment != null) return false
+        val prefix = "/dohwi/pipaya/releases/download/latest/"
+        val path = norm.path ?: return false
+        if (uri.rawPath != path || !path.startsWith(prefix) || !path.endsWith(".apk")) return false
+        val file = path.removePrefix(prefix)
+        return file.isNotEmpty() && !file.contains('/')
+    }
+
     @Command
     fun downloadApk(invoke: Invoke) {
         val url = invoke.parseArgs(DownloadArgs::class.java).url
-        if (!url.startsWith("https://github.com/dohwi/pipaya/releases/download/latest/")) { invoke.reject("Unexpected update link"); return }
+        if (!isAllowedApkUrl(url)) { invoke.reject("Unexpected update link"); return }
         if (dlState == "downloading") { invoke.resolve(); return }
         dlDone = 0; dlTotal = 0; dlState = "downloading"; dlError = ""
+        val maxApkBytes = 250L * 1024L * 1024L
         thread(name = "pipaya-apk-download") {
             val target = apkFile()
             val part = File(target.parentFile, "pipaya-update.apk.part")
@@ -145,12 +160,15 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
                 conn.readTimeout = 30000
                 conn.instanceFollowRedirects = true
                 if (conn.responseCode != 200) throw RuntimeException("HTTP ${conn.responseCode}")
+                if (conn.url.protocol != "https") throw RuntimeException("Insecure redirect refused")
                 dlTotal = conn.contentLengthLong.coerceAtLeast(0)
+                if (dlTotal > maxApkBytes) throw RuntimeException("Update file exceeds maximum allowed size")
                 conn.inputStream.use { input -> part.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
+                        if (dlDone + n > maxApkBytes) throw RuntimeException("Update file exceeds maximum allowed size")
                         out.write(buf, 0, n)
                         dlDone += n
                     }

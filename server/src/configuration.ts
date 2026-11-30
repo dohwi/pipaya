@@ -19,6 +19,7 @@ import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, isInside } from "./tools.ts";
 import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
+import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 
@@ -164,6 +165,44 @@ function upstreamModel(catalog: OpenRouterCatalog, m: { id: string; name?: strin
 	};
 }
 
+const MAX_UPSTREAM_MODEL_LIST_BYTES = 4 * 1024 * 1024;
+
+function httpOriginOf(raw: string | undefined): string | null {
+	if (!raw) return null;
+	try {
+		const u = new URL(raw);
+		return u.protocol === "http:" || u.protocol === "https:" ? u.origin : null;
+	} catch {
+		return null;
+	}
+}
+
+async function readBoundedJson(res: Response, maxBytes: number): Promise<unknown> {
+	if (!res.body) return JSON.parse(await res.text());
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > maxBytes) throw new Error("response too large");
+			chunks.push(value);
+		}
+	} finally {
+		await reader.cancel().catch(() => {});
+		reader.releaseLock();
+	}
+	const bytes = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return JSON.parse(new TextDecoder().decode(bytes));
+}
+
 /** GET {baseUrl}/models. Throws a 400 with a readable reason when the list cannot be read. */
 async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], apiKey?: string): Promise<{ id: string; name?: string }[]> {
 	let url: URL;
@@ -186,7 +225,7 @@ async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], 
 	if (res.status === 401 || res.status === 403) throw badRequest("The endpoint rejected the request (401/403). Check the API key.");
 	if (!res.ok) throw badRequest(`The endpoint's /models answered ${res.status}. It may not offer a model list; add models by hand.`);
 	let body: any;
-	try { body = await res.json(); } catch { throw badRequest("The endpoint's /models did not return JSON."); }
+	try { body = await readBoundedJson(res, MAX_UPSTREAM_MODEL_LIST_BYTES); } catch { throw badRequest("The endpoint's /models did not return JSON."); }
 	const list: unknown[] = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : Array.isArray(body) ? body : [];
 	const seen = new Set<string>();
 	const models: { id: string; name?: string }[] = [];
@@ -232,7 +271,10 @@ export class Configuration {
 	) {
 		this.images = new ModelIcons(db);
 		this.catalog = createOpenRouterCatalog(cfg.dataDir);
-		for (const p of this.list()) this.registry.models.setProvider(this.buildProvider(p));
+		for (const p of this.list()) {
+			this.registry.models.setProvider(this.buildProvider(p));
+			void this.ensureCustomPin(p.id, httpOriginOf(p.baseUrl)).catch(() => {});
+		}
 		registry.serviceTiers = id => this.catalog.serviceTiers(id);
 		registry.defaultSelection = () => this.effectiveDefaults();
 		registry.isImageModel = (provider, id) => this.get(provider)?.models.some((m) => m.id === id && m.imageGeneration === true) ?? false;
@@ -390,14 +432,56 @@ export class Configuration {
 		return match ? { kind: "catalog", catalogId: match.id, levels } : { kind: "default", levels };
 	}
 
+	providerOrigin(id: string): string | null {
+		return this.knownProviderOrigin(id);
+	}
+
+	private async ensureCustomPin(
+		id: string,
+		savedOrigin: string | null,
+	): Promise<(import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined> {
+		const cur = (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+		if (!cur || cur.type !== "api_key" || cur.origin) return cur;
+		if (!savedOrigin || !cur.key) {
+			await this.credentials.deleteIf(id, (c) => c?.type === "api_key" && !(c as { origin?: string }).origin);
+			return (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+		}
+		await this.credentials.modify(id, async (existing) => {
+			const e = existing as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+			if (e?.type !== "api_key" || !e.key || e.origin) return existing;
+			return { ...e, origin: savedOrigin } as import("@earendil-works/pi-ai").Credential;
+		});
+		return (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+	}
+
+	private credentialMatchesOrigin(
+		cred: (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined,
+		expectedOrigin: string | null,
+	): cred is { type: "api_key"; key: string; origin: string } {
+		if (!cred || cred.type !== "api_key" || typeof cred.key !== "string" || !cred.key) return false;
+		return Boolean(cred.origin && expectedOrigin && cred.origin === expectedOrigin);
+	}
+
 	async describe(p: CustomProvider) {
-		const c = await this.credentials.read(p.id);
+		const expectedOrigin = httpOriginOf(p.baseUrl);
+		const c = await this.ensureCustomPin(p.id, expectedOrigin);
+		const validKey = this.credentialMatchesOrigin(c, expectedOrigin);
+		const authOk = c?.type === "api_key" ? validKey || !p.authRequired : Boolean(await this.registry.models.checkAuth(p.id));
 		const models = p.models.map((m) => ({ ...m, thinkingSource: this.thinkingSource(p.id, m), ...(this.isUnavailable(p.id, m.id) ? { unavailable: true } : {}) }));
-		return { ...p, models, configured: Boolean(await this.registry.models.checkAuth(p.id)), hasStoredKey: c?.type === "api_key" && Boolean(c.key) };
+		return { ...p, models, configured: authOk, hasStoredKey: validKey };
+	}
+
+	private knownProviderOrigin(id: string): string | null {
+		const custom = this.get(id);
+		if (custom) return httpOriginOf(custom.baseUrl);
+		const model = this.registry.models.getModels(id)[0];
+		return httpOriginOf(model?.baseUrl);
 	}
 
 	async save(id: string, input: Static<typeof CustomProviderBody>) {
-		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64)");
+		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id)) {
+			throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64, not reserved)");
+		}
 		let url: URL;
 		try { url = new URL(input.baseUrl); } catch { throw badRequest("baseUrl must be a valid HTTP(S) URL"); }
 		if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -432,7 +516,13 @@ export class Configuration {
 		if (defaultModel?.provider === id && !ids.includes(defaultModel.model)) throw conflict("cannot remove the default model; change defaults first");
 		const off = input.models.find((m) => m.disabled && defaultModel?.provider === id && defaultModel.model === m.id.trim());
 		if (off) throw conflict("cannot disable the default model; change defaults first");
+		const previousOrigin = this.knownProviderOrigin(id);
 		const runtime = this.buildProvider(p); // build before writing so invalid configs never persist
+		await this.ensureCustomPin(id, previousOrigin);
+		// Changing a provider's origin (or shadowing a built-in provider with a different origin) must never forward the old API key to the new host.
+		if (previousOrigin !== url.origin && (await this.credentials.read(id)) !== undefined) {
+			await this.credentials.deleteIf(id, (c) => c?.type !== "api_key" || (c as { origin?: string }).origin !== url.origin);
+		}
 		this.db.query("INSERT INTO custom_providers (id, data) VALUES ($id, $data) ON CONFLICT(id) DO UPDATE SET data = $data")
 			.run({ id, data: JSON.stringify(p) });
 		this.registry.models.setProvider(runtime);
@@ -442,10 +532,14 @@ export class Configuration {
 		return this.describe(p);
 	}
 
-	/** Ask the upstream for its own model list (GET {baseUrl}/models), using the connection's stored key when it has one. */
+	/** Ask the upstream for its own model list (GET {baseUrl}/models), using the connection's stored key only when its origin matches. */
 	async discover(input: Static<typeof DiscoverBody>): Promise<Static<typeof DiscoverResult>> {
-		const key = input.providerId && !input.apiKey?.trim() ? (await this.credentials.read(input.providerId)) : undefined;
-		const apiKey = input.apiKey?.trim() || (key?.type === "api_key" ? key.key : undefined);
+		if (input.providerId && RESERVED_CREDENTIAL_IDS.has(input.providerId)) throw badRequest("reserved provider id");
+		const targetOrigin = httpOriginOf(input.baseUrl);
+		const storedOrigin = input.providerId ? this.knownProviderOrigin(input.providerId) : null;
+		const canReuseStoredKey = Boolean(input.providerId && !input.apiKey?.trim() && targetOrigin && storedOrigin && targetOrigin === storedOrigin);
+		const key = canReuseStoredKey ? await this.ensureCustomPin(input.providerId!, storedOrigin) : undefined;
+		const apiKey = input.apiKey?.trim() || (this.credentialMatchesOrigin(key, targetOrigin) ? key.key : undefined);
 		return { models: await fetchUpstreamModels(input.baseUrl, input.api, apiKey) };
 	}
 
@@ -484,8 +578,8 @@ export class Configuration {
 			return false;
 		}
 		this.checkedAt.set(id, Date.now());
-		const c = await this.credentials.read(id);
-		const apiKey = c?.type === "api_key" ? c.key : undefined;
+		const c = (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+		const apiKey = this.credentialMatchesOrigin(c, httpOriginOf(p.baseUrl)) ? c.key : undefined;
 		if (p.authRequired && !apiKey) {
 			if (strict) throw badRequest("This connection needs an API key before its model list can be read.");
 			return false;
@@ -619,9 +713,18 @@ export class Configuration {
 			auth: { apiKey: {
 				name: `${p.name} API key`,
 				resolve: async ({ credential }) => {
-					if (p.authRequired && !credential?.key) return undefined;
+					const runtimeOrigin = httpOriginOf(p.baseUrl);
+					let pinned = credential as (typeof credential & { origin?: string }) | undefined;
+					if (pinned && !pinned.origin) {
+						const savedOrigin = httpOriginOf(this.get(p.id)?.baseUrl);
+						if (savedOrigin && savedOrigin === runtimeOrigin) {
+							pinned = (await this.ensureCustomPin(p.id, savedOrigin)) as typeof pinned;
+						}
+					}
+					const usableKey = pinned?.key && pinned.origin && runtimeOrigin && pinned.origin === runtimeOrigin ? pinned.key : undefined;
+					if (p.authRequired && !usableKey) return undefined;
 					// OpenAI SDK needs a nonempty apiKey even on keyless local endpoints.
-					return { auth: { apiKey: credential?.key ?? "keyless-local" } };
+					return { auth: { apiKey: usableKey ?? "keyless-local" } };
 				},
 			} },
 		});

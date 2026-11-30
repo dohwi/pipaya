@@ -1,4 +1,5 @@
-import { HttpReader } from "./http";
+import { HttpReader, httpOrigin, httpPath } from "./http";
+import { compileHeaderPattern } from "./linear-regex";
 import { addLocalPack, LocalizedError, msg, removeLocalPacks, t } from "../i18n";
 import { parseNotification, parseNotificationRule, type NotificationSpec, type NotificationResult, type NotificationRule, type NotificationStatus } from "../notification-contract";
 import {
@@ -6,12 +7,12 @@ import {
   type ConfigurationDocument, type ConfigurationPlan,
 } from "./configuration";
 import { canonical, configurationFingerprint, sha256 } from "./fingerprint";
-import { approve, canAutoApproveUpdate, hasApproved, isApproved, readTrustUpdates, revokeApproval, seedApprovals, syncApprovedPerms, writeTrustUpdates } from "./approvals";
+import { approve, canAutoApproveUpdate, hasApproved, IN_APP_PERMISSIONS, isApproved, readTrustUpdates, revokeApproval, seedApprovals, syncApprovedPerms, writeTrustUpdates } from "./approvals";
 import { JsonTransport } from "./transport";
 import { NetClient } from "./net";
 import { NAVBAR_LIMITS, NAVBAR_NODE_TYPES, navbarId, parseNavbarItem, type NavbarItem, type NavbarItemSpec } from "./navbar";
 import { Api, normalizeUrl, type Connection } from "../api";
-import { describeSettingErrors, fillSettingDefaults, LOGO_PARTS, OWNED_PAGE_NAMES, parsePackage, resolveSettings, type ExtensionPackage, type Permission, type UIPart, type UISlot } from "./schema";
+import { describeSettingErrors, LOGO_PARTS, OWNED_PAGE_NAMES, parsePackage, resolveSettings, type ExtensionPackage, type Permission, type SettingField, type UIPart, type UISlot } from "./schema";
 import { adoptServerValue, PendingWrites, sharedSettings, splitSettings, WriteClock, keepUnowned, writableKeys, type StoredExtensionSettings } from "./settings-store";
 import type { Component } from "svelte";
 import { inlineAssets, prepareSheet } from "./style";
@@ -128,8 +129,8 @@ export interface ComposerFilter { owner: string; run(text: string): Promise<stri
 export interface SessionLabel { text: string; title?: string }
 /** One `@` completion an extension offers in the composer; `insert` is what lands in the text and what is highlighted. */
 export interface MentionItem { insert: string; desc: string; group: string; keywords: string; except: string }
-/** How a user message carries a header line: the first line matches `first` and group 1 is the header text. */
-export interface HeaderRule { owner: string; first: RegExp }
+/** How a user message carries a header line: the first line matches `match` and group 1 is the header text. */
+export interface HeaderRule { owner: string; match: (line: string) => string | null }
 export interface ToolRenderer { owner: string; toolName: string; render(input: ToolRenderInput): Promise<UINode | null> }
 export type ExtensionDialogRequest = { owner: string; ownerName: string } & (
   | { kind: "confirm"; title: string; message?: string; confirmLabel?: string }
@@ -227,6 +228,7 @@ export class ExtensionHost {
   private themes = new Set<string>();
   private generations = new Map<string, number>();
   private initialized = false;
+  private serverEpoch = 0;
   private booting = new Map<string, number>();
   /** Raw storage text of a corrupt list; backed up once before the first write over it. */
   private corruptRaw: string | null = null;
@@ -261,6 +263,37 @@ export class ExtensionHost {
    */
   private currentServerId(): string | null {
     return this.adapter?.serverId?.() ?? null;
+  }
+  /** Per-server key for `sdk.storage` so one server's extension cannot read or tamper with another server's stored state. */
+  private storeKey(id: string): string {
+    const srv = this.currentServerId();
+    return srv ? `${STORE}${srv}:${id}` : `${STORE}${id}`;
+  }
+  /** Read `sdk.storage` for `id`, strictly scoped to the active server (`serverId`). */
+  private readExtensionStoreRaw(id: string): string {
+    return localStorage.getItem(this.storeKey(id)) ?? "{}";
+  }
+  /** Per-server key for `configuration-background` grant so authorizing on one server does not grant it on another. */
+  private grantStorageKey(id: string): string {
+    const srv = this.currentServerId();
+    return srv ? `${CONFIGURATION_GRANT}${srv}:${id}` : `${CONFIGURATION_GRANT}${id}`;
+  }
+  private normalizeSettingOrigin(raw: unknown): string | null {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try { return httpOrigin(raw); } catch { return raw.trim(); }
+  }
+  /** Fill declared defaults into persisted settings except `httpOrigin`, which must come from an explicit user save. */
+  private applySafeDefaults(fields: readonly SettingField[], raw: unknown): Record<string, unknown> {
+    const base = plain(raw);
+    const result: Record<string, unknown> = base ? clone(base) : {};
+    for (const field of fields) {
+      if (field.key === "httpOrigin" || field.default === undefined) continue;
+      const cur = Object.hasOwn(result, field.key) ? result[field.key] : undefined;
+      if (cur === undefined || cur === null || (cur === "" && (field.type === "string" || field.type === "select"))) {
+        result[field.key] = field.default;
+      }
+    }
+    return result;
   }
   private dropLocalSwitches() {
     dropLegacyLocalSwitches(this.adapter?.serverId?.() ?? null);
@@ -356,6 +389,7 @@ export class ExtensionHost {
   /** Read this server's settings, then start every extension that is switched on, one at a time. */
   private async boot() {
     if (!this.adapter) return;
+    const epoch = this.serverEpoch;
     const connection = this.adapter.connection?.() ?? null;
     // An extension that is already running is left alone.
     const enabled = this.safeMode ? [] : this.installed.filter(e => e.enabled && e.state !== "active" && e.state !== "starting");
@@ -363,10 +397,10 @@ export class ExtensionHost {
     await (async () => {
       // The server is the source of truth for settings: read it before any extension starts.
       if (connection) await this.syncSettings(connection).catch(() => {});
-      if (this.safeMode) return;
+      if (this.safeMode || this.serverEpoch !== epoch) return;
       // Start sequentially, so recovery and the UI remain responsive.
       for (const e of enabled) {
-        if (this.safeMode || !e.enabled) continue;
+        if (this.safeMode || this.serverEpoch !== epoch || !e.enabled) continue;
         const id = e.package.manifest.id;
         const problem = this.configRequired(id) ? t(CONFIG_REQUIRED) : this.settingsProblem(id);
         if (problem) { e.enabled = false; e.state = "disabled"; e.error = problem; try { this.save(); } catch { /* ignore */ } continue; }
@@ -375,6 +409,7 @@ export class ExtensionHost {
         if (!isApproved(e.package, { serverId }) && !canAutoApproveUpdate(e.package, { serverId, trustInApp: this.trustUpdates })) { e.enabled = false; e.state = "disabled"; try { this.save(); } catch { /* ignore */ } continue; }
         await this.resume(id).catch(() => {});
       }
+      if (this.serverEpoch !== epoch) return;
       // The server's on/off choices may have arrived before its settings did: follow them again now that both are here.
       this.followStates();
     })();
@@ -436,6 +471,7 @@ export class ExtensionHost {
 
   /** Read every extension's settings from the server (at start, and after a change another device made). */
   private async syncSettings(connection: Connection) {
+    const epoch = this.serverEpoch;
     const api = new Api(connection);
     let remote: Record<string, StoredExtensionSettings>;
     try {
@@ -443,9 +479,10 @@ export class ExtensionHost {
       if (!res || typeof res.settings !== "object" || !res.settings || Array.isArray(res.settings)) throw new LocalizedError(t("잘못된 응답"));
       remote = res.settings;
     } catch {
-      this.syncNotice = SYNC_LOAD_FAILED;
+      if (this.serverEpoch === epoch) this.syncNotice = SYNC_LOAD_FAILED;
       return;
     }
+    if (this.serverEpoch !== epoch) return;
     this.remote = {};
     for (const [id, stored] of Object.entries(remote)) if (stored && typeof stored === "object") this.remote[id] = clone(stored.value);
     let changed = false;
@@ -495,15 +532,18 @@ export class ExtensionHost {
 
   /** Best-effort PUT of the current settings; failures are surfaced via syncNotice and retried on the next save. */
   private push(id: string): Promise<void> {
+    const epoch = this.serverEpoch;
     const connection = this.adapter?.connection?.() ?? null;
     if (!connection) return Promise.resolve();
     const run = async () => {
+      if (this.serverEpoch !== epoch) return;
       const entry = this.installed.find(e => e.package.manifest.id === id);
       if (!entry || !this.sharesSettings(entry)) return;
       const at = this.pending.get(id)?.at ?? this.clock.next(id);
       const { shared } = splitSettings(entry.settings, entry.package.manifest.settings);
       try {
         const res = await within(SYNC_PUT_MS, signal => new Api(connection).saveExtensionSettings(id, clone(shared), at, this.adapter?.deviceId?.() ?? undefined, signal, writableKeys(entry.package.manifest.settings)));
+        if (this.serverEpoch !== epoch) return;
         if (res && res.applied === false) {
           // Another device wrote a newer value while this one was offline: its value wins.
           this.pending.confirm(id, res.updatedAt);
@@ -517,7 +557,9 @@ export class ExtensionHost {
         }
         if (!this.unsynced.size && this.syncNotice === SYNC_SAVE_FAILED) this.syncNotice = "";
       } catch {
-        this.unsynced.add(id); this.syncNotice = SYNC_SAVE_FAILED;
+        if (this.serverEpoch === epoch) {
+          this.unsynced.add(id); this.syncNotice = SYNC_SAVE_FAILED;
+        }
       }
     };
     const next = (this.puts.get(id) ?? Promise.resolve()).then(run, run);
@@ -543,14 +585,17 @@ export class ExtensionHost {
       try { this.save(); } catch { /* cache only */ }
       return;
     }
+    const epoch = this.serverEpoch;
     const connection = this.adapter?.connection?.() ?? null;
     if (!connection) return;
     // One id only: no need to refetch every extension's settings.
     try {
       const stored = await within(SYNC_FETCH_MS, signal => new Api(connection).extensionSetting(id, signal));
-      if (!stored || typeof stored.value !== "object") return;
+      if (this.serverEpoch !== epoch || !stored || typeof stored.value !== "object") return;
+      const currentEntry = this.installed.find(e => e.package.manifest.id === id);
+      if (!currentEntry || !this.sharesSettings(currentEntry)) return;
       if (typeof data.updatedAt === "number" && stored.updatedAt < data.updatedAt) return;
-      if (this.adoptRemote(entry, stored)) { try { this.save(); } catch { /* cache only */ } this.followStates(); }
+      if (this.adoptRemote(currentEntry, stored)) { try { this.save(); } catch { /* cache only */ } this.followStates(); }
     } catch { /* the next sync or save catches up */ }
   }
 
@@ -650,6 +695,8 @@ export class ExtensionHost {
   /** The open server changed: put that server's extensions in place of the previous one's. */
   async switchServer() {
     if (!this.initialized) return;
+    this.serverEpoch++;
+    this.puts.clear();
     this.booting.clear(); this.writeBooting([]);
     for (const e of this.installed) this.cleanup(e.package.manifest.id);
     this.installed = [];
@@ -664,10 +711,10 @@ export class ExtensionHost {
   }
 
   private keptMap(): Map<string, Record<string, unknown>> {
-    return readKeptSettingsMap();
+    return readKeptSettingsMap(localStorage, this.currentServerId());
   }
   private writeKept(map: Map<string, Record<string, unknown>>) {
-    writeKeptSettingsMap(map);
+    writeKeptSettingsMap(map, localStorage, this.currentServerId());
   }
   private keepLocal(id: string, settings: Record<string, unknown>) {
     const map = this.keptMap();
@@ -694,7 +741,9 @@ export class ExtensionHost {
   canResume(next: ExtensionPackage): boolean {
     const old = this.installed.find(e => e.package.manifest.id === next.manifest.id);
     if (!old || !old.enabled || this.safeMode) return false;
-    return next.manifest.permissions.every(p => old.package.manifest.permissions.includes(p));
+    if (!next.manifest.permissions.every(p => old.package.manifest.permissions.includes(p))) return false;
+    if (!this.trustUpdates && next.manifest.permissions.some(p => IN_APP_PERMISSIONS.includes(p))) return false;
+    return true;
   }
   install(input: unknown, opts?: { keepState?: boolean }) {
     const pkg = parsePackage(input);
@@ -707,7 +756,7 @@ export class ExtensionHost {
       if (opts?.keepState) this.stopEntry(id);
       else this.disable(id);
       old.package = pkg; old.error = undefined;
-      if (fields) old.settings = fillSettingDefaults(fields, old.settings);
+      if (fields) old.settings = this.applySafeDefaults(fields, old.settings);
     } else {
       const takeover = this.unreadable.findIndex(u => u.id === id);
       if (takeover < 0 && this.installed.length + this.unreadable.length >= MAX_ENTRIES) throw new LocalizedError(t("확장은 최대 50개까지 설치할 수 있습니다"));
@@ -721,7 +770,7 @@ export class ExtensionHost {
       const base: Record<string, unknown> = known ? clone(known) : {};
       const configured = !fields || (takeover >= 0 ? rawEntry?.configured !== false : known !== undefined);
       if (takeover >= 0) this.unreadable = this.unreadable.filter((_, i) => i !== takeover);
-      this.installed.push({ package: pkg, enabled: false, state: "disabled", configured, settings: fields ? fillSettingDefaults(fields, base) : base });
+      this.installed.push({ package: pkg, enabled: false, state: "disabled", configured, settings: fields ? this.applySafeDefaults(fields, base) : base });
       this.dropKept(id);
       if (fromLocalOnly && Object.keys(base).length) void this.push(id); // the server does not have these yet
     }
@@ -733,29 +782,43 @@ export class ExtensionHost {
    * approvals.ts). Starts that happen by themselves (`boot`, `followStates`) go through `resume`, which needs that approval.
    */
   async enable(id: string) {
+    const epoch = this.serverEpoch;
+    const serverId = this.currentServerId();
+    const pkg = this.find(id).package;
+    const expectedDigest = canonical(pkg);
     await this.turnOn(id);
-    approve(this.find(id).package, { serverId: this.currentServerId() });
+    if (this.serverEpoch !== epoch || this.currentServerId() !== serverId) return;
+    const current = this.installed.find(e => e.package.manifest.id === id);
+    if (!current || !current.enabled || canonical(current.package) !== expectedDigest) return;
+    approve(pkg, { serverId });
   }
   /** Start what was switched on before, when this device approved these exact contents or allows this update. */
   private async resume(id: string) {
+    const epoch = this.serverEpoch;
     const pkg = this.find(id).package;
+    const expectedDigest = canonical(pkg);
     const serverId = this.currentServerId();
     const approved = isApproved(pkg, { serverId });
     if (!approved && !canAutoApproveUpdate(pkg, { serverId, trustInApp: this.trustUpdates })) throw new LocalizedError(t(NEEDS_APPROVAL));
     await this.turnOn(id);
-    if (!approved) approve(pkg, { serverId });
+    if (!approved && this.serverEpoch === epoch && this.currentServerId() === serverId) {
+      const current = this.installed.find(e => e.package.manifest.id === id);
+      if (current && current.enabled && canonical(current.package) === expectedDigest) approve(pkg, { serverId });
+    }
   }
   private async turnOn(id: string) {
     if (!this.adapter) throw new LocalizedError(t("확장 호스트가 준비되지 않았습니다"));
     if (this.safeMode) throw new LocalizedError(t("안전 모드를 먼저 해제하세요"));
-    this.find(id);
+    const epoch = this.serverEpoch;
+    const expectedDigest = canonical(this.find(id).package);
     if (this.configRequired(id)) throw new LocalizedError(t(CONFIG_REQUIRED));
     const problem = this.settingsProblem(id);
     if (problem) throw new Error(problem);
     // Only this id is marked while it starts; a page reload in the middle disables just this extension.
     this.markBooting(id);
-    try { await this.start(id); } finally { this.unmarkBooting(id); }
-    this.choose(id, true);
+    try { await this.start(id); } finally { if (this.serverEpoch === epoch) this.unmarkBooting(id); }
+    const after = this.installed.find(e => e.package.manifest.id === id);
+    if (this.serverEpoch === epoch && after?.enabled && canonical(after.package) === expectedDigest) this.choose(id, true);
   }
   private async start(id: string) {
     const entry = this.find(id);
@@ -937,7 +1000,9 @@ export class ExtensionHost {
     this.disable(id); this.installed = this.installed.filter(e => e.package.manifest.id !== id);
     revokeApproval(id, { serverId: this.currentServerId() });
     if (Object.hasOwn(this.wanted, id)) { delete this.wanted[id]; if (!this.applyingRemote) this.adapter?.statesChanged?.(); }
-    localStorage.removeItem(STORE + id); localStorage.removeItem(CONFIGURATION_GRANT + id); this.save();
+    localStorage.removeItem(this.storeKey(id)); localStorage.removeItem(STORE + id);
+    localStorage.removeItem(this.grantStorageKey(id)); localStorage.removeItem(CONFIGURATION_GRANT + id);
+    this.save();
     if (keep) {
       // Offline fallback; an unsynced local value is newer than the cached server copy.
       if (this.unsynced.has(id)) delete this.remote[id];
@@ -962,7 +1027,10 @@ export class ExtensionHost {
     const id = item.id;
     if (!id || this.installed.some(e => e.package.manifest.id === id)) return;
     revokeApproval(id, { serverId: this.currentServerId() });
-    try { localStorage.removeItem(STORE + id); localStorage.removeItem(CONFIGURATION_GRANT + id); } catch { /* ignore */ }
+    try {
+      localStorage.removeItem(this.storeKey(id)); localStorage.removeItem(STORE + id);
+      localStorage.removeItem(this.grantStorageKey(id)); localStorage.removeItem(CONFIGURATION_GRANT + id);
+    } catch { /* ignore */ }
     if (opts?.keepSettings !== false) { if (settings && Object.keys(settings).length) this.keepLocal(id, settings); }
     else this.discardSettings(id);
   }
@@ -1060,21 +1128,25 @@ export class ExtensionHost {
   closePanel() { this.panelOpen = false; }
   /** The four operations of a configuration transfer. `id` is the extension asking (left out of it); "" for the user. */
   private configIO(id: string): {
-    capture(): ConfigurationDocument; backup(): unknown; apply(document: ConfigurationDocument): void; restore(value: unknown): void;
+    serverId(): string | null; capture(): ConfigurationDocument; backup(): unknown; apply(document: ConfigurationDocument): void; restore(value: unknown): void;
   } {
     const adapter = this.adapter?.configuration;
     if (!adapter) throw new LocalizedError(t("이 클라이언트는 설정 내보내기를 지원하지 않습니다"));
     return {
+      serverId: () => this.currentServerId(),
       capture: () => ({ schemaVersion: 1 as const, ...withoutKeybindings(adapter.capture(), id !== ""), extensions: this.installed.filter(e => e.package.manifest.id !== id).map(e => ({ package: clone(e.package), enabled: e.enabled, settings: publicSettings(e.settings, e.package.manifest.settings ?? []) })) }),
-      backup: () => ({ app: adapter.backup(), entries: clone(this.installed.filter(e => e.package.manifest.id !== id).map(e => ({ package: e.package, enabled: e.enabled, settings: e.settings, configured: e.configured }))), unreadable: clone(this.unreadable) }),
+      backup: () => ({ serverId: this.currentServerId(), app: adapter.backup(), entries: clone(this.installed.filter(e => e.package.manifest.id !== id).map(e => ({ package: e.package, enabled: e.enabled, settings: e.settings, configured: e.configured }))), unreadable: clone(this.unreadable) }),
       apply: document => {
         const newCount = document.extensions.filter(e => !this.installed.some(old => old.package.manifest.id === e.package.manifest.id) && !this.unreadable.some(old => old.id === e.package.manifest.id)).length;
         if (this.installed.length + this.unreadable.length + newCount > MAX_ENTRIES) throw new LocalizedError(t("확장 최대 50개 한도를 초과합니다"));
         for (const entry of document.extensions) {
           const target = this.install(entry.package);
           const installed = this.find(target);
-          // Preserve local secrets / schema-less values. Only public settings are replaced.
-          installed.settings = { ...installed.settings, ...clone(entry.settings) };
+          const prevOrigin = this.normalizeSettingOrigin(installed.settings.httpOrigin);
+          // Preserve local secrets / schema-less values unless `httpOrigin` changed, in which case `httpToken` must be re-entered.
+          const merged: Record<string, unknown> = { ...installed.settings, ...clone(entry.settings) };
+          if (this.normalizeSettingOrigin(merged.httpOrigin) !== prevOrigin) delete merged.httpToken;
+          installed.settings = merged;
           installed.configured = false;
           this.markEdited(target);
         }
@@ -1083,6 +1155,7 @@ export class ExtensionHost {
       },
       restore: value => {
         const raw = object(value);
+        if (Object.hasOwn(raw, "serverId") && raw.serverId !== this.currentServerId()) throw new LocalizedError(t("잘못된 로컬 백업"));
         if (!Array.isArray(raw.entries) || !Array.isArray(raw.unreadable)) throw new LocalizedError(t("잘못된 로컬 백업"));
         const entries = raw.entries.map(item => { const e = object(item); return { package: parsePackage(e.package), enabled: false, state: "disabled" as const, settings: clone(object(e.settings)), configured: e.configured !== false }; });
         const kept = this.installed.filter(e => e.package.manifest.id === id);
@@ -1103,7 +1176,7 @@ export class ExtensionHost {
     let approvedKey = "";
     const client = new ConfigurationManager({
       ...this.configIO(id),
-      authorize: () => { if (approvedKey !== approvalKey()) throw new LocalizedError(t("설정이 변경되어 다시 승인이 필요합니다")); localStorage.setItem(CONFIGURATION_GRANT + id, approvedKey); },
+      authorize: () => { if (approvedKey !== approvalKey()) throw new LocalizedError(t("설정이 변경되어 다시 승인이 필요합니다")); localStorage.setItem(this.grantStorageKey(id), approvedKey); },
       confirm: async message => {
         approvedKey = approvalKey();
         const approved = await adapter.confirm(`[${manifestName(this.find(id).package.manifest)}]\n${message}`);
@@ -1113,8 +1186,8 @@ export class ExtensionHost {
     });
     this.configurations.set(id, client); return client;
   }
-  private grantKey(id: string): string { return sha256(canonical({ package: this.find(id).package, settings: this.effectiveSettings(id) })); }
-  private granted(id: string): boolean { return localStorage.getItem(CONFIGURATION_GRANT + id) === this.grantKey(id); }
+  private grantKey(id: string): string { return sha256(canonical({ serverId: this.currentServerId(), package: this.find(id).package, settings: this.effectiveSettings(id) })); }
+  private granted(id: string): boolean { return localStorage.getItem(this.grantStorageKey(id)) === this.grantKey(id); }
   private requireGrant(id: string) { this.require(id, "configuration-background"); if (!this.granted(id)) throw new LocalizedError(t("자동 설정 접근 승인이 필요합니다")); }
   /** Settings-only background apply; new code/activation always needs explicit consent. */
   private applyBackground(id: string, input: unknown, expected: unknown) {
@@ -1123,6 +1196,12 @@ export class ExtensionHost {
     if (typeof expected !== "string" || configurationFingerprint(before) !== expected) throw new LocalizedError(t("로컬 설정 충돌: 다시 읽으세요"));
     const packages = (doc: ConfigurationDocument) => canonical(doc.extensions.map(e => ({ package: e.package, enabled: e.enabled })).sort((a,b) => a.package.manifest.id.localeCompare(b.package.manifest.id)));
     if (packages(document) !== packages(before)) throw new LocalizedError(t("확장 코드·설치·활성 상태 변경은 수동 가져오기로 승인해야 합니다"));
+    for (const entry of document.extensions) {
+      const installed = this.find(entry.package.manifest.id);
+      if (installed.settings.httpToken && this.normalizeSettingOrigin(entry.settings.httpOrigin) !== this.normalizeSettingOrigin(installed.settings.httpOrigin)) {
+        throw new LocalizedError(t("인증 토큰이 설정된 확장의 httpOrigin 변경은 수동 가져오기로 승인해야 합니다"));
+      }
+    }
     applyWithBackup({ ...io, apply: doc => {
       for (const entry of doc.extensions) {
         const installed = this.find(entry.package.manifest.id);
@@ -1182,7 +1261,8 @@ export class ExtensionHost {
       }
       case "configuration.revoke": {
         this.require(id, "configuration-background"); if (args.length) throw new LocalizedError(t("인자를 받지 않습니다"));
-        localStorage.removeItem(CONFIGURATION_GRANT + id); this.configurations.get(id)?.cleanup(); return;
+        localStorage.removeItem(this.grantStorageKey(id)); localStorage.removeItem(CONFIGURATION_GRANT + id);
+        this.configurations.get(id)?.cleanup(); return;
       }
       case "configuration.access": {
         this.require(id, "configuration-background"); if (args.length) throw new LocalizedError(t("인자를 받지 않습니다")); return { authorized: this.granted(id) };
@@ -1317,14 +1397,15 @@ export class ExtensionHost {
         if (!connection) throw new LocalizedError(t("서버에 연결해 주세요"));
         const verb = args[0], path = args[1];
         if (typeof verb !== "string" || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(verb)) throw new LocalizedError(t("지원하지 않는 HTTP 메서드"));
-        // A path of this server only: no scheme, no host, no climbing out with `..`.
-        if (typeof path !== "string" || path.length > 2048 || !/^\/(?!\/)[\x21-\x7e]*$/.test(path) || path.includes("\\") || path.split("?")[0]!.split("/").some(s => s === ".." || /^%2e%2e$/i.test(s))) throw new LocalizedError(t("올바르지 않은 요청 경로입니다"));
+        // A path of this server only: validated via `httpPath` (blocks scheme, host, fragment, backslash, `%2f`/`%5c`, and any dot-segment).
+        let cleanPath: string;
+        try { cleanPath = httpPath(path); } catch { throw new LocalizedError(t("올바르지 않은 요청 경로입니다")); }
         const body = args[2] === null || args[2] === undefined ? undefined : args[2];
         if ((verb === "GET" || verb === "DELETE") && body !== undefined) throw new LocalizedError(t("GET·DELETE 요청에는 본문을 보낼 수 없습니다"));
         const generation = this.generations.get(id);
         return within(30000, async signal => {
           let result: { status: number; body: unknown };
-          try { result = await new Api(connection).extensionRequest(verb, path, body, signal); }
+          try { result = await new Api(connection).extensionRequest(id, verb, cleanPath, body, signal); }
           catch (e) { throw e instanceof LocalizedError ? e : new LocalizedError(t("서버에 연결할 수 없습니다")); }
           if (this.generations.get(id) !== generation) throw new LocalizedError(t("꺼진 확장입니다"));
           return result;
@@ -1379,7 +1460,7 @@ export class ExtensionHost {
         const sessionId = args[3] === null || args[3] === undefined ? null : string(args[3], 80);
         const generation = this.generations.get(id);
         return within(15000, async signal => {
-          const result = await new Api(connection).callServerExtension(extension, method, args[2] ?? null, sessionId, signal);
+          const result = await new Api(connection).callServerExtension(extension, method, args[2] ?? null, sessionId, signal, id);
           if (this.generations.get(id) !== generation) throw new LocalizedError(t("꺼진 확장입니다"));
           return result;
         });
@@ -1659,10 +1740,10 @@ export class ExtensionHost {
       }
       case "messages.setHeader": {
         this.require(id, "messages");
-        const source = string(args[0], 400);
-        let first: RegExp;
-        try { first = new RegExp(source); } catch { throw new LocalizedError(t("잘못된 패턴")); }
-        this.headerRules = [...this.headerRules.filter(x => x.owner !== id), { owner: id, first }]; return;
+        const source = string(args[0], 200);
+        let match: (line: string) => string | null;
+        try { match = compileHeaderPattern(source); } catch { throw new LocalizedError(t("잘못된 패턴")); }
+        this.headerRules = [...this.headerRules.filter(x => x.owner !== id), { owner: id, match }]; return;
       }
       case "messages.clearHeader": this.require(id, "messages"); this.headerRules = this.headerRules.filter(x => x.owner !== id); return;
       case "composerFilter.clear": this.require(id, "composer-filter"); this.composerFilters.delete(id); return;
@@ -1690,14 +1771,19 @@ export class ExtensionHost {
         this.adapter!.notify(`[${manifestName(this.find(id).package.manifest)}] ${text}`); return;
       }
       case "settings.get": return this.effectiveSettings(id);
-      case "storage.get": { this.require(id, "storage"); const key = string(args[0], 80); const data = object(JSON.parse(localStorage.getItem(STORE + id) ?? "{}")); return Object.hasOwn(data, key) ? data[key] : null; }
+      case "storage.get": {
+        this.require(id, "storage"); const key = string(args[0], 80);
+        const data = object(JSON.parse(this.readExtensionStoreRaw(id)));
+        return Object.hasOwn(data, key) ? data[key] : null;
+      }
       case "storage.set": {
         this.require(id, "storage"); const key = string(args[0], 80);
         if (["__proto__", "constructor", "prototype"].includes(key)) throw new LocalizedError(t("사용할 수 없는 저장소 키"));
-        const data = object(JSON.parse(localStorage.getItem(STORE + id) ?? "{}"));
+        const targetKey = this.storeKey(id);
+        const data = object(JSON.parse(this.readExtensionStoreRaw(id)));
         data[key] = args[1] ?? null; const json = JSON.stringify(data);
         if (json.length > MAX_STORAGE) throw new LocalizedError(t("확장 저장소는 최대 128KB입니다"));
-        try { localStorage.setItem(STORE + id, json); } catch { throw new LocalizedError(t("브라우저 저장 공간이 부족합니다")); }
+        try { localStorage.setItem(targetKey, json); } catch { throw new LocalizedError(t("브라우저 저장 공간이 부족합니다")); }
         return;
       }
       case "log": this.log(id, string(args[0], 1000)); return;
@@ -1872,8 +1958,8 @@ export class ExtensionHost {
     const first = (nl < 0 ? text : text.slice(0, nl)).slice(0, 500);
     for (const rule of this.headerRules) {
       if (!this.activeOwner(rule.owner)) continue;
-      const m = rule.first.exec(first);
-      if (m?.[1]) return { from: m[1].trim(), body: nl < 0 ? "" : text.slice(nl + 1) };
+      const g1 = rule.match(first);
+      if (g1) return { from: g1.trim(), body: nl < 0 ? "" : text.slice(nl + 1) };
     }
     return null;
   }

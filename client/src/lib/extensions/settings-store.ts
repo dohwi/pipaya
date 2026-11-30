@@ -8,12 +8,14 @@
  *  - A write carries the time the user made the change; the server refuses anything older than what it holds, so two
  *    devices editing at once cannot silently overwrite each other.
  */
+import { httpOrigin } from "./http";
 import type { SettingField } from "./schema";
 
 /** A stored value and when the user made the change (Unix ms). */
 export interface StoredExtensionSettings {
 	value: Record<string, unknown>;
 	updatedAt: number;
+	configuredSecrets?: string[];
 }
 export interface ExtensionSaveResult extends StoredExtensionSettings {
 	/** false when a newer value was already stored; the caller should adopt the returned one */
@@ -42,9 +44,22 @@ export function adoptServerValue(
 	const { local } = splitSettings(current, fields);
 	const next = mergeSettings(stored, local);
 	let carried = false;
+	const validOrigin = (v: unknown): string | null => {
+		if (typeof v !== "string" || !v.trim()) return null;
+		try { return httpOrigin(v); } catch { return null; }
+	};
+	const sameValidOrigin = (() => {
+		const s = validOrigin(stored.httpOrigin);
+		const c = validOrigin(current.httpOrigin);
+		return Boolean(s && c && s === c);
+	})();
+	if (!sameValidOrigin && !Object.hasOwn(stored, "httpToken")) {
+		delete next.httpToken;
+	}
 	for (const field of fields ?? []) {
 		const value = current[field.key];
 		if (!wasDeviceOnly(field) || Object.hasOwn(stored, field.key) || value === undefined || value === "") continue;
+		if (field.key === "httpToken" && !sameValidOrigin) continue;
 		next[field.key] = value;
 		carried = true;
 	}

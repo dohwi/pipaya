@@ -29,8 +29,10 @@
 		componentOwners?: readonly string[];
 		/** Components the extension carries for its own page itself (a server extension's `pipaya.components`), by name; tried first */
 		ownComponents?: Record<string, Component<any>>;
+		/** Secret keys already stored on the server (masked as `""` in `value`); leaving them blank preserves the stored secret. */
+		configuredSecrets?: readonly string[];
 	}
-	let { id, fields, value, disabled = false, saveLabel, onsave, componentOwners = [], ownComponents }: Props = $props();
+	let { id, fields, value, disabled = false, saveLabel, onsave, componentOwners = [], ownComponents, configuredSecrets = [] }: Props = $props();
 
 	const clone = (input: Record<string, unknown>): Record<string, unknown> => JSON.parse(JSON.stringify(input));
 	/** What the extension holds now, with defaults: a `readonly` field shows this, so a value it just wrote appears at once. */
@@ -63,8 +65,12 @@
 		(d) => d.jsonDraft !== null || JSON.stringify(formOf(d.draft)) !== untrack(() => signature),
 	);
 
+	const configuredSecretSet = $derived(new Set(configuredSecrets));
+	const effectiveFields = $derived(
+		fields.map((f) => (f.secret && f.required && configuredSecretSet.has(f.key) ? { ...f, required: false } : f)),
+	);
 	const clean = $derived(formOf(draft));
-	const resolved = $derived(resolveSettings(fields, clean));
+	const resolved = $derived(resolveSettings(effectiveFields, clean));
 	/** The fields on the form right now: one with `when` comes and goes with the choice it depends on. */
 	const shown = $derived(fields.filter((field) => settingShown(field, resolved.values)));
 
@@ -84,7 +90,7 @@
 		let parsed: unknown;
 		try { parsed = JSON.parse(jsonDraft); } catch { return t("JSON 형식이 올바르지 않습니다."); }
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return t("JSON 객체만 저장할 수 있습니다.");
-		const result = resolveSettings(fields, parsed);
+		const result = resolveSettings(effectiveFields, parsed);
 		return result.ok ? "" : describeSettingErrors(fields, result.errors, 5);
 	});
 
@@ -142,7 +148,7 @@
 			{:else if field.type === "number"}
 				<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; draft[field.key] = el.value === "" ? null : el.valueAsNumber; }} />
 			{:else}
-				<input id={fieldId(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { draft[field.key] = event.currentTarget.value; }} />
+				<input id={fieldId(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? "••••••••" : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { draft[field.key] = event.currentTarget.value; }} />
 			{/if}
 		{/if}
 		{#if field.description && field.type !== "boolean"}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}

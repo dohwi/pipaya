@@ -33,13 +33,13 @@ const parseTypes = (raw?: string) => (raw ? new Set(raw.split(",").map((s) => s.
 
 /** Meta, stream ticket, self-update, catalog, and event stream routes. */
 export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps): void {
-	const { startedAt, auth, deviceTokens, streamTickets, updater, sessions, bus, extensions, configuration, registry, corsPolicy } = deps;
+	const { startedAt, auth, streamTickets, updater, sessions, bus, extensions, configuration, registry, corsPolicy } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/health", {
 		schema: { response: { 200: S.Health } },
 		handler: async (req) =>
-			auth.tokenMatches(auth.bearerOf(req.headers.authorization)) || deviceTokens.verify(auth.bearerOf(req.headers.authorization))
+			auth.publicAuthed.has(req.raw)
 				? { ok: true, version: SERVER_VERSION, protocol: PROTOCOL_VERSION, minClientProtocol: MIN_CLIENT_PROTOCOL, uptimeMs: Date.now() - startedAt, runningSessions: sessions.runningCount, subscribers: bus.subscriberCount }
 				: { ok: true, version: SERVER_VERSION, protocol: PROTOCOL_VERSION, minClientProtocol: MIN_CLIENT_PROTOCOL },
 	});

@@ -30,6 +30,126 @@ export const SEE_THROUGH = /^(?:display|visibility|opacity|filter|mix-blend-mode
 /** A pseudo-element at the end of a selector (`::before`, the old `:after`, `::part(x)` …). */
 const PSEUDO = /(::[a-z-]+(?:\([^)]*\))?|:(?:before|after|first-line|first-letter))\s*$/i;
 
+const isCssNewline = (c: string) => c === "\n" || c === "\r" || c === "\f";
+
+/** Strip comments and decode backslash escapes outside quotes (handling CSS bad-string newlines and escaped quotes) so obfuscated `@import` / `url(` / `@layer` tokens are visible. */
+function unmaskCssOutsideQuotes(css: string): string {
+	let withoutComments = "";
+	let quote = "";
+	for (let i = 0; i < css.length; i++) {
+		const c = css[i]!;
+		if (quote) {
+			if (c === "\\") {
+				if (i + 1 < css.length) {
+					const next = css[++i]!;
+					if (next === "\r" && css[i + 1] === "\n") i++;
+				}
+				withoutComments += " ";
+				continue;
+			}
+			if (isCssNewline(c)) {
+				// Unescaped newline terminates a CSS string as a bad-string-token; the newline itself is outside the string.
+				quote = "";
+				withoutComments += c;
+				continue;
+			}
+			if (c === quote) quote = "";
+			withoutComments += " ";
+			continue;
+		}
+		if (c === '"' || c === "'") { quote = c; withoutComments += '""'; continue; }
+		if (c === "/" && css[i + 1] === "*") {
+			const end = css.indexOf("*/", i + 2);
+			withoutComments += " ";
+			if (end < 0) break;
+			i = end + 1;
+			continue;
+		}
+		if (c === "\\" && i + 1 < css.length) {
+			withoutComments += c + css[++i]!;
+			continue;
+		}
+		withoutComments += c;
+	}
+	return withoutComments
+		.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
+			const cp = Number.parseInt(hex, 16);
+			return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+		})
+		.replace(/\\([^\n\r\f0-9a-fA-F])/g, "$1");
+}
+
+/** True when a stylesheet references external resources (`@import`, `url(...)`, `image-set(...)`) instead of package `asset("...")`. */
+export function hasExternalCssResource(css: string): boolean {
+	const unmasked = unmaskCssOutsideQuotes(css);
+	return /@import\b|(?:^|[^a-zA-Z0-9_-])(?:url|(?:-webkit-)?image-set)\s*\(/i.test(unmasked);
+}
+
+function rewriteAtLayerChunk(chunk: string): string {
+	const decodedAtRules = chunk.replace(/@(?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[a-zA-Z-])+/g, (tok) =>
+		"@" +
+		tok
+			.slice(1)
+			.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
+				const cp = Number.parseInt(hex, 16);
+				return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+			})
+			.replace(/\\([^\n\r\f0-9a-fA-F])/g, "$1"),
+	);
+	return decodedAtRules
+		.replace(/@layer(?:\s+[^{;]+)?;/gi, "")
+		.replace(/@layer(?:\s+[^{]*)?\{/gi, "@media all {");
+}
+
+/** Strip `@layer` wrappers and statements outside quoted strings before parsing so extension rules cannot escape specificity/order bounds via `@layer`. */
+function stripAtLayer(css: string): string {
+	let out = "";
+	let outside = "";
+	let quote = "";
+	for (let i = 0; i < css.length; i++) {
+		const c = css[i]!;
+		if (quote) {
+			if (c === "\\") {
+				out += c;
+				if (i + 1 < css.length) {
+					const next = css[++i]!;
+					out += next;
+					if (next === "\r" && css[i + 1] === "\n") out += css[++i]!;
+				}
+				continue;
+			}
+			if (isCssNewline(c)) {
+				quote = "";
+				outside += c;
+				continue;
+			}
+			out += c;
+			if (c === quote) quote = "";
+			continue;
+		}
+		if (c === '"' || c === "'") {
+			if (outside) { out += rewriteAtLayerChunk(outside); outside = ""; }
+			quote = c;
+			out += c;
+			continue;
+		}
+		if (c === "/" && css[i + 1] === "*") {
+			const end = css.indexOf("*/", i + 2);
+			outside += " ";
+			if (end < 0) break;
+			i = end + 1;
+			continue;
+		}
+		if (c === "\\" && i + 1 < css.length) {
+			outside += c + css[++i]!;
+			continue;
+		}
+		outside += c;
+	}
+	if (outside) out += rewriteAtLayerChunk(outside);
+	return out;
+}
+
 /** Selectors of a list, split on the top-level commas only (not inside `:is(a, b)` or `[x="a,b"]`). */
 export function splitSelectors(text: string): string[] {
 	const out: string[] = [];
@@ -89,6 +209,8 @@ function guardList(list: RuleList, nested: boolean) {
 		} else if (isNestedDeclarations(rule)) {
 			const moved = takeOut((rule as unknown as { style: CSSStyleDeclaration }).style, SEE_THROUGH);
 			if (moved) try { list.insertRule(`&${NO_LOGO_INSIDE} { ${moved} }`, i + 1); } catch { /* dropped */ }
+		} else if (isLayerRule(rule)) {
+			list.deleteRule(i);
 		} else if (rule instanceof CSSGroupingRule) guardList(rule, nested);
 	}
 }
@@ -103,6 +225,13 @@ function isNestedDeclarations(rule: CSSRule): boolean {
 	return typeof CSSNestedDeclarations !== "undefined" && rule instanceof CSSNestedDeclarations;
 }
 
+function isLayerRule(rule: CSSRule): boolean {
+	return (
+		(typeof CSSLayerBlockRule !== "undefined" && rule instanceof CSSLayerBlockRule) ||
+		(typeof CSSLayerStatementRule !== "undefined" && rule instanceof CSSLayerStatementRule)
+	);
+}
+
 /** Raise every rule of an extension stylesheet above the app's own and keep it off the pipaya logo (see above). */
 export function prepareSheet(sheet: CSSStyleSheet | null | undefined): void {
 	if (!sheet) return;
@@ -114,7 +243,7 @@ export function prepareSheet(sheet: CSSStyleSheet | null | undefined): void {
  * refused a reference to a file the package does not carry; one that slips through anyway becomes `none`.
  */
 export function inlineAssets(css: string, assets: Readonly<Record<string, string>> | undefined): string {
-	return css.replace(ASSET_REF, (_m, a?: string, b?: string, c?: string) => {
+	return stripAtLayer(css).replace(ASSET_REF, (_m, a?: string, b?: string, c?: string) => {
 		const name = a ?? b ?? c ?? "";
 		return assets && Object.hasOwn(assets, name) ? `url("${assets[name]}")` : "none";
 	});

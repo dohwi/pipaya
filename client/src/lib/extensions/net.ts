@@ -138,9 +138,10 @@ export class NetClient {
     try {
       let response!: Response;
       let url = req.url, method: string = req.method, body = req.body;
+      let reqHeaders: Record<string, string> = { ...req.headers };
       for (let hop = 0; ; hop++) {
         try {
-          response = await Promise.race([this.fetcher(url, { method, headers: req.headers, body, signal: controller.signal, credentials: "omit", cache: "no-store", redirect: "manual" }), aborted]);
+          response = await Promise.race([this.fetcher(url, { method, headers: reqHeaders, body, signal: controller.signal, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", redirect: "manual" }), aborted]);
         } catch {
           throw new LocalizedError(timedOut ? t("요청 시간이 초과되었습니다") : controller.signal.aborted ? t("요청이 취소되었습니다") : t("요청 실패 (네트워크 또는 CORS)"));
         }
@@ -153,6 +154,9 @@ export class NetClient {
         try { next = new URL(location, url); } catch { throw new LocalizedError(t("올바르지 않은 URL입니다")); }
         if (next.protocol !== "http:" && next.protocol !== "https:") throw new LocalizedError(t("http(s) 주소만 요청할 수 있습니다"));
         if (!allowed(next)) throw new LocalizedError(t(LOCAL_REFUSED));
+        if (next.origin !== new URL(url).origin) {
+          reqHeaders = Object.fromEntries(Object.entries(reqHeaders).filter(([k]) => !/^(?:authorization|proxy-authorization|cookie|x-api-key|x-auth-token)$/i.test(k)));
+        }
         await response.body?.cancel().catch(() => {});
         // 303, and 301/302 after a POST, continue as GET without a body (what browsers do).
         if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) { method = "GET"; body = undefined; }

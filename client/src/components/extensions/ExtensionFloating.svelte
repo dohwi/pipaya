@@ -26,8 +26,10 @@
 	let vh = $state(typeof window === "undefined" ? 800 : window.innerHeight);
 
 	function start(p: ExtensionPanel): Box {
-		const w = Math.min(p.size?.width ?? 380, vw - 2 * M);
-		const h = Math.min(p.size?.height ?? 320, vh - 2 * M);
+		const maxInitW = Math.min(Math.max(380, Math.floor(vw * 0.65)), vw - 2 * M);
+		const maxInitH = Math.min(Math.max(320, Math.floor(vh * 0.65)), vh - 2 * M);
+		const w = Math.min(p.size?.width ?? 380, maxInitW);
+		const h = Math.min(p.size?.height ?? 320, maxInitH);
 		const at: UIPanelPosition = p.position ?? "bottom-right";
 		const pos = typeof at === "object" ? at
 			: at === "center" ? { x: (vw - w) / 2, y: (vh - h) / 2 }

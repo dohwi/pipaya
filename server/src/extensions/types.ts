@@ -303,6 +303,16 @@ export interface MessageNote {
 /** HTTP methods an extension route can answer (`"*"` = every one of them). */
 export type RouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
+/** Who invoked an extension method or page event over HTTP. */
+export interface ExtensionCaller {
+	role: "admin" | "device";
+	device: string | null;
+	/** Set when a sandboxed client extension invoked `sdk.server.call(...)` rather than the human UI directly. */
+	extension?: string;
+}
+
+export type RouteCallerRole = "admin" | "device" | "anonymous";
+
 /**
  * An HTTP endpoint the extension serves from the pipaya server itself, at `/x/<extension>/<path>`: a webhook, a small
  * dashboard, a REST API for another program. The handler is a web-standard `fetch` handler (the same shape `Bun.serve`
@@ -322,6 +332,10 @@ export interface ExtensionRoute {
 	 * signature) before acting.
 	 */
 	public?: boolean;
+	/** Maximum request body bytes on unauthenticated `public: true` calls (default 1 MiB, max 16 MiB). */
+	maxBodyBytes?: number;
+	/** Handler timeout in ms (default 30 s). */
+	timeoutMs?: number;
 	handler(req: Request, ctx: RouteContext): Response | Promise<Response> | unknown | Promise<unknown>;
 }
 
@@ -334,6 +348,8 @@ export interface RouteContext {
 	device: string | null;
 	/** Whether a valid token came with the request (always true for a non-public route). */
 	authenticated: boolean;
+	/** Explicit caller role so public routes never confuse `device === null` (admin) with an unauthenticated request. */
+	caller: RouteCallerRole;
 }
 
 export interface ExtensionFlag {
@@ -404,7 +420,7 @@ export interface ExtensionAPI {
 	/** A family of `/prefix:name args` commands found at run time (see `ExtensionCommandFamily`). */
 	registerCommands(prefix: string, family: ExtensionCommandFamily): void;
 	/** Callable by clients: `POST /server-extensions/:extension/methods/:name`. */
-	registerMethod(name: string, handler: (params: unknown, ctx: ExtensionContext | null) => unknown | Promise<unknown>): void;
+	registerMethod(name: string, handler: (params: unknown, ctx: ExtensionContext | null, caller: ExtensionCaller) => unknown | Promise<unknown>): void;
 	/**
 	 * An HTTP endpoint at `/x/<extension>/<path>` on the pipaya server (see `ExtensionRoute`). Return a `Response`, or
 	 * any other value to send it as JSON. Removed on reload.
@@ -476,10 +492,11 @@ export interface ExtensionServerApi {
 	/**
 	 * `method path` against this server, e.g. `request("GET", "/sessions")` or `request("PUT", "/mcp", body)`. `path` is a
 	 * server route starting with `/` (an absolute URL is refused); `body` is sent as JSON; `query` is appended to the path.
+	 * Pass `as` to delegate a client caller's device privileges instead of the default admin rights.
 	 * Resolves with the status and the body (parsed when it is JSON, `null` when empty, text otherwise) for every status,
 	 * errors included; rejects only when the request cannot be made (a bad path, a stream route, the extension unloaded).
 	 */
-	request<T = unknown>(method: ApiMethod, path: string, body?: unknown, opts?: { query?: Record<string, string | number | boolean | null | undefined>; signal?: AbortSignal }): Promise<{ status: number; body: T }>;
+	request<T = unknown>(method: ApiMethod, path: string, body?: unknown, opts?: { query?: Record<string, string | number | boolean | null | undefined>; signal?: AbortSignal; as?: ExtensionCaller }): Promise<{ status: number; body: T }>;
 }
 
 export interface ExtensionServerInfo {
@@ -510,7 +527,7 @@ export interface ExtensionUi {
 	/** Show this tree on the extension's page, or `null` to remove it. Replaces the previous one and is pushed to open clients at once; an identical tree is not pushed again. Throws on a tree over the limits. */
 	setPanel(node: ExtensionPanelNode | null): void;
 	/** The handler for what the user does on the page (a button, a form). One handler; a later call replaces it. A throwing handler is reported to the user as an error on the page. */
-	onEvent(handler: (event: ExtensionPanelEvent) => void | Promise<void>): void;
+	onEvent(handler: (event: ExtensionPanelEvent, caller: ExtensionCaller) => void | Promise<void>): void;
 }
 
 export type ExtensionFactory = (pi: ExtensionAPI) => void | Promise<void>;
