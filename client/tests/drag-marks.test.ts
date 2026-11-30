@@ -94,3 +94,56 @@ describe("carried blocks", () => {
 		expect(m.blockMark("dir:/api", "srv-b")).toEqual({ carried: false, before: false, after: false, over: false });
 	});
 });
+
+describe("projectDropIn", () => {
+	test("lights up only when a carried folder lands inside the project (header over or beside/over a member)", () => {
+		const m = new DragMarks();
+		const members = ["/a", "/b"];
+
+		// Hovering the project header's merge zone -> inside project
+		m.setBlock("dir:/x", { id: "project:manual:p1", place: "over" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(true);
+		expect(m.projectDropIn("manual:p2", members, "s1")).toBe(false);
+
+		// Hovering before/after the project itself -> outside (top-level reorder between blocks)
+		m.setBlock("dir:/x", { id: "project:manual:p1", place: "before" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(false);
+		m.setBlock("dir:/x", { id: "project:manual:p1", place: "after" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(false);
+
+		// Hovering any member folder (before / after / over) -> inside project
+		for (const place of ["before", "after", "over"] as const) {
+			m.setBlock("dir:/x", { id: "dir:/b", place }, "s1");
+			expect(m.projectDropIn("manual:p1", members, "s1")).toBe(true);
+		}
+
+		// Reordering a member within the same project keeps the project highlighted
+		m.setBlock("dir:/a", { id: "dir:/b", place: "after" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(true);
+
+		// Hovering a standalone folder outside the project -> false
+		m.setBlock("dir:/a", { id: "dir:/z", place: "after" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(false);
+	});
+
+	test("ignores self-targets, non-folder drags, empty drops, and other servers", () => {
+		const m = new DragMarks();
+		const members = ["/a", "/b"];
+
+		// Self target never lights up
+		m.setBlock("dir:/a", { id: "dir:/a", place: "after" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(false);
+
+		// Different server never lights up
+		m.setBlock("dir:/x", { id: "dir:/b", place: "after" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s2")).toBe(false);
+
+		// Server drag never lights up a project
+		m.setBlock("server:s1", { id: "project:manual:p1", place: "over" }, "s1");
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(false);
+
+		// Cleared drag returns false
+		m.setBlock(null, null, null);
+		expect(m.projectDropIn("manual:p1", members, "s1")).toBe(false);
+	});
+});

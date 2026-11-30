@@ -28,13 +28,17 @@ export interface BlockDragHost {
 	key(kind: "dir" | "group" | "server", key: string): string;
 	/** Optional custom hit-test & drop-zone resolver; returning `undefined` falls back to same-kind 50/50 before/after. */
 	resolve?(o: DirSrc, x: number, y: number): BlockDrop | null | undefined;
+	/** Called synchronously when drag activates (after creating the ghost, before the first hit-test). */
+	onStart?(o: DirSrc, node: HTMLElement): void;
+	/** Called synchronously when an active drag finishes (dropped, cancelled, or destroyed); `drop` is non-null when committed. */
+	onEnd?(o: DirSrc, node: HTMLElement, drop: BlockDrop | null): void;
 	move(o: DirSrc, drop: BlockDrop): void;
 }
 
 export function blockDrag(h: BlockDragHost) {
 	return function dirSource(node: HTMLElement, initial: DirSrc) {
 		let o = initial;
-		let st: { pid: number; touch: boolean; x: number; y: number; timer: number; held: boolean } | null = null;
+		let st: { pid: number; touch: boolean; x: number; y: number; timer: number; held: boolean; rearm: { x: number; y: number } | null } | null = null;
 		let active = false;
 		let ghost: DragGhost | null = null;
 		const at = (x: number, y: number): BlockDrop | null => {
@@ -56,6 +60,17 @@ export function blockDrag(h: BlockDragHost) {
 			ghost = nextGhost;
 			h.set(h.key(o.kind, o.path), null, o.serverId || null);
 			document.documentElement.classList.add("dnd");
+			const beforeTop = node.getBoundingClientRect().top;
+			try {
+				h.onStart?.(o, node);
+			} catch (err) {
+				cleanup();
+				throw err;
+			}
+			const afterTop = node.getBoundingClientRect().top;
+			// If onStart collapsed layout and the row shifted away from under the pointer (e.g. scrollTop=0), wait for an
+			// intentional move before accepting a drop target so a neighbor sliding under the cursor cannot merge by accident.
+			if (st && Math.abs(afterTop - beforeTop) > 4) st.rearm = { x, y };
 		};
 		const hold = () => {
 			if (!st) return;
@@ -65,7 +80,7 @@ export function blockDrag(h: BlockDragHost) {
 		};
 		function down(e: PointerEvent) {
 			if ((o.disabled && !o.menu) || st || !e.isPrimary || (e.pointerType === "mouse" && e.button !== 0) || (e.target as Element).closest(".dirnew, .more, input")) return;
-			st = { pid: e.pointerId, touch: e.pointerType === "touch", x: e.clientX, y: e.clientY, timer: 0, held: false };
+			st = { pid: e.pointerId, touch: e.pointerType === "touch", x: e.clientX, y: e.clientY, timer: 0, held: false, rearm: null };
 			if (st.touch) st.timer = window.setTimeout(hold, 380);
 			window.addEventListener("pointermove", move);
 			window.addEventListener("pointerup", up);
@@ -83,6 +98,10 @@ export function blockDrag(h: BlockDragHost) {
 				activate(e.clientX, e.clientY);
 			}
 			ghost?.move(e.clientX, e.clientY);
+			if (st.rearm) {
+				if (Math.hypot(e.clientX - st.rearm.x, e.clientY - st.rearm.y) < 8) return;
+				st.rearm = null;
+			}
 			h.set(h.key(o.kind, o.path), at(e.clientX, e.clientY), o.serverId || null);
 			// near the edge of the list: scroll it
 			const list = node.closest<HTMLElement>(".list");
@@ -94,14 +113,18 @@ export function blockDrag(h: BlockDragHost) {
 		}
 		function up(e: PointerEvent) {
 			if (!st || e.pointerId !== st.pid) return;
+			let committed: BlockDrop | null = null;
 			if (active) {
 				const d = h.get();
-				if (d) h.move(o, d);
+				if (d) {
+					committed = d;
+					h.move(o, d);
+				}
 			}
 			if (active || st.held) swallowClick();
 			// held and let go in place: the menu opens now, where the finger was
 			const menuAt = !active && st.held && o.menu ? { x: st.x, y: st.y } : null;
-			cleanup();
+			cleanup(committed);
 			if (menuAt) o.menu?.(menuAt);
 		}
 		function cancel(e: PointerEvent) {
@@ -117,20 +140,22 @@ export function blockDrag(h: BlockDragHost) {
 		function key(e: KeyboardEvent) {
 			if (e.key === "Escape" && active) cleanup();
 		}
-		function cleanup() {
+		function cleanup(committed: BlockDrop | null = null) {
 			if (st) clearTimeout(st.timer);
-			if (active) document.documentElement.classList.remove("dnd");
+			const wasActive = active;
+			if (wasActive) document.documentElement.classList.remove("dnd");
 			ghost?.remove();
 			ghost = null;
 			st = null;
 			active = false;
-			h.set(null, null, null);
 			window.removeEventListener("pointermove", move);
 			window.removeEventListener("pointerup", up);
 			window.removeEventListener("pointercancel", cancel);
 			window.removeEventListener("touchmove", block);
 			window.removeEventListener("contextmenu", nomenu);
 			window.removeEventListener("keydown", key);
+			h.set(null, null, null);
+			if (wasActive) h.onEnd?.(o, node, committed);
 		}
 		const ctx = (e: MouseEvent) => !(e.target as Element).closest(".dirnew, .more, input") && contextAt(e, node, o.menu);
 		node.addEventListener("pointerdown", down);
