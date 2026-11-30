@@ -20,8 +20,10 @@ export interface SyncAdapter {
 	apply(value: unknown): void;
 	/** Optional fallback payload when an older server rejects a newer schema field with 400. */
 	fallback?(value: unknown, err?: unknown): unknown;
-	/** Optional hook called during `pull()` right before pushing a winning local dirty edit over an older `remote` value (e.g. one-time legacy upgrade merge). */
-	beforeDirtyPush?(remoteValue: unknown): void;
+	/** Optional hook called right before pushing a winning dirty edit (or folding server-merged keys from `res.value` vs `sentValue` into a pending re-edit). */
+	beforeDirtyPush?(remoteValue: unknown, sentValue?: unknown): void;
+	/** Called when `applyRemote` matches the local value without invoking `apply()` (lets migration flags confirm completion). */
+	onRemoteMatched?(remoteValue: unknown): void;
 	/** When true, defer `push()` until initial `pull()` has completed so legacy migration merges remote state before any PUT. */
 	deferPush?(): boolean;
 	/** Optional extra options passed on PUT (e.g. atomic `mergeProjectNames` during legacy upgrade migration). */
@@ -214,6 +216,7 @@ export class ServerSettingsSync {
 		this.known[key] = JSON.stringify(value);
 		const changed = !same(a.read(), value);
 		if (changed) this.show(key, value);
+		else a.onRemoteMatched?.(value);
 		this.meta[key] = { at: updatedAt, dirty: false, base: updatedAt };
 		this.save();
 		if (changed) this.o.onApplied?.(key);
@@ -309,7 +312,7 @@ export class ServerSettingsSync {
 				if (serverMerged && a.beforeDirtyPush) {
 					this.applying = true;
 					try {
-						a.beforeDirtyPush(res.value);
+						a.beforeDirtyPush(res.value, sent);
 					} finally {
 						this.applying = false;
 					}
@@ -535,6 +538,7 @@ export class ServerSettingsSync {
 				this.timers.delete(k);
 			}
 			this.applyRemote(k, remote.value, remote.updatedAt);
+			if (!this.dead) this.o.onPulled?.(new Set([k]));
 		});
 	}
 

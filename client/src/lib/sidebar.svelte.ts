@@ -639,11 +639,13 @@ export class SidebarState {
   }
 
   /**
-   * Called before a dirty offline edit (or post-migration edit) pushes onto an upgraded (>= v0.10.10) server:
+   * Called before a dirty offline edit (or post-migration re-edit) pushes onto an upgraded (>= v0.10.10) server:
    * ONLY merges remote `projectNames` during an active legacy migration (`wasLegacy` or `pendingProjectNamesMerge`),
-   * never during normal upgraded-client edits (so offline project name deletions stay deleted).
+   * never during normal upgraded-client edits. When `sentValue` is provided (folding a server-merged PUT response into
+   * a newer local re-edit), only keys newly added by the server (absent from `sentValue`) are merged so a key deleted
+   * locally while the PUT was in flight is never revived.
    */
-  mergeLegacyProjectNamesBeforePush(serverId: string, remoteValue: unknown): void {
+  mergeLegacyProjectNamesBeforePush(serverId: string, remoteValue: unknown, sentValue?: unknown): void {
     const wasLegacy = this.legacyNoProjectNames.delete(serverId);
     if (wasLegacy) {
       this.saveLegacyNoProjectNames();
@@ -654,10 +656,36 @@ export class SidebarState {
     if (o.projectNames === undefined) return;
     const remoteNames = strMap(o.projectNames);
     const localNames = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
-    const merged = wasLegacy ? { ...localNames, ...remoteNames } : { ...remoteNames, ...localNames };
+    let merged: Record<string, string>;
+    if (sentValue !== undefined) {
+      const sentObj = (sentValue && typeof sentValue === "object" ? sentValue : {}) as Record<string, unknown>;
+      const sentNames = strMap(sentObj.projectNames);
+      const serverAdded: Record<string, string> = {};
+      for (const [k, v] of Object.entries(remoteNames)) {
+        if (!Object.hasOwn(sentNames, k) && !Object.hasOwn(localNames, k)) serverAdded[k] = v;
+      }
+      merged = { ...serverAdded, ...localNames };
+    } else {
+      merged = wasLegacy ? { ...localNames, ...remoteNames } : { ...remoteNames, ...localNames };
+    }
     if (Object.keys(merged).length) {
       this.projectNames = { ...this.projectNames, [serverId]: merged };
       write(K.projectNames, this.projectNames);
+    }
+  }
+
+  /**
+   * Called when `applyRemote` confirms the server already matches our local value byte-for-byte without calling
+   * `applyShared`: if the remote snapshot already carries all our local `projectNames`, migration is complete.
+   */
+  confirmRemoteProjectNames(serverId: string, remoteValue: unknown): void {
+    if (!this.pendingProjectNamesMerge.has(serverId)) return;
+    const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
+    if (o.projectNames === undefined) return;
+    const remoteNames = strMap(o.projectNames);
+    const localNames = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
+    if (Object.keys(localNames).every((k) => Object.hasOwn(remoteNames, k))) {
+      this.clearProjectNamesMerge(serverId);
     }
   }
 

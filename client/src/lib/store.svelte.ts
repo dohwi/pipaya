@@ -1849,7 +1849,10 @@ class AppStore {
           apply: (v) => this.sidebar.applyShared(serverId, v),
           deferPush: supportsProjectNames ? () => this.sidebar.isLegacyNoProjectNames(serverId) : undefined,
           beforeDirtyPush: supportsProjectNames
-            ? (remoteValue) => this.sidebar.mergeLegacyProjectNamesBeforePush(serverId, remoteValue)
+            ? (remoteValue, sentValue) => this.sidebar.mergeLegacyProjectNamesBeforePush(serverId, remoteValue, sentValue)
+            : undefined,
+          onRemoteMatched: supportsProjectNames
+            ? (remoteValue) => this.sidebar.confirmRemoteProjectNames(serverId, remoteValue)
             : undefined,
           putExtra: supportsProjectNames
             ? () => (this.sidebar.wantsProjectNamesMerge(serverId) ? { mergeProjectNames: true } : undefined)
