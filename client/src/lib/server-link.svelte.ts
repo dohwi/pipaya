@@ -188,12 +188,23 @@ export class ServerLink {
 		});
 	}
 
-	/** Set once the server said it cannot tell repositories apart (an older build): it is not asked again. */
+	/** Set once the server said it cannot tell repositories apart (an older build): reset on full reconnect so upgrades recover. */
 	private reposUnsupported = false;
 	/** Folders asked about and not answered yet, so a burst of list changes asks once per folder. */
 	private reposAsked = new Set<string>();
+	/** Paths for which a forced `refreshRepos` arrived while a lookup was already in flight. */
+	private reposPendingRefresh = new Set<string>();
 	private listedPaths(): string[] {
-		return [...new Set([...this.data.sessions.map(workDir), ...this.data.terminals.map((x) => x.cwd), ...(this.hooks.extraPaths?.(this) ?? [])])].filter(Boolean);
+		const paths: string[] = [];
+		for (const s of this.data.sessions) {
+			const wd = workDir(s);
+			if (wd) paths.push(wd);
+			// Also look up the session's home `cwd` so `activeDir -> cwd` fallback resolves repo roots immediately.
+			if (s.cwd && s.cwd !== wd) paths.push(s.cwd);
+		}
+		for (const t of this.data.terminals) if (t.cwd) paths.push(t.cwd);
+		for (const p of this.hooks.extraPaths?.(this) ?? []) if (p) paths.push(p);
+		return [...new Set(paths)];
 	}
 
 	/** Re-read git repo/branch metadata for specific paths (or every listed folder). */
@@ -204,32 +215,53 @@ export class ServerLink {
 
 	/**
 	 * Look up the repository of the folders not known yet (`all`: every listed folder again, as after a (re)connect, since
-	 * a branch may have been switched meanwhile). A failure leaves them as they were until the next change.
+	 * a branch may have been switched meanwhile). Batches to <=500 paths to stay within `/fs/repos`'s schema cap.
 	 */
 	private async lookUpRepos(paths: string[], all = false): Promise<void> {
 		if (this.reposUnsupported || this.stopped) return;
 		const known = this.repos;
-		const ask = [...new Set(paths)].filter((p) => Boolean(p) && (all || !(p in known)) && !this.reposAsked.has(p));
+		const uniq = [...new Set(paths)].filter(Boolean);
+		if (all) {
+			for (const p of uniq) if (this.reposAsked.has(p)) this.reposPendingRefresh.add(p);
+		}
+		const ask = uniq.filter((p) => (all || !(p in known)) && !this.reposAsked.has(p));
 		if (!ask.length) return;
 		for (const p of ask) this.reposAsked.add(p);
 		try {
-			const r = await this.boundedApi(10_000).repos(ask);
-			if (this.stopped) return;
-			const next = { ...this.repos };
-			let changed = false;
-			for (const p of ask) {
-				const val = r.repos[p] ?? null;
-				const prev = next[p];
-				if (!(p in next) || prev?.root !== val?.root || prev?.top !== val?.top || prev?.branch !== val?.branch || (prev === null) !== (val === null)) {
-					next[p] = val;
-					changed = true;
+			const MAX_BATCH = 500;
+			for (let i = 0; i < ask.length; i += MAX_BATCH) {
+				if (this.reposUnsupported || this.stopped) return;
+				const batch = ask.slice(i, i + MAX_BATCH);
+				const r = await this.boundedApi(10_000).repos(batch);
+				if (this.stopped) return;
+				const next = { ...this.repos };
+				let changed = false;
+				for (const p of batch) {
+					const val = r.repos[p] ?? null;
+					const prev = next[p];
+					if (
+						!(p in next) ||
+						prev?.root !== val?.root ||
+						prev?.top !== val?.top ||
+						prev?.branch !== val?.branch ||
+						prev?.main !== val?.main ||
+						(prev === null) !== (val === null)
+					) {
+						next[p] = val;
+						changed = true;
+					}
 				}
+				if (changed) this.repos = next;
 			}
-			if (changed) this.repos = next;
 		} catch (e) {
 			if (isUnsupportedRoute(e)) this.reposUnsupported = true;
 		} finally {
-			for (const p of ask) this.reposAsked.delete(p);
+			const retry: string[] = [];
+			for (const p of ask) {
+				this.reposAsked.delete(p);
+				if (this.reposPendingRefresh.delete(p)) retry.push(p);
+			}
+			if (retry.length && !this.stopped && !this.reposUnsupported) void this.lookUpRepos(retry, true);
 		}
 	}
 
@@ -620,6 +652,8 @@ export class ServerLink {
 						}
 						this.armStable(token, () => { stable = true; });
 						if (first) {
+							// Re-probe `/fs/repos` after a full reconnect so an upgraded server recovers automatically.
+							this.reposUnsupported = false;
 							// Background metadata waits until the stream is open so it does not compete for HTTP/1.1 sockets
 							// with `/stream-tickets` or `/events`.
 							void this.lookUpRepos(this.listedPaths(), true);

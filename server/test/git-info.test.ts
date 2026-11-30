@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
-import { branchOf, repoOf } from "../src/git-info.ts";
+import { branchOf, repoOf, worktreesOf } from "../src/git-info.ts";
 
 const TOKEN = "git-info-test-token-0123456789abcd";
 let dir: string;
@@ -65,6 +65,36 @@ describe("repoOf", () => {
 		expect(repoOf(viaLinkMain, "/nowhere")).toEqual({ root: main, top: viaLinkMain, branch: "main", main: true });
 		expect(repoOf(viaLinkWt, "/nowhere")).toEqual({ root: main, top: viaLinkWt, branch: "feat/x", main: false });
 	});
+	test("a deleted worktree path nested inside a repository returns null instead of claiming the parent repo", () => {
+		expect(repoOf(join(main, ".worktrees/deleted"), "/nowhere")).toBeNull();
+	});
+	test("a symlink pointing directly to a subdirectory inside a checkout still finds its repository", () => {
+		const subLink = join(dir, "client-src-alias");
+		symlinkSync(join(main, "client/src"), subLink);
+		expect(repoOf(subLink, "/nowhere")).toEqual({ root: main, top: main, branch: "main", main: true });
+	});
+	test("a submodule's linked worktree resolves the same root as the submodule itself", () => {
+		// Standard git submodule config stores core.worktree relative to `.git/modules/<name>`
+		writeFileSync(join(main, ".git/modules/lib/config"), "[core]\n\tworktree = ../../../vendor/lib\n");
+		const subWt = join(dir, "lib-wt");
+		mkdirSync(join(main, ".git/modules/lib/worktrees/lib-wt"), { recursive: true });
+		writeFileSync(join(main, ".git/modules/lib/worktrees/lib-wt/HEAD"), "ref: refs/heads/sub-feat\n");
+		writeFileSync(join(main, ".git/modules/lib/worktrees/lib-wt/commondir"), "../..\n");
+		mkdirSync(subWt);
+		writeFileSync(join(subWt, ".git"), `gitdir: ${join(main, ".git/modules/lib/worktrees/lib-wt")}\n`);
+		expect(repoOf(subWt, "/nowhere")).toEqual({ root: sub, top: subWt, branch: "sub-feat", main: false });
+	});
+	test("worktreesOf enumerates linked worktrees of a bare repo without listing the bare gitdir itself", () => {
+		const bare = join(dir, "bare.git");
+		const bareWt = join(dir, "bare-wt");
+		mkdirSync(join(bare, "worktrees/bare-wt"), { recursive: true });
+		writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
+		mkdirSync(bareWt);
+		writeFileSync(join(bareWt, ".git"), `gitdir: ${join(bare, "worktrees/bare-wt")}\n`);
+		writeFileSync(join(bare, "worktrees/bare-wt/HEAD"), "ref: refs/heads/bare-feat\n");
+		writeFileSync(join(bare, "worktrees/bare-wt/gitdir"), `${join(bareWt, ".git")}\n`);
+		expect(worktreesOf(bare)).toEqual([{ path: bareWt, branch: "bare-feat" }]);
+	});
 });
 
 describe("POST /fs/repos", () => {
@@ -84,5 +114,28 @@ describe("POST /fs/repos", () => {
 	test("needs the token", async () => {
 		const r = await app.server.inject({ method: "POST", url: "/fs/repos", payload: { paths: [main] } });
 		expect(r.statusCode).toBe(401);
+	});
+	test("resolves repositories when --workspace itself is a symlink", async () => {
+		const symWs = join(dir, "sym-workspace");
+		symlinkSync(dir, symWs);
+		const confined = await buildApp(
+			{ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db-sym.sqlite"), token: TOKEN, workspaceRoot: symWs, restrictWorkspace: true, logLevel: "silent" },
+			{ strictResponses: true },
+		);
+		try {
+			const viaSymMain = join(symWs, "app");
+			const viaSymWt = join(symWs, "app-x");
+			const r = await confined.server.inject({
+				method: "POST",
+				url: "/fs/repos",
+				headers: { authorization: `Bearer ${TOKEN}` },
+				payload: { paths: [viaSymMain, viaSymWt] },
+			});
+			expect(r.statusCode).toBe(200);
+			expect(r.json().repos[viaSymMain]).toEqual({ root: main, top: viaSymMain, branch: "main", main: true });
+			expect(r.json().repos[viaSymWt]).toEqual({ root: main, top: viaSymWt, branch: "feat/x", main: false });
+		} finally {
+			await confined.close();
+		}
 	});
 });

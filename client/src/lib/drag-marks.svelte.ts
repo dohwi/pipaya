@@ -23,8 +23,9 @@ export class DragMarks {
 	dropOn = $state<string | null>(null);
 	/** The tab row a carried tab would land before / after */
 	tab = $state<Slot | null>(null);
-	/** The block (`dir:path`, `server:id`) being carried, and where it would land (`dir:…`, `project:…`, `server:…`) */
+	/** The block (`dir:path`, `server:id`) being carried, its server id (for per-server scoping), and where it would land (`dir:…`, `project:…`, `server:…`) */
 	carried = $state<string | null>(null);
+	carriedServer = $state<string | null>(null);
 	block = $state<BlockDrop | null>(null);
 
 	/** `hover(key)` target: the highlight follows the pointer and clears only if it is still this row's */
@@ -46,8 +47,11 @@ export class DragMarks {
 		else if (this.tab?.id === id) this.tab = null;
 	}
 
-	/** A block's state: carried (faded), a reorder line before/after it, or highlighted to merge (`over`). The carried block itself never shows a drop target mark. */
-	blockMark(key: string): { carried: boolean; before: boolean; after: boolean; over: boolean } {
+	/** A block's state: carried (faded), a reorder line before/after it, or highlighted to merge (`over`). The carried block itself never shows a drop target mark, and server-scoped marks never light up an identical path on another server. */
+	blockMark(key: string, serverId?: string): { carried: boolean; before: boolean; after: boolean; over: boolean } {
+		if (serverId && this.carriedServer && this.carriedServer !== serverId) {
+			return { carried: false, before: false, after: false, over: false };
+		}
 		const mine = this.block?.id === key && this.carried !== key;
 		return {
 			carried: this.carried === key,
@@ -57,9 +61,10 @@ export class DragMarks {
 		};
 	}
 
-	/** The block-drag host's `set`: carrying `drag` (or nothing), landing at `drop` */
-	setBlock(drag: string | null, drop: BlockDrop | null) {
+	/** The block-drag host's `set`: carrying `drag` (or nothing), landing at `drop`, optionally scoped to `serverId`. */
+	setBlock(drag: string | null, drop: BlockDrop | null, serverId: string | null = null) {
 		this.carried = drag;
+		this.carriedServer = drag ? serverId : null;
 		this.block = drop;
 	}
 }

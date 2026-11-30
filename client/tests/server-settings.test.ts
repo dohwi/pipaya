@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ServerSettingsSync, type StoredSetting, type SyncApi, type SyncKey } from "../src/lib/server-settings";
+import { markSyncDirty, seedSyncKey, ServerSettingsSync, type StoredSetting, type SyncApi, type SyncKey } from "../src/lib/server-settings";
 
 /** An in-memory server with the same last-write-wins rule as server/src/client-settings.ts */
 function fakeServer() {
@@ -298,5 +298,87 @@ describe("server settings sync", () => {
 		failAll = false;
 		await makeSync("meta:ok").pull();
 		expect(acceptedCount).toBe(1);
+	});
+
+	test("a rejected older PUT (applied: false) never discards a newer local edit made while it was in flight", async () => {
+		const s = fakeServer();
+		const clock = { t: 10 };
+		const a = device(s, "A", clock);
+		await a.sync.pull();
+		// Another device already wrote at t=20 on the server
+		s.data.set("favModels", { value: ["remote-20"], updatedAt: 20 });
+
+		const gate = Promise.withResolvers<void>();
+		const origPut = s.api.putClientSetting;
+		let call = 0;
+		s.api.putClientSetting = async (key, value, at, origin, signal) => {
+			call++;
+			if (call === 1) await gate.promise;
+			return origPut(key, value, at, origin, signal);
+		};
+
+		// First local edit at t=10 (will be rejected by server's t=20)
+		a.edit("favModels", ["local-10"]);
+		await tick(25); // PUT #1 is now in flight
+		expect(call).toBe(1);
+
+		// While PUT #1 is in flight, user edits again at t=30
+		clock.t = 30;
+		a.edit("favModels", ["local-30"]);
+		gate.resolve(); // PUT #1 resolves with applied: false (remote-20)
+		await tick(60);
+
+		// Newer local edit must survive and win on the server
+		expect(a.local.favModels).toEqual(["local-30"]);
+		expect(s.data.get("favModels")).toEqual({ value: ["local-30"], updatedAt: 30 });
+	});
+
+	test("a slow initial pull does not overwrite a newer SSE onEvent that arrived while pull was in flight", async () => {
+		const s = fakeServer();
+		s.data.set("favModels", { value: ["v10"], updatedAt: 10 });
+		const gate = Promise.withResolvers<void>();
+		const origList = s.api.clientSettings;
+		s.api.clientSettings = async (signal) => {
+			const snap = await origList(signal);
+			await gate.promise;
+			return snap;
+		};
+		const a = device(s, "A", { t: 100 });
+		const pulling = a.sync.pull();
+		// While initial GET is waiting, a newer write lands and SSE delivers it
+		s.data.set("favModels", { value: ["v20"], updatedAt: 20 });
+		await a.sync.onEvent({ key: "favModels", updatedAt: 20, origin: "B" });
+		expect(a.local.favModels).toEqual(["v20"]);
+
+		// Now the stale initial pull finishes: it must NOT revert to v10
+		gate.resolve();
+		await pulling;
+		expect(a.local.favModels).toEqual(["v20"]);
+	});
+
+	test("markSyncDirty and seedSyncKey preserve offline edits on an inactive server until its sync connects", async () => {
+		const s = fakeServer();
+		s.data.set("sidebar", { value: { projects: [] }, updatedAt: 50 });
+		const bag = new Map<string, string>();
+		const storage = { getItem: (k: string) => bag.get(k) ?? null, setItem: (k: string, v: string) => void bag.set(k, v) };
+		// Legacy storage had an older base, then an offline edit happens on an inactive server at t=100
+		bag.set("pipaya.settings-sync.srvB", JSON.stringify({ sidebar: { at: 50, dirty: false, base: 50 } }));
+		seedSyncKey(storage, "pipaya.settings-sync.srvB", "pipaya.sidebar-sync.srvB", "sidebar");
+		markSyncDirty(storage, "pipaya.sidebar-sync.srvB", "sidebar", 100);
+
+		let localSidebar: unknown = { projects: [{ id: "p1", name: "B-Proj", dirs: ["/a", "/b"] }] };
+		const sync = new ServerSettingsSync({
+			api: s.api,
+			origin: "A",
+			storage,
+			storageKey: "pipaya.sidebar-sync.srvB",
+			now: () => 120,
+			debounceMs: 5,
+			adapters: {
+				sidebar: { read: () => localSidebar, apply: (v) => { localSidebar = v; } },
+			},
+		});
+		await sync.pull();
+		expect(s.data.get("sidebar")).toEqual({ value: { projects: [{ id: "p1", name: "B-Proj", dirs: ["/a", "/b"] }] }, updatedAt: 100 });
 	});
 });

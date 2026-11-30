@@ -194,11 +194,17 @@ export class ServerSettingsSync {
 			}
 			if (this.dead) return;
 			if (!res.applied) {
+				this.known[key] = JSON.stringify(res.value);
+				// A newer local edit happened while this rejected PUT was in flight: keep it dirty so its scheduled push runs next.
+				if ((this.revs.get(key) ?? 0) !== rev) {
+					this.meta[key] = { at: Math.max(this.meta[key]?.at ?? res.updatedAt, res.updatedAt), dirty: true, base: res.updatedAt };
+					this.save();
+					return;
+				}
 				// the server holds something newer than this edit: it wins
 				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
 				this.save();
 				if (!same(res.value, sent)) this.show(key, res.value);
-				else this.known[key] = JSON.stringify(res.value);
 				return;
 			}
 			this.known[key] = JSON.stringify(sent);
@@ -221,7 +227,7 @@ export class ServerSettingsSync {
 			if (!a) continue;
 			const remote = settings[key];
 			const m = this.meta[key];
-			if (remote) this.known[key] = JSON.stringify(remote.value);
+			if (remote && (!m || remote.updatedAt >= m.at)) this.known[key] = JSON.stringify(remote.value);
 			if (m?.dirty) {
 				if (remote && remote.updatedAt > m.at) {
 					this.show(key, remote.value); // someone else changed it later than our offline edit
@@ -229,6 +235,8 @@ export class ServerSettingsSync {
 					this.save();
 				} else pushes.push(this.push(key).catch(() => {}));
 			} else if (remote) {
+				// A slow pull must never overwrite a newer SSE event that already landed while `clientSettings()` was in flight.
+				if (m && remote.updatedAt < m.at) continue;
 				if (!same(a.read(), remote.value)) this.show(key, remote.value);
 				this.meta[key] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };
 				this.save();
@@ -271,5 +279,33 @@ export class ServerSettingsSync {
 		this.dead = true;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
+	}
+}
+
+/** Mark `key` dirty directly in storage when an edit happens on a server with no live sync engine yet (offline/idle). */
+export function markSyncDirty(storage: MetaStorage, storageKey: string, key: SyncKey, now = Date.now()): void {
+	try {
+		const raw: unknown = JSON.parse(storage.getItem(storageKey) ?? "{}");
+		const map = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, Partial<Meta>>) } : {};
+		const prev = map[key];
+		const base = typeof prev?.base === "number" ? prev.base : prev?.dirty === true ? 0 : typeof prev?.at === "number" ? prev.at : 0;
+		map[key] = { at: now, dirty: true, base };
+		storage.setItem(storageKey, JSON.stringify(map));
+	} catch {
+		/* best effort */
+	}
+}
+
+/** One-time copy of one key's sync metadata from a combined storage key to a dedicated one, preserving offline dirty marks. */
+export function seedSyncKey(storage: MetaStorage, fromKey: string, toKey: string, key: SyncKey): void {
+	try {
+		if (storage.getItem(toKey) !== null) return;
+		const raw: unknown = JSON.parse(storage.getItem(fromKey) ?? "null");
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+		const m = (raw as Record<string, Partial<Meta>>)[key];
+		if (!m || typeof m.at !== "number") return;
+		storage.setItem(toKey, JSON.stringify({ [key]: m }));
+	} catch {
+		/* best effort */
 	}
 }

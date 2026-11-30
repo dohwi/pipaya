@@ -278,12 +278,18 @@ describe("applyDirDrop", () => {
 		const inserted = runDrop([dir("/w/logo"), dir("/w/studio-wt"), dir("/w/extra")], repos, init, "/w/extra", { id: "dir:/w/studio-wt", place: "before" });
 		expect(shape(inserted.blocks)).toEqual(["M:manual:dg[/w/logo,/w/extra,/w/studio-wt]"]);
 
-		// Pulling a stored git repo folder out of a 3-dir manual project that still holds a sibling worktree marks it ungrouped so it doesn't re-inherit
+		// Pulling main checkout out of a 3-dir manual project leaves only the linked worktree in `dg`, so main stands
+		// alone cleanly without needing an `ungrouped` entry; pulling the worktree out while main stays in `dg` DOES mark it ungrouped.
 		const three: ProjectOverrides = { projects: [{ id: "dg", name: "duckgul", dirs: ["/w/logo", "/w/studio", "/w/studio-wt"] }] };
 		const pulledMain = runDrop([dir("/w/logo"), dir("/w/studio"), dir("/w/studio-wt"), dir("/w/extra")], repos, three, "/w/studio", { id: "dir:/w/extra", place: "after" });
 		expect(pulledMain.over.projects).toEqual([{ id: "dg", name: "duckgul", dirs: ["/w/logo", "/w/studio-wt"] }]);
-		expect(pulledMain.over.ungrouped).toEqual(["/w/studio"]);
+		expect(pulledMain.over.ungrouped).toEqual([]);
 		expect(shape(pulledMain.blocks)).toEqual(["M:manual:dg[/w/logo,/w/studio-wt]", "/w/extra", "/w/studio"]);
+
+		const pulledWt = runDrop([dir("/w/logo"), dir("/w/studio"), dir("/w/studio-wt"), dir("/w/extra")], repos, three, "/w/studio-wt", { id: "dir:/w/extra", place: "after" });
+		expect(pulledWt.over.projects).toEqual([{ id: "dg", name: "duckgul", dirs: ["/w/logo", "/w/studio"] }]);
+		expect(pulledWt.over.ungrouped).toEqual(["/w/studio-wt"]);
+		expect(shape(pulledWt.blocks)).toEqual(["M:manual:dg[/w/logo,/w/studio]", "/w/extra", "/w/studio-wt"]);
 
 		// Context-menu leave (`leaveToStandalone` directly) on an inherited worktree keeps the manual project intact and marks only the worktree ungrouped
 		const ctxBlocks = projectBlocks([dir("/w/logo"), dir("/w/studio-wt")], repos, init);
@@ -340,5 +346,102 @@ describe("applyDirDrop", () => {
 		};
 		expect(applyDirDrop(ctx, "/link/app", { id: "dir:/real/app-wt", place: "after" })).toBeNull();
 		expect(applyDirDrop(ctx, "/real/app-wt", { id: "dir:/link/app", place: "before" })).toBeNull();
+	});
+
+	test("reuniting two standalone folders of the same git repo restores their automatic git project symmetrically in either drag direction", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-wt": { root: "/r", top: "/r-wt", branch: "feat/a", main: false },
+		};
+		const init: ProjectOverrides = { ungrouped: ["/r-wt"] };
+		// Drag main onto ungrouped worktree -> restores automatic git project, clears ungrouped
+		const r1 = runDrop([dir("/r"), dir("/r-wt")], repos, init, "/r", { id: "dir:/r-wt", place: "over" }, "unused");
+		expect(r1.over).toEqual({ projects: [], ungrouped: [] });
+		expect(r1.res?.revealRoot).toBe("/r");
+		expect(shape(r1.blocks)).toEqual(["G:/r[/r,/r-wt]"]);
+		// Reverse direction: drag ungrouped worktree onto main -> same automatic git project
+		const r2 = runDrop([dir("/r"), dir("/r-wt")], repos, init, "/r-wt", { id: "dir:/r", place: "over" }, "unused");
+		expect(r2.over).toEqual({ projects: [], ungrouped: [] });
+		expect(shape(r2.blocks)).toEqual(["G:/r[/r,/r-wt]"]);
+		// Both ungrouped -> still reunites symmetrically
+		const r3 = runDrop([dir("/r"), dir("/r-wt")], repos, { ungrouped: ["/r", "/r-wt"] }, "/r", { id: "dir:/r-wt", place: "over" }, "unused");
+		expect(r3.over).toEqual({ projects: [], ungrouped: [] });
+		expect(shape(r3.blocks)).toEqual(["G:/r[/r,/r-wt]"]);
+	});
+
+	test("git internal reorder works relative to pinned main checkout when raw dirOrder is interleaved, and dropping after a contiguous project keeps members together", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-1": { root: "/r", top: "/r-1", branch: "f1", main: false },
+			"/r-2": { root: "/r", top: "/r-2", branch: "f2", main: false },
+			"/x": null,
+			"/z": null,
+		};
+		// Raw dirOrder has /r-1 before /x before /r before /r-2; visually G:/r[/r, /r-1, /r-2], /x.
+		// Dragging /r-2 right after /r must move /r-2 ahead of /r-1 while keeping /x in its original slot (index 1).
+		const reordered = runDrop([dir("/r-1"), dir("/x"), dir("/r"), dir("/r-2")], repos, {}, "/r-2", { id: "dir:/r", place: "after" });
+		expect(reordered.res?.dirOrder).toEqual(["/r", "/x", "/r-2", "/r-1"]);
+		expect(shape(reordered.blocks)).toEqual(["G:/r[/r,/r-2,/r-1]", "/x"]);
+
+		// Dropping /z after a contiguous project [/r, /r-1] places /z after /r-1 (not between /r and /r-1)
+		const afterProj = runDrop([dir("/r"), dir("/r-1"), dir("/x"), dir("/z")], repos, {}, "/z", { id: "project:/r", place: "after" });
+		expect(afterProj.res?.dirOrder).toEqual(["/r", "/r-1", "/z", "/x"]);
+		expect(shape(afterProj.blocks)).toEqual(["G:/r[/r,/r-1]", "/z", "/x"]);
+	});
+
+	test("stale vanished manual target returns null without dissolving source, and git promotion reports promotedFrom", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-wt": { root: "/r", top: "/r-wt", branch: "f1", main: false },
+			"/notes": null,
+		};
+		// Stale blocks still reference manual:gone while live overrides no longer have it
+		const staleBlocks = projectBlocks([dir("/a"), dir("/b"), dir("/c"), dir("/d")], {}, {
+			projects: [
+				{ id: "p1", name: "P1", dirs: ["/a", "/b"] },
+				{ id: "gone", name: "Gone", dirs: ["/c", "/d"] },
+			],
+		});
+		const liveOverrides: ProjectOverrides = { projects: [{ id: "p1", name: "P1", dirs: ["/a", "/b"] }] };
+		expect(
+			applyDirDrop(
+				{
+					blocks: staleBlocks,
+					dirOrder: ["/a", "/b", "/c", "/d"],
+					repos: {},
+					overrides: liveOverrides,
+					labelOf: (p) => p,
+					projectNameOf: (r) => r,
+				},
+				"/a",
+				{ id: "project:manual:gone", place: "over" },
+			),
+		).toBeNull();
+
+		// Promoting a git project reports promotedFrom so tabProject can follow
+		const promoted = runDrop([dir("/notes"), dir("/r"), dir("/r-wt")], repos, {}, "/notes", { id: "project:/r", place: "over" }, "m1");
+		expect(promoted.res?.promotedFrom).toBe("/r");
+		expect(promoted.res?.revealRoot).toBe("manual:m1");
+
+		// Joining a main checkout whose inherited worktree sits ahead of target project keeps target anchored in place
+		const repos2: RepoMap = {
+			"/r1": { root: "/r1", top: "/r1", branch: "main", main: true },
+			"/r1-wt": { root: "/r1", top: "/r1-wt", branch: "f1", main: false },
+			"/r2": { root: "/r2", top: "/r2", branch: "main", main: true },
+			"/r2-wt": { root: "/r2", top: "/r2-wt", branch: "f2", main: false },
+			"/x": null,
+		};
+		const joinedMain = runDrop([dir("/r1-wt"), dir("/x"), dir("/r2"), dir("/r2-wt"), dir("/r1")], repos2, {}, "/r1", { id: "project:/r2", place: "over" }, "m2");
+		expect(shape(joinedMain.blocks)).toEqual(["/x", "M:manual:m2[/r2,/r2-wt,/r1,/r1-wt]"]);
+
+		// Unfetched moved worktree dropped onto its git project uses activeDir->cwd fallback to rejoin instead of promoting
+		const partialRepos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-1": { root: "/r", top: "/r-1", branch: "f1", main: false },
+		};
+		const movedWt: DirBlock = { path: "/r-2", tabs: [{ kind: "session", id: "s2", session: { id: "s2", cwd: "/r", activeDir: "/r-2" } } as never] };
+		const rejoinedPending = runDrop([movedWt, dir("/r"), dir("/r-1")], partialRepos, { ungrouped: ["/r-2"] }, "/r-2", { id: "project:/r", place: "over" }, "unused");
+		expect(rejoinedPending.over).toEqual({ projects: [], ungrouped: [] });
+		expect(rejoinedPending.res?.promotedFrom).toBeUndefined();
 	});
 });

@@ -7,7 +7,7 @@
  *    across top-level blocks, inserting into a project at a specific slot, or pulling a folder out of its project)
  */
 import type { BlockDrop, BlockPlace } from "./drag-marks.svelte";
-import { flattenBlocks, isMainCheckout, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, projectBlocks, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
+import { flattenBlocks, homeRepoRootOfDir, isMainCheckout, isMainRepoFolder, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, projectBlocks, rejoinGit, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
 import { edgeOf } from "./sidebar-model";
 
 export type { BlockDrop, BlockPlace };
@@ -25,7 +25,7 @@ export interface DirResolveOpts {
 
 export interface DirDropContext {
 	blocks: readonly SidebarBlock[];
-	/** Current visible folder paths in `dirOrder` sequence (`n.dirs.map(d => d.path)`). */
+	/** Pre-grouping visible folder paths in `dirOrder` sequence (`rawDirs.map(d => d.path)`). */
 	dirOrder: readonly string[];
 	repos: RepoMap;
 	overrides: ProjectOverrides;
@@ -40,6 +40,8 @@ export interface DirDropResult {
 	dirOrder?: string[];
 	/** Project root to unfold so a newly created / promoted project is immediately visible. */
 	revealRoot?: string;
+	/** Previous git project root when a git project was promoted to a hand-made one, so UI selection can follow. */
+	promotedFrom?: string;
 }
 
 type ProjectEntry = Extract<SidebarBlock, { kind: "project" }>;
@@ -68,20 +70,66 @@ function firstInOrder(dirOrder: readonly string[], paths: readonly string[]): st
 	return best;
 }
 
+/** End of the contiguous member run starting at `firstInOrder`: placing a folder after a project keeps contiguous members together without crossing unrelated interleaved folders. */
+function afterAnchorInOrder(dirOrder: readonly string[], paths: readonly string[]): string | undefined {
+	const first = firstInOrder(dirOrder, paths);
+	if (!first) return undefined;
+	const memberSet = new Set(paths);
+	let end = dirOrder.indexOf(first);
+	while (end + 1 < dirOrder.length && memberSet.has(dirOrder[end + 1]!)) end++;
+	return dirOrder[end];
+}
+
 /**
- * If `dragPath` sits ahead of `anchor` in `dirOrder`, move it right after `anchor` so joining a project anchored at
- * `anchor` (or merging onto `anchor`) keeps the project block at `anchor`'s position instead of jumping upward.
+ * Resolve a folder's git repository root, falling back to `activeDir -> s.cwd` when `/fs/repos` has not answered yet.
  */
-function anchorOrderAfter(dirOrder: readonly string[], dragPath: string, anchor: string): string[] | undefined {
-	const dragIdx = dirOrder.indexOf(dragPath);
+function repoRootOf(path: string, blocks: readonly SidebarBlock[], repos: RepoMap): string | null {
+	if (path in repos) return repos[path]?.root ?? null;
+	for (const b of blocks) {
+		if (b.kind === "dir") {
+			if (b.dir.path === path) return homeRepoRootOfDir(b.dir, repos);
+		} else {
+			const hit = b.dirs.find((d) => d.path === path);
+			if (hit) return homeRepoRootOfDir(hit, repos);
+		}
+	}
+	return null;
+}
+
+/**
+ * If any of `movingPaths` sits ahead of `anchor` in `dirOrder`, move those ahead-of-anchor paths right after `anchor`
+ * so joining a project anchored at `anchor` (or merging onto `anchor`) keeps the project block at `anchor`'s position
+ * instead of jumping upward.
+ */
+function anchorOrderAfter(dirOrder: readonly string[], dragPath: string, anchor: string, extraMoving: readonly string[] = []): string[] | undefined {
 	const anchorIdx = dirOrder.indexOf(anchor);
-	if (dragIdx < 0 || anchorIdx < 0 || dragIdx >= anchorIdx) return undefined;
-	return reorderList(dirOrder, dragPath, anchor, true) ?? undefined;
+	if (anchorIdx < 0) return undefined;
+	const moving = new Set([dragPath, ...extraMoving]);
+	moving.delete(anchor);
+	const ahead = dirOrder.filter((p, i) => i < anchorIdx && moving.has(p));
+	if (!ahead.length) return undefined;
+	const aheadSet = new Set(ahead);
+	const rest = dirOrder.filter((p) => !aheadSet.has(p));
+	const at = rest.indexOf(anchor);
+	if (at < 0) return undefined;
+	rest.splice(at + 1, 0, ...ahead);
+	return rest;
+}
+
+/** Visible folders that will inherit into the destination project when `dragPath` (a main-checkout folder) moves there. */
+function inheritedSiblings(ctx: DirDropContext, dragPath: string, overridesAfter: ProjectOverrides, dstRoot: string): string[] {
+	const info = ctx.repos[dragPath];
+	if (!info || !isMainRepoFolder(info)) return [];
+	const afterBlocks = projectBlocks(flattenBlocks(ctx.blocks), ctx.repos, overridesAfter);
+	const dst = afterBlocks.find((b) => b.kind === "project" && b.root === dstRoot);
+	if (!dst || dst.kind !== "project") return [];
+	return dst.dirs.map((d) => d.path).filter((p) => p !== dragPath && ctx.repos[p]?.root === info.root);
 }
 
 /**
  * Reorder `dragPath` relative to `targetPath` strictly within the slots already occupied by `memberPaths` in `dirOrder`,
- * so reordering inside a git project never shifts the project block past unrelated folders.
+ * using the visual `memberPaths` order (so moving relative to a pinned main checkout matches what the user sees) without
+ * shifting unrelated interleaved folders.
  */
 function reorderWithinSlots(
 	dirOrder: readonly string[],
@@ -92,15 +140,11 @@ function reorderWithinSlots(
 ): string[] | undefined {
 	const memberSet = new Set(memberPaths);
 	const slots: number[] = [];
-	const inOrder: string[] = [];
 	for (let i = 0; i < dirOrder.length; i++) {
-		const p = dirOrder[i]!;
-		if (memberSet.has(p)) {
-			slots.push(i);
-			inOrder.push(p);
-		}
+		if (memberSet.has(dirOrder[i]!)) slots.push(i);
 	}
-	const next = reorderList(inOrder, dragPath, targetPath, after);
+	if (slots.length !== memberPaths.length) return undefined;
+	const next = reorderList(memberPaths, dragPath, targetPath, after);
 	if (!next) return undefined;
 	const out = [...dirOrder];
 	for (let k = 0; k < slots.length; k++) out[slots[k]!] = next[k]!;
@@ -167,7 +211,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 
 		if (dstProj && !dstProj.manual && isMainCheckout(hit.path, dstProj.root, repos) && place === "before") {
 			// Rejoining the same repository keeps it a git project where the main checkout stays first.
-			if ((repos[dragPath]?.root ?? null) === dstProj.root) return null;
+			if (repoRootOf(dragPath, blocks, repos) === dstProj.root) return null;
 		}
 
 		return { id: `dir:${hit.path}`, place };
@@ -232,8 +276,10 @@ function joinIntoProject(
 	dragPath: string,
 	dstProj: ProjectEntry,
 	at?: { path: string; after: boolean },
-): { overrides: Required<ProjectOverrides>; revealRoot?: string } {
+): { overrides: Required<ProjectOverrides>; revealRoot?: string; promotedFrom?: string } | null {
 	if (isManualRoot(dstProj.root)) {
+		const id = dstProj.root.slice("manual:".length);
+		if (!(ctx.overrides.projects ?? []).some((p) => p.id === id)) return null;
 		return {
 			overrides: joinProject(ctx.overrides, dragPath, {
 				root: dstProj.root,
@@ -243,7 +289,7 @@ function joinIntoProject(
 			revealRoot: dstProj.root,
 		};
 	}
-	const dragGitRoot = ctx.repos[dragPath]?.root ?? null;
+	const dragGitRoot = repoRootOf(dragPath, ctx.blocks, ctx.repos);
 	if (dragGitRoot === dstProj.root) {
 		return { overrides: joinProject(ctx.overrides, dragPath, { root: dstProj.root, gitRoot: dragGitRoot }) };
 	}
@@ -256,11 +302,11 @@ function joinIntoProject(
 		gitRoot: dragGitRoot,
 		at,
 	});
-	return { overrides, revealRoot: manualRoot(id) };
+	return { overrides, revealRoot: manualRoot(id), promotedFrom: dstProj.root };
 }
 
-function orderForProjectJoin(ctx: DirDropContext, dragPath: string, dstProj: ProjectEntry): string[] | undefined {
-	const isGitRejoin = !dstProj.manual && (ctx.repos[dragPath]?.root ?? null) === dstProj.root;
+function orderForProjectJoin(ctx: DirDropContext, dragPath: string, dstProj: ProjectEntry, overridesAfter: ProjectOverrides, dstRootAfter: string): string[] | undefined {
+	const isGitRejoin = !dstProj.manual && repoRootOf(dragPath, ctx.blocks, ctx.repos) === dstProj.root;
 	if (isGitRejoin) {
 		const tail = dstProj.dirs[dstProj.dirs.length - 1]?.path;
 		return tail && tail !== dragPath ? (reorderList(ctx.dirOrder, dragPath, tail, true) ?? undefined) : undefined;
@@ -269,7 +315,8 @@ function orderForProjectJoin(ctx: DirDropContext, dragPath: string, dstProj: Pro
 		ctx.dirOrder,
 		dstProj.dirs.map((d) => d.path),
 	);
-	return anchor && anchor !== dragPath ? anchorOrderAfter(ctx.dirOrder, dragPath, anchor) : undefined;
+	const siblings = inheritedSiblings(ctx, dragPath, overridesAfter, dstRootAfter);
+	return anchor && anchor !== dragPath ? anchorOrderAfter(ctx.dirOrder, dragPath, anchor, siblings) : undefined;
 }
 
 /**
@@ -286,15 +333,17 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 
 		if (drop.place === "over") {
 			if (srcProj?.root === dstProj.root) return null;
-			const { overrides, revealRoot } = joinIntoProject(ctx, dragPath, dstProj);
-			const dirOrder = orderForProjectJoin(ctx, dragPath, dstProj);
-			return { overrides, dirOrder, revealRoot };
+			const joined = joinIntoProject(ctx, dragPath, dstProj);
+			if (!joined) return null;
+			const { overrides, revealRoot, promotedFrom } = joined;
+			const dirOrder = orderForProjectJoin(ctx, dragPath, dstProj, overrides, revealRoot ?? dstProj.root);
+			return { overrides, dirOrder, revealRoot, promotedFrom };
 		}
 
 		const after = drop.place === "after";
 		const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos) : undefined;
 		const remaining = dstProj.dirs.map((d) => d.path).filter((p) => p !== dragPath);
-		const anchor = firstInOrder(ctx.dirOrder, remaining);
+		const anchor = after ? afterAnchorInOrder(ctx.dirOrder, remaining) : firstInOrder(ctx.dirOrder, remaining);
 		const dirOrder = anchor ? (reorderList(ctx.dirOrder, dragPath, anchor, after) ?? undefined) : undefined;
 		if (!overrides && !dirOrder) return null;
 		return { overrides, dirOrder };
@@ -310,9 +359,20 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 	if (drop.place === "over") {
 		if (sameProj) return null;
 		if (dstProj) {
-			const { overrides, revealRoot } = joinIntoProject(ctx, dragPath, dstProj);
-			const dirOrder = orderForProjectJoin(ctx, dragPath, dstProj);
-			return { overrides, dirOrder, revealRoot };
+			const joined = joinIntoProject(ctx, dragPath, dstProj);
+			if (!joined) return null;
+			const { overrides, revealRoot, promotedFrom } = joined;
+			const dirOrder = orderForProjectJoin(ctx, dragPath, dstProj, overrides, revealRoot ?? dstProj.root);
+			return { overrides, dirOrder, revealRoot, promotedFrom };
+		}
+		// Reuniting two standalone folders from the same git repository restores their automatic git project
+		// (clearing `ungrouped` symmetrically on both) instead of wrapping them in a hand-made project.
+		const dragGit = repoRootOf(dragPath, ctx.blocks, ctx.repos);
+		const targetGit = repoRootOf(targetPath, ctx.blocks, ctx.repos);
+		if (dragGit && dragGit === targetGit) {
+			const overrides = rejoinGit(ctx.overrides, [dragPath, targetPath]);
+			const dirOrder = anchorOrderAfter(ctx.dirOrder, dragPath, targetPath);
+			return { overrides, dirOrder, revealRoot: dragGit };
 		}
 		const id = (ctx.newId ?? newProjectId)();
 		const overrides = joinProject(ctx.overrides, dragPath, {
@@ -321,11 +381,13 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 			name: ctx.labelOf(targetPath),
 		});
 		const joined = overrides.projects.find((p) => p.dirs.includes(targetPath));
-		const dirOrder = anchorOrderAfter(ctx.dirOrder, dragPath, targetPath);
+		const nextRoot = manualRoot(joined?.id ?? id);
+		const siblings = inheritedSiblings(ctx, dragPath, overrides, nextRoot);
+		const dirOrder = anchorOrderAfter(ctx.dirOrder, dragPath, targetPath, siblings);
 		return {
 			overrides,
 			dirOrder,
-			revealRoot: manualRoot(joined?.id ?? id),
+			revealRoot: nextRoot,
 		};
 	}
 
@@ -359,9 +421,11 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 	}
 
 	if (dstProj) {
-		const isGitRejoin = !dstProj.manual && (ctx.repos[dragPath]?.root ?? null) === dstProj.root;
+		const isGitRejoin = !dstProj.manual && repoRootOf(dragPath, ctx.blocks, ctx.repos) === dstProj.root;
 		if (isGitRejoin && isMainCheckout(targetPath, dstProj.root, ctx.repos) && !after) return null;
-		const { overrides, revealRoot } = joinIntoProject(ctx, dragPath, dstProj, { path: targetPath, after });
+		const joined = joinIntoProject(ctx, dragPath, dstProj, { path: targetPath, after });
+		if (!joined) return null;
+		const { overrides, revealRoot, promotedFrom } = joined;
 		if (isGitRejoin) {
 			const dirOrder = reorderList(ctx.dirOrder, dragPath, targetPath, after) ?? undefined;
 			return { overrides, dirOrder, revealRoot };
@@ -370,8 +434,9 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 			ctx.dirOrder,
 			dstProj.dirs.map((d) => d.path),
 		);
-		const dirOrder = anchor && anchor !== dragPath ? anchorOrderAfter(ctx.dirOrder, dragPath, anchor) : undefined;
-		return { overrides, dirOrder, revealRoot };
+		const siblings = inheritedSiblings(ctx, dragPath, overrides, revealRoot ?? dstProj.root);
+		const dirOrder = anchor && anchor !== dragPath ? anchorOrderAfter(ctx.dirOrder, dragPath, anchor, siblings) : undefined;
+		return { overrides, dirOrder, revealRoot, promotedFrom };
 	}
 
 	const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos) : undefined;

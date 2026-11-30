@@ -7,7 +7,7 @@ import {
 } from "./api";
 import { normalizeWorkdir, relPath, workdirAbs } from "./workdir-model";
 import { moveBundledServer, readBundledBind, startBundledServer, type LocalBind, type LocalServerInfo } from "./local-server";
-import { compat, type Compat, type ServerVersions } from "./protocol";
+import { compat, compareVersions, type Compat, type ServerVersions } from "./protocol";
 import { serverUpdater } from "./server-update.svelte";
 import { hostOf, uid } from "./format";
 import { ChatState, type Outgoing } from "./chat.svelte";
@@ -28,7 +28,7 @@ import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-pre
 import { extensions } from "./extensions/host.svelte";
 import { extensionUpdates } from "./extension-updates.svelte";
 import { notifications } from "./notifications";
-import { ServerSettingsSync } from "./server-settings";
+import { markSyncDirty, seedSyncKey, ServerSettingsSync } from "./server-settings";
 import { ServerExtensionStore } from "./extensions/server-store";
 import { IdleExtensionStores } from "./idle-extension-stores.svelte";
 import { ServerExtensionFeed } from "./server-extension-feed.svelte";
@@ -1122,6 +1122,7 @@ class AppStore {
 
   init(): () => void {
     if (this.stopInit) return this.stopInit;
+    this.sidebar.onEdit = (id) => this.onSidebarEdit(id);
     this.bindUpdateHints();
     void rehydrateSettingsFromDurable().then((restored) => {
       if (restored) {
@@ -1293,6 +1294,8 @@ class AppStore {
     this.sessionClosing.cancelServer(id);
     // Discard any idle extension editor before syncLinks() so it does not flush settings-sync back into localStorage.
     this.idleExtensions.discard(id);
+    this.sidebarSyncs.get(id)?.dispose();
+    this.sidebarSyncs.delete(id);
     const wasOpen = id === this.serverId;
     this.servers = this.servers.filter((s) => s.id !== id);
     this.saveServers();
@@ -1302,6 +1305,7 @@ class AppStore {
       remove(`${K.workdir}.${id}`);
       for (const key of serverPrefKeys(id)) remove(key);
       remove(`pipaya.settings-sync.${id}`);
+      remove(this.sidebarSyncKey(id));
       remove(`pipaya.extensions.v1.${id}`);
       remove(`pipaya.extensions.pending.${id}`);
       remove(`pipaya.extensions.local-ids.${id}`);
@@ -1336,6 +1340,8 @@ class AppStore {
       if (old) {
         this.schedules.forget(s.id);
         this.goals.forget(s.id);
+        this.sidebarSyncs.get(s.id)?.dispose();
+        this.sidebarSyncs.delete(s.id);
       }
       delete this.parkedChats[s.id]; // they read through the old connection
       const link = new ServerLink(s, {
@@ -1348,6 +1354,7 @@ class AppStore {
           this.schedulesTick++;
           this.goalsTick++;
           if (!warm) {
+            if (this.links[l.id] === l) this.startSidebarSync(l.api, l.id, l.versions?.version);
             this.mcpTick++;
             this.skillsTick++;
             this.configTick++;
@@ -1371,6 +1378,8 @@ class AppStore {
       this.schedules.forget(id);
       this.goals.forget(id);
       void this.idleExtensions.drop(id);
+      this.sidebarSyncs.get(id)?.dispose();
+      this.sidebarSyncs.delete(id);
       this.links[id]!.stop();
       changed = true;
     }
@@ -1524,6 +1533,12 @@ class AppStore {
     const retry = () => this.links[link.id] === link && link.online;
     if (e.type === "schedules_updated") this.schedules.follow(link.id, link.api, { retry });
     else if (e.type === "goals_updated") this.goals.follow(link.id, link.api, { retry });
+    else if (e.type === "client_settings_updated") {
+      const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
+      if (data.key === "sidebar") {
+        void this.sidebarSyncs.get(link.id)?.onEvent(data).then(() => this.prunePinnedTabsOn(link.id));
+      }
+    }
     if (link.id === this.serverId) return this.handle(e);
     if (e.type === "schedules_updated") this.schedulesTick++;
     else if (e.type === "goals_updated") this.goalsTick++;
@@ -1680,8 +1695,7 @@ class AppStore {
         refreshActivity: () => { void link.refreshActivity(); },
         syncLocales: () => { void this.syncLocales(); },
         onClientSettings: (data) => {
-          const sid = this.serverId;
-          void this.settingsSync?.onEvent(data).then(() => { if (sid && data.key === "sidebar") this.prunePinnedTabsOn(sid); });
+          void this.settingsSync?.onEvent(data);
         },
         refreshUsage: (chat) => { void this.refreshUsage(chat); },
         flushHeld: (chat) => { void this.flushHeld(chat); },
@@ -1777,6 +1791,49 @@ class AppStore {
   /* ---------- settings that belong to the open server ---------- */
 
   private settingsSync: ServerSettingsSync | null = null;
+  /** Per-server live sync for the shared `sidebar` key, so edits on inactive servers upload too and never get overwritten on switch. */
+  private sidebarSyncs = new Map<string, ServerSettingsSync>();
+
+  private sidebarSyncKey(serverId: string): string {
+    return `pipaya.sidebar-sync.${serverId}`;
+  }
+
+  private startSidebarSync(api: Api, serverId: string, serverVersion?: string) {
+    if (serverVersion && (compareVersions(serverVersion, "0.10.10") ?? -1) >= 0) {
+      this.sidebar.clearLegacyNoProjectNames(serverId);
+    }
+    this.sidebarSyncs.get(serverId)?.dispose();
+    const key = this.sidebarSyncKey(serverId);
+    seedSyncKey(localStorage, `pipaya.settings-sync.${serverId}`, key, "sidebar");
+    const sync = new ServerSettingsSync({
+      api,
+      origin: notifications.id,
+      storage: localStorage,
+      storageKey: key,
+      adapters: {
+        sidebar: {
+          read: () => this.sidebar.shared(serverId),
+          apply: (v) => this.sidebar.applyShared(serverId, v),
+          fallback: (v, err) => this.sidebar.fallbackShared(serverId, v, err),
+          onFallbackAccepted: () => this.sidebar.markLegacyNoProjectNames(serverId),
+        },
+      },
+    });
+    this.sidebarSyncs.set(serverId, sync);
+    void sync.pull().then(() => this.prunePinnedTabsOn(serverId)).catch(() => {});
+  }
+
+  private onSidebarEdit(serverId: string) {
+    const sync = this.sidebarSyncs.get(serverId);
+    if (sync) {
+      sync.changed("sidebar");
+      return;
+    }
+    // Server has no live sync engine yet (offline or still connecting): mark dirty in storage so the edit wins on next pull.
+    const key = this.sidebarSyncKey(serverId);
+    seedSyncKey(localStorage, `pipaya.settings-sync.${serverId}`, key, "sidebar");
+    markSyncDirty(localStorage, key, "sidebar");
+  }
   /** The server whose extension list is currently loaded */
   private openedFor: string | null = null;
   /** When each transcript was last on screen, and which were on screen at the previous sync (see syncChats). */
@@ -1821,12 +1878,6 @@ class AppStore {
           read: () => extensions.packages(),
           apply: (v) => extensions.applyPackages(v),
         },
-        sidebar: {
-          read: () => this.sidebar.shared(serverId),
-          apply: (v) => this.sidebar.applyShared(serverId, v),
-          fallback: (v, err) => this.sidebar.fallbackShared(serverId, v, err),
-          onFallbackAccepted: () => this.sidebar.markLegacyNoProjectNames(serverId),
-        },
         extensionStates: {
           read: () => extensions.states(),
           apply: (v) => extensions.applyStates(v),
@@ -1834,8 +1885,7 @@ class AppStore {
       },
     });
     this.settingsSync = sync;
-    this.sidebar.onEdit = (id) => { if (id === serverId) sync.changed("sidebar"); };
-    void sync.pull().then(() => this.prunePinnedTabsOn(serverId)).catch(() => {});
+    void sync.pull().catch(() => {});
   }
 
   /**
@@ -1867,6 +1917,25 @@ class AppStore {
     return (this.serverId && this.sidebar.pinnedTabs[this.serverId]) || [];
   }
 
+  /** Pre-grouping working directories per server in raw `dirOrder` sequence (what `projectBlocks` and drag-drop slot logic read). */
+  rawDirsByServer: Record<string, DirBlock[]> = $derived.by(() => {
+    const out: Record<string, DirBlock[]> = {};
+    for (const server of this.servers) {
+      const link = this.links[server.id];
+      const d = link?.data;
+      if (!d) continue;
+      const id = server.id;
+      out[id] = sidebarDirs(d.sessions, d.groups, d.terminals, {
+        dirOrder: this.sidebar.dirOrder[id],
+        tabOrder: this.sidebar.tabOrder[id],
+        groupDir: this.sidebar.groupDir[id],
+        keep: this.sidebar.pinned[id],
+        pinnedTabs: this.sidebar.pinnedTabs[id],
+      });
+    }
+    return out;
+  });
+
   /**
    * Every server's working directories and tabs in sidebar order, built once per change and shared by the sidebar, the
    * rail, the tab bar and the shortcuts. They each used to build their own copy (and the getters rebuilt it on every read),
@@ -1875,12 +1944,9 @@ class AppStore {
    */
   blocksByServer: Record<string, SidebarBlock[]> = $derived.by(() => {
     const out: Record<string, SidebarBlock[]> = {};
-    for (const server of this.servers) {
-      const link = this.links[server.id];
-      const d = link?.data;
-      if (!d) continue;
-      const id = server.id;
-      const dirs = sidebarDirs(d.sessions, d.groups, d.terminals, { dirOrder: this.sidebar.dirOrder[id], tabOrder: this.sidebar.tabOrder[id], groupDir: this.sidebar.groupDir[id], keep: this.sidebar.pinned[id], pinnedTabs: this.sidebar.pinnedTabs[id] });
+    for (const [id, dirs] of Object.entries(this.rawDirsByServer)) {
+      const link = this.links[id];
+      if (!link) continue;
       out[id] = projectBlocks(dirs, link.repos, this.sidebar.overrides(id));
     }
     return out;
@@ -1966,7 +2032,7 @@ class AppStore {
     const cur = this.tabDir;
     const p = this.tabProject;
     const dirs = p && p.serverId === this.serverId ? this.projectDirs(p.serverId, p.root) : null;
-    if (dirs && (!cur || dirs.some((d) => d.path === cur.path))) return dirs;
+    if (dirs && cur && dirs.some((d) => d.path === cur.path)) return dirs;
     return cur ? [cur] : NO_DIRS;
   }
 

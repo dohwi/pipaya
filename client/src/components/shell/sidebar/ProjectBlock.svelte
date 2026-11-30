@@ -48,11 +48,13 @@
 	});
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
-	/** Where "+" starts: the repository's main checkout, or a hand-made project's first explicit folder */
+	/** Where "+" starts: the repository's main checkout (or first visible worktree for bare repos), or a hand-made project's first explicit folder */
 	const home = $derived(
 		manual
 			? (dirs.find((d) => manualDirs.includes(d.path))?.path ?? manualDirs[0] ?? dirs[0]?.path ?? n.root ?? ".")
-			: gitDisplayRoot,
+			: gitDisplayRoot.endsWith(".git") && dirs[0]
+				? dirs[0].path
+				: gitDisplayRoot,
 	);
 	const workdir = $derived(asWorkdir(home, n.root));
 	const total = $derived(dirs.reduce((k, d) => k + dirPaneCount(d), 0));
@@ -61,7 +63,7 @@
 	const cur = $derived(!app.graphOpen && n.current && dirs.some((d) => d.path === (app.activeTab?.dir.path ?? app.workdirAbs)));
 	/** The tab bar lists the whole project (its name was clicked) */
 	const shown = $derived(cur && app.tabProject?.serverId === n.server.id && app.tabProject.root === root && app.stripDirs.length > 1);
-	const mark = $derived(sb.marks.blockMark(`project:${root}`));
+	const mark = $derived(sb.marks.blockMark(`project:${root}`, n.server.id));
 </script>
 
 <div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:before={mark.before} class:after={mark.after}>

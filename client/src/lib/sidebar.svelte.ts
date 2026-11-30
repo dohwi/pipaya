@@ -454,11 +454,19 @@ export class SidebarState {
     if (list) this.setDirOrder(serverId, list);
   }
 
-  /** Remember a new order for the currently visible directories, keeping hidden/closed ones behind them. */
+  /** Remember a new order for the currently visible directories, keeping hidden/closed ones in their existing slots. */
   setDirOrder(serverId: string, list: string[]) {
-    // keep the rank of folders not listed now (filtered out, or without tabs) so they don't fall back to the age rule
-    const rest = (this.dirOrder[serverId] ?? []).filter((x) => !list.includes(x));
-    this.dirOrder = { ...this.dirOrder, [serverId]: [...list, ...rest] };
+    const uniq = list.filter((x, i, a) => a.indexOf(x) === i);
+    const prev = this.dirOrder[serverId] ?? [];
+    const merged = pinDirOrder(prev, uniq) ?? [...prev];
+    const listSet = new Set(uniq);
+    const slots: number[] = [];
+    for (let i = 0; i < merged.length; i++) {
+      if (listSet.has(merged[i]!)) slots.push(i);
+    }
+    const next = [...merged];
+    for (let k = 0; k < slots.length && k < uniq.length; k++) next[slots[k]!] = uniq[k]!;
+    this.dirOrder = { ...this.dirOrder, [serverId]: next };
     write(K.dirOrder, this.dirOrder);
     this.onEdit(serverId);
   }
@@ -474,8 +482,10 @@ export class SidebarState {
   }
 
   /**
-   * Freeze what is listed now: directories and tabs not placed yet are appended in their current order, so closing,
-   * grouping or searching later can never make them jump. Already placed entries (even gone ones) keep their rank.
+   * Freeze what is listed now locally: directories and tabs not placed yet are inserted/appended in their current order,
+   * so closing, grouping or searching later can never make them jump. Already placed entries (even gone ones) keep their
+   * rank. Passive observation MUST NOT emit `onEdit` — otherwise a device observing a new session/worktree would upload
+   * its whole `sidebar` blob and overwrite another device's manual project edits under LWW.
    */
   pin(serverId: string, dirs: string[], tabs: string[], groups: Record<string, string> = {}) {
     const g = this.groupDir[serverId] ?? {};
@@ -483,14 +493,12 @@ export class SidebarState {
     if (changed.length) {
       this.groupDir = { ...this.groupDir, [serverId]: { ...g, ...Object.fromEntries(changed) } };
       write(K.groupDir, this.groupDir);
-    this.onEdit(serverId);
     }
     // sets, not `includes` per entry: this runs on every list change, with the whole session list as `tabs`
     const nextDirs = pinDirOrder(this.dirOrder[serverId] ?? [], dirs);
     if (nextDirs) {
       this.dirOrder = { ...this.dirOrder, [serverId]: nextDirs };
       write(K.dirOrder, this.dirOrder);
-      this.onEdit(serverId);
     }
     const t = this.tabOrder[serverId] ?? [];
     const haveTabs = new Set(t);
@@ -498,7 +506,6 @@ export class SidebarState {
     if (newTabs.length) {
       this.tabOrder = { ...this.tabOrder, [serverId]: [...t, ...newTabs] };
       write(K.tabOrder, this.tabOrder);
-    this.onEdit(serverId);
     }
   }
 
@@ -571,6 +578,11 @@ export class SidebarState {
       this.legacyNoProjectNames.add(serverId);
       this.saveLegacyNoProjectNames();
     }
+  }
+
+  /** Clear the legacy flag once a server upgrades and can accept `projectNames` again. */
+  clearLegacyNoProjectNames(serverId: string): void {
+    if (this.legacyNoProjectNames.delete(serverId)) this.saveLegacyNoProjectNames();
   }
 
   /** Show what the server holds for `serverId`, and keep it on this device. */

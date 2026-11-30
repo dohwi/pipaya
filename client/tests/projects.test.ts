@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, projectBlocks, reorderProjectDir, subPath, tabLead, tabLeads, type RepoMap } from "../src/lib/projects";
+import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, projectBlocks, rejoinGit, reorderProjectDir, subPath, tabLead, tabLeads, type RepoMap } from "../src/lib/projects";
 import { withoutDirKeys } from "../src/lib/sidebar.svelte";
 import type { DirBlock } from "../src/lib/nav";
 
@@ -67,11 +67,14 @@ describe("hand-made projects", () => {
 		expect(roots(projectBlocks(dirs, repos, over))).toEqual(["/w/app[/w/app,/w/app-x]", "manual:c[/w/web,/w/api]"]);
 		// Even with only one visible member, a hand-made project keeps its header instead of collapsing
 		expect(roots(projectBlocks([dir("/w/web")], repos, over))).toEqual(["manual:c[/w/web]"]);
-		// A worktree of a repository owned by a hand-made project inherits that project instead of splitting away
+		// A manual project holding a repository's main checkout inherits its linked worktrees instead of splitting away
+		const ownedByMain = { projects: [{ id: "m", name: "임시", dirs: ["/w/app", "/w/hidden"] }] };
+		expect(roots(projectBlocks([dir("/w/app", "a"), dir("/w/app-x", "x")], repos, ownedByMain))).toEqual(["manual:m[/w/app,/w/app-x]"]);
+		// Explicitly ungrouping a sibling worktree keeps it standalone while the hand-made project stays intact
+		expect(roots(projectBlocks([dir("/w/app", "a"), dir("/w/app-x", "x")], repos, { ...ownedByMain, ungrouped: ["/w/app-x"] }))).toEqual(["manual:m[/w/app]", "/w/app-x"]);
+		// Placing ONLY a linked worktree in a manual project never hijacks the main checkout or other sibling worktrees
 		const split = { projects: [{ id: "m", name: "임시", dirs: ["/w/app-x", "/w/hidden"] }] };
-		expect(roots(projectBlocks([dir("/w/app", "a"), dir("/w/app-x", "x")], repos, split))).toEqual(["manual:m[/w/app-x,/w/app]"]);
-		// Explicitly ungrouping a sibling keeps it standalone while the hand-made project stays intact
-		expect(roots(projectBlocks([dir("/w/app", "a"), dir("/w/app-x", "x")], repos, { ...split, ungrouped: ["/w/app"] }))).toEqual(["/w/app", "manual:m[/w/app-x]"]);
+		expect(roots(projectBlocks([dir("/w/app", "a"), dir("/w/app-x", "x")], repos, split))).toEqual(["/w/app", "manual:m[/w/app-x]"]);
 		// Legacy 1-dir, intra-project duplicate, or cross-project overlapping manual entries are cleaned (first valid project wins)
 		expect(cleanManualProjects([{ id: "one", name: "One", dirs: ["/w/web"] }, { id: "dup", name: "Dup", dirs: ["/w/web", "/w/web"] }])).toEqual([]);
 		expect(
@@ -252,6 +255,87 @@ describe("hand-made projects", () => {
 			"/r/y",
 			"/r/z",
 		]);
+
+		// Move Y directly BEFORE explicit main checkout A: only Y moves before A; sibling X and W stay anchored behind A
+		const movedBeforeA = reorderProjectDir(over, "p1", "/r/y", "/r/a", false, vis);
+		expect(movedBeforeA).not.toBeNull();
+		const beforeA = projectBlocks(dirs, repos, movedBeforeA!);
+		expect(beforeA[0]?.kind === "project" ? beforeA[0].dirs.map((d) => d.path) : []).toEqual([
+			"/r/y",
+			"/r/a",
+			"/r/x",
+			"/r/w",
+			"/r/z",
+		]);
+	});
+
+	test("linked worktree in a manual project never hijacks main or sibling worktrees; contested main subfolders leave worktrees in automatic git", () => {
+		const r: RepoMap = {
+			"/r/app": { root: "/r/app", top: "/r/app", branch: "main", main: true },
+			"/r/app/a": { root: "/r/app", top: "/r/app", branch: "main", main: true },
+			"/r/app/b": { root: "/r/app", top: "/r/app", branch: "main", main: true },
+			"/r/app-w1": { root: "/r/app", top: "/r/app-w1", branch: "f1", main: false },
+			"/r/app-w2": { root: "/r/app", top: "/r/app-w2", branch: "f2", main: false },
+			"/r/notes": null,
+			"/r/docs": null,
+		};
+		// Even when the linked-worktree manual project is listed FIRST, the project holding main checkout still owns future worktrees
+		const orderFlipped = {
+			projects: [
+				{ id: "pWt", name: "WT", dirs: ["/r/notes", "/r/app-w1"] },
+				{ id: "pMain", name: "Main", dirs: ["/r/docs", "/r/app"] },
+			],
+		};
+		expect(
+			roots(projectBlocks([dir("/r/notes", "n"), dir("/r/docs", "d"), dir("/r/app", "m"), dir("/r/app-w1", "1"), dir("/r/app-w2", "2")], r, orderFlipped)),
+		).toEqual(["manual:pWt[/r/notes,/r/app-w1]", "manual:pMain[/r/docs,/r/app,/r/app-w2]"]);
+
+		// Only a linked worktree is manually grouped: main + w2 remain an automatic git project
+		const wtOnly = { projects: [{ id: "pWt", name: "WT", dirs: ["/r/notes", "/r/app-w1"] }] };
+		expect(
+			roots(projectBlocks([dir("/r/notes", "n"), dir("/r/app", "m"), dir("/r/app-w1", "1"), dir("/r/app-w2", "2")], r, wtOnly)),
+		).toEqual(["manual:pWt[/r/notes,/r/app-w1]", "/r/app[/r/app,/r/app-w2]"]);
+
+		// Contested repo ownership (two manual projects each hold a subfolder of main): unassigned worktrees stay in automatic git
+		const contested = {
+			projects: [
+				{ id: "p1", name: "P1", dirs: ["/r/notes", "/r/app/a"] },
+				{ id: "p2", name: "P2", dirs: ["/r/docs", "/r/app/b"] },
+			],
+		};
+		expect(
+			roots(projectBlocks([dir("/r/notes", "n"), dir("/r/docs", "d"), dir("/r/app/a", "a"), dir("/r/app/b", "b"), dir("/r/app-w1", "1"), dir("/r/app-w2", "2")], r, contested)),
+		).toEqual(["manual:p1[/r/notes,/r/app/a]", "manual:p2[/r/docs,/r/app/b]", "/r/app[/r/app-w1,/r/app-w2]"]);
+	});
+
+	test("automatic git project uses activeDir->cwd fallback before /fs/repos arrives, and stale manual target in joinProject is a safe no-op", () => {
+		const partialRepos: RepoMap = {
+			"/r/app": { root: "/r/app", top: "/r/app", branch: "main", main: true },
+			"/r/app-w1": { root: "/r/app", top: "/r/app-w1", branch: "f1", main: false },
+			"/r/notes": null,
+		};
+		const movedToW2 = { kind: "session", id: "s2", session: { id: "s2", cwd: "/r/app", activeDir: "/r/app-w2" } } as never;
+		// Before /fs/repos answers for /r/app-w2, it still stays inside the automatic git project /r/app
+		expect(roots(projectBlocks([dir("/r/app", "s1"), { path: "/r/app-w2", tabs: [movedToW2] }], partialRepos))).toEqual([
+			"/r/app[/r/app,/r/app-w2]",
+		]);
+		// Moving from a linked worktree inside a manual project does NOT falsely flash inside that manual project before /fs/repos arrives
+		const movedFromWt = { kind: "session", id: "s3", session: { id: "s3", cwd: "/r/app-w1", activeDir: "/r/app-w2" } } as never;
+		const wtOnly = { projects: [{ id: "pWt", name: "WT", dirs: ["/r/notes", "/r/app-w1"] }] };
+		expect(roots(projectBlocks([dir("/r/notes", "n"), dir("/r/app", "s1"), dir("/r/app-w1", "w1"), { path: "/r/app-w2", tabs: [movedFromWt] }], partialRepos, wtOnly))).toEqual([
+			"manual:pWt[/r/notes,/r/app-w1]",
+			"/r/app[/r/app,/r/app-w2]",
+		]);
+
+		// Stale manual target (already dissolved elsewhere) must NEVER strip `path` from its 2-folder source project
+		const src = { projects: [{ id: "p1", name: "P1", dirs: ["/a", "/b"] }], ungrouped: ["/c"] };
+		expect(joinProject(src, "/a", { root: "manual:gone" })).toEqual(src);
+
+		// rejoinGit clears both manual membership and ungrouped marks symmetrically
+		expect(rejoinGit({ projects: [{ id: "p1", name: "P1", dirs: ["/r/notes", "/r/app-w1"] }], ungrouped: ["/r/app-w1", "/r/app"] }, ["/r/app-w1", "/r/app"])).toEqual({
+			projects: [],
+			ungrouped: [],
+		});
 	});
 });
 

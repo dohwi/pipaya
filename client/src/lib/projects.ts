@@ -44,6 +44,25 @@ export function isMainCheckout(path: string, root: string, repos: RepoMap): bool
 	return r?.main !== undefined ? r.main && path === r.top : path === root;
 }
 
+/** True when `info` belongs to the repository's main checkout (its root or a subfolder inside it), not a linked worktree. */
+export function isMainRepoFolder(info: RepoInfo | null | undefined): boolean {
+	if (!info) return false;
+	return info.main !== undefined ? info.main : info.top === info.root;
+}
+
+/**
+ * Fallback while `/fs/repos` has not answered for a newly moved worktree yet: if a session inside `d` moved here via
+ * `workdir move` (`activeDir === d.path`), return its home folder's repository root when known.
+ */
+export function homeRepoRootOfDir(d: DirBlock, repos: RepoMap): string | null {
+	for (const s of dirSessions(d)) {
+		if (typeof s.activeDir !== "string" || s.activeDir !== d.path || typeof s.cwd !== "string" || !s.cwd) continue;
+		const root = repos[s.cwd]?.root;
+		if (root) return root;
+	}
+	return null;
+}
+
 /** The `root` a hand-made project goes by (fold key, rename key): never a path, so it cannot clash with a repository root. */
 export const manualRoot = (id: string) => `manual:${id}`;
 export const isManualRoot = (root: string) => root.startsWith("manual:");
@@ -76,17 +95,20 @@ export function cleanManualProjects(projects: readonly ManualProject[]): ManualP
 function homeManualOfDir(
 	d: DirBlock,
 	manualOf: ReadonlyMap<string, ManualProject>,
-	manualByRepoRoot: ReadonlyMap<string, ManualProject>,
+	ownerOfRepo: (repoRoot: string) => ManualProject | null,
 	repos: RepoMap,
 ): { project: ManualProject; anchor: string } | null {
 	for (const s of dirSessions(d)) {
 		if (typeof s.activeDir !== "string" || s.activeDir !== d.path || typeof s.cwd !== "string" || !s.cwd) continue;
-		const direct = manualOf.get(s.cwd);
-		if (direct) return { project: direct, anchor: s.cwd };
-		const root = repos[s.cwd]?.root;
-		if (root) {
-			const inherited = manualByRepoRoot.get(root) ?? manualOf.get(root);
-			if (inherited) return { project: inherited, anchor: s.cwd };
+		const cwdInfo = repos[s.cwd];
+		if (cwdInfo) {
+			const owned = ownerOfRepo(cwdInfo.root);
+			if (owned) return { project: owned, anchor: s.cwd };
+			continue;
+		}
+		if (cwdInfo === undefined) {
+			const direct = manualOf.get(s.cwd);
+			if (direct) return { project: direct, anchor: s.cwd };
 		}
 	}
 	return null;
@@ -94,9 +116,10 @@ function homeManualOfDir(
 
 /**
  * Group `dirs` (already in sidebar order) into projects, in this order of precedence:
- *  1. a project the user made (`over.projects`, at least two stored folders): its explicit folders plus any other
- *     working tree sharing a git repository with one of its folders (unless explicitly placed elsewhere or in
- *     `over.ungrouped`). A hand-made project keeps its header even when only one of its folders is currently visible.
+ *  1. a project the user made (`over.projects`, at least two stored folders): its explicit folders plus any linked
+ *     worktree of a repository whose main checkout belongs to that project (unless explicitly placed elsewhere or in
+ *     `over.ungrouped`). Placing only a linked worktree in a manual project never hijacks the main checkout or sibling
+ *     worktrees. A hand-made project keeps its header even when only one of its folders is currently visible.
  *  2. the git repository of the folder, unless the user took the folder out (`over.ungrouped`); the main checkout leads.
  *     A repository with one folder listed is not a project.
  *  3. otherwise the folder alone.
@@ -105,14 +128,24 @@ function homeManualOfDir(
 export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}): SidebarBlock[] {
 	const cleaned = cleanManualProjects(over.projects ?? []);
 	const manualOf = new Map<string, ManualProject>();
-	const manualByRepoRoot = new Map<string, ManualProject>();
+	const manualByRepoRoot = new Map<string, ManualProject | null>();
 	for (const p of cleaned) {
 		for (const d of p.dirs) {
 			if (!manualOf.has(d)) manualOf.set(d, p);
-			const repoRoot = repos[d]?.root ?? null;
-			if (repoRoot && !manualByRepoRoot.has(repoRoot)) manualByRepoRoot.set(repoRoot, p);
+			const info = repos[d];
+			if (info && isMainRepoFolder(info)) {
+				const prev = manualByRepoRoot.get(info.root);
+				if (prev === undefined) manualByRepoRoot.set(info.root, p);
+				else if (prev && prev.id !== p.id) manualByRepoRoot.set(info.root, null);
+			}
 		}
 	}
+	const ownerOfRepo = (repoRoot: string): ManualProject | null => {
+		if (manualByRepoRoot.has(repoRoot)) return manualByRepoRoot.get(repoRoot)!;
+		// When `repos[repoRoot]` itself is not loaded yet (e.g. main checkout has no open tabs and isn't cached),
+		// an explicit path matching `repoRoot` still represents the main checkout.
+		return manualOf.get(repoRoot) ?? null;
+	};
 	const out = new Set(over.ungrouped ?? []);
 	const resolvedManual = new Map<string, { project: ManualProject; anchor: string | null } | null>();
 	const manualFor = (d: DirBlock): { project: ManualProject; anchor: string | null } | null => {
@@ -129,20 +162,26 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 		}
 		const info = repos[d.path];
 		if (info) {
-			const inherited = manualByRepoRoot.get(info.root) ?? manualOf.get(info.root) ?? null;
+			const inherited = ownerOfRepo(info.root);
 			const hit = inherited ? { project: inherited, anchor: null } : null;
 			resolvedManual.set(d.path, hit);
 			return hit;
 		}
 		if (info === undefined) {
-			const hit = homeManualOfDir(d, manualOf, manualByRepoRoot, repos);
+			const hit = homeManualOfDir(d, manualOf, ownerOfRepo, repos);
 			resolvedManual.set(d.path, hit);
 			return hit;
 		}
 		resolvedManual.set(d.path, null);
 		return null;
 	};
-	const gitRoot = (d: DirBlock) => (manualFor(d) || out.has(d.path) ? null : (repos[d.path]?.root ?? null));
+	const gitRoot = (d: DirBlock) => {
+		if (manualFor(d) || out.has(d.path)) return null;
+		const info = repos[d.path];
+		if (info) return info.root;
+		if (info === undefined) return homeRepoRootOfDir(d, repos);
+		return null;
+	};
 	const byRoot = new Map<string, DirBlock[]>();
 	for (const d of dirs) {
 		const m = manualFor(d)?.project ?? null;
@@ -162,16 +201,24 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 		if (placed.has(root)) continue;
 		placed.add(root);
 		if (m) {
+			const anchorForRoot = (rootPath: string) => {
+				// Anchor inherited worktrees to the repository's main checkout folder in `m.dirs` so moving a single
+				// linked worktree earlier in `m.dirs` never drags unrelated sibling worktrees ahead of the main checkout.
+				const mainIdx = m.dirs.findIndex((p) => p === rootPath || (repos[p]?.root === rootPath && isMainRepoFolder(repos[p])));
+				if (mainIdx >= 0) return mainIdx;
+				return m.dirs.findIndex((p) => repos[p]?.root === rootPath);
+			};
 			const sortKey = (x: DirBlock, orig: number): [number, number, number] => {
 				const direct = m.dirs.indexOf(x.path);
 				if (direct >= 0) return [direct, 0, orig];
-				const repoRoot = repos[x.path]?.root ?? null;
-				let anchorIdx = repoRoot ? m.dirs.findIndex((p) => p === repoRoot || repos[p]?.root === repoRoot) : -1;
+				const repoRoot = repos[x.path]?.root ?? homeRepoRootOfDir(x, repos);
+				let anchorIdx = repoRoot ? anchorForRoot(repoRoot) : -1;
 				if (anchorIdx < 0) {
 					const homeAnchor = resolvedManual.get(x.path)?.anchor ?? null;
 					if (homeAnchor) {
 						const homeRoot = repos[homeAnchor]?.root ?? null;
-						anchorIdx = m.dirs.findIndex((p) => p === homeAnchor || (homeRoot !== null && (p === homeRoot || repos[p]?.root === homeRoot)));
+						anchorIdx = homeRoot ? anchorForRoot(homeRoot) : m.dirs.indexOf(homeAnchor);
+						if (anchorIdx < 0) anchorIdx = m.dirs.indexOf(homeAnchor);
 					}
 				}
 				return [anchorIdx >= 0 ? anchorIdx : m.dirs.length, 1, orig];
@@ -237,9 +284,12 @@ export function joinProject(over: ProjectOverrides, path: string, target: JoinTa
 	const ungrouped0 = [...(over.ungrouped ?? [])];
 	const base = cleanManualProjects(over.projects ?? []);
 	if ("with" in target && target.with === path) return { projects: base, ungrouped: ungrouped0 };
-	if ("root" in target && isManualRoot(target.root) && !target.at) {
+	// Validate a manual destination BEFORE removing `path` from its current project so a stale/vanished target never
+	// strips `path` and dissolves a 2-folder source project as a side effect.
+	if ("root" in target && isManualRoot(target.root)) {
 		const id = target.root.slice("manual:".length);
-		if (base.some((p) => p.id === id && p.dirs.includes(path))) {
+		if (!base.some((p) => p.id === id)) return { projects: base, ungrouped: ungrouped0 };
+		if (!target.at && base.some((p) => p.id === id && p.dirs.includes(path))) {
 			return { projects: base, ungrouped: ungrouped0.filter((d) => d !== path) };
 		}
 	}
@@ -364,6 +414,15 @@ export function leaveProject(over: ProjectOverrides, path: string, inGitProject:
 	const projects = cleanManualProjects(base.map((p) => ({ ...p, dirs: p.dirs.filter((d) => d !== path) })));
 	const ungrouped = [...(over.ungrouped ?? [])];
 	if (!wasManual && inGitProject && !ungrouped.includes(path)) ungrouped.push(path);
+	return { projects, ungrouped };
+}
+
+/** Return same-repository folders `paths` to their automatic git project: clears them from manual projects and `ungrouped`. */
+export function rejoinGit(over: ProjectOverrides, paths: readonly string[]): Required<ProjectOverrides> {
+	const set = new Set(paths);
+	const base = cleanManualProjects(over.projects ?? []);
+	const projects = cleanManualProjects(base.map((p) => ({ ...p, dirs: p.dirs.filter((d) => !set.has(d)) })));
+	const ungrouped = (over.ungrouped ?? []).filter((d) => !set.has(d));
 	return { projects, ungrouped };
 }
 

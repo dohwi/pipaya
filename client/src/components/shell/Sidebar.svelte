@@ -37,7 +37,7 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
 	import { dirPaneCount, workDir, type DirBlock, type Tab } from "../../lib/nav";
-	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, projectKey, type SidebarBlock } from "../../lib/projects";
+	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, joinProject, manualRoot, projectKey, type SidebarBlock } from "../../lib/projects";
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, shortName, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
@@ -288,12 +288,15 @@
 	});
 	/* ---- reordering & merging directories by dragging their header ---- */
 	const bid = (kind: "dir" | "group" | "server", key: string) => `${kind}:${key}`;
-	function runDirDrop(n: Node, dragPath: string, drop: { id: string; place: "before" | "after" | "over" }) {
+	function runDirDrop(serverId: string, dragPath: string, drop: { id: string; place: "before" | "after" | "over" }) {
+		const n = nodes.find((item) => item.server.id === serverId);
+		if (!n) return;
 		const sid = n.server.id;
+		const rawDirOrder = (app.rawDirsByServer[sid] ?? n.dirs).map((d) => d.path);
 		const res = applyDirDrop(
 			{
 				blocks: n.blocks,
-				dirOrder: n.dirs.map((d) => d.path),
+				dirOrder: rawDirOrder,
 				repos: n.repos,
 				overrides: app.sidebar.overrides(sid),
 				labelOf: (p) => shortLabel(n, p),
@@ -306,6 +309,9 @@
 		if (res.dirOrder) app.sidebar.setDirOrder(sid, res.dirOrder);
 		if (res.overrides) app.sidebar.setOverrides(sid, res.overrides);
 		if (res.revealRoot) app.sidebar.reveal(projectKey(sid, res.revealRoot));
+		if (res.promotedFrom && res.revealRoot && app.tabProject?.serverId === sid && app.tabProject.root === res.promotedFrom) {
+			app.tabProject = { serverId: sid, root: res.revealRoot };
+		}
 	}
 	/** Find the folder or project block at `(x, y)` on `serverId`, bridging the 8px margin between expanded blocks. */
 	function blockElAt(serverId: string, x: number, y: number): { el: HTMLElement; probeY: number } | null {
@@ -326,7 +332,7 @@
 	}
 	/** `use:dirSource`: drag a directory header to reorder or merge into a project (lib/block-drag.ts), drawn through `marks`. */
 	const dirSource = blockDrag({
-		set: (drag, drop) => marks.setBlock(drag, drop),
+		set: (drag, drop, serverId) => marks.setBlock(drag, drop, serverId ?? null),
 		get: () => marks.block,
 		key: bid,
 		resolve: (o, x, y) => {
@@ -356,8 +362,7 @@
 				return;
 			}
 			if (o.kind !== "dir") return;
-			const n = nodes.find((item) => item.server.id === o.serverId);
-			if (n) runDirDrop(n, o.path, drop);
+			runDirDrop(o.serverId, o.path, drop);
 		},
 	});
 	/**
@@ -463,9 +468,14 @@
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
 			rename: path !== null ? () => dirRename.start(key, shortLabel(n, path)) : undefined,
 			copyPath: path === null ? undefined : () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
-			joinProject: path !== null && n.current ? () => pickProject(n, path) : undefined,
+			joinProject: path !== null ? () => pickProject(n, path) : undefined,
 			leaveProject: proj
-				? () => app.sidebar.setOverrides(n.server.id, leaveToStandalone(app.sidebar.overrides(n.server.id), path!, proj, n.blocks, n.repos))
+				? () => {
+						const live = nodes.find((item) => item.server.id === n.server.id);
+						const liveProj = live ? projectOf(live, path!) : null;
+						if (!live || !liveProj) return;
+						app.sidebar.setOverrides(live.server.id, leaveToStandalone(app.sidebar.overrides(live.server.id), path!, liveProj, live.blocks, live.repos));
+					}
 				: undefined,
 		});
 		trackAnchor(null);
@@ -485,28 +495,39 @@
 	 * under. A picker rather than dragging, so it works the same on touch.
 	 */
 	function pickProject(n: Node, path: string) {
+		const sid = n.server.id;
 		const own = projectOf(n, path);
 		const projects = n.blocks.filter((b) => b.kind === "project" && b !== own) as Extract<SidebarBlock, { kind: "project" }>[];
+		const visibleRoots = new Set(projects.map((b) => b.root));
+		if (own) visibleRoots.add(own.root);
+		const stored = cleanManualProjects(app.sidebar.overrides(sid).projects ?? []);
+		const hiddenProjects = stored.filter((m) => !visibleRoots.has(manualRoot(m.id)) && !m.dirs.includes(path));
 		const folders = n.dirs.filter((d) => d.path !== path && !projectOf(n, d.path));
-		const stored = cleanManualProjects(app.sidebar.overrides(n.server.id).projects ?? []);
-		const hiddenProjectOf = (p: string) => stored.find((m) => m.dirs.includes(p));
 		app.palette = {
 			title: t("'{name}'를 묶을 곳", { name: shortLabel(n, path) }),
 			empty: msg("묶을 다른 폴더가 없습니다"),
 			items: [
 				...projects.map((b) => ({ id: `p:${b.root}`, title: projectName(n, b.root), sub: t("프로젝트 · 폴더 {n}개", { n: b.dirs.length }) })),
-				...folders.map((d) => {
-					const hidden = hiddenProjectOf(d.path);
-					return {
-						id: `d:${d.path}`,
-						title: shortLabel(n, d.path),
-						sub: hidden ? t("'{name}' 프로젝트 · {path}", { name: hidden.name, path: pretty(n, d.path) }) : t("새 프로젝트 · {path}", { path: pretty(n, d.path) }),
-					};
-				}),
+				...hiddenProjects.map((m) => ({ id: `h:${m.id}`, title: m.name, sub: t("프로젝트 · 폴더 {n}개", { n: m.dirs.length }) })),
+				...folders.map((d) => ({
+					id: `d:${d.path}`,
+					title: shortLabel(n, d.path),
+					sub: t("새 프로젝트 · {path}", { path: pretty(n, d.path) }),
+				})),
 			],
 			onpick: (it) => {
-				if (it.id.startsWith("p:")) runDirDrop(n, path, { id: `project:${it.id.slice(2)}`, place: "over" });
-				else runDirDrop(n, path, { id: `dir:${it.id.slice(2)}`, place: "over" });
+				if (it.id.startsWith("p:")) {
+					runDirDrop(sid, path, { id: `project:${it.id.slice(2)}`, place: "over" });
+				} else if (it.id.startsWith("h:")) {
+					const targetId = it.id.slice(2);
+					const curOver = app.sidebar.overrides(sid);
+					if (!(curOver.projects ?? []).some((p) => p.id === targetId)) return;
+					const nextOver = joinProject(curOver, path, { root: manualRoot(targetId) });
+					app.sidebar.setOverrides(sid, nextOver);
+					app.sidebar.reveal(projectKey(sid, manualRoot(targetId)));
+				} else {
+					runDirDrop(sid, path, { id: `dir:${it.id.slice(2)}`, place: "over" });
+				}
 			},
 		};
 	}
@@ -584,11 +605,20 @@
 		shortLabel,
 	});
 	$effect(() => { void app.configTick; void app.serverExtensionsTick; void extensionUpdates.refresh(Object.fromEntries(Object.entries(app.links).map(([id, l]) => [id, l?.api]))); });
-	// Clear the project strip if its project dissolves or has no visible folders, so it never re-engages unasked later.
+	// Clear the project strip if its project dissolves, has no visible folders, or the active folder moved out of it,
+	// so it never re-engages unasked later.
 	$effect(() => {
 		const p = app.tabProject;
-		if (!p) return;
-		if (app.links[p.serverId]?.listed && !app.projectDirs(p.serverId, p.root)) app.tabProject = null;
+		if (!p || !app.links[p.serverId]?.listed) return;
+		const dirs = app.projectDirs(p.serverId, p.root);
+		if (!dirs) {
+			app.tabProject = null;
+			return;
+		}
+		if (p.serverId === app.serverId) {
+			const curPath = app.activeTab?.dir.path ?? app.workdirAbs;
+			if (curPath && !dirs.some((d) => d.path === curPath)) app.tabProject = null;
+		}
 	});
 	const problems = $derived(app.problemCount);
 	/** Scheduled tasks of the open server: the button shows for any server that has the feature, even with none (so it can be found). */

@@ -40,7 +40,7 @@
 	/** The folder whose tabs the tab bar shows */
 	/** (while the tab bar lists its whole project, the project's row is the open one instead) */
 	const cur = $derived(!app.graphOpen && n.current && d.path === (app.activeTab?.dir.path ?? app.workdirAbs) && !(inProject && app.stripDirs.length > 1));
-	const mark = $derived(sb.marks.blockMark(`dir:${d.path}`));
+	const mark = $derived(sb.marks.blockMark(`dir:${d.path}`, n.server.id));
 	const pinned = $derived(app.sidebar.isPinned(n.server.id, d.path));
 	const label = $derived(sb.shortLabel(n, d.path));
 	const parent = $derived(sb.pretty(n, d.path));

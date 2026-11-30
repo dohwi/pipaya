@@ -113,11 +113,11 @@ describe("sidebar width", () => {
 });
 
 describe("sidebar moveDir", () => {
-	test("keeps the rank of folders that are not listed while dragging", () => {
+	test("keeps hidden folders in their original slots while dragging visible ones", () => {
 		const sb = new SidebarState();
 		sb.dirOrder = { s1: ["/a", "/hidden", "/b", "/c"] };
 		sb.moveDir("s1", ["/a", "/b", "/c"], "/c", "/a", false);
-		expect(sb.dirOrder.s1).toEqual(["/c", "/a", "/b", "/hidden"]);
+		expect(sb.dirOrder.s1).toEqual(["/c", "/hidden", "/a", "/b"]);
 	});
 });
 
@@ -784,6 +784,32 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			sb.markLegacyNoProjectNames("srv-legacy");
 			expect(sb.shared("srv-legacy")?.projectNames).toBeUndefined();
 			expect(sb.projectName("srv-legacy", "/repo")).toBe("My Repo");
+
+			// Server upgrade clears the legacy flag so projectNames sync resumes
+			sb.clearLegacyNoProjectNames("srv-legacy");
+			expect(sb.shared("srv-legacy")?.projectNames).toEqual({ "/repo": "My Repo" });
+		} finally {
+			(globalThis as any).localStorage = prevStorage;
+		}
+	});
+
+	test("passive SidebarState.pin() updates local order without emitting onEdit so it never clobbers another device's manual projects", () => {
+		const prevStorage = (globalThis as any).localStorage;
+		const mem = new Map<string, string>();
+		(globalThis as any).localStorage = {
+			getItem: (k: string) => mem.get(k) ?? null,
+			setItem: (k: string, v: string) => { mem.set(k, v); },
+			removeItem: (k: string) => { mem.delete(k); },
+		};
+		try {
+			const sb = new SidebarState();
+			const edits: string[] = [];
+			sb.onEdit = (id) => edits.push(id);
+			sb.pin("srv1", ["/a", "/b"], ["t1", "t2"], { g1: "/a" });
+			expect(sb.dirOrder.srv1).toEqual(["/a", "/b"]);
+			expect(sb.tabOrder.srv1).toEqual(["t1", "t2"]);
+			expect(sb.groupDir.srv1).toEqual({ g1: "/a" });
+			expect(edits).toEqual([]);
 		} finally {
 			(globalThis as any).localStorage = prevStorage;
 		}

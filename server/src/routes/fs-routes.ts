@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -196,6 +196,16 @@ export function splitPathQuery(raw: string, root: string): { dir: string; prefix
 /** Directory browsing for the client's working-directory picker. Folders only, never file contents. */
 export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => string, confinedTo?: string): void {
 	const inBounds = (path: string) => !confinedTo || isInside(confinedTo, path);
+	const inRepoBounds = (root: string) => {
+		if (!confinedTo) return true;
+		if (isInside(confinedTo, root)) return true;
+		// `repoOf` canonicalizes `root`; when `--workspace` itself is a symlink, compare against its real path too.
+		try {
+			return isInside(realpathSync(confinedTo), root);
+		} catch {
+			return false;
+		}
+	};
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/fs/dirs", {
@@ -299,7 +309,7 @@ export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => 
 			for (const p of new Set(req.body.paths)) {
 				if (!isAbsolute(p) || !inBounds(resolve(p))) { repos[p] = null; continue; }
 				const r = repoOf(p);
-				repos[p] = r && inBounds(r.root) ? r : null;
+				repos[p] = r && inRepoBounds(r.root) ? r : null;
 			}
 			return { repos };
 		},
