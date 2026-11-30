@@ -39,12 +39,12 @@ function resolveServerInfo(
 ): { serverOwned: boolean; corrupt?: boolean; schema?: { key: string; secret?: boolean; readonly?: boolean }[] } {
 	const meta = store.readServerMeta(id);
 	const liveSchema = catalog?.serverSettingsSchema(id);
-	if (liveSchema === "corrupt") {
+	if (liveSchema === "corrupt" || meta?.corrupt) {
 		return { serverOwned: true, corrupt: true, schema: [] };
 	}
 	const schema = liveSchema ?? meta?.fields;
 	const serverOwned = schema !== undefined || Boolean(meta?.serverOwned) || Boolean(catalog?.hasServerSettingsOwner(id));
-	return { serverOwned, ...(liveSchema === undefined && meta?.corrupt ? { corrupt: true } : {}), ...(schema !== undefined ? { schema } : {}) };
+	return { serverOwned, ...(schema !== undefined ? { schema } : {}) };
 }
 
 function projectServerStored(

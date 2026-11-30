@@ -154,7 +154,7 @@ describe("extension & device security boundaries", () => {
 			workspaceRoot: join(dir, "ws"),
 			logLevel: "silent",
 		};
-		app = await buildApp(cfg, { strictResponses: true, extensionDirs: [extsDir], home: dir });
+		app = await buildApp(cfg, { strictResponses: true, extensionDirs: [join(dir, "extensions"), extsDir], home: dir });
 
 		// Pair a secondary device token via /pairing + /pairing/redeem
 		const codeRes = await req("POST", "/pairing");
@@ -365,20 +365,35 @@ describe("extension & device security boundaries", () => {
 		expect(removeInstalled("removed-srv", join(dir, "extensions"), true)).toBe(true);
 		expect((await req("PUT", "/extensions/removed-srv/settings", { body: { settings: { url: "https://x.test" } } })).status).toBe(409);
 
-		// A server extension with a corrupt `package.json` / `pipaya` that falls back to `index.js` on reload + `keepSettings` removal STILL fails closed (admin GET `{}` and PUT 409)
-		const brokenPkgDir = join(extsDir, "broken-pkg-srv");
-		const brokenSettingsDir = join(dir, "extensions", "broken-pkg-srv");
+		// Case A: Same-folder server extension (`<dataDir>/extensions/broken-pkg-srv`) with corrupt `package.json` / `pipaya` falling back to `index.js` on reload + `keepSettings` removal fails closed
+		const brokenPkgDir = join(dir, "extensions", "broken-pkg-srv");
 		mkdirSync(brokenPkgDir, { recursive: true });
-		mkdirSync(brokenSettingsDir, { recursive: true });
 		writeFileSync(join(brokenPkgDir, "package.json"), JSON.stringify({ name: "broken-pkg-srv", pipaya: "not-an-object" }));
 		writeFileSync(join(brokenPkgDir, "index.js"), "export default () => {};");
-		writeFileSync(join(brokenSettingsDir, "settings.json"), JSON.stringify({ tok: "must-stay-hidden" }));
+		writeFileSync(join(brokenPkgDir, "settings.json"), JSON.stringify({ tok: "must-stay-hidden" }));
 		expect((await req("POST", "/server-extensions/reload", { body: {} })).status).toBe(200);
-		expect(removeInstalled("broken-pkg-srv", extsDir, true)).toBe(true);
+		expect(removeInstalled("broken-pkg-srv", join(dir, "extensions"), true)).toBe(true);
+		expect((await req("POST", "/server-extensions/reload", { body: {} })).status).toBe(200);
 		const brokenGet = await req("GET", "/extensions/broken-pkg-srv/settings");
 		expect(brokenGet.status).toBe(200);
 		expect(brokenGet.json.value).toEqual({});
+		expect((await req("GET", "/extensions/broken-pkg-srv/settings", { token: deviceToken })).status).toBe(403);
 		expect((await req("PUT", "/extensions/broken-pkg-srv/settings", { body: { settings: { tok: "x" } } })).status).toBe(409);
+
+		// Case B: Same-folder server extension with VALID `package.json` AND CORRUPT `settings.server.json` ALSO preserves `corrupt` across `removeInstalled(..., true)`
+		const bothDir = join(dir, "extensions", "corrupt-meta-srv");
+		mkdirSync(bothDir, { recursive: true });
+		writeFileSync(
+			join(bothDir, "package.json"),
+			JSON.stringify({ name: "corrupt-meta-srv", version: "1.0.0", pipaya: { settings: [{ key: "url", type: "string", label: "URL" }] } }),
+		);
+		writeFileSync(join(bothDir, "index.js"), "export default () => {};");
+		writeFileSync(join(bothDir, "settings.json"), JSON.stringify({ url: "https://srv.test", secretBeforeSchemaEdit: "keep-closed" }));
+		writeFileSync(join(bothDir, "settings.server.json"), "{corrupt-meta");
+		expect(removeInstalled("corrupt-meta-srv", join(dir, "extensions"), true)).toBe(true);
+		expect((await req("GET", "/extensions/corrupt-meta-srv/settings")).json.value).toEqual({});
+		expect((await req("GET", "/extensions/corrupt-meta-srv/settings", { token: deviceToken })).status).toBe(403);
+		expect((await req("PUT", "/extensions/corrupt-meta-srv/settings", { body: { settings: { url: "https://x.test" } } })).status).toBe(409);
 	});
 
 	test("server extension methods, panel events, and `{ as: caller }` preserve caller identity and enforce boundaries", async () => {

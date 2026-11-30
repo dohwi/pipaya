@@ -586,11 +586,11 @@ export class ExtensionHost {
 			Object.assign(ext, meta);
 			this.loaded.push(ext);
 			try {
-				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta) {
+				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta && !this.opts.settings.readServerMeta?.(ext.settingsId)?.corrupt) {
 					const schema = this.serverSettingsSchema(ext.settingsId);
 					if (schema !== undefined) {
 						this.opts.settings.writeServerMeta(ext.settingsId, schema);
-					} else if (this.opts.settings.get(ext.settingsId) !== undefined && !this.opts.settings.readServerMeta?.(ext.settingsId)?.corrupt) {
+					} else if (this.opts.settings.get(ext.settingsId) !== undefined) {
 						this.opts.settings.writeServerMeta(ext.settingsId);
 					}
 				}
@@ -705,9 +705,8 @@ export class ExtensionHost {
 					get: () => store().get(id) ?? {},
 					set: (value) => {
 						const s = store();
-						const schema = this.serverSettingsSchema(id);
-						if (schema !== undefined || !s.readServerMeta?.(id)?.corrupt) {
-							s.writeServerMeta?.(id, schema);
+						if (!s.readServerMeta?.(id)?.corrupt) {
+							s.writeServerMeta?.(id, this.serverSettingsSchema(id));
 						}
 						const saved = s.save(id, value, undefined, undefined, { by: "extension" });
 						if (saved.applied) this.opts.bus.publish(null, "extension_settings_updated", { id, action: "saved", updatedAt: saved.updatedAt });

@@ -93,12 +93,10 @@ export function removeInstalled(id: string, extensionsDir: string, keepSettings:
 			const pkgBuf = readPlainIfSafe(pkgPath, 256_000);
 			const hadDirCode = hadPkgOnDisk || ["index.ts", "index.js", "index.mjs"].some((f) => existsSync(join(dir, f)));
 			const derived = pkgBuf ? deriveMetaFromPackageJson(pkgBuf.toString("utf8")) : hadPkgOnDisk ? "corrupt" : undefined;
-			if (derived === "corrupt") {
+			if (derived === "corrupt" || parsedMeta?.corrupt) {
 				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, corrupt: true }), "utf8");
 			} else if (derived) {
 				keptMeta = derived;
-			} else if (parsedMeta?.corrupt) {
-				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, corrupt: true }), "utf8");
 			} else if (parsedMeta && rawMetaBuf) {
 				keptMeta = rawMetaBuf;
 			} else if (hadDirCode || hadSiblingCode) {
