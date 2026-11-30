@@ -8,7 +8,7 @@ export const MAX_CATALOG_BYTES = 512 * 1024;
 
 export type MarketSource =
   | { type: "path"; path: string }
-  | { type: "url"; url: string; sha256?: string }
+  | { type: "url"; url: string; sha256?: string; invalidSha256?: boolean }
   /** A server extension: a GitHub repository, or the folder `dir` of one, pinned to the commit its tag pointed at. */
   | { type: "git"; repo: string; dir?: string; ref: string; commit: string };
 export type MarketEntry = {
@@ -57,20 +57,19 @@ export function parseCatalog(input: unknown): MarketCatalog {
     if (e.kind !== "server" && e.kind !== "client") continue;
     const s = e.source as Record<string, unknown> | undefined;
     let source: MarketSource | undefined;
-    let badSha = false;
     if (s?.type === "path" && str(s.path, 200)) source = { type: "path", path: s.path as string };
     else if (s?.type === "git" && typeof s.repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(s.repo) && typeof s.ref === "string" && /^\w[\w./-]*$/.test(s.ref) && typeof s.commit === "string" && /^[0-9a-f]{40}$/i.test(s.commit) && (s.dir === undefined || (typeof s.dir === "string" && /^(?!.*(^|\/)\.\.?(\/|$))[\w.-]+(\/[\w.-]+)*$/.test(s.dir)))) {
       source = { type: "git", repo: s.repo, ...(typeof s.dir === "string" ? { dir: s.dir } : {}), ref: s.ref, commit: s.commit.toLowerCase() };
     } else if (s?.type === "url" && typeof s.url === "string" && safeUrl(s.url)) {
       const sha = typeof s.sha256 === "string" && /^[0-9a-f]{64}$/i.test(s.sha256) ? s.sha256.toLowerCase() : undefined;
-      if (s.sha256 !== undefined && !sha) badSha = true;
-      source = { type: "url", url: s.url, ...(sha ? { sha256: sha } : {}) };
+      const invalidSha256 = s.sha256 !== undefined && !sha;
+      source = { type: "url", url: s.url, ...(sha ? { sha256: sha } : {}), ...(invalidSha256 ? { invalidSha256: true } : {}) };
     }
     if (!source) continue;
     seen.add(id);
     const dr = e.descriptions && typeof e.descriptions === "object" && !Array.isArray(e.descriptions) ? Object.entries(e.descriptions as Record<string, unknown>) : [];
     const descriptions = Object.fromEntries(dr.filter(([k, v]) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$/.test(k) && typeof v === "string" && v.length > 0).slice(0, 20).map(([k, v]) => [k, (v as string).slice(0, 500)]));
-    const entryObj: MarketEntry = {
+    extensions.push({
       id, kind: e.kind, name: ename, version, source,
       description: typeof e.description === "string" ? e.description.slice(0, 500) : "",
       ...(Object.keys(descriptions).length ? { descriptions } : {}),
@@ -78,9 +77,7 @@ export function parseCatalog(input: unknown): MarketCatalog {
       ...(str(e.license, 40) ? { license: str(e.license, 40) } : {}),
       ...(typeof e.homepage === "string" && safeUrl(e.homepage) ? { homepage: e.homepage } : {}),
       ...(e.kind === "server" && typeof e.companion === "string" && e.companion.length <= 80 && ID.test(e.companion) ? { companion: e.companion } : {}),
-    };
-    if (badSha) invalidSourceEntries.add(entryObj);
-    extensions.push(entryObj);
+    });
   }
   return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions };
 }
@@ -128,12 +125,10 @@ export async function fetchCatalog(url: string, signal?: AbortSignal): Promise<M
   return parseCatalog(JSON.parse(new TextDecoder().decode(buf)));
 }
 
-const invalidSourceEntries = new WeakSet<object>();
-
 /** Download a client extension, check its hash when the catalog gives one, and validate it as a package. */
 export async function fetchPackage(entry: MarketEntry, signal?: AbortSignal): Promise<ExtensionPackage> {
   if (entry.kind !== "client" || entry.source.type !== "url") throw new LocalizedError(t("이 확장은 앱에서 설치할 수 없습니다."));
-  if (invalidSourceEntries.has(entry)) throw new LocalizedError(t("패키지가 카탈로그의 해시와 다릅니다. 설치하지 않았습니다."));
+  if (entry.source.invalidSha256) throw new LocalizedError(t("패키지가 카탈로그의 해시와 다릅니다. 설치하지 않았습니다."));
   const res = await fetch(entry.source.url, { signal, cache: "no-cache", credentials: "omit", referrerPolicy: "no-referrer" });
   const buf = await readLimited(res, MAX_PACKAGE_BYTES);
   if (entry.source.sha256 && (await sha256Hex(buf)) !== entry.source.sha256) throw new LocalizedError(t("패키지가 카탈로그의 해시와 다릅니다. 설치하지 않았습니다."));

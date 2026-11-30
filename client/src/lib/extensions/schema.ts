@@ -287,6 +287,7 @@ function settingField(value: unknown, path: string, keys: Map<string, SettingFie
 	const secret = optionalFlag(source, "secret", path);
 	if (secret !== undefined) { if (type !== "string") fail(`${path}.secret`, "secret requires a string"); field.secret = secret; }
 	if (secret && Object.hasOwn(source, "default")) fail(`${path}.default`, "secret fields must not contain defaults");
+	if (key === "httpToken" && secret !== true) fail(`${path}.secret`, "httpToken must have secret: true");
 	if (key === "httpOrigin") {
 		if (Object.hasOwn(source, "default")) fail(`${path}.default`, "httpOrigin must be entered explicitly by the user (no default)");
 		if (Object.hasOwn(source, "when")) fail(`${path}.when`, "httpOrigin must not be conditionally hidden");

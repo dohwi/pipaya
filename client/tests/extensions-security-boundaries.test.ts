@@ -11,6 +11,8 @@ import type { ExtensionHost as ExtensionHostType, HostAdapter } from "../src/lib
 import { parsePackage } from "../src/lib/extensions/schema";
 import { ServerExtensionStore } from "../src/lib/extensions/server-store";
 import { hasBackup, saveBackup } from "../src/lib/extensions/configuration";
+import { compileHeaderPattern } from "../src/lib/extensions/linear-regex";
+import { adoptServerValue } from "../src/lib/extensions/settings-store";
 import { EXT_STORAGE_KEYS } from "../src/lib/extensions/storage";
 import { fetchPackage, parseCatalog } from "../src/lib/extensions/marketplace";
 import { hasExternalCssResource, inlineAssets } from "../src/lib/extensions/style";
@@ -526,12 +528,45 @@ describe("in-app UI update consent & multi-server isolation", () => {
 		const migRt = runtimes().at(-1)!;
 		expect(await migRt.callbacks.request("storage.get", ["k"])).toBeNull();
 
-		// Marketplace entry with malformed sha256 is refused on fetchPackage instead of installing unverified
+		// Marketplace entry with malformed sha256 is refused on fetchPackage (even when wrapped in a Svelte $state-like Proxy)
 		const badCat = parseCatalog({
 			name: "m",
 			extensions: [{ id: "bad-sha", kind: "client", name: "BadSha", version: "1.0.0", source: { type: "url", url: "https://x.dev/a.json", sha256: "zz" } }],
 		});
-		await expect(fetchPackage(badCat.extensions[0]!)).rejects.toThrow();
+		const proxiedEntry = new Proxy(badCat.extensions[0]!, {});
+		await expect(fetchPackage(proxiedEntry)).rejects.toThrow();
+
+		// httpToken must be declared with secret: true (never device-only non-secret), and adoptServerValue drops local httpToken when httpOrigin changes
+		expect(() =>
+			parsePackage({
+				manifest: {
+					id: "tok-device",
+					name: "TokDev",
+					version: "1.0.0",
+					sdkVersion: 1,
+					permissions: ["http-write"],
+					settings: [
+						{ key: "httpOrigin", type: "string", label: "Origin", format: "origin" },
+						{ key: "httpToken", type: "string", label: "Token", device: true },
+					],
+				},
+				code: "export default () => {};",
+			}),
+		).toThrow(/httpToken/);
+		const adopted = adoptServerValue(
+			[{ key: "httpOrigin", type: "string", label: "Origin", format: "origin" }, { key: "note", type: "string", label: "Note", device: true }],
+			{ httpOrigin: "https://new-origin.test" },
+			{ httpOrigin: "https://old-origin.test", httpToken: "stale-local-token", note: "kept-note" },
+		);
+		expect(adopted.next.httpToken).toBeUndefined();
+		expect(adopted.next.note).toBe("kept-note");
+
+		// Linear-time PikeVM header matcher handles nested/ambiguous quantifiers without exponential backtracking
+		const evilHeader = compileHeaderPattern("^((a+)+)+$");
+		const t0 = performance.now();
+		expect(evilHeader(`${"a".repeat(500)}!`)).toBeNull();
+		expect(performance.now() - t0).toBeLessThan(100);
+		expect(evilHeader("aaaa")).toBe("aaaa");
 		expect(() =>
 			parsePackage({
 				manifest: { id: "bad-css", name: "Bad", version: "1.0.0", sdkVersion: 1, permissions: ["ui-style"] },

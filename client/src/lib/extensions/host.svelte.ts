@@ -1,4 +1,5 @@
 import { HttpReader, httpOrigin, httpPath } from "./http";
+import { compileHeaderPattern } from "./linear-regex";
 import { addLocalPack, LocalizedError, msg, removeLocalPacks, t } from "../i18n";
 import { parseNotification, parseNotificationRule, type NotificationSpec, type NotificationResult, type NotificationRule, type NotificationStatus } from "../notification-contract";
 import {
@@ -128,8 +129,8 @@ export interface ComposerFilter { owner: string; run(text: string): Promise<stri
 export interface SessionLabel { text: string; title?: string }
 /** One `@` completion an extension offers in the composer; `insert` is what lands in the text and what is highlighted. */
 export interface MentionItem { insert: string; desc: string; group: string; keywords: string; except: string }
-/** How a user message carries a header line: the first line matches `first` and group 1 is the header text. */
-export interface HeaderRule { owner: string; first: RegExp }
+/** How a user message carries a header line: the first line matches `match` and group 1 is the header text. */
+export interface HeaderRule { owner: string; match: (line: string) => string | null }
 export interface ToolRenderer { owner: string; toolName: string; render(input: ToolRenderInput): Promise<UINode | null> }
 export type ExtensionDialogRequest = { owner: string; ownerName: string } & (
   | { kind: "confirm"; title: string; message?: string; confirmLabel?: string }
@@ -1740,11 +1741,9 @@ export class ExtensionHost {
       case "messages.setHeader": {
         this.require(id, "messages");
         const source = string(args[0], 200);
-        // Reject backreferences, lookarounds, and quantified groups (`(...)+`, `(...)*`, `(...)?`, `(...){...}`) so matching stays linear on the UI thread.
-        if (/\\[1-9]|\(\?[=!<]|\((?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{)/.test(source)) throw new LocalizedError(t("잘못된 패턴"));
-        let first: RegExp;
-        try { first = new RegExp(source); } catch { throw new LocalizedError(t("잘못된 패턴")); }
-        this.headerRules = [...this.headerRules.filter(x => x.owner !== id), { owner: id, first }]; return;
+        let match: (line: string) => string | null;
+        try { match = compileHeaderPattern(source); } catch { throw new LocalizedError(t("잘못된 패턴")); }
+        this.headerRules = [...this.headerRules.filter(x => x.owner !== id), { owner: id, match }]; return;
       }
       case "messages.clearHeader": this.require(id, "messages"); this.headerRules = this.headerRules.filter(x => x.owner !== id); return;
       case "composerFilter.clear": this.require(id, "composer-filter"); this.composerFilters.delete(id); return;
@@ -1959,8 +1958,8 @@ export class ExtensionHost {
     const first = (nl < 0 ? text : text.slice(0, nl)).slice(0, 500);
     for (const rule of this.headerRules) {
       if (!this.activeOwner(rule.owner)) continue;
-      const m = rule.first.exec(first);
-      if (m?.[1]) return { from: m[1].trim(), body: nl < 0 ? "" : text.slice(nl + 1) };
+      const g1 = rule.match(first);
+      if (g1) return { from: g1.trim(), body: nl < 0 ? "" : text.slice(nl + 1) };
     }
     return null;
   }

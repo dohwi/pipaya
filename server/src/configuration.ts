@@ -271,7 +271,10 @@ export class Configuration {
 	) {
 		this.images = new ModelIcons(db);
 		this.catalog = createOpenRouterCatalog(cfg.dataDir);
-		for (const p of this.list()) this.registry.models.setProvider(this.buildProvider(p));
+		for (const p of this.list()) {
+			this.registry.models.setProvider(this.buildProvider(p));
+			void this.ensureCustomPin(p.id, httpOriginOf(p.baseUrl)).catch(() => {});
+		}
 		registry.serviceTiers = id => this.catalog.serviceTiers(id);
 		registry.defaultSelection = () => this.effectiveDefaults();
 		registry.isImageModel = (provider, id) => this.get(provider)?.models.some((m) => m.id === id && m.imageGeneration === true) ?? false;
@@ -433,18 +436,36 @@ export class Configuration {
 		return this.knownProviderOrigin(id);
 	}
 
+	private async ensureCustomPin(
+		id: string,
+		savedOrigin: string | null,
+	): Promise<(import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined> {
+		const cur = (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+		if (!cur || cur.type !== "api_key" || cur.origin) return cur;
+		if (!savedOrigin || !cur.key) {
+			await this.credentials.delete(id);
+			return undefined;
+		}
+		await this.credentials.modify(id, async (existing) => {
+			const e = existing as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+			if (e?.type !== "api_key" || !e.key || e.origin) return existing;
+			return { ...e, origin: savedOrigin } as import("@earendil-works/pi-ai").Credential;
+		});
+		return (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+	}
+
 	private credentialMatchesOrigin(
 		cred: (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined,
 		expectedOrigin: string | null,
-	): cred is { type: "api_key"; key: string; origin?: string } {
+	): cred is { type: "api_key"; key: string; origin: string } {
 		if (!cred || cred.type !== "api_key" || typeof cred.key !== "string" || !cred.key) return false;
-		if (cred.origin) return Boolean(expectedOrigin && cred.origin === expectedOrigin);
-		return true;
+		return Boolean(cred.origin && expectedOrigin && cred.origin === expectedOrigin);
 	}
 
 	async describe(p: CustomProvider) {
-		const c = (await this.credentials.read(p.id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
-		const validKey = this.credentialMatchesOrigin(c, httpOriginOf(p.baseUrl));
+		const expectedOrigin = httpOriginOf(p.baseUrl);
+		const c = await this.ensureCustomPin(p.id, expectedOrigin);
+		const validKey = this.credentialMatchesOrigin(c, expectedOrigin);
 		const authOk = c?.type === "api_key" ? validKey || !p.authRequired : Boolean(await this.registry.models.checkAuth(p.id));
 		const models = p.models.map((m) => ({ ...m, thinkingSource: this.thinkingSource(p.id, m), ...(this.isUnavailable(p.id, m.id) ? { unavailable: true } : {}) }));
 		return { ...p, models, configured: authOk, hasStoredKey: validKey };
@@ -497,6 +518,7 @@ export class Configuration {
 		if (off) throw conflict("cannot disable the default model; change defaults first");
 		const previousOrigin = this.knownProviderOrigin(id);
 		const runtime = this.buildProvider(p); // build before writing so invalid configs never persist
+		await this.ensureCustomPin(id, previousOrigin);
 		// Changing a provider's origin (or shadowing a built-in provider with a different origin) must never forward the old API key to the new host.
 		if (previousOrigin !== url.origin && (await this.credentials.read(id)) !== undefined) {
 			await this.credentials.delete(id);
@@ -516,7 +538,7 @@ export class Configuration {
 		const targetOrigin = httpOriginOf(input.baseUrl);
 		const storedOrigin = input.providerId ? this.knownProviderOrigin(input.providerId) : null;
 		const canReuseStoredKey = Boolean(input.providerId && !input.apiKey?.trim() && targetOrigin && storedOrigin && targetOrigin === storedOrigin);
-		const key = canReuseStoredKey ? ((await this.credentials.read(input.providerId!)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined) : undefined;
+		const key = canReuseStoredKey ? await this.ensureCustomPin(input.providerId!, storedOrigin) : undefined;
 		const apiKey = input.apiKey?.trim() || (this.credentialMatchesOrigin(key, targetOrigin) ? key.key : undefined);
 		return { models: await fetchUpstreamModels(input.baseUrl, input.api, apiKey) };
 	}
@@ -691,9 +713,15 @@ export class Configuration {
 			auth: { apiKey: {
 				name: `${p.name} API key`,
 				resolve: async ({ credential }) => {
-					const pinned = credential as (typeof credential & { origin?: string }) | undefined;
 					const runtimeOrigin = httpOriginOf(p.baseUrl);
-					const usableKey = pinned?.key && (!pinned.origin || (Boolean(runtimeOrigin) && pinned.origin === runtimeOrigin)) ? pinned.key : undefined;
+					let pinned = credential as (typeof credential & { origin?: string }) | undefined;
+					if (pinned && !pinned.origin) {
+						const savedOrigin = httpOriginOf(this.get(p.id)?.baseUrl);
+						if (savedOrigin && savedOrigin === runtimeOrigin) {
+							pinned = (await this.ensureCustomPin(p.id, savedOrigin)) as typeof pinned;
+						}
+					}
+					const usableKey = pinned?.key && pinned.origin && runtimeOrigin && pinned.origin === runtimeOrigin ? pinned.key : undefined;
 					if (p.authRequired && !usableKey) return undefined;
 					// OpenAI SDK needs a nonempty apiKey even on keyless local endpoints.
 					return { auth: { apiKey: usableKey ?? "keyless-local" } };

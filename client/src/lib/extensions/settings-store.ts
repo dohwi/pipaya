@@ -53,6 +53,9 @@ export function adoptServerValue(
 		const c = validOrigin(current.httpOrigin);
 		return Boolean(s && c && s === c);
 	})();
+	if (!sameValidOrigin && !Object.hasOwn(stored, "httpToken")) {
+		delete next.httpToken;
+	}
 	for (const field of fields ?? []) {
 		const value = current[field.key];
 		if (!wasDeviceOnly(field) || Object.hasOwn(stored, field.key) || value === undefined || value === "") continue;
