@@ -78,7 +78,7 @@ export class OwnPageUis {
 		this.runs.set(key, run);
 		try {
 			const sources = await api.serverExtensionUi(name);
-			if (this.runs.get(key) !== run) return;
+			if (this.runs.get(key) !== run || this.env.safeMode()) return;
 			const fp = ownUiFingerprint(sources);
 			this.seen.set(key, { serverId, name, id, sources, fp });
 			const names = Object.keys(sources.components ?? {});
@@ -94,11 +94,17 @@ export class OwnPageUis {
 		}
 	}
 
+	/** Fingerprint of the sources currently waiting for consent on `(serverId, name)`, if any. */
+	seenFingerprint(serverId: string, name: string): string | undefined {
+		return this.seen.get(ownUiKey(serverId, name))?.fp;
+	}
+
 	/** The user said yes to what `ensure` last fetched for this page. */
-	async allow(serverId: string, name: string, id: string): Promise<void> {
+	async allow(serverId: string, name: string, id: string, expectedFp?: string): Promise<void> {
 		const key = ownUiKey(serverId, name);
 		const seen = this.seen.get(key);
 		if (!seen || this.env.safeMode()) return;
+		if (expectedFp !== undefined && seen.fp !== expectedFp) return;
 		this.consent = { ...this.consent, [key]: seen.fp };
 		writeOwnUiConsent(this.env.storage, this.consent);
 		const run = (this.runs.get(key) ?? 0) + 1;
@@ -133,7 +139,7 @@ export class OwnPageUis {
 		try {
 			const pkg = ownUiPackage(id, name, sources);
 			const { load } = await (this.env.loader ?? defaultLoader)();
-			if (this.runs.get(key) !== run) return;
+			if (this.runs.get(key) !== run || this.env.safeMode()) return;
 			const components = load(pkg, () => this.settings[key] ?? {});
 			const mounts = (pkg.mounts ?? []).map((m, i) => ({ key: `${key}:${i}`, order: m.order ?? 0, component: components[m.component]! })).sort((a, b) => a.order - b.order).map(({ key: k, component }) => ({ key: k, component }));
 			const wanted = pkg.replaces?.[OWN_PAGE_PART];
@@ -141,6 +147,15 @@ export class OwnPageUis {
 		} catch (cause) {
 			if (this.runs.get(key) === run) this.put(key, { status: "error", message: cause instanceof Error ? cause.message.slice(0, 300) : String(cause) });
 		}
+	}
+
+	/** Stop any already-mounted or in-flight server-extension Svelte UIs immediately when safe mode turns on. */
+	stopAll(): void {
+		const keys = new Set([...Object.keys(untrack(() => this.states)), ...this.runs.keys()]);
+		for (const key of keys) {
+			this.runs.set(key, (this.runs.get(key) ?? 0) + 1);
+		}
+		this.states = {};
 	}
 }
 

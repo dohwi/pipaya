@@ -126,14 +126,24 @@ mod local_server {
     /// Address the app itself uses to reach the server (a wildcard bind is reached via loopback).
     fn connect_host(bind: &str) -> String {
         match bind.parse::<std::net::IpAddr>() {
-            Ok(ip) if ip.is_unspecified() => "127.0.0.1".into(),
+            Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1".into(),
+            Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "::1".into(),
             _ => bind.to_string(),
         }
     }
 
-    fn pick_port(host: &str, saved: &Bind) -> u16 {
+    fn format_host_port(host: &str, port: u16) -> String {
+        if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+
+    fn pick_port(host: &str, saved: &Bind) -> Result<u16, String> {
         // An explicit port (setting, else `PIPAYA_APP_PORT`) is tried first; otherwise prefer a
-        // stable port so the saved address keeps working across launches.
+        // stable port so the saved address keeps working across launches. Every accepted host must
+        // actually be bindable on a local interface of this machine (never a remote IP).
         let forced = Some(saved.port)
             .filter(|p| *p != 0)
             .or_else(|| std::env::var("PIPAYA_APP_PORT").ok().and_then(|p| p.trim().parse::<u16>().ok()));
@@ -143,11 +153,11 @@ mod local_server {
         for p in candidates {
             if let Ok(l) = TcpListener::bind((host, p)) {
                 if let Ok(a) = l.local_addr() {
-                    return a.port();
+                    return Ok(a.port());
                 }
             }
         }
-        8788
+        Err(format!("cannot bind local address: {host}"))
     }
 
     pub fn stop(state: &State) {
@@ -179,7 +189,7 @@ mod local_server {
         let saved = read_bind(app);
         let host = bind_host(&saved);
         let reach = connect_host(&host);
-        let port = pick_port(&host, &saved);
+        let port = pick_port(&host, &saved)?;
         let mut cmd = Command::new(&bin);
         cmd.env("PIPAYA_HOST", &host)
             .env("PIPAYA_PORT", port.to_string())
@@ -203,18 +213,26 @@ mod local_server {
         let child = cmd.spawn().map_err(|e| e.to_string())?;
         *lock(&state.child) = Some(child);
 
-        let addr: SocketAddr = format!("{reach}:{port}")
+        let host_port = format_host_port(&reach, port);
+        let addr: SocketAddr = host_port
             .parse()
-            .unwrap_or_else(|_| ([127, 0, 0, 1], port).into());
+            .map_err(|_| format!("invalid local socket address: {host_port}"))?;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
-                break;
-            }
             if let Some(c) = lock(&state.child).as_mut() {
                 if let Ok(Some(status)) = c.try_wait() {
                     return Err(format!("server exited early: {status}"));
                 }
+            }
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+                // Re-check child is still alive so a pre-existing listener is not mistaken for an exited child.
+                let exited = lock(&state.child)
+                    .as_mut()
+                    .and_then(|c| c.try_wait().ok().flatten());
+                if let Some(status) = exited {
+                    return Err(format!("server exited early: {status}"));
+                }
+                break;
             }
             if Instant::now() > deadline {
                 stop(state);
@@ -226,7 +244,7 @@ mod local_server {
         std::fs::File::open(data.join("token"))
             .and_then(|mut f| f.read_to_string(&mut token))
             .map_err(|e| e.to_string())?;
-        let info = Info { base_url: format!("http://{reach}:{port}"), token: token.trim().to_string() };
+        let info = Info { base_url: format!("http://{host_port}"), token: token.trim().to_string() };
         *lock(&state.info) = Some(info.clone());
         Ok(info)
     }

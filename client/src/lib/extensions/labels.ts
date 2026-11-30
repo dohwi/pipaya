@@ -1,4 +1,4 @@
-import { msg } from "../i18n";
+import { msg, protectI18nKeys } from "../i18n";
 import type { ExtensionPackage, Permission } from "./schema";
 
 /** What an extension package brings, as labels for its card (Korean source strings, translated where shown). */
@@ -36,8 +36,22 @@ export const permissionLabels: Record<Permission, string> = {
 		workspace: msg("화면 배치: 사이드바를 열고 닫거나 너비를 바꾸고, 탭을 열고 순서를 바꾸고, 설정·대화상자를 열고, 앱 기본 명령(/new, /compact 등)을 실행합니다."),
 		network: msg("인터넷 접근: 확장 코드가 인터넷의 http(s) 주소 어디로든 요청을 보내고 응답을 읽습니다. 확장이 받은 데이터를 외부로 보낼 수 있습니다. 앱의 쿠키와 서버 토큰은 함께 보내지 않습니다. 이 컴퓨터·LAN·Tailscale 주소는 따로 허용해야 합니다."),
 		"network-local": msg("내부망 접근(주의): 이 컴퓨터(localhost), 같은 LAN, Tailscale 안의 기기와 서비스(공유기 관리 화면, NAS, 로컬 모델 서버 등)에 요청을 보내고 응답을 읽습니다. 인터넷 접근(network) 권한과 함께 써야 합니다."),
-		"server-api": msg("서버 API 전체 사용(고위험): 연결된 pipaya 서버의 API를 사용자 권한으로 호출합니다. 대화 기록 읽기, 대화 생성·삭제, 설정·모델·확장 변경 등 앱이 할 수 있는 일을 모두 할 수 있습니다. 토큰 자체는 확장에 주지 않습니다."),
+		"server-api": msg("서버 API 전체 사용(고위험): 연결된 pipaya 서버의 API를 사용자 권한으로 호출합니다. 대화 기록 읽기, 대화 생성·삭제, 에이전트 실행 등 사실상 앱의 전체 권한을 행사할 수 있습니다(토큰·자격증명·터미널·다른 확장 설정 등 일부 관리 경로는 추가 방어로 차단되며, 토큰 자체는 확장에 주지 않습니다)."),
 		"open-url": msg("링크 열기: http(s)·mailto 주소를 시스템 브라우저나 새 탭으로 엽니다."),
 		clipboard: msg("클립보드 쓰기: 확장이 정한 텍스트를 클립보드에 복사합니다."),
 		http: msg("HTTP 읽기: extension이 설정한 서버 주소로 GET 요청을 보내 JSON을 읽습니다 (자격 증명 미전송)."),
 	};
+
+protectI18nKeys([
+	...Object.values(permissionLabels),
+	msg("격리 없이 앱 안에서 직접 실행되어 대화와 서버 토큰을 포함한 모든 데이터에 접근합니다. 신뢰하는 패키지만 켜세요."),
+	msg("격리된 환경에서 실행되지만 서버 API를 사용자 권한으로 호출해 대화를 읽고 설정을 바꿀 수 있습니다. 신뢰하는 패키지만 켜세요."),
+	msg("격리된 환경에서 실행되지만 안전과 자원 사용은 보장되지 않습니다. 신뢰하는 패키지만 켜세요."),
+	msg("격리 없이 앱 안에서 직접 실행되어 대화와 서버 토큰을 포함한 모든 데이터에 접근합니다. 신뢰하는 확장만 허용하세요."),
+	msg("이 확장이 화면 코드를 바꿨습니다."),
+	msg("이 확장은 자기 설정 화면을 직접 그리는 코드를 가지고 있습니다."),
+	msg("이 기기에서 허용"),
+	msg("이 기기에서 아직 승인하지 않은 확장입니다. 권한을 확인한 뒤 직접 켜 주세요"),
+	msg("다른 기기에서 켠 확장입니다. 이 기기에서 실행하려면 권한을 확인한 뒤 직접 켜 주세요."),
+	msg("새 버전으로 업데이트되었습니다. 변경된 내용이나 권한을 확인한 뒤 이 기기에서 다시 켜 주세요."),
+]);

@@ -81,8 +81,8 @@
 	const on = $derived(src.runs ? entry.state === "active" || entry.state === "starting" : entry.enabled);
 	const problem = $derived(on ? "" : gated ? t(CONFIG_REQUIRED) : src.settingsProblem(id));
 	const saveLabel = $derived(src.runs && entry.state === "active" ? t("설정 저장 및 다시 불러오기") : t("설정 저장"));
-	/** Only this extension may draw its own page (a section or a field) with Svelte. */
-	const owners = $derived([id]);
+	/** Only this extension may draw its own page (a section or a field) with Svelte, and only when viewing the open server (`src.runs`). */
+	const owners = $derived(src.runs ? [id] : []);
 	const pageProps = $derived({
 		id, extension: id, serverId: null, settings: entry.settings, fields: shownFields ?? [], panel: null, disabled: tasks.busy[id] || entry.state === "starting",
 		save: onsavepartial ?? (() => Promise.reject(new Error("saving is not available here"))),

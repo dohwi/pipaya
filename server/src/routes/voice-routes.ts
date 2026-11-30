@@ -7,7 +7,7 @@ import type { SqliteCredentialStore } from "../store.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import {
 	DEFAULT_PATH, DEFAULT_VOICE_SETTINGS, MAX_AUDIO_BYTES, TIMEOUT_MS, VOICE_CREDENTIAL_ID, VoiceSettingsBody, VoiceSettingsResult,
-	VOICE_REALTIME_CREDENTIAL_ID, type VoiceSettings, type VoiceSettingsValue, endpointOf, realtimeSocketOf, usesLanguagesList,
+	VOICE_REALTIME_CREDENTIAL_ID, type VoiceSettings, type VoiceSettingsValue, endpointOf, realtimeSocketOf, usesLanguagesList, voiceOriginOf,
 } from "../voice-input.ts";
 
 /** What the transcription endpoint answered, once it is known to be a usable answer. */
@@ -121,12 +121,12 @@ export async function transcribe(input: TranscribeInput): Promise<string> {
 	}
 	if (!response.ok) {
 		const kind = upstreamFailure(response.status);
-		const detail = upstreamDetail(await response.text().catch(() => ""), input.key);
+		const detail = upstreamDetail(await readBoundedText(response, MAX_VOICE_UPSTREAM_BYTES).catch(() => ""), input.key);
 		throw new HttpError(failureStatus(kind), kind, `the transcription server answered ${response.status}`, detail ? { detail } : undefined);
 	}
 	let body: unknown;
 	try {
-		body = await response.json();
+		body = JSON.parse(await readBoundedText(response, MAX_VOICE_UPSTREAM_BYTES));
 	} catch {
 		throw new HttpError(failureStatus("bad_response"), "bad_response", "the transcription server did not answer with JSON");
 	}
@@ -149,6 +149,30 @@ export function sniffAudio(bytes: Uint8Array): string | null {
 	if (bytes[0] === 0xff && (bytes[1]! & 0xf6) === 0xf0) return "audio/aac";
 	if (ascii(0, 3) === "ID3") return "audio/mpeg";
 	return null;
+}
+
+const MAX_VOICE_UPSTREAM_BYTES = 1024 * 1024;
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+	if (!response.body) {
+		const text = await response.text();
+		if (Buffer.byteLength(text) > maxBytes) throw new Error("response too large");
+		return text;
+	}
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel().catch(() => {});
+			throw new Error("response too large");
+		}
+		chunks.push(value);
+	}
+	return Buffer.concat(chunks, total).toString("utf8");
 }
 
 /** The audio part of a multipart upload, checked for size and kind. */
@@ -174,21 +198,32 @@ export type RealtimeProbe = (settings: Required<VoiceSettingsValue>, key: string
 
 export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSettings, credentials: SqliteCredentialStore, bus: EventBus, probe?: RealtimeProbe): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
-	const keyOf = async (): Promise<string> => {
-		const credential = await credentials.read(VOICE_CREDENTIAL_ID);
-		return credential?.type === "api_key" ? credential.key ?? "" : "";
+	type PinnedCredential = import("@earendil-works/pi-ai").Credential & { origin?: string };
+	const readPinnedKey = async (credId: string, targetOrigin: string | null): Promise<string> => {
+		const credential = (await credentials.read(credId)) as PinnedCredential | undefined;
+		if (credential?.type !== "api_key" || !credential.key) return "";
+		if (credential.origin) {
+			if (!targetOrigin || credential.origin !== targetOrigin) return "";
+		}
+		return credential.key;
 	};
-	const realtimeKeyOf = async (): Promise<string> => {
-		const credential = await credentials.read(VOICE_REALTIME_CREDENTIAL_ID);
-		return credential?.type === "api_key" ? credential.key ?? "" : "";
+	const keyOf = async (current = settings.get()): Promise<string> => readPinnedKey(VOICE_CREDENTIAL_ID, voiceOriginOf(endpointOf(current)));
+	const realtimeKeyOf = async (current = settings.get()): Promise<string> => readPinnedKey(VOICE_REALTIME_CREDENTIAL_ID, voiceOriginOf(realtimeSocketOf(current.realtime)));
+	const reconcileOrigin = async (credId: string, beforeOrigin: string | null): Promise<void> => {
+		if (!beforeOrigin) return;
+		await credentials.modify(credId, async (existing) => {
+			const c = existing as PinnedCredential | undefined;
+			if (c?.type !== "api_key" || !c.key || c.origin) return existing;
+			return { ...c, origin: beforeOrigin } as import("@earendil-works/pi-ai").Credential;
+		});
 	};
 	const view = async () => {
 		const current = settings.get();
 		const test = settings.getTest();
 		return {
 			settings: current,
-			hasKey: (await keyOf()).length > 0,
-			hasRealtimeKey: (await realtimeKeyOf()).length > 0,
+			hasKey: (await keyOf(current)).length > 0,
+			hasRealtimeKey: (await realtimeKeyOf(current)).length > 0,
 			realtimeEndpoint: realtimeSocketOf(current.realtime),
 			defaults: DEFAULT_VOICE_SETTINGS(),
 			defaultPath: DEFAULT_PATH,
@@ -203,16 +238,29 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 	app.put("/voice", {
 		schema: { body: VoiceSettingsBody, response: { 200: VoiceSettingsResult, ...errors(400, 401) } },
 		handler: async (req) => {
+			const before = settings.get();
+			const beforeFileOrigin = voiceOriginOf(endpointOf(before));
+			const beforeRtOrigin = voiceOriginOf(realtimeSocketOf(before.realtime));
 			const saved = settings.set(req.body.settings);
+			const nextFileOrigin = voiceOriginOf(endpointOf(saved));
+			const nextRtOrigin = voiceOriginOf(realtimeSocketOf(saved.realtime));
 			if (req.body.apiKey !== undefined) {
 				const key = req.body.apiKey.trim();
-				if (key) await credentials.modify(VOICE_CREDENTIAL_ID, async () => ({ type: "api_key", key }));
-				else await credentials.delete(VOICE_CREDENTIAL_ID);
+				if (key) {
+					const pinned: PinnedCredential = { type: "api_key", key, ...(nextFileOrigin ? { origin: nextFileOrigin } : {}) };
+					await credentials.modify(VOICE_CREDENTIAL_ID, async () => pinned);
+				} else await credentials.delete(VOICE_CREDENTIAL_ID);
+			} else {
+				await reconcileOrigin(VOICE_CREDENTIAL_ID, beforeFileOrigin);
 			}
 			if (req.body.realtimeApiKey !== undefined) {
 				const key = req.body.realtimeApiKey.trim();
-				if (key) await credentials.modify(VOICE_REALTIME_CREDENTIAL_ID, async () => ({ type: "api_key", key }));
-				else await credentials.delete(VOICE_REALTIME_CREDENTIAL_ID);
+				if (key) {
+					const pinned: PinnedCredential = { type: "api_key", key, ...(nextRtOrigin ? { origin: nextRtOrigin } : {}) };
+					await credentials.modify(VOICE_REALTIME_CREDENTIAL_ID, async () => pinned);
+				} else await credentials.delete(VOICE_REALTIME_CREDENTIAL_ID);
+			} else {
+				await reconcileOrigin(VOICE_REALTIME_CREDENTIAL_ID, beforeRtOrigin);
 			}
 			// any change of address, path, model, language or key invalidates the test
 			settings.clearTest();

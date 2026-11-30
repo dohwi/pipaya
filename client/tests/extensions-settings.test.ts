@@ -434,18 +434,28 @@ describe("server sync", () => {
 		expect(requests.filter(r => r.method === "PUT").at(-1)!.body.settings).toEqual({ httpOrigin: "https://a.test", interval: 15 });
 		expect(host.find(id).settings.localPath).toBe("/home/me/notes");
 	});
-	test("a secret only this device held (earlier versions kept it here) is kept and uploaded once", async () => {
+	test("a secret only this device held (earlier versions kept it here) is kept and uploaded once when httpOrigin matches, but dropped if httpOrigin changed", async () => {
 		const schema = [
 			{ key: "httpOrigin", type: "string", label: "서버 주소", format: "origin" },
 			{ key: "httpToken", type: "string", label: "토큰", secret: true },
 		];
-		seed([{ package: parsePackage(cfg("example.cfg", schema)), enabled: false, settings: { httpOrigin: "https://local.test", httpToken: "mine" } }]);
+		seed([{ package: parsePackage(cfg("example.cfg", schema)), enabled: false, settings: { httpOrigin: "https://server.test", httpToken: "mine" } }]);
 		respond = req => req.path === "/extensions/settings" ? json({ settings: { "example.cfg": { value: { httpOrigin: "https://server.test" }, updatedAt: 1000 } } }) : json({ settings: {} });
 		const { host } = await boot();
 		await flush();
 		expect(host.installed[0]!.settings).toEqual({ httpOrigin: "https://server.test", httpToken: "mine" });
 		const put = requests.filter(r => r.method === "PUT").at(-1)!;
 		expect(put.body.settings).toEqual({ httpOrigin: "https://server.test", httpToken: "mine" });
+
+		// When the remote httpOrigin differs from the local one, the local httpToken is NOT bound to the new origin
+		storage.clear();
+		requests.length = 0;
+		seed([{ package: parsePackage(cfg("example.cfg", schema)), enabled: false, settings: { httpOrigin: "https://local.test", httpToken: "mine" } }]);
+		respond = req => req.path === "/extensions/settings" ? json({ settings: { "example.cfg": { value: { httpOrigin: "https://other.test" }, updatedAt: 1000 } } }) : json({ settings: {} });
+		const { host: host2 } = await boot();
+		await flush();
+		expect(host2.installed[0]!.settings).toEqual({ httpOrigin: "https://other.test" });
+		expect(requests.filter(r => r.method === "PUT")).toEqual([]);
 	});
 	test("the server's secret wins over the one this device held", async () => {
 		const schema = [

@@ -7,7 +7,12 @@ const id = Type.String({ minLength: 1, maxLength: 80, pattern: "^[a-zA-Z0-9._-]+
 const text = (maxLength: number) => Type.String({ minLength: 1, maxLength });
 const owner = Type.String({ minLength: 1, maxLength: 80, pattern: "^[a-z][a-z0-9.-]*$" });
 const spec = Type.Object({ title: text(183), body: Type.Optional(text(300)), kind: Type.Optional(Type.Union(NOTIFICATION_KINDS.map(value => Type.Literal(value)))), sessionId: Type.Optional(id), key: Type.Optional(text(160)) }, { additionalProperties: false });
-export function registerNotificationRoutes(server: FastifyInstance, service: NotificationService, sessionExists: (id: string) => boolean) {
+export function registerNotificationRoutes(
+  server: FastifyInstance,
+  service: NotificationService,
+  sessionExists: (id: string) => boolean,
+  deviceTokenOf: (raw: object) => string | null = () => null,
+) {
   const app = server.withTypeProvider<TypeBoxProvider>();
   app.get("/notifications/status", async () => ({ pushConfigured: service.pushConfigured, providers: service.providers }));
   app.get("/notifications/devices", async () => ({ devices: service.devices() }));
@@ -17,13 +22,27 @@ export function registerNotificationRoutes(server: FastifyInstance, service: Not
       push: Type.Optional(Type.Union([Type.Null(), Type.Object({ provider: Type.Union([Type.Literal("fcm"), Type.Literal("apns")]), token: text(4096) }, { additionalProperties: false })])),
     }, { additionalProperties: false }) },
     handler: async req => {
+      const caller = deviceTokenOf(req.raw);
+      if (!service.canManageDevice(req.params.id, caller)) throw new HttpError(403, "forbidden", "device belongs to another paired token");
       if (req.body.push && !["android", "ios"].includes(req.body.platform)) throw badRequest("push registration requires a mobile platform");
       if (req.body.push?.provider === "apns" && req.body.platform !== "ios") throw badRequest("APNs requires iOS");
-      service.heartbeat(req.params.id, req.body, req.body.push); return { ok: true };
+      service.heartbeat(req.params.id, req.body, req.body.push, caller); return { ok: true };
     },
   });
-  app.post("/notifications/devices/:id/test", { schema: { params: Type.Object({ id }) }, handler: async req => service.test(req.params.id) });
-  app.delete("/notifications/devices/:id", { schema: { params: Type.Object({ id }) }, handler: async req => { service.forget(req.params.id); return { ok: true }; } });
+  app.post("/notifications/devices/:id/test", {
+    schema: { params: Type.Object({ id }) },
+    handler: async req => {
+      if (!service.canManageDevice(req.params.id, deviceTokenOf(req.raw))) throw new HttpError(403, "forbidden", "device belongs to another paired token");
+      return service.test(req.params.id);
+    },
+  });
+  app.delete("/notifications/devices/:id", {
+    schema: { params: Type.Object({ id }) },
+    handler: async req => {
+      if (!service.canManageDevice(req.params.id, deviceTokenOf(req.raw))) throw new HttpError(403, "forbidden", "device belongs to another paired token");
+      service.forget(req.params.id); return { ok: true };
+    },
+  });
   app.post("/notifications/:id/received", { schema: { params: Type.Object({ id }) }, handler: async req => { service.acknowledge(req.params.id); return { ok: true }; } });
   app.post("/notifications", {
     schema: { body: Type.Object({ source: owner, notification: spec }, { additionalProperties: false }) },

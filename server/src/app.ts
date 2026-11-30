@@ -1,5 +1,6 @@
 import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
+import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { askQuestion, QuestionManager } from "./questions.ts";
 import type { Config } from "./config.ts";
@@ -24,7 +25,7 @@ import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
 import { registerImageModelRoutes } from "./routes/image-model-routes.ts";
-import { VoiceSettings, realtimeSocketOf, VOICE_REALTIME_CREDENTIAL_ID, type RealtimeSettingsValue } from "./voice-input.ts";
+import { VoiceSettings, realtimeSocketOf, VOICE_REALTIME_CREDENTIAL_ID, voiceOriginOf, type RealtimeSettingsValue } from "./voice-input.ts";
 import { registerVoiceRoutes } from "./routes/voice-routes.ts";
 import { probeRealtime, registerRealtimeVoice, type RealtimeTarget } from "./voice-realtime.ts";
 import { ExtensionSettings } from "./extension-settings.ts";
@@ -75,7 +76,7 @@ import { registerExtensionHttpRoutes, registerServerExtensionRoutes } from "./ex
 import { REPO_ROOT } from "./version.ts";
 import { restartSoon, SelfUpdater, type SelfUpdateOptions } from "./self-update.ts";
 import { IdleSockets } from "./idle-sockets.ts";
-import { isStreamPath } from "./auth-policy.ts";
+import { EXTENSION_CALLER_HEADER, isStreamPath } from "./auth-policy.ts";
 import { registerHttpHooks } from "./http-hooks.ts";
 import { registerMetaRoutes } from "./routes/meta-routes.ts";
 import { registerProviderRoutes } from "./routes/providers-routes.ts";
@@ -332,8 +333,19 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerCompression(server);
 
 	const deviceTokens = new DeviceTokens(db, Date.now, cfg.deviceTokenIdleDays);
+	notifications.isTokenActive = (id) => deviceTokens.has(id);
 	const streamTickets = new StreamTickets();
 	const authThrottle = new AuthThrottle();
+	const delegatedDevices = new Map<string, string>();
+	const internalCalls = new WeakSet<object>();
+	deviceTokens.onRevoke((id) => {
+		streamTickets.revokeDevice(id);
+		notifications.forgetByTokenId(id);
+	});
+	const internalToken = `internal_${randomBytes(24).toString("hex")}`;
+	server.addHook("onRequest", async (req) => {
+		if (req.headers["x-pipaya-internal"] === internalToken) internalCalls.add(req.raw);
+	});
 	const auth = registerHttpHooks(server, {
 		token: cfg.token,
 		corsPolicy,
@@ -342,23 +354,51 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		streamTickets,
 		authThrottle,
 		extensions,
+		delegatedDevices,
 	});
-	const { deviceOf, publicAuthed } = auth;
+	const { deviceOf, publicAuthed, extensionCallerOf } = auth;
 
-	// `pi.api.request`: an extension calls the REST API in-process with the admin token, through the same hooks, schemas,
-	// body limits and handlers as a client's request. Streams never end, so they are refused (extensions have `pi.subscribe`).
+	// `pi.api.request`: an extension calls the REST API in-process with the admin token (or delegated device/extension rights via `as`),
+	// through the same hooks, schemas, body limits and handlers as a client's request. Streams never end, so they are refused.
 	extensions.attachServer({
-		request: async ({ extension, method, url, body, signal }) => {
-			const path = url.split("?")[0] ?? "";
-			if (isStreamPath(path)) throw new Error(`${path} is a stream; use pi.subscribe for events`);
+		request: async ({ extension, method, url, body, signal, asDevice, asExtension }) => {
+			const rawPath = url.split("?")[0] ?? "";
+			let decodedPath: string;
+			let segDecodedPath: string;
+			try {
+				decodedPath = new URL(decodeURIComponent(rawPath), "http://pipaya.internal").pathname;
+				segDecodedPath = rawPath
+					.split("/")
+					.map((s) => s.replace(/(?:%(?!2f|5c)[0-9a-f]{2})+/gi, (m) => decodeURIComponent(m)))
+					.join("/");
+			} catch {
+				throw new Error(`invalid path "${rawPath}"`);
+			}
+			if (isStreamPath(rawPath) || isStreamPath(decodedPath) || isStreamPath(segDecodedPath)) {
+				throw new Error(`${rawPath} is a stream; use pi.subscribe for events`);
+			}
 			server.log.info({ extension, method, url: redactUrl(url) }, "extension api request");
-			const res = await server.inject({
-				method, url, signal,
-				headers: { authorization: `Bearer ${cfg.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
-				...(body !== undefined ? { payload: JSON.stringify(body) } : {}),
-			});
-			const type = res.headers["content-type"];
-			return { status: res.statusCode, contentType: typeof type === "string" ? type : undefined, body: res.body };
+			let bearer = cfg.token;
+			if (asDevice !== undefined) {
+				bearer = `delegated_${randomBytes(24).toString("hex")}`;
+				delegatedDevices.set(bearer, asDevice);
+			}
+			try {
+				const res = await server.inject({
+					method, url, signal: signal ?? AbortSignal.timeout(30_000),
+					headers: {
+						authorization: `Bearer ${bearer}`,
+						...(asDevice === undefined && asExtension === undefined ? { "x-pipaya-internal": internalToken } : {}),
+						...(asExtension !== undefined ? { [EXTENSION_CALLER_HEADER]: asExtension } : {}),
+						...(body !== undefined ? { "content-type": "application/json" } : {}),
+					},
+					...(body !== undefined ? { payload: JSON.stringify(body) } : {}),
+				});
+				const type = res.headers["content-type"];
+				return { status: res.statusCode, contentType: typeof type === "string" ? type : undefined, body: res.body };
+			} finally {
+				if (asDevice !== undefined) delegatedDevices.delete(bearer);
+			}
 		},
 		info: () => {
 			// Before `listen` (tests, startup) the configured port; after, the one actually bound (port 0 picks a free one).
@@ -409,10 +449,22 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		busy,
 		corsPolicy,
 		imageBodyLimit: IMAGE_BODY_LIMIT,
+		extensionCallerOf,
 	});
 	await registerExtensionHttpRoutes(server, extensions, (raw) => ({ device: deviceOf.get(raw) ?? null, authenticated: publicAuthed.has(raw) }));
-	registerServerExtensionRoutes(server, extensions, (id) => store.get(id) !== undefined, join(cfg.dataDir, "extensions"), (cwd) => resolve(configuration.defaultWorkdir(), cwd?.trim() || "."));
-	registerNotificationRoutes(server, notifications, id => store.get(id) !== undefined);
+	registerServerExtensionRoutes(
+		server,
+		extensions,
+		(id) => store.get(id) !== undefined,
+		join(cfg.dataDir, "extensions"),
+		(cwd) => resolve(configuration.defaultWorkdir(), cwd?.trim() || "."),
+		(raw) => {
+			const dev = deviceOf.get(raw) ?? null;
+			const extId = extensionCallerOf.get(raw);
+			return { role: dev !== null ? "device" : "admin", device: dev, ...(extId ? { extension: extId } : {}) };
+		},
+	);
+	registerNotificationRoutes(server, notifications, id => store.get(id) !== undefined, (raw) => deviceOf.get(raw) ?? null);
 	registerConfigurationRoutes(server, configuration, bus, opts.home);
 	registerLlmRoutes(server, modelRoles, llm, bus);
 	registerCompactionRoutes(server, compactionSettings, bus);
@@ -476,8 +528,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {
 		const url = realtimeSocketOf(rt);
 		if (!url) return { error: "set the Realtime API address" };
-		const credential = await credentials.read(VOICE_REALTIME_CREDENTIAL_ID);
-		return { url, key: credential?.type === "api_key" ? credential.key ?? "" : "" };
+		const credential = (await credentials.read(VOICE_REALTIME_CREDENTIAL_ID)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
+		const targetOrigin = voiceOriginOf(url);
+		const key = credential?.type === "api_key" && credential.key && (!credential.origin || (Boolean(targetOrigin) && credential.origin === targetOrigin)) ? credential.key : "";
+		return { url, key };
 	};
 	registerVoiceRoutes(server, voice, credentials, bus, async (current) => {
 		const target = await realtimeTarget(current.realtime);
@@ -526,9 +580,16 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);
-	registerExtensionSettingsRoutes(server, extensionSettings, bus);
+	registerExtensionSettingsRoutes(
+		server,
+		extensionSettings,
+		bus,
+		extensions,
+		(raw) => internalCalls.has(raw),
+		(raw) => deviceOf.get(raw) ?? null,
+	);
 	registerClientSettingsRoutes(server, clientSettings, bus);
-	registerPairingRoutes(server, new Pairing((label) => deviceTokens.issue(label).token), deviceTokens, (id) => streamTickets.revokeDevice(id));
+	registerPairingRoutes(server, new Pairing((label) => deviceTokens.issue(label).token), deviceTokens);
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
 	await registerWebSocket(server, { bus, sessions, questions }, opts.websocket);
 	registerTerminalRoutes(server, terminals);

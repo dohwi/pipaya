@@ -3,6 +3,12 @@ import type { ExtensionSessionData } from "./types.ts";
 
 /** Hard ceiling for one page of extension entries returned to clients. */
 export const MAX_ENTRY_PAGE = 1000;
+export const MAX_ENTRY_JSON_CHARS = 256_000;
+export const MAX_ENTRIES_PER_SESSION = 5000;
+
+function assertKey(key: string): void {
+	if (typeof key !== "string" || !key || key.length > 80) throw new Error("key must be 1-80 characters");
+}
 
 export interface ExtensionEntryRow {
 	id: number;
@@ -25,14 +31,16 @@ export class ExtensionStore {
 	sessionData(extension: string): ExtensionSessionData {
 		return {
 			get: (sid, key) => {
+				assertKey(key);
 				const row = this.db.query("SELECT value FROM extension_session_data WHERE session_id = $sid AND extension = $ext AND key = $key")
 					.get({ sid, ext: extension, key }) as { value: string } | null;
 				return row ? JSON.parse(row.value) : undefined;
 			},
 			set: (sid, key, value) => {
+				assertKey(key);
 				const text = JSON.stringify(value ?? null);
+				if (typeof text !== "string") throw new Error("session value must be JSON-serializable");
 				if (text.length > 4000) throw new Error("a session value is at most 4000 characters");
-				if (typeof key !== "string" || !key || key.length > 80) throw new Error("key must be 1-80 characters");
 				try {
 					this.db.query("INSERT INTO extension_session_data (session_id, extension, key, value) VALUES ($sid, $ext, $key, $value) ON CONFLICT (session_id, extension, key) DO UPDATE SET value = excluded.value")
 						.run({ sid, ext: extension, key, value: text });
@@ -40,21 +48,34 @@ export class ExtensionStore {
 					throw new Error("unknown session");
 				}
 			},
-			delete: (sid, key) => void this.db.query("DELETE FROM extension_session_data WHERE session_id = $sid AND extension = $ext AND key = $key")
-				.run({ sid, ext: extension, key }),
-			list: (key) => Object.fromEntries(
-				(this.db.query("SELECT session_id, value FROM extension_session_data WHERE extension = $ext AND key = $key")
-					.all({ ext: extension, key }) as { session_id: string; value: string }[])
-					.map((r) => [r.session_id, JSON.parse(r.value)]),
-			),
+			delete: (sid, key) => {
+				assertKey(key);
+				this.db.query("DELETE FROM extension_session_data WHERE session_id = $sid AND extension = $ext AND key = $key")
+					.run({ sid, ext: extension, key });
+			},
+			list: (key) => {
+				assertKey(key);
+				return Object.fromEntries(
+					(this.db.query("SELECT session_id, value FROM extension_session_data WHERE extension = $ext AND key = $key")
+						.all({ ext: extension, key }) as { session_id: string; value: string }[])
+						.map((r) => [r.session_id, JSON.parse(r.value)]),
+				);
+			},
 		};
 	}
 
 	appendEntry(sessionId: string, extension: string, type: string, data: unknown): ExtensionEntryWithOwner {
+		if (typeof type !== "string" || !type || type.length > 80) throw new Error("entry type must be 1-80 characters");
 		const createdAt = Date.now();
 		const payload = data ?? null;
+		const json = JSON.stringify(payload);
+		if (typeof json !== "string") throw new Error("entry data must be JSON-serializable");
+		if (json.length > MAX_ENTRY_JSON_CHARS) throw new Error(`entry data exceeds ${MAX_ENTRY_JSON_CHARS} characters`);
+		const existingCount = (this.db.query("SELECT COUNT(*) AS n FROM extension_entries WHERE session_id = $sid AND extension = $ext")
+			.get({ sid: sessionId, ext: extension }) as { n: number }).n;
+		if (existingCount >= MAX_ENTRIES_PER_SESSION) throw new Error(`at most ${MAX_ENTRIES_PER_SESSION} entries per session`);
 		const res = this.db.query("INSERT INTO extension_entries (session_id, extension, type, data, created_at) VALUES ($sid, $ext, $type, $data, $t)")
-			.run({ sid: sessionId, ext: extension, type, data: JSON.stringify(payload), t: createdAt });
+			.run({ sid: sessionId, ext: extension, type, data: json, t: createdAt });
 		return { id: Number(res.lastInsertRowid), extension, type, data: payload, createdAt };
 	}
 

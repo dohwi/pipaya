@@ -158,6 +158,38 @@ export interface RuntimeCallbacks {
   failed(error: string): void;
 }
 
+/** Estimate serialized + binary payload bytes (including ArrayBuffer, TypedArray, DataView, Blob) so structured-clone binaries cannot bypass JSON length caps. */
+function measurePayloadBytes(value: unknown, maxBytes: number): number {
+  let bytes = 0;
+  const seen = new Set<object>();
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur === null || cur === undefined) { bytes += 4; continue; }
+    if (typeof cur === "string") { bytes += cur.length * 2; }
+    else if (typeof cur === "number" || typeof cur === "boolean") { bytes += 8; }
+    else if (typeof cur === "object") {
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      if (cur instanceof ArrayBuffer) { bytes += cur.byteLength; }
+      else if (ArrayBuffer.isView(cur)) { bytes += cur.byteLength; }
+      else if (typeof Blob !== "undefined" && cur instanceof Blob) { bytes += cur.size; }
+      else if (Array.isArray(cur)) {
+        bytes += 2;
+        for (let i = 0; i < cur.length; i++) stack.push(cur[i]);
+      } else {
+        bytes += 2;
+        for (const [k, v] of Object.entries(cur)) {
+          bytes += k.length * 2;
+          stack.push(v);
+        }
+      }
+    }
+    if (bytes > maxBytes) return bytes;
+  }
+  return bytes;
+}
+
 export class ExtensionRuntime {
   private frame: HTMLIFrameElement | null = null;
   private port: MessagePort | null = null;
@@ -213,12 +245,20 @@ export class ExtensionRuntime {
       this.fail(typeof m.error === "string" ? m.error.slice(0, 500) : t("확장 실행 오류"));
     } else if (m.type === "executed" && typeof m.id === "number") {
       const p = this.pending.get(m.id);
-      if (p) { clearTimeout(p.timer); this.pending.delete(m.id); m.error ? p.reject(new Error(String(m.error).slice(0, 500))) : p.resolve(m.value); }
+      if (p) {
+        clearTimeout(p.timer);
+        this.pending.delete(m.id);
+        if (m.error) p.reject(new Error(String(m.error).slice(0, 500)));
+        else if (measurePayloadBytes(m.value, 4 * 1024 * 1024) > 4 * 1024 * 1024) p.reject(new LocalizedError(t("SDK 요청 크기 제한 초과")));
+        else p.resolve(m.value);
+      }
     } else if (m.type === "request" && Number.isSafeInteger(m.id) && typeof m.method === "string" && Array.isArray(m.args)) {
       try {
         const limit = ["configuration.apply", "configuration.applyBackground", "http.requestJson", "serverApi.request", "components.setData", "storage.set"].includes(m.method) ? 4 * 1024 * 1024 + 4096
           : m.method === "net.fetch" ? 6 * 1024 * 1024 : 70000; // base64 bodies are a third larger than the 4 MiB they carry
-        if (m.args.length > 10 || new TextEncoder().encode(JSON.stringify(m.args)).length > limit) throw new LocalizedError(t("SDK 요청 크기 제한 초과"));
+        if (m.args.length > 10 || measurePayloadBytes(m.args, limit) > limit || new TextEncoder().encode(JSON.stringify(m.args) ?? "").length > limit) {
+          throw new LocalizedError(t("SDK 요청 크기 제한 초과"));
+        }
         const value = await this.callbacks.request(m.method, m.args);
         if (!this.stopped) this.port?.postMessage({ type: "response", id: m.id, value });
       } catch (e) {

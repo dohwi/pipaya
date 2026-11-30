@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { HttpError, badRequest, conflict } from "./errors.ts";
@@ -80,18 +80,28 @@ export class ExtensionSettings {
 		this.root = resolve(dataDir, "extensions");
 	}
 
-	/** Validates the id first, then resolves the folder and asserts it stays inside the root. */
+	/** Validates the id first, then resolves the folder and asserts neither root nor target escapes via symlinks. */
 	private dir(id: string): string {
 		if (!isValidExtensionId(id)) throw badRequest("invalid extension id");
 		const dir = resolve(this.root, id);
 		if (!dir.startsWith(this.root + sep) || resolve(dir, "..") !== this.root) throw badRequest("invalid extension id");
+		if (existsSync(this.root)) {
+			if (lstatSync(this.root).isSymbolicLink()) throw badRequest("extensions root must not be a symlink");
+			const realRoot = realpathSync(this.root);
+			if (existsSync(dir)) {
+				const st = lstatSync(dir);
+				if (st.isSymbolicLink() || !st.isDirectory()) throw badRequest("extension settings directory must be a plain directory");
+				const realDir = realpathSync(dir);
+				if (!realDir.startsWith(realRoot + sep)) throw badRequest("extension settings directory escapes root");
+			}
+		}
 		return dir;
 	}
 
 	private readFile(file: string): ExtensionSettingsValue | undefined {
 		try {
 			const st = lstatSync(file);
-			if (!st.isFile()) return undefined;
+			if (st.isSymbolicLink() || !st.isFile()) return undefined;
 			// Anything bigger than the cap (even at 4 bytes/char, plus slack) cannot be a valid store.
 			if (st.size > MAX_SETTINGS_CHARS * 4 + 1024) return {};
 			const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
@@ -107,8 +117,12 @@ export class ExtensionSettings {
 	 */
 	private readStamp(dir: string, file: string): number {
 		try {
-			const at = Number.parseInt(readFileSync(join(dir, STAMP), "utf8"), 10);
-			if (Number.isFinite(at) && at > 0) return at;
+			const stampFile = join(dir, STAMP);
+			const st = lstatSync(stampFile);
+			if (!st.isSymbolicLink() && st.isFile()) {
+				const at = Number.parseInt(readFileSync(stampFile, "utf8"), 10);
+				if (Number.isFinite(at) && at > 0) return at;
+			}
 		} catch { /* no stamp yet */ }
 		try {
 			return Math.floor(statSync(file).mtimeMs);
@@ -124,9 +138,13 @@ export class ExtensionSettings {
 	 */
 	private readUserStamp(dir: string, updatedAt: number): number {
 		try {
-			const second = readFileSync(join(dir, STAMP), "utf8").trim().split(/\s+/)[1];
-			const at = second === undefined ? Number.NaN : Number.parseInt(second, 10);
-			if (Number.isFinite(at) && at >= 0) return at;
+			const stampFile = join(dir, STAMP);
+			const st = lstatSync(stampFile);
+			if (!st.isSymbolicLink() && st.isFile()) {
+				const second = readFileSync(stampFile, "utf8").trim().split(/\s+/)[1];
+				const at = second === undefined ? Number.NaN : Number.parseInt(second, 10);
+				if (Number.isFinite(at) && at >= 0) return at;
+			}
 		} catch { /* no stamp yet */ }
 		return updatedAt;
 	}

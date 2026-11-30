@@ -1,4 +1,5 @@
 import { httpOrigin } from "./http";
+import { hasExternalCssResource } from "./style";
 import { t } from "../i18n";
 import { matches } from "../regex";
 
@@ -286,6 +287,12 @@ function settingField(value: unknown, path: string, keys: Map<string, SettingFie
 	const secret = optionalFlag(source, "secret", path);
 	if (secret !== undefined) { if (type !== "string") fail(`${path}.secret`, "secret requires a string"); field.secret = secret; }
 	if (secret && Object.hasOwn(source, "default")) fail(`${path}.default`, "secret fields must not contain defaults");
+	if (key === "httpOrigin") {
+		if (Object.hasOwn(source, "default")) fail(`${path}.default`, "httpOrigin must be entered explicitly by the user (no default)");
+		if (Object.hasOwn(source, "when")) fail(`${path}.when`, "httpOrigin must not be conditionally hidden");
+		if (Object.hasOwn(source, "readonly") && source.readonly === true) fail(`${path}.readonly`, "httpOrigin cannot be read-only");
+		if (Object.hasOwn(source, "device") && source.device === true) fail(`${path}.device`, "httpOrigin cannot be device-only");
+	}
 	const device = optionalFlag(source, "device", path);
 	if (device !== undefined) { if (secret && device) fail(`${path}.device`, "a secret field is already device-only"); field.device = device; }
 	const readonly = optionalFlag(source, "readonly", path);
@@ -583,6 +590,12 @@ export function parsePackage(input: unknown): ExtensionPackage {
 	if (Object.hasOwn(manifest, "settings")) {
 		const keys = new Map<string, SettingField>();
 		result.manifest.settings = array(manifest.settings, "manifest.settings", MAX_SETTING_FIELDS).map((value, index) => settingField(value, `manifest.settings[${index}]`, keys));
+		if ((permissions.includes("http") || permissions.includes("http-write")) && keys.has("httpOrigin")) {
+			const originField = keys.get("httpOrigin")!;
+			if (originField.type !== "string" || originField.format !== "origin") {
+				fail("manifest.settings.httpOrigin", "httpOrigin must be a string setting with format: \"origin\"");
+			}
+		}
 	}
 	if (Object.hasOwn(source, "theme")) {
 		const theme = object(source.theme, "theme", ["dark", "light"]);
@@ -640,8 +653,10 @@ export function parsePackage(input: unknown): ExtensionPackage {
 	if (Object.hasOwn(source, "styles")) {
 		if (!permissions.includes("ui-style")) fail("manifest.permissions", "styles require the ui-style permission");
 		result.styles = text(source.styles, "styles", COMPONENT_LIMITS.styles);
-		// The stylesheet is app-wide: it may not end its own <style> element or pull in other sheets.
-		if (/<\/?style|@import/i.test(result.styles)) fail("styles", "must not contain </style> or @import");
+		// The stylesheet is app-wide: it may not end its own <style> element or fetch external resources (only package `asset("...")` is allowed).
+		if (/<\/?style|@import/i.test(result.styles) || hasExternalCssResource(result.styles)) {
+			fail("styles", "must not contain </style>, @import, url() or image-set(); use asset()");
+		}
 		for (const m of result.styles.matchAll(ASSET_REF)) {
 			const name = m[1] ?? m[2] ?? m[3] ?? "";
 			if (!result.assets || !Object.hasOwn(result.assets, name)) fail("styles", `asset("${name.slice(0, 64)}") is not in assets`);

@@ -41,7 +41,7 @@ export function publicSettings(settings: Record<string, unknown>, fields: readon
   const out: Record<string, unknown> = {};
   for (const field of fields) {
     const key = field.key;
-    if (field.secret || /token|secret|password|credential|authorization|api.?key|cookie|private|constructor|prototype|__proto__/i.test(key)) continue;
+    if (field.secret || field.readonly || field.device || /token|secret|password|credential|authorization|api.?key|cookie|private|constructor|prototype|__proto__/i.test(key)) continue;
     const value = settings[key];
     if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) out[key] = value;
     else if (typeof value === "string" && value.length <= 2000) {

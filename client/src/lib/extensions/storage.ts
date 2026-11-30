@@ -66,10 +66,24 @@ export function writeBootingIds(ids: string[], storage: Storage = localStorage):
   }
 }
 
-export function readKeptSettingsMap(storage: Storage = localStorage): Map<string, Record<string, unknown>> {
+export function readKeptSettingsMap(
+  storage: Storage = localStorage,
+  serverId?: string | null,
+): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>();
+  const key = serverId ? `${EXT_STORAGE_KEYS.kept}.${serverId}` : EXT_STORAGE_KEYS.kept;
   try {
-    const stored: unknown = JSON.parse(storage.getItem(EXT_STORAGE_KEYS.kept) ?? "{}");
+    let raw = storage.getItem(key);
+    // One-time legacy migration: claim pre-upgrade un-scoped `kept` onto the active server and delete the global key.
+    if (raw === null && serverId) {
+      const legacy = storage.getItem(EXT_STORAGE_KEYS.kept);
+      if (legacy !== null) {
+        storage.setItem(key, legacy);
+        storage.removeItem(EXT_STORAGE_KEYS.kept);
+        raw = legacy;
+      }
+    }
+    const stored: unknown = JSON.parse(raw ?? "{}");
     if (!isPlainRecord(stored)) return out;
     for (const [id, value] of Object.entries(stored)) {
       if (isPlainRecord(value)) out.set(id, value);
@@ -83,10 +97,12 @@ export function readKeptSettingsMap(storage: Storage = localStorage): Map<string
 export function writeKeptSettingsMap(
   map: Map<string, Record<string, unknown>>,
   storage: Storage = localStorage,
+  serverId?: string | null,
 ): void {
+  const key = serverId ? `${EXT_STORAGE_KEYS.kept}.${serverId}` : EXT_STORAGE_KEYS.kept;
   try {
-    if (map.size) storage.setItem(EXT_STORAGE_KEYS.kept, JSON.stringify(Object.fromEntries(map)));
-    else storage.removeItem(EXT_STORAGE_KEYS.kept);
+    if (map.size) storage.setItem(key, JSON.stringify(Object.fromEntries(map)));
+    else storage.removeItem(key);
   } catch {
     /* best effort */
   }

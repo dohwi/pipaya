@@ -1408,12 +1408,16 @@ class AppStore {
     this.pendingChat = Boolean(pending?.chat);
     this.syncLinks();
     this.attachToken++;
-    // The extension host reads the open server's list once at launch (init); only a later switch has to swap it.
-    const changing = this.openedFor !== null && this.openedFor !== id;
+    const nextUrl = this.servers.find((s) => s.id === id)?.baseUrl ?? null;
+    // The extension host reads the open server's list once at launch (init); a later switch (or changing the open server's URL) swaps it.
+    const changing = this.openedFor !== null && (this.openedFor !== id || (nextUrl !== null && this.openedBaseUrl !== null && this.openedBaseUrl !== nextUrl));
+    const reopenedAfterClose = this.openedWasClosed;
     if (changing) this.draft = readDraft(); // Never carry an explicit tier to a different server.
     this.ui.closeChatPeek();
     this.serverId = id;
     this.openedFor = id;
+    this.openedBaseUrl = nextUrl;
+    this.openedWasClosed = false;
     write(K.currentServer, id);
     this.settingsSync?.dispose();
     this.settingsSync = null;
@@ -1421,7 +1425,7 @@ class AppStore {
     // This server's list now belongs to the extension host: the idle editor of it (and its sync) is done. The host
     // reads the list from storage (the editor writes it at once), and the editor's uploads finish before the host's pull.
     this.idleExtensions.handOver(id);
-    if (changing) void extensions.switchServer();
+    if (changing || reopenedAfterClose) void extensions.switchServer();
     notifications.connect(null);
     serverUpdater.reset();
     this.workdir = read<string>(`${K.workdir}.${id}`, ".");
@@ -1452,10 +1456,15 @@ class AppStore {
 
   private closeServer() {
     this.attachToken++;
+    const hadOpen = this.openedFor !== null;
     this.serverId = null;
+    this.openedFor = null;
+    this.openedBaseUrl = null;
+    this.openedWasClosed = hadOpen;
     this.settingsSync?.dispose();
     this.settingsSync = null;
     this.serverPrefs.clear();
+    if (hadOpen) void extensions.switchServer();
     notifications.connect(null);
     this.ui.closeChatPeek();
     this.activeId = null;
@@ -1880,6 +1889,8 @@ class AppStore {
   }
   /** The server whose extension list is currently loaded */
   private openedFor: string | null = null;
+  private openedBaseUrl: string | null = null;
+  private openedWasClosed = false;
   /** When each transcript was last on screen, and which were on screen at the previous sync (see syncChats). */
   private chatUsed = new Map<string, number>();
   private lastVisible = new Set<string>();

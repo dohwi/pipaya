@@ -9,8 +9,20 @@ export function isDesktopTauri(): boolean {
 	return true;
 }
 
-/** Open a URL in the system browser when inside Tauri, otherwise a new tab. */
+const SAFE_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
+/** True when `url` uses a safe scheme (`http:`, `https:`, `mailto:`) allowed to open outside the app. */
+export function isSafeExternalUrl(url: string): boolean {
+	try {
+		return SAFE_EXTERNAL_PROTOCOLS.has(new URL(url).protocol);
+	} catch {
+		return false;
+	}
+}
+
+/** Open a safe (`http:`, `https:`, `mailto:`) URL in the system browser when inside Tauri, otherwise a new tab. */
 export async function openExternal(url: string): Promise<void> {
+	if (!isSafeExternalUrl(url)) return;
 	if (isTauri()) {
 		try {
 			const { openUrl } = await import("@tauri-apps/plugin-opener");

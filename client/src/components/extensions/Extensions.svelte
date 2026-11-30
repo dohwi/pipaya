@@ -174,18 +174,25 @@
 	 * user consents to the new permissions.
 	 */
 	function updateAll() {
+		const targetServer = serverId;
 		void run("$all", async () => {
 			let done = 0, needsConsent = 0, failed = 0;
 			for (const entry of pending) {
+				if (serverId !== targetServer) break;
 				try {
 					if (entry.kind === "client") {
 						const old = src.find(entry.id);
 						const pkg = await fetchPackage(entry);
+						if (serverId !== targetServer) break;
 						if (!old || !pkg.manifest.permissions.every((p) => old.package.manifest.permissions.includes(p))) { needsConsent++; continue; }
 						const resume = src.canResume(pkg);
+						const wasEnabled = old.enabled;
 						src.install(pkg, { keepState: resume });
 						if (resume) {
 							try { await src.enable(entry.id); } catch (cause) { src.disable(entry.id); throw cause; }
+						} else if (wasEnabled) {
+							needsConsent++;
+							continue;
 						}
 					} else {
 						const api = srvApi;
@@ -196,7 +203,7 @@
 					done++;
 				} catch { failed++; }
 			}
-			await reloadServer();
+			if (serverId === targetServer) await reloadServer();
 			const summary = [
 				t("{n}개를 업데이트했습니다.", { n: done }),
 				needsConsent ? t("새 권한이 필요한 {n}개는 각각 확인해 주세요.", { n: needsConsent }) : "",
@@ -223,7 +230,12 @@
 	async function companionPackage(id: string): Promise<ExtensionPackage> {
 		const owner = serverSide.find((e) => e.companion === id && e.clientPackage);
 		if (owner && srvApi) {
-			try { return parsePackage(await srvApi.serverExtensionClient(owner.name)); } catch { /* fall back to the catalog */ }
+			const raw = await srvApi.serverExtensionClient(owner.name).catch(() => null);
+			if (raw !== null) {
+				const pkg = parsePackage(raw);
+				if (pkg.manifest.id !== id) throw new LocalizedError(t("패키지 ID가 카탈로그와 다릅니다. 설치하지 않았습니다."));
+				return pkg;
+			}
 		}
 		return fetchCompanion(id);
 	}

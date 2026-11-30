@@ -69,6 +69,7 @@
 		safeModeBusy = true;
 		try {
 			extensions.setSafeMode(on);
+			if (on) ownPageUis.stopAll();
 			app.toast(on ? t("모든 확장의 실행을 중지했습니다.") : t("안전 모드를 해제했습니다. 각 확장을 직접 켜세요."), on ? "warn" : "ok");
 		} finally {
 			safeModeBusy = false;

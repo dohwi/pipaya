@@ -44,10 +44,60 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	WorkspaceInfo,
 	ThinkingLevel, ServiceTier,
 } from "./types";
-import { msg, t } from "./i18n";
+import { LocalizedError, msg, t } from "./i18n";
 import type { RepoInfo } from "./projects";
 import { uniqueBy } from "./unique";
-import { PROTOCOL_HEADER, PROTOCOL_QUERY, PROTOCOL_VERSION, type ServerUpdateStatus, type ServerVersions } from "./protocol";
+import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER, PROTOCOL_HEADER, PROTOCOL_QUERY, PROTOCOL_VERSION, type ServerUpdateStatus, type ServerVersions } from "./protocol";
+
+/** Client-side defense-in-depth route filter matching `server/src/auth-policy.ts` (`isExtensionForbiddenRoute`) so older servers are also protected. */
+export function isExtensionForbiddenClientPath(method: string, rawPath: string): boolean {
+	const m = method.toUpperCase();
+	let path = rawPath.split("?")[0] ?? "";
+	try {
+		path = new URL(decodeURIComponent(path), "http://pipaya.local").pathname;
+	} catch {
+		return true;
+	}
+	return (
+		(path === "/pairing" && (m === "POST" || m === "DELETE")) ||
+		path === "/pairing/redeem" ||
+		path === "/devices/tokens" ||
+		path.startsWith("/devices/tokens/") ||
+		path === "/server/update" ||
+		path === "/x" ||
+		path.startsWith("/x/") ||
+		path === "/extensions/settings" ||
+		path.startsWith("/extensions/") ||
+		path === "/client-settings" ||
+		path.startsWith("/client-settings/") ||
+		path === "/server-extensions" ||
+		path.startsWith("/server-extensions/") ||
+		path === "/mcp" ||
+		path.startsWith("/mcp/") ||
+		(path === "/guard" && m !== "GET") ||
+		/^\/sessions\/[^/]+\/questions\//.test(path) ||
+		/^\/sessions\/[^/]+\/files$/.test(path) ||
+		/^\/sessions\/[^/]+\/workspace\//.test(path) ||
+		path === "/fs" ||
+		path.startsWith("/fs/") ||
+		/^\/skills\/[^/]+\/source$/.test(path) ||
+		((path === "/skills" || path.startsWith("/skills/")) && m !== "GET") ||
+		((path === "/templates" || path.startsWith("/templates/")) && m !== "GET") ||
+		((path === "/schedules" || path.startsWith("/schedules/")) && m !== "GET") ||
+		path === "/terminals" ||
+		path.startsWith("/terminals/") ||
+		path === "/stream-tickets" ||
+		path === "/notifications" ||
+		path.startsWith("/notifications/") ||
+		((path === "/providers" || path.startsWith("/providers/")) && m !== "GET") ||
+		path === "/logins" ||
+		path.startsWith("/logins/") ||
+		path === "/configuration/discover" ||
+		(path.startsWith("/configuration/") && m !== "GET") ||
+		((path === "/voice" || path.startsWith("/voice/")) && m !== "GET") ||
+		((path === "/locales" || path.startsWith("/locales/")) && m !== "GET")
+	);
+}
 
 export class ApiError extends Error {
 	/** Extra fields a server sent with the error, e.g. what blocks a delete (optional). */
@@ -320,11 +370,11 @@ export class Api {
 		return ms > 0 ? AbortSignal.timeout(ms) : undefined;
 	}
 
-	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
+	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number, extraHeaders?: Record<string, string>): Promise<T> {
 		const res = await this.sendFetch(path, {
 			method,
 			signal: this.signalFor(signal ?? this.defaultTimeout(timeoutMs)),
-			headers: this.authHeaders(body !== undefined ? { "Content-Type": "application/json" } : undefined),
+			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...extraHeaders }),
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 		});
 		if (res.status === 204) return undefined as T;
@@ -510,8 +560,15 @@ export class Api {
 	/** One entry per name: an older server lists an extension kept in both of its folders twice, which broke keyed lists. */
 	serverExtensions = (signal?: AbortSignal) =>
 		this.serverExtensionsRaw(signal).then((r) => ({ ...r, extensions: uniqueBy(r.extensions, (e) => e.name) }));
-	callServerExtension = (extension: string, method: string, params: unknown, sessionId: string | null, signal?: AbortSignal) =>
-		this.req<{ result: unknown }>("POST", `/server-extensions/${encodeURIComponent(extension)}/methods/${encodeURIComponent(method)}${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`, params ?? {}, signal).then((r) => r.result);
+	callServerExtension = (extension: string, method: string, params: unknown, sessionId: string | null, signal?: AbortSignal, callerExtensionId?: string) =>
+		this.req<{ result: unknown }>(
+			"POST",
+			`/server-extensions/${encodeURIComponent(extension)}/methods/${encodeURIComponent(method)}${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+			params ?? {},
+			signal,
+			undefined,
+			callerExtensionId ? { [EXTENSION_RPC_HEADER]: callerExtensionId } : undefined,
+		).then((r) => r.result);
 	/** The Svelte sources a server extension carries for its own settings page (`pipaya.components`); unvalidated, run only after the user agreed. */
 	serverExtensionUi = (extension: string, signal?: AbortSignal) =>
 		this.req<{ components: Record<string, string>; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }>("GET", `/server-extensions/${encodeURIComponent(extension)}/ui`, undefined, signal);
@@ -528,14 +585,46 @@ export class Api {
 	 * Any request to this server's API on behalf of an extension (`server-api`): the token is added here and never handed
 	 * over. A non-2xx answer is returned, not thrown, so the extension can read the server's error.
 	 */
-	async extensionRequest(method: string, path: string, body: unknown, signal?: AbortSignal): Promise<{ status: number; body: unknown }> {
+	async extensionRequest(extensionId: string, method: string, path: string, body: unknown, signal?: AbortSignal): Promise<{ status: number; body: unknown }> {
+		if (isExtensionForbiddenClientPath(method, path)) {
+			return { status: 403, body: { error: { code: "extension_forbidden", message: "this endpoint cannot be called through server-api" } } };
+		}
+		const MAX_EXT_RESPONSE_BYTES = 4 * 1024 * 1024;
 		const res = await fetch(this.conn.baseUrl + path, {
 			method,
 			signal,
-			headers: this.authHeaders(body !== undefined ? { "Content-Type": "application/json" } : undefined),
+			redirect: "error",
+			credentials: "omit",
+			referrerPolicy: "no-referrer",
+			headers: this.authHeaders({
+				[EXTENSION_CALLER_HEADER]: extensionId,
+				...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+			}),
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 		});
-		const text = await res.text();
+		let text = "";
+		if (res.body) {
+			const reader = res.body.getReader();
+			const chunks: Uint8Array[] = [];
+			let total = 0;
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				total += value.byteLength;
+				if (total > MAX_EXT_RESPONSE_BYTES) {
+					await reader.cancel().catch(() => {});
+					throw new LocalizedError(t("파일이 너무 큽니다."));
+				}
+				chunks.push(value);
+			}
+			const merged = new Uint8Array(total);
+			let offset = 0;
+			for (const c of chunks) { merged.set(c, offset); offset += c.byteLength; }
+			text = new TextDecoder().decode(merged);
+		} else {
+			text = await res.text();
+			if (text.length > MAX_EXT_RESPONSE_BYTES) throw new LocalizedError(t("파일이 너무 큽니다."));
+		}
 		let json: unknown = null;
 		try { json = text ? JSON.parse(text) : null; } catch { json = text; }
 		return { status: res.status, body: json };

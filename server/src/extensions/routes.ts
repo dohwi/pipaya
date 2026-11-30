@@ -1,11 +1,13 @@
+import { Transform } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
-import { badRequest, notFound } from "../errors.ts";
+import { badRequest, HttpError, notFound } from "../errors.ts";
 import { errors, IdParams } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import { ROUTE_PREFIX, type ExtensionHost } from "./host.ts";
 import { installFromGit, removeInstalled } from "./install.ts";
 import { parseExtensionRouteRequest } from "./route-path.ts";
+import type { ExtensionCaller, RouteCallerRole } from "./types.ts";
 
 const Info = Type.Object({
 	name: Type.String(),
@@ -38,6 +40,8 @@ const Info = Type.Object({
 
 /** Bodies of extension routes may be bigger than the API's own requests (an upload, a webhook with attachments). */
 export const EXTENSION_ROUTE_BODY_LIMIT = 16 * 1024 * 1024;
+/** Default cap for unauthenticated `public: true` extension routes so strangers cannot buffer 16 MiB payloads per request. */
+export const PUBLIC_EXTENSION_ROUTE_BODY_LIMIT = 1024 * 1024;
 
 /**
  * `/x/<extension>/<path>`: the HTTP endpoints extensions registered with `pi.registerRoute`. The request reaches the
@@ -46,6 +50,27 @@ export const EXTENSION_ROUTE_BODY_LIMIT = 16 * 1024 * 1024;
  */
 export async function registerExtensionHttpRoutes(server: FastifyInstance, host: ExtensionHost, who: (raw: object) => { device: string | null; authenticated: boolean }): Promise<void> {
 	await server.register(async (scope) => {
+		scope.addHook("preParsing", async (req, _reply, payload) => {
+			const caller = who(req.raw);
+			if (caller.authenticated) return payload;
+			const parsed = parseExtensionRouteRequest(req.url, req.host);
+			const method = req.method === "HEAD" ? "GET" : req.method;
+			const found = parsed ? host.findRoute(method, parsed.pathname) : undefined;
+			const cap = found?.route.public ? (found.route.maxBodyBytes ?? PUBLIC_EXTENSION_ROUTE_BODY_LIMIT) : PUBLIC_EXTENSION_ROUTE_BODY_LIMIT;
+			const declared = Number(req.headers["content-length"]);
+			if (Number.isFinite(declared) && declared > cap) {
+				throw new HttpError(413, "payload_too_large", `request body exceeds ${cap} bytes`);
+			}
+			let seen = 0;
+			const meter = new Transform({
+				transform(chunk: Buffer, _enc, cb) {
+					seen += chunk.byteLength;
+					if (seen > cap) cb(new HttpError(413, "payload_too_large", `request body exceeds ${cap} bytes`));
+					else cb(null, chunk);
+				},
+			});
+			return payload.pipe(meter);
+		});
 		// Hand the handler the bytes as they came, whatever the content type: it parses (or verifies a signature over) them itself.
 		scope.removeAllContentTypeParsers();
 		scope.addContentTypeParser("*", { parseAs: "buffer", bodyLimit: EXTENSION_ROUTE_BODY_LIMIT }, (_req, body, done) => done(null, body));
@@ -60,29 +85,59 @@ export async function registerExtensionHttpRoutes(server: FastifyInstance, host:
 				const method = req.method === "HEAD" ? "GET" : req.method;
 				const found = host.findRoute(method, pathname);
 				if (!found) throw notFound("extension route");
+				const caller = who(req.raw);
+				// Re-verify after body parsing in case extensions reloaded between `onRequest` and dispatch.
+				if (!found.route.public && !caller.authenticated) {
+					throw new HttpError(401, "unauthorized", "missing or invalid token");
+				}
+				if (!caller.authenticated) {
+					const cap = found.route.maxBodyBytes ?? PUBLIC_EXTENSION_ROUTE_BODY_LIMIT;
+					if (Buffer.isBuffer(req.body) && req.body.byteLength > cap) {
+						throw new HttpError(413, "payload_too_large", `request body exceeds ${cap} bytes`);
+					}
+				}
 				const headers = new Headers();
 				for (const [k, v] of Object.entries(req.headers)) {
+					const lower = k.toLowerCase();
+					if (lower === "x-pipaya-internal") continue;
+					if (lower === "authorization" && typeof v === "string" && v.startsWith("Bearer delegated_")) continue;
 					if (Array.isArray(v)) for (const x of v) headers.append(k, x);
 					else if (v !== undefined) headers.set(k, String(v));
 				}
 				const body = req.method === "GET" || req.method === "HEAD" || !Buffer.isBuffer(req.body) ? undefined : new Uint8Array(req.body);
 				const request = new Request(url.href, { method: req.method, headers, body });
-				const caller = who(req.raw);
+				const role: RouteCallerRole = !caller.authenticated ? "anonymous" : caller.device !== null ? "device" : "admin";
 				const result = await host.runRoute(found.extension, found.route, request, {
 					params: found.params,
 					query: url.searchParams,
-					device: caller.device,
-					authenticated: found.route.public ? caller.authenticated : true,
+					device: caller.authenticated ? caller.device : null,
+					authenticated: caller.authenticated,
+					caller: role,
 				});
-				if (result instanceof Response) return reply.send(result);
-				return reply.send(Response.json(result ?? null));
+				if (!reply.hasHeader("x-content-type-options")) void reply.header("x-content-type-options", "nosniff");
+				if (result instanceof Response) {
+					if (!result.headers.has("x-content-type-options")) {
+						const clonedHeaders = new Headers(result.headers);
+						clonedHeaders.set("x-content-type-options", "nosniff");
+						return reply.send(new Response(result.body, { status: result.status, statusText: result.statusText, headers: clonedHeaders }));
+					}
+					return reply.send(result);
+				}
+				return reply.send(Response.json(result ?? null, { headers: { "x-content-type-options": "nosniff" } }));
 			},
 		});
 	});
 }
 
-/** Server extensions run code with the server's privileges, so every route here needs the admin token. */
-export function registerServerExtensionRoutes(server: FastifyInstance, host: ExtensionHost, sessionExists: (id: string) => boolean, installDir: string, resolveCwd: (cwd?: string) => string): void {
+/** Install, remove, and reload routes require the admin token (`isAdminOnlyRoute`); read, method, and page routes also serve paired devices with caller identity attached. */
+export function registerServerExtensionRoutes(
+	server: FastifyInstance,
+	host: ExtensionHost,
+	sessionExists: (id: string) => boolean,
+	installDir: string,
+	resolveCwd: (cwd?: string) => string,
+	callerOf: (raw: object) => ExtensionCaller = () => ({ role: "admin", device: null }),
+): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	app.post("/server-extensions/install", {
 		schema: {
@@ -180,7 +235,7 @@ export function registerServerExtensionRoutes(server: FastifyInstance, host: Ext
 		},
 		handler: async (req) => {
 			try {
-				const r = await host.panelEvent(req.params.extension, req.body.event);
+				const r = await host.panelEvent(req.params.extension, req.body.event, callerOf(req.raw));
 				if (!r.found) throw notFound("extension page");
 				return { ok: true };
 			} catch (e) {
@@ -200,7 +255,7 @@ export function registerServerExtensionRoutes(server: FastifyInstance, host: Ext
 			const { sessionId } = req.query;
 			if (sessionId && !sessionExists(sessionId)) throw notFound("session");
 			try {
-				const r = await host.callMethod(req.params.extension, req.params.method, req.body ?? null, sessionId ?? null);
+				const r = await host.callMethod(req.params.extension, req.params.method, req.body ?? null, sessionId ?? null, callerOf(req.raw));
 				if (!r.found) throw notFound("extension method");
 				return { result: r.result ?? null };
 			} catch (e) {

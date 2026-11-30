@@ -105,8 +105,9 @@ describe("client settings (server scoped)", () => {
 
 	test("oversized values are refused", async () => {
 		expect((await api("PUT", "/client-settings/favModels", { value: "x".repeat(200_000) })).status).toBe(413);
-		// extensions carry code, so they may be far larger than a favourites list
-		expect((await api("PUT", "/client-settings/extensions", { value: "x".repeat(2_000_000) })).status).toBe(200);
+		// extensions carry code, so they may be far larger than a favourites list (up to 50 entries)
+		expect((await api("PUT", "/client-settings/extensions", { value: ["x".repeat(2_000_000)] })).status).toBe(200);
+		expect((await api("PUT", "/client-settings/extensions", { value: Array.from({ length: 51 }, (_, i) => i) })).status).toBe(400);
 	});
 });
 

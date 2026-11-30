@@ -38,9 +38,15 @@ export class DeviceTokens {
 	/** device id -> its open connections (SSE, WebSocket), so revoking can hang them up */
 	private sockets = new Map<string, Set<Socket>>();
 	private touched = new Map<string, number>();
+	private revokeHooks: ((id: string) => void)[] = [];
 
 	/** `idleDays`: a token unused for this long stops working; 0 keeps it for ever. */
 	constructor(private db: Database, private now: () => number = Date.now, private idleDays = DEFAULT_DEVICE_TOKEN_IDLE_DAYS) {}
+
+	/** Run `fn` whenever a device token is revoked (explicitly or through idle expiry). */
+	onRevoke(fn: (id: string) => void): void {
+		this.revokeHooks.push(fn);
+	}
 
 	/** Forget the tokens of devices that have not connected (or, never having connected, were paired) for `idleDays`. */
 	private expireIdle(): void {
@@ -104,12 +110,13 @@ export class DeviceTokens {
 		this.touched.delete(id);
 		for (const socket of this.sockets.get(id) ?? []) socket.destroy();
 		this.sockets.delete(id);
+		if (removed) for (const fn of this.revokeHooks) fn(id);
 		return removed;
 	}
 
 	/** Remember a connection made with this device's token, so `revoke` can close it. */
 	track(id: string, socket: Socket | undefined): void {
-		if (!socket) return;
+		if (!socket || typeof socket.destroy !== "function" || typeof socket.once !== "function") return;
 		let set = this.sockets.get(id);
 		if (!set) this.sockets.set(id, (set = new Set()));
 		if (set.has(socket)) return;

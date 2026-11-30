@@ -1,4 +1,5 @@
 import { LocalizedError, t } from "../i18n";
+import { sha256Bytes } from "./fingerprint";
 import { MAX_PACKAGE_BYTES, parsePackage, type ExtensionPackage } from "./schema";
 
 /** The public catalog the app reads (browse, updates, companion installs). */
@@ -81,15 +82,39 @@ export function parseCatalog(input: unknown): MarketCatalog {
 }
 
 export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  return sha256Bytes(new Uint8Array(bytes));
 }
 
 async function readLimited(res: Response, limit: number): Promise<ArrayBuffer> {
   if (!res.ok) throw new LocalizedError(t("다운로드하지 못했습니다 ({status})", { status: res.status }));
-  const buf = await res.arrayBuffer();
-  if (buf.byteLength > limit) throw new LocalizedError(t("파일이 너무 큽니다."));
-  return buf;
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) throw new LocalizedError(t("파일이 너무 큽니다."));
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > limit) throw new LocalizedError(t("파일이 너무 큽니다."));
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      throw new LocalizedError(t("파일이 너무 큽니다."));
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out.buffer as ArrayBuffer;
 }
 
 export async function fetchCatalog(url: string, signal?: AbortSignal): Promise<MarketCatalog> {
@@ -107,6 +132,7 @@ export async function fetchPackage(entry: MarketEntry, signal?: AbortSignal): Pr
   if (entry.source.sha256 && (await sha256Hex(buf)) !== entry.source.sha256) throw new LocalizedError(t("패키지가 카탈로그의 해시와 다릅니다. 설치하지 않았습니다."));
   const pkg = parsePackage(JSON.parse(new TextDecoder().decode(buf)));
   if (pkg.manifest.id !== entry.id) throw new LocalizedError(t("패키지 ID가 카탈로그와 다릅니다. 설치하지 않았습니다."));
+  if (pkg.manifest.version !== entry.version) throw new LocalizedError(t("패키지 버전이 카탈로그와 다릅니다. 설치하지 않았습니다."));
   return pkg;
 }
 
