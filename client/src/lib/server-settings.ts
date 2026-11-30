@@ -271,28 +271,63 @@ export class ServerSettingsSync {
 			if (this.dead) return;
 			if (usedFallback) a.onFallbackAccepted?.();
 			this.writeRevs.set(key, (this.writeRevs.get(key) ?? 0) + 1);
-			const cur = this.meta[key];
+			const tieAt = this.tieVerifyAt.get(key);
+			this.tieVerifyAt.delete(key);
+			let cur = this.meta[key];
 			const remoteMoved = (this.remoteRevs.get(key) ?? 0) !== remoteRev;
-			const editedAgain = (this.revs.get(key) ?? 0) !== rev;
 			// A newer remote event/pull already converged cleanly while this PUT was in flight: never downgrade it.
 			if (remoteMoved && cur && !cur.dirty && cur.at >= res.updatedAt) {
-				this.tieVerifyAt.delete(key);
 				a.onPutSettled?.(res.applied, res.value);
 				return;
 			}
+			let remoteForMerge: unknown = res.value;
+			let remoteForMergeAt = res.updatedAt;
+			let usedAuthoritative = false;
+			const knownVal = this.known[key] !== undefined ? (JSON.parse(this.known[key]) as unknown) : undefined;
+			if (cur && cur.base > res.updatedAt && knownVal !== undefined) {
+				remoteForMerge = knownVal;
+				remoteForMergeAt = cur.base;
+				usedAuthoritative = true;
+			} else if (tieAt !== undefined && tieAt >= res.updatedAt && (knownVal === undefined || !same(knownVal, res.value))) {
+				// An SSE arrived while this PUT was in flight at a timestamp >= what the server stamped on our PUT
+				// with a different payload (e.g. same-millisecond concurrent write): resolve the authoritative winner
+				// synchronously inside `serial(key)` before merging or letting any queued PUT #2 proceed.
+				const latest = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
+				if (this.dead) return;
+				cur = this.meta[key];
+				if (latest && (!cur || latest.updatedAt >= cur.base)) {
+					remoteForMerge = latest.value;
+					remoteForMergeAt = latest.updatedAt;
+					this.known[key] = JSON.stringify(latest.value);
+					usedAuthoritative = true;
+				} else if (cur && cur.base > res.updatedAt && this.known[key] !== undefined) {
+					remoteForMerge = JSON.parse(this.known[key]) as unknown;
+					remoteForMergeAt = cur.base;
+					usedAuthoritative = true;
+				} else if (!latest) {
+					this.needsRefetch.add(key);
+					this.refetchSeq.set(key, (this.refetchSeq.get(key) ?? 0) + 1);
+					if (knownVal !== undefined) {
+						remoteForMerge = knownVal;
+						remoteForMergeAt = Math.max(res.updatedAt, cur?.base ?? 0);
+						usedAuthoritative = true;
+					}
+				}
+			}
+			const remoteMovedNow = (this.remoteRevs.get(key) ?? 0) !== remoteRev;
+			const editedAgain = (this.revs.get(key) ?? 0) !== rev;
+			if (remoteMovedNow && cur && !cur.dirty && cur.at >= remoteForMergeAt) {
+				a.onPutSettled?.(res.applied, remoteForMerge);
+				return;
+			}
 			if (!res.applied) {
-				this.tieVerifyAt.delete(key);
-				if (!cur || res.updatedAt >= cur.base) {
+				if (!usedAuthoritative && (!cur || res.updatedAt >= cur.base)) {
 					this.known[key] = JSON.stringify(res.value);
 				}
-				const remoteForMerge =
-					cur && cur.base > res.updatedAt && this.known[key] !== undefined
-						? (JSON.parse(this.known[key]) as unknown)
-						: res.value;
 				if (editedAgain && cur?.dirty) {
-					// Preserve the newer local edit's real timestamp (never inflate it to `res.updatedAt`):
+					// Preserve the newer local edit's real timestamp (never inflate it to `remoteForMergeAt`):
 					// if the remote value is strictly newer than even the newer local edit, remote still wins.
-					if (cur.at >= res.updatedAt) {
+					if (cur.at >= remoteForMergeAt) {
 						if (!same(remoteForMerge, sent) && a.beforeDirtyPush) {
 							this.applying = true;
 							try {
@@ -302,34 +337,39 @@ export class ServerSettingsSync {
 							}
 						}
 						a.onRemoteMatched?.(remoteForMerge, sent);
-						this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
+						this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, remoteForMergeAt) };
 						this.save();
 						return;
 					}
 					clearTimeout(this.timers.get(key));
 					this.timers.delete(key);
 				}
-				if (cur && cur.base > res.updatedAt) {
+				if (cur && cur.base > remoteForMergeAt) {
 					void this.refetchKey(key);
 					return;
 				}
 				// the server holds something newer than this edit: it wins. Keep migration merge armed during applyRemote
 				// so any unmigrated local keys can re-trigger migration if the server lacked mergeProjectNames support.
-				this.applyRemote(key, res.value, res.updatedAt);
-				if (!this.meta[key]?.dirty) a.onPutSettled?.(false, res.value);
+				this.applyRemote(key, remoteForMerge, remoteForMergeAt);
+				if (!this.meta[key]?.dirty) a.onPutSettled?.(false, remoteForMerge);
 				return;
 			}
 			// Mark this key as having advanced so a slow initial `pull()` that started earlier cannot revert this PUT.
 			this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-			const remoteForMerge =
-				cur && cur.base > res.updatedAt && this.known[key] !== undefined
-					? (JSON.parse(this.known[key]) as unknown)
-					: res.value;
 			const serverMerged = !same(remoteForMerge, sent);
-			if (!remoteMoved && (!cur || res.updatedAt >= cur.base)) this.known[key] = JSON.stringify(res.value);
+			if (!remoteMovedNow && !usedAuthoritative && (!cur || res.updatedAt >= cur.base)) {
+				this.known[key] = JSON.stringify(res.value);
+			}
 			// edited again while the request was in flight: fold any server-merged keys into the pending local edit
 			// BEFORE clearing one-shot migration flags via `onPutSettled`.
 			if (editedAgain && cur?.dirty) {
+				if (cur.at < remoteForMergeAt) {
+					clearTimeout(this.timers.get(key));
+					this.timers.delete(key);
+					this.applyRemote(key, remoteForMerge, remoteForMergeAt);
+					if (!this.meta[key]?.dirty) a.onPutSettled?.(true, remoteForMerge);
+					return;
+				}
 				if (serverMerged && a.beforeDirtyPush) {
 					this.applying = true;
 					try {
@@ -339,23 +379,20 @@ export class ServerSettingsSync {
 					}
 				}
 				a.onPutSettled?.(true, remoteForMerge);
-				this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
-			} else {
-				a.onPutSettled?.(true, res.value);
-				if (!remoteMoved) {
+				this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, remoteForMergeAt) };
+				this.save();
+			} else if (!remoteMovedNow) {
+				if (remoteForMergeAt > res.updatedAt || !same(remoteForMerge, res.value)) {
+					this.applyRemote(key, remoteForMerge, remoteForMergeAt);
+					if (!this.meta[key]?.dirty) a.onPutSettled?.(true, remoteForMerge);
+				} else {
+					a.onPutSettled?.(true, res.value);
 					if (serverMerged && !same(a.read(), res.value)) this.show(key, res.value);
 					this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
+					this.save();
 				}
-			}
-			this.save();
-			// If an SSE arrived while this PUT was in flight at a timestamp >= what the server stamped on our PUT
-			// (including server-clamped timestamps), re-read once to converge with the authoritative winner.
-			const tieAt = this.tieVerifyAt.get(key);
-			if (tieAt !== undefined) {
-				this.tieVerifyAt.delete(key);
-				if (!editedAgain && tieAt >= res.updatedAt) {
-					void this.refetchKey(key);
-				}
+			} else {
+				a.onPutSettled?.(true, remoteForMerge);
 			}
 		});
 	}

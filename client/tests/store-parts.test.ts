@@ -1239,7 +1239,168 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sbR9.projectName("srv9", "/x")).toBe("New");
 			expect(sbR9.projectName("srv9", "/y")).toBe("Beta");
 			expect(sbR9.projectName("srv9", "/z")).toBe("Gamma");
+			expect(sbR9.isPinned("srv9", "/p")).toBe(true);
 			expect(sbR9.wantsProjectNamesMerge("srv9")).toBe(false);
+
+			// Part 3d (R11 H1 #1 — same-millisecond @210 overwrite): A writes `/z: "Gamma"` at the EXACT SAME timestamp @210
+			// while PUT #1's @210 rejection is held. B pins `/p` @250 and processes SSE @210 before PUT #1 resolves ->
+			// sync resolves the @210 tie synchronously before PUT #2 so `/z: "Gamma"` is preserved on server and client!
+			let r11Val: Record<string, unknown> = { projects: [] };
+			let r11At = 100;
+			const r11Put1Gate = Promise.withResolvers<void>();
+			let r11Puts = 0;
+			const r11Api = {
+				clientSettings: async () => ({ settings: { sidebar: { value: JSON.parse(JSON.stringify(r11Val)), updatedAt: r11At } } }),
+				clientSetting: async () => ({ value: JSON.parse(JSON.stringify(r11Val)), updatedAt: r11At }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					r11Puts++;
+					const inc = v as Record<string, unknown>;
+					if (r11At > at) {
+						const rejSnap = JSON.parse(JSON.stringify(r11Val));
+						const rejAt = r11At;
+						if (r11Puts === 1) await r11Put1Gate.promise;
+						return { value: rejSnap, updatedAt: rejAt, applied: false };
+					}
+					let next = inc;
+					if (extra?.mergeProjectNames && r11Val.projectNames && typeof r11Val.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r11Val.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					r11Val = snap;
+					r11At = at;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const sbR11 = new SidebarState();
+			sbR11.setProjectName("srv11", "/x", "Old");
+			sbR11.setProjectName("srv11", "/y", "Beta");
+			sbR11.markLegacyNoProjectNames("srv11");
+			let clk11 = 200;
+			const sync11 = new ServerSettingsSync({
+				api: r11Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r11-tie",
+				now: () => clk11,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR11.clearLegacyNoProjectNames("srv11") && sbR11.hasProjectNames("srv11")) {
+						sync11.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR11.shared("srv11", includeEmpty),
+						apply: (v) => sbR11.applyShared("srv11", v),
+						deferPush: () => sbR11.isLegacyNoProjectNames("srv11"),
+						beforeDirtyPush: (rv, sv) => sbR11.mergeLegacyProjectNamesBeforePush("srv11", rv, sv),
+						onRemoteMatched: (rv, sv) => sbR11.confirmRemoteProjectNames("srv11", rv, sv),
+						putExtra: () => (sbR11.wantsProjectNamesMerge("srv11") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR11.clearProjectNamesMerge("srv11"),
+					},
+				},
+			});
+			await sync11.pull();
+			r11Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta" } };
+			r11At = 210;
+			await new Promise((r) => setTimeout(r, 20));
+			expect(r11Puts).toBe(1);
+			// A writes `/z: "Gamma"` at the EXACT SAME ms @210 (server accepts ties)
+			r11Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Gamma" } };
+			r11At = 210;
+			clk11 = 250;
+			sbR11.togglePinned("srv11", "/p");
+			sync11.changed("sidebar");
+			await sync11.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			r11Put1Gate.resolve();
+			await new Promise((r) => setTimeout(r, 50));
+			expect(r11Puts).toBe(2);
+			expect(r11Val.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Gamma" });
+			expect(r11Val.pinnedDirs).toEqual(["/p"]);
+			expect(sbR11.projectName("srv11", "/x")).toBe("New");
+			expect(sbR11.projectName("srv11", "/y")).toBe("Beta");
+			expect(sbR11.projectName("srv11", "/z")).toBe("Gamma");
+			expect(sbR11.isPinned("srv11", "/p")).toBe(true);
+
+			// Part 3e (R11 H1 #2 — clamped PUT #1 @250->210 with NO re-edit while newer SSE @230 with `/z: "Gamma"` arrives):
+			// When PUT #1 resolves (applied: true, updatedAt: 210), sync MUST synchronously apply @230 (NEVER revert UI/meta
+			// back to @210) so an immediate pin `/p` @260 preserves `/z: "Gamma"`!
+			let r11bVal: Record<string, unknown> = { projects: [] };
+			let r11bAt = 100;
+			const r11bPut1Gate = Promise.withResolvers<void>();
+			let r11bPuts = 0;
+			const r11bApi = {
+				clientSettings: async () => ({ settings: { sidebar: { value: JSON.parse(JSON.stringify(r11bVal)), updatedAt: r11bAt } } }),
+				clientSetting: async () => ({ value: JSON.parse(JSON.stringify(r11bVal)), updatedAt: r11bAt }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					r11bPuts++;
+					const inc = v as Record<string, unknown>;
+					// First PUT (@250) is clamped by server clock to @210 and merges existing Alpha
+					const stamped = r11bPuts === 1 ? 210 : at;
+					if (r11bAt > stamped) return { value: JSON.parse(JSON.stringify(r11bVal)), updatedAt: r11bAt, applied: false };
+					let next = inc;
+					if (extra?.mergeProjectNames && r11bVal.projectNames && typeof r11bVal.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r11bVal.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					r11bVal = snap;
+					r11bAt = stamped;
+					if (r11bPuts === 1) await r11bPut1Gate.promise;
+					return { value: snap, updatedAt: stamped, applied: true };
+				},
+			};
+			const sbR11b = new SidebarState();
+			sbR11b.setProjectName("srv11b", "/y", "Beta");
+			sbR11b.markLegacyNoProjectNames("srv11b");
+			let clk11b = 250;
+			const sync11b = new ServerSettingsSync({
+				api: r11bApi,
+				origin: "B",
+				storage,
+				storageKey: "meta:r11-clamped",
+				now: () => clk11b,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR11b.clearLegacyNoProjectNames("srv11b") && sbR11b.hasProjectNames("srv11b")) {
+						sync11b.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR11b.shared("srv11b", includeEmpty),
+						apply: (v) => sbR11b.applyShared("srv11b", v),
+						deferPush: () => sbR11b.isLegacyNoProjectNames("srv11b"),
+						beforeDirtyPush: (rv, sv) => sbR11b.mergeLegacyProjectNamesBeforePush("srv11b", rv, sv),
+						onRemoteMatched: (rv, sv) => sbR11b.confirmRemoteProjectNames("srv11b", rv, sv),
+						putExtra: () => (sbR11b.wantsProjectNamesMerge("srv11b") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR11b.clearProjectNamesMerge("srv11b"),
+					},
+				},
+			});
+			await sync11b.pull();
+			// Before PUT #1 hits server, A wrote Alpha @150 -> PUT #1 merges { Alpha, Beta } clamped to @210 (held)
+			r11bVal = { projects: [], projectNames: { "/x": "Alpha" } };
+			r11bAt = 150;
+			await new Promise((r) => setTimeout(r, 20));
+			expect(r11bPuts).toBe(1);
+			// While PUT #1 response is held (NO local re-edit!), A adds `/z: "Gamma"` @230 and B processes SSE @230
+			r11bVal = { projects: [], projectNames: { "/x": "Alpha", "/y": "Beta", "/z": "Gamma" } };
+			r11bAt = 230;
+			await sync11b.onEvent({ key: "sidebar", updatedAt: 230, origin: "A" });
+			// Release PUT #1's clamped @210 response -> sync MUST apply @230 synchronously (NOT revert to @210!)
+			r11bPut1Gate.resolve();
+			await new Promise((r) => setTimeout(r, 20));
+			expect(sbR11b.projectName("srv11b", "/z")).toBe("Gamma");
+			// Immediately pin `/p` @260 -> PUT #2 must keep Alpha, Beta, Gamma AND `/p`!
+			clk11b = 260;
+			sbR11b.togglePinned("srv11b", "/p");
+			sync11b.changed("sidebar");
+			await sync11b.flush();
+			expect(r11bPuts).toBe(2);
+			expect(r11bVal.projectNames).toEqual({ "/x": "Alpha", "/y": "Beta", "/z": "Gamma" });
+			expect(r11bVal.pinnedDirs).toEqual(["/p"]);
+			expect(sbR11b.projectName("srv11b", "/z")).toBe("Gamma");
+			expect(sbR11b.isPinned("srv11b", "/p")).toBe(true);
 
 			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha
 			let r6H2Val: Record<string, unknown> = { projects: [] };
