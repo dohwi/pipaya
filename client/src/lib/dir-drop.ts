@@ -12,7 +12,9 @@ import { edgeOf } from "./sidebar-model";
 
 export type { BlockDrop, BlockPlace };
 
-export type DirDropHit = { kind: "dir"; path: string } | { kind: "project"; root: string; folded: boolean };
+export type DirDropHit =
+	| { kind: "dir"; path: string }
+	| { kind: "project"; root: string; folded: boolean; atBottom?: boolean };
 
 export interface DirResolveOpts {
 	blocks: readonly SidebarBlock[];
@@ -21,6 +23,21 @@ export interface DirResolveOpts {
 	hit: DirDropHit;
 	y: number;
 	headerRect: { top: number; bottom: number; height: number };
+}
+
+export interface TopBlockGeometry {
+	hit: DirDropHit;
+	top: number;
+	bottom: number;
+	headerRect: { top: number; bottom: number; height: number };
+}
+
+export interface DirGapResolveOpts {
+	blocks: readonly SidebarBlock[];
+	repos: RepoMap;
+	dragPath: string;
+	topBlocks: readonly TopBlockGeometry[];
+	y: number;
 }
 
 export interface DirDropContext {
@@ -239,7 +256,17 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 	if (!dstProj) return null;
 	const sameProj = srcProj?.root === dstProj.root;
 
-	if (y > headerRect.bottom) return null;
+	if (y > headerRect.bottom) {
+		// Below an expanded project's child list (its bottom escape padding or a top-level gap below it):
+		// place the carried folder at top level right after the project (pulling a member out if needed).
+		if (!hit.atBottom) return null;
+		if (!srcProj) {
+			const fromIdx = topBlockIndex(blocks, { kind: "dir", path: dragPath });
+			const toIdx = topBlockIndex(blocks, { kind: "project", root: hit.root });
+			if (isAdjacentInPlace(fromIdx, toIdx, "after")) return null;
+		}
+		return { id: `project:${hit.root}`, place: "after" };
+	}
 
 	if (sameProj) {
 		// Dragging a project's own folder onto the top half of its header pulls it out right above the project.
@@ -262,6 +289,50 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 	}
 
 	return { id: `project:${hit.root}`, place: edge };
+}
+
+/**
+ * Resolve a folder drop when the pointer sits outside every folder/project block (in an inter-block gap, above the first
+ * block, or in the bottom escape strip of the server list). Resolves to a top-level placement between blocks, or `null`
+ * when dropping there would be a no-op.
+ */
+export function resolveGapDrop(opts: DirGapResolveOpts): BlockDrop | null {
+	const { blocks, repos, dragPath, topBlocks, y } = opts;
+	if (topBlocks.length === 0) return null;
+
+	const beforeTop = (entry: TopBlockGeometry) =>
+		resolveDirDrop({
+			blocks,
+			repos,
+			dragPath,
+			hit: entry.hit,
+			y: entry.headerRect.top,
+			headerRect: entry.headerRect,
+		});
+	const afterTop = (entry: TopBlockGeometry) =>
+		resolveDirDrop({
+			blocks,
+			repos,
+			dragPath,
+			hit: entry.hit.kind === "project" ? { ...entry.hit, atBottom: true } : entry.hit,
+			y: entry.bottom + 1,
+			headerRect: entry.headerRect,
+		});
+
+	const first = topBlocks[0]!;
+	if (y <= first.top) return beforeTop(first);
+
+	const last = topBlocks[topBlocks.length - 1]!;
+	if (y >= last.bottom) return afterTop(last);
+
+	for (let i = 0; i < topBlocks.length - 1; i++) {
+		const above = topBlocks[i]!;
+		const below = topBlocks[i + 1]!;
+		if (y >= above.bottom && y <= below.top) {
+			return afterTop(above) ?? beforeTop(below);
+		}
+	}
+	return null;
 }
 
 /**
@@ -383,9 +454,20 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 
 		const after = drop.place === "after";
 		const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos) : undefined;
-		const remaining = dstProj.dirs.map((d) => d.path).filter((p) => p !== dragPath);
-		const anchor = after ? afterAnchorInOrder(ctx.dirOrder, remaining) : firstInOrder(ctx.dirOrder, remaining);
-		const dirOrder = anchor ? (reorderList(ctx.dirOrder, dragPath, anchor, after) ?? undefined) : undefined;
+		const allMembers = dstProj.dirs.map((d) => d.path);
+		const remaining = allMembers.filter((p) => p !== dragPath);
+		// If pulling out the project's earliest member in `dirOrder` while unrelated folders sit between it and the next
+		// remaining member, pin that next member right behind `dragPath` first so the project stays in its original slot.
+		let baseOrder: readonly string[] = ctx.dirOrder;
+		if (srcProj?.root === dstProj.root && remaining.length > 0 && firstInOrder(ctx.dirOrder, allMembers) === dragPath) {
+			const nextFirst = firstInOrder(ctx.dirOrder, remaining);
+			if (nextFirst && ctx.dirOrder.indexOf(nextFirst) > ctx.dirOrder.indexOf(dragPath) + 1) {
+				baseOrder = reorderList(ctx.dirOrder, nextFirst, dragPath, true) ?? ctx.dirOrder;
+			}
+		}
+		const anchor = after ? afterAnchorInOrder(baseOrder, remaining) : firstInOrder(baseOrder, remaining);
+		const reordered = anchor ? reorderList(baseOrder, dragPath, anchor, after) : null;
+		const dirOrder = reordered ?? (baseOrder !== ctx.dirOrder ? [...baseOrder] : undefined);
 		if (!overrides && !dirOrder) return null;
 		return { overrides, dirOrder };
 	}

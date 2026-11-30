@@ -61,6 +61,19 @@ export class DragMarks {
 		};
 	}
 
+	/**
+	 * True while a carried folder would land inside this project (merged onto its header/member, or inserted beside one of
+	 * its members). Stays false when dropping before/after the project itself (top-level placement outside it).
+	 */
+	projectDropIn(root: string, memberPaths: readonly string[], serverId?: string): boolean {
+		if (!this.carried?.startsWith("dir:") || !this.block) return false;
+		if (serverId && this.carriedServer && this.carriedServer !== serverId) return false;
+		if (this.block.id === this.carried) return false;
+		if (this.block.id === `project:${root}`) return this.block.place === "over";
+		if (!this.block.id.startsWith("dir:")) return false;
+		return memberPaths.includes(this.block.id.slice("dir:".length));
+	}
+
 	/** The block-drag host's `set`: carrying `drag` (or nothing), landing at `drop`, optionally scoped to `serverId`. */
 	setBlock(drag: string | null, drop: BlockDrop | null, serverId: string | null = null) {
 		this.carried = drag;

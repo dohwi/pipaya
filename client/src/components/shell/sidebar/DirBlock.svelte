@@ -219,17 +219,23 @@
 	.dirblock.before::before,
 	.dirblock.after::after {
 		left: 0;
-		right: 0;
+		right: 0; /* ends at the card content edge (8px inside the row highlight, matching docs/design-system.md) */
 	}
 	.dirblock.inproj.before::before,
 	.dirblock.inproj.after::after {
 		left: 20px; /* aligns with the indented folder row (.dirblock.inproj > .dir margin-left: 20px) */
 	}
 	.dirblock.before::before {
-		top: -1px;
+		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the block */
 	}
 	.dirblock.after::after {
-		bottom: -1px;
+		bottom: -5px; /* centres the 6px drop-line cap in the 4px gap below the block */
+	}
+	.dirblock.inproj.before::before {
+		top: -3px; /* centres the 6px drop-line cap on the 0px seam between project folders */
+	}
+	.dirblock.inproj.after::after {
+		bottom: -3px; /* centres the 6px drop-line cap on the 0px seam between project folders */
 	}
 	/* the chevron is its own button (it opens the tab list); the rest of the row shows the folder. Together they keep the old
 	   columns: chevron x 28, folder icon x 48 */

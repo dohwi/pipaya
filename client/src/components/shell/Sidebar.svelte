@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
-	import { tick, untrack } from "svelte";
+	import { onDestroy, tick, untrack } from "svelte";
 	import { schedule, unschedule } from "../../lib/frame";
 	import { ms } from "../../lib/motion";
 	import Pin from "../ui/Pin.svelte";
@@ -32,7 +32,7 @@
 	import type { Point } from "../../lib/press-menu";
 	import { drag } from "../../lib/dnd.svelte";
 	import { blockDrag } from "../../lib/block-drag";
-	import { applyDirDrop, leaveToStandalone, resolveDirDrop } from "../../lib/dir-drop";
+	import { applyDirDrop, leaveToStandalone, resolveDirDrop, resolveGapDrop, type DirDropHit, type TopBlockGeometry } from "../../lib/dir-drop";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
@@ -313,46 +313,168 @@
 			app.tabProject = { serverId: sid, root: res.revealRoot };
 		}
 	}
-	/** Find the folder or project block at `(x, y)` on `serverId`, bridging the 8px margin between expanded blocks. */
-	function blockElAt(serverId: string, x: number, y: number): { el: HTMLElement; probeY: number } | null {
-		const hitAt = (py: number) => {
-			const el = document.elementFromPoint(x, py)?.closest<HTMLElement>('[data-block^="dir:"], [data-block^="project:"]');
-			return el && el.dataset.server === serverId ? el : null;
-		};
-		const direct = hitAt(y);
-		if (direct) return { el: direct, probeY: y };
-		// Only bridge inter-block margins inside this server's list; outside the server stays null.
-		const srv = document.elementFromPoint(x, y)?.closest<HTMLElement>(".srv > .fold")?.closest<HTMLElement>('[data-block^="server:"]');
-		if (!srv || srv.dataset.block !== `server:${serverId}`) return null;
-		for (const dy of [-6, 6]) {
-			const near = hitAt(y + dy);
-			if (near) return { el: near, probeY: y + dy };
+	/** Active server whose folder session lists are temporarily collapsed during a folder drag, plus scroll-anchor state. */
+	let dragCollapse: { srv: HTMLElement; unabsorbed: number } | null = null;
+	let dragCollapseGen = 0;
+	function clearDragCollapse(anchor?: HTMLElement, unabsorbedOverride?: number) {
+		const gen = ++dragCollapseGen;
+		if (!dragCollapse) return;
+		const { srv, unabsorbed } = dragCollapse;
+		dragCollapse = null;
+		const residual = unabsorbedOverride ?? unabsorbed;
+		const canAnchor = !!listEl && !!anchor && anchor.isConnected;
+		const topBefore = canAnchor ? anchor.getBoundingClientRect().top : 0;
+		const scroller = listEl;
+		// Keep Chromium's native scroll-anchoring disabled across the uncollapse frame so it never fights manual anchoring.
+		if (scroller) scroller.style.overflowAnchor = "none";
+		srv.classList.remove("dirdrag");
+		if (canAnchor && scroller) {
+			const delta = anchor.getBoundingClientRect().top - topBefore;
+			const adjust = delta > 0 ? Math.max(0, delta - residual) : delta;
+			if (adjust !== 0) scroller.scrollTop = Math.max(0, scroller.scrollTop + adjust);
 		}
-		return null;
+		if (scroller) {
+			requestAnimationFrame(() => {
+				if (dragCollapseGen === gen && scroller.isConnected) scroller.style.overflowAnchor = "";
+			});
+		}
 	}
+	onDestroy(() => {
+		clearDragCollapse();
+		if (listEl) listEl.style.overflowAnchor = "";
+	});
+
+	/** Parse a `.dirblock` or `.projblock` element into a `DirDropHit` and its header bounding box. */
+	function dirHitFromEl(el: HTMLElement, y: number): { hit: DirDropHit; headerRect: { top: number; bottom: number; height: number } } {
+		const raw = el.dataset.block!;
+		if (raw.startsWith("project:")) {
+			const folded = el.dataset.folded === "1";
+			const header = el.querySelector<HTMLElement>(":scope > .proj") ?? el;
+			const rect = header.getBoundingClientRect();
+			const firstChild = folded ? null : el.querySelector<HTMLElement>(":scope > .fold > .dirblock:first-child");
+			const lastChild = folded ? null : el.querySelector<HTMLElement>(":scope > .fold > .dirblock:last-child");
+			const atBottom = !!lastChild && y >= lastChild.getBoundingClientRect().bottom;
+			// Bridge the 1px margin seam between an expanded project header and its first child folder so hovering it stays `over`.
+			const firstTop = firstChild?.getBoundingClientRect().top;
+			const bottom = firstTop !== undefined && firstTop > rect.bottom ? firstTop : rect.bottom;
+			return {
+				hit: { kind: "project", root: raw.slice("project:".length), folded, atBottom },
+				headerRect: { top: rect.top, bottom, height: bottom - rect.top },
+			};
+		}
+		const header = el.querySelector<HTMLElement>(":scope > .dir") ?? el;
+		return {
+			hit: { kind: "dir", path: raw.slice("dir:".length) },
+			headerRect: header.getBoundingClientRect(),
+		};
+	}
+
 	/** `use:dirSource`: drag a directory header to reorder or merge into a project (lib/block-drag.ts), drawn through `marks`. */
 	const dirSource = blockDrag({
 		set: (drag, drop, serverId) => marks.setBlock(drag, drop, serverId ?? null),
 		get: () => marks.block,
 		key: bid,
+		onStart: (o, node) => {
+			if (o.kind !== "dir") return;
+			clearDragCollapse();
+			const srv = node.closest<HTMLElement>(".srv");
+			if (!srv) return;
+			// If keyboard focus lives inside a session row that is about to be hidden, move focus to the carried folder header.
+			const focused = document.activeElement;
+			if (focused instanceof HTMLElement && srv.contains(focused) && focused.closest(".dirblock > .fold")) {
+				(node.querySelector<HTMLElement>("button") ?? node).focus({ preventScroll: true });
+			}
+			const beforeTop = node.getBoundingClientRect().top;
+			if (listEl) listEl.style.overflowAnchor = "none";
+			srv.classList.add("dirdrag");
+			let unabsorbed = 0;
+			if (listEl) {
+				// Read scrollTop AFTER `.dirdrag` is applied so any browser max-scroll clamp is already accounted for.
+				const curScroll = listEl.scrollTop;
+				const afterTop = node.getBoundingClientRect().top;
+				const shift = beforeTop - afterTop;
+				if (shift !== 0) listEl.scrollTop = Math.max(0, curScroll - shift);
+				unabsorbed = Math.max(0, beforeTop - node.getBoundingClientRect().top);
+			}
+			dragCollapse = { srv, unabsorbed };
+		},
+		onEnd: (o, node, drop) => {
+			if (!dragCollapse) return;
+			if (!drop) {
+				clearDragCollapse(node);
+				return;
+			}
+			// After a committed drop, keep sessions collapsed for one microtask so Svelte renders the new position/project
+			// membership first, then expand around the moved folder (or target project header if folded) so it stays in view.
+			const gen = ++dragCollapseGen;
+			const srv = dragCollapse.srv;
+			const blockSelector = (id: string) => {
+				for (const el of srv.querySelectorAll<HTMLElement>("[data-block]")) {
+					if (el.dataset.block === id && el.dataset.server === o.serverId) return el;
+				}
+				return null;
+			};
+			void tick().then(() => {
+				if (dragCollapseGen !== gen || !dragCollapse) return;
+				const landed = blockSelector(`dir:${o.path}`) ?? blockSelector(drop.id) ?? (node.isConnected ? node : null);
+				clearDragCollapse(landed ?? undefined, 0);
+			});
+		},
 		resolve: (o, x, y) => {
 			if (o.kind !== "dir") return undefined; // servers/groups keep the default 50/50 fallback
-			const found = blockElAt(o.serverId, x, y);
-			if (!found) return null;
 			const n = nodes.find((item) => item.server.id === o.serverId);
 			if (!n) return null;
-			const raw = found.el.dataset.block!;
-			const hit = raw.startsWith("project:")
-				? { kind: "project" as const, root: raw.slice("project:".length), folded: found.el.dataset.folded === "1" }
-				: { kind: "dir" as const, path: raw.slice("dir:".length) };
-			const header = found.el.querySelector<HTMLElement>(hit.kind === "project" ? ":scope > .proj" : ":scope > .dir") ?? found.el;
+			const ptEl = document.elementFromPoint(x, y);
+			const directAt = (px: number, py: number) => {
+				const el = document.elementFromPoint(px, py)?.closest<HTMLElement>('[data-block^="dir:"], [data-block^="project:"]');
+				return el && el.dataset.server === o.serverId ? el : null;
+			};
+			let direct = ptEl?.closest<HTMLElement>('[data-block^="dir:"], [data-block^="project:"]') ?? null;
+			if (direct && direct.dataset.server !== o.serverId) direct = null;
+
+			if (!direct) {
+				let srv = ptEl?.closest<HTMLElement>('[data-block^="server:"]') ?? null;
+				if (srv && srv.dataset.block !== `server:${o.serverId}`) return null;
+				if (srv && ptEl?.closest(".srvhead")) return null;
+				if (!srv && listEl && ptEl && (ptEl === listEl || ptEl.closest(".list") === listEl)) {
+					const own = Array.from(listEl.querySelectorAll<HTMLElement>('[data-block^="server:"]')).find(
+						(el) => el.dataset.block === `server:${o.serverId}`,
+					);
+					if (own) {
+						const r = own.getBoundingClientRect();
+						const nextSrv = own.nextElementSibling instanceof HTMLElement ? own.nextElementSibling : null;
+						const limit = nextSrv ? Math.min(r.bottom + 32, nextSrv.getBoundingClientRect().top) : r.bottom + 32;
+						if (y >= r.top && y <= limit) srv = own;
+					}
+				}
+				const fold = srv?.querySelector<HTMLElement>(":scope > .fold");
+				if (!fold) return null;
+				const fr = fold.getBoundingClientRect();
+				if (y >= fr.top && y <= fr.bottom && (x < fr.left + 1 || x > fr.right - 1)) {
+					direct = directAt(Math.min(Math.max(x, fr.left + 4), fr.right - 4), y);
+				}
+				if (!direct) {
+					const topBlocks: TopBlockGeometry[] = [];
+					for (const child of fold.children) {
+						if (!(child instanceof HTMLElement)) continue;
+						const raw = child.dataset.block;
+						if (!raw || (!raw.startsWith("dir:") && !raw.startsWith("project:")) || child.dataset.server !== o.serverId) continue;
+						const r = child.getBoundingClientRect();
+						const { hit, headerRect } = dirHitFromEl(child, y);
+						topBlocks.push({ hit, top: r.top, bottom: r.bottom, headerRect });
+					}
+					return resolveGapDrop({ blocks: n.blocks, repos: n.repos, dragPath: o.path, topBlocks, y });
+				}
+			}
+
+			const { hit, headerRect } = dirHitFromEl(direct, y);
 			return resolveDirDrop({
 				blocks: n.blocks,
 				repos: n.repos,
 				dragPath: o.path,
 				hit,
-				y: found.probeY,
-				headerRect: header.getBoundingClientRect(),
+				y,
+				headerRect,
 			});
 		},
 		move: (o, drop) => {
@@ -761,6 +883,38 @@
 		border-radius: 1px;
 		background: var(--accent);
 		z-index: 1;
+		pointer-events: none;
+	}
+	/* Folder & project insertion line: a 6px left cap marks the exact nesting column (x 0 top-level vs x 20 inside a project). */
+	:global(:where(.side) .dirblock.before::before),
+	:global(:where(.side) .dirblock.after::after),
+	:global(:where(.side) .projblock.before::before),
+	:global(:where(.side) .projblock.after::after) {
+		height: 6px;
+		border-radius: 0;
+		z-index: 2;
+		background:
+			radial-gradient(circle at 3px 3px, var(--accent) 2.5px, transparent 3px) left center / 6px 6px no-repeat,
+			linear-gradient(var(--accent), var(--accent)) 4px center / calc(100% - 4px) 2px no-repeat;
+	}
+	/* While dragging a folder, collapse session lists so every drop target sits cleanly between folder/project headers. */
+	:global(:where(.side) .srv.dirdrag .dirblock > .fold) {
+		display: none;
+	}
+	/* Breathing room below open projects and at the server's bottom while dragging a folder so top-level escape is effortless. */
+	:global(:where(.side) .srv.dirdrag .projblock > .fold.projdirs) {
+		padding-bottom: 8px;
+	}
+	:global(:where(.side) .srv.dirdrag > .fold) {
+		padding-bottom: 12px;
+	}
+	/* Disable native scroll-anchoring while sessions are temporarily collapsed so manual scroll stabilization is deterministic across engines. */
+	:global(:where(.side) .list:has(.srv.dirdrag)) {
+		overflow-anchor: none;
+	}
+	/* Hide the active-tab sliding wash while sessions are collapsed so it never flashes at a stale position. */
+	:global(:where(.side) .list:has(.srv.dirdrag) .slide-ind) {
+		opacity: 0;
 		pointer-events: none;
 	}
 	:global(:where(.side) .chev) {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyDirDrop, leaveToStandalone, resolveDirDrop, type DirDropContext } from "../src/lib/dir-drop";
+import { applyDirDrop, leaveToStandalone, resolveDirDrop, resolveGapDrop, type DirDropContext, type TopBlockGeometry } from "../src/lib/dir-drop";
 import type { DirBlock } from "../src/lib/nav";
 import { projectBlocks, type ProjectOverrides, type RepoMap, type SidebarBlock } from "../src/lib/projects";
 
@@ -96,6 +96,171 @@ describe("resolveDirDrop", () => {
 		// Own member /b over its own project header: top half = before (pull out above project), bottom half = null
 		expect(resolveDirDrop({ blocks, repos: {}, dragPath: "/b", hit: { kind: "project", root: "manual:p1", folded: false }, y: 105, headerRect: RECT })).toEqual({ id: "project:manual:p1", place: "before" });
 		expect(resolveDirDrop({ blocks, repos: {}, dragPath: "/b", hit: { kind: "project", root: "manual:p1", folded: false }, y: 125, headerRect: RECT })).toBeNull();
+		// Below project header without atBottom (e.g. 1px seam right under header) stays null
+		expect(resolveDirDrop({ blocks, repos: {}, dragPath: "/x", hit: { kind: "project", root: "manual:p1", folded: false }, y: 133, headerRect: RECT })).toBeNull();
+		// Below project children (atBottom: true) targets top-level `after` the project, respecting adjacent in-place no-ops
+		expect(resolveDirDrop({ blocks, repos: {}, dragPath: "/x", hit: { kind: "project", root: "manual:p1", folded: false, atBottom: true }, y: 200, headerRect: RECT })).toEqual({ id: "project:manual:p1", place: "after" });
+		expect(resolveDirDrop({ blocks, repos: {}, dragPath: "/y", hit: { kind: "project", root: "manual:p1", folded: false, atBottom: true }, y: 200, headerRect: RECT })).toBeNull();
+		expect(resolveDirDrop({ blocks, repos: {}, dragPath: "/b", hit: { kind: "project", root: "manual:p1", folded: false, atBottom: true }, y: 200, headerRect: RECT })).toEqual({ id: "project:manual:p1", place: "after" });
+	});
+});
+
+describe("resolveGapDrop", () => {
+	test("maps inter-block gaps, top margin, and bottom escape strip to top-level placements outside projects", () => {
+		const over: ProjectOverrides = { projects: [{ id: "p1", name: "P1", dirs: ["/a", "/b"] }] };
+		const blocks = projectBlocks([dir("/x"), dir("/a"), dir("/b"), dir("/y")], {}, over);
+		const topBlocks: TopBlockGeometry[] = [
+			{ hit: { kind: "dir", path: "/x" }, top: 100, bottom: 132, headerRect: { top: 100, bottom: 132, height: 32 } },
+			{ hit: { kind: "project", root: "manual:p1", folded: false }, top: 136, bottom: 241, headerRect: { top: 136, bottom: 168, height: 32 } },
+			{ hit: { kind: "dir", path: "/y" }, top: 245, bottom: 277, headerRect: { top: 245, bottom: 277, height: 32 } },
+		];
+
+		// Gap between /x and P1: dragging /y moves between them; dragging /b pulls /b out between them; dragging /x is in-place (null)
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/y", topBlocks, y: 134 })).toEqual({ id: "dir:/x", place: "after" });
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/b", topBlocks, y: 134 })).toEqual({ id: "dir:/x", place: "after" });
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/x", topBlocks, y: 134 })).toBeNull();
+
+		// Gap between expanded P1 and /y: dragging /x lands outside P1 (project after); dragging /b pulls /b out after P1; dragging /y is in-place (null)
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/x", topBlocks, y: 243 })).toEqual({ id: "project:manual:p1", place: "after" });
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/b", topBlocks, y: 243 })).toEqual({ id: "project:manual:p1", place: "after" });
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/y", topBlocks, y: 243 })).toBeNull();
+
+		// Top margin above first block & bottom strip below last block
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/y", topBlocks, y: 98 })).toEqual({ id: "dir:/x", place: "before" });
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/x", topBlocks, y: 98 })).toBeNull();
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/x", topBlocks, y: 290 })).toEqual({ id: "dir:/y", place: "after" });
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/y", topBlocks, y: 290 })).toBeNull();
+
+		// Exact top/bottom boundary pixels (DOM hit-boxes have exclusive bottom)
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/y", topBlocks, y: 100 })).toEqual({ id: "dir:/x", place: "before" });
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/x", topBlocks, y: 277 })).toEqual({ id: "dir:/y", place: "after" });
+
+		// Empty list or y strictly inside a block returns null
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/x", topBlocks: [], y: 120 })).toBeNull();
+		expect(resolveGapDrop({ blocks, repos: {}, dragPath: "/x", topBlocks, y: 180 })).toBeNull();
+	});
+
+	test("pulling a project's earliest member out to before/after keeps the project anchored ahead of interleaved folders", () => {
+		// Raw order [a, x, b, c] with P=[a, b, c] renders as [P[a,b,c], x].
+		const over: ProjectOverrides = { projects: [{ id: "p1", name: "P1", dirs: ["/a", "/b", "/c"] }] };
+		const dirs = [dir("/a"), dir("/x"), dir("/b"), dir("/c")];
+		const blocks = projectBlocks(dirs, {}, over);
+		expect(shape(blocks)).toEqual(["M:manual:p1[/a,/b,/c]", "/x"]);
+		const topBlocks: TopBlockGeometry[] = [
+			{ hit: { kind: "project", root: "manual:p1", folded: false }, top: 100, bottom: 205, headerRect: { top: 100, bottom: 132, height: 32 } },
+			{ hit: { kind: "dir", path: "/x" }, top: 209, bottom: 241, headerRect: { top: 209, bottom: 241, height: 32 } },
+		];
+
+		// Drop /a into the gap directly after P -> [P[b,c], /a, /x], NOT [/x, P[b,c], /a]
+		const afterDrop = resolveGapDrop({ blocks, repos: {}, dragPath: "/a", topBlocks, y: 207 });
+		expect(afterDrop).toEqual({ id: "project:manual:p1", place: "after" });
+		const afterApplied = runDrop(dirs, {}, over, "/a", afterDrop!);
+		expect(shape(afterApplied.blocks)).toEqual(["M:manual:p1[/b,/c]", "/a", "/x"]);
+
+		// Drop /a onto the top half of P's header (before P) -> [/a, P[b,c], /x], NOT [/x, /a, P[b,c]]
+		const beforeDrop = resolveDirDrop({ blocks, repos: {}, dragPath: "/a", hit: { kind: "project", root: "manual:p1", folded: false }, y: 105, headerRect: { top: 100, bottom: 132, height: 32 } });
+		expect(beforeDrop).toEqual({ id: "project:manual:p1", place: "before" });
+		const beforeApplied = runDrop(dirs, {}, over, "/a", beforeDrop!);
+		expect(shape(beforeApplied.blocks)).toEqual(["/a", "M:manual:p1[/b,/c]", "/x"]);
+
+		// Same for a 2-member project [a, b] with interleaved raw [a, x, b]: dissolves cleanly ahead of /x
+		const twoOver: ProjectOverrides = { projects: [{ id: "p2", name: "P2", dirs: ["/a", "/b"] }] };
+		const twoDirs = [dir("/a"), dir("/x"), dir("/b")];
+		const twoAfter = runDrop(twoDirs, {}, twoOver, "/a", { id: "project:manual:p2", place: "after" });
+		expect(twoAfter.over.projects).toEqual([]);
+		expect(shape(twoAfter.blocks)).toEqual(["/b", "/a", "/x"]);
+	});
+
+	test("git project gap drops and interleaved pull-out with pinned main checkout (#557)", () => {
+		const repos: RepoMap = {
+			"/repo": { ...repo("/repo", "/repo", "main"), main: true },
+			"/repo-wt": { ...repo("/repo", "/repo-wt", "feat"), main: false },
+			"/repo-wt2": { ...repo("/repo", "/repo-wt2", "fix"), main: false },
+		};
+		// Raw order [wt, u, main] with git project /repo -> rendered [G:/repo[/repo, /repo-wt], /u]
+		const dirs2 = [dir("/repo-wt"), dir("/u"), dir("/repo")];
+		const blocks2 = projectBlocks(dirs2, repos, {});
+		expect(shape(blocks2)).toEqual(["G:/repo[/repo,/repo-wt]", "/u"]);
+		const top2: TopBlockGeometry[] = [
+			{ hit: { kind: "project", root: "/repo", folded: false }, top: 100, bottom: 173, headerRect: { top: 100, bottom: 132, height: 32 } },
+			{ hit: { kind: "dir", path: "/u" }, top: 177, bottom: 209, headerRect: { top: 177, bottom: 209, height: 32 } },
+		];
+
+		// Pulling /repo-wt (earliest in raw dirOrder) to gap after git project keeps /repo pinned ahead of /u and dissolves 2-member git project
+		const afterDrop = resolveGapDrop({ blocks: blocks2, repos, dragPath: "/repo-wt", topBlocks: top2, y: 175 });
+		expect(afterDrop).toEqual({ id: "project:/repo", place: "after" });
+		const afterRes = runDrop(dirs2, repos, {}, "/repo-wt", afterDrop!);
+		expect(shape(afterRes.blocks)).toEqual(["/repo", "/repo-wt", "/u"]);
+
+		// Pulling /repo-wt to top margin before git project -> [/repo-wt, /repo, /u]
+		const beforeDrop = resolveGapDrop({ blocks: blocks2, repos, dragPath: "/repo-wt", topBlocks: top2, y: 98 });
+		expect(beforeDrop).toEqual({ id: "project:/repo", place: "before" });
+		const beforeRes = runDrop(dirs2, repos, {}, "/repo-wt", beforeDrop!);
+		expect(shape(beforeRes.blocks)).toEqual(["/repo-wt", "/repo", "/u"]);
+
+		// Dragging main checkout itself into gap below a 3-member git project pulls main out right after the remaining worktrees
+		const dirs3 = [dir("/repo"), dir("/repo-wt"), dir("/repo-wt2"), dir("/u")];
+		const blocks3 = projectBlocks(dirs3, repos, {});
+		const top3: TopBlockGeometry[] = [
+			{ hit: { kind: "project", root: "/repo", folded: false }, top: 100, bottom: 205, headerRect: { top: 100, bottom: 132, height: 32 } },
+			{ hit: { kind: "dir", path: "/u" }, top: 209, bottom: 241, headerRect: { top: 209, bottom: 241, height: 32 } },
+		];
+		const mainOut = resolveGapDrop({ blocks: blocks3, repos, dragPath: "/repo", topBlocks: top3, y: 207 });
+		expect(mainOut).toEqual({ id: "project:/repo", place: "after" });
+		const mainOutRes = runDrop(dirs3, repos, {}, "/repo", mainOut!);
+		expect(shape(mainOutRes.blocks)).toEqual(["G:/repo[/repo-wt,/repo-wt2]", "/repo", "/u"]);
+
+		// Gap between standalone /x (carried) and a folded project below it: afterTop(above) is null, falls back to beforeTop(below) -> null (in-place);
+		// when dragging a member of the folded project into the gap above it, afterTop(/x) returns /x after (same slot: pulls member out above project).
+		const overF: ProjectOverrides = { projects: [{ id: "pf", name: "PF", dirs: ["/a", "/b"] }] };
+		const dirsF = [dir("/x"), dir("/a"), dir("/b")];
+		const blocksF = projectBlocks(dirsF, {}, overF);
+		const topF: TopBlockGeometry[] = [
+			{ hit: { kind: "dir", path: "/x" }, top: 100, bottom: 132, headerRect: { top: 100, bottom: 132, height: 32 } },
+			{ hit: { kind: "project", root: "manual:pf", folded: true }, top: 136, bottom: 168, headerRect: { top: 136, bottom: 168, height: 32 } },
+		];
+		// Dragging /x into gap right below /x and above folded PF -> both afterTop(/x) and beforeTop(PF) are adjacent no-ops (null)
+		expect(resolveGapDrop({ blocks: blocksF, repos: {}, dragPath: "/x", topBlocks: topF, y: 134 })).toBeNull();
+		// Dragging /a (member of PF) into gap between /x and PF -> afterTop(/x) = dir:/x after (pulls /a out between /x and PF)
+		expect(resolveGapDrop({ blocks: blocksF, repos: {}, dragPath: "/a", topBlocks: topF, y: 134 })).toEqual({ id: "dir:/x", place: "after" });
+		// Dragging /a into gap when above is another project whose afterTop is null (adjacent), falling back to beforeTop(own project) -> project before
+		const overTwo: ProjectOverrides = {
+			projects: [
+				{ id: "p1", name: "P1", dirs: ["/x", "/y"] },
+				{ id: "p2", name: "P2", dirs: ["/a", "/b"] },
+			],
+		};
+		const blocksTwo = projectBlocks([dir("/x"), dir("/y"), dir("/a"), dir("/b")], {}, overTwo);
+		const topTwo: TopBlockGeometry[] = [
+			{ hit: { kind: "project", root: "manual:p1", folded: true }, top: 100, bottom: 132, headerRect: { top: 100, bottom: 132, height: 32 } },
+			{ hit: { kind: "project", root: "manual:p2", folded: false }, top: 136, bottom: 241, headerRect: { top: 136, bottom: 168, height: 32 } },
+		];
+		expect(resolveGapDrop({ blocks: blocksTwo, repos: {}, dragPath: "/a", topBlocks: topTwo, y: 134 })).toEqual({ id: "project:manual:p1", place: "after" });
+	});
+
+	test("bottom escape strip below a trailing expanded project pulls a member out to the very bottom", () => {
+		const over: ProjectOverrides = { projects: [{ id: "p1", name: "P1", dirs: ["/a", "/b", "/c"] }] };
+		const blocks = projectBlocks([dir("/x"), dir("/a"), dir("/b"), dir("/c")], {}, over);
+		const topBlocks: TopBlockGeometry[] = [
+			{ hit: { kind: "dir", path: "/x" }, top: 100, bottom: 132, headerRect: { top: 100, bottom: 132, height: 32 } },
+			{ hit: { kind: "project", root: "manual:p1", folded: false }, top: 136, bottom: 273, headerRect: { top: 136, bottom: 168, height: 32 } },
+		];
+		const drop = resolveGapDrop({ blocks, repos: {}, dragPath: "/c", topBlocks, y: 285 });
+		expect(drop).toEqual({ id: "project:manual:p1", place: "after" });
+		const applied = runDrop([dir("/x"), dir("/a"), dir("/b"), dir("/c")], {}, over, "/c", drop!);
+		expect(shape(applied.blocks)).toEqual(["/x", "M:manual:p1[/a,/b]", "/c"]);
+
+		// Same for a 2-folder trailing project: dissolves cleanly and leaves the dragged folder at the bottom
+		const two: ProjectOverrides = { projects: [{ id: "p2", name: "P2", dirs: ["/a", "/b"] }] };
+		const twoBlocks = projectBlocks([dir("/a"), dir("/b")], {}, two);
+		const singleTop: TopBlockGeometry[] = [
+			{ hit: { kind: "project", root: "manual:p2", folded: false }, top: 100, bottom: 205, headerRect: { top: 100, bottom: 132, height: 32 } },
+		];
+		const dropTwo = resolveGapDrop({ blocks: twoBlocks, repos: {}, dragPath: "/a", topBlocks: singleTop, y: 215 });
+		expect(dropTwo).toEqual({ id: "project:manual:p2", place: "after" });
+		const appliedTwo = runDrop([dir("/a"), dir("/b")], {}, two, "/a", dropTwo!);
+		expect(appliedTwo.over.projects).toEqual([]);
+		expect(shape(appliedTwo.blocks)).toEqual(["/b", "/a"]);
 	});
 });
 

@@ -74,10 +74,13 @@
 	/** The tab bar lists the whole project (its name was clicked) */
 	const shown = $derived(cur && app.tabProject?.serverId === n.server.id && app.tabProject.root === root && app.stripDirs.length > 1);
 	const mark = $derived(sb.marks.blockMark(`project:${root}`, n.server.id));
+	const memberPaths = $derived(dirs.map((d) => d.path));
+	/** True while a dragged folder would land inside this project (header merge or beside a member folder). */
+	const dropIn = $derived(sb.marks.projectDropIn(root, memberPaths, n.server.id));
 </script>
 
-<div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:before={mark.before} class:after={mark.after}>
-	<div class="dir proj grabbable" class:folded class:cur={cur && folded} class:shown class:over={mark.over} use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: dirs[0]?.path ?? root, paths: [], disabled: true, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir) }}>
+<div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
+	<div class="dir proj grabbable" class:folded class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: dirs[0]?.path ?? root, paths: [], disabled: true, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir) }}>
 		<button class="projfold" onclick={() => app.sidebar.toggleFolded(key)} aria-expanded={!folded} aria-label={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")} title={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")}>
 			<span class="chev" class:folded><Icon name="chevron-down" /></span>
 		</button>
@@ -127,22 +130,31 @@
 <style>
 	.projblock {
 		position: relative;
+		margin-right: -8px; /* spans to the row highlight's right edge so .drop-in / .over frames align with row highlights */
+		padding-right: 8px;
+		border-radius: var(--radius-sm);
+		transition: background var(--motion-fast) var(--ease-std);
+	}
+	.projblock.drop-in {
+		background: var(--accent-soft);
+		outline: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+		outline-offset: -1px;
+	}
+	.projblock.over {
+		background: var(--accent-soft);
+		outline: 1px solid var(--accent); /* the block has no border: a drop target is outlined inside its box */
+		outline-offset: -1px;
 	}
 	.projblock.before::before,
 	.projblock.after::after {
 		left: 0;
-		right: 0;
+		right: 8px; /* ends at the card content edge (8px inside the block highlight, matching .dirblock) */
 	}
 	.projblock.before::before {
-		top: -1px;
+		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the project */
 	}
 	.projblock.after::after {
-		bottom: -1px;
-	}
-	.proj.over {
-		outline: 1px solid var(--accent); /* the row has no border: a drop target is outlined inside its box */
-		outline-offset: -1px;
-		background: var(--accent-soft);
+		bottom: -5px; /* centres the 6px drop-line cap in the 4px gap below the project */
 	}
 	.proj {
 		display: flex;
