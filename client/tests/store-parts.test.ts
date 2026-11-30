@@ -902,7 +902,7 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 		};
 		(globalThis as any).localStorage = storage;
 		try {
-			const { ServerSettingsSync } = await import("../src/lib/server-settings");
+			const { ServerSettingsSync, markSyncDirty } = await import("../src/lib/server-settings");
 			// Part 1 (H2): Real SidebarState B clears legacy after pull, schedules PUT, then A's newer Alpha SSE lands BEFORE B's PUT fires!
 			let remoteVal: Record<string, unknown> = { projects: [] };
 			let remoteAt = 100;
@@ -1726,11 +1726,35 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			await sync13a.flush();
 			expect(r13Puts).toBe(1);
 			expect(r13Val.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Delta" });
-			// Cold restart into brand-new SidebarState + ServerSettingsSync (persisted `pendingTieSent` + `pendingProjectNamesMerge`)!
+			// Cold restart into brand-new SidebarState + ServerSettingsSync:
+			// (R14 H1 #1) Before the new engine even attaches, an offline pin `/q` runs `markSyncDirty()` -> MUST preserve `pendingTieSent`!
+			// (R14 H1 #2) Cold `pull()` reads Delta @210 (held), A writes Epsilon @210, SSE reads Epsilon @210 (held),
+			// then `pull()` resolves BEFORE SSE -> `pull()` MUST defer to the in-flight SSE instead of pushing Delta @250!
 			sync13a.dispose();
 			const sbR13b = new SidebarState();
+			sbR13b.togglePinned("srv13", "/q");
+			markSyncDirty(storage, "meta:r13-restart", "sidebar", 255);
+			const r13ColdPullStarted = Promise.withResolvers<void>();
+			const r13ColdPullGate = Promise.withResolvers<void>();
+			const r13EpsSseStarted = Promise.withResolvers<void>();
+			const r13EpsSseGate = Promise.withResolvers<void>();
+			const r13bApi = {
+				...r13Api,
+				clientSettings: async () => {
+					const snap = { settings: { sidebar: { value: JSON.parse(JSON.stringify(r13Val)), updatedAt: r13At } } };
+					r13ColdPullStarted.resolve();
+					await r13ColdPullGate.promise;
+					return snap;
+				},
+				clientSetting: async () => {
+					const snap = { value: JSON.parse(JSON.stringify(r13Val)), updatedAt: r13At };
+					r13EpsSseStarted.resolve();
+					await r13EpsSseGate.promise;
+					return snap;
+				},
+			};
 			const sync13b = new ServerSettingsSync({
-				api: r13Api,
+				api: r13bApi,
 				origin: "B",
 				storage,
 				storageKey: "meta:r13-restart",
@@ -1753,14 +1777,28 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 					},
 				},
 			});
-			await sync13b.pull();
+			const coldPull = sync13b.pull();
+			await r13ColdPullStarted.promise; // cold pull holds Delta @210
+			// Meanwhile A writes Epsilon @210 and B's SSE starts and holds Epsilon @210
+			r13Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Epsilon" } };
+			r13At = 210;
+			const epsSse = sync13b.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			await r13EpsSseStarted.promise;
+			// Release cold pull BEFORE SSE -> cold pull MUST NOT clear pendingTie or push Delta!
+			r13ColdPullGate.resolve();
+			await coldPull;
+			expect(r13Puts).toBe(1);
+			// Now release Epsilon SSE -> resolves pendingTie cleanly and pushes PUT #2 with New, Beta, Epsilon + BOTH pins `/p` and `/q`!
+			r13EpsSseGate.resolve();
+			await epsSse;
 			expect(r13Puts).toBe(2);
-			expect(r13Val.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Delta" });
-			expect(r13Val.pinnedDirs).toEqual(["/p"]);
+			expect(r13Val.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Epsilon" });
+			expect(r13Val.pinnedDirs).toEqual(["/p", "/q"]);
 			expect(sbR13b.projectName("srv13", "/x")).toBe("New");
 			expect(sbR13b.projectName("srv13", "/y")).toBe("Beta");
-			expect(sbR13b.projectName("srv13", "/z")).toBe("Delta");
+			expect(sbR13b.projectName("srv13", "/z")).toBe("Epsilon");
 			expect(sbR13b.isPinned("srv13", "/p")).toBe(true);
+			expect(sbR13b.isPinned("srv13", "/q")).toBe(true);
 			expect(sbR13b.wantsProjectNamesMerge("srv13")).toBe(false);
 
 			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha

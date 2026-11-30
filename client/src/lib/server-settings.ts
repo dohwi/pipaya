@@ -107,6 +107,7 @@ export class ServerSettingsSync {
 	private needsRefetch = new Set<SyncKey>();
 	private tieVerifyAt = new Map<SyncKey, number>();
 	private sseSeq = new Map<SyncKey, number>();
+	private eventArrivalSeq = new Map<SyncKey, number>();
 	private tieSeq = new Map<SyncKey, number>();
 	private pendingTie = new Map<SyncKey, { sent: unknown; seq: number }>();
 	private keyPulled = new Set<SyncKey>();
@@ -318,6 +319,7 @@ export class ServerSettingsSync {
 				// synchronously inside `serial(key)` before merging or letting any queued PUT #2 proceed.
 				for (let attempt = 0; attempt < 2; attempt++) {
 					const startSseSeq = this.sseSeq.get(key) ?? 0;
+					const startArrival = this.eventArrivalSeq.get(key) ?? 0;
 					const latest = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
 					if (this.dead) return;
 					cur = this.meta[key];
@@ -327,7 +329,8 @@ export class ServerSettingsSync {
 						tieUnresolved = true;
 						break;
 					}
-					const sseRaced = (this.sseSeq.get(key) ?? 0) !== startSseSeq;
+					const sseRaced =
+						(this.sseSeq.get(key) ?? 0) !== startSseSeq || (this.eventArrivalSeq.get(key) ?? 0) !== startArrival;
 					if (!sseRaced && (!cur || latest.updatedAt >= cur.base)) {
 						remoteForMerge = latest.value;
 						remoteForMergeAt = latest.updatedAt;
@@ -457,6 +460,7 @@ export class ServerSettingsSync {
 			if (this.dead || !a) return;
 			const startWriteRev = this.writeRevs.get(key) ?? 0;
 			const startTieSeq = this.tieSeq.get(key) ?? 0;
+			const startArrival = this.eventArrivalSeq.get(key) ?? 0;
 			const startRefetch = this.refetchSeq.get(key) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
 			if (!remote || this.dead) {
@@ -472,6 +476,7 @@ export class ServerSettingsSync {
 				!!tieEntry &&
 				startTieSeq === tieEntry.seq &&
 				startWriteRev === (this.writeRevs.get(key) ?? 0) &&
+				startArrival === (this.eventArrivalSeq.get(key) ?? 0) &&
 				(!m || remote.updatedAt >= m.base);
 			if (tieEntry && !hasPendingTie) return;
 			if ((this.refetchSeq.get(key) ?? 0) === startRefetch) this.needsRefetch.delete(key);
@@ -541,6 +546,7 @@ export class ServerSettingsSync {
 		const startRemoteRevs = new Map(keys.map((k) => [k, this.remoteRevs.get(k) ?? 0]));
 		const startWriteRevs = new Map(keys.map((k) => [k, this.writeRevs.get(k) ?? 0]));
 		const startTieSeq = new Map(keys.map((k) => [k, this.tieSeq.get(k) ?? 0]));
+		const startArrival = new Map(keys.map((k) => [k, this.eventArrivalSeq.get(k) ?? 0]));
 		const startBase = new Map(keys.map((k) => [k, this.meta[k]?.base ?? 0]));
 		const startRefetch = new Map(keys.map((k) => [k, this.refetchSeq.get(k) ?? 0]));
 		const { settings } = await this.within((signal) => this.o.api.clientSettings(signal, keys));
@@ -554,6 +560,7 @@ export class ServerSettingsSync {
 			const remote = settings[key];
 			const m = this.meta[key];
 			const concurrentEventFailed = (this.refetchSeq.get(key) ?? 0) !== startRefetch.get(key);
+			const concurrentEventArrived = (this.eventArrivalSeq.get(key) ?? 0) !== startArrival.get(key);
 			const remoteMovedDuringPull = (this.remoteRevs.get(key) ?? 0) !== startRemoteRevs.get(key);
 			const baseMovedDuringPull = (m?.base ?? 0) > (startBase.get(key) ?? 0);
 			const concurrentChange = remoteMovedDuringPull || (this.revs.get(key) ?? 0) !== startRevs.get(key);
@@ -562,9 +569,10 @@ export class ServerSettingsSync {
 				!!tieEntry &&
 				startTieSeq.get(key) === tieEntry.seq &&
 				startWriteRevs.get(key) === (this.writeRevs.get(key) ?? 0) &&
+				!concurrentEventArrived &&
 				(!m || !remote || remote.updatedAt >= m.base);
-			// A failed SSE GET landed while this pull was in flight: keep `needsRefetch` armed and skip overwriting with the older snapshot.
-			if (concurrentEventFailed) continue;
+			// A failed SSE GET or a newer SSE event arrived while this pull was in flight: defer to that event's fresher GET/refetch.
+			if (concurrentEventFailed || concurrentEventArrived) continue;
 			// An unresolved tie was armed after this pull started (or pull read an older snapshot than base): leave it armed.
 			if (tieEntry && !hasPendingTie) continue;
 			// A newer remote snapshot already landed while this pull was in flight (via applyRemote, accepted PUT, or an
@@ -655,11 +663,14 @@ export class ServerSettingsSync {
 		const seen = this.meta[k];
 		// Another device can write on the exact same millisecond (server accepts ties), so only skip strictly older events.
 		if (typeof data.updatedAt === "number" && seen && !seen.dirty && data.updatedAt < seen.at) return;
+		if (typeof data.updatedAt === "number" && seen && data.updatedAt < seen.base) return;
+		this.eventArrivalSeq.set(k, (this.eventArrivalSeq.get(k) ?? 0) + 1);
 		await this.serialEvent(k, async () => {
 			const a = this.adapter(k);
 			if (this.dead || !a) return;
 			const startWriteRev = this.writeRevs.get(k) ?? 0;
 			const startTieSeq = this.tieSeq.get(k) ?? 0;
+			const startArrival = this.eventArrivalSeq.get(k) ?? 0;
 			const startRefetch = this.refetchSeq.get(k) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(k, signal)).catch(() => null);
 			if (!remote || this.dead) {
@@ -675,6 +686,7 @@ export class ServerSettingsSync {
 				!!tieEntry &&
 				startTieSeq === tieEntry.seq &&
 				startWriteRev === (this.writeRevs.get(k) ?? 0) &&
+				startArrival === (this.eventArrivalSeq.get(k) ?? 0) &&
 				(!m || remote.updatedAt >= m.base);
 			if (tieEntry && !hasPendingTie) return;
 			if ((this.refetchSeq.get(k) ?? 0) === startRefetch) this.needsRefetch.delete(k);
@@ -764,7 +776,12 @@ export function markSyncDirty(storage: MetaStorage, storageKey: string, key: Syn
 		const map = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, Partial<Meta>>) } : {};
 		const prev = map[key];
 		const base = typeof prev?.base === "number" ? prev.base : prev?.dirty === true ? 0 : typeof prev?.at === "number" ? prev.at : 0;
-		map[key] = { at: now, dirty: true, base };
+		map[key] = {
+			at: now,
+			dirty: true,
+			base,
+			...(prev?.pendingTieSent !== undefined ? { pendingTieSent: prev.pendingTieSent } : {}),
+		};
 		storage.setItem(storageKey, JSON.stringify(map));
 	} catch {
 		/* best effort */
