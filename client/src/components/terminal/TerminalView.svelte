@@ -228,7 +228,7 @@
 					clearOpenTimer();
 					status = "exited";
 					exitCode = msg.code ?? null;
-					if (msg.missing) app.dropTerminal(terminal.id);
+					if (msg.missing) app.dropTerminal(terminal.id, true);
 				}
 			};
 			sock.onclose = () => {

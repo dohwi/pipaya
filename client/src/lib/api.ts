@@ -550,12 +550,29 @@ export class Api {
 	reloadServerExtensions = (signal?: AbortSignal) => this.req<{ extensions: unknown[] }>("POST", "/server-extensions/reload", {}, signal, 60_000);
 
 	/* ---------- settings that belong to this server ---------- */
-	clientSettings = (signal?: AbortSignal) =>
-		this.req<{ settings: Record<string, { value: unknown; updatedAt: number }> }>("GET", "/client-settings", undefined, signal);
+	clientSettings = (signal?: AbortSignal, keys?: readonly string[]) =>
+		this.req<{ settings: Record<string, { value: unknown; updatedAt: number }> }>(
+			"GET",
+			keys?.length ? `/client-settings?keys=${encodeURIComponent(keys.join(","))}` : "/client-settings",
+			undefined,
+			signal,
+		);
 	clientSetting = (key: string, signal?: AbortSignal) =>
 		this.req<{ value: unknown; updatedAt: number }>("GET", `/client-settings/${encodeURIComponent(key)}`, undefined, signal);
-	putClientSetting = (key: string, value: unknown, at: number, origin: string, signal?: AbortSignal) =>
-		this.req<{ value: unknown; updatedAt: number; applied: boolean }>("PUT", `/client-settings/${encodeURIComponent(key)}`, { value, at, origin }, signal);
+	putClientSetting = (
+		key: string,
+		value: unknown,
+		at: number,
+		origin: string,
+		signal?: AbortSignal,
+		extra?: { mergeProjectNames?: boolean },
+	) =>
+		this.req<{ value: unknown; updatedAt: number; applied: boolean }>(
+			"PUT",
+			`/client-settings/${encodeURIComponent(key)}`,
+			extra?.mergeProjectNames ? { value, at, origin, mergeProjectNames: true } : { value, at, origin },
+			signal,
+		);
 
 	/* ---------- voice input (server/src/voice-routes.ts) ---------- */
 	voice = (signal?: AbortSignal) => this.req<VoiceView>("GET", "/voice", undefined, signal);

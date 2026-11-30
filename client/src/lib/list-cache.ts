@@ -54,8 +54,8 @@ export function toCache(
 	repos?: Record<string, RepoInfo | null>,
 	extraPaths?: readonly string[],
 ): ListCache {
-	// only the folders still listed: the map would otherwise keep every folder ever opened
-	const cwds = new Set([...d.sessions.map(workDir), ...d.terminals.map((x) => x.cwd), ...(extraPaths ?? [])]);
+	// only the folders still listed (plus each session's home cwd for worktree fallback): the map would otherwise keep every folder ever opened
+	const cwds = new Set([...d.sessions.map(workDir), ...d.sessions.map((s) => s.cwd), ...d.terminals.map((x) => x.cwd), ...(extraPaths ?? [])]);
 	const kept = repos ? Object.fromEntries(Object.entries(repos).filter(([p]) => cwds.has(p))) : {};
 	return {
 		v: VERSION,

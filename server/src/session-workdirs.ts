@@ -11,6 +11,8 @@ export interface SessionWorkdirsDeps {
 	getSession: (id: string) => SessionRecord;
 	isRunning: (id: string) => boolean;
 	allowedDir: (dir: string) => boolean;
+	/** Optional confinement boundary for git metadata reads (allows canonical target of a symlinked workspace too). */
+	allowedMeta?: (path: string) => boolean;
 	home: string;
 }
 
@@ -46,12 +48,12 @@ export class SessionWorkdirs {
 		const from = workDirOf(rec);
 		let next: string | null;
 		try {
-			next = target === null ? null : resolveMove(rec.cwd, isAbsolute(target) ? resolve(target) : resolve(from, target), this.deps.allowedDir);
+			next = target === null ? null : resolveMove(rec.cwd, isAbsolute(target) ? resolve(target) : resolve(from, target), this.deps.allowedDir, this.deps.allowedMeta);
 		} catch (e) {
 			throw badRequest((e as Error).message);
 		}
-		const note = movedNote(rec.cwd, from, next, by);
-		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from)}.` };
+		const note = movedNote(rec.cwd, from, next, by, this.deps.allowedMeta);
+		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from, this.deps.allowedMeta)}.` };
 		const record = this.setActiveDir(id, next);
 		if (by === "user") this.pendingNotes.set(id, note);
 		return { record, note };
@@ -72,8 +74,8 @@ export class SessionWorkdirs {
 	/** The working trees the session may move to, its own first, with the one it works in now marked. */
 	list(id: string): { path: string; branch: string | null; home: boolean; current: boolean }[] {
 		const rec = this.deps.getSession(id);
-		const here = resolve(rec.activeDir ?? repoOf(rec.cwd)?.top ?? rec.cwd);
-		return workTargets(rec.cwd, this.deps.allowedDir).map((t) => ({ ...t, current: resolve(t.path) === here }));
+		const here = resolve(rec.activeDir ?? repoOf(rec.cwd, undefined, this.deps.allowedMeta)?.top ?? rec.cwd);
+		return workTargets(rec.cwd, this.deps.allowedDir, this.deps.allowedMeta).map((t) => ({ ...t, current: resolve(t.path) === here }));
 	}
 
 	/** What the `workdir` tool shows: where the session works and where it can go. */
@@ -81,7 +83,7 @@ export class SessionWorkdirs {
 		const rec = this.deps.getSession(id);
 		const here = workDirOf(rec);
 		const targets = this.list(id);
-		const lines = [`Works in ${placeText(here)}${rec.activeDir ? ` (its own folder is ${rec.cwd})` : " (its own folder)"}.`];
+		const lines = [`Works in ${placeText(here, this.deps.allowedMeta)}${rec.activeDir ? ` (its own folder is ${rec.cwd})` : " (its own folder)"}.`];
 		if (targets.length > 1) lines.push("Working trees of its repository:", ...targets.map((t) => `- ${t.path}${t.branch ? ` (${t.branch})` : ""}${t.home ? " [own]" : ""}${t.current ? " [here]" : ""}`));
 		else if (!targets.length) lines.push("Its folder is not in a git repository: there is nowhere to move.");
 		else lines.push("Its repository has no other worktree yet (git worktree add ../<name> makes one).");
@@ -92,14 +94,14 @@ export class SessionWorkdirs {
 	homeIfGone(id: string): void {
 		const rec = this.deps.store.get(id);
 		if (!rec || !isGone(rec.activeDir)) return;
-		this.pendingNotes.set(id, movedNote(rec.cwd, rec.activeDir, null, "gone"));
+		this.pendingNotes.set(id, movedNote(rec.cwd, rec.activeDir, null, "gone", this.deps.allowedMeta));
 		this.setActiveDir(id, null);
 	}
 
 	/** Returns a stay hint when a tool operated in another working tree of the repo, or null. */
 	stayHintFor(rec: SessionRecord, toolName: string, args: unknown): string | null {
 		try {
-			return stayHint(rec.cwd, workDirOf(rec), touchedDir(toolName, args, workDirOf(rec), this.deps.home));
+			return stayHint(rec.cwd, workDirOf(rec), touchedDir(toolName, args, workDirOf(rec), this.deps.home), this.deps.allowedMeta);
 		} catch {
 			return null; // odd .git layout: no hint
 		}

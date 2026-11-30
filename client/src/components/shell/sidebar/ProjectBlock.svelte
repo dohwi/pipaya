@@ -5,7 +5,7 @@
 	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
-	import { isManualRoot, projectKey } from "../../../lib/projects";
+	import { isMainCheckout, isManualRoot, projectKey } from "../../../lib/projects";
 	import { asWorkdir, parentPath } from "../../../lib/sidebar-model";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import Icon from "../../ui/Icon.svelte";
@@ -48,11 +48,23 @@
 	});
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
-	/** Where "+" starts: the repository's main checkout, or a hand-made project's first explicit folder */
+	/** Where "+" starts: the repository's main checkout (lexical when visible; first worktree's top for bare repos), or a hand-made project's first explicit folder */
+	const hasNewRepoMeta = $derived(dirs.some((d) => n.repos[d.path]?.bare !== undefined || n.repos[d.path]?.main !== undefined));
+	const isBareGit = $derived(
+		!manual &&
+			(dirs.some((d) => n.repos[d.path]?.bare) ||
+				(!hasNewRepoMeta && (gitDisplayRoot.endsWith(".git") || gitDisplayRoot.endsWith("/.bare")))),
+	);
+	const mainVisiblePath = $derived(
+		!manual ? (dirs.find((d) => isMainCheckout(d.path, root, n.repos))?.path ?? null) : null,
+	);
 	const home = $derived(
 		manual
 			? (dirs.find((d) => manualDirs.includes(d.path))?.path ?? manualDirs[0] ?? dirs[0]?.path ?? n.root ?? ".")
-			: gitDisplayRoot,
+			: mainVisiblePath ??
+				(isBareGit && dirs[0]
+					? (n.repos[dirs[0].path]?.top ?? dirs[0].path)
+					: gitDisplayRoot),
 	);
 	const workdir = $derived(asWorkdir(home, n.root));
 	const total = $derived(dirs.reduce((k, d) => k + dirPaneCount(d), 0));
@@ -61,7 +73,7 @@
 	const cur = $derived(!app.graphOpen && n.current && dirs.some((d) => d.path === (app.activeTab?.dir.path ?? app.workdirAbs)));
 	/** The tab bar lists the whole project (its name was clicked) */
 	const shown = $derived(cur && app.tabProject?.serverId === n.server.id && app.tabProject.root === root && app.stripDirs.length > 1);
-	const mark = $derived(sb.marks.blockMark(`project:${root}`));
+	const mark = $derived(sb.marks.blockMark(`project:${root}`, n.server.id));
 </script>
 
 <div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:before={mark.before} class:after={mark.after}>

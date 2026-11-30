@@ -136,6 +136,14 @@ describe("SidebarState unpinTab & forgetTab", () => {
 			sb.forgetTab("s1", "only-folded");
 			expect(sb.folded).toEqual([]);
 			expect(edits).toEqual(["s1", "s1"]);
+
+			// Silent remote cleanup returns true without calling onEdit; requester can still check hasSharedTab beforehand
+			sb.pinnedTabs = { s1: ["term1"] };
+			sb.tabOrder = { s1: ["term1"] };
+			expect(sb.hasSharedTab("s1", "term1")).toBe(true);
+			expect(sb.forgetTab("s1", "term1", true)).toBe(true);
+			expect(sb.hasSharedTab("s1", "term1")).toBe(false);
+			expect(edits).toEqual(["s1", "s1"]);
 		} finally {
 			(globalThis as any).localStorage = prev;
 		}

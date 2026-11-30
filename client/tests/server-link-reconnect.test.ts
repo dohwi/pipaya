@@ -560,4 +560,223 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 
 		link.stop();
 	});
+
+	test("lookUpRepos batches >500 paths, detects main-only changes, includes session home cwd, and queues overlapping refreshRepos", async () => {
+		const repoCalls: string[][] = [];
+		let openStream: (() => void) | undefined;
+		let gate: PromiseWithResolvers<void> | null = null;
+		let mainFlag = false;
+		const many = Array.from({ length: 505 }, (_, i) => `/w/d${i}`);
+		const link = new ServerLink(
+			{ id: "srv12", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
+			{
+				event: () => {},
+				ready: () => {},
+				extraPaths: () => many,
+			},
+		);
+		const fakeApi: any = {
+			scoped: () => fakeApi,
+			health: async () => ({ ok: true, version: "0.10.10", protocol: 1, minClientProtocol: 1 }),
+			listSessions: async () => ({
+				sessions: [
+					{ id: "s1", title: "Moved", cwd: "/w/home-repo", activeDir: "/w/home-wt", closed: false, provider: "p", model: "m", thinkingLevel: "medium", tools: [], parentId: null, createdAt: 1, updatedAt: 1 },
+				],
+				nextBefore: null,
+				nextBeforeId: null,
+			}),
+			workspace: async () => ({ root: "/w", home: "/h", workdirs: [] }),
+			groups: async () => [],
+			terminals: async () => [],
+			terminalSupport: async () => null,
+			activity: async () => ({ sessions: [], unread: [] }),
+			latestEventId: async () => 1,
+			models: async () => [],
+			providers: async () => [],
+			tools: async () => ({ tools: [], defaults: [] }),
+			configuration: async () => null,
+			compactionSettings: async () => null,
+			systemModelSettings: async () => null,
+			repos: async (paths: string[]) => {
+				repoCalls.push(paths);
+				if (gate) await gate.promise;
+				const repos: Record<string, any> = {};
+				for (const p of paths) {
+					repos[p] = p === "/w/home-repo" ? { root: "/w/home-repo", top: "/w/home-repo", branch: "main", main: mainFlag } : null;
+				}
+				return { repos };
+			},
+			subscribe: (handlers: { onOpen?: () => void }) => {
+				openStream = handlers.onOpen;
+				return () => {};
+			},
+		};
+		(link as any).api = fakeApi;
+
+		await link.sync();
+		openStream?.();
+		await new Promise((r) => setTimeout(r, 30));
+
+		// 505 extra + 2 session paths (activeDir + home cwd) = 507 paths -> split into <=500 batches (500 + 7)
+		expect(repoCalls.length).toBeGreaterThanOrEqual(2);
+		expect(repoCalls.every((b) => b.length <= 500)).toBe(true);
+		expect(repoCalls.slice(-2).map((b) => b.length)).toEqual([500, 7]);
+		expect(repoCalls.flat()).toContain("/w/home-repo");
+		expect(link.repos["/w/home-repo"]?.main).toBe(false);
+
+		// Trigger overlapping refresh while first refresh is blocked on gate, flipping `main` from false -> true
+		gate = Promise.withResolvers<void>();
+		link.refreshRepos(["/w/home-repo"]);
+		await new Promise((r) => setTimeout(r, 10));
+		mainFlag = true;
+		link.refreshRepos(["/w/home-repo"]); // queued in reposPendingRefresh
+		const g = gate;
+		gate = null;
+		g.resolve();
+		await new Promise((r) => setTimeout(r, 30));
+		expect(link.repos["/w/home-repo"]?.main).toBe(true);
+		link.stop();
+	});
+
+	test("old-generation lookUpRepos finally never wipes new-generation reposPendingRefresh after full reconnect", async () => {
+		let openStream: (() => void) | undefined;
+		let gen1Gate: PromiseWithResolvers<void> | null = null;
+		let gen2Gate: PromiseWithResolvers<void> | null = null;
+		let callCount = 0;
+		const link = new ServerLink(
+			{ id: "srv13", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
+			{ event: () => {}, ready: () => {} },
+		);
+		const fakeApi: any = {
+			scoped: () => fakeApi,
+			health: async () => ({ ok: true, version: "0.10.10", protocol: 1, minClientProtocol: 1 }),
+			listSessions: async () => ({
+				sessions: [
+					{ id: "s1", title: "App", cwd: "/w/app", closed: false, provider: "p", model: "m", thinkingLevel: "medium", tools: [], parentId: null, createdAt: 1, updatedAt: 1 },
+				],
+				nextBefore: null,
+				nextBeforeId: null,
+			}),
+			workspace: async () => ({ root: "/w", home: "/h", workdirs: [] }),
+			groups: async () => [],
+			terminals: async () => [],
+			terminalSupport: async () => null,
+			activity: async () => ({ sessions: [], unread: [] }),
+			latestEventId: async () => 1,
+			models: async () => [],
+			providers: async () => [],
+			tools: async () => ({ tools: [], defaults: [] }),
+			configuration: async () => null,
+			compactionSettings: async () => null,
+			systemModelSettings: async () => null,
+			repos: async (paths: string[]) => {
+				callCount++;
+				const c = callCount;
+				if (c === 1 && gen1Gate) await gen1Gate.promise;
+				if (c === 2 && gen2Gate) await gen2Gate.promise;
+				const repos: Record<string, any> = {};
+				for (const p of paths) repos[p] = { root: "/w/app", top: "/w/app", branch: `b${c}`, main: true };
+				return { repos };
+			},
+			subscribe: (handlers: { onOpen?: () => void }) => {
+				openStream = handlers.onOpen;
+				return () => {};
+			},
+		};
+		(link as any).api = fakeApi;
+
+		// Let initial sync + stream open settle first
+		await link.sync();
+		openStream?.();
+		await new Promise((r) => setTimeout(r, 20));
+		callCount = 0;
+
+		// Gen 1 refresh starts and blocks on gen1Gate
+		gen1Gate = Promise.withResolvers<void>();
+		link.refreshRepos(["/w/app"]);
+		await new Promise((r) => setTimeout(r, 15));
+		expect(callCount).toBe(1);
+
+		// Full reconnect bumps reposGen -> starts gen 2 lookup (call 2, blocked on gen2Gate)
+		gen2Gate = Promise.withResolvers<void>();
+		await link.sync(true);
+		openStream?.();
+		await new Promise((r) => setTimeout(r, 15));
+		expect(callCount).toBe(2);
+
+		// Queue a pending refresh in gen 2, then let gen 1 finish while gen 2 is still in flight
+		link.refreshRepos(["/w/app"]);
+		gen1Gate.resolve();
+		await new Promise((r) => setTimeout(r, 15));
+
+		// Now let gen 2 finish: its queued pending refresh MUST still run as call 3!
+		gen2Gate.resolve();
+		await new Promise((r) => setTimeout(r, 30));
+		expect(callCount).toBe(3);
+		expect(link.repos["/w/app"]?.branch).toBe("b3");
+
+		link.stop();
+	});
+
+	test("when full sync() advances cursor but its first stream open fails, the next reopen() still delivers ready(link, false) and refreshes terminals via catchUp()", async () => {
+		const readyWarm: boolean[] = [];
+		let subscribeCalls = 0;
+		let streamHandlers: { onOpen?: () => void; onError?: () => void } | null = null;
+		let terminalsList: { id: string; title: string; cwd: string; cols: number; rows: number; createdAt: number; updatedAt: number }[] = [];
+		const link = new ServerLink(
+			{ id: "srv14", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
+			{
+				event: () => {},
+				ready: (_l, warm) => { readyWarm.push(warm); },
+			},
+		);
+		const fakeApi: any = {
+			scoped: () => fakeApi,
+			health: async () => ({ ok: true, version: "0.10.10", protocol: 1, minClientProtocol: 1 }),
+			listSessions: async () => ({ sessions: [], nextBefore: null, nextBeforeId: null }),
+			workspace: async () => ({ root: "/w", home: "/h", workdirs: [] }),
+			groups: async () => [],
+			terminals: async () => terminalsList,
+			terminalSupport: async () => null,
+			activity: async () => ({ sessions: [], unread: [] }),
+			latestEventId: async () => 42,
+			models: async () => [],
+			providers: async () => [],
+			tools: async () => ({ tools: [], defaults: [] }),
+			configuration: async () => null,
+			compactionSettings: async () => null,
+			systemModelSettings: async () => null,
+			repos: async () => ({ repos: {} }),
+			subscribe: (handlers: { onOpen?: () => void; onError?: () => void }) => {
+				subscribeCalls++;
+				streamHandlers = handlers;
+				return () => {};
+			},
+		};
+		(link as any).api = fakeApi;
+
+		await link.sync();
+		expect(subscribeCalls).toBe(1);
+		// Set short retryDelay AFTER sync() (sync resets retryDelay to 1000) so the error triggers a real second subscribe()
+		(link as any).retryDelay = 10;
+		// Meanwhile another device opened a terminal whose creation event is not replayed
+		terminalsList = [{ id: "term-new", title: "zsh", cwd: "/w", cols: 80, rows: 24, createdAt: 2, updatedAt: 2 }];
+		// First stream open fails BEFORE onOpen fires; scheduleRetry() calls reopen() because loaded === true
+		streamHandlers?.onError?.();
+		await new Promise((r) => setTimeout(r, 40));
+		expect(subscribeCalls).toBe(2);
+		// Now the SECOND subscription (reopen) opens: MUST report warm=false AND refresh terminals via catchUp()
+		streamHandlers?.onOpen?.();
+		await new Promise((r) => setTimeout(r, 20));
+		expect(readyWarm).toEqual([false]);
+		expect(link.data.terminals.map((t) => t.id)).toEqual(["term-new"]);
+
+		// A subsequent warm resume after full ready was delivered is warm=true as expected
+		void link.resume(true);
+		expect(subscribeCalls).toBe(3);
+		streamHandlers?.onOpen?.();
+		expect(readyWarm).toEqual([false, true]);
+
+		link.stop();
+	});
 });

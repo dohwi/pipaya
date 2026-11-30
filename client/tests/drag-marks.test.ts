@@ -85,4 +85,12 @@ describe("carried blocks", () => {
 		expect(m.blockMark("server:s").carried).toBe(false);
 		expect(m.blockMark("server:t").before).toBe(false);
 	});
+	test("server-scoped marks never highlight an identical path on another server", () => {
+		const m = new DragMarks();
+		m.setBlock("dir:/app", { id: "dir:/api", place: "over" }, "srv-a");
+		expect(m.blockMark("dir:/app", "srv-a").carried).toBe(true);
+		expect(m.blockMark("dir:/api", "srv-a").over).toBe(true);
+		expect(m.blockMark("dir:/app", "srv-b")).toEqual({ carried: false, before: false, after: false, over: false });
+		expect(m.blockMark("dir:/api", "srv-b")).toEqual({ carried: false, before: false, after: false, over: false });
+	});
 });

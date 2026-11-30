@@ -154,9 +154,24 @@ export class SidebarState {
   ungrouped = $state<Record<string, string[]>>(read<Record<string, string[]>>(K.ungrouped, {}));
   /** Servers observed to reject `projectNames` with 400 (older than v0.10.10): omit it on upload and preserve local names on pull. */
   private legacyNoProjectNames = new Set<string>(strs(read<unknown>(K.legacyNoProjectNames, [])));
+  /** Servers whose v0.10.9 -> v0.10.10+ migration merged local-only `projectNames` that should be uploaded once. */
+  private pendingProjectNamesMigration = new Set<string>();
+  /** Servers whose next `sidebar` PUT should ask the server to atomically union `projectNames` (persisted until PUT settles so restarts never drop unconfirmed legacy names). */
+  private pendingProjectNamesMerge = new Set<string>(strs(read<unknown>(K.pendingProjectNamesMerge, [])));
 
   private saveLegacyNoProjectNames() {
     write(K.legacyNoProjectNames, [...this.legacyNoProjectNames]);
+  }
+
+  private savePendingProjectNamesMerge() {
+    write(K.pendingProjectNamesMerge, [...this.pendingProjectNamesMerge]);
+  }
+
+  private markPendingProjectNamesMerge(serverId: string) {
+    if (!this.pendingProjectNamesMerge.has(serverId)) {
+      this.pendingProjectNamesMerge.add(serverId);
+      this.savePendingProjectNamesMerge();
+    }
   }
 
   overrides(serverId: string): ProjectOverrides {
@@ -322,7 +337,9 @@ export class SidebarState {
       this.projectNames = allRest;
     }
     write(K.projectNames, this.projectNames);
-    this.onEdit(serverId);
+    // On a legacy v0.10.9 server `shared()` omits `projectNames`, so calling `onEdit` would only upload a stale
+    // sidebar blob under a fresh timestamp and risk clobbering another device's manual projects.
+    if (!this.legacyNoProjectNames.has(serverId)) this.onEdit(serverId);
   }
 
   isTabPinned(serverId: string, id: string): boolean {
@@ -345,14 +362,25 @@ export class SidebarState {
     return rest;
   }
 
-  /** Unpin a tab if it is pinned (e.g. when a session is closed, so resuming it later does not auto-pin it). */
-  unpinTab(serverId: string, id: string) {
-    if (!serverId || !id) return;
+  /** True when `id` currently appears in any shared tab state (`pinnedTabs`, `tabOrder`, or `groupDir`) for `serverId`. */
+  hasSharedTab(serverId: string, id: string): boolean {
+    if (!serverId || !id) return false;
+    return (
+      (this.pinnedTabs[serverId]?.includes(id) ?? false) ||
+      (this.tabOrder[serverId]?.includes(id) ?? false) ||
+      Object.hasOwn(this.groupDir[serverId] ?? {}, id)
+    );
+  }
+
+  /** Unpin a tab if it is pinned (e.g. when a session is closed, so resuming it later does not auto-pin it). Pass `silent` when reacting to a remote server event so passive observers never re-upload stale sidebar blobs. Returns whether shared state changed. */
+  unpinTab(serverId: string, id: string, silent = false): boolean {
+    if (!serverId || !id) return false;
     const next = this.dropFromList(this.pinnedTabs, serverId, id);
-    if (!next) return;
+    if (!next) return false;
     this.pinnedTabs = next;
     write(K.pinnedTabs, this.pinnedTabs);
-    this.onEdit(serverId);
+    if (!silent) this.onEdit(serverId);
+    return true;
   }
 
   /**
@@ -398,7 +426,7 @@ export class SidebarState {
   }
 
   /** Drop pinned tab ids that are no longer among the server's active sessions, groups, or terminals. */
-  prunePinnedTabs(serverId: string, activeIds: ReadonlySet<string>) {
+  prunePinnedTabs(serverId: string, activeIds: ReadonlySet<string>, silent = false) {
     if (!serverId) return;
     const list = this.pinnedTabs[serverId];
     if (!list?.length) return;
@@ -410,12 +438,12 @@ export class SidebarState {
       this.pinnedTabs = rest;
     }
     write(K.pinnedTabs, this.pinnedTabs);
-    this.onEdit(serverId);
+    if (!silent) this.onEdit(serverId);
   }
 
-  /** Forget a permanently removed tab (deleted session, closed terminal, or dissolved group) from sidebar state. */
-  forgetTab(serverId: string, id: string) {
-    if (!serverId || !id) return;
+  /** Forget a permanently removed tab (deleted session, closed terminal, or dissolved group) from sidebar state. Pass `silent` when reacting to a remote server event. Returns whether shared state changed. */
+  forgetTab(serverId: string, id: string, silent = false): boolean {
+    if (!serverId || !id) return false;
     let sharedChanged = false;
     const nextPinned = this.dropFromList(this.pinnedTabs, serverId, id);
     if (nextPinned) {
@@ -445,7 +473,8 @@ export class SidebarState {
       this.folded = this.folded.filter((p) => p !== gkey);
       write(K.folded, this.folded);
     }
-    if (sharedChanged) this.onEdit(serverId);
+    if (sharedChanged && !silent) this.onEdit(serverId);
+    return sharedChanged;
   }
 
   /** Put directory `path` before/after `target` within `visible` (the directories as listed now) and remember it. */
@@ -454,11 +483,19 @@ export class SidebarState {
     if (list) this.setDirOrder(serverId, list);
   }
 
-  /** Remember a new order for the currently visible directories, keeping hidden/closed ones behind them. */
+  /** Remember a new order for the currently visible directories, keeping hidden/closed ones in their existing slots. */
   setDirOrder(serverId: string, list: string[]) {
-    // keep the rank of folders not listed now (filtered out, or without tabs) so they don't fall back to the age rule
-    const rest = (this.dirOrder[serverId] ?? []).filter((x) => !list.includes(x));
-    this.dirOrder = { ...this.dirOrder, [serverId]: [...list, ...rest] };
+    const uniq = list.filter((x, i, a) => a.indexOf(x) === i);
+    const prev = (this.dirOrder[serverId] ?? []).filter((x, i, a) => a.indexOf(x) === i);
+    const merged = pinDirOrder(prev, uniq) ?? [...prev];
+    const listSet = new Set(uniq);
+    const slots: number[] = [];
+    for (let i = 0; i < merged.length; i++) {
+      if (listSet.has(merged[i]!)) slots.push(i);
+    }
+    const next = [...merged];
+    for (let k = 0; k < slots.length && k < uniq.length; k++) next[slots[k]!] = uniq[k]!;
+    this.dirOrder = { ...this.dirOrder, [serverId]: next };
     write(K.dirOrder, this.dirOrder);
     this.onEdit(serverId);
   }
@@ -474,8 +511,10 @@ export class SidebarState {
   }
 
   /**
-   * Freeze what is listed now: directories and tabs not placed yet are appended in their current order, so closing,
-   * grouping or searching later can never make them jump. Already placed entries (even gone ones) keep their rank.
+   * Freeze what is listed now locally: directories and tabs not placed yet are inserted/appended in their current order,
+   * so closing, grouping or searching later can never make them jump. Already placed entries (even gone ones) keep their
+   * rank. Passive observation MUST NOT emit `onEdit` — otherwise a device observing a new session/worktree would upload
+   * its whole `sidebar` blob and overwrite another device's manual project edits under LWW.
    */
   pin(serverId: string, dirs: string[], tabs: string[], groups: Record<string, string> = {}) {
     const g = this.groupDir[serverId] ?? {};
@@ -483,14 +522,12 @@ export class SidebarState {
     if (changed.length) {
       this.groupDir = { ...this.groupDir, [serverId]: { ...g, ...Object.fromEntries(changed) } };
       write(K.groupDir, this.groupDir);
-    this.onEdit(serverId);
     }
     // sets, not `includes` per entry: this runs on every list change, with the whole session list as `tabs`
     const nextDirs = pinDirOrder(this.dirOrder[serverId] ?? [], dirs);
     if (nextDirs) {
       this.dirOrder = { ...this.dirOrder, [serverId]: nextDirs };
       write(K.dirOrder, this.dirOrder);
-      this.onEdit(serverId);
     }
     const t = this.tabOrder[serverId] ?? [];
     const haveTabs = new Set(t);
@@ -498,7 +535,6 @@ export class SidebarState {
     if (newTabs.length) {
       this.tabOrder = { ...this.tabOrder, [serverId]: [...t, ...newTabs] };
       write(K.tabOrder, this.tabOrder);
-    this.onEdit(serverId);
     }
   }
 
@@ -510,8 +546,8 @@ export class SidebarState {
     this.onEdit(serverId);
   }
 
-  /** This device's shared part for a server; `undefined` while it never kept any (nothing to offer a fresh server). */
-  shared(serverId: string): SidebarShared | undefined {
+  /** This device's shared part for a server; `undefined` on first contact when empty (pass `includeEmpty = true` when pushing an intentional clear over an existing server record). */
+  shared(serverId: string, includeEmpty = false): SidebarShared | undefined {
     const o: SidebarShared = {
       pinnedDirs: this.pinned[serverId] ?? [],
       pinnedTabs: this.pinnedTabs[serverId] ?? [],
@@ -529,6 +565,7 @@ export class SidebarState {
     if (projects.length) o.projects = projects;
     if (ungrouped.length) o.ungrouped = ungrouped;
     if (Object.keys(projectNames).length) o.projectNames = projectNames;
+    if (includeEmpty) return o;
     const empty = !o.pinnedDirs.length && !o.pinnedTabs.length && !o.dirOrder.length && !o.tabOrder.length && !Object.keys(o.dirNames).length && !Object.keys(o.groupDir).length && !projects.length && !ungrouped.length && !Object.keys(projectNames).length;
     return empty ? undefined : o;
   }
@@ -573,6 +610,108 @@ export class SidebarState {
     }
   }
 
+  /** True while `serverId` is still marked as a legacy v0.10.9 server without `projectNames` support. */
+  isLegacyNoProjectNames(serverId: string): boolean {
+    return this.legacyNoProjectNames.has(serverId);
+  }
+
+  /** Clear the legacy flag once a server upgrades and can accept `projectNames` again. Returns true if it was cleared. */
+  clearLegacyNoProjectNames(serverId: string): boolean {
+    if (!this.legacyNoProjectNames.delete(serverId)) return false;
+    this.saveLegacyNoProjectNames();
+    if (this.hasProjectNames(serverId)) this.markPendingProjectNamesMerge(serverId);
+    return true;
+  }
+
+  /** True when this device holds at least one locally stored git project name for `serverId`. */
+  hasProjectNames(serverId: string): boolean {
+    return Object.keys(this.projectNames[serverId] ?? {}).length > 0;
+  }
+
+  /** True while the next sidebar PUT for `serverId` should request atomic server-side `projectNames` merge. */
+  wantsProjectNamesMerge(serverId: string): boolean {
+    return this.pendingProjectNamesMerge.has(serverId);
+  }
+
+  /** Clear the persisted atomic merge flag once the migration PUT settles (or a remote snapshot already holds every local key). */
+  clearProjectNamesMerge(serverId: string): void {
+    if (this.pendingProjectNamesMerge.delete(serverId)) this.savePendingProjectNamesMerge();
+  }
+
+  /**
+   * Called before a dirty offline edit (or post-migration re-edit) pushes onto an upgraded (>= v0.10.10) server:
+   * ONLY merges remote `projectNames` during an active legacy migration (`wasLegacy` or `pendingProjectNamesMerge`),
+   * never during normal upgraded-client edits. When `sentValue` is provided (folding a server-merged PUT response into
+   * a newer local re-edit), only keys newly added by the server (absent from `sentValue`) are merged so a key deleted
+   * locally while the PUT was in flight is never revived.
+   */
+  mergeLegacyProjectNamesBeforePush(serverId: string, remoteValue: unknown, sentValue?: unknown): void {
+    const wasLegacy = this.legacyNoProjectNames.delete(serverId);
+    if (wasLegacy) {
+      this.saveLegacyNoProjectNames();
+      if (this.hasProjectNames(serverId)) this.markPendingProjectNamesMerge(serverId);
+    }
+    if (!wasLegacy && !this.pendingProjectNamesMerge.has(serverId)) return;
+    const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
+    if (o.projectNames === undefined) return;
+    const remoteNames = strMap(o.projectNames);
+    const localNames = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
+    let merged: Record<string, string>;
+    if (sentValue !== undefined) {
+      // 3-way merge (`base = sentNames`, `ours = localNames`, `theirs = remoteNames`):
+      // keys touched locally since `sent` keep the local edit (including deletions); untouched keys adopt the server's
+      // authoritative value (both newly added keys and newer same-key values preserved by the server).
+      const sentObj = (sentValue && typeof sentValue === "object" ? sentValue : {}) as Record<string, unknown>;
+      const sentNames = strMap(sentObj.projectNames);
+      const keys = new Set([...Object.keys(sentNames), ...Object.keys(localNames), ...Object.keys(remoteNames)]);
+      merged = {};
+      for (const k of keys) {
+        const val =
+          localNames[k] !== sentNames[k]
+            ? localNames[k]
+            : Object.hasOwn(remoteNames, k)
+              ? remoteNames[k]
+              : localNames[k];
+        if (val !== undefined) merged[k] = val;
+      }
+    } else {
+      merged = wasLegacy ? { ...localNames, ...remoteNames } : { ...remoteNames, ...localNames };
+    }
+    if (Object.keys(merged).length) {
+      this.projectNames = { ...this.projectNames, [serverId]: merged };
+    } else {
+      const { [serverId]: _, ...rest } = this.projectNames;
+      this.projectNames = rest;
+    }
+    write(K.projectNames, this.projectNames);
+  }
+
+  /**
+   * Called when `applyRemote` matches our local value byte-for-byte OR when a rejected migration PUT returns a newer
+   * remote snapshot while a re-edit is pending: clears `pendingProjectNamesMerge` once the server already holds all
+   * unmigrated keys (`sentValue`'s `projectNames` when provided, otherwise current local `projectNames`).
+   */
+  confirmRemoteProjectNames(serverId: string, remoteValue: unknown, sentValue?: unknown): void {
+    if (!this.pendingProjectNamesMerge.has(serverId)) return;
+    const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
+    if (o.projectNames === undefined) return;
+    const remoteNames = strMap(o.projectNames);
+    const requiredNames =
+      sentValue !== undefined
+        ? strMap(((sentValue && typeof sentValue === "object" ? sentValue : {}) as Record<string, unknown>).projectNames)
+        : Object.hasOwn(this.projectNames, serverId)
+          ? this.projectNames[serverId]!
+          : {};
+    if (Object.keys(requiredNames).every((k) => Object.hasOwn(remoteNames, k))) {
+      this.clearProjectNamesMerge(serverId);
+    }
+  }
+
+  /** Consume and return whether `applyShared` preserved local-only legacy `projectNames` that should be pushed once. */
+  consumeProjectNamesMigration(serverId: string): boolean {
+    return this.pendingProjectNamesMigration.delete(serverId);
+  }
+
   /** Show what the server holds for `serverId`, and keep it on this device. */
   applyShared(serverId: string, v: unknown) {
     const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
@@ -581,12 +720,29 @@ export class SidebarState {
     this.dirOrder = { ...this.dirOrder, [serverId]: strs(o.dirOrder) };
     this.tabOrder = { ...this.tabOrder, [serverId]: strs(o.tabOrder) };
     this.dirNames = { ...this.dirNames, [serverId]: strMap(o.dirNames) };
+    const wasLegacy = this.legacyNoProjectNames.has(serverId);
+    const migrating = wasLegacy || this.pendingProjectNamesMerge.has(serverId);
     const hasRemoteProjectNames = o.projectNames !== undefined;
-    if (hasRemoteProjectNames && this.legacyNoProjectNames.delete(serverId)) {
+    if (hasRemoteProjectNames && wasLegacy) {
+      this.legacyNoProjectNames.delete(serverId);
       this.saveLegacyNoProjectNames();
     }
-    if (hasRemoteProjectNames || !this.legacyNoProjectNames.has(serverId)) {
-      const nextProjectNames = strMap(o.projectNames);
+    if (hasRemoteProjectNames || !wasLegacy) {
+      const remoteNames = strMap(o.projectNames);
+      // While migrating off a legacy v0.10.9 server (including when a newer SSE arrives before our scheduled migration
+      // PUT fires), apply remote sidebar fields cleanly while preserving local-only `projectNames` keys and re-arming upload.
+      const localNames = migrating && Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
+      const nextProjectNames = migrating ? { ...localNames, ...remoteNames } : remoteNames;
+      if (migrating) {
+        const hasMissingLocal = Object.keys(localNames).some((k) => !Object.hasOwn(remoteNames, k));
+        if (hasMissingLocal) {
+          this.pendingProjectNamesMigration.add(serverId);
+          this.markPendingProjectNamesMerge(serverId);
+        } else if (hasRemoteProjectNames) {
+          // Every local migration key is already present on the server: migration is complete so future deletes propagate normally.
+          this.clearProjectNamesMerge(serverId);
+        }
+      }
       if (Object.keys(nextProjectNames).length) this.projectNames = { ...this.projectNames, [serverId]: nextProjectNames };
       else {
         const { [serverId]: _, ...rest } = this.projectNames;
@@ -613,6 +769,8 @@ export class SidebarState {
   /** Drop every persisted sidebar entry belonging to a removed server so stale keys do not accumulate. */
   forgetServer(serverId: string) {
     if (!serverId) return;
+    this.pendingProjectNamesMigration.delete(serverId);
+    this.clearProjectNamesMerge(serverId);
     if (this.legacyNoProjectNames.delete(serverId)) this.saveLegacyNoProjectNames();
     const prefix = `${serverId}\u0000`;
     const projPrefix = `project\u0000${serverId}\u0000`;

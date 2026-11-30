@@ -23,7 +23,7 @@ export interface DirSrc {
 }
 export interface BlockDragHost {
 	/** what is being carried (`kind:key`) and where it would land; both null when nothing is */
-	set(drag: string | null, drop: BlockDrop | null): void;
+	set(drag: string | null, drop: BlockDrop | null, serverId?: string | null): void;
 	get(): BlockDrop | null;
 	key(kind: "dir" | "group" | "server", key: string): string;
 	/** Optional custom hit-test & drop-zone resolver; returning `undefined` falls back to same-kind 50/50 before/after. */
@@ -54,7 +54,7 @@ export function blockDrag(h: BlockDragHost) {
 			clearTimeout(st.timer);
 			if (!st.held) buzz();
 			ghost = nextGhost;
-			h.set(h.key(o.kind, o.path), null);
+			h.set(h.key(o.kind, o.path), null, o.serverId || null);
 			document.documentElement.classList.add("dnd");
 		};
 		const hold = () => {
@@ -83,7 +83,7 @@ export function blockDrag(h: BlockDragHost) {
 				activate(e.clientX, e.clientY);
 			}
 			ghost?.move(e.clientX, e.clientY);
-			h.set(h.key(o.kind, o.path), at(e.clientX, e.clientY));
+			h.set(h.key(o.kind, o.path), at(e.clientX, e.clientY), o.serverId || null);
 			// near the edge of the list: scroll it
 			const list = node.closest<HTMLElement>(".list");
 			if (list) {
@@ -124,7 +124,7 @@ export function blockDrag(h: BlockDragHost) {
 			ghost = null;
 			st = null;
 			active = false;
-			h.set(null, null);
+			h.set(null, null, null);
 			window.removeEventListener("pointermove", move);
 			window.removeEventListener("pointerup", up);
 			window.removeEventListener("pointercancel", cancel);

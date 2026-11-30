@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import Type from "typebox";
 import { badRequest } from "../errors.ts";
 import { repoOf } from "../git-info.ts";
@@ -35,6 +35,7 @@ const RepoInfo = Type.Object({
 	top: Type.String({ description: "The working tree holding the folder (the main checkout or a worktree)" }),
 	branch: Type.Union([Type.String(), Type.Null()], { description: "null when HEAD is detached" }),
 	main: Type.Optional(Type.Boolean({ description: "True for the repository's main checkout; false for linked worktrees" })),
+	bare: Type.Optional(Type.Boolean({ description: "True when root is a bare git repository with no main working tree" })),
 });
 export const ReposResult = Type.Object({
 	repos: Type.Record(Type.String(), Type.Union([RepoInfo, Type.Null()]), { description: "Per asked folder; null outside a repository" }),
@@ -295,11 +296,32 @@ export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => 
 	app.post("/fs/repos", {
 		schema: { body: ReposBody, response: { 200: ReposResult, ...errors(400, 401) } },
 		handler: async (req) => {
-			const repos: Record<string, { root: string; top: string; branch: string | null } | null> = {};
+			const repos: Record<string, { root: string; top: string; branch: string | null; main?: boolean; bare?: boolean } | null> = {};
+			// Resolve the workspace symlink target fresh per request so retargeted workspace aliases never retain stale roots.
+			const confinedReal = confinedTo
+				? (() => {
+						try {
+							return realpathSync(confinedTo);
+						} catch {
+							return resolve(confinedTo);
+						}
+					})()
+				: undefined;
+			const allowed = confinedTo
+				? (path: string) => isInside(confinedTo, path) || (confinedReal !== undefined && isInside(confinedReal, path))
+				: undefined;
+			// When `--workspace` itself is a symlink (e.g. `/sym -> /real`), project `root` back into the lexical workspace
+			// prefix so clients can pass `root` to `/fs/repos` and `/sessions` without failing lexical `inBounds`.
+			const toWorkspaceRoot = (root: string): string => {
+				if (!confinedTo || !confinedReal || isInside(confinedTo, root) || !isInside(confinedReal, root)) return root;
+				const rel = relative(confinedReal, root);
+				const mapped = rel ? join(resolve(confinedTo), rel) : resolve(confinedTo);
+				return isInside(confinedTo, mapped) ? mapped : root;
+			};
 			for (const p of new Set(req.body.paths)) {
 				if (!isAbsolute(p) || !inBounds(resolve(p))) { repos[p] = null; continue; }
-				const r = repoOf(p);
-				repos[p] = r && inBounds(r.root) ? r : null;
+				const r = repoOf(p, undefined, allowed);
+				repos[p] = r && (!allowed || allowed(r.root)) ? { ...r, root: toWorkspaceRoot(r.root) } : null;
 			}
 			return { repos };
 		},

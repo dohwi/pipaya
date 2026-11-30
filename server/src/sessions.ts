@@ -1,7 +1,7 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -184,6 +184,16 @@ export class SessionManager {
 			getSession: (id) => this.get(id),
 			isRunning: (id) => this.isRunning(id),
 			allowedDir: (dir) => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir),
+			allowedMeta: this.cfg.restrictWorkspace
+				? (p) => {
+						if (isInside(this.cfg.workspaceRoot, p)) return true;
+						try {
+							return isInside(realpathSync(this.cfg.workspaceRoot), p);
+						} catch {
+							return false;
+						}
+					}
+				: undefined,
 			home: this.home,
 		});
 		this.peers = new PeerService({

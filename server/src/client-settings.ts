@@ -63,6 +63,9 @@ export interface WriteResult extends StoredSetting {
 	applied: boolean;
 }
 
+const isStringMap = (v: unknown): v is Record<string, string> =>
+	!!v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
+
 export const isServerScopedKey = (key: string): key is ClientSettingKey => (SERVER_SCOPED_KEYS as readonly string[]).includes(key);
 
 export class ClientSettings {
@@ -105,18 +108,61 @@ export class ClientSettings {
 	/**
 	 * Last write wins. `at` is when the user made the change on their device (offline edits keep their time);
 	 * a write older than what is stored is not applied. Equal times: the incoming write wins, so a resend is harmless.
+	 * When `opts.mergeProjectNames` is set for `sidebar` (one-time v0.10.9 -> v0.10.10+ migration), `projectNames` keys
+	 * from both the existing stored value and the incoming value are unioned atomically inside the transaction so two
+	 * upgrading devices never overwrite each other's local names.
 	 */
-	put(key: string, value: unknown, at: number | undefined, now = Date.now()): WriteResult {
+	put(key: string, value: unknown, at: number | undefined, now = Date.now(), opts?: { mergeProjectNames?: boolean }): WriteResult {
 		this.check(key);
 		const problem = VALIDATORS[key as ClientSettingKey]?.(value);
 		if (problem) throw badRequest(problem);
-		const json = JSON.stringify(value ?? null);
 		const max = MAX_SETTING_CHARS[key as ClientSettingKey];
-		if (json.length > max) throw new HttpError(413, "payload_too_large", `setting exceeds ${max} characters of JSON`);
+		if (JSON.stringify(value ?? null).length > max) throw new HttpError(413, "payload_too_large", `setting exceeds ${max} characters of JSON`);
 		const stamp = Math.min(at ?? now, now); // a device clock in the future must not pin the key forever
 		return this.db.transaction((): WriteResult => {
 			const cur = this.get(key);
-			if (cur && cur.updatedAt > stamp) return { ...cur, applied: false };
+			const incomingObj = key === "sidebar" && opts?.mergeProjectNames && value && typeof value === "object" && !Array.isArray(value)
+				? (value as Record<string, unknown>)
+				: null;
+			const curObj = incomingObj && cur?.value && typeof cur.value === "object" && !Array.isArray(cur.value)
+				? (cur.value as Record<string, unknown>)
+				: null;
+			if (cur && cur.updatedAt > stamp) {
+				if (incomingObj && curObj) {
+					const incNames = isStringMap(incomingObj.projectNames) ? incomingObj.projectNames : null;
+					if (incNames && Object.keys(incNames).length > 0) {
+						const curNames = isStringMap(curObj.projectNames) ? curObj.projectNames : {};
+						let added = false;
+						const mergedNames: Record<string, string> = { ...curNames };
+						for (const [k, v] of Object.entries(incNames)) {
+							if (!Object.hasOwn(mergedNames, k)) {
+								mergedNames[k] = v;
+								added = true;
+							}
+						}
+						if (added) {
+							const merged = { ...curObj, projectNames: mergedNames };
+							const mergedJson = JSON.stringify(merged);
+							if (mergedJson.length > max) throw new HttpError(413, "payload_too_large", `setting exceeds ${max} characters of JSON`);
+							const nextAt = Math.max(cur.updatedAt, now);
+							this.db.query("INSERT INTO client_settings (key, data, updated_at) VALUES ($key, $data, $at) ON CONFLICT(key) DO UPDATE SET data = $data, updated_at = $at").run({ key, data: mergedJson, at: nextAt });
+							return { value: JSON.parse(mergedJson), updatedAt: nextAt, applied: true };
+						}
+					}
+				}
+				return { ...cur, applied: false };
+			}
+			let toWrite: unknown = value ?? null;
+			if (incomingObj && curObj) {
+				const curNames = isStringMap(curObj.projectNames) ? curObj.projectNames : null;
+				if (curNames && Object.keys(curNames).length > 0) {
+					const incNames = isStringMap(incomingObj.projectNames) ? incomingObj.projectNames : {};
+					const mergedNames = { ...curNames, ...incNames };
+					toWrite = { ...incomingObj, projectNames: mergedNames };
+				}
+			}
+			const json = JSON.stringify(toWrite);
+			if (json.length > max) throw new HttpError(413, "payload_too_large", `setting exceeds ${max} characters of JSON`);
 			this.db.query("INSERT INTO client_settings (key, data, updated_at) VALUES ($key, $data, $at) ON CONFLICT(key) DO UPDATE SET data = $data, updated_at = $at").run({ key, data: json, at: stamp });
 			return { value: JSON.parse(json), updatedAt: stamp, applied: true };
 		})();
