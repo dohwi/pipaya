@@ -1501,15 +1501,18 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sbR12.projectName("srv12", "/z")).toBe("Delta");
 			expect(sbR12.isPinned("srv12", "/p")).toBe(true);
 
-			// Part 3g (R12 H1 #2 — confirmation GET fails when pre-PUT SSE had Old @210 while PUT #1 won with New @210):
-			// Sync MUST NOT treat pre-PUT Old as authoritative or fire a blind PUT #2; once reconnect() refetches real server
-			// state (`New @210`), PUT #2 uploads `{ /x: "New" }` + `pinnedDirs: ["/p"]`!
+			// Part 3g (R12/R13 H1 #2 — confirmation GET fails + stale pre-PUT SSE #2 resolves AFTER pendingTie is armed):
+			// A slow pre-PUT SSE #2 reading Old @210 resolves AFTER PUT #1 won with New @210 and confirmation GET failed ->
+			// MUST NOT consume pendingTie or revert New to Old! Only a fresh reconnect() GET resolves the tie and uploads PUT #2!
 			let r12bVal: Record<string, unknown> = { projects: [] };
 			let r12bAt = 100;
 			const r12bPut1Hit = Promise.withResolvers<void>();
 			const r12bPut1Proceed = Promise.withResolvers<void>();
 			const r12bPut1Resp = Promise.withResolvers<void>();
+			const r12bSlowSseStarted = Promise.withResolvers<void>();
+			const r12bSlowSseGate = Promise.withResolvers<void>();
 			let r12bPuts = 0;
+			let r12bGets = 0;
 			let r12bFailNextGet = false;
 			const r12bApi = {
 				clientSettings: async () => ({ settings: { sidebar: { value: JSON.parse(JSON.stringify(r12bVal)), updatedAt: r12bAt } } }),
@@ -1518,7 +1521,14 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 						r12bFailNextGet = false;
 						throw new Error("transient confirm failure");
 					}
-					return { value: JSON.parse(JSON.stringify(r12bVal)), updatedAt: r12bAt };
+					r12bGets++;
+					const snap = { value: JSON.parse(JSON.stringify(r12bVal)), updatedAt: r12bAt };
+					if (r12bGets === 2) {
+						// Second SSE GET reads Old @210 before PUT #1 lands, then stays held until after pendingTie is armed!
+						r12bSlowSseStarted.resolve();
+						await r12bSlowSseGate.promise;
+					}
+					return snap;
 				},
 				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
 					r12bPuts++;
@@ -1570,10 +1580,12 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			await sync12b.pull();
 			// PUT #1 (`/x: "New" @210`) starts, paused before server applies it
 			await r12bPut1Hit.promise;
-			// A writes `/x: "Old" @210` and B's SSE reads `Old @210` BEFORE PUT #1 lands on server
+			// A writes `/x: "Old" @210` and B's SSE #1 reads `Old @210`; SSE #2 also reads `Old @210` and stays held!
 			r12bVal = { projects: [], projectNames: { "/x": "Old" } };
 			r12bAt = 210;
 			await sync12b.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			const r12bSlowSse = sync12b.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			await r12bSlowSseStarted.promise;
 			// Now PUT #1 lands on server at same ms @210 -> server accepts tie with `/x: "New" @210`!
 			r12bPut1Proceed.resolve();
 			await new Promise((r) => setTimeout(r, 10));
@@ -1585,7 +1597,9 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			r12bFailNextGet = true;
 			r12bPut1Resp.resolve();
 			await new Promise((r) => setTimeout(r, 30));
-			// Blind PUT #2 MUST NOT fire while tie is unresolved (server still has `/x: "New"`, NOT reverted to `Old`!)
+			// Release stale pre-PUT SSE #2 (`Old @210`) AFTER pendingTie is armed -> MUST be ignored (NOT revert New to Old)!
+			r12bSlowSseGate.resolve();
+			await r12bSlowSse;
 			await sync12b.flush();
 			expect(r12bPuts).toBe(1);
 			expect(r12bVal.projectNames).toEqual({ "/x": "New" });
@@ -1597,6 +1611,157 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(r12bVal.pinnedDirs).toEqual(["/p"]);
 			expect(sbR12b.projectName("srv12b", "/x")).toBe("New");
 			expect(sbR12b.isPinned("srv12b", "/p")).toBe(true);
+
+			// Part 3h (R13 H1 #1 & #3 — double confirmation race leaves tie unresolved, AND cold restart preserves `pendingTieSent`
+			// so brand-new engine + SidebarState 3-way merges server's `/x: "New"` & `/z: "Delta"` instead of overwriting with `Old`!):
+			let r13Val: Record<string, unknown> = { projects: [] };
+			let r13At = 100;
+			const r13Put1Gate = Promise.withResolvers<void>();
+			const r13C1Started = Promise.withResolvers<void>();
+			const r13C1Gate = Promise.withResolvers<void>();
+			const r13Sse3Started = Promise.withResolvers<void>();
+			const r13Sse3Gate = Promise.withResolvers<void>();
+			const r13C2Started = Promise.withResolvers<void>();
+			const r13C2Gate = Promise.withResolvers<void>();
+			let r13Puts = 0;
+			let r13Gets = 0;
+			const r13Api = {
+				clientSettings: async () => ({ settings: { sidebar: { value: JSON.parse(JSON.stringify(r13Val)), updatedAt: r13At } } }),
+				clientSetting: async () => {
+					r13Gets++;
+					const snap = { value: JSON.parse(JSON.stringify(r13Val)), updatedAt: r13At };
+					if (r13Gets === 2) {
+						// Confirm attempt #1 reads Gamma @210, held
+						r13C1Started.resolve();
+						await r13C1Gate.promise;
+					} else if (r13Gets === 4) {
+						// SSE #3 reads Gamma @210, held so retry GET #2 reads Delta @210 first, then SSE #3 completes BEFORE retry GET #2!
+						r13Sse3Started.resolve();
+						await r13Sse3Gate.promise;
+					} else if (r13Gets === 5) {
+						// Confirm attempt #2 reads Delta @210, held until AFTER SSE #3 completes!
+						r13C2Started.resolve();
+						await r13C2Gate.promise;
+					}
+					return snap;
+				},
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					r13Puts++;
+					const inc = v as Record<string, unknown>;
+					if (r13At > at) {
+						const rejSnap = JSON.parse(JSON.stringify(r13Val));
+						const rejAt = r13At;
+						if (r13Puts === 1) await r13Put1Gate.promise;
+						return { value: rejSnap, updatedAt: rejAt, applied: false };
+					}
+					let next = inc;
+					if (extra?.mergeProjectNames && r13Val.projectNames && typeof r13Val.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r13Val.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					r13Val = snap;
+					r13At = at;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const sbR13a = new SidebarState();
+			sbR13a.setProjectName("srv13", "/x", "Old");
+			sbR13a.setProjectName("srv13", "/y", "Beta");
+			sbR13a.markLegacyNoProjectNames("srv13");
+			let clk13 = 200;
+			const sync13a = new ServerSettingsSync({
+				api: r13Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r13-restart",
+				now: () => clk13,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR13a.clearLegacyNoProjectNames("srv13") && sbR13a.hasProjectNames("srv13")) {
+						sync13a.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR13a.shared("srv13", includeEmpty),
+						apply: (v) => sbR13a.applyShared("srv13", v),
+						deferPush: () => sbR13a.isLegacyNoProjectNames("srv13"),
+						beforeDirtyPush: (rv, sv) => sbR13a.mergeLegacyProjectNamesBeforePush("srv13", rv, sv),
+						onRemoteMatched: (rv, sv) => sbR13a.confirmRemoteProjectNames("srv13", rv, sv),
+						putExtra: () => (sbR13a.wantsProjectNamesMerge("srv13") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR13a.clearProjectNamesMerge("srv13"),
+					},
+				},
+			});
+			await sync13a.pull();
+			r13Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta" } };
+			r13At = 210;
+			await new Promise((r) => setTimeout(r, 20));
+			expect(r13Puts).toBe(1);
+			// SSE #1 (GET #1 -> Gamma @210) + pin `/p` @250
+			r13Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Gamma" } };
+			r13At = 210;
+			clk13 = 250;
+			sbR13a.togglePinned("srv13", "/p");
+			sync13a.changed("sidebar");
+			await sync13a.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			// Release PUT #1 -> confirm attempt #1 (GET #2 -> Gamma) starts; SSE #2 (GET #3 -> Gamma) completes to force retry!
+			r13Put1Gate.resolve();
+			await r13C1Started.promise;
+			await sync13a.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			// Start SSE #3 (GET #4 -> Gamma @210, held!) BEFORE releasing confirm attempt #1
+			const r13Sse3 = sync13a.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			await r13Sse3Started.promise;
+			// Now A writes Delta @210, release confirm attempt #1 -> confirm attempt #2 (GET #5) reads Delta @210 (held!)
+			r13Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta", "/z": "Delta" } };
+			r13At = 210;
+			r13C1Gate.resolve();
+			await r13C2Started.promise;
+			// Reverse completion order: SSE #3 (Gamma) completes BEFORE confirm attempt #2 (Delta)!
+			r13Sse3Gate.resolve();
+			await r13Sse3;
+			r13C2Gate.resolve();
+			await new Promise((r) => setTimeout(r, 30));
+			// Double race MUST leave tie unresolved (NO blind PUT #2 writing Gamma over Delta!)
+			await sync13a.flush();
+			expect(r13Puts).toBe(1);
+			expect(r13Val.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Delta" });
+			// Cold restart into brand-new SidebarState + ServerSettingsSync (persisted `pendingTieSent` + `pendingProjectNamesMerge`)!
+			sync13a.dispose();
+			const sbR13b = new SidebarState();
+			const sync13b = new ServerSettingsSync({
+				api: r13Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r13-restart",
+				now: () => 260,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR13b.clearLegacyNoProjectNames("srv13") && sbR13b.hasProjectNames("srv13")) {
+						sync13b.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR13b.shared("srv13", includeEmpty),
+						apply: (v) => sbR13b.applyShared("srv13", v),
+						deferPush: () => sbR13b.isLegacyNoProjectNames("srv13"),
+						beforeDirtyPush: (rv, sv) => sbR13b.mergeLegacyProjectNamesBeforePush("srv13", rv, sv),
+						onRemoteMatched: (rv, sv) => sbR13b.confirmRemoteProjectNames("srv13", rv, sv),
+						putExtra: () => (sbR13b.wantsProjectNamesMerge("srv13") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR13b.clearProjectNamesMerge("srv13"),
+					},
+				},
+			});
+			await sync13b.pull();
+			expect(r13Puts).toBe(2);
+			expect(r13Val.projectNames).toEqual({ "/x": "New", "/y": "Beta", "/z": "Delta" });
+			expect(r13Val.pinnedDirs).toEqual(["/p"]);
+			expect(sbR13b.projectName("srv13", "/x")).toBe("New");
+			expect(sbR13b.projectName("srv13", "/y")).toBe("Beta");
+			expect(sbR13b.projectName("srv13", "/z")).toBe("Delta");
+			expect(sbR13b.isPinned("srv13", "/p")).toBe(true);
+			expect(sbR13b.wantsProjectNamesMerge("srv13")).toBe(false);
 
 			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha
 			let r6H2Val: Record<string, unknown> = { projects: [] };

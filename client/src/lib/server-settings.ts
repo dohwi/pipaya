@@ -69,6 +69,7 @@ interface Meta {
 	at: number;
 	dirty: boolean;
 	base: number;
+	pendingTieSent?: unknown;
 }
 
 export interface SyncOptions {
@@ -106,7 +107,8 @@ export class ServerSettingsSync {
 	private needsRefetch = new Set<SyncKey>();
 	private tieVerifyAt = new Map<SyncKey, number>();
 	private sseSeq = new Map<SyncKey, number>();
-	private pendingTieSent = new Map<SyncKey, unknown>();
+	private tieSeq = new Map<SyncKey, number>();
+	private pendingTie = new Map<SyncKey, { sent: unknown; seq: number }>();
 	private keyPulled = new Set<SyncKey>();
 	private pulled = false;
 	private applying = false;
@@ -124,7 +126,18 @@ export class ServerSettingsSync {
 			if (raw && typeof raw === "object" && !Array.isArray(raw)) {
 				for (const key of SYNC_KEYS) {
 					const m = (raw as Record<string, unknown>)[key] as Partial<Meta> | undefined;
-					if (m && typeof m.at === "number") this.meta[key] = { at: m.at, dirty: m.dirty === true, base: typeof m.base === "number" ? m.base : m.dirty === true ? 0 : m.at };
+					if (m && typeof m.at === "number") {
+						const entry: Meta = {
+							at: m.at,
+							dirty: m.dirty === true,
+							base: typeof m.base === "number" ? m.base : m.dirty === true ? 0 : m.at,
+							...(m.pendingTieSent !== undefined ? { pendingTieSent: m.pendingTieSent } : {}),
+						};
+						this.meta[key] = entry;
+						if (entry.pendingTieSent !== undefined) {
+							this.pendingTie.set(key, { sent: entry.pendingTieSent, seq: 0 });
+						}
+					}
 				}
 			}
 		} catch {
@@ -197,7 +210,13 @@ export class ServerSettingsSync {
 	changed(key: SyncKey) {
 		if (this.dead || this.applying || !this.adapter(key)) return;
 		this.revs.set(key, (this.revs.get(key) ?? 0) + 1);
-		this.meta[key] = { at: this.now(), dirty: true, base: this.meta[key]?.base ?? 0 };
+		const prev = this.meta[key];
+		this.meta[key] = {
+			at: this.now(),
+			dirty: true,
+			base: prev?.base ?? 0,
+			...(prev?.pendingTieSent !== undefined ? { pendingTieSent: prev.pendingTieSent } : {}),
+		};
 		this.save();
 		clearTimeout(this.timers.get(key));
 		this.timers.set(
@@ -233,7 +252,7 @@ export class ServerSettingsSync {
 			if (this.dead || !a || !m?.dirty) return;
 			// Do not let an early local edit PUT (timer or flush) outrun remote confirmation for this specific key,
 			// or overwrite the server while an earlier same-ms tie is waiting for refetch confirmation.
-			if ((!this.keyPulled.has(key) && a.deferPush?.()) || this.pendingTieSent.has(key)) return;
+			if ((!this.keyPulled.has(key) && a.deferPush?.()) || this.pendingTie.has(key)) return;
 			const hadRemote = m.base > 0 || this.known[key] !== undefined;
 			const value = a.read(hadRemote);
 			const extra = a.putExtra?.();
@@ -324,17 +343,11 @@ export class ServerSettingsSync {
 						break;
 					}
 					// A same-or-newer SSE finished while our confirmation GET was in flight: never downgrade `known`
-					// with the stale GET; retry once, and if it still races fall back to the newer SSE snapshot in `known`.
+					// or guess the winner from completion order; retry once, and if it still races leave the tie unresolved.
 					if (attempt === 1) {
-						if (cur && this.known[key] !== undefined && cur.base >= res.updatedAt) {
-							remoteForMerge = JSON.parse(this.known[key]) as unknown;
-							remoteForMergeAt = cur.base;
-							usedAuthoritative = true;
-						} else {
-							this.needsRefetch.add(key);
-							this.refetchSeq.set(key, (this.refetchSeq.get(key) ?? 0) + 1);
-							tieUnresolved = true;
-						}
+						this.needsRefetch.add(key);
+						this.refetchSeq.set(key, (this.refetchSeq.get(key) ?? 0) + 1);
+						tieUnresolved = true;
 					}
 				}
 			}
@@ -345,14 +358,16 @@ export class ServerSettingsSync {
 				return;
 			}
 			if (tieUnresolved) {
-				// Could not confirm the authoritative tie winner from the server: preserve `sent`, pending edits, and
-				// migration flags, and block subsequent PUTs until `refetchKey`/`onEvent` confirms the real server value.
-				this.pendingTieSent.set(key, sent);
+				// Could not confirm the authoritative tie winner from the server: persist `sent`, keep pending edits and
+				// migration flags, and block subsequent PUTs until a fresh `refetchKey`/`onEvent`/`pull` confirms the winner.
+				const seq = (this.tieSeq.get(key) ?? 0) + 1;
+				this.tieSeq.set(key, seq);
+				this.pendingTie.set(key, { sent, seq });
 				const nextBase = Math.max(cur?.base ?? 0, res.updatedAt);
 				if (editedAgain && cur?.dirty) {
-					this.meta[key] = { at: cur.at, dirty: true, base: nextBase };
+					this.meta[key] = { at: cur.at, dirty: true, base: nextBase, pendingTieSent: sent };
 				} else if (!remoteMovedNow) {
-					this.meta[key] = { at: nextBase, dirty: false, base: nextBase };
+					this.meta[key] = { at: nextBase, dirty: false, base: nextBase, pendingTieSent: sent };
 				}
 				this.save();
 				return;
@@ -441,6 +456,7 @@ export class ServerSettingsSync {
 			const a = this.adapter(key);
 			if (this.dead || !a) return;
 			const startWriteRev = this.writeRevs.get(key) ?? 0;
+			const startTieSeq = this.tieSeq.get(key) ?? 0;
 			const startRefetch = this.refetchSeq.get(key) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
 			if (!remote || this.dead) {
@@ -450,20 +466,34 @@ export class ServerSettingsSync {
 				}
 				return;
 			}
-			if ((this.refetchSeq.get(key) ?? 0) === startRefetch) this.needsRefetch.delete(key);
 			const m = this.meta[key];
+			const tieEntry = this.pendingTie.get(key);
+			const hasPendingTie =
+				!!tieEntry &&
+				startTieSeq === tieEntry.seq &&
+				startWriteRev === (this.writeRevs.get(key) ?? 0) &&
+				(!m || remote.updatedAt >= m.base);
+			if (tieEntry && !hasPendingTie) return;
+			if ((this.refetchSeq.get(key) ?? 0) === startRefetch) this.needsRefetch.delete(key);
 			const wasDeferred = !this.keyPulled.has(key);
-			const hasPendingTie = this.pendingTieSent.has(key) && (!m || remote.updatedAt >= m.base);
-			const pendingSent = hasPendingTie ? this.pendingTieSent.get(key) : undefined;
-			if (hasPendingTie) this.pendingTieSent.delete(key);
+			const pendingSent = hasPendingTie ? tieEntry.sent : undefined;
+			if (hasPendingTie) {
+				this.pendingTie.delete(key);
+				if (m?.pendingTieSent !== undefined) {
+					const { pendingTieSent: _, ...rest } = m;
+					this.meta[key] = rest;
+					this.save();
+				}
+			}
+			const curM = this.meta[key];
 			this.keyPulled.add(key);
-			if (m?.dirty) {
-				if (m.at >= remote.updatedAt) {
-					if (remote.updatedAt >= m.base) {
+			if (curM?.dirty) {
+				if (curM.at >= remote.updatedAt) {
+					if (remote.updatedAt >= curM.base) {
 						this.known[key] = JSON.stringify(remote.value);
 						this.sseSeq.set(key, (this.sseSeq.get(key) ?? 0) + 1);
-						if (remote.updatedAt > m.base) {
-							this.meta[key] = { ...m, base: remote.updatedAt };
+						if (remote.updatedAt > curM.base) {
+							this.meta[key] = { ...curM, base: remote.updatedAt };
 							this.save();
 						}
 					}
@@ -509,6 +539,8 @@ export class ServerSettingsSync {
 		const keys = SYNC_KEYS.filter((k) => this.adapter(k));
 		const startRevs = new Map(keys.map((k) => [k, this.revs.get(k) ?? 0]));
 		const startRemoteRevs = new Map(keys.map((k) => [k, this.remoteRevs.get(k) ?? 0]));
+		const startWriteRevs = new Map(keys.map((k) => [k, this.writeRevs.get(k) ?? 0]));
+		const startTieSeq = new Map(keys.map((k) => [k, this.tieSeq.get(k) ?? 0]));
 		const startBase = new Map(keys.map((k) => [k, this.meta[k]?.base ?? 0]));
 		const startRefetch = new Map(keys.map((k) => [k, this.refetchSeq.get(k) ?? 0]));
 		const { settings } = await this.within((signal) => this.o.api.clientSettings(signal, keys));
@@ -525,34 +557,54 @@ export class ServerSettingsSync {
 			const remoteMovedDuringPull = (this.remoteRevs.get(key) ?? 0) !== startRemoteRevs.get(key);
 			const baseMovedDuringPull = (m?.base ?? 0) > (startBase.get(key) ?? 0);
 			const concurrentChange = remoteMovedDuringPull || (this.revs.get(key) ?? 0) !== startRevs.get(key);
+			const tieEntry = this.pendingTie.get(key);
+			const hasPendingTie =
+				!!tieEntry &&
+				startTieSeq.get(key) === tieEntry.seq &&
+				startWriteRevs.get(key) === (this.writeRevs.get(key) ?? 0) &&
+				(!m || !remote || remote.updatedAt >= m.base);
 			// A failed SSE GET landed while this pull was in flight: keep `needsRefetch` armed and skip overwriting with the older snapshot.
 			if (concurrentEventFailed) continue;
+			// An unresolved tie was armed after this pull started (or pull read an older snapshot than base): leave it armed.
+			if (tieEntry && !hasPendingTie) continue;
 			// A newer remote snapshot already landed while this pull was in flight (via applyRemote, accepted PUT, or an
 			// SSE/refetch that advanced `m.base`): never feed this older pull snapshot into `applyRemote` or `beforeDirtyPush`.
 			if ((remoteMovedDuringPull || baseMovedDuringPull) && m && (!remote || remote.updatedAt <= m.base)) continue;
 			// A slow pull must never revert a completed PUT that converged cleanly while the GET was in flight.
 			if (concurrentChange && m && !m.dirty && (!remote || remote.updatedAt <= m.at)) continue;
 			const wasDeferred = !this.keyPulled.has(key);
+			const pendingSent = hasPendingTie ? tieEntry.sent : undefined;
+			if (hasPendingTie) {
+				this.pendingTie.delete(key);
+				if (m?.pendingTieSent !== undefined) {
+					const { pendingTieSent: _, ...rest } = m;
+					this.meta[key] = rest;
+					this.save();
+				}
+			}
+			const curM = this.meta[key];
 			this.keyPulled.add(key);
 			syncedKeys.add(key);
 			this.needsRefetch.delete(key);
-			if (remote && (!m || remote.updatedAt >= m.at)) this.known[key] = JSON.stringify(remote.value);
-			if (m?.dirty) {
-				if (remote && remote.updatedAt > m.at) {
+			if (remote && (!curM || remote.updatedAt >= curM.at)) this.known[key] = JSON.stringify(remote.value);
+			if (curM?.dirty) {
+				if (remote && remote.updatedAt > curM.at) {
 					clearTimeout(this.timers.get(key));
 					this.timers.delete(key);
 					this.applyRemote(key, remote.value, remote.updatedAt);
+					if (hasPendingTie && !this.meta[key]?.dirty) a.onRemoteMatched?.(remote.value, pendingSent);
 				} else {
-					// Give adapters a chance to merge server-side fields (e.g. legacy v0.10.9 -> v0.10.10 projectNames)
-					// BEFORE our winning offline dirty edit overwrites the server.
-					if (wasDeferred && a.beforeDirtyPush) {
+					// Give adapters a chance to merge server-side fields (e.g. legacy v0.10.9 -> v0.10.10 projectNames,
+					// or a persisted unresolved same-ms tie after restart) BEFORE our winning offline dirty edit pushes.
+					if ((wasDeferred || hasPendingTie) && a.beforeDirtyPush) {
 						this.applying = true;
 						try {
-							a.beforeDirtyPush(remote?.value);
+							a.beforeDirtyPush(remote?.value, pendingSent);
 						} finally {
 							this.applying = false;
 						}
 					}
+					if (hasPendingTie && remote) a.onRemoteMatched?.(remote.value, pendingSent);
 					if ((this.inFlightPuts.get(key) ?? 0) > 0) {
 						if (remote) this.tieVerifyAt.set(key, Math.max(this.tieVerifyAt.get(key) ?? 0, remote.updatedAt));
 					} else {
@@ -563,6 +615,7 @@ export class ServerSettingsSync {
 				}
 			} else if (remote) {
 				this.applyRemote(key, remote.value, remote.updatedAt);
+				if (hasPendingTie && !this.meta[key]?.dirty) a.onRemoteMatched?.(remote.value, pendingSent);
 			} else if (a.read() !== undefined) {
 				// first contact with this server: what this device already had becomes the server's value
 				if (a.beforeDirtyPush) {
@@ -606,6 +659,7 @@ export class ServerSettingsSync {
 			const a = this.adapter(k);
 			if (this.dead || !a) return;
 			const startWriteRev = this.writeRevs.get(k) ?? 0;
+			const startTieSeq = this.tieSeq.get(k) ?? 0;
 			const startRefetch = this.refetchSeq.get(k) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(k, signal)).catch(() => null);
 			if (!remote || this.dead) {
@@ -615,21 +669,35 @@ export class ServerSettingsSync {
 				}
 				return;
 			}
-			if ((this.refetchSeq.get(k) ?? 0) === startRefetch) this.needsRefetch.delete(k);
 			const m = this.meta[k];
+			const tieEntry = this.pendingTie.get(k);
+			const hasPendingTie =
+				!!tieEntry &&
+				startTieSeq === tieEntry.seq &&
+				startWriteRev === (this.writeRevs.get(k) ?? 0) &&
+				(!m || remote.updatedAt >= m.base);
+			if (tieEntry && !hasPendingTie) return;
+			if ((this.refetchSeq.get(k) ?? 0) === startRefetch) this.needsRefetch.delete(k);
 			const wasDeferred = !this.keyPulled.has(k);
-			const hasPendingTie = this.pendingTieSent.has(k) && (!m || remote.updatedAt >= m.base);
-			const pendingSent = hasPendingTie ? this.pendingTieSent.get(k) : undefined;
-			if (hasPendingTie) this.pendingTieSent.delete(k);
+			const pendingSent = hasPendingTie ? tieEntry.sent : undefined;
+			if (hasPendingTie) {
+				this.pendingTie.delete(k);
+				if (m?.pendingTieSent !== undefined) {
+					const { pendingTieSent: _, ...rest } = m;
+					this.meta[k] = rest;
+					this.save();
+				}
+			}
+			const curM = this.meta[k];
 			this.keyPulled.add(k);
-			if (m?.dirty && m.at >= remote.updatedAt) {
+			if (curM?.dirty && curM.at >= remote.updatedAt) {
 				// Keep `known` and `base` fresh with what the server actually holds so a local revert still uploads and
 				// an older in-flight initial `pull()` cannot later feed a stale snapshot into `beforeDirtyPush`.
-				if (remote.updatedAt >= m.base) {
+				if (remote.updatedAt >= curM.base) {
 					this.known[k] = JSON.stringify(remote.value);
 					this.sseSeq.set(k, (this.sseSeq.get(k) ?? 0) + 1);
-					if (remote.updatedAt > m.base) {
-						this.meta[k] = { ...m, base: remote.updatedAt };
+					if (remote.updatedAt > curM.base) {
+						this.meta[k] = { ...curM, base: remote.updatedAt };
 						this.save();
 					}
 				}
@@ -685,7 +753,7 @@ export class ServerSettingsSync {
 		this.dead = true;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
-		this.pendingTieSent.clear();
+		this.pendingTie.clear();
 	}
 }
 
