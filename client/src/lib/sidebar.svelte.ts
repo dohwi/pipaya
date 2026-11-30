@@ -666,7 +666,12 @@ export class SidebarState {
       const keys = new Set([...Object.keys(sentNames), ...Object.keys(localNames), ...Object.keys(remoteNames)]);
       merged = {};
       for (const k of keys) {
-        const val = localNames[k] !== sentNames[k] ? localNames[k] : remoteNames[k];
+        const val =
+          localNames[k] !== sentNames[k]
+            ? localNames[k]
+            : Object.hasOwn(remoteNames, k)
+              ? remoteNames[k]
+              : localNames[k];
         if (val !== undefined) merged[k] = val;
       }
     } else {
@@ -682,16 +687,22 @@ export class SidebarState {
   }
 
   /**
-   * Called when `applyRemote` confirms the server already matches our local value byte-for-byte without calling
-   * `applyShared`: if the remote snapshot already carries all our local `projectNames`, migration is complete.
+   * Called when `applyRemote` matches our local value byte-for-byte OR when a rejected migration PUT returns a newer
+   * remote snapshot while a re-edit is pending: clears `pendingProjectNamesMerge` once the server already holds all
+   * unmigrated keys (`sentValue`'s `projectNames` when provided, otherwise current local `projectNames`).
    */
-  confirmRemoteProjectNames(serverId: string, remoteValue: unknown): void {
+  confirmRemoteProjectNames(serverId: string, remoteValue: unknown, sentValue?: unknown): void {
     if (!this.pendingProjectNamesMerge.has(serverId)) return;
     const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
     if (o.projectNames === undefined) return;
     const remoteNames = strMap(o.projectNames);
-    const localNames = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
-    if (Object.keys(localNames).every((k) => Object.hasOwn(remoteNames, k))) {
+    const requiredNames =
+      sentValue !== undefined
+        ? strMap(((sentValue && typeof sentValue === "object" ? sentValue : {}) as Record<string, unknown>).projectNames)
+        : Object.hasOwn(this.projectNames, serverId)
+          ? this.projectNames[serverId]!
+          : {};
+    if (Object.keys(requiredNames).every((k) => Object.hasOwn(remoteNames, k))) {
       this.clearProjectNamesMerge(serverId);
     }
   }

@@ -1852,7 +1852,7 @@ class AppStore {
             ? (remoteValue, sentValue) => this.sidebar.mergeLegacyProjectNamesBeforePush(serverId, remoteValue, sentValue)
             : undefined,
           onRemoteMatched: supportsProjectNames
-            ? (remoteValue) => this.sidebar.confirmRemoteProjectNames(serverId, remoteValue)
+            ? (remoteValue, sentValue) => this.sidebar.confirmRemoteProjectNames(serverId, remoteValue, sentValue)
             : undefined,
           putExtra: supportsProjectNames
             ? () => (this.sidebar.wantsProjectNamesMerge(serverId) ? { mergeProjectNames: true } : undefined)

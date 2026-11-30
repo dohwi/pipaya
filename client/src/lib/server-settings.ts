@@ -22,8 +22,8 @@ export interface SyncAdapter {
 	fallback?(value: unknown, err?: unknown): unknown;
 	/** Optional hook called right before pushing a winning dirty edit (or folding server-merged keys from `res.value` vs `sentValue` into a pending re-edit). */
 	beforeDirtyPush?(remoteValue: unknown, sentValue?: unknown): void;
-	/** Called when `applyRemote` matches the local value without invoking `apply()` (lets migration flags confirm completion). */
-	onRemoteMatched?(remoteValue: unknown): void;
+	/** Called when `applyRemote` matches the local value (or a rejected PUT returns a newer remote snapshot) to confirm migration completion. */
+	onRemoteMatched?(remoteValue: unknown, sentValue?: unknown): void;
 	/** When true, defer `push()` until initial `pull()` has completed so legacy migration merges remote state before any PUT. */
 	deferPush?(): boolean;
 	/** Optional extra options passed on PUT (e.g. atomic `mergeProjectNames` during legacy upgrade migration). */
@@ -289,6 +289,15 @@ export class ServerSettingsSync {
 					// Preserve the newer local edit's real timestamp (never inflate it to `res.updatedAt`):
 					// if the remote value is strictly newer than even the newer local edit, remote still wins.
 					if (cur.at >= res.updatedAt) {
+						if (!same(res.value, sent) && a.beforeDirtyPush) {
+							this.applying = true;
+							try {
+								a.beforeDirtyPush(res.value, sent);
+							} finally {
+								this.applying = false;
+							}
+						}
+						a.onRemoteMatched?.(res.value, sent);
 						this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
 						this.save();
 						return;
@@ -361,7 +370,13 @@ export class ServerSettingsSync {
 			this.keyPulled.add(key);
 			if (m?.dirty) {
 				if (m.at >= remote.updatedAt) {
-					if (remote.updatedAt >= m.base) this.known[key] = JSON.stringify(remote.value);
+					if (remote.updatedAt >= m.base) {
+						this.known[key] = JSON.stringify(remote.value);
+						if (remote.updatedAt > m.base) {
+							this.meta[key] = { ...m, base: remote.updatedAt };
+							this.save();
+						}
+					}
 					if (wasDeferred && a.beforeDirtyPush) {
 						this.applying = true;
 						try {
@@ -402,6 +417,7 @@ export class ServerSettingsSync {
 		const keys = SYNC_KEYS.filter((k) => this.adapter(k));
 		const startRevs = new Map(keys.map((k) => [k, this.revs.get(k) ?? 0]));
 		const startRemoteRevs = new Map(keys.map((k) => [k, this.remoteRevs.get(k) ?? 0]));
+		const startBase = new Map(keys.map((k) => [k, this.meta[k]?.base ?? 0]));
 		const startRefetch = new Map(keys.map((k) => [k, this.refetchSeq.get(k) ?? 0]));
 		const { settings } = await this.within((signal) => this.o.api.clientSettings(signal, keys));
 		if (this.dead) return;
@@ -415,14 +431,16 @@ export class ServerSettingsSync {
 			const m = this.meta[key];
 			const concurrentEventFailed = (this.refetchSeq.get(key) ?? 0) !== startRefetch.get(key);
 			const remoteMovedDuringPull = (this.remoteRevs.get(key) ?? 0) !== startRemoteRevs.get(key);
+			const baseMovedDuringPull = (m?.base ?? 0) > (startBase.get(key) ?? 0);
 			const concurrentChange = remoteMovedDuringPull || (this.revs.get(key) ?? 0) !== startRevs.get(key);
 			// A failed SSE GET landed while this pull was in flight: keep `needsRefetch` armed and skip overwriting with the older snapshot.
 			if (concurrentEventFailed) continue;
-			// A newer remote snapshot already landed while this pull was in flight: never feed this older pull snapshot into
-			// `applyRemote` or `beforeDirtyPush` (even if the newer SSE triggered a dirty migration edit).
-			if (remoteMovedDuringPull && m && (!remote || remote.updatedAt <= m.base)) continue;
+			// A newer remote snapshot already landed while this pull was in flight (via applyRemote, accepted PUT, or an
+			// SSE/refetch that advanced `m.base`): never feed this older pull snapshot into `applyRemote` or `beforeDirtyPush`.
+			if ((remoteMovedDuringPull || baseMovedDuringPull) && m && (!remote || remote.updatedAt <= m.base)) continue;
 			// A slow pull must never revert a completed PUT that converged cleanly while the GET was in flight.
 			if (concurrentChange && m && !m.dirty && (!remote || remote.updatedAt <= m.at)) continue;
+			const wasDeferred = !this.keyPulled.has(key);
 			this.keyPulled.add(key);
 			syncedKeys.add(key);
 			this.needsRefetch.delete(key);
@@ -435,7 +453,7 @@ export class ServerSettingsSync {
 				} else {
 					// Give adapters a chance to merge server-side fields (e.g. legacy v0.10.9 -> v0.10.10 projectNames)
 					// BEFORE our winning offline dirty edit overwrites the server.
-					if (a.beforeDirtyPush) {
+					if (wasDeferred && a.beforeDirtyPush) {
 						this.applying = true;
 						try {
 							a.beforeDirtyPush(remote?.value);
@@ -443,9 +461,13 @@ export class ServerSettingsSync {
 							this.applying = false;
 						}
 					}
-					clearTimeout(this.timers.get(key));
-					this.timers.delete(key);
-					pushes.push(this.push(key).catch(() => {}));
+					if ((this.inFlightPuts.get(key) ?? 0) > 0) {
+						if (remote) this.tieVerifyAt.set(key, Math.max(this.tieVerifyAt.get(key) ?? 0, remote.updatedAt));
+					} else {
+						clearTimeout(this.timers.get(key));
+						this.timers.delete(key);
+						pushes.push(this.push(key).catch(() => {}));
+					}
 				}
 			} else if (remote) {
 				this.applyRemote(key, remote.value, remote.updatedAt);
@@ -506,8 +528,15 @@ export class ServerSettingsSync {
 			const wasDeferred = !this.keyPulled.has(k);
 			this.keyPulled.add(k);
 			if (m?.dirty && m.at >= remote.updatedAt) {
-				// Keep `known` fresh with what the server actually holds so a local revert back to a pre-remote value still uploads.
-				if (remote.updatedAt >= m.base) this.known[k] = JSON.stringify(remote.value);
+				// Keep `known` and `base` fresh with what the server actually holds so a local revert still uploads and
+				// an older in-flight initial `pull()` cannot later feed a stale snapshot into `beforeDirtyPush`.
+				if (remote.updatedAt >= m.base) {
+					this.known[k] = JSON.stringify(remote.value);
+					if (remote.updatedAt > m.base) {
+						this.meta[k] = { ...m, base: remote.updatedAt };
+						this.save();
+					}
+				}
 				// Only merge here when this key was still deferred waiting for its first remote snapshot (not while a
 				// migration PUT is already in flight and will perform the exact 3-way merge against its own `sent` base).
 				if (wasDeferred && a.beforeDirtyPush) {

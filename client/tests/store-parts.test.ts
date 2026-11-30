@@ -1147,6 +1147,92 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sbR8.projectName("srv8", "/x")).toBe("New");
 			expect(sbR8.projectName("srv8", "/y")).toBe("Beta");
 
+			// Part 3c (R9 H1): Same setup as Part 3b, except A's @210 ALREADY has `/y: "Beta"` too -> server returns `applied: false`
+			// with `{ /x: "New", /y: "Beta" }@210`! While PUT #1 is held, B pins `/p` @250 -> PUT #2 MUST keep `/x: "New"`, `/y: "Beta"`, and `/p`!
+			let r9Val: Record<string, unknown> = { projects: [] };
+			let r9At = 100;
+			const r9Put1Gate = Promise.withResolvers<void>();
+			let r9Puts = 0;
+			const r9Api = {
+				clientSettings: async () => ({ settings: { sidebar: { value: r9Val, updatedAt: r9At } } }),
+				clientSetting: async () => ({ value: r9Val, updatedAt: r9At }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					r9Puts++;
+					const inc = v as Record<string, unknown>;
+					if (r9At > at) {
+						if (extra?.mergeProjectNames && inc.projectNames && typeof inc.projectNames === "object") {
+							const curNames = (r9Val.projectNames ?? {}) as Record<string, string>;
+							const incNames = inc.projectNames as Record<string, string>;
+							const merged = { ...incNames, ...curNames };
+							if (Object.keys(merged).length > Object.keys(curNames).length) {
+								const nextVal = JSON.parse(JSON.stringify({ ...r9Val, projectNames: merged }));
+								const nextAt = Math.max(r9At, at) + 1;
+								r9Val = nextVal;
+								r9At = nextAt;
+								if (r9Puts === 1) await r9Put1Gate.promise;
+								return { value: nextVal, updatedAt: nextAt, applied: true };
+							}
+						}
+						if (r9Puts === 1) await r9Put1Gate.promise;
+						return { value: r9Val, updatedAt: r9At, applied: false };
+					}
+					let next = inc;
+					if (extra?.mergeProjectNames && r9Val.projectNames && typeof r9Val.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r9Val.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					r9Val = snap;
+					r9At = at;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const sbR9 = new SidebarState();
+			sbR9.setProjectName("srv9", "/x", "Old");
+			sbR9.setProjectName("srv9", "/y", "Beta");
+			sbR9.markLegacyNoProjectNames("srv9");
+			let clk9 = 200;
+			const sync9 = new ServerSettingsSync({
+				api: r9Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r9-rejected",
+				now: () => clk9,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR9.clearLegacyNoProjectNames("srv9") && sbR9.hasProjectNames("srv9")) {
+						sync9.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR9.shared("srv9", includeEmpty),
+						apply: (v) => sbR9.applyShared("srv9", v),
+						deferPush: () => sbR9.isLegacyNoProjectNames("srv9"),
+						beforeDirtyPush: (rv, sv) => sbR9.mergeLegacyProjectNamesBeforePush("srv9", rv, sv),
+						onRemoteMatched: (rv, sv) => sbR9.confirmRemoteProjectNames("srv9", rv, sv),
+						putExtra: () => (sbR9.wantsProjectNamesMerge("srv9") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR9.clearProjectNamesMerge("srv9"),
+					},
+				},
+			});
+			await sync9.pull();
+			// Before PUT #1 (@200) hits server, A already wrote BOTH `/x: "New"` and `/y: "Beta"` at @210 -> PUT #1 returns applied: false
+			r9Val = { projects: [], projectNames: { "/x": "New", "/y": "Beta" } };
+			r9At = 210;
+			await new Promise((r) => setTimeout(r, 20));
+			expect(r9Puts).toBe(1);
+			clk9 = 250;
+			sbR9.togglePinned("srv9", "/p");
+			sync9.changed("sidebar");
+			r9Put1Gate.resolve();
+			await new Promise((r) => setTimeout(r, 50));
+			expect(r9Puts).toBe(2);
+			expect(r9Val.projectNames).toEqual({ "/x": "New", "/y": "Beta" });
+			expect(r9Val.pinnedDirs).toEqual(["/p"]);
+			expect(sbR9.projectName("srv9", "/x")).toBe("New");
+			expect(sbR9.projectName("srv9", "/y")).toBe("Beta");
+			expect(sbR9.wantsProjectNamesMerge("srv9")).toBe(false);
+
 			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha
 			let r6H2Val: Record<string, unknown> = { projects: [] };
 			let r6H2At = 100;
@@ -1415,6 +1501,85 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			await new Promise((r) => setTimeout(r, 30));
 			expect(sbM3.isLegacyNoProjectNames("srv7")).toBe(false);
 			expect(m3Val.projectNames).toEqual({ "/r2": "Beta" });
+
+			// R9 M1: B is ALREADY offline-dirty (at: 250, base: 80) with Beta when initial pull reads Ghost@100 (held).
+			// Newer SSE @150 (no Ghost) arrives first -> starts PUT #1 (held). B pins /p @260, then late initial pull @100 resolves ->
+			// must NOT revive Ghost into PUT #2!
+			const sbM4 = new SidebarState();
+			sbM4.setProjectName("srv10", "/r2", "Beta");
+			sbM4.markLegacyNoProjectNames("srv10");
+			storage.setItem("meta:r9-m1", JSON.stringify({ sidebar: { at: 250, dirty: true, base: 80 } }));
+			const m4PullGate = Promise.withResolvers<void>();
+			const m4Put1Gate = Promise.withResolvers<void>();
+			let m4Puts = 0;
+			let m4Val: Record<string, unknown> = { dirOrder: ["/r2"], projectNames: { "/ghost": "Ghost" } };
+			let m4At = 100;
+			const m4Api = {
+				clientSettings: async () => {
+					const snap = { settings: { sidebar: { value: JSON.parse(JSON.stringify(m4Val)), updatedAt: m4At } } };
+					await m4PullGate.promise;
+					return snap;
+				},
+				clientSetting: async () => ({ value: JSON.parse(JSON.stringify(m4Val)), updatedAt: m4At }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					m4Puts++;
+					const inc = v as Record<string, unknown>;
+					if (m4At > at) return { value: m4Val, updatedAt: m4At, applied: false };
+					let next = inc;
+					if (extra?.mergeProjectNames && m4Val.projectNames && typeof m4Val.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(m4Val.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					m4Val = snap;
+					m4At = at;
+					if (m4Puts === 1) await m4Put1Gate.promise;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const clk10 = 260;
+			const syncM4 = new ServerSettingsSync({
+				api: m4Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r9-m1",
+				now: () => clk10,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbM4.clearLegacyNoProjectNames("srv10") && sbM4.hasProjectNames("srv10")) {
+						syncM4.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbM4.shared("srv10", includeEmpty),
+						apply: (v) => sbM4.applyShared("srv10", v),
+						deferPush: () => sbM4.isLegacyNoProjectNames("srv10"),
+						beforeDirtyPush: (rv, sv) => sbM4.mergeLegacyProjectNamesBeforePush("srv10", rv, sv),
+						onRemoteMatched: (rv, sv) => sbM4.confirmRemoteProjectNames("srv10", rv, sv),
+						putExtra: () => (sbM4.wantsProjectNamesMerge("srv10") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbM4.clearProjectNamesMerge("srv10"),
+					},
+				},
+			});
+			const m4Pull = syncM4.pull(); // reads Ghost@100, held
+			// Newer SSE @150 has NO Ghost -> runs dirty branch and starts PUT #1 (held on m4Put1Gate)
+			m4Val = { dirOrder: ["/r2", "/r3"] };
+			m4At = 150;
+			const m4Sse = syncM4.onEvent({ key: "sidebar", updatedAt: 150, origin: "A" });
+			await new Promise((r) => setTimeout(r, 20));
+			expect(m4Puts).toBe(1);
+			// While PUT #1 is held, B pins `/p` @260, then late initial pull @100 resolves!
+			sbM4.togglePinned("srv10", "/p");
+			syncM4.changed("sidebar");
+			m4PullGate.resolve();
+			await m4Pull;
+			m4Put1Gate.resolve();
+			await m4Sse;
+			await new Promise((r) => setTimeout(r, 50));
+			expect(m4Puts).toBe(2);
+			expect(m4Val.projectNames).toEqual({ "/r2": "Beta" });
+			expect(m4Val.pinnedDirs).toEqual(["/p"]);
+			expect(sbM4.projectName("srv10", "/ghost")).toBeUndefined();
 		} finally {
 			(globalThis as any).localStorage = prevStorage;
 		}
