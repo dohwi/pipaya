@@ -88,21 +88,21 @@ export function removeInstalled(id: string, extensionsDir: string, keepSettings:
 			try { lstatSync(serverMeta); hadMetaOnDisk = true; } catch { /* ENOENT */ }
 			const rawMetaBuf = readPlainIfSafe(serverMeta, MAX_SETTINGS_CHARS);
 			const parsedMeta = rawMetaBuf ? parseServerSettingsMetaJson(rawMetaBuf.toString("utf8")) : hadMetaOnDisk ? { serverOwned: true as const, fields: [], corrupt: true } : undefined;
-			if (parsedMeta && !parsedMeta.corrupt && rawMetaBuf) {
+			let hadPkgOnDisk = false;
+			try { lstatSync(pkgPath); hadPkgOnDisk = true; } catch { /* ENOENT */ }
+			const pkgBuf = readPlainIfSafe(pkgPath, 256_000);
+			const hadDirCode = hadPkgOnDisk || ["index.ts", "index.js", "index.mjs"].some((f) => existsSync(join(dir, f)));
+			const derived = pkgBuf ? deriveMetaFromPackageJson(pkgBuf.toString("utf8")) : hadPkgOnDisk ? "corrupt" : undefined;
+			if (derived === "corrupt") {
+				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, corrupt: true }), "utf8");
+			} else if (derived) {
+				keptMeta = derived;
+			} else if (parsedMeta?.corrupt) {
+				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, corrupt: true }), "utf8");
+			} else if (parsedMeta && rawMetaBuf) {
 				keptMeta = rawMetaBuf;
-			} else {
-				let hadPkgOnDisk = false;
-				try { lstatSync(pkgPath); hadPkgOnDisk = true; } catch { /* ENOENT */ }
-				const pkgBuf = readPlainIfSafe(pkgPath, 256_000);
-				const hadDirCode = hadPkgOnDisk || ["index.ts", "index.js", "index.mjs"].some((f) => existsSync(join(dir, f)));
-				const derived = pkgBuf ? deriveMetaFromPackageJson(pkgBuf.toString("utf8")) : hadPkgOnDisk ? "corrupt" : undefined;
-				if (derived === "corrupt" || parsedMeta?.corrupt) {
-					keptMeta = Buffer.from(JSON.stringify({ serverOwned: true, corrupt: true }), "utf8");
-				} else if (derived) {
-					keptMeta = derived;
-				} else if (hadDirCode || hadSiblingCode) {
-					keptMeta = Buffer.from(JSON.stringify({ serverOwned: true }), "utf8");
-				}
+			} else if (hadDirCode || hadSiblingCode) {
+				keptMeta = Buffer.from(JSON.stringify({ serverOwned: true }), "utf8");
 			}
 		}
 		rmSync(dir, { recursive: true, force: true });

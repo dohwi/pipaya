@@ -73,6 +73,7 @@ export interface ExtensionHostOptions {
 		get(id: string): Record<string, unknown> | undefined;
 		save(id: string, value: unknown, at?: number, now?: number, opts?: { by?: "extension" }): { value: Record<string, unknown>; updatedAt: number; applied: boolean };
 		writeServerMeta?(id: string, fields?: readonly { key: string; secret?: boolean; readonly?: boolean }[] | "corrupt"): void;
+		readServerMeta?(id: string): { serverOwned: true; corrupt?: boolean } | undefined;
 	};
 }
 
@@ -586,10 +587,10 @@ export class ExtensionHost {
 			this.loaded.push(ext);
 			try {
 				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta) {
-					if (ext.settings !== undefined) {
-						const fields = this.serverSettingsSchema(ext.settingsId);
-						if (fields) this.opts.settings.writeServerMeta(ext.settingsId, fields);
-					} else if (this.opts.settings.get(ext.settingsId) !== undefined) {
+					const schema = this.serverSettingsSchema(ext.settingsId);
+					if (schema !== undefined) {
+						this.opts.settings.writeServerMeta(ext.settingsId, schema);
+					} else if (this.opts.settings.get(ext.settingsId) !== undefined && !this.opts.settings.readServerMeta?.(ext.settingsId)?.corrupt) {
 						this.opts.settings.writeServerMeta(ext.settingsId);
 					}
 				}
@@ -704,7 +705,10 @@ export class ExtensionHost {
 					get: () => store().get(id) ?? {},
 					set: (value) => {
 						const s = store();
-						s.writeServerMeta?.(id, this.serverSettingsSchema(id));
+						const schema = this.serverSettingsSchema(id);
+						if (schema !== undefined || !s.readServerMeta?.(id)?.corrupt) {
+							s.writeServerMeta?.(id, schema);
+						}
 						const saved = s.save(id, value, undefined, undefined, { by: "extension" });
 						if (saved.applied) this.opts.bus.publish(null, "extension_settings_updated", { id, action: "saved", updatedAt: saved.updatedAt });
 						return saved.value;
@@ -1190,12 +1194,20 @@ export class ExtensionHost {
 
 	/** Returns the declared `pipaya.settings` schema for a server extension owning `settingsId` (loaded or on disk), or `"corrupt"` when malformed. */
 	serverSettingsSchema(settingsId: string): { key: string; secret?: boolean; readonly?: boolean }[] | "corrupt" | undefined {
-		const ext = this.loaded.find((e) => e.settingsId === settingsId && e.settings !== undefined);
-		if (ext?.settings !== undefined) return validateServerSettingsFields(ext.settings);
-		if (!/^[\w.-]+$/.test(settingsId) || settingsId.startsWith(".")) return undefined;
-		for (const dir of this.opts.dirs) {
-			const pkgFile = safeContainedFile(join(dir, settingsId), "package.json", 512 * 1024);
-			if (!pkgFile) continue;
+		const loadedMatches = this.loaded.filter((e) => e.settingsId === settingsId);
+		const candidateFolders = new Set<string>();
+		for (const e of loadedMatches) {
+			if (e.rootDir) candidateFolders.add(e.rootDir);
+		}
+		if (/^[\w.-]+$/.test(settingsId) && !settingsId.startsWith(".")) {
+			for (const dir of this.opts.dirs) candidateFolders.add(join(dir, settingsId));
+		}
+		for (const folder of candidateFolders) {
+			let hasPkgOnDisk = false;
+			try { lstatSync(join(folder, "package.json")); hasPkgOnDisk = true; } catch { /* ENOENT */ }
+			if (!hasPkgOnDisk) continue;
+			const pkgFile = safeContainedFile(folder, "package.json", 512 * 1024);
+			if (!pkgFile) return "corrupt";
 			try {
 				const json = JSON.parse(readFileSync(pkgFile, "utf8")) as unknown;
 				if (!json || typeof json !== "object" || Array.isArray(json)) return "corrupt";
@@ -1211,6 +1223,8 @@ export class ExtensionHost {
 				return "corrupt";
 			}
 		}
+		const extWithSettings = loadedMatches.find((e) => e.settings !== undefined);
+		if (extWithSettings?.settings !== undefined) return validateServerSettingsFields(extWithSettings.settings);
 		return undefined;
 	}
 

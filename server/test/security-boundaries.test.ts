@@ -364,6 +364,21 @@ describe("extension & device security boundaries", () => {
 		}
 		expect(removeInstalled("removed-srv", join(dir, "extensions"), true)).toBe(true);
 		expect((await req("PUT", "/extensions/removed-srv/settings", { body: { settings: { url: "https://x.test" } } })).status).toBe(409);
+
+		// A server extension with a corrupt `package.json` / `pipaya` that falls back to `index.js` on reload + `keepSettings` removal STILL fails closed (admin GET `{}` and PUT 409)
+		const brokenPkgDir = join(extsDir, "broken-pkg-srv");
+		const brokenSettingsDir = join(dir, "extensions", "broken-pkg-srv");
+		mkdirSync(brokenPkgDir, { recursive: true });
+		mkdirSync(brokenSettingsDir, { recursive: true });
+		writeFileSync(join(brokenPkgDir, "package.json"), JSON.stringify({ name: "broken-pkg-srv", pipaya: "not-an-object" }));
+		writeFileSync(join(brokenPkgDir, "index.js"), "export default () => {};");
+		writeFileSync(join(brokenSettingsDir, "settings.json"), JSON.stringify({ tok: "must-stay-hidden" }));
+		expect((await req("POST", "/server-extensions/reload", { body: {} })).status).toBe(200);
+		expect(removeInstalled("broken-pkg-srv", extsDir, true)).toBe(true);
+		const brokenGet = await req("GET", "/extensions/broken-pkg-srv/settings");
+		expect(brokenGet.status).toBe(200);
+		expect(brokenGet.json.value).toEqual({});
+		expect((await req("PUT", "/extensions/broken-pkg-srv/settings", { body: { settings: { tok: "x" } } })).status).toBe(409);
 	});
 
 	test("server extension methods, panel events, and `{ as: caller }` preserve caller identity and enforce boundaries", async () => {

@@ -43,7 +43,7 @@ export interface ServerSettingsMeta {
 const SERVER_SETTING_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
 
 export function validateServerSettingsFields(rawList: unknown): ServerSettingFieldMeta[] | "corrupt" {
-	if (!Array.isArray(rawList) || rawList.length > 50) return "corrupt";
+	if (!Array.isArray(rawList) || rawList.length > 20) return "corrupt";
 	const seen = new Set<string>();
 	const out: ServerSettingFieldMeta[] = [];
 	for (const item of rawList) {
