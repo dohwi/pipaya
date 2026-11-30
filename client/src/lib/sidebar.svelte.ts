@@ -156,11 +156,22 @@ export class SidebarState {
   private legacyNoProjectNames = new Set<string>(strs(read<unknown>(K.legacyNoProjectNames, [])));
   /** Servers whose v0.10.9 -> v0.10.10+ migration merged local-only `projectNames` that should be uploaded once. */
   private pendingProjectNamesMigration = new Set<string>();
-  /** Servers whose next `sidebar` PUT should ask the server to atomically union `projectNames` (prevents two upgrading devices from overwriting each other). */
-  private pendingProjectNamesMerge = new Set<string>();
+  /** Servers whose next `sidebar` PUT should ask the server to atomically union `projectNames` (persisted until PUT settles so restarts never drop unconfirmed legacy names). */
+  private pendingProjectNamesMerge = new Set<string>(strs(read<unknown>(K.pendingProjectNamesMerge, [])));
 
   private saveLegacyNoProjectNames() {
     write(K.legacyNoProjectNames, [...this.legacyNoProjectNames]);
+  }
+
+  private savePendingProjectNamesMerge() {
+    write(K.pendingProjectNamesMerge, [...this.pendingProjectNamesMerge]);
+  }
+
+  private markPendingProjectNamesMerge(serverId: string) {
+    if (!this.pendingProjectNamesMerge.has(serverId)) {
+      this.pendingProjectNamesMerge.add(serverId);
+      this.savePendingProjectNamesMerge();
+    }
   }
 
   overrides(serverId: string): ProjectOverrides {
@@ -535,8 +546,8 @@ export class SidebarState {
     this.onEdit(serverId);
   }
 
-  /** This device's shared part for a server; `undefined` while it never kept any (nothing to offer a fresh server). */
-  shared(serverId: string): SidebarShared | undefined {
+  /** This device's shared part for a server; `undefined` on first contact when empty (pass `includeEmpty = true` when pushing an intentional clear over an existing server record). */
+  shared(serverId: string, includeEmpty = false): SidebarShared | undefined {
     const o: SidebarShared = {
       pinnedDirs: this.pinned[serverId] ?? [],
       pinnedTabs: this.pinnedTabs[serverId] ?? [],
@@ -554,6 +565,7 @@ export class SidebarState {
     if (projects.length) o.projects = projects;
     if (ungrouped.length) o.ungrouped = ungrouped;
     if (Object.keys(projectNames).length) o.projectNames = projectNames;
+    if (includeEmpty) return o;
     const empty = !o.pinnedDirs.length && !o.pinnedTabs.length && !o.dirOrder.length && !o.tabOrder.length && !Object.keys(o.dirNames).length && !Object.keys(o.groupDir).length && !projects.length && !ungrouped.length && !Object.keys(projectNames).length;
     return empty ? undefined : o;
   }
@@ -607,7 +619,7 @@ export class SidebarState {
   clearLegacyNoProjectNames(serverId: string): boolean {
     if (!this.legacyNoProjectNames.delete(serverId)) return false;
     this.saveLegacyNoProjectNames();
-    if (this.hasProjectNames(serverId)) this.pendingProjectNamesMerge.add(serverId);
+    if (this.hasProjectNames(serverId)) this.markPendingProjectNamesMerge(serverId);
     return true;
   }
 
@@ -621,9 +633,9 @@ export class SidebarState {
     return this.pendingProjectNamesMerge.has(serverId);
   }
 
-  /** Clear the one-shot atomic merge flag once the migration PUT settles on the server. */
+  /** Clear the persisted atomic merge flag once the migration PUT settles (or a remote snapshot already holds every local key). */
   clearProjectNamesMerge(serverId: string): void {
-    this.pendingProjectNamesMerge.delete(serverId);
+    if (this.pendingProjectNamesMerge.delete(serverId)) this.savePendingProjectNamesMerge();
   }
 
   /**
@@ -635,7 +647,7 @@ export class SidebarState {
     const wasLegacy = this.legacyNoProjectNames.delete(serverId);
     if (wasLegacy) {
       this.saveLegacyNoProjectNames();
-      if (this.hasProjectNames(serverId)) this.pendingProjectNamesMerge.add(serverId);
+      if (this.hasProjectNames(serverId)) this.markPendingProjectNamesMerge(serverId);
     }
     if (!wasLegacy && !this.pendingProjectNamesMerge.has(serverId)) return;
     const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
@@ -675,9 +687,15 @@ export class SidebarState {
       // PUT fires), apply remote sidebar fields cleanly while preserving local-only `projectNames` keys and re-arming upload.
       const localNames = migrating && Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
       const nextProjectNames = migrating ? { ...localNames, ...remoteNames } : remoteNames;
-      if (migrating && Object.keys(localNames).some((k) => !Object.hasOwn(remoteNames, k))) {
-        this.pendingProjectNamesMigration.add(serverId);
-        this.pendingProjectNamesMerge.add(serverId);
+      if (migrating) {
+        const hasMissingLocal = Object.keys(localNames).some((k) => !Object.hasOwn(remoteNames, k));
+        if (hasMissingLocal) {
+          this.pendingProjectNamesMigration.add(serverId);
+          this.markPendingProjectNamesMerge(serverId);
+        } else if (hasRemoteProjectNames) {
+          // Every local migration key is already present on the server: migration is complete so future deletes propagate normally.
+          this.clearProjectNamesMerge(serverId);
+        }
       }
       if (Object.keys(nextProjectNames).length) this.projectNames = { ...this.projectNames, [serverId]: nextProjectNames };
       else {
@@ -706,7 +724,7 @@ export class SidebarState {
   forgetServer(serverId: string) {
     if (!serverId) return;
     this.pendingProjectNamesMigration.delete(serverId);
-    this.pendingProjectNamesMerge.delete(serverId);
+    this.clearProjectNamesMerge(serverId);
     if (this.legacyNoProjectNames.delete(serverId)) this.saveLegacyNoProjectNames();
     const prefix = `${serverId}\u0000`;
     const projPrefix = `project\u0000${serverId}\u0000`;

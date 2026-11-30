@@ -966,16 +966,16 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sbB.projectName("srv1", "/r2")).toBe("Beta");
 			expect(remoteVal.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
 
-			// Part 2 (Medium): Normal upgraded (non-legacy) device deletes a project name offline -> pull with older remote MUST NOT revive it!
-			remoteVal = { dirOrder: ["/r1"], projects: [], projectNames: { "/r1": "OldName" } };
+			// Part 2 (Medium): Normal upgraded (non-legacy) device deletes the ONLY value in sidebar (no dirOrder!) offline -> pull MUST upload the clear so server & reconnected clients drop it too!
+			remoteVal = { projects: [], projectNames: { "/r1": "OldName" } };
 			remoteAt = 300;
 			const sbNorm = new SidebarState();
-			sbNorm.dirOrder = { srv2: ["/r1"] };
 			sbNorm.setProjectName("srv2", "/r1", "OldName");
 			storage.setItem("meta:norm-del", JSON.stringify({ sidebar: { at: 350, dirty: true, base: 300 } }));
-			// User clears /r1 offline
+			// User clears /r1 offline (sidebar is now completely empty)
 			sbNorm.setProjectName("srv2", "/r1", "");
 			expect(sbNorm.projectName("srv2", "/r1")).toBeUndefined();
+			expect(sbNorm.shared("srv2")).toBeUndefined();
 			const syncNorm = new ServerSettingsSync({
 				api,
 				origin: "N",
@@ -985,7 +985,7 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 				debounceMs: 5,
 				adapters: {
 					sidebar: {
-						read: () => sbNorm.shared("srv2"),
+						read: (includeEmpty) => sbNorm.shared("srv2", includeEmpty),
 						apply: (v) => sbNorm.applyShared("srv2", v),
 						beforeDirtyPush: (rv) => sbNorm.mergeLegacyProjectNamesBeforePush("srv2", rv),
 					},
@@ -994,6 +994,279 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			await syncNorm.pull();
 			expect(sbNorm.projectName("srv2", "/r1")).toBeUndefined();
 			expect(remoteVal.projectNames).toBeUndefined();
+
+			// Part 3 (R6 H1): Re-editing while migration PUT #1 is in flight preserves server-merged Alpha into PUT #2
+			let r6Val: Record<string, unknown> = { projects: [] };
+			let r6At = 100;
+			const put1Gate = Promise.withResolvers<void>();
+			let putCount = 0;
+			const r6Api = {
+				clientSettings: async () => ({ settings: { sidebar: { value: r6Val, updatedAt: r6At } } }),
+				clientSetting: async () => ({ value: r6Val, updatedAt: r6At }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					putCount++;
+					const inc = v as Record<string, unknown>;
+					if (r6At > at) return { value: r6Val, updatedAt: r6At, applied: false };
+					let next = inc;
+					if (extra?.mergeProjectNames && r6Val.projectNames && typeof r6Val.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r6Val.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					const snap = JSON.parse(JSON.stringify(next));
+					r6Val = snap;
+					r6At = at;
+					if (putCount === 1) await put1Gate.promise;
+					return { value: snap, updatedAt: at, applied: true };
+				},
+			};
+			const sbR6 = new SidebarState();
+			sbR6.setProjectName("srv3", "/r2", "Beta");
+			sbR6.markLegacyNoProjectNames("srv3");
+			let clk3 = 200;
+			const sync3 = new ServerSettingsSync({
+				api: r6Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r6-h1",
+				now: () => clk3,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbR6.clearLegacyNoProjectNames("srv3") && sbR6.hasProjectNames("srv3")) {
+						sync3.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbR6.shared("srv3", includeEmpty),
+						apply: (v) => sbR6.applyShared("srv3", v),
+						deferPush: () => sbR6.isLegacyNoProjectNames("srv3"),
+						beforeDirtyPush: (rv) => sbR6.mergeLegacyProjectNamesBeforePush("srv3", rv),
+						putExtra: () => (sbR6.wantsProjectNamesMerge("srv3") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbR6.clearProjectNamesMerge("srv3"),
+					},
+				},
+			});
+			await sync3.pull();
+			// Before PUT #1 hits the server, A already wrote Alpha@150
+			r6Val = { projects: [], projectNames: { "/r1": "Alpha" } };
+			r6At = 150;
+			await new Promise((r) => setTimeout(r, 20)); // PUT #1 now in flight (merged Alpha + Beta on server, response held)
+			expect(putCount).toBe(1);
+			// User pins /p while PUT #1 is still in flight -> schedules PUT #2 (normal PUT without mergeProjectNames)
+			clk3 = 210;
+			sbR6.togglePinned("srv3", "/p");
+			sync3.changed("sidebar");
+			put1Gate.resolve();
+			await new Promise((r) => setTimeout(r, 50));
+			expect(putCount).toBe(2);
+			expect(r6Val.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
+			expect(r6Val.pinnedDirs).toEqual(["/p"]);
+			expect(sbR6.projectName("srv3", "/r1")).toBe("Alpha");
+			expect(sbR6.projectName("srv3", "/r2")).toBe("Beta");
+
+			// Part 4 (R6 H2): Failed migration PUT followed by app restart (new SidebarState + new ServerSettingsSync) preserves Beta alongside newer remote Alpha
+			let r6H2Val: Record<string, unknown> = { projects: [] };
+			let r6H2At = 100;
+			let failPut = true;
+			const r6H2Api = {
+				clientSettings: async () => ({ settings: { sidebar: { value: r6H2Val, updatedAt: r6H2At } } }),
+				clientSetting: async () => ({ value: r6H2Val, updatedAt: r6H2At }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					if (failPut) throw new Error("offline");
+					const inc = v as Record<string, unknown>;
+					if (r6H2At > at) return { value: r6H2Val, updatedAt: r6H2At, applied: false };
+					let next = inc;
+					if (extra?.mergeProjectNames && r6H2Val.projectNames && typeof r6H2Val.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r6H2Val.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					r6H2Val = JSON.parse(JSON.stringify(next));
+					r6H2At = at;
+					return { value: r6H2Val, updatedAt: r6H2At, applied: true };
+				},
+			};
+			const sbBefore = new SidebarState();
+			sbBefore.setProjectName("srv4", "/r2", "Beta");
+			sbBefore.markLegacyNoProjectNames("srv4");
+			const syncBefore = new ServerSettingsSync({
+				api: r6H2Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r6-h2",
+				now: () => 200,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbBefore.clearLegacyNoProjectNames("srv4") && sbBefore.hasProjectNames("srv4")) {
+						syncBefore.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbBefore.shared("srv4", includeEmpty),
+						apply: (v) => sbBefore.applyShared("srv4", v),
+						deferPush: () => sbBefore.isLegacyNoProjectNames("srv4"),
+						beforeDirtyPush: (rv) => sbBefore.mergeLegacyProjectNamesBeforePush("srv4", rv),
+						putExtra: () => (sbBefore.wantsProjectNamesMerge("srv4") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbBefore.clearProjectNamesMerge("srv4"),
+					},
+				},
+			});
+			await syncBefore.pull();
+			await new Promise((r) => setTimeout(r, 25)); // PUT failed while offline
+			syncBefore.dispose();
+			// Device A uploads newer Alpha@250, then B restarts (fresh SidebarState + fresh ServerSettingsSync reading same storage)
+			r6H2Val = { projects: [], projectNames: { "/r1": "Alpha" } };
+			r6H2At = 250;
+			failPut = false;
+			const sbAfter = new SidebarState();
+			const syncAfter = new ServerSettingsSync({
+				api: r6H2Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r6-h2",
+				now: () => 300,
+				debounceMs: 5,
+				onApplied: (k) => {
+					if (k === "sidebar" && sbAfter.consumeProjectNamesMigration("srv4")) syncAfter.changed("sidebar");
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbAfter.shared("srv4", includeEmpty),
+						apply: (v) => sbAfter.applyShared("srv4", v),
+						deferPush: () => sbAfter.isLegacyNoProjectNames("srv4"),
+						beforeDirtyPush: (rv) => sbAfter.mergeLegacyProjectNamesBeforePush("srv4", rv),
+						putExtra: () => (sbAfter.wantsProjectNamesMerge("srv4") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbAfter.clearProjectNamesMerge("srv4"),
+					},
+				},
+			});
+			await syncAfter.pull();
+			await new Promise((r) => setTimeout(r, 40));
+			expect(sbAfter.projectName("srv4", "/r1")).toBe("Alpha");
+			expect(sbAfter.projectName("srv4", "/r2")).toBe("Beta");
+			expect(r6H2Val.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
+
+			// Part 5 (R6 M1 + M2): Clean refetch after skipped pull triggers migration; SSE containing all local keys clears merge flag so subsequent delete works
+			let r6MVal: Record<string, unknown> = { projects: [], dirOrder: ["/r2"] };
+			let r6MAt = 100;
+			let failSingle = true;
+			const mPullGate = Promise.withResolvers<void>();
+			const r6MApi = {
+				clientSettings: async () => {
+					const snap = { settings: { sidebar: { value: r6MVal, updatedAt: r6MAt } } };
+					await mPullGate.promise;
+					return snap;
+				},
+				clientSetting: async () => {
+					if (failSingle) throw new Error("net");
+					return { value: r6MVal, updatedAt: r6MAt };
+				},
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					const inc = v as Record<string, unknown>;
+					if (r6MAt > at) return { value: r6MVal, updatedAt: r6MAt, applied: false };
+					let next = inc;
+					if (extra?.mergeProjectNames && r6MVal.projectNames && typeof r6MVal.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(r6MVal.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					r6MVal = JSON.parse(JSON.stringify(next));
+					r6MAt = at;
+					return { value: r6MVal, updatedAt: r6MAt, applied: true };
+				},
+			};
+			const sbM1 = new SidebarState();
+			sbM1.setProjectName("srv5", "/r2", "Beta");
+			sbM1.markLegacyNoProjectNames("srv5");
+			const syncM1 = new ServerSettingsSync({
+				api: r6MApi,
+				origin: "B",
+				storage,
+				storageKey: "meta:r6-m1",
+				now: () => 200,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbM1.clearLegacyNoProjectNames("srv5") && sbM1.hasProjectNames("srv5")) {
+						syncM1.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbM1.shared("srv5", includeEmpty),
+						apply: (v) => sbM1.applyShared("srv5", v),
+						deferPush: () => sbM1.isLegacyNoProjectNames("srv5"),
+						beforeDirtyPush: (rv) => sbM1.mergeLegacyProjectNamesBeforePush("srv5", rv),
+						putExtra: () => (sbM1.wantsProjectNamesMerge("srv5") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbM1.clearProjectNamesMerge("srv5"),
+					},
+				},
+			});
+			const mPull = syncM1.pull();
+			await syncM1.onEvent({ key: "sidebar", updatedAt: 100, origin: "A" }); // fails -> pull skips sidebar
+			mPullGate.resolve();
+			await mPull;
+			expect(sbM1.isLegacyNoProjectNames("srv5")).toBe(true);
+			// Clean reconnect refetches upgraded server value (still without projectNames) -> onPulled clears legacy & uploads Beta!
+			failSingle = false;
+			await syncM1.reconnect();
+			await new Promise((r) => setTimeout(r, 30));
+			expect(sbM1.isLegacyNoProjectNames("srv5")).toBe(false);
+			expect(r6MVal.projectNames).toEqual({ "/r2": "Beta" });
+
+			// R6 M2: Before B's scheduled migration PUT fires, A sends SSE already containing Beta -> merge flag clears -> deleting Beta succeeds
+			const sbM2 = new SidebarState();
+			sbM2.setProjectName("srv6", "/r2", "Beta");
+			sbM2.markLegacyNoProjectNames("srv6");
+			let m2Val: Record<string, unknown> = { dirOrder: ["/r2"] };
+			let m2At = 100;
+			let clk6 = 200;
+			const m2Api = {
+				clientSettings: async () => ({ settings: { sidebar: { value: m2Val, updatedAt: m2At } } }),
+				clientSetting: async () => ({ value: m2Val, updatedAt: m2At }),
+				putClientSetting: async (_k: string, v: unknown, at: number, _o: string, _s?: AbortSignal, extra?: { mergeProjectNames?: boolean }) => {
+					const inc = v as Record<string, unknown>;
+					if (m2At > at) return { value: m2Val, updatedAt: m2At, applied: false };
+					let next = inc;
+					if (extra?.mergeProjectNames && m2Val.projectNames && typeof m2Val.projectNames === "object") {
+						next = { ...inc, projectNames: { ...(m2Val.projectNames as Record<string, string>), ...((inc.projectNames ?? {}) as Record<string, string>) } };
+					}
+					m2Val = JSON.parse(JSON.stringify(next));
+					m2At = at;
+					return { value: m2Val, updatedAt: m2At, applied: true };
+				},
+			};
+			const syncM2 = new ServerSettingsSync({
+				api: m2Api,
+				origin: "B",
+				storage,
+				storageKey: "meta:r6-m2",
+				now: () => clk6,
+				debounceMs: 40,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && sbM2.clearLegacyNoProjectNames("srv6") && sbM2.hasProjectNames("srv6")) {
+						syncM2.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: (includeEmpty) => sbM2.shared("srv6", includeEmpty),
+						apply: (v) => sbM2.applyShared("srv6", v),
+						deferPush: () => sbM2.isLegacyNoProjectNames("srv6"),
+						putExtra: () => (sbM2.wantsProjectNamesMerge("srv6") ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => sbM2.clearProjectNamesMerge("srv6"),
+					},
+				},
+			});
+			await syncM2.pull();
+			expect(sbM2.wantsProjectNamesMerge("srv6")).toBe(true);
+			// Newer SSE already includes Beta -> cancels timer AND clears pendingProjectNamesMerge
+			m2Val = { dirOrder: ["/r2"], projectNames: { "/r2": "Beta", "/r1": "Alpha" } };
+			m2At = 210;
+			await syncM2.onEvent({ key: "sidebar", updatedAt: 210, origin: "A" });
+			expect(sbM2.wantsProjectNamesMerge("srv6")).toBe(false);
+			// Now user deletes Beta -> must actually delete on server (not revive via stale mergeProjectNames)!
+			clk6 = 250;
+			sbM2.setProjectName("srv6", "/r2", "");
+			syncM2.changed("sidebar");
+			await syncM2.flush();
+			expect(sbM2.projectName("srv6", "/r2")).toBeUndefined();
+			expect(m2Val.projectNames).toEqual({ "/r1": "Alpha" });
 		} finally {
 			(globalThis as any).localStorage = prevStorage;
 		}

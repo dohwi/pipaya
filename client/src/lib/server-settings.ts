@@ -14,8 +14,8 @@ export type SyncKey = "favModels" | "favDirs" | "favSkills" | "extensions" | "ex
 export const SYNC_KEYS: readonly SyncKey[] = ["favModels", "favDirs", "favSkills", "extensions", "extensionStates", "notificationPolicy", "sidebar"];
 
 export interface SyncAdapter {
-	/** The local value to upload, or `undefined` when there is nothing worth uploading (an empty list on a fresh server). */
-	read(): unknown;
+	/** The local value to upload, or `undefined` when there is nothing worth uploading on first contact. Pass `includeEmpty = true` when pushing a deletion over an already-synced server record. */
+	read(includeEmpty?: boolean): unknown;
 	/** Show a value that came from the server. The engine does not treat anything done inside as a local edit. */
 	apply(value: unknown): void;
 	/** Optional fallback payload when an older server rejects a newer schema field with 400. */
@@ -227,7 +227,8 @@ export class ServerSettingsSync {
 			if (this.dead || !a || !m?.dirty) return;
 			// Do not let an early local edit PUT (timer or flush) outrun remote confirmation for this specific key.
 			if (!this.keyPulled.has(key) && a.deferPush?.()) return;
-			const value = a.read();
+			const hadRemote = m.base > 0 || this.known[key] !== undefined;
+			const value = a.read(hadRemote);
 			const extra = a.putExtra?.();
 			if (
 				!extra?.mergeProjectNames &&
@@ -300,10 +301,10 @@ export class ServerSettingsSync {
 			}
 			// Mark this key as having advanced so a slow initial `pull()` that started earlier cannot revert this PUT.
 			this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-			a.onPutSettled?.(true, res.value);
 			const serverMerged = !same(res.value, sent);
 			if (!remoteMoved) this.known[key] = JSON.stringify(res.value);
-			// edited again while the request was in flight: that newer edit has its own push scheduled and keeps the mark
+			// edited again while the request was in flight: fold any server-merged keys into the pending local edit
+			// BEFORE clearing one-shot migration flags via `onPutSettled`.
 			if (editedAgain && cur?.dirty) {
 				if (serverMerged && a.beforeDirtyPush) {
 					this.applying = true;
@@ -313,10 +314,14 @@ export class ServerSettingsSync {
 						this.applying = false;
 					}
 				}
+				a.onPutSettled?.(true, res.value);
 				this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
-			} else if (!remoteMoved) {
-				if (serverMerged && !same(a.read(), res.value)) this.show(key, res.value);
-				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
+			} else {
+				a.onPutSettled?.(true, res.value);
+				if (!remoteMoved) {
+					if (serverMerged && !same(a.read(), res.value)) this.show(key, res.value);
+					this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
+				}
 			}
 			this.save();
 			// If an SSE arrived while this PUT was in flight at a timestamp >= what the server stamped on our PUT
@@ -381,6 +386,7 @@ export class ServerSettingsSync {
 				}
 			}
 			this.applyRemote(key, remote.value, remote.updatedAt);
+			if (!this.dead) this.o.onPulled?.(new Set([key]));
 		});
 	}
 

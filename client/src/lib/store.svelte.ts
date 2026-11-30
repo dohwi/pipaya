@@ -1845,7 +1845,7 @@ class AppStore {
       },
       adapters: {
         sidebar: {
-          read: () => this.sidebar.shared(serverId),
+          read: (includeEmpty) => this.sidebar.shared(serverId, includeEmpty),
           apply: (v) => this.sidebar.applyShared(serverId, v),
           deferPush: supportsProjectNames ? () => this.sidebar.isLegacyNoProjectNames(serverId) : undefined,
           beforeDirtyPush: supportsProjectNames
