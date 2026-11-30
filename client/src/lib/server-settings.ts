@@ -105,6 +105,8 @@ export class ServerSettingsSync {
 	private inFlightPuts = new Map<SyncKey, number>();
 	private needsRefetch = new Set<SyncKey>();
 	private tieVerifyAt = new Map<SyncKey, number>();
+	private sseSeq = new Map<SyncKey, number>();
+	private pendingTieSent = new Map<SyncKey, unknown>();
 	private keyPulled = new Set<SyncKey>();
 	private pulled = false;
 	private applying = false;
@@ -213,6 +215,7 @@ export class ServerSettingsSync {
 		if (!a) return;
 		this.keyPulled.add(key);
 		this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
+		this.sseSeq.set(key, (this.sseSeq.get(key) ?? 0) + 1);
 		this.known[key] = JSON.stringify(value);
 		const changed = !same(a.read(), value);
 		if (changed) this.show(key, value);
@@ -228,8 +231,9 @@ export class ServerSettingsSync {
 			const a = this.adapter(key);
 			const m = this.meta[key];
 			if (this.dead || !a || !m?.dirty) return;
-			// Do not let an early local edit PUT (timer or flush) outrun remote confirmation for this specific key.
-			if (!this.keyPulled.has(key) && a.deferPush?.()) return;
+			// Do not let an early local edit PUT (timer or flush) outrun remote confirmation for this specific key,
+			// or overwrite the server while an earlier same-ms tie is waiting for refetch confirmation.
+			if ((!this.keyPulled.has(key) && a.deferPush?.()) || this.pendingTieSent.has(key)) return;
 			const hadRemote = m.base > 0 || this.known[key] !== undefined;
 			const value = a.read(hadRemote);
 			const extra = a.putExtra?.();
@@ -283,6 +287,7 @@ export class ServerSettingsSync {
 			let remoteForMerge: unknown = res.value;
 			let remoteForMergeAt = res.updatedAt;
 			let usedAuthoritative = false;
+			let tieUnresolved = false;
 			const knownVal = this.known[key] !== undefined ? (JSON.parse(this.known[key]) as unknown) : undefined;
 			if (cur && cur.base > res.updatedAt && knownVal !== undefined) {
 				remoteForMerge = knownVal;
@@ -292,25 +297,44 @@ export class ServerSettingsSync {
 				// An SSE arrived while this PUT was in flight at a timestamp >= what the server stamped on our PUT
 				// with a different payload (e.g. same-millisecond concurrent write): resolve the authoritative winner
 				// synchronously inside `serial(key)` before merging or letting any queued PUT #2 proceed.
-				const latest = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
-				if (this.dead) return;
-				cur = this.meta[key];
-				if (latest && (!cur || latest.updatedAt >= cur.base)) {
-					remoteForMerge = latest.value;
-					remoteForMergeAt = latest.updatedAt;
-					this.known[key] = JSON.stringify(latest.value);
-					usedAuthoritative = true;
-				} else if (cur && cur.base > res.updatedAt && this.known[key] !== undefined) {
-					remoteForMerge = JSON.parse(this.known[key]) as unknown;
-					remoteForMergeAt = cur.base;
-					usedAuthoritative = true;
-				} else if (!latest) {
-					this.needsRefetch.add(key);
-					this.refetchSeq.set(key, (this.refetchSeq.get(key) ?? 0) + 1);
-					if (knownVal !== undefined) {
-						remoteForMerge = knownVal;
-						remoteForMergeAt = Math.max(res.updatedAt, cur?.base ?? 0);
+				for (let attempt = 0; attempt < 2; attempt++) {
+					const startSseSeq = this.sseSeq.get(key) ?? 0;
+					const latest = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
+					if (this.dead) return;
+					cur = this.meta[key];
+					if (!latest) {
+						this.needsRefetch.add(key);
+						this.refetchSeq.set(key, (this.refetchSeq.get(key) ?? 0) + 1);
+						tieUnresolved = true;
+						break;
+					}
+					const sseRaced = (this.sseSeq.get(key) ?? 0) !== startSseSeq;
+					if (!sseRaced && (!cur || latest.updatedAt >= cur.base)) {
+						remoteForMerge = latest.value;
+						remoteForMergeAt = latest.updatedAt;
+						this.known[key] = JSON.stringify(latest.value);
 						usedAuthoritative = true;
+						break;
+					}
+					if (cur && latest.updatedAt > cur.base) {
+						remoteForMerge = latest.value;
+						remoteForMergeAt = latest.updatedAt;
+						this.known[key] = JSON.stringify(latest.value);
+						usedAuthoritative = true;
+						break;
+					}
+					// A same-or-newer SSE finished while our confirmation GET was in flight: never downgrade `known`
+					// with the stale GET; retry once, and if it still races fall back to the newer SSE snapshot in `known`.
+					if (attempt === 1) {
+						if (cur && this.known[key] !== undefined && cur.base >= res.updatedAt) {
+							remoteForMerge = JSON.parse(this.known[key]) as unknown;
+							remoteForMergeAt = cur.base;
+							usedAuthoritative = true;
+						} else {
+							this.needsRefetch.add(key);
+							this.refetchSeq.set(key, (this.refetchSeq.get(key) ?? 0) + 1);
+							tieUnresolved = true;
+						}
 					}
 				}
 			}
@@ -318,6 +342,19 @@ export class ServerSettingsSync {
 			const editedAgain = (this.revs.get(key) ?? 0) !== rev;
 			if (remoteMovedNow && cur && !cur.dirty && cur.at >= remoteForMergeAt) {
 				a.onPutSettled?.(res.applied, remoteForMerge);
+				return;
+			}
+			if (tieUnresolved) {
+				// Could not confirm the authoritative tie winner from the server: preserve `sent`, pending edits, and
+				// migration flags, and block subsequent PUTs until `refetchKey`/`onEvent` confirms the real server value.
+				this.pendingTieSent.set(key, sent);
+				const nextBase = Math.max(cur?.base ?? 0, res.updatedAt);
+				if (editedAgain && cur?.dirty) {
+					this.meta[key] = { at: cur.at, dirty: true, base: nextBase };
+				} else if (!remoteMovedNow) {
+					this.meta[key] = { at: nextBase, dirty: false, base: nextBase };
+				}
+				this.save();
 				return;
 			}
 			if (!res.applied) {
@@ -416,27 +453,32 @@ export class ServerSettingsSync {
 			if ((this.refetchSeq.get(key) ?? 0) === startRefetch) this.needsRefetch.delete(key);
 			const m = this.meta[key];
 			const wasDeferred = !this.keyPulled.has(key);
+			const hasPendingTie = this.pendingTieSent.has(key) && (!m || remote.updatedAt >= m.base);
+			const pendingSent = hasPendingTie ? this.pendingTieSent.get(key) : undefined;
+			if (hasPendingTie) this.pendingTieSent.delete(key);
 			this.keyPulled.add(key);
 			if (m?.dirty) {
 				if (m.at >= remote.updatedAt) {
 					if (remote.updatedAt >= m.base) {
 						this.known[key] = JSON.stringify(remote.value);
+						this.sseSeq.set(key, (this.sseSeq.get(key) ?? 0) + 1);
 						if (remote.updatedAt > m.base) {
 							this.meta[key] = { ...m, base: remote.updatedAt };
 							this.save();
 						}
 					}
-					if (wasDeferred && a.beforeDirtyPush) {
+					if ((wasDeferred || hasPendingTie) && a.beforeDirtyPush) {
 						this.applying = true;
 						try {
-							a.beforeDirtyPush(remote.value);
+							a.beforeDirtyPush(remote.value, pendingSent);
 						} finally {
 							this.applying = false;
 						}
 					}
+					if (hasPendingTie) a.onRemoteMatched?.(remote.value, pendingSent);
 					if ((this.inFlightPuts.get(key) ?? 0) > 0) {
 						this.tieVerifyAt.set(key, Math.max(this.tieVerifyAt.get(key) ?? 0, remote.updatedAt));
-					} else if (wasDeferred) {
+					} else if (wasDeferred || hasPendingTie) {
 						clearTimeout(this.timers.get(key));
 						this.timers.delete(key);
 						await this.push(key).catch(() => {});
@@ -454,6 +496,7 @@ export class ServerSettingsSync {
 				}
 			}
 			this.applyRemote(key, remote.value, remote.updatedAt);
+			if (hasPendingTie && !this.meta[key]?.dirty) a.onRemoteMatched?.(remote.value, pendingSent);
 			if (!this.dead) this.o.onPulled?.(new Set([key]));
 		});
 	}
@@ -575,32 +618,37 @@ export class ServerSettingsSync {
 			if ((this.refetchSeq.get(k) ?? 0) === startRefetch) this.needsRefetch.delete(k);
 			const m = this.meta[k];
 			const wasDeferred = !this.keyPulled.has(k);
+			const hasPendingTie = this.pendingTieSent.has(k) && (!m || remote.updatedAt >= m.base);
+			const pendingSent = hasPendingTie ? this.pendingTieSent.get(k) : undefined;
+			if (hasPendingTie) this.pendingTieSent.delete(k);
 			this.keyPulled.add(k);
 			if (m?.dirty && m.at >= remote.updatedAt) {
 				// Keep `known` and `base` fresh with what the server actually holds so a local revert still uploads and
 				// an older in-flight initial `pull()` cannot later feed a stale snapshot into `beforeDirtyPush`.
 				if (remote.updatedAt >= m.base) {
 					this.known[k] = JSON.stringify(remote.value);
+					this.sseSeq.set(k, (this.sseSeq.get(k) ?? 0) + 1);
 					if (remote.updatedAt > m.base) {
 						this.meta[k] = { ...m, base: remote.updatedAt };
 						this.save();
 					}
 				}
-				// Only merge here when this key was still deferred waiting for its first remote snapshot (not while a
-				// migration PUT is already in flight and will perform the exact 3-way merge against its own `sent` base).
-				if (wasDeferred && a.beforeDirtyPush) {
+				// Only merge here when this key was still deferred waiting for its first remote snapshot, OR when
+				// recovering from a failed same-ms tie confirmation GET (using the preserved `pendingSent` base).
+				if ((wasDeferred || hasPendingTie) && a.beforeDirtyPush) {
 					this.applying = true;
 					try {
-						a.beforeDirtyPush(remote.value);
+						a.beforeDirtyPush(remote.value, pendingSent);
 					} finally {
 						this.applying = false;
 					}
 				}
+				if (hasPendingTie) a.onRemoteMatched?.(remote.value, pendingSent);
 				// An SSE arrived while a local PUT is in flight: record its timestamp so the PUT completion can re-verify ties
 				// (even if the server clamped a future local timestamp down to `now`).
 				if ((this.inFlightPuts.get(k) ?? 0) > 0) {
 					this.tieVerifyAt.set(k, Math.max(this.tieVerifyAt.get(k) ?? 0, remote.updatedAt));
-				} else if (wasDeferred) {
+				} else if (wasDeferred || hasPendingTie) {
 					clearTimeout(this.timers.get(k));
 					this.timers.delete(k);
 					await this.push(k).catch(() => {});
@@ -621,6 +669,7 @@ export class ServerSettingsSync {
 				this.timers.delete(k);
 			}
 			this.applyRemote(k, remote.value, remote.updatedAt);
+			if (hasPendingTie && !this.meta[k]?.dirty) a.onRemoteMatched?.(remote.value, pendingSent);
 			if (!this.dead) this.o.onPulled?.(new Set([k]));
 		});
 	}
@@ -636,6 +685,7 @@ export class ServerSettingsSync {
 		this.dead = true;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
+		this.pendingTieSent.clear();
 	}
 }
 
