@@ -116,4 +116,15 @@ describe("sidebar setting", () => {
 		expect((await api("PUT", "/client-settings/sidebar", { value: ok })).status).toBe(200);
 		for (const value of [[], "x", { pinnedDirs: "/a" }, { dirNames: { "/a": 1 } }, { projectNames: { "/a": 1 } }, { projectNames: [] }, { projectNames: "x" }, { width: 3 }, { projects: [{ id: "p", name: "x", dirs: "/a" }] }, { projects: "x" }, { ungrouped: [1] }]) expect((await api("PUT", "/client-settings/sidebar", { value })).status).toBe(400);
 	});
+
+	test("GET /client-settings?keys=... filters returned settings without 404 on missing keys", async () => {
+		expect((await api("PUT", "/client-settings/favModels", { value: ["m1"] })).status).toBe(200);
+		expect((await api("PUT", "/client-settings/sidebar", { value: { pinnedDirs: ["/a"] } })).status).toBe(200);
+		const onlySidebar = await api("GET", "/client-settings?keys=sidebar");
+		expect(onlySidebar.status).toBe(200);
+		expect(Object.keys(onlySidebar.json.settings)).toEqual(["sidebar"]);
+		const missing = await api("GET", "/client-settings?keys=extensionStates");
+		expect(missing.status).toBe(200);
+		expect(missing.json.settings).toEqual({});
+	});
 });

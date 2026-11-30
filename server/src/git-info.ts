@@ -2,7 +2,7 @@
  * What git says about a folder, read from the files under `.git` without starting git (it may not be installed, and a
  * sidebar asking about every folder must not spawn a process per folder). Anything unreadable is simply "not a repository".
  */
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -26,6 +26,98 @@ export interface RepoInfo {
 	branch: string | null;
 	/** True for the repository's main checkout (including standalone submodules); false for linked worktrees */
 	main?: boolean;
+	/** True when `root` is a bare git repository with no main working tree */
+	bare?: boolean;
+}
+
+const MAX_META_BYTES = 65_536;
+
+/** Read a small regular metadata file safely (never blocks on FIFOs/devices or huge files). */
+function readSmallText(path: string, maxBytes = MAX_META_BYTES): string | null {
+	let fd: number | null = null;
+	try {
+		fd = openSync(path, "r");
+		const st = fstatSync(fd);
+		if (!st.isFile() || st.size > maxBytes) return null;
+		const buf = Buffer.allocUnsafe(st.size);
+		let off = 0;
+		while (off < st.size) {
+			const n = readSync(fd, buf, off, st.size - off, off);
+			if (n <= 0) break;
+			off += n;
+		}
+		return buf.subarray(0, off).toString("utf8");
+	} catch {
+		return null;
+	} finally {
+		if (fd !== null) {
+			try { closeSync(fd); } catch { /* ignore */ }
+		}
+	}
+}
+
+/** Parse a Git config value (double-quoted strings with escapes, unquoted `#`/`;` comments, trimmed whitespace). */
+function parseGitConfigValue(raw: string): string {
+	let out = "";
+	let inQuote = false;
+	for (let i = 0; i < raw.length; i++) {
+		const ch = raw[i]!;
+		if (inQuote) {
+			if (ch === "\\") {
+				const next = raw[++i];
+				if (next === undefined) break;
+				if (next === "n") out += "\n";
+				else if (next === "t") out += "\t";
+				else if (next === "b") out += "\b";
+				else out += next;
+			} else if (ch === '"') {
+				inQuote = false;
+			} else {
+				out += ch;
+			}
+		} else if (ch === '"') {
+			inQuote = true;
+		} else if (ch === "#" || ch === ";") {
+			break;
+		} else {
+			out += ch;
+		}
+	}
+	return out.trim();
+}
+
+/** Read a single key from the `[core]` section of a Git config file (last occurrence wins). */
+function readCoreConfig(configPath: string, key: string): string | undefined {
+	const text = readSmallText(configPath);
+	if (text === null) return undefined;
+	const want = key.toLowerCase();
+	let inCore = false;
+	let value: string | undefined;
+	for (const line of text.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+		const sec = /^\[([^\]]+)\]/.exec(trimmed);
+		if (sec) {
+			const name = sec[1]!.trim().split(/[\s"]/)[0]!.toLowerCase();
+			inCore = name === "core";
+			continue;
+		}
+		if (!inCore) continue;
+		const eq = trimmed.indexOf("=");
+		if (eq < 0) continue;
+		const k = trimmed.slice(0, eq).trim().toLowerCase();
+		if (k === want) value = parseGitConfigValue(trimmed.slice(eq + 1));
+	}
+	return value;
+}
+
+/** Resolve the gitdir referenced by a `.git` file, or null if not a valid gitdir pointer file. */
+function gitDirFromFile(dotGitFile: string): string | null {
+	const text = readSmallText(dotGitFile, 4096);
+	if (text === null) return null;
+	const target = /^gitdir:\s*(.+)$/m.exec(text)?.[1]?.trim();
+	if (!target) return null;
+	return isAbsolute(target) ? resolve(target) : resolve(dirname(dotGitFile), target);
 }
 
 /** Walk upward from `start` for the nearest `.git` directory or gitdir file. */
@@ -35,9 +127,9 @@ function walkGit(start: string): { dir: string; gitDir: string; linked: boolean 
 		if (existsSync(dot)) {
 			if (!statSync(dot).isFile()) return { dir, gitDir: dot, linked: false };
 			// a worktree or a submodule: `.git` is a file naming the real git directory
-			const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8"))?.[1]?.trim();
-			if (!target) return null;
-			return { dir, gitDir: isAbsolute(target) ? target : resolve(dir, target), linked: true };
+			const gitDir = gitDirFromFile(dot);
+			if (!gitDir) return null;
+			return { dir, gitDir, linked: true };
 		}
 		if (dirname(dir) === dir) break;
 	}
@@ -49,14 +141,22 @@ function findGit(cwd: string): { dir: string; gitDir: string; linked: boolean } 
 	const start = resolve(cwd);
 	// A deleted worktree sitting inside a repository (e.g. `.worktrees/old`) must not walk up and claim the parent repo.
 	if (!existsSync(start)) return null;
-	const hit = walkGit(start);
-	if (hit) return hit;
-	// A symlink pointing directly at a subdirectory inside a checkout misses `.git` on lexical parents: retry canonical path.
 	const canonical = real(start);
-	return canonical !== start ? walkGit(canonical) : null;
+	if (canonical !== start) {
+		const hitCanon = walkGit(canonical);
+		const hitLex = walkGit(start);
+		// Same repository reached through a symlinked workspace: preserve the lexical checkout path (`top`).
+		if (hitCanon && hitLex && real(hitLex.gitDir) === real(hitCanon.gitDir)) return hitLex;
+		// Otherwise follow the symlink target's own repository (so a symlink inside repo A pointing to repo B reports B).
+		return hitCanon ?? hitLex;
+	}
+	return walkGit(start);
 }
 
-const headBranch = (gitDir: string) => /^ref:\s*refs\/heads\/(.+)$/m.exec(readFileSync(join(gitDir, "HEAD"), "utf8"))?.[1]?.trim() ?? null;
+const headBranch = (gitDir: string) => {
+	const text = readSmallText(join(gitDir, "HEAD"), 4096);
+	return text ? (/^ref:\s*refs\/heads\/(.+)$/m.exec(text)?.[1]?.trim() ?? null) : null;
+};
 
 /** The checked-out branch of the repository holding `cwd` (a worktree too), read from HEAD without starting git. */
 export function branchOf(cwd: string): string | null {
@@ -71,35 +171,57 @@ export function branchOf(cwd: string): string | null {
 /**
  * The repository holding `cwd`: its main working tree (so a worktree and its main checkout name the same root) and the
  * branch checked out here. Null outside a repository, and for a repository at the home folder itself (dotfiles kept in
- * git would otherwise pull every folder under home into one project).
+ * git would otherwise pull every folder under home into one project). When `allowed` is given (workspace confinement),
+ * metadata files outside the boundary are never read.
  */
-export function repoOf(cwd: string, home = homedir()): RepoInfo | null {
+export function repoOf(cwd: string, home = homedir(), allowed?: (path: string) => boolean): RepoInfo | null {
 	try {
 		const g = findGit(cwd);
 		if (!g) return null;
+		if (allowed && !allowed(g.gitDir)) return null;
 		let root = g.dir;
 		let isMain = true;
+		let isBare = false;
 		if (g.linked) {
 			// a worktree's git directory says where the shared one is (`commondir`); a submodule's has none and stands alone
-			const common = join(g.gitDir, "commondir");
-			if (existsSync(common)) {
-				const shared = resolve(g.gitDir, readFileSync(common, "utf8").trim());
-				if (basename(shared) === ".git") {
+			const commonText = readSmallText(join(g.gitDir, "commondir"), 4096)?.trim();
+			if (commonText) {
+				const shared = resolve(g.gitDir, commonText);
+				if (allowed && !allowed(shared)) return null;
+				const cfgPath = join(shared, "config");
+				const bareFlag = readCoreConfig(cfgPath, "bare")?.toLowerCase() === "true";
+				if (basename(shared) === ".git" && !bareFlag) {
 					root = dirname(shared);
 				} else {
-					// A submodule's gitdir (`.git/modules/<name>`) names its main working tree in `config` (`core.worktree`);
-					// matching it keeps a submodule and its linked worktrees under the same root. A bare repo has none.
-					const cfgPath = join(shared, "config");
-					const wtRel = existsSync(cfgPath) ? /^\s*worktree\s*=\s*(.+)$/m.exec(readFileSync(cfgPath, "utf8"))?.[1]?.trim() : undefined;
-					const wtPath = wtRel ? (isAbsolute(wtRel) ? wtRel : resolve(shared, wtRel)) : null;
-					root = wtPath && existsSync(wtPath) ? wtPath : shared;
+					// A submodule's gitdir (`.git/modules/<name>`) names its main working tree in `[core] worktree`;
+					// verify the back-pointer so a spoofed or stale config cannot hijack another repo's root.
+					const wtRel = readCoreConfig(cfgPath, "worktree");
+					if (wtRel !== undefined) {
+						const wtPath = isAbsolute(wtRel) ? resolve(wtRel) : resolve(shared, wtRel);
+						if (allowed && !allowed(wtPath)) return null;
+						const backDot = join(wtPath, ".git");
+						const backGit =
+							existsSync(wtPath) && statSync(wtPath).isDirectory() && existsSync(backDot) && statSync(backDot).isFile()
+								? gitDirFromFile(backDot)
+								: null;
+						if (backGit && real(backGit) === real(shared)) {
+							root = wtPath;
+						} else {
+							root = shared;
+							isBare = true;
+						}
+					} else {
+						root = shared;
+						isBare = true;
+					}
 				}
 				isMain = false;
 			}
 		}
 		root = real(root);
 		if (root === real(home)) return null;
-		return { root, top: g.dir, branch: headBranch(g.gitDir), main: isMain };
+		if (allowed && !allowed(root)) return null;
+		return { root, top: g.dir, branch: headBranch(g.gitDir), main: isMain, ...(isBare ? { bare: true } : {}) };
 	} catch {
 		return null;
 	}
@@ -115,12 +237,7 @@ export function worktreesOf(root: string): { path: string; branch: string | null
 		const dotGit = join(root, ".git");
 		let wtDir: string;
 		if (existsSync(dotGit)) {
-			const mainGit = statSync(dotGit).isFile()
-				? (() => {
-						const t = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
-						return t ? (isAbsolute(t) ? t : resolve(root, t)) : null;
-					})()
-				: dotGit;
+			const mainGit = statSync(dotGit).isFile() ? gitDirFromFile(dotGit) : dotGit;
 			if (!mainGit) return out;
 			out.push({ path: root, branch: headBranch(mainGit) });
 			wtDir = join(mainGit, "worktrees");
@@ -133,7 +250,8 @@ export function worktreesOf(root: string): { path: string; branch: string | null
 		if (!existsSync(wtDir)) return out;
 		for (const name of readdirSync(wtDir).sort()) {
 			try {
-				const gitFile = readFileSync(join(wtDir, name, "gitdir"), "utf8").trim();
+				const gitFile = readSmallText(join(wtDir, name, "gitdir"), 4096)?.trim();
+				if (!gitFile) continue;
 				const path = dirname(isAbsolute(gitFile) ? gitFile : resolve(wtDir, name, gitFile));
 				if (existsSync(join(path, ".git"))) out.push({ path, branch: headBranch(join(wtDir, name)) });
 			} catch { /* a half-made or pruned entry: skip it */ }

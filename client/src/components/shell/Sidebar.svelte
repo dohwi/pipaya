@@ -468,7 +468,7 @@
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
 			rename: path !== null ? () => dirRename.start(key, shortLabel(n, path)) : undefined,
 			copyPath: path === null ? undefined : () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
-			joinProject: path !== null ? () => pickProject(n, path) : undefined,
+			joinProject: path !== null ? () => pickProject(n.server.id, path) : undefined,
 			leaveProject: proj
 				? () => {
 						const live = nodes.find((item) => item.server.id === n.server.id);
@@ -494,7 +494,9 @@
 	 * "프로젝트로 묶기…": pick a project (or another folder, which starts a new project with this one) to list folder `path`
 	 * under. A picker rather than dragging, so it works the same on touch.
 	 */
-	function pickProject(n: Node, path: string) {
+	function pickProject(serverId: string, path: string) {
+		const n = nodes.find((item) => item.server.id === serverId);
+		if (!n || !n.dirs.some((d) => d.path === path)) return;
 		const sid = n.server.id;
 		const own = projectOf(n, path);
 		const projects = n.blocks.filter((b) => b.kind === "project" && b !== own) as Extract<SidebarBlock, { kind: "project" }>[];
@@ -519,9 +521,11 @@
 				if (it.id.startsWith("p:")) {
 					runDirDrop(sid, path, { id: `project:${it.id.slice(2)}`, place: "over" });
 				} else if (it.id.startsWith("h:")) {
+					const live = nodes.find((item) => item.server.id === sid);
+					if (!live || !live.dirs.some((d) => d.path === path)) return;
 					const targetId = it.id.slice(2);
 					const curOver = app.sidebar.overrides(sid);
-					if (!(curOver.projects ?? []).some((p) => p.id === targetId)) return;
+					if (!cleanManualProjects(curOver.projects ?? []).some((p) => p.id === targetId)) return;
 					const nextOver = joinProject(curOver, path, { root: manualRoot(targetId) });
 					app.sidebar.setOverrides(sid, nextOver);
 					app.sidebar.reveal(projectKey(sid, manualRoot(targetId)));
@@ -605,8 +609,9 @@
 		shortLabel,
 	});
 	$effect(() => { void app.configTick; void app.serverExtensionsTick; void extensionUpdates.refresh(Object.fromEntries(Object.entries(app.links).map(([id, l]) => [id, l?.api]))); });
-	// Clear the project strip if its project dissolves, has no visible folders, or the active folder moved out of it,
-	// so it never re-engages unasked later.
+	// Clear the project strip if its project dissolves, has no visible folders, or an active tab is outside it.
+	// Deliberately ignores `workdirAbs` while `activeTab` is null (e.g. switching to another server's project before
+	// `attach()` opens its session, or starting a new chat from "+"); `changeWorkdir` handles explicit folder switches.
 	$effect(() => {
 		const p = app.tabProject;
 		if (!p || !app.links[p.serverId]?.listed) return;
@@ -615,9 +620,8 @@
 			app.tabProject = null;
 			return;
 		}
-		if (p.serverId === app.serverId) {
-			const curPath = app.activeTab?.dir.path ?? app.workdirAbs;
-			if (curPath && !dirs.some((d) => d.path === curPath)) app.tabProject = null;
+		if (p.serverId === app.serverId && app.activeTab && !dirs.some((d) => d.path === app.activeTab!.dir.path)) {
+			app.tabProject = null;
 		}
 	});
 	const problems = $derived(app.problemCount);

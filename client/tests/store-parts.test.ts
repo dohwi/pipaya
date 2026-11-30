@@ -786,14 +786,76 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			expect(sb.projectName("srv-legacy", "/repo")).toBe("My Repo");
 
 			// Server upgrade clears the legacy flag so projectNames sync resumes
-			sb.clearLegacyNoProjectNames("srv-legacy");
+			expect(sb.clearLegacyNoProjectNames("srv-legacy")).toBe(true);
+			expect(sb.clearLegacyNoProjectNames("srv-legacy")).toBe(false);
 			expect(sb.shared("srv-legacy")?.projectNames).toEqual({ "/repo": "My Repo" });
 		} finally {
 			(globalThis as any).localStorage = prevStorage;
 		}
 	});
 
-	test("passive SidebarState.pin() updates local order without emitting onEdit so it never clobbers another device's manual projects", () => {
+	test("v0.10.9 -> v0.10.10 upgrade preserves local projectNames across initial pull while merging remote projects, then uploads them", async () => {
+		const prevStorage = (globalThis as any).localStorage;
+		const mem = new Map<string, string>();
+		const storage = {
+			getItem: (k: string) => mem.get(k) ?? null,
+			setItem: (k: string, v: string) => { mem.set(k, v); },
+			removeItem: (k: string) => { mem.delete(k); },
+		};
+		(globalThis as any).localStorage = storage;
+		try {
+			const { ServerSettingsSync } = await import("../src/lib/server-settings");
+			const sb = new SidebarState();
+			sb.setProjectName("srv1", "/repo", "My Local Repo");
+			sb.markLegacyNoProjectNames("srv1");
+
+			// Upgraded v0.10.10 server holds remote manual projects written by phone, without `projectNames` yet
+			let remoteVal: unknown = { projects: [{ id: "p1", name: "PhoneProj", dirs: ["/a", "/b"] }] };
+			let remoteAt = 100;
+			const sync = new ServerSettingsSync({
+				api: {
+					clientSettings: async () => ({ settings: { sidebar: { value: remoteVal, updatedAt: remoteAt } } }),
+					clientSetting: async () => ({ value: remoteVal, updatedAt: remoteAt }),
+					putClientSetting: async (_k, v, at) => {
+						remoteVal = v;
+						remoteAt = at;
+						return { value: v, updatedAt: at, applied: true };
+					},
+				},
+				origin: "PC",
+				storage,
+				storageKey: "meta:upgrade",
+				now: () => 200,
+				debounceMs: 5,
+				adapters: {
+					sidebar: {
+						read: () => sb.shared("srv1"),
+						apply: (v) => sb.applyShared("srv1", v),
+						fallback: (v, err) => sb.fallbackShared("srv1", v, err),
+						onFallbackAccepted: () => sb.markLegacyNoProjectNames("srv1"),
+					},
+				},
+			});
+			// Initial pull happens BEFORE clearing legacy flag
+			await sync.pull();
+			expect(sb.projects.srv1).toEqual([{ id: "p1", name: "PhoneProj", dirs: ["/a", "/b"] }]);
+			expect(sb.projectName("srv1", "/repo")).toBe("My Local Repo");
+
+			// After pull, upgrade path clears legacy flag and triggers upload of preserved projectNames
+			if (sb.clearLegacyNoProjectNames("srv1") && sb.hasProjectNames("srv1")) {
+				sync.changed("sidebar");
+			}
+			await sync.flush();
+			expect(JSON.parse(JSON.stringify(remoteVal))).toMatchObject({
+				projects: [{ id: "p1", name: "PhoneProj", dirs: ["/a", "/b"] }],
+				projectNames: { "/repo": "My Local Repo" },
+			});
+		} finally {
+			(globalThis as any).localStorage = prevStorage;
+		}
+	});
+
+	test("passive SidebarState.pin() and silent remote cleanup never emit onEdit so they never clobber another device's manual projects", () => {
 		const prevStorage = (globalThis as any).localStorage;
 		const mem = new Map<string, string>();
 		(globalThis as any).localStorage = {
@@ -806,9 +868,12 @@ describe("inactive server notificationPolicy and v0.10.9 sidebar fallback", () =
 			const edits: string[] = [];
 			sb.onEdit = (id) => edits.push(id);
 			sb.pin("srv1", ["/a", "/b"], ["t1", "t2"], { g1: "/a" });
+			sb.pinnedTabs = { srv1: ["t1", "t2"] };
+			sb.unpinTab("srv1", "t1", true);
+			sb.forgetTab("srv1", "t2", true);
+			sb.prunePinnedTabs("srv1", new Set(), true);
 			expect(sb.dirOrder.srv1).toEqual(["/a", "/b"]);
-			expect(sb.tabOrder.srv1).toEqual(["t1", "t2"]);
-			expect(sb.groupDir.srv1).toEqual({ g1: "/a" });
+			expect(sb.tabOrder.srv1).toEqual(["t1"]);
 			expect(edits).toEqual([]);
 		} finally {
 			(globalThis as any).localStorage = prevStorage;

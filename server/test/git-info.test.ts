@@ -73,9 +73,21 @@ describe("repoOf", () => {
 		symlinkSync(join(main, "client/src"), subLink);
 		expect(repoOf(subLink, "/nowhere")).toEqual({ root: main, top: main, branch: "main", main: true });
 	});
-	test("a submodule's linked worktree resolves the same root as the submodule itself", () => {
-		// Standard git submodule config stores core.worktree relative to `.git/modules/<name>`
-		writeFileSync(join(main, ".git/modules/lib/config"), "[core]\n\tworktree = ../../../vendor/lib\n");
+	test("a symlink inside repo A pointing to a subdirectory of repo B reports repo B (not lexical parent repo A)", () => {
+		const repoB = join(dir, "repo-b");
+		mkdirSync(join(repoB, ".git"), { recursive: true });
+		mkdirSync(join(repoB, "pkg"), { recursive: true });
+		writeFileSync(join(repoB, ".git/HEAD"), "ref: refs/heads/b-main\n");
+		const crossLink = join(main, "link-to-b");
+		symlinkSync(join(repoB, "pkg"), crossLink);
+		expect(repoOf(crossLink, "/nowhere")).toEqual({ root: repoB, top: repoB, branch: "b-main", main: true });
+	});
+	test("a submodule's linked worktree resolves the same root as the submodule itself (including quoted worktree and ignoring non-core sections)", () => {
+		// Non-core sections must be ignored; quoted core.worktree with trailing comment must parse
+		writeFileSync(
+			join(main, ".git/modules/lib/config"),
+			'[alias]\n\tworktree = /wrong/path\n[core]\n\tworktree = "../../../vendor/lib" ; comment\n',
+		);
 		const subWt = join(dir, "lib-wt");
 		mkdirSync(join(main, ".git/modules/lib/worktrees/lib-wt"), { recursive: true });
 		writeFileSync(join(main, ".git/modules/lib/worktrees/lib-wt/HEAD"), "ref: refs/heads/sub-feat\n");
@@ -84,7 +96,20 @@ describe("repoOf", () => {
 		writeFileSync(join(subWt, ".git"), `gitdir: ${join(main, ".git/modules/lib/worktrees/lib-wt")}\n`);
 		expect(repoOf(subWt, "/nowhere")).toEqual({ root: sub, top: subWt, branch: "sub-feat", main: false });
 	});
-	test("worktreesOf enumerates linked worktrees of a bare repo without listing the bare gitdir itself", () => {
+	test("a spoofed core.worktree pointing to an unrelated directory without a matching .git back-pointer falls back to bare shared dir", () => {
+		const fakeMod = join(dir, "fake-mod-git");
+		const unrelated = join(dir, "unrelated-dir");
+		const fakeWt = join(dir, "fake-wt");
+		mkdirSync(join(fakeMod, "worktrees/w1"), { recursive: true });
+		mkdirSync(unrelated, { recursive: true });
+		mkdirSync(fakeWt, { recursive: true });
+		writeFileSync(join(fakeMod, "config"), `[core]\n\tworktree = "${unrelated}"\n`);
+		writeFileSync(join(fakeMod, "worktrees/w1/HEAD"), "ref: refs/heads/spoof\n");
+		writeFileSync(join(fakeMod, "worktrees/w1/commondir"), "../..\n");
+		writeFileSync(join(fakeWt, ".git"), `gitdir: ${join(fakeMod, "worktrees/w1")}\n`);
+		expect(repoOf(fakeWt, "/nowhere")).toEqual({ root: fakeMod, top: fakeWt, branch: "spoof", main: false, bare: true });
+	});
+	test("worktreesOf enumerates linked worktrees of a bare repo without listing the bare gitdir itself, and repoOf marks it bare", () => {
 		const bare = join(dir, "bare.git");
 		const bareWt = join(dir, "bare-wt");
 		mkdirSync(join(bare, "worktrees/bare-wt"), { recursive: true });
@@ -92,8 +117,10 @@ describe("repoOf", () => {
 		mkdirSync(bareWt);
 		writeFileSync(join(bareWt, ".git"), `gitdir: ${join(bare, "worktrees/bare-wt")}\n`);
 		writeFileSync(join(bare, "worktrees/bare-wt/HEAD"), "ref: refs/heads/bare-feat\n");
+		writeFileSync(join(bare, "worktrees/bare-wt/commondir"), "../..\n");
 		writeFileSync(join(bare, "worktrees/bare-wt/gitdir"), `${join(bareWt, ".git")}\n`);
 		expect(worktreesOf(bare)).toEqual([{ path: bareWt, branch: "bare-feat" }]);
+		expect(repoOf(bareWt, "/nowhere")).toEqual({ root: bare, top: bareWt, branch: "bare-feat", main: false, bare: true });
 	});
 });
 
@@ -134,6 +161,31 @@ describe("POST /fs/repos", () => {
 			expect(r.statusCode).toBe(200);
 			expect(r.json().repos[viaSymMain]).toEqual({ root: main, top: viaSymMain, branch: "main", main: true });
 			expect(r.json().repos[viaSymWt]).toEqual({ root: main, top: viaSymWt, branch: "feat/x", main: false });
+		} finally {
+			await confined.close();
+		}
+	});
+	test("confined --workspace refuses to read .git metadata or core.worktree pointing outside the workspace", async () => {
+		const ws = join(dir, "confined-ws");
+		const outside = join(dir, "outside-secret-repo");
+		mkdirSync(join(ws, "escaped"), { recursive: true });
+		mkdirSync(join(outside, ".git"), { recursive: true });
+		writeFileSync(join(outside, ".git/HEAD"), "ref: refs/heads/secret-branch\n");
+		writeFileSync(join(ws, "escaped/.git"), `gitdir: ${join(outside, ".git")}\n`);
+
+		const confined = await buildApp(
+			{ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db-conf.sqlite"), token: TOKEN, workspaceRoot: ws, restrictWorkspace: true, logLevel: "silent" },
+			{ strictResponses: true },
+		);
+		try {
+			const r = await confined.server.inject({
+				method: "POST",
+				url: "/fs/repos",
+				headers: { authorization: `Bearer ${TOKEN}` },
+				payload: { paths: [join(ws, "escaped")] },
+			});
+			expect(r.statusCode).toBe(200);
+			expect(r.json().repos[join(ws, "escaped")]).toBeNull();
 		} finally {
 			await confined.close();
 		}

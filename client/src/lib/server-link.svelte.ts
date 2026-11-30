@@ -190,6 +190,8 @@ export class ServerLink {
 
 	/** Set once the server said it cannot tell repositories apart (an older build): reset on full reconnect so upgrades recover. */
 	private reposUnsupported = false;
+	/** Incremented on each full reconnect/stop so stale responses from an earlier generation cannot clobber capability flags. */
+	private reposGen = 0;
 	/** Folders asked about and not answered yet, so a burst of list changes asks once per folder. */
 	private reposAsked = new Set<string>();
 	/** Paths for which a forced `refreshRepos` arrived while a lookup was already in flight. */
@@ -219,6 +221,7 @@ export class ServerLink {
 	 */
 	private async lookUpRepos(paths: string[], all = false): Promise<void> {
 		if (this.reposUnsupported || this.stopped) return;
+		const gen = this.reposGen;
 		const known = this.repos;
 		const uniq = [...new Set(paths)].filter(Boolean);
 		if (all) {
@@ -230,10 +233,10 @@ export class ServerLink {
 		try {
 			const MAX_BATCH = 500;
 			for (let i = 0; i < ask.length; i += MAX_BATCH) {
-				if (this.reposUnsupported || this.stopped) return;
+				if (this.reposUnsupported || this.stopped || this.reposGen !== gen) return;
 				const batch = ask.slice(i, i + MAX_BATCH);
 				const r = await this.boundedApi(10_000).repos(batch);
-				if (this.stopped) return;
+				if (this.stopped || this.reposGen !== gen) return;
 				const next = { ...this.repos };
 				let changed = false;
 				for (const p of batch) {
@@ -245,6 +248,7 @@ export class ServerLink {
 						prev?.top !== val?.top ||
 						prev?.branch !== val?.branch ||
 						prev?.main !== val?.main ||
+						prev?.bare !== val?.bare ||
 						(prev === null) !== (val === null)
 					) {
 						next[p] = val;
@@ -254,14 +258,14 @@ export class ServerLink {
 				if (changed) this.repos = next;
 			}
 		} catch (e) {
-			if (isUnsupportedRoute(e)) this.reposUnsupported = true;
+			if (this.reposGen === gen && isUnsupportedRoute(e)) this.reposUnsupported = true;
 		} finally {
 			const retry: string[] = [];
 			for (const p of ask) {
 				this.reposAsked.delete(p);
 				if (this.reposPendingRefresh.delete(p)) retry.push(p);
 			}
-			if (retry.length && !this.stopped && !this.reposUnsupported) void this.lookUpRepos(retry, true);
+			if (retry.length && !this.stopped && !this.reposUnsupported && this.reposGen === gen) void this.lookUpRepos(retry, true);
 		}
 	}
 
@@ -294,6 +298,9 @@ export class ServerLink {
 
 	stop(): void {
 		this.stopped = true;
+		this.reposGen++;
+		this.reposAsked.clear();
+		this.reposPendingRefresh.clear();
 		this.probing = false;
 		this.resuming = false;
 		this.token++;
@@ -653,7 +660,10 @@ export class ServerLink {
 						this.armStable(token, () => { stable = true; });
 						if (first) {
 							// Re-probe `/fs/repos` after a full reconnect so an upgraded server recovers automatically.
+							this.reposGen++;
 							this.reposUnsupported = false;
+							this.reposAsked.clear();
+							this.reposPendingRefresh.clear();
 							// Background metadata waits until the stream is open so it does not compete for HTTP/1.1 sockets
 							// with `/stream-tickets` or `/events`.
 							void this.lookUpRepos(this.listedPaths(), true);

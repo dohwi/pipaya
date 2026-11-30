@@ -35,6 +35,7 @@ const RepoInfo = Type.Object({
 	top: Type.String({ description: "The working tree holding the folder (the main checkout or a worktree)" }),
 	branch: Type.Union([Type.String(), Type.Null()], { description: "null when HEAD is detached" }),
 	main: Type.Optional(Type.Boolean({ description: "True for the repository's main checkout; false for linked worktrees" })),
+	bare: Type.Optional(Type.Boolean({ description: "True when root is a bare git repository with no main working tree" })),
 });
 export const ReposResult = Type.Object({
 	repos: Type.Record(Type.String(), Type.Union([RepoInfo, Type.Null()]), { description: "Per asked folder; null outside a repository" }),
@@ -196,16 +197,17 @@ export function splitPathQuery(raw: string, root: string): { dir: string; prefix
 /** Directory browsing for the client's working-directory picker. Folders only, never file contents. */
 export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => string, confinedTo?: string): void {
 	const inBounds = (path: string) => !confinedTo || isInside(confinedTo, path);
-	const inRepoBounds = (root: string) => {
-		if (!confinedTo) return true;
-		if (isInside(confinedTo, root)) return true;
-		// `repoOf` canonicalizes `root`; when `--workspace` itself is a symlink, compare against its real path too.
-		try {
-			return isInside(realpathSync(confinedTo), root);
-		} catch {
-			return false;
-		}
-	};
+	const confinedReal = confinedTo
+		? (() => {
+				try {
+					return realpathSync(confinedTo);
+				} catch {
+					return resolve(confinedTo);
+				}
+			})()
+		: undefined;
+	// `repoOf` canonicalizes paths; when `--workspace` itself is a symlink, compare against its cached real path too.
+	const inRepoBounds = (path: string) => !confinedTo || isInside(confinedTo, path) || (confinedReal !== undefined && isInside(confinedReal, path));
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/fs/dirs", {
@@ -305,10 +307,11 @@ export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => 
 	app.post("/fs/repos", {
 		schema: { body: ReposBody, response: { 200: ReposResult, ...errors(400, 401) } },
 		handler: async (req) => {
-			const repos: Record<string, { root: string; top: string; branch: string | null } | null> = {};
+			const repos: Record<string, { root: string; top: string; branch: string | null; main?: boolean; bare?: boolean } | null> = {};
+			const allowed = confinedTo ? inRepoBounds : undefined;
 			for (const p of new Set(req.body.paths)) {
 				if (!isAbsolute(p) || !inBounds(resolve(p))) { repos[p] = null; continue; }
-				const r = repoOf(p);
+				const r = repoOf(p, undefined, allowed);
 				repos[p] = r && inRepoBounds(r.root) ? r : null;
 			}
 			return { repos };

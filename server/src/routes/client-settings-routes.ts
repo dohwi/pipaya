@@ -18,9 +18,20 @@ const Body = Type.Object({
 /** Settings that follow the server, not the device: shared live by every client connected to it. */
 export function registerClientSettingsRoutes(server: FastifyInstance, store: ClientSettings, bus: EventBus): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
+	const ListQuery = Type.Object({ keys: Type.Optional(Type.String({ maxLength: 300 })) });
 	app.get("/client-settings", {
-		schema: { response: { 200: Type.Object({ settings: Type.Record(Type.String(), Setting) }), ...errors(401) } },
-		handler: async () => ({ settings: store.list() }),
+		schema: { querystring: ListQuery, response: { 200: Type.Object({ settings: Type.Record(Type.String(), Setting) }), ...errors(400, 401) } },
+		handler: async (req) => {
+			if (!req.query.keys) return { settings: store.list() };
+			const out: Record<string, { value: unknown; updatedAt: number }> = {};
+			for (const raw of req.query.keys.split(",")) {
+				const k = raw.trim();
+				if (!k) continue;
+				const hit = store.get(k);
+				if (hit) out[k] = hit;
+			}
+			return { settings: out };
+		},
 	});
 	app.get("/client-settings/:key", {
 		schema: { params: Key, response: { 200: Setting, ...errors(400, 401, 404) } },

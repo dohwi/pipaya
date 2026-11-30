@@ -17,6 +17,8 @@ export interface RepoInfo {
 	branch: string | null;
 	/** True for the repository's main checkout (including standalone submodules); false for linked worktrees */
 	main?: boolean;
+	/** True when `root` is a bare git repository with no main working tree */
+	bare?: boolean;
 }
 
 /** Folder path -> its repository (null: not in one). A folder not looked up yet is missing. */
@@ -141,10 +143,13 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 		}
 	}
 	const ownerOfRepo = (repoRoot: string): ManualProject | null => {
-		if (manualByRepoRoot.has(repoRoot)) return manualByRepoRoot.get(repoRoot)!;
-		// When `repos[repoRoot]` itself is not loaded yet (e.g. main checkout has no open tabs and isn't cached),
-		// an explicit path matching `repoRoot` still represents the main checkout.
-		return manualOf.get(repoRoot) ?? null;
+		const known = manualByRepoRoot.has(repoRoot) ? manualByRepoRoot.get(repoRoot)! : undefined;
+		// When `repos[repoRoot]` itself has not loaded yet (never when confirmed `null`), an explicit path matching
+		// `repoRoot` also counts as a main-checkout candidate — and contests ownership if another project holds a subfolder.
+		const unfetchedRoot = !(repoRoot in repos) ? (manualOf.get(repoRoot) ?? null) : null;
+		if (known === null) return null;
+		if (known && unfetchedRoot && known.id !== unfetchedRoot.id) return null;
+		return known ?? unfetchedRoot;
 	};
 	const out = new Set(over.ungrouped ?? []);
 	const resolvedManual = new Map<string, { project: ManualProject; anchor: string | null } | null>();

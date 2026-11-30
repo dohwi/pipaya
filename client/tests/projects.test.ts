@@ -306,6 +306,35 @@ describe("hand-made projects", () => {
 		expect(
 			roots(projectBlocks([dir("/r/notes", "n"), dir("/r/docs", "d"), dir("/r/app/a", "a"), dir("/r/app/b", "b"), dir("/r/app-w1", "1"), dir("/r/app-w2", "2")], r, contested)),
 		).toEqual(["manual:p1[/r/notes,/r/app/a]", "manual:p2[/r/docs,/r/app/b]", "/r/app[/r/app-w1,/r/app-w2]"]);
+
+		// Partial-load contested ownership: p1 has unfetched /r/app while p2 has loaded /r/app/b -> worktree must NOT flash into p2
+		const partial: RepoMap = {
+			"/r/app/b": { root: "/r/app", top: "/r/app", branch: "main", main: true },
+			"/r/app-w1": { root: "/r/app", top: "/r/app-w1", branch: "f1", main: false },
+			"/r/app-w2": { root: "/r/app", top: "/r/app-w2", branch: "f2", main: false },
+			"/r/notes": null,
+			"/r/docs": null,
+		};
+		const partialContested = {
+			projects: [
+				{ id: "p1", name: "P1", dirs: ["/r/notes", "/r/app"] },
+				{ id: "p2", name: "P2", dirs: ["/r/docs", "/r/app/b"] },
+			],
+		};
+		expect(
+			roots(projectBlocks([dir("/r/notes", "n"), dir("/r/docs", "d"), dir("/r/app/b", "b"), dir("/r/app-w1", "1"), dir("/r/app-w2", "2")], partial, partialContested)),
+		).toEqual(["manual:p1[/r/notes]", "manual:p2[/r/docs,/r/app/b]", "/r/app[/r/app-w1,/r/app-w2]"]);
+
+		// Confirmed non-repo (`null`, not unfetched) at repoRoot path never claims ownership via fallback
+		const nullAtRoot: RepoMap = {
+			"/r/app": null,
+			"/r/app-w1": { root: "/r/app", top: "/r/app-w1", branch: "f1", main: false },
+			"/r/app-w2": { root: "/r/app", top: "/r/app-w2", branch: "f2", main: false },
+			"/r/notes": null,
+		};
+		expect(
+			roots(projectBlocks([dir("/r/notes", "n"), dir("/r/app-w1", "1"), dir("/r/app-w2", "2")], nullAtRoot, { projects: [{ id: "p1", name: "P1", dirs: ["/r/notes", "/r/app"] }] })),
+		).toEqual(["manual:p1[/r/notes]", "/r/app[/r/app-w1,/r/app-w2]"]);
 	});
 
 	test("automatic git project uses activeDir->cwd fallback before /fs/repos arrives, and stale manual target in joinProject is a safe no-op", () => {

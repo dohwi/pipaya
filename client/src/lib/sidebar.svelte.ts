@@ -345,14 +345,14 @@ export class SidebarState {
     return rest;
   }
 
-  /** Unpin a tab if it is pinned (e.g. when a session is closed, so resuming it later does not auto-pin it). */
-  unpinTab(serverId: string, id: string) {
+  /** Unpin a tab if it is pinned (e.g. when a session is closed, so resuming it later does not auto-pin it). Pass `silent` when reacting to a remote server event so passive observers never re-upload stale sidebar blobs. */
+  unpinTab(serverId: string, id: string, silent = false) {
     if (!serverId || !id) return;
     const next = this.dropFromList(this.pinnedTabs, serverId, id);
     if (!next) return;
     this.pinnedTabs = next;
     write(K.pinnedTabs, this.pinnedTabs);
-    this.onEdit(serverId);
+    if (!silent) this.onEdit(serverId);
   }
 
   /**
@@ -398,7 +398,7 @@ export class SidebarState {
   }
 
   /** Drop pinned tab ids that are no longer among the server's active sessions, groups, or terminals. */
-  prunePinnedTabs(serverId: string, activeIds: ReadonlySet<string>) {
+  prunePinnedTabs(serverId: string, activeIds: ReadonlySet<string>, silent = false) {
     if (!serverId) return;
     const list = this.pinnedTabs[serverId];
     if (!list?.length) return;
@@ -410,11 +410,11 @@ export class SidebarState {
       this.pinnedTabs = rest;
     }
     write(K.pinnedTabs, this.pinnedTabs);
-    this.onEdit(serverId);
+    if (!silent) this.onEdit(serverId);
   }
 
-  /** Forget a permanently removed tab (deleted session, closed terminal, or dissolved group) from sidebar state. */
-  forgetTab(serverId: string, id: string) {
+  /** Forget a permanently removed tab (deleted session, closed terminal, or dissolved group) from sidebar state. Pass `silent` when reacting to a remote server event. */
+  forgetTab(serverId: string, id: string, silent = false) {
     if (!serverId || !id) return;
     let sharedChanged = false;
     const nextPinned = this.dropFromList(this.pinnedTabs, serverId, id);
@@ -445,7 +445,7 @@ export class SidebarState {
       this.folded = this.folded.filter((p) => p !== gkey);
       write(K.folded, this.folded);
     }
-    if (sharedChanged) this.onEdit(serverId);
+    if (sharedChanged && !silent) this.onEdit(serverId);
   }
 
   /** Put directory `path` before/after `target` within `visible` (the directories as listed now) and remember it. */
@@ -457,7 +457,7 @@ export class SidebarState {
   /** Remember a new order for the currently visible directories, keeping hidden/closed ones in their existing slots. */
   setDirOrder(serverId: string, list: string[]) {
     const uniq = list.filter((x, i, a) => a.indexOf(x) === i);
-    const prev = this.dirOrder[serverId] ?? [];
+    const prev = (this.dirOrder[serverId] ?? []).filter((x, i, a) => a.indexOf(x) === i);
     const merged = pinDirOrder(prev, uniq) ?? [...prev];
     const listSet = new Set(uniq);
     const slots: number[] = [];
@@ -580,9 +580,16 @@ export class SidebarState {
     }
   }
 
-  /** Clear the legacy flag once a server upgrades and can accept `projectNames` again. */
-  clearLegacyNoProjectNames(serverId: string): void {
-    if (this.legacyNoProjectNames.delete(serverId)) this.saveLegacyNoProjectNames();
+  /** Clear the legacy flag once a server upgrades and can accept `projectNames` again. Returns true if it was cleared. */
+  clearLegacyNoProjectNames(serverId: string): boolean {
+    if (!this.legacyNoProjectNames.delete(serverId)) return false;
+    this.saveLegacyNoProjectNames();
+    return true;
+  }
+
+  /** True when this device holds at least one locally stored git project name for `serverId`. */
+  hasProjectNames(serverId: string): boolean {
+    return Object.keys(this.projectNames[serverId] ?? {}).length > 0;
   }
 
   /** Show what the server holds for `serverId`, and keep it on this device. */

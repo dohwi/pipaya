@@ -560,4 +560,82 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 
 		link.stop();
 	});
+
+	test("lookUpRepos batches >500 paths, detects main-only changes, includes session home cwd, and queues overlapping refreshRepos", async () => {
+		const repoCalls: string[][] = [];
+		let openStream: (() => void) | undefined;
+		let gate: PromiseWithResolvers<void> | null = null;
+		let mainFlag = false;
+		const many = Array.from({ length: 505 }, (_, i) => `/w/d${i}`);
+		const link = new ServerLink(
+			{ id: "srv12", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
+			{
+				event: () => {},
+				ready: () => {},
+				extraPaths: () => many,
+			},
+		);
+		const fakeApi: any = {
+			scoped: () => fakeApi,
+			health: async () => ({ ok: true, version: "0.10.10", protocol: 1, minClientProtocol: 1 }),
+			listSessions: async () => ({
+				sessions: [
+					{ id: "s1", title: "Moved", cwd: "/w/home-repo", activeDir: "/w/home-wt", closed: false, provider: "p", model: "m", thinkingLevel: "medium", tools: [], parentId: null, createdAt: 1, updatedAt: 1 },
+				],
+				nextBefore: null,
+				nextBeforeId: null,
+			}),
+			workspace: async () => ({ root: "/w", home: "/h", workdirs: [] }),
+			groups: async () => [],
+			terminals: async () => [],
+			terminalSupport: async () => null,
+			activity: async () => ({ sessions: [], unread: [] }),
+			latestEventId: async () => 1,
+			models: async () => [],
+			providers: async () => [],
+			tools: async () => ({ tools: [], defaults: [] }),
+			configuration: async () => null,
+			compactionSettings: async () => null,
+			systemModelSettings: async () => null,
+			repos: async (paths: string[]) => {
+				repoCalls.push(paths);
+				if (gate) await gate.promise;
+				const repos: Record<string, any> = {};
+				for (const p of paths) {
+					repos[p] = p === "/w/home-repo" ? { root: "/w/home-repo", top: "/w/home-repo", branch: "main", main: mainFlag } : null;
+				}
+				return { repos };
+			},
+			subscribe: (handlers: { onOpen?: () => void }) => {
+				openStream = handlers.onOpen;
+				return () => {};
+			},
+		};
+		(link as any).api = fakeApi;
+
+		await link.sync();
+		openStream?.();
+		await new Promise((r) => setTimeout(r, 30));
+
+		// 505 extra + 2 session paths (activeDir + home cwd) = 507 paths -> split into <=500 batches (500 + 7)
+		expect(repoCalls.length).toBeGreaterThanOrEqual(2);
+		expect(repoCalls.every((b) => b.length <= 500)).toBe(true);
+		expect(repoCalls.slice(-2).map((b) => b.length)).toEqual([500, 7]);
+		expect(repoCalls.flat()).toContain("/w/home-repo");
+		expect(link.repos["/w/home-repo"]?.main).toBe(false);
+
+		// Trigger overlapping refresh while first refresh is blocked on gate, flipping `main` from false -> true
+		gate = Promise.withResolvers<void>();
+		link.refreshRepos(["/w/home-repo"]);
+		await new Promise((r) => setTimeout(r, 10));
+		mainFlag = true;
+		link.refreshRepos(["/w/home-repo"]); // queued in reposPendingRefresh
+		const g = gate;
+		gate = null;
+		g.resolve();
+		await new Promise((r) => setTimeout(r, 30));
+		expect(link.repos["/w/home-repo"]?.main).toBe(true);
+
+		link.stop();
+	});
 });

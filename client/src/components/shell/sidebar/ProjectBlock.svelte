@@ -48,12 +48,15 @@
 	});
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
-	/** Where "+" starts: the repository's main checkout (or first visible worktree for bare repos), or a hand-made project's first explicit folder */
+	/** Where "+" starts: the repository's main checkout (or first visible worktree's top for bare repos), or a hand-made project's first explicit folder */
+	const isBareGit = $derived(
+		!manual && (dirs.some((d) => n.repos[d.path]?.bare) || gitDisplayRoot.endsWith(".git") || gitDisplayRoot.endsWith("/.bare")),
+	);
 	const home = $derived(
 		manual
 			? (dirs.find((d) => manualDirs.includes(d.path))?.path ?? manualDirs[0] ?? dirs[0]?.path ?? n.root ?? ".")
-			: gitDisplayRoot.endsWith(".git") && dirs[0]
-				? dirs[0].path
+			: isBareGit && dirs[0]
+				? (n.repos[dirs[0].path]?.top ?? dirs[0].path)
 				: gitDisplayRoot,
 	);
 	const workdir = $derived(asWorkdir(home, n.root));

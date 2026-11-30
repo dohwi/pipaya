@@ -444,4 +444,114 @@ describe("applyDirDrop", () => {
 		expect(rejoinedPending.over).toEqual({ projects: [], ungrouped: [] });
 		expect(rejoinedPending.res?.promotedFrom).toBeUndefined();
 	});
+
+	test("same-repo standalone merge respects manual repo ownership and never dissolves an unrelated source project", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-1": { root: "/r", top: "/r-1", branch: "f1", main: false },
+			"/r-2": { root: "/r", top: "/r-2", branch: "f2", main: false },
+			"/notes": null,
+		};
+		// When manual project P already owns main `/r`, dropping ungrouped /r-1 onto ungrouped /r-2 must form their own
+		// manual project instead of ungrouping them into P.
+		const owned: ProjectOverrides = {
+			projects: [{ id: "p", name: "P", dirs: ["/notes", "/r"] }],
+			ungrouped: ["/r-1", "/r-2"],
+		};
+		const merged = runDrop([dir("/notes"), dir("/r"), dir("/r-1"), dir("/r-2")], repos, owned, "/r-1", { id: "dir:/r-2", place: "over" }, "m-wt");
+		expect(merged.res?.revealRoot).toBe("manual:m-wt");
+		expect(shape(merged.blocks)).toEqual(["M:manual:p[/notes,/r]", "M:manual:m-wt[/r-2,/r-1]"]);
+
+		// When /r-1 is inside a 2-folder manual project P=[notes, /r-1] and /r-2 is ungrouped, dragging /r-1 onto /r-2
+		// forms a manual project [/r-2, /r-1] (not rejoinGit swallowing /r).
+		const fromManual: ProjectOverrides = {
+			projects: [{ id: "p", name: "P", dirs: ["/notes", "/r-1"] }],
+			ungrouped: ["/r-2"],
+		};
+		const movedOut = runDrop([dir("/notes"), dir("/r-1"), dir("/r"), dir("/r-2")], repos, fromManual, "/r-1", { id: "dir:/r-2", place: "over" }, "m2");
+		expect(movedOut.res?.revealRoot).toBe("manual:m2");
+		expect(shape(movedOut.blocks)).toEqual(["/notes", "/r", "M:manual:m2[/r-2,/r-1]"]);
+	});
+
+	test("git rejoin after pinned main checkout matches drop line with interleaved raw order, and main checkout edge rejoin is blocked", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-1": { root: "/r", top: "/r-1", branch: "f1", main: false },
+			"/r-2": { root: "/r", top: "/r-2", branch: "f2", main: false },
+			"/x": null,
+		};
+		// Raw order [/r-1, /x, /r, /r-2] with /r-2 ungrouped -> visual G:/r[/r, /r-1], /x, /r-2.
+		// Dropping /r-2 right AFTER pinned /r must land visually at G:/r[/r, /r-2, /r-1] while /x stays put.
+		const rejoined = runDrop([dir("/r-1"), dir("/x"), dir("/r"), dir("/r-2")], repos, { ungrouped: ["/r-2"] }, "/r-2", { id: "dir:/r", place: "after" });
+		expect(shape(rejoined.blocks)).toEqual(["G:/r[/r,/r-2,/r-1]", "/x"]);
+
+		// Ungrouped main checkout dropped onto edge of a worktree cannot show/apply a worktree-slot edge drop
+		const blocksMainOut = projectBlocks([dir("/r"), dir("/r-1"), dir("/r-2")], repos, { ungrouped: ["/r"] });
+		expect(
+			applyDirDrop(
+				{
+					blocks: blocksMainOut,
+					dirOrder: ["/r", "/r-1", "/r-2"],
+					repos,
+					overrides: { ungrouped: ["/r"] },
+					labelOf: (p) => p,
+					projectNameOf: (r) => r,
+				},
+				"/r",
+				{ id: "dir:/r-1", place: "after" },
+			),
+		).toBeNull();
+	});
+
+	test("promoting a worktree-only non-bare git project preserves repo ownership for future worktrees; bare repo does not add bare gitdir; vanished targets are no-ops", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-1": { root: "/r", top: "/r-1", branch: "f1", main: false },
+			"/r-2": { root: "/r", top: "/r-2", branch: "f2", main: false },
+			"/r-3": { root: "/r", top: "/r-3", branch: "f3", main: false },
+			"/notes": null,
+		};
+		// Main `/r` has no open tabs when `/notes` is dropped onto G:/r[/r-1, /r-2]
+		const promoted = runDrop([dir("/notes"), dir("/r-1"), dir("/r-2")], repos, {}, "/notes", { id: "project:/r", place: "over" }, "m1");
+		expect(promoted.over.projects[0]?.dirs).toContain("/r");
+		// Later when /r-3 opens, it inherits the promoted manual project anchored at `/r` (before `/notes`)!
+		const later = projectBlocks([dir("/r-1"), dir("/r-2"), dir("/notes"), dir("/r-3")], repos, promoted.over);
+		expect(shape(later)).toEqual(["M:manual:m1[/r-3,/r-1,/r-2,/notes]"]);
+
+		// Bare repo promotion must NOT add the bare gitdir to ManualProject.dirs
+		const bareRepos: RepoMap = {
+			"/srv/bare-wt1": { root: "/srv/bare.git", top: "/srv/bare-wt1", branch: "f1", main: false, bare: true },
+			"/srv/bare-wt2": { root: "/srv/bare.git", top: "/srv/bare-wt2", branch: "f2", main: false, bare: true },
+			"/notes": null,
+		};
+		const barePromoted = runDrop([dir("/notes"), dir("/srv/bare-wt1"), dir("/srv/bare-wt2")], bareRepos, {}, "/notes", { id: "project:/srv/bare.git", place: "over" }, "mb");
+		expect(barePromoted.over.projects[0]?.dirs).not.toContain("/srv/bare.git");
+
+		// Unfetched activeDir->cwd sibling stays anchored after target when main joins target
+		const partialRepos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/x": null,
+			"/t": null,
+		};
+		const movedWt: DirBlock = { path: "/r-w", tabs: [{ kind: "session", id: "sw", session: { id: "sw", cwd: "/r", activeDir: "/r-w" } } as never] };
+		const anchored = runDrop([movedWt, dir("/x"), dir("/t"), dir("/r")], partialRepos, {}, "/r", { id: "dir:/t", place: "over" }, "ma");
+		expect(shape(anchored.blocks)).toEqual(["/x", "M:manual:ma[/t,/r,/r-w]"]);
+
+		// Vanished dragPath or targetPath returns null without mutating anything
+		const liveBlocks = projectBlocks([dir("/a"), dir("/b")], {}, {});
+		expect(
+			applyDirDrop(
+				{ blocks: liveBlocks, dirOrder: ["/a", "/b"], repos: {}, overrides: {}, labelOf: (p) => p, projectNameOf: (r) => r },
+				"/a",
+				{ id: "dir:/vanished", place: "over" },
+			),
+		).toBeNull();
+		expect(
+			applyDirDrop(
+				{ blocks: liveBlocks, dirOrder: ["/a", "/b"], repos: {}, overrides: {}, labelOf: (p) => p, projectNameOf: (r) => r },
+				"/vanished",
+				{ id: "dir:/b", place: "over" },
+			),
+		).toBeNull();
+	});
 });

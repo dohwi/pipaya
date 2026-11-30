@@ -33,7 +33,7 @@ export interface WrittenSetting extends StoredSetting {
 }
 
 export interface SyncApi {
-	clientSettings(signal?: AbortSignal): Promise<{ settings: Record<string, StoredSetting> }>;
+	clientSettings(signal?: AbortSignal, keys?: readonly SyncKey[]): Promise<{ settings: Record<string, StoredSetting> }>;
 	clientSetting(key: string, signal?: AbortSignal): Promise<StoredSetting>;
 	putClientSetting(key: string, value: unknown, at: number, origin: string, signal?: AbortSignal): Promise<WrittenSetting>;
 }
@@ -77,6 +77,8 @@ export class ServerSettingsSync {
 	private timers = new Map<SyncKey, ReturnType<typeof setTimeout>>();
 	private chains = new Map<SyncKey, Promise<void>>();
 	private revs = new Map<SyncKey, number>();
+	private remoteRevs = new Map<SyncKey, number>();
+	private pulled = false;
 	private applying = false;
 	private dead = false;
 	private readonly now: () => number;
@@ -180,8 +182,10 @@ export class ServerSettingsSync {
 				return;
 			}
 			const rev = this.revs.get(key) ?? 0;
+			const remoteRev = this.remoteRevs.get(key) ?? 0;
 			let sent = value;
 			let res: WrittenSetting;
+			let usedFallback = false;
 			try {
 				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
 			} catch (err) {
@@ -190,26 +194,44 @@ export class ServerSettingsSync {
 				if (alt === undefined || same(alt, value)) throw err;
 				sent = alt;
 				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
-				a.onFallbackAccepted?.();
+				usedFallback = true;
 			}
 			if (this.dead) return;
+			if (usedFallback) a.onFallbackAccepted?.();
+			const cur = this.meta[key];
+			const remoteMoved = (this.remoteRevs.get(key) ?? 0) !== remoteRev;
+			const editedAgain = (this.revs.get(key) ?? 0) !== rev;
+			// A newer remote event/pull already converged cleanly while this PUT was in flight: never downgrade it.
+			if (remoteMoved && cur && !cur.dirty && cur.at >= res.updatedAt) return;
 			if (!res.applied) {
-				this.known[key] = JSON.stringify(res.value);
-				// A newer local edit happened while this rejected PUT was in flight: keep it dirty so its scheduled push runs next.
-				if ((this.revs.get(key) ?? 0) !== rev) {
-					this.meta[key] = { at: Math.max(this.meta[key]?.at ?? res.updatedAt, res.updatedAt), dirty: true, base: res.updatedAt };
-					this.save();
-					return;
+				if (!remoteMoved || !cur || res.updatedAt >= cur.base) {
+					this.known[key] = JSON.stringify(res.value);
+				}
+				if (editedAgain && cur?.dirty) {
+					// Preserve the newer local edit's real timestamp (never inflate it to `res.updatedAt`):
+					// if the remote value is strictly newer than even the newer local edit, remote still wins.
+					if (cur.at >= res.updatedAt) {
+						this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
+						this.save();
+						return;
+					}
+					clearTimeout(this.timers.get(key));
+					this.timers.delete(key);
 				}
 				// the server holds something newer than this edit: it wins
+				this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
 				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
 				this.save();
-				if (!same(res.value, sent)) this.show(key, res.value);
+				if (!same(a.read(), res.value)) this.show(key, res.value);
 				return;
 			}
-			this.known[key] = JSON.stringify(sent);
+			if (!remoteMoved) this.known[key] = JSON.stringify(sent);
 			// edited again while the request was in flight: that newer edit has its own push scheduled and keeps the mark
-			this.meta[key] = (this.revs.get(key) ?? 0) === rev ? { at: res.updatedAt, dirty: false, base: res.updatedAt } : { at: this.meta[key]?.at ?? res.updatedAt, dirty: true, base: res.updatedAt };
+			if (editedAgain && cur?.dirty) {
+				this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
+			} else if (!remoteMoved) {
+				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
+			}
 			this.save();
 		});
 	}
@@ -219,24 +241,32 @@ export class ServerSettingsSync {
 	 * Throws when the server cannot be read, so the caller can leave the local copy alone.
 	 */
 	async pull(): Promise<void> {
-		const { settings } = await this.within((signal) => this.o.api.clientSettings(signal));
+		const keys = SYNC_KEYS.filter((k) => this.adapter(k));
+		const startRemoteRevs = new Map(keys.map((k) => [k, this.remoteRevs.get(k) ?? 0]));
+		const { settings } = await this.within((signal) => this.o.api.clientSettings(signal, keys));
 		if (this.dead) return;
+		this.pulled = true;
 		const pushes: Promise<void>[] = [];
-		for (const key of SYNC_KEYS) {
+		for (const key of keys) {
 			const a = this.adapter(key);
 			if (!a) continue;
 			const remote = settings[key];
 			const m = this.meta[key];
+			const concurrentEvent = (this.remoteRevs.get(key) ?? 0) !== startRemoteRevs.get(key);
+			// A slow pull must never overwrite a newer SSE event that already landed while the GET was in flight.
+			if (concurrentEvent && remote && m && remote.updatedAt <= m.at) continue;
 			if (remote && (!m || remote.updatedAt >= m.at)) this.known[key] = JSON.stringify(remote.value);
 			if (m?.dirty) {
 				if (remote && remote.updatedAt > m.at) {
+					clearTimeout(this.timers.get(key));
+					this.timers.delete(key);
+					this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
 					this.show(key, remote.value); // someone else changed it later than our offline edit
 					this.meta[key] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };
 					this.save();
 				} else pushes.push(this.push(key).catch(() => {}));
 			} else if (remote) {
-				// A slow pull must never overwrite a newer SSE event that already landed while `clientSettings()` was in flight.
-				if (m && remote.updatedAt < m.at) continue;
+				this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
 				if (!same(a.read(), remote.value)) this.show(key, remote.value);
 				this.meta[key] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };
 				this.save();
@@ -250,18 +280,30 @@ export class ServerSettingsSync {
 		await Promise.all(pushes);
 	}
 
+	/** On a warm reconnect: complete initial pull if it never succeeded, otherwise flush any offline dirty edits. */
+	reconnect(): Promise<void> {
+		if (this.dead) return Promise.resolve();
+		return this.pulled ? this.flush() : this.pull();
+	}
+
 	/** `client_settings_updated` from the event stream. */
 	async onEvent(data: { key?: unknown; updatedAt?: unknown; origin?: unknown }): Promise<void> {
 		const key = data.key;
 		if (this.dead || typeof key !== "string" || !this.adapter(key) || data.origin === this.o.origin) return;
 		const k = key as SyncKey;
 		const seen = this.meta[k];
-		if (typeof data.updatedAt === "number" && seen && !seen.dirty && data.updatedAt <= seen.at) return;
+		// Another device can write on the exact same millisecond (server accepts ties), so only skip strictly older events.
+		if (typeof data.updatedAt === "number" && seen && !seen.dirty && data.updatedAt < seen.at) return;
 		const remote = await this.within((signal) => this.o.api.clientSetting(k, signal)).catch(() => null);
 		if (!remote || this.dead) return;
 		const m = this.meta[k];
 		if (m?.dirty && m.at >= remote.updatedAt) return; // this device edited later; its upload wins
-		if (m && !m.dirty && remote.updatedAt <= m.at) return;
+		if (m && !m.dirty && remote.updatedAt < m.at) return;
+		if (m?.dirty) {
+			clearTimeout(this.timers.get(k));
+			this.timers.delete(k);
+		}
+		this.remoteRevs.set(k, (this.remoteRevs.get(k) ?? 0) + 1);
 		this.known[k] = JSON.stringify(remote.value);
 		if (!same(this.adapter(k)!.read(), remote.value)) this.show(k, remote.value);
 		this.meta[k] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };

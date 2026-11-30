@@ -14,7 +14,7 @@ function fakeServer() {
 		async clientSetting(key) {
 			if (state.down) throw new Error("down");
 			const v = data.get(key);
-			if (!v) throw new Error("404");
+			if (!v) throw Object.assign(new Error("404"), { status: 404 });
 			return v;
 		},
 		async putClientSetting(key, value, at, origin) {
@@ -331,6 +331,142 @@ describe("server settings sync", () => {
 		// Newer local edit must survive and win on the server
 		expect(a.local.favModels).toEqual(["local-30"]);
 		expect(s.data.get("favModels")).toEqual({ value: ["local-30"], updatedAt: 30 });
+	});
+
+	test("a rejected older PUT never inflates an older second local edit above the remote timestamp", async () => {
+		const s = fakeServer();
+		const clock = { t: 10 };
+		const a = device(s, "A", clock);
+		await a.sync.pull();
+		// Another device already wrote at t=20 on the server
+		s.data.set("favModels", { value: ["remote-20"], updatedAt: 20 });
+
+		const gate = Promise.withResolvers<void>();
+		const origPut = s.api.putClientSetting;
+		let call = 0;
+		s.api.putClientSetting = async (key, value, at, origin, signal) => {
+			call++;
+			if (call === 1) await gate.promise;
+			return origPut(key, value, at, origin, signal);
+		};
+
+		// First local edit at t=10
+		a.edit("favModels", ["local-10"]);
+		await tick(25);
+		expect(call).toBe(1);
+
+		// Second local edit at t=15 (still OLDER than remote's t=20!)
+		clock.t = 15;
+		a.edit("favModels", ["local-15"]);
+		gate.resolve();
+		await tick(60);
+
+		// Remote t=20 must win — local t=15 must NOT be inflated to t=20
+		expect(a.local.favModels).toEqual(["remote-20"]);
+		expect(s.data.get("favModels")).toEqual({ value: ["remote-20"], updatedAt: 20 });
+	});
+
+	test("a late PUT response (applied or rejected) never downgrades a newer SSE onEvent that already converged", async () => {
+		const s = fakeServer();
+		const clock = { t: 10 };
+		const a = device(s, "A", clock);
+		await a.sync.pull();
+
+		const gate = Promise.withResolvers<void>();
+		const origPut = s.api.putClientSetting;
+		s.api.putClientSetting = async (key, value, at, origin, signal) => {
+			const res = await origPut(key, value, at, origin, signal);
+			await gate.promise;
+			return res;
+		};
+
+		a.edit("favModels", ["local-10"]);
+		await tick(25); // PUT(at=10) succeeded on server, response delayed
+
+		// Device B writes at t=30 and SSE delivers it before A's PUT response returns
+		s.data.set("favModels", { value: ["remote-30"], updatedAt: 30 });
+		await a.sync.onEvent({ key: "favModels", updatedAt: 30, origin: "B" });
+		expect(a.local.favModels).toEqual(["remote-30"]);
+
+		// Now A's stale PUT(at=10) response returns: it must NOT downgrade local/known/meta
+		gate.resolve();
+		await tick(40);
+		expect(a.local.favModels).toEqual(["remote-30"]);
+
+		// Editing back to ["local-10"] at t=40 must still upload (proving `known` wasn't reverted to ["local-10"])
+		s.api.putClientSetting = origPut;
+		clock.t = 40;
+		a.edit("favModels", ["local-10"]);
+		await tick(40);
+		expect(s.data.get("favModels")).toEqual({ value: ["local-10"], updatedAt: 40 });
+	});
+
+	test("tie-timestamp SSE from another device applies cleanly, and warm reconnect() flushes offline dirty edits or retries failed initial pull", async () => {
+		const s = fakeServer();
+		const clock = { t: 100 };
+		const a = device(s, "A", clock);
+		await a.sync.pull();
+		a.edit("favModels", ["a-100"]);
+		await tick(40);
+		expect(s.data.get("favModels")).toEqual({ value: ["a-100"], updatedAt: 100 });
+
+		// Device B writes at the exact same millisecond t=100 (server accepts ties)
+		s.data.set("favModels", { value: ["b-100"], updatedAt: 100 });
+		await a.sync.onEvent({ key: "favModels", updatedAt: 100, origin: "B" });
+		expect(a.local.favModels).toEqual(["b-100"]);
+
+		// Offline edit fails its debounced PUT, then warm reconnect() flushes it without needing a full pull
+		s.state.down = true;
+		clock.t = 120;
+		a.edit("favModels", ["a-120"]);
+		await tick(40);
+		expect(s.data.get("favModels")).toEqual({ value: ["b-100"], updatedAt: 100 });
+		s.state.down = false;
+		await a.sync.reconnect();
+		expect(s.data.get("favModels")).toEqual({ value: ["a-120"], updatedAt: 120 });
+
+		// When initial pull failed on a fresh device, reconnect() retries pull()
+		s.state.down = true;
+		const b = device(s, "B", { t: 50 });
+		await b.sync.pull().catch(() => {});
+		s.state.down = false;
+		await b.sync.reconnect();
+		expect(b.local.favModels).toEqual(["a-120"]);
+	});
+
+	test("pull passes only configured adapter keys to clientSettings so sidebar-only sync skips large unrelated keys", async () => {
+		const s = fakeServer();
+		s.data.set("extensions", { value: { huge: true }, updatedAt: 10 });
+		s.data.set("sidebar", { value: { pinnedDirs: ["/a"] }, updatedAt: 20 });
+		const askedKeys: (readonly SyncKey[] | undefined)[] = [];
+		const api: SyncApi = {
+			clientSettings: async (_signal, keys) => {
+				askedKeys.push(keys);
+				if (!keys?.length) return s.api.clientSettings();
+				const out: Record<string, StoredSetting> = {};
+				for (const k of keys) {
+					const hit = s.data.get(k);
+					if (hit) out[k] = hit;
+				}
+				return { settings: out };
+			},
+			clientSetting: (key) => s.api.clientSetting(key),
+			putClientSetting: (...args) => s.api.putClientSetting(...args),
+		};
+		let local: unknown;
+		const bag = new Map<string, string>();
+		const sync = new ServerSettingsSync({
+			api,
+			origin: "A",
+			storage: { getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v) },
+			storageKey: "meta:single",
+			now: () => 50,
+			debounceMs: 5,
+			adapters: { sidebar: { read: () => local, apply: (v) => { local = v; } } },
+		});
+		await sync.pull();
+		expect(askedKeys).toEqual([["sidebar"]]);
+		expect(local).toEqual({ pinnedDirs: ["/a"] });
 	});
 
 	test("a slow initial pull does not overwrite a newer SSE onEvent that arrived while pull was in flight", async () => {
