@@ -847,6 +847,77 @@ describe("server settings sync", () => {
 		expect(devA.getNames()).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
 	});
 
+	test("per-key deferPush stays armed after pull() skips a key on failed SSE GET until refetchKey() actually reads remote state", async () => {
+		const s = fakeServer();
+		s.data.set("sidebar", { value: { projects: [], projectNames: { "/r1": "Alpha" } }, updatedAt: 100 });
+		const pullGate = Promise.withResolvers<void>();
+		const origList = s.api.clientSettings;
+		const origGet = s.api.clientSetting;
+		s.api.clientSettings = async (signal, keys) => {
+			const snap = await origList(signal, keys);
+			await pullGate.promise;
+			return snap;
+		};
+		let failGet = true;
+		s.api.clientSetting = async (key, signal) => {
+			if (failGet) throw new Error("net");
+			return origGet(key, signal);
+		};
+		let legacy = true;
+		let mergeFlag = false;
+		const names: Record<string, string> = { "/r2": "Beta" };
+		let projects: unknown[] = [];
+		const bag = new Map<string, string>();
+		const sync = new ServerSettingsSync({
+			api: s.api,
+			origin: "B",
+			storage: { getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v) },
+			storageKey: "meta:perkey-defer",
+			now: () => 250,
+			debounceMs: 5,
+			adapters: {
+				sidebar: {
+					read: () => ({ projects, ...(legacy ? {} : { projectNames: { ...names } }) }),
+					apply: () => {},
+					deferPush: () => legacy,
+					beforeDirtyPush: (remote) => {
+						legacy = false;
+						mergeFlag = true;
+						const r = (remote as { projectNames?: Record<string, string> } | undefined)?.projectNames ?? {};
+						Object.assign(names, r);
+					},
+					putExtra: () => (mergeFlag ? { mergeProjectNames: true } : undefined),
+					onPutSettled: () => { mergeFlag = false; },
+				},
+			},
+		});
+		const pulling = sync.pull();
+		// SSE GET fails during pull -> pull skips "sidebar"
+		await sync.onEvent({ key: "sidebar", updatedAt: 100, origin: "A" });
+		pullGate.resolve();
+		await pulling;
+
+		// User edits and both timer and flush() run BEFORE refetch succeeds: MUST NOT push legacy payload!
+		projects = [{ id: "p1", name: "Offline", dirs: ["/a", "/b"] }];
+		sync.changed("sidebar");
+		await tick(25);
+		await sync.flush();
+		expect(s.writes.length).toBe(0);
+		expect((s.data.get("sidebar")?.value as { projectNames?: unknown } | undefined)?.projectNames).toEqual({ "/r1": "Alpha" });
+
+		// Once refetch succeeds on reconnect(), beforeDirtyPush merges Alpha + Beta and pushes both
+		failGet = false;
+		await sync.reconnect();
+		expect(s.writes.length).toBe(1);
+		expect(s.data.get("sidebar")).toEqual({
+			value: {
+				projects: [{ id: "p1", name: "Offline", dirs: ["/a", "/b"] }],
+				projectNames: { "/r2": "Beta", "/r1": "Alpha" },
+			},
+			updatedAt: 250,
+		});
+	});
+
 	test("a slow initial pull does not overwrite a newer SSE onEvent that arrived while pull was in flight", async () => {
 		const s = fakeServer();
 		s.data.set("favModels", { value: ["v10"], updatedAt: 10 });

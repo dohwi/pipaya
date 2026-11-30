@@ -103,6 +103,7 @@ export class ServerSettingsSync {
 	private inFlightPuts = new Map<SyncKey, number>();
 	private needsRefetch = new Set<SyncKey>();
 	private tieVerifyAt = new Map<SyncKey, number>();
+	private keyPulled = new Set<SyncKey>();
 	private pulled = false;
 	private applying = false;
 	private dead = false;
@@ -208,6 +209,7 @@ export class ServerSettingsSync {
 	private applyRemote(key: SyncKey, value: unknown, updatedAt: number): void {
 		const a = this.adapter(key);
 		if (!a) return;
+		this.keyPulled.add(key);
 		this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
 		this.known[key] = JSON.stringify(value);
 		const changed = !same(a.read(), value);
@@ -223,8 +225,8 @@ export class ServerSettingsSync {
 			const a = this.adapter(key);
 			const m = this.meta[key];
 			if (this.dead || !a || !m?.dirty) return;
-			// Do not let an early local edit PUT outrun initial pull when this key needs remote state before migration.
-			if (!this.pulled && a.deferPush?.()) return;
+			// Do not let an early local edit PUT (timer or flush) outrun remote confirmation for this specific key.
+			if (!this.keyPulled.has(key) && a.deferPush?.()) return;
 			const value = a.read();
 			const extra = a.putExtra?.();
 			if (
@@ -276,7 +278,6 @@ export class ServerSettingsSync {
 			}
 			if (!res.applied) {
 				this.tieVerifyAt.delete(key);
-				a.onPutSettled?.(false, res.value);
 				if (!remoteMoved || !cur || res.updatedAt >= cur.base) {
 					this.known[key] = JSON.stringify(res.value);
 				}
@@ -291,8 +292,10 @@ export class ServerSettingsSync {
 					clearTimeout(this.timers.get(key));
 					this.timers.delete(key);
 				}
-				// the server holds something newer than this edit: it wins
+				// the server holds something newer than this edit: it wins. Keep migration merge armed during applyRemote
+				// so any unmigrated local keys can re-trigger migration if the server lacked mergeProjectNames support.
 				this.applyRemote(key, res.value, res.updatedAt);
+				if (!this.meta[key]?.dirty) a.onPutSettled?.(false, res.value);
 				return;
 			}
 			// Mark this key as having advanced so a slow initial `pull()` that started earlier cannot revert this PUT.
@@ -332,7 +335,8 @@ export class ServerSettingsSync {
 	private async refetchKey(key: SyncKey): Promise<void> {
 		if (this.dead || !this.adapter(key)) return;
 		await this.serialEvent(key, async () => {
-			if (this.dead || !this.adapter(key)) return;
+			const a = this.adapter(key);
+			if (this.dead || !a) return;
 			const startWriteRev = this.writeRevs.get(key) ?? 0;
 			const startRefetch = this.refetchSeq.get(key) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
@@ -345,11 +349,24 @@ export class ServerSettingsSync {
 			}
 			if ((this.refetchSeq.get(key) ?? 0) === startRefetch) this.needsRefetch.delete(key);
 			const m = this.meta[key];
+			this.keyPulled.add(key);
 			if (m?.dirty) {
 				if (m.at >= remote.updatedAt) {
 					if (remote.updatedAt >= m.base) this.known[key] = JSON.stringify(remote.value);
+					if (a.beforeDirtyPush) {
+						this.applying = true;
+						try {
+							a.beforeDirtyPush(remote.value);
+						} finally {
+							this.applying = false;
+						}
+					}
 					if ((this.inFlightPuts.get(key) ?? 0) > 0) {
 						this.tieVerifyAt.set(key, Math.max(this.tieVerifyAt.get(key) ?? 0, remote.updatedAt));
+					} else {
+						clearTimeout(this.timers.get(key));
+						this.timers.delete(key);
+						await this.push(key).catch(() => {});
 					}
 					return;
 				}
@@ -394,6 +411,7 @@ export class ServerSettingsSync {
 			if (concurrentEventFailed) continue;
 			// A slow pull must never revert a newer SSE event OR a completed PUT that converged cleanly while the GET was in flight.
 			if (concurrentChange && m && !m.dirty && (!remote || remote.updatedAt <= m.at)) continue;
+			this.keyPulled.add(key);
 			syncedKeys.add(key);
 			this.needsRefetch.delete(key);
 			if (remote && (!m || remote.updatedAt >= m.at)) this.known[key] = JSON.stringify(remote.value);
@@ -438,7 +456,7 @@ export class ServerSettingsSync {
 		if (!this.dead) this.o.onPulled?.(syncedKeys);
 	}
 
-	/** On a warm reconnect: complete initial pull if it never succeeded, otherwise refetch any missed SSE keys and flush dirty edits. */
+	/** On a warm reconnect: complete initial pull if it never succeeded, otherwise refetch any missed SSE keys first and then flush dirty edits. */
 	async reconnect(): Promise<void> {
 		if (this.dead) return;
 		if (!this.pulled) {
@@ -446,10 +464,8 @@ export class ServerSettingsSync {
 			return;
 		}
 		const missed = [...this.needsRefetch];
-		await Promise.all([
-			...missed.map((k) => this.refetchKey(k).catch(() => {})),
-			this.flush().catch(() => {}),
-		]);
+		if (missed.length) await Promise.all(missed.map((k) => this.refetchKey(k).catch(() => {})));
+		await this.flush().catch(() => {});
 	}
 
 	/** `client_settings_updated` from the event stream. */
@@ -461,7 +477,8 @@ export class ServerSettingsSync {
 		// Another device can write on the exact same millisecond (server accepts ties), so only skip strictly older events.
 		if (typeof data.updatedAt === "number" && seen && !seen.dirty && data.updatedAt < seen.at) return;
 		await this.serialEvent(k, async () => {
-			if (this.dead || !this.adapter(k)) return;
+			const a = this.adapter(k);
+			if (this.dead || !a) return;
 			const startWriteRev = this.writeRevs.get(k) ?? 0;
 			const startRefetch = this.refetchSeq.get(k) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(k, signal)).catch(() => null);
@@ -474,13 +491,27 @@ export class ServerSettingsSync {
 			}
 			if ((this.refetchSeq.get(k) ?? 0) === startRefetch) this.needsRefetch.delete(k);
 			const m = this.meta[k];
+			const wasDeferred = !this.keyPulled.has(k);
+			this.keyPulled.add(k);
 			if (m?.dirty && m.at >= remote.updatedAt) {
 				// Keep `known` fresh with what the server actually holds so a local revert back to a pre-remote value still uploads.
 				if (remote.updatedAt >= m.base) this.known[k] = JSON.stringify(remote.value);
+				if (a.beforeDirtyPush) {
+					this.applying = true;
+					try {
+						a.beforeDirtyPush(remote.value);
+					} finally {
+						this.applying = false;
+					}
+				}
 				// An SSE arrived while a local PUT is in flight: record its timestamp so the PUT completion can re-verify ties
 				// (even if the server clamped a future local timestamp down to `now`).
 				if ((this.inFlightPuts.get(k) ?? 0) > 0) {
 					this.tieVerifyAt.set(k, Math.max(this.tieVerifyAt.get(k) ?? 0, remote.updatedAt));
+				} else if (wasDeferred) {
+					clearTimeout(this.timers.get(k));
+					this.timers.delete(k);
+					await this.push(k).catch(() => {});
 				}
 				return; // this device edited later; its upload wins
 			}

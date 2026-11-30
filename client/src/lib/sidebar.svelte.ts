@@ -628,8 +628,8 @@ export class SidebarState {
 
   /**
    * Called before a dirty offline edit (or post-migration edit) pushes onto an upgraded (>= v0.10.10) server:
-   * clears any remaining legacy flag, arms atomic server-side `projectNames` union when migrating, and merges any
-   * remote `projectNames` already uploaded by another device with our local-only names so neither side is lost.
+   * ONLY merges remote `projectNames` during an active legacy migration (`wasLegacy` or `pendingProjectNamesMerge`),
+   * never during normal upgraded-client edits (so offline project name deletions stay deleted).
    */
   mergeLegacyProjectNamesBeforePush(serverId: string, remoteValue: unknown): void {
     const wasLegacy = this.legacyNoProjectNames.delete(serverId);
@@ -637,6 +637,7 @@ export class SidebarState {
       this.saveLegacyNoProjectNames();
       if (this.hasProjectNames(serverId)) this.pendingProjectNamesMerge.add(serverId);
     }
+    if (!wasLegacy && !this.pendingProjectNamesMerge.has(serverId)) return;
     const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
     if (o.projectNames === undefined) return;
     const remoteNames = strMap(o.projectNames);
@@ -662,6 +663,7 @@ export class SidebarState {
     this.tabOrder = { ...this.tabOrder, [serverId]: strs(o.tabOrder) };
     this.dirNames = { ...this.dirNames, [serverId]: strMap(o.dirNames) };
     const wasLegacy = this.legacyNoProjectNames.has(serverId);
+    const migrating = wasLegacy || this.pendingProjectNamesMerge.has(serverId);
     const hasRemoteProjectNames = o.projectNames !== undefined;
     if (hasRemoteProjectNames && wasLegacy) {
       this.legacyNoProjectNames.delete(serverId);
@@ -669,11 +671,11 @@ export class SidebarState {
     }
     if (hasRemoteProjectNames || !wasLegacy) {
       const remoteNames = strMap(o.projectNames);
-      // When upgrading from a legacy v0.10.9 server after another device already uploaded `projectNames`, keep any
-      // local-only keys (remote wins on collision) and flag a one-time upload so this device's unique names survive.
-      const localNames = wasLegacy && Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
-      const nextProjectNames = wasLegacy && hasRemoteProjectNames ? { ...localNames, ...remoteNames } : remoteNames;
-      if (wasLegacy && hasRemoteProjectNames && Object.keys(localNames).some((k) => !Object.hasOwn(remoteNames, k))) {
+      // While migrating off a legacy v0.10.9 server (including when a newer SSE arrives before our scheduled migration
+      // PUT fires), apply remote sidebar fields cleanly while preserving local-only `projectNames` keys and re-arming upload.
+      const localNames = migrating && Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
+      const nextProjectNames = migrating ? { ...localNames, ...remoteNames } : remoteNames;
+      if (migrating && Object.keys(localNames).some((k) => !Object.hasOwn(remoteNames, k))) {
         this.pendingProjectNamesMigration.add(serverId);
         this.pendingProjectNamesMerge.add(serverId);
       }
