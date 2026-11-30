@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import { branchOf, repoOf, worktreesOf } from "../src/git-info.ts";
+import { movedNote, placeText, stayHint } from "../src/work-tree.ts";
 
 const TOKEN = "git-info-test-token-0123456789abcd";
 let dir: string;
@@ -257,6 +258,12 @@ describe("POST /fs/repos", () => {
 			});
 			expect(r2.statusCode).toBe(200);
 			expect(r2.json().repos[join(ws, "head-escape")]).toBeNull();
+
+			// Workdir display/hint helpers must also respect metaAllowed confinement and never leak outside branch names
+			const inWs = (p: string) => p === ws || p.startsWith(`${ws}/`);
+			expect(placeText(join(ws, "escaped"), inWs)).toBe(join(ws, "escaped"));
+			expect(movedNote(join(ws, "escaped"), join(ws, "escaped"), null, "user", inWs)).not.toContain("secret-branch");
+			expect(stayHint(join(ws, "escaped"), join(ws, "escaped"), join(outside, "file.ts"), inWs)).toBeNull();
 		} finally {
 			await confined.close();
 		}

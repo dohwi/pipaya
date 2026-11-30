@@ -17,13 +17,38 @@ function fakeServer() {
 			if (!v) throw Object.assign(new Error("404"), { status: 404 });
 			return v;
 		},
-		async putClientSetting(key, value, at, origin) {
+		async putClientSetting(key, value, at, origin, _signal, extra) {
 			if (state.down) throw new Error("down");
 			writes.push({ key, value, at, origin });
 			const cur = data.get(key);
-			if (cur && cur.updatedAt > at) return { ...cur, applied: false };
-			data.set(key, { value, updatedAt: at });
-			return { value, updatedAt: at, applied: true };
+			const incomingObj = key === "sidebar" && extra?.mergeProjectNames && value && typeof value === "object" && !Array.isArray(value)
+				? (value as Record<string, unknown>)
+				: null;
+			const curObj = incomingObj && cur?.value && typeof cur.value === "object" && !Array.isArray(cur.value)
+				? (cur.value as Record<string, unknown>)
+				: null;
+			if (cur && cur.updatedAt > at) {
+				if (incomingObj && curObj) {
+					const incNames = (incomingObj.projectNames ?? {}) as Record<string, string>;
+					const curNames = (curObj.projectNames ?? {}) as Record<string, string>;
+					const merged = { ...incNames, ...curNames };
+					if (Object.keys(merged).length > Object.keys(curNames).length) {
+						const nextVal = { ...curObj, projectNames: merged };
+						const nextAt = Math.max(cur.updatedAt, at) + 1;
+						data.set(key, { value: nextVal, updatedAt: nextAt });
+						return { value: nextVal, updatedAt: nextAt, applied: true };
+					}
+				}
+				return { ...cur, applied: false };
+			}
+			let nextVal = value;
+			if (incomingObj && curObj && curObj.projectNames && typeof curObj.projectNames === "object") {
+				const curNames = curObj.projectNames as Record<string, string>;
+				const incNames = (incomingObj.projectNames ?? {}) as Record<string, string>;
+				nextVal = { ...incomingObj, projectNames: { ...curNames, ...incNames } };
+			}
+			data.set(key, { value: nextVal, updatedAt: at });
+			return { value: nextVal, updatedAt: at, applied: true };
 		},
 	};
 	return { data, writes, state, api };
@@ -641,6 +666,7 @@ describe("server settings sync", () => {
 		let local2: unknown;
 		let applied2 = 0;
 		const bag2 = new Map<string, string>();
+		let syncedOnPull: ReadonlySet<SyncKey> = new Set();
 		const sync2 = new ServerSettingsSync({
 			api: s2.api,
 			origin: "A",
@@ -648,6 +674,7 @@ describe("server settings sync", () => {
 			storageKey: "meta:pullfail",
 			now: () => 50,
 			debounceMs: 5,
+			onPulled: (keys) => { syncedOnPull = keys; },
 			onApplied: () => { applied2++; },
 			adapters: { favModels: { read: () => local2, apply: (v) => { local2 = v; } } },
 		});
@@ -656,8 +683,9 @@ describe("server settings sync", () => {
 		await sync2.onEvent({ key: "favModels", updatedAt: 20, origin: "B" }); // GET fails -> sets needsRefetch
 		pullGate.resolve();
 		await pulling2;
-		// Pull must NOT have overwritten with old-10 or cleared needsRefetch
+		// Pull must NOT have overwritten with old-10, cleared needsRefetch, or reported favModels as synced
 		expect(local2).toBeUndefined();
+		expect(syncedOnPull.has("favModels")).toBe(false);
 		failGet = false;
 		await sync2.reconnect();
 		expect(local2).toEqual(["new-20"]);
@@ -702,6 +730,121 @@ describe("server settings sync", () => {
 			},
 			updatedAt: 200,
 		});
+	});
+
+	test("deferPush prevents an early local edit from outrunning initial pull before legacy projectNames merge, and two concurrent legacy migrations keep both names", async () => {
+		// Part 1: early local edit while initial pull is slow
+		const s = fakeServer();
+		s.data.set("sidebar", { value: { projects: [], projectNames: { "/r1": "Alpha" } }, updatedAt: 100 });
+		const pullGate = Promise.withResolvers<void>();
+		const origList = s.api.clientSettings;
+		s.api.clientSettings = async (signal, keys) => {
+			const snap = await origList(signal, keys);
+			await pullGate.promise;
+			return snap;
+		};
+		let legacy = true;
+		let mergeFlag = false;
+		const localNames: Record<string, string> = { "/r2": "Beta" };
+		let localProjects: unknown[] = [];
+		const bag = new Map<string, string>();
+		const sync = new ServerSettingsSync({
+			api: s.api,
+			origin: "B",
+			storage: { getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v) },
+			storageKey: "meta:defer",
+			now: () => 200,
+			debounceMs: 5,
+			adapters: {
+				sidebar: {
+					read: () => ({
+						projects: localProjects,
+						...(legacy ? {} : { projectNames: { ...localNames } }),
+					}),
+					apply: () => {},
+					deferPush: () => legacy,
+					beforeDirtyPush: (remote) => {
+						legacy = false;
+						mergeFlag = true;
+						const r = (remote as { projectNames?: Record<string, string> } | undefined)?.projectNames ?? {};
+						Object.assign(localNames, r);
+					},
+					putExtra: () => (mergeFlag ? { mergeProjectNames: true } : undefined),
+					onPutSettled: () => { mergeFlag = false; },
+				},
+			},
+		});
+		const pulling = sync.pull();
+		// User edits before initial pull resolves; debounce timer fires while pull is still pending
+		localProjects = [{ id: "p1", name: "Early", dirs: ["/a", "/b"] }];
+		sync.changed("sidebar");
+		await tick(30);
+		// Must NOT have sent a premature legacy PUT that wipes Alpha
+		expect(s.writes.length).toBe(0);
+		expect((s.data.get("sidebar")?.value as { projectNames?: unknown } | undefined)?.projectNames).toEqual({ "/r1": "Alpha" });
+
+		// Once initial pull resolves, beforeDirtyPush merges Alpha + Beta and pushes with mergeProjectNames
+		pullGate.resolve();
+		await pulling;
+		expect(s.writes.length).toBe(1);
+		expect(s.data.get("sidebar")).toEqual({
+			value: {
+				projects: [{ id: "p1", name: "Early", dirs: ["/a", "/b"] }],
+				projectNames: { "/r2": "Beta", "/r1": "Alpha" },
+			},
+			updatedAt: 200,
+		});
+
+		// Part 2: two legacy devices A (Alpha) and B (Beta) both read the same pre-upgrade sidebar and migrate concurrently
+		const s2 = fakeServer();
+		s2.data.set("sidebar", { value: { projects: [] }, updatedAt: 100 });
+		const makeLegacyDev = (origin: string, nameKey: string, nameVal: string, at: number) => {
+			let devLegacy = true;
+			let devMerge = false;
+			let state: Record<string, unknown> = { projects: [] };
+			let names: Record<string, string> = { [nameKey]: nameVal };
+			const b = new Map<string, string>();
+			const eng = new ServerSettingsSync({
+				api: s2.api,
+				origin,
+				storage: { getItem: (k) => b.get(k) ?? null, setItem: (k, v) => void b.set(k, v) },
+				storageKey: `meta:${origin}`,
+				now: () => at,
+				debounceMs: 5,
+				onPulled: (keys) => {
+					if (keys.has("sidebar") && devLegacy) {
+						devLegacy = false;
+						devMerge = true;
+						eng.changed("sidebar");
+					}
+				},
+				adapters: {
+					sidebar: {
+						read: () => ({ ...state, ...(devLegacy ? {} : { projectNames: { ...names } }) }),
+						apply: (v) => {
+							const o = v as Record<string, unknown>;
+							state = { ...o };
+							if (o.projectNames && typeof o.projectNames === "object") names = { ...(o.projectNames as Record<string, string>) };
+						},
+						deferPush: () => devLegacy,
+						putExtra: () => (devMerge ? { mergeProjectNames: true } : undefined),
+						onPutSettled: () => { devMerge = false; },
+					},
+				},
+			});
+			return { eng, getNames: () => names };
+		};
+		const devA = makeLegacyDev("A", "/r1", "Alpha", 200);
+		const devB = makeLegacyDev("B", "/r2", "Beta", 205);
+		// Both pull the same empty-projectNames snapshot before either PUT completes
+		await Promise.all([devA.eng.pull(), devB.eng.pull()]);
+		await tick(40);
+		// Server holds BOTH names, and B already received merged names from its PUT response
+		expect((s2.data.get("sidebar")?.value as { projectNames?: unknown } | undefined)?.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
+		expect(devB.getNames()).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
+		// A receives B's SSE and converges to BOTH names too
+		await devA.eng.onEvent({ key: "sidebar", updatedAt: s2.data.get("sidebar")!.updatedAt, origin: "B" });
+		expect(devA.getNames()).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
 	});
 
 	test("a slow initial pull does not overwrite a newer SSE onEvent that arrived while pull was in flight", async () => {

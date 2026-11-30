@@ -156,6 +156,8 @@ export class SidebarState {
   private legacyNoProjectNames = new Set<string>(strs(read<unknown>(K.legacyNoProjectNames, [])));
   /** Servers whose v0.10.9 -> v0.10.10+ migration merged local-only `projectNames` that should be uploaded once. */
   private pendingProjectNamesMigration = new Set<string>();
+  /** Servers whose next `sidebar` PUT should ask the server to atomically union `projectNames` (prevents two upgrading devices from overwriting each other). */
+  private pendingProjectNamesMerge = new Set<string>();
 
   private saveLegacyNoProjectNames() {
     write(K.legacyNoProjectNames, [...this.legacyNoProjectNames]);
@@ -596,10 +598,16 @@ export class SidebarState {
     }
   }
 
+  /** True while `serverId` is still marked as a legacy v0.10.9 server without `projectNames` support. */
+  isLegacyNoProjectNames(serverId: string): boolean {
+    return this.legacyNoProjectNames.has(serverId);
+  }
+
   /** Clear the legacy flag once a server upgrades and can accept `projectNames` again. Returns true if it was cleared. */
   clearLegacyNoProjectNames(serverId: string): boolean {
     if (!this.legacyNoProjectNames.delete(serverId)) return false;
     this.saveLegacyNoProjectNames();
+    if (this.hasProjectNames(serverId)) this.pendingProjectNamesMerge.add(serverId);
     return true;
   }
 
@@ -608,20 +616,32 @@ export class SidebarState {
     return Object.keys(this.projectNames[serverId] ?? {}).length > 0;
   }
 
+  /** True while the next sidebar PUT for `serverId` should request atomic server-side `projectNames` merge. */
+  wantsProjectNamesMerge(serverId: string): boolean {
+    return this.pendingProjectNamesMerge.has(serverId);
+  }
+
+  /** Clear the one-shot atomic merge flag once the migration PUT settles on the server. */
+  clearProjectNamesMerge(serverId: string): void {
+    this.pendingProjectNamesMerge.delete(serverId);
+  }
+
   /**
-   * Called before a dirty offline edit pushes onto an upgraded (>= v0.10.10) server while this device is still flagged
-   * as legacy: clears the legacy flag and merges any remote `projectNames` already uploaded by another device with our
-   * local-only names so the dirty PUT never wipes remote names or omits local ones.
+   * Called before a dirty offline edit (or post-migration edit) pushes onto an upgraded (>= v0.10.10) server:
+   * clears any remaining legacy flag, arms atomic server-side `projectNames` union when migrating, and merges any
+   * remote `projectNames` already uploaded by another device with our local-only names so neither side is lost.
    */
   mergeLegacyProjectNamesBeforePush(serverId: string, remoteValue: unknown): void {
-    if (!this.legacyNoProjectNames.has(serverId)) return;
-    this.legacyNoProjectNames.delete(serverId);
-    this.saveLegacyNoProjectNames();
+    const wasLegacy = this.legacyNoProjectNames.delete(serverId);
+    if (wasLegacy) {
+      this.saveLegacyNoProjectNames();
+      if (this.hasProjectNames(serverId)) this.pendingProjectNamesMerge.add(serverId);
+    }
     const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
     if (o.projectNames === undefined) return;
     const remoteNames = strMap(o.projectNames);
     const localNames = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
-    const merged = { ...localNames, ...remoteNames };
+    const merged = wasLegacy ? { ...localNames, ...remoteNames } : { ...remoteNames, ...localNames };
     if (Object.keys(merged).length) {
       this.projectNames = { ...this.projectNames, [serverId]: merged };
       write(K.projectNames, this.projectNames);
@@ -655,6 +675,7 @@ export class SidebarState {
       const nextProjectNames = wasLegacy && hasRemoteProjectNames ? { ...localNames, ...remoteNames } : remoteNames;
       if (wasLegacy && hasRemoteProjectNames && Object.keys(localNames).some((k) => !Object.hasOwn(remoteNames, k))) {
         this.pendingProjectNamesMigration.add(serverId);
+        this.pendingProjectNamesMerge.add(serverId);
       }
       if (Object.keys(nextProjectNames).length) this.projectNames = { ...this.projectNames, [serverId]: nextProjectNames };
       else {
@@ -683,6 +704,7 @@ export class SidebarState {
   forgetServer(serverId: string) {
     if (!serverId) return;
     this.pendingProjectNamesMigration.delete(serverId);
+    this.pendingProjectNamesMerge.delete(serverId);
     if (this.legacyNoProjectNames.delete(serverId)) this.saveLegacyNoProjectNames();
     const prefix = `${serverId}\u0000`;
     const projPrefix = `project\u0000${serverId}\u0000`;

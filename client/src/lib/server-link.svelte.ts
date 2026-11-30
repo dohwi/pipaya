@@ -507,12 +507,13 @@ export class ServerLink {
 					this.armStable(token, () => { stable = true; });
 					if (this.needsFullReady) {
 						// A prior full `sync()` advanced `this.cursor` past missed events but its initial stream open failed;
-						// deliver a full `ready(this, false)` on the first successful reopen so settings/repos pull completely.
+						// refresh non-persisted live state (`catchUp`) AND deliver a full `ready(this, false)` so settings/repos pull completely.
 						this.needsFullReady = false;
 						this.reposGen++;
 						this.reposUnsupported = false;
 						this.reposAsked.clear();
 						this.reposPendingRefresh.clear();
+						void this.catchUp();
 						void this.lookUpRepos(this.listedPaths(), true);
 						void this.refreshModelSettings();
 						void this.refreshClosedSessions();

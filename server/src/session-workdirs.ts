@@ -52,8 +52,8 @@ export class SessionWorkdirs {
 		} catch (e) {
 			throw badRequest((e as Error).message);
 		}
-		const note = movedNote(rec.cwd, from, next, by);
-		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from)}.` };
+		const note = movedNote(rec.cwd, from, next, by, this.deps.allowedMeta);
+		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from, this.deps.allowedMeta)}.` };
 		const record = this.setActiveDir(id, next);
 		if (by === "user") this.pendingNotes.set(id, note);
 		return { record, note };
@@ -83,7 +83,7 @@ export class SessionWorkdirs {
 		const rec = this.deps.getSession(id);
 		const here = workDirOf(rec);
 		const targets = this.list(id);
-		const lines = [`Works in ${placeText(here)}${rec.activeDir ? ` (its own folder is ${rec.cwd})` : " (its own folder)"}.`];
+		const lines = [`Works in ${placeText(here, this.deps.allowedMeta)}${rec.activeDir ? ` (its own folder is ${rec.cwd})` : " (its own folder)"}.`];
 		if (targets.length > 1) lines.push("Working trees of its repository:", ...targets.map((t) => `- ${t.path}${t.branch ? ` (${t.branch})` : ""}${t.home ? " [own]" : ""}${t.current ? " [here]" : ""}`));
 		else if (!targets.length) lines.push("Its folder is not in a git repository: there is nowhere to move.");
 		else lines.push("Its repository has no other worktree yet (git worktree add ../<name> makes one).");
@@ -94,14 +94,14 @@ export class SessionWorkdirs {
 	homeIfGone(id: string): void {
 		const rec = this.deps.store.get(id);
 		if (!rec || !isGone(rec.activeDir)) return;
-		this.pendingNotes.set(id, movedNote(rec.cwd, rec.activeDir, null, "gone"));
+		this.pendingNotes.set(id, movedNote(rec.cwd, rec.activeDir, null, "gone", this.deps.allowedMeta));
 		this.setActiveDir(id, null);
 	}
 
 	/** Returns a stay hint when a tool operated in another working tree of the repo, or null. */
 	stayHintFor(rec: SessionRecord, toolName: string, args: unknown): string | null {
 		try {
-			return stayHint(rec.cwd, workDirOf(rec), touchedDir(toolName, args, workDirOf(rec), this.deps.home));
+			return stayHint(rec.cwd, workDirOf(rec), touchedDir(toolName, args, workDirOf(rec), this.deps.home), this.deps.allowedMeta);
 		} catch {
 			return null; // odd .git layout: no hint
 		}

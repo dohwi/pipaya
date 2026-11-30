@@ -131,4 +131,35 @@ describe("sidebar setting", () => {
 		expect(future.status).toBe(200);
 		expect(Object.keys(future.json.settings)).toEqual(["sidebar"]);
 	});
+
+	test("PUT /client-settings/sidebar with mergeProjectNames unions concurrent legacy migrations without losing either device's names", async () => {
+		// Device A migrates /r1: "Alpha"
+		const rA = await api("PUT", "/client-settings/sidebar", {
+			value: { projects: [{ id: "pA", name: "A", dirs: ["/a", "/b"] }], projectNames: { "/r1": "Alpha" } },
+			mergeProjectNames: true,
+		});
+		expect(rA.status).toBe(200);
+		expect(rA.json.applied).toBe(true);
+
+		// Device B migrates /r2: "Beta" at >= tA -> keeps both Alpha and Beta
+		const rB = await api("PUT", "/client-settings/sidebar", {
+			value: { projects: [{ id: "pB", name: "B", dirs: ["/c", "/d"] }], projectNames: { "/r2": "Beta" } },
+			mergeProjectNames: true,
+		});
+		expect(rB.status).toBe(200);
+		expect(rB.json.applied).toBe(true);
+		expect(rB.json.value.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta" });
+		expect(rB.json.value.projects).toEqual([{ id: "pB", name: "B", dirs: ["/c", "/d"] }]);
+
+		// Device C migrates /r3: "Gamma" with an OLDER timestamp -> keeps B's newer projects AND adds Gamma!
+		const rC = await api("PUT", "/client-settings/sidebar", {
+			value: { projects: [], projectNames: { "/r3": "Gamma", "/r1": "StaleAlpha" } },
+			at: rB.json.updatedAt - 50,
+			mergeProjectNames: true,
+		});
+		expect(rC.status).toBe(200);
+		expect(rC.json.applied).toBe(true);
+		expect(rC.json.value.projects).toEqual([{ id: "pB", name: "B", dirs: ["/c", "/d"] }]);
+		expect(rC.json.value.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta", "/r3": "Gamma" });
+	});
 });

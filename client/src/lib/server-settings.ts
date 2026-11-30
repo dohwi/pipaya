@@ -22,6 +22,12 @@ export interface SyncAdapter {
 	fallback?(value: unknown, err?: unknown): unknown;
 	/** Optional hook called during `pull()` right before pushing a winning local dirty edit over an older `remote` value (e.g. one-time legacy upgrade merge). */
 	beforeDirtyPush?(remoteValue: unknown): void;
+	/** When true, defer `push()` until initial `pull()` has completed so legacy migration merges remote state before any PUT. */
+	deferPush?(): boolean;
+	/** Optional extra options passed on PUT (e.g. atomic `mergeProjectNames` during legacy upgrade migration). */
+	putExtra?(): { mergeProjectNames?: boolean } | undefined;
+	/** Called after a PUT finishes (`applied` true/false) so one-shot migration flags can clear. */
+	onPutSettled?(applied: boolean, serverValue: unknown): void;
 	/** Called only after a `fallback` retry succeeds on the server. */
 	onFallbackAccepted?(): void;
 }
@@ -37,7 +43,14 @@ export interface WrittenSetting extends StoredSetting {
 export interface SyncApi {
 	clientSettings(signal?: AbortSignal, keys?: readonly SyncKey[]): Promise<{ settings: Record<string, StoredSetting> }>;
 	clientSetting(key: string, signal?: AbortSignal): Promise<StoredSetting>;
-	putClientSetting(key: string, value: unknown, at: number, origin: string, signal?: AbortSignal): Promise<WrittenSetting>;
+	putClientSetting(
+		key: string,
+		value: unknown,
+		at: number,
+		origin: string,
+		signal?: AbortSignal,
+		extra?: { mergeProjectNames?: boolean },
+	): Promise<WrittenSetting>;
 }
 
 /** The little bit of `Storage` the engine needs; tests pass a Map-backed one. */
@@ -64,8 +77,8 @@ export interface SyncOptions {
 	storageKey: string;
 	/** This device's id, echoed in events so a device ignores its own writes */
 	origin: string;
-	/** Called after a `pull()` (initial or retried via `reconnect()`) finishes cleanly. */
-	onPulled?: () => void;
+	/** Called after a `pull()` (initial or retried via `reconnect()`) finishes cleanly, with the keys actually synced by that pull. */
+	onPulled?: (syncedKeys: ReadonlySet<SyncKey>) => void;
 	/** Called after any remote value for `key` is applied (`pull`, `onEvent`, `refetchKey`, or rejected PUT) and metadata is saved. */
 	onApplied?: (key: SyncKey) => void;
 	now?: () => number;
@@ -210,8 +223,14 @@ export class ServerSettingsSync {
 			const a = this.adapter(key);
 			const m = this.meta[key];
 			if (this.dead || !a || !m?.dirty) return;
+			// Do not let an early local edit PUT outrun initial pull when this key needs remote state before migration.
+			if (!this.pulled && a.deferPush?.()) return;
 			const value = a.read();
-			if (value === undefined || same(value, this.known[key] === undefined ? undefined : JSON.parse(this.known[key]!))) {
+			const extra = a.putExtra?.();
+			if (
+				!extra?.mergeProjectNames &&
+				(value === undefined || same(value, this.known[key] === undefined ? undefined : JSON.parse(this.known[key]!)))
+			) {
 				// nothing to say (or the server already holds exactly this): the mark can go
 				if (value !== undefined) this.known[key] = JSON.stringify(value);
 				this.tieVerifyAt.delete(key);
@@ -219,6 +238,7 @@ export class ServerSettingsSync {
 				this.save();
 				return;
 			}
+			if (value === undefined) return;
 			const rev = this.revs.get(key) ?? 0;
 			const remoteRev = this.remoteRevs.get(key) ?? 0;
 			let sent = value;
@@ -227,7 +247,7 @@ export class ServerSettingsSync {
 			this.inFlightPuts.set(key, (this.inFlightPuts.get(key) ?? 0) + 1);
 			try {
 				try {
-					res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
+					res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal, extra));
 				} catch (err) {
 					if (this.dead) return;
 					const status = (err as { status?: unknown } | null)?.status;
@@ -251,10 +271,12 @@ export class ServerSettingsSync {
 			// A newer remote event/pull already converged cleanly while this PUT was in flight: never downgrade it.
 			if (remoteMoved && cur && !cur.dirty && cur.at >= res.updatedAt) {
 				this.tieVerifyAt.delete(key);
+				a.onPutSettled?.(res.applied, res.value);
 				return;
 			}
 			if (!res.applied) {
 				this.tieVerifyAt.delete(key);
+				a.onPutSettled?.(false, res.value);
 				if (!remoteMoved || !cur || res.updatedAt >= cur.base) {
 					this.known[key] = JSON.stringify(res.value);
 				}
@@ -275,11 +297,22 @@ export class ServerSettingsSync {
 			}
 			// Mark this key as having advanced so a slow initial `pull()` that started earlier cannot revert this PUT.
 			this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-			if (!remoteMoved) this.known[key] = JSON.stringify(sent);
+			a.onPutSettled?.(true, res.value);
+			const serverMerged = !same(res.value, sent);
+			if (!remoteMoved) this.known[key] = JSON.stringify(res.value);
 			// edited again while the request was in flight: that newer edit has its own push scheduled and keeps the mark
 			if (editedAgain && cur?.dirty) {
+				if (serverMerged && a.beforeDirtyPush) {
+					this.applying = true;
+					try {
+						a.beforeDirtyPush(res.value);
+					} finally {
+						this.applying = false;
+					}
+				}
 				this.meta[key] = { at: cur.at, dirty: true, base: Math.max(cur.base, res.updatedAt) };
 			} else if (!remoteMoved) {
+				if (serverMerged && !same(a.read(), res.value)) this.show(key, res.value);
 				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
 			}
 			this.save();
@@ -346,6 +379,7 @@ export class ServerSettingsSync {
 		const { settings } = await this.within((signal) => this.o.api.clientSettings(signal, keys));
 		if (this.dead) return;
 		this.pulled = true;
+		const syncedKeys = new Set<SyncKey>();
 		const pushes: Promise<void>[] = [];
 		for (const key of keys) {
 			const a = this.adapter(key);
@@ -358,8 +392,9 @@ export class ServerSettingsSync {
 				(this.revs.get(key) ?? 0) !== startRevs.get(key);
 			// A failed SSE GET landed while this pull was in flight: keep `needsRefetch` armed and skip overwriting with the older snapshot.
 			if (concurrentEventFailed) continue;
-			// A slow pull must never revert a newer SSE event OR a local edit/PUT that happened while the GET was in flight.
-			if (concurrentChange && m && (!remote || remote.updatedAt <= m.at)) continue;
+			// A slow pull must never revert a newer SSE event OR a completed PUT that converged cleanly while the GET was in flight.
+			if (concurrentChange && m && !m.dirty && (!remote || remote.updatedAt <= m.at)) continue;
+			syncedKeys.add(key);
 			this.needsRefetch.delete(key);
 			if (remote && (!m || remote.updatedAt >= m.at)) this.known[key] = JSON.stringify(remote.value);
 			if (m?.dirty) {
@@ -370,27 +405,37 @@ export class ServerSettingsSync {
 				} else {
 					// Give adapters a chance to merge server-side fields (e.g. legacy v0.10.9 -> v0.10.10 projectNames)
 					// BEFORE our winning offline dirty edit overwrites the server.
-					if (remote && a.beforeDirtyPush) {
+					if (a.beforeDirtyPush) {
 						this.applying = true;
 						try {
-							a.beforeDirtyPush(remote.value);
+							a.beforeDirtyPush(remote?.value);
 						} finally {
 							this.applying = false;
 						}
 					}
+					clearTimeout(this.timers.get(key));
+					this.timers.delete(key);
 					pushes.push(this.push(key).catch(() => {}));
 				}
 			} else if (remote) {
 				this.applyRemote(key, remote.value, remote.updatedAt);
 			} else if (a.read() !== undefined) {
 				// first contact with this server: what this device already had becomes the server's value
+				if (a.beforeDirtyPush) {
+					this.applying = true;
+					try {
+						a.beforeDirtyPush(undefined);
+					} finally {
+						this.applying = false;
+					}
+				}
 				this.meta[key] = { at: this.now(), dirty: true, base: 0 };
 				this.save();
 				pushes.push(this.push(key).catch(() => {}));
 			}
 		}
 		await Promise.all(pushes);
-		if (!this.dead) this.o.onPulled?.();
+		if (!this.dead) this.o.onPulled?.(syncedKeys);
 	}
 
 	/** On a warm reconnect: complete initial pull if it never succeeded, otherwise refetch any missed SSE keys and flush dirty edits. */

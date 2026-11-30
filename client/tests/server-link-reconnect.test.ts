@@ -718,9 +718,11 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		link.stop();
 	});
 
-	test("when full sync() advances cursor but its first stream open fails, the next reopen() still delivers ready(link, false)", async () => {
+	test("when full sync() advances cursor but its first stream open fails, the next reopen() still delivers ready(link, false) and refreshes terminals via catchUp()", async () => {
 		const readyWarm: boolean[] = [];
+		let subscribeCalls = 0;
 		let streamHandlers: { onOpen?: () => void; onError?: () => void } | null = null;
+		let terminalsList: { id: string; title: string; cwd: string; cols: number; rows: number; createdAt: number; updatedAt: number }[] = [];
 		const link = new ServerLink(
 			{ id: "srv14", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
 			{
@@ -734,7 +736,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			listSessions: async () => ({ sessions: [], nextBefore: null, nextBeforeId: null }),
 			workspace: async () => ({ root: "/w", home: "/h", workdirs: [] }),
 			groups: async () => [],
-			terminals: async () => [],
+			terminals: async () => terminalsList,
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
 			latestEventId: async () => 42,
@@ -746,23 +748,32 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			systemModelSettings: async () => null,
 			repos: async () => ({ repos: {} }),
 			subscribe: (handlers: { onOpen?: () => void; onError?: () => void }) => {
+				subscribeCalls++;
 				streamHandlers = handlers;
 				return () => {};
 			},
 		};
 		(link as any).api = fakeApi;
-		(link as any).retryDelay = 10;
 
 		await link.sync();
-		// First stream open fails BEFORE onOpen fires; scheduleRetry() will call reopen() because loaded === true
+		expect(subscribeCalls).toBe(1);
+		// Set short retryDelay AFTER sync() (sync resets retryDelay to 1000) so the error triggers a real second subscribe()
+		(link as any).retryDelay = 10;
+		// Meanwhile another device opened a terminal whose creation event is not replayed
+		terminalsList = [{ id: "term-new", title: "zsh", cwd: "/w", cols: 80, rows: 24, createdAt: 2, updatedAt: 2 }];
+		// First stream open fails BEFORE onOpen fires; scheduleRetry() calls reopen() because loaded === true
 		streamHandlers?.onError?.();
-		await new Promise((r) => setTimeout(r, 30));
-		// Now the reopen stream opens: it MUST report warm=false because sync() jumped cursor past missed events
+		await new Promise((r) => setTimeout(r, 40));
+		expect(subscribeCalls).toBe(2);
+		// Now the SECOND subscription (reopen) opens: MUST report warm=false AND refresh terminals via catchUp()
 		streamHandlers?.onOpen?.();
+		await new Promise((r) => setTimeout(r, 20));
 		expect(readyWarm).toEqual([false]);
+		expect(link.data.terminals.map((t) => t.id)).toEqual(["term-new"]);
 
 		// A subsequent warm resume after full ready was delivered is warm=true as expected
 		void link.resume(true);
+		expect(subscribeCalls).toBe(3);
 		streamHandlers?.onOpen?.();
 		expect(readyWarm).toEqual([false, true]);
 

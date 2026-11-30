@@ -1811,18 +1811,20 @@ class AppStore {
     this.prunePinnedTabsOn(serverId);
   }
 
-  private onSidebarPulled(serverId: string, sync: ServerSettingsSync, serverVersion?: string) {
+  private onSidebarPulled(serverId: string, sync: ServerSettingsSync, syncedKeys: ReadonlySet<string>, serverVersion?: string) {
     if (this.sidebarSyncs.get(serverId) !== sync) return;
-    // Clear the v0.10.9 legacy flag AFTER initial pull so `applyShared` merges remote edits while preserving local
-    // `projectNames`, then push once to migrate those preserved names onto the upgraded server.
-    const migratedFromApply = this.sidebar.consumeProjectNamesMigration(serverId);
-    const clearedLegacy =
-      !!serverVersion &&
-      (compareVersions(serverVersion, "0.10.10") ?? -1) >= 0 &&
-      this.sidebar.clearLegacyNoProjectNames(serverId) &&
-      this.sidebar.hasProjectNames(serverId);
-    if (migratedFromApply || clearedLegacy) {
-      sync.changed("sidebar");
+    // Never mark legacy migration complete if `pull()` had to skip `"sidebar"` (e.g. concurrent failed SSE GET):
+    // wait until `refetchKey` actually reads remote state and triggers `onSidebarApplied`.
+    if (syncedKeys.has("sidebar")) {
+      const migratedFromApply = this.sidebar.consumeProjectNamesMigration(serverId);
+      const clearedLegacy =
+        !!serverVersion &&
+        (compareVersions(serverVersion, "0.10.10") ?? -1) >= 0 &&
+        this.sidebar.clearLegacyNoProjectNames(serverId) &&
+        this.sidebar.hasProjectNames(serverId);
+      if (migratedFromApply || clearedLegacy) {
+        sync.changed("sidebar");
+      }
     }
     this.prunePinnedTabsOn(serverId);
   }
@@ -1837,7 +1839,7 @@ class AppStore {
       origin: notifications.id,
       storage: localStorage,
       storageKey: key,
-      onPulled: () => this.onSidebarPulled(serverId, sync, serverVersion),
+      onPulled: (syncedKeys) => this.onSidebarPulled(serverId, sync, syncedKeys, serverVersion),
       onApplied: (k) => {
         if (k === "sidebar") this.onSidebarApplied(serverId, sync);
       },
@@ -1845,9 +1847,14 @@ class AppStore {
         sidebar: {
           read: () => this.sidebar.shared(serverId),
           apply: (v) => this.sidebar.applyShared(serverId, v),
+          deferPush: supportsProjectNames ? () => this.sidebar.isLegacyNoProjectNames(serverId) : undefined,
           beforeDirtyPush: supportsProjectNames
             ? (remoteValue) => this.sidebar.mergeLegacyProjectNamesBeforePush(serverId, remoteValue)
             : undefined,
+          putExtra: supportsProjectNames
+            ? () => (this.sidebar.wantsProjectNamesMerge(serverId) ? { mergeProjectNames: true } : undefined)
+            : undefined,
+          onPutSettled: supportsProjectNames ? () => this.sidebar.clearProjectNamesMerge(serverId) : undefined,
           fallback: (v, err) => this.sidebar.fallbackShared(serverId, v, err),
           onFallbackAccepted: () => this.sidebar.markLegacyNoProjectNames(serverId),
         },
