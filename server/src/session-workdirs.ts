@@ -11,6 +11,8 @@ export interface SessionWorkdirsDeps {
 	getSession: (id: string) => SessionRecord;
 	isRunning: (id: string) => boolean;
 	allowedDir: (dir: string) => boolean;
+	/** Optional confinement boundary for git metadata reads (allows canonical target of a symlinked workspace too). */
+	allowedMeta?: (path: string) => boolean;
 	home: string;
 }
 
@@ -46,7 +48,7 @@ export class SessionWorkdirs {
 		const from = workDirOf(rec);
 		let next: string | null;
 		try {
-			next = target === null ? null : resolveMove(rec.cwd, isAbsolute(target) ? resolve(target) : resolve(from, target), this.deps.allowedDir);
+			next = target === null ? null : resolveMove(rec.cwd, isAbsolute(target) ? resolve(target) : resolve(from, target), this.deps.allowedDir, this.deps.allowedMeta);
 		} catch (e) {
 			throw badRequest((e as Error).message);
 		}
@@ -72,8 +74,8 @@ export class SessionWorkdirs {
 	/** The working trees the session may move to, its own first, with the one it works in now marked. */
 	list(id: string): { path: string; branch: string | null; home: boolean; current: boolean }[] {
 		const rec = this.deps.getSession(id);
-		const here = resolve(rec.activeDir ?? repoOf(rec.cwd)?.top ?? rec.cwd);
-		return workTargets(rec.cwd, this.deps.allowedDir).map((t) => ({ ...t, current: resolve(t.path) === here }));
+		const here = resolve(rec.activeDir ?? repoOf(rec.cwd, undefined, this.deps.allowedMeta)?.top ?? rec.cwd);
+		return workTargets(rec.cwd, this.deps.allowedDir, this.deps.allowedMeta).map((t) => ({ ...t, current: resolve(t.path) === here }));
 	}
 
 	/** What the `workdir` tool shows: where the session works and where it can go. */

@@ -608,6 +608,26 @@ export class SidebarState {
     return Object.keys(this.projectNames[serverId] ?? {}).length > 0;
   }
 
+  /**
+   * Called before a dirty offline edit pushes onto an upgraded (>= v0.10.10) server while this device is still flagged
+   * as legacy: clears the legacy flag and merges any remote `projectNames` already uploaded by another device with our
+   * local-only names so the dirty PUT never wipes remote names or omits local ones.
+   */
+  mergeLegacyProjectNamesBeforePush(serverId: string, remoteValue: unknown): void {
+    if (!this.legacyNoProjectNames.has(serverId)) return;
+    this.legacyNoProjectNames.delete(serverId);
+    this.saveLegacyNoProjectNames();
+    const o = (remoteValue && typeof remoteValue === "object" ? remoteValue : {}) as Record<string, unknown>;
+    if (o.projectNames === undefined) return;
+    const remoteNames = strMap(o.projectNames);
+    const localNames = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
+    const merged = { ...localNames, ...remoteNames };
+    if (Object.keys(merged).length) {
+      this.projectNames = { ...this.projectNames, [serverId]: merged };
+      write(K.projectNames, this.projectNames);
+    }
+  }
+
   /** Consume and return whether `applyShared` preserved local-only legacy `projectNames` that should be pushed once. */
   consumeProjectNamesMigration(serverId: string): boolean {
     return this.pendingProjectNamesMigration.delete(serverId);

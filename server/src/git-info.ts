@@ -102,11 +102,14 @@ function readCoreConfig(configPath: string, key: string, allowed?: (p: string) =
 	let inCore = false;
 	let value: string | undefined;
 	for (const line of text.split(/\r?\n/)) {
-		const trimmed = line.trim();
+		let trimmed = line.trim();
 		if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
 		if (trimmed.startsWith("[")) {
-			inCore = /^\[core\](?:\s*[#;].*)?$/i.test(trimmed);
-			continue;
+			const m = /^\[core\](.*)$/i.exec(trimmed);
+			inCore = !!m;
+			if (!m) continue;
+			trimmed = m[1]!.trim();
+			if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
 		}
 		if (!inCore) continue;
 		const eq = trimmed.indexOf("=");
@@ -210,22 +213,22 @@ export function repoOf(cwd: string, home = homedir(), allowed?: (path: string) =
 				const cfgPath = join(shared, "config");
 				const bareFlag = parseGitBool(readCoreConfig(cfgPath, "bare", allowed));
 				const wtRel = readCoreConfig(cfgPath, "worktree", allowed);
+				let verifiedWorktree: string | null = null;
 				if (wtRel !== undefined) {
 					// A submodule (`.git/modules/<name>`) or explicit worktree config names its main working tree in
-					// `[core] worktree`; verify the back-pointer so a spoofed/stale config cannot hijack another repo.
+					// `[core] worktree`; verify the back-pointer (`.git` file or `.git` directory) so a spoofed/stale config
+					// cannot hijack another repo.
 					const wtPath = isAbsolute(wtRel) ? resolve(wtRel) : resolve(shared, wtRel);
 					if (allowed && !allowed(wtPath)) return null;
 					const backDot = join(wtPath, ".git");
-					const backGit =
-						existsSync(wtPath) && statSync(wtPath).isDirectory() && existsSync(backDot) && statSync(backDot).isFile()
-							? gitDirFromFile(backDot, allowed)
-							: null;
-					if (backGit && real(backGit) === real(shared)) {
-						root = wtPath;
-					} else {
-						root = shared;
-						isBare = true;
+					if (existsSync(wtPath) && statSync(wtPath).isDirectory() && existsSync(backDot) && (!allowed || allowed(backDot))) {
+						const backSt = statSync(backDot);
+						const backGit = backSt.isFile() ? gitDirFromFile(backDot, allowed) : backSt.isDirectory() ? backDot : null;
+						if (backGit && real(backGit) === real(shared)) verifiedWorktree = wtPath;
 					}
+				}
+				if (verifiedWorktree) {
+					root = verifiedWorktree;
 				} else if (basename(shared) === ".git" && !bareFlag) {
 					root = dirname(shared);
 				} else {
@@ -248,29 +251,39 @@ export function repoOf(cwd: string, home = homedir(), allowed?: (path: string) =
  * The working trees of the repository whose main working tree is `root`: the main checkout first, then each worktree
  * still on disk (`.git/worktrees/<name>/gitdir` names its `.git` file), with the branch checked out in each.
  */
-export function worktreesOf(root: string): { path: string; branch: string | null }[] {
+export function worktreesOf(root: string, allowed?: (path: string) => boolean): { path: string; branch: string | null }[] {
 	const out: { path: string; branch: string | null }[] = [];
 	try {
+		if (allowed && !allowed(root)) return out;
 		const dotGit = join(root, ".git");
 		let wtDir: string;
 		if (existsSync(dotGit)) {
-			const mainGit = statSync(dotGit).isFile() ? gitDirFromFile(dotGit) : dotGit;
-			if (!mainGit) return out;
-			out.push({ path: root, branch: headBranch(mainGit) });
+			if (allowed && !allowed(dotGit)) return out;
+			const mainGit = statSync(dotGit).isFile() ? gitDirFromFile(dotGit, allowed) : dotGit;
+			if (!mainGit || (allowed && !allowed(mainGit))) return out;
+			const mainHead = headBranchResult(mainGit, allowed);
+			if (mainHead.ok) out.push({ path: root, branch: mainHead.branch });
 			wtDir = join(mainGit, "worktrees");
 		} else if (existsSync(join(root, "HEAD"))) {
+			if (allowed && !allowed(join(root, "HEAD"))) return out;
 			// Bare repository: has no working tree of its own, only linked worktrees under `worktrees/`.
 			wtDir = join(root, "worktrees");
 		} else {
 			return out;
 		}
-		if (!existsSync(wtDir)) return out;
+		if (!existsSync(wtDir) || (allowed && !allowed(wtDir))) return out;
 		for (const name of readdirSync(wtDir).sort()) {
 			try {
-				const gitFile = readSmallText(join(wtDir, name, "gitdir"), 4096)?.trim();
+				const entryDir = join(wtDir, name);
+				if (allowed && !allowed(entryDir)) continue;
+				const gitFile = readSmallText(join(entryDir, "gitdir"), 4096, allowed)?.trim();
 				if (!gitFile) continue;
-				const path = dirname(isAbsolute(gitFile) ? gitFile : resolve(wtDir, name, gitFile));
-				if (existsSync(join(path, ".git"))) out.push({ path, branch: headBranch(join(wtDir, name)) });
+				const path = dirname(isAbsolute(gitFile) ? gitFile : resolve(entryDir, gitFile));
+				if (allowed && !allowed(path)) continue;
+				if (existsSync(join(path, ".git"))) {
+					const wtHead = headBranchResult(entryDir, allowed);
+					if (wtHead.ok) out.push({ path, branch: wtHead.branch });
+				}
 			} catch { /* a half-made or pruned entry: skip it */ }
 		}
 	} catch { /* unreadable: what was read so far */ }

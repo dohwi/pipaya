@@ -188,6 +188,8 @@ export class ServerLink {
 		});
 	}
 
+	/** True once `sync()` moved `this.cursor` ahead and no stream `onOpen` has yet delivered `ready(this, false)` for that snapshot. */
+	private needsFullReady = false;
 	/** Set once the server said it cannot tell repositories apart (an older build): reset on full reconnect so upgrades recover. */
 	private reposUnsupported = false;
 	/** Incremented on each full reconnect/stop so stale responses from an earlier generation cannot clobber capability flags. */
@@ -503,6 +505,20 @@ export class ServerLink {
 					this.net = "online";
 					this.netError = "";
 					this.armStable(token, () => { stable = true; });
+					if (this.needsFullReady) {
+						// A prior full `sync()` advanced `this.cursor` past missed events but its initial stream open failed;
+						// deliver a full `ready(this, false)` on the first successful reopen so settings/repos pull completely.
+						this.needsFullReady = false;
+						this.reposGen++;
+						this.reposUnsupported = false;
+						this.reposAsked.clear();
+						this.reposPendingRefresh.clear();
+						void this.lookUpRepos(this.listedPaths(), true);
+						void this.refreshModelSettings();
+						void this.refreshClosedSessions();
+						this.hooks.ready(this, false);
+						return;
+					}
 					void this.catchUp();
 					this.hooks.ready(this, true);
 				},
@@ -638,6 +654,7 @@ export class ServerLink {
 			// Where a reopened stream resumes from: the newest event id the server has, so a wake does not replay the
 			// whole history (it did: 1.7s of re-rendering in one frame).
 			this.cursor = cursor;
+			this.needsFullReady = true;
 
 			let opened = false;
 			let stable = false;
@@ -661,6 +678,7 @@ export class ServerLink {
 						}
 						this.armStable(token, () => { stable = true; });
 						if (first) {
+							this.needsFullReady = false;
 							// Re-probe `/fs/repos` after a full reconnect so an upgraded server recovers automatically.
 							this.reposGen++;
 							this.reposUnsupported = false;

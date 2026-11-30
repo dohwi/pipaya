@@ -717,4 +717,55 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 
 		link.stop();
 	});
+
+	test("when full sync() advances cursor but its first stream open fails, the next reopen() still delivers ready(link, false)", async () => {
+		const readyWarm: boolean[] = [];
+		let streamHandlers: { onOpen?: () => void; onError?: () => void } | null = null;
+		const link = new ServerLink(
+			{ id: "srv14", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
+			{
+				event: () => {},
+				ready: (_l, warm) => { readyWarm.push(warm); },
+			},
+		);
+		const fakeApi: any = {
+			scoped: () => fakeApi,
+			health: async () => ({ ok: true, version: "0.10.10", protocol: 1, minClientProtocol: 1 }),
+			listSessions: async () => ({ sessions: [], nextBefore: null, nextBeforeId: null }),
+			workspace: async () => ({ root: "/w", home: "/h", workdirs: [] }),
+			groups: async () => [],
+			terminals: async () => [],
+			terminalSupport: async () => null,
+			activity: async () => ({ sessions: [], unread: [] }),
+			latestEventId: async () => 42,
+			models: async () => [],
+			providers: async () => [],
+			tools: async () => ({ tools: [], defaults: [] }),
+			configuration: async () => null,
+			compactionSettings: async () => null,
+			systemModelSettings: async () => null,
+			repos: async () => ({ repos: {} }),
+			subscribe: (handlers: { onOpen?: () => void; onError?: () => void }) => {
+				streamHandlers = handlers;
+				return () => {};
+			},
+		};
+		(link as any).api = fakeApi;
+		(link as any).retryDelay = 10;
+
+		await link.sync();
+		// First stream open fails BEFORE onOpen fires; scheduleRetry() will call reopen() because loaded === true
+		streamHandlers?.onError?.();
+		await new Promise((r) => setTimeout(r, 30));
+		// Now the reopen stream opens: it MUST report warm=false because sync() jumped cursor past missed events
+		streamHandlers?.onOpen?.();
+		expect(readyWarm).toEqual([false]);
+
+		// A subsequent warm resume after full ready was delivered is warm=true as expected
+		void link.resume(true);
+		streamHandlers?.onOpen?.();
+		expect(readyWarm).toEqual([false, true]);
+
+		link.stop();
+	});
 });

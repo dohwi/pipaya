@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import Type from "typebox";
 import { badRequest } from "../errors.ts";
 import { repoOf } from "../git-info.ts";
@@ -310,10 +310,18 @@ export function registerFsRoutes(server: FastifyInstance, defaultWorkdir: () => 
 			const allowed = confinedTo
 				? (path: string) => isInside(confinedTo, path) || (confinedReal !== undefined && isInside(confinedReal, path))
 				: undefined;
+			// When `--workspace` itself is a symlink (e.g. `/sym -> /real`), project `root` back into the lexical workspace
+			// prefix so clients can pass `root` to `/fs/repos` and `/sessions` without failing lexical `inBounds`.
+			const toWorkspaceRoot = (root: string): string => {
+				if (!confinedTo || !confinedReal || isInside(confinedTo, root) || !isInside(confinedReal, root)) return root;
+				const rel = relative(confinedReal, root);
+				const mapped = rel ? join(resolve(confinedTo), rel) : resolve(confinedTo);
+				return isInside(confinedTo, mapped) ? mapped : root;
+			};
 			for (const p of new Set(req.body.paths)) {
 				if (!isAbsolute(p) || !inBounds(resolve(p))) { repos[p] = null; continue; }
 				const r = repoOf(p, undefined, allowed);
-				repos[p] = r && (!allowed || allowed(r.root)) ? r : null;
+				repos[p] = r && (!allowed || allowed(r.root)) ? { ...r, root: toWorkspaceRoot(r.root) } : null;
 			}
 			return { repos };
 		},

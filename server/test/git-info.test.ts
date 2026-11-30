@@ -142,6 +142,22 @@ describe("repoOf", () => {
 		if (mk.exitCode !== 0 || !existsSync(headPath)) return;
 		expect(repoOf(fifoRepo, "/nowhere")).toBeNull();
 	});
+	test("a normal .git-directory repository with core.worktree configured still groups its linked worktree with main (non-bare)", () => {
+		const norm = join(dir, "norm-wt-cfg");
+		const normWt = join(dir, "norm-wt-cfg-linked");
+		mkdirSync(join(norm, ".git/worktrees/w1"), { recursive: true });
+		mkdirSync(normWt, { recursive: true });
+		writeFileSync(join(norm, ".git/HEAD"), "ref: refs/heads/main\n");
+		writeFileSync(join(norm, ".git/config"), `[core] worktree = ${norm}\n`);
+		writeFileSync(join(norm, ".git/worktrees/w1/HEAD"), "ref: refs/heads/feat\n");
+		writeFileSync(join(norm, ".git/worktrees/w1/commondir"), "../..\n");
+		writeFileSync(join(normWt, ".git"), `gitdir: ${join(norm, ".git/worktrees/w1")}\n`);
+		expect(repoOf(norm, "/nowhere")).toEqual({ root: norm, top: norm, branch: "main", main: true });
+		expect(repoOf(normWt, "/nowhere")).toEqual({ root: norm, top: normWt, branch: "feat", main: false });
+	});
+	test("worktreesOf respects allowed confinement and skips out-of-bounds worktrees", () => {
+		expect(worktreesOf(main, (p) => p === main || p.startsWith(`${main}/`))).toEqual([{ path: main, branch: "main" }]);
+	});
 	test("worktreesOf enumerates linked worktrees of a bare repo without listing the bare gitdir itself, and repoOf marks it bare", () => {
 		const bare = join(dir, "bare.git");
 		const bareWt = join(dir, "bare-wt");
@@ -192,8 +208,18 @@ describe("POST /fs/repos", () => {
 				payload: { paths: [viaSymMain, viaSymWt] },
 			});
 			expect(r.statusCode).toBe(200);
-			expect(r.json().repos[viaSymMain]).toEqual({ root: main, top: viaSymMain, branch: "main", main: true });
-			expect(r.json().repos[viaSymWt]).toEqual({ root: main, top: viaSymWt, branch: "feat/x", main: false });
+			// Projected into the lexical workspace prefix so clients can reuse `root` in `/fs/repos` and `/sessions`
+			expect(r.json().repos[viaSymMain]).toEqual({ root: viaSymMain, top: viaSymMain, branch: "main", main: true });
+			expect(r.json().repos[viaSymWt]).toEqual({ root: viaSymMain, top: viaSymWt, branch: "feat/x", main: false });
+			// Passing the returned `root` back into `/fs/repos` succeeds inside lexical confinement (fixes promoted worktree inheritance)
+			const rRoot = await confined.server.inject({
+				method: "POST",
+				url: "/fs/repos",
+				headers: { authorization: `Bearer ${TOKEN}` },
+				payload: { paths: [r.json().repos[viaSymWt].root] },
+			});
+			expect(rRoot.statusCode).toBe(200);
+			expect(rRoot.json().repos[viaSymMain]).toEqual({ root: viaSymMain, top: viaSymMain, branch: "main", main: true });
 		} finally {
 			await confined.close();
 		}

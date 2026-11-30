@@ -138,11 +138,15 @@ export interface WorkTarget {
 }
 
 /** The working trees a session made in `cwd` may move to (its repository's main checkout and worktrees), home first. */
-export function workTargets(cwd: string, allowed: (dir: string) => boolean = () => true): WorkTarget[] {
-	const own = repoOf(cwd);
+export function workTargets(
+	cwd: string,
+	allowed: (dir: string) => boolean = () => true,
+	metaAllowed?: (path: string) => boolean,
+): WorkTarget[] {
+	const own = repoOf(cwd, undefined, metaAllowed);
 	if (!own) return [];
 	const ownRealTop = real(own.top);
-	return worktreesOf(own.root)
+	return worktreesOf(own.root, metaAllowed)
 		.map((w) => {
 			const home = real(w.path) === ownRealTop;
 			return { path: home ? own.top : w.path, branch: w.branch, home };
@@ -155,13 +159,19 @@ export function workTargets(cwd: string, allowed: (dir: string) => boolean = () 
  * Checks a move of a session made in `cwd` to `target` and says what `activeDir` becomes: null for its own working tree,
  * else the top of the other one. Throws a message fit for the agent or the user when the move is not allowed.
  */
-export function resolveMove(cwd: string, target: string, allowed: (dir: string) => boolean = () => true): string | null {
-	const own = repoOf(cwd);
+export function resolveMove(
+	cwd: string,
+	target: string,
+	allowed: (dir: string) => boolean = () => true,
+	metaAllowed?: (path: string) => boolean,
+): string | null {
+	const own = repoOf(cwd, undefined, metaAllowed);
 	if (!own) throw new Error(`this session's folder ${cwd} is not in a git repository, so it has no other working tree to move to`);
 	if (!isDir(target)) throw new Error(`${target} is not a folder`);
-	const there = repoOf(target);
+	if (!allowed(target)) throw new Error(`${target} is outside the workspace this server may use`);
+	const there = repoOf(target, undefined, metaAllowed);
 	if (!there || real(there.root) !== real(own.root)) {
-		const list = workTargets(cwd, allowed).map((w) => `${w.path}${w.branch ? ` (${w.branch})` : ""}`).join(", ");
+		const list = workTargets(cwd, allowed, metaAllowed).map((w) => `${w.path}${w.branch ? ` (${w.branch})` : ""}`).join(", ");
 		throw new Error(`${target} is not a working tree of this session's repository (${own.root}). Move to one of: ${list || "none"}. To work outside it, use absolute paths or a new session (peer create with cwd).`);
 	}
 	if (real(there.top) === real(own.top)) return null;

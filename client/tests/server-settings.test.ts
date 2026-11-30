@@ -577,6 +577,133 @@ describe("server settings sync", () => {
 		expect(local).toEqual(["B-100"]);
 	});
 
+	test("slow SSE GET reading pre-PUT value at same ms never reverts a successful local PUT, and failed SSE during pull keeps needsRefetch armed", async () => {
+		const s = fakeServer();
+		s.data.set("favModels", { value: ["Y"], updatedAt: 100 });
+		const clock = { t: 100 };
+		let appliedCount = 0;
+		const bag = new Map<string, string>();
+		let local: unknown = ["init"];
+		const sync = new ServerSettingsSync({
+			api: s.api,
+			origin: "A",
+			storage: { getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v) },
+			storageKey: "meta:slowget",
+			now: () => clock.t,
+			debounceMs: 5,
+			onApplied: () => { appliedCount++; },
+			adapters: { favModels: { read: () => local, apply: (v) => { local = v; } } },
+		});
+		await sync.pull();
+		expect(local).toEqual(["Y"]);
+
+		// Delay B's SSE GET response after it already read Y@100
+		const getGate = Promise.withResolvers<void>();
+		const origGet = s.api.clientSetting;
+		let delayOnce = true;
+		s.api.clientSetting = async (key, signal) => {
+			const snap = await origGet(key, signal);
+			if (delayOnce) {
+				delayOnce = false;
+				await getGate.promise;
+			}
+			return snap;
+		};
+		const ev = sync.onEvent({ key: "favModels", updatedAt: 100, origin: "B" });
+		// While GET(Y@100) is delayed, A writes X@100 and succeeds cleanly
+		local = ["X"];
+		sync.changed("favModels");
+		await tick(40);
+		expect(s.data.get("favModels")).toEqual({ value: ["X"], updatedAt: 100 });
+
+		// Now stale GET(Y@100) arrives: must re-fetch and keep authoritative X@100 (NOT revert to Y!)
+		getGate.resolve();
+		await ev;
+		await tick(30);
+		expect(local).toEqual(["X"]);
+
+		// Now test failed SSE during slow pull keeping needsRefetch armed + onApplied firing on warm reconnect refetch
+		const s2 = fakeServer();
+		s2.data.set("favModels", { value: ["old-10"], updatedAt: 10 });
+		const pullGate = Promise.withResolvers<void>();
+		const origList2 = s2.api.clientSettings;
+		const origGet2 = s2.api.clientSetting;
+		s2.api.clientSettings = async (signal, keys) => {
+			const snap = await origList2(signal, keys);
+			await pullGate.promise;
+			return snap;
+		};
+		let failGet = true;
+		s2.api.clientSetting = async (key, signal) => {
+			if (failGet) throw new Error("net");
+			return origGet2(key, signal);
+		};
+		let local2: unknown;
+		let applied2 = 0;
+		const bag2 = new Map<string, string>();
+		const sync2 = new ServerSettingsSync({
+			api: s2.api,
+			origin: "A",
+			storage: { getItem: (k) => bag2.get(k) ?? null, setItem: (k, v) => void bag2.set(k, v) },
+			storageKey: "meta:pullfail",
+			now: () => 50,
+			debounceMs: 5,
+			onApplied: () => { applied2++; },
+			adapters: { favModels: { read: () => local2, apply: (v) => { local2 = v; } } },
+		});
+		const pulling2 = sync2.pull();
+		s2.data.set("favModels", { value: ["new-20"], updatedAt: 20 });
+		await sync2.onEvent({ key: "favModels", updatedAt: 20, origin: "B" }); // GET fails -> sets needsRefetch
+		pullGate.resolve();
+		await pulling2;
+		// Pull must NOT have overwritten with old-10 or cleared needsRefetch
+		expect(local2).toBeUndefined();
+		failGet = false;
+		await sync2.reconnect();
+		expect(local2).toEqual(["new-20"]);
+		expect(applied2).toBe(1);
+		expect(appliedCount).toBeGreaterThanOrEqual(1);
+	});
+
+	test("beforeDirtyPush merges legacy remote projectNames before a winning dirty offline edit overwrites the server", async () => {
+		const s = fakeServer();
+		s.data.set("sidebar", { value: { projects: [], projectNames: { "/r1": "Alpha" } }, updatedAt: 100 });
+		const bag = new Map<string, string>();
+		bag.set("meta:legacy-dirty", JSON.stringify({ sidebar: { at: 200, dirty: true, base: 50 } }));
+		let legacy = true;
+		const localNames: Record<string, string> = { "/r2": "Beta" };
+		const sync = new ServerSettingsSync({
+			api: s.api,
+			origin: "B",
+			storage: { getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v) },
+			storageKey: "meta:legacy-dirty",
+			now: () => 250,
+			debounceMs: 5,
+			adapters: {
+				sidebar: {
+					read: () => ({
+						projects: [{ id: "p1", name: "Offline", dirs: ["/a", "/b"] }],
+						...(legacy ? {} : { projectNames: { ...localNames } }),
+					}),
+					apply: () => {},
+					beforeDirtyPush: (remote) => {
+						legacy = false;
+						const r = (remote as { projectNames?: Record<string, string> }).projectNames ?? {};
+						Object.assign(localNames, r);
+					},
+				},
+			},
+		});
+		await sync.pull();
+		expect(s.data.get("sidebar")).toEqual({
+			value: {
+				projects: [{ id: "p1", name: "Offline", dirs: ["/a", "/b"] }],
+				projectNames: { "/r2": "Beta", "/r1": "Alpha" },
+			},
+			updatedAt: 200,
+		});
+	});
+
 	test("a slow initial pull does not overwrite a newer SSE onEvent that arrived while pull was in flight", async () => {
 		const s = fakeServer();
 		s.data.set("favModels", { value: ["v10"], updatedAt: 10 });

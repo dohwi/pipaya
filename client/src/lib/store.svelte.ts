@@ -1540,12 +1540,7 @@ class AppStore {
     else if (e.type === "client_settings_updated") {
       const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
       if (data.key === "sidebar") {
-        const sync = this.sidebarSyncs.get(link.id);
-        void sync?.onEvent(data).then(() => {
-          if (this.sidebarSyncs.get(link.id) !== sync) return;
-          if (this.sidebar.consumeProjectNamesMigration(link.id)) sync.changed("sidebar");
-          this.prunePinnedTabsOn(link.id);
-        });
+        void this.sidebarSyncs.get(link.id)?.onEvent(data).catch(() => {});
       }
     }
     if (link.id === this.serverId) return this.handle(e);
@@ -1808,6 +1803,14 @@ class AppStore {
     return `pipaya.sidebar-sync.${serverId}`;
   }
 
+  private onSidebarApplied(serverId: string, sync: ServerSettingsSync) {
+    if (this.sidebarSyncs.get(serverId) !== sync) return;
+    if (this.sidebar.consumeProjectNamesMigration(serverId)) {
+      sync.changed("sidebar");
+    }
+    this.prunePinnedTabsOn(serverId);
+  }
+
   private onSidebarPulled(serverId: string, sync: ServerSettingsSync, serverVersion?: string) {
     if (this.sidebarSyncs.get(serverId) !== sync) return;
     // Clear the v0.10.9 legacy flag AFTER initial pull so `applyShared` merges remote edits while preserving local
@@ -1828,16 +1831,23 @@ class AppStore {
     this.sidebarSyncs.get(serverId)?.dispose();
     const key = this.sidebarSyncKey(serverId);
     seedSyncKey(localStorage, `pipaya.settings-sync.${serverId}`, key, "sidebar");
+    const supportsProjectNames = !!serverVersion && (compareVersions(serverVersion, "0.10.10") ?? -1) >= 0;
     const sync = new ServerSettingsSync({
       api,
       origin: notifications.id,
       storage: localStorage,
       storageKey: key,
       onPulled: () => this.onSidebarPulled(serverId, sync, serverVersion),
+      onApplied: (k) => {
+        if (k === "sidebar") this.onSidebarApplied(serverId, sync);
+      },
       adapters: {
         sidebar: {
           read: () => this.sidebar.shared(serverId),
           apply: (v) => this.sidebar.applyShared(serverId, v),
+          beforeDirtyPush: supportsProjectNames
+            ? (remoteValue) => this.sidebar.mergeLegacyProjectNamesBeforePush(serverId, remoteValue)
+            : undefined,
           fallback: (v, err) => this.sidebar.fallbackShared(serverId, v, err),
           onFallbackAccepted: () => this.sidebar.markLegacyNoProjectNames(serverId),
         },

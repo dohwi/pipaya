@@ -20,6 +20,8 @@ export interface SyncAdapter {
 	apply(value: unknown): void;
 	/** Optional fallback payload when an older server rejects a newer schema field with 400. */
 	fallback?(value: unknown, err?: unknown): unknown;
+	/** Optional hook called during `pull()` right before pushing a winning local dirty edit over an older `remote` value (e.g. one-time legacy upgrade merge). */
+	beforeDirtyPush?(remoteValue: unknown): void;
 	/** Called only after a `fallback` retry succeeds on the server. */
 	onFallbackAccepted?(): void;
 }
@@ -64,6 +66,8 @@ export interface SyncOptions {
 	origin: string;
 	/** Called after a `pull()` (initial or retried via `reconnect()`) finishes cleanly. */
 	onPulled?: () => void;
+	/** Called after any remote value for `key` is applied (`pull`, `onEvent`, `refetchKey`, or rejected PUT) and metadata is saved. */
+	onApplied?: (key: SyncKey) => void;
 	now?: () => number;
 	debounceMs?: number;
 	/** How long a single request may take before it counts as failed */
@@ -81,8 +85,11 @@ export class ServerSettingsSync {
 	private eventChains = new Map<SyncKey, Promise<void>>();
 	private revs = new Map<SyncKey, number>();
 	private remoteRevs = new Map<SyncKey, number>();
+	private writeRevs = new Map<SyncKey, number>();
+	private refetchSeq = new Map<SyncKey, number>();
+	private inFlightPuts = new Map<SyncKey, number>();
 	private needsRefetch = new Set<SyncKey>();
-	private tieVerify = new Set<SyncKey>();
+	private tieVerifyAt = new Map<SyncKey, number>();
 	private pulled = false;
 	private applying = false;
 	private dead = false;
@@ -184,6 +191,19 @@ export class ServerSettingsSync {
 		);
 	}
 
+	/** Commit a winning remote value and notify `onApplied` after metadata is clean so follow-up migrations can mark dirty safely. */
+	private applyRemote(key: SyncKey, value: unknown, updatedAt: number): void {
+		const a = this.adapter(key);
+		if (!a) return;
+		this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
+		this.known[key] = JSON.stringify(value);
+		const changed = !same(a.read(), value);
+		if (changed) this.show(key, value);
+		this.meta[key] = { at: updatedAt, dirty: false, base: updatedAt };
+		this.save();
+		if (changed) this.o.onApplied?.(key);
+	}
+
 	/** Upload `key` now if it is marked as changed. Failures leave it marked; they are retried by `pull()`. */
 	push(key: SyncKey): Promise<void> {
 		return this.serial(key, async () => {
@@ -194,6 +214,7 @@ export class ServerSettingsSync {
 			if (value === undefined || same(value, this.known[key] === undefined ? undefined : JSON.parse(this.known[key]!))) {
 				// nothing to say (or the server already holds exactly this): the mark can go
 				if (value !== undefined) this.known[key] = JSON.stringify(value);
+				this.tieVerifyAt.delete(key);
 				this.meta[key] = { at: m.base, dirty: false, base: m.base };
 				this.save();
 				return;
@@ -203,29 +224,37 @@ export class ServerSettingsSync {
 			let sent = value;
 			let res: WrittenSetting;
 			let usedFallback = false;
+			this.inFlightPuts.set(key, (this.inFlightPuts.get(key) ?? 0) + 1);
 			try {
-				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
-			} catch (err) {
-				if (this.dead) return;
-				const status = (err as { status?: unknown } | null)?.status;
-				const alt = status === 400 ? a.fallback?.(value, err) : undefined;
-				if (alt === undefined || same(alt, value)) throw err;
-				sent = alt;
-				res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
-				usedFallback = true;
+				try {
+					res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
+				} catch (err) {
+					if (this.dead) return;
+					const status = (err as { status?: unknown } | null)?.status;
+					const alt = status === 400 ? a.fallback?.(value, err) : undefined;
+					if (alt === undefined || same(alt, value)) throw err;
+					sent = alt;
+					res = await this.within((signal) => this.o.api.putClientSetting(key, sent, m.at, this.o.origin, signal));
+					usedFallback = true;
+				}
+			} finally {
+				const n = (this.inFlightPuts.get(key) ?? 1) - 1;
+				if (n <= 0) this.inFlightPuts.delete(key);
+				else this.inFlightPuts.set(key, n);
 			}
 			if (this.dead) return;
 			if (usedFallback) a.onFallbackAccepted?.();
+			this.writeRevs.set(key, (this.writeRevs.get(key) ?? 0) + 1);
 			const cur = this.meta[key];
 			const remoteMoved = (this.remoteRevs.get(key) ?? 0) !== remoteRev;
 			const editedAgain = (this.revs.get(key) ?? 0) !== rev;
 			// A newer remote event/pull already converged cleanly while this PUT was in flight: never downgrade it.
 			if (remoteMoved && cur && !cur.dirty && cur.at >= res.updatedAt) {
-				this.tieVerify.delete(key);
+				this.tieVerifyAt.delete(key);
 				return;
 			}
 			if (!res.applied) {
-				this.tieVerify.delete(key);
+				this.tieVerifyAt.delete(key);
 				if (!remoteMoved || !cur || res.updatedAt >= cur.base) {
 					this.known[key] = JSON.stringify(res.value);
 				}
@@ -241,10 +270,7 @@ export class ServerSettingsSync {
 					this.timers.delete(key);
 				}
 				// the server holds something newer than this edit: it wins
-				this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
-				this.save();
-				if (!same(a.read(), res.value)) this.show(key, res.value);
+				this.applyRemote(key, res.value, res.updatedAt);
 				return;
 			}
 			// Mark this key as having advanced so a slow initial `pull()` that started earlier cannot revert this PUT.
@@ -257,9 +283,14 @@ export class ServerSettingsSync {
 				this.meta[key] = { at: res.updatedAt, dirty: false, base: res.updatedAt };
 			}
 			this.save();
-			// If a same-ms tie SSE arrived while this PUT was still marked dirty, re-read the authoritative winner now.
-			if (!editedAgain && this.tieVerify.delete(key)) {
-				void this.refetchKey(key);
+			// If an SSE arrived while this PUT was in flight at a timestamp >= what the server stamped on our PUT
+			// (including server-clamped timestamps), re-read once to converge with the authoritative winner.
+			const tieAt = this.tieVerifyAt.get(key);
+			if (tieAt !== undefined) {
+				this.tieVerifyAt.delete(key);
+				if (!editedAgain && tieAt >= res.updatedAt) {
+					void this.refetchKey(key);
+				}
 			}
 		});
 	}
@@ -269,28 +300,37 @@ export class ServerSettingsSync {
 		if (this.dead || !this.adapter(key)) return;
 		await this.serialEvent(key, async () => {
 			if (this.dead || !this.adapter(key)) return;
+			const startWriteRev = this.writeRevs.get(key) ?? 0;
+			const startRefetch = this.refetchSeq.get(key) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(key, signal)).catch(() => null);
 			if (!remote || this.dead) {
-				if (!this.dead) this.needsRefetch.add(key);
+				if (!this.dead) {
+					this.needsRefetch.add(key);
+					this.refetchSeq.set(key, (this.refetchSeq.get(key) ?? 0) + 1);
+				}
 				return;
 			}
-			this.needsRefetch.delete(key);
+			if ((this.refetchSeq.get(key) ?? 0) === startRefetch) this.needsRefetch.delete(key);
 			const m = this.meta[key];
 			if (m?.dirty) {
 				if (m.at >= remote.updatedAt) {
 					if (remote.updatedAt >= m.base) this.known[key] = JSON.stringify(remote.value);
+					if ((this.inFlightPuts.get(key) ?? 0) > 0) {
+						this.tieVerifyAt.set(key, Math.max(this.tieVerifyAt.get(key) ?? 0, remote.updatedAt));
+					}
 					return;
 				}
 				clearTimeout(this.timers.get(key));
 				this.timers.delete(key);
-			} else if (m && remote.updatedAt < m.at) {
-				return;
+			} else if (m) {
+				if (remote.updatedAt < m.at) return;
+				// A local PUT completed while this GET was in flight at the same server timestamp: re-read instead of applying stale GET.
+				if (remote.updatedAt === m.at && (this.writeRevs.get(key) ?? 0) !== startWriteRev) {
+					void this.refetchKey(key);
+					return;
+				}
 			}
-			this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-			this.known[key] = JSON.stringify(remote.value);
-			if (!same(this.adapter(key)!.read(), remote.value)) this.show(key, remote.value);
-			this.meta[key] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };
-			this.save();
+			this.applyRemote(key, remote.value, remote.updatedAt);
 		});
 	}
 
@@ -302,6 +342,7 @@ export class ServerSettingsSync {
 		const keys = SYNC_KEYS.filter((k) => this.adapter(k));
 		const startRevs = new Map(keys.map((k) => [k, this.revs.get(k) ?? 0]));
 		const startRemoteRevs = new Map(keys.map((k) => [k, this.remoteRevs.get(k) ?? 0]));
+		const startRefetch = new Map(keys.map((k) => [k, this.refetchSeq.get(k) ?? 0]));
 		const { settings } = await this.within((signal) => this.o.api.clientSettings(signal, keys));
 		if (this.dead) return;
 		this.pulled = true;
@@ -311,9 +352,12 @@ export class ServerSettingsSync {
 			if (!a) continue;
 			const remote = settings[key];
 			const m = this.meta[key];
+			const concurrentEventFailed = (this.refetchSeq.get(key) ?? 0) !== startRefetch.get(key);
 			const concurrentChange =
 				(this.remoteRevs.get(key) ?? 0) !== startRemoteRevs.get(key) ||
 				(this.revs.get(key) ?? 0) !== startRevs.get(key);
+			// A failed SSE GET landed while this pull was in flight: keep `needsRefetch` armed and skip overwriting with the older snapshot.
+			if (concurrentEventFailed) continue;
 			// A slow pull must never revert a newer SSE event OR a local edit/PUT that happened while the GET was in flight.
 			if (concurrentChange && m && (!remote || remote.updatedAt <= m.at)) continue;
 			this.needsRefetch.delete(key);
@@ -322,16 +366,22 @@ export class ServerSettingsSync {
 				if (remote && remote.updatedAt > m.at) {
 					clearTimeout(this.timers.get(key));
 					this.timers.delete(key);
-					this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-					this.show(key, remote.value); // someone else changed it later than our offline edit
-					this.meta[key] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };
-					this.save();
-				} else pushes.push(this.push(key).catch(() => {}));
+					this.applyRemote(key, remote.value, remote.updatedAt);
+				} else {
+					// Give adapters a chance to merge server-side fields (e.g. legacy v0.10.9 -> v0.10.10 projectNames)
+					// BEFORE our winning offline dirty edit overwrites the server.
+					if (remote && a.beforeDirtyPush) {
+						this.applying = true;
+						try {
+							a.beforeDirtyPush(remote.value);
+						} finally {
+							this.applying = false;
+						}
+					}
+					pushes.push(this.push(key).catch(() => {}));
+				}
 			} else if (remote) {
-				this.remoteRevs.set(key, (this.remoteRevs.get(key) ?? 0) + 1);
-				if (!same(a.read(), remote.value)) this.show(key, remote.value);
-				this.meta[key] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };
-				this.save();
+				this.applyRemote(key, remote.value, remote.updatedAt);
 			} else if (a.read() !== undefined) {
 				// first contact with this server: what this device already had becomes the server's value
 				this.meta[key] = { at: this.now(), dirty: true, base: 0 };
@@ -367,30 +417,42 @@ export class ServerSettingsSync {
 		if (typeof data.updatedAt === "number" && seen && !seen.dirty && data.updatedAt < seen.at) return;
 		await this.serialEvent(k, async () => {
 			if (this.dead || !this.adapter(k)) return;
+			const startWriteRev = this.writeRevs.get(k) ?? 0;
+			const startRefetch = this.refetchSeq.get(k) ?? 0;
 			const remote = await this.within((signal) => this.o.api.clientSetting(k, signal)).catch(() => null);
 			if (!remote || this.dead) {
-				if (!this.dead) this.needsRefetch.add(k);
+				if (!this.dead) {
+					this.needsRefetch.add(k);
+					this.refetchSeq.set(k, (this.refetchSeq.get(k) ?? 0) + 1);
+				}
 				return;
 			}
-			this.needsRefetch.delete(k);
+			if ((this.refetchSeq.get(k) ?? 0) === startRefetch) this.needsRefetch.delete(k);
 			const m = this.meta[k];
 			if (m?.dirty && m.at >= remote.updatedAt) {
 				// Keep `known` fresh with what the server actually holds so a local revert back to a pre-remote value still uploads.
 				if (remote.updatedAt >= m.base) this.known[k] = JSON.stringify(remote.value);
-				// Exact same-ms tie while a local PUT is in flight: re-verify once the PUT finishes so server/client winners match.
-				if (remote.updatedAt === m.at) this.tieVerify.add(k);
+				// An SSE arrived while a local PUT is in flight: record its timestamp so the PUT completion can re-verify ties
+				// (even if the server clamped a future local timestamp down to `now`).
+				if ((this.inFlightPuts.get(k) ?? 0) > 0) {
+					this.tieVerifyAt.set(k, Math.max(this.tieVerifyAt.get(k) ?? 0, remote.updatedAt));
+				}
 				return; // this device edited later; its upload wins
 			}
-			if (m && !m.dirty && remote.updatedAt < m.at) return;
+			if (m && !m.dirty) {
+				if (remote.updatedAt < m.at) return;
+				// If a local PUT finished while this GET was in flight at the same timestamp, the GET may have read pre-PUT state:
+				// re-fetch instead of reverting to the stale GET snapshot.
+				if (remote.updatedAt === m.at && (this.writeRevs.get(k) ?? 0) !== startWriteRev) {
+					void this.refetchKey(k);
+					return;
+				}
+			}
 			if (m?.dirty) {
 				clearTimeout(this.timers.get(k));
 				this.timers.delete(k);
 			}
-			this.remoteRevs.set(k, (this.remoteRevs.get(k) ?? 0) + 1);
-			this.known[k] = JSON.stringify(remote.value);
-			if (!same(this.adapter(k)!.read(), remote.value)) this.show(k, remote.value);
-			this.meta[k] = { at: remote.updatedAt, dirty: false, base: remote.updatedAt };
-			this.save();
+			this.applyRemote(k, remote.value, remote.updatedAt);
 		});
 	}
 
