@@ -15,7 +15,7 @@
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
 	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
-	import { insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
+	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
@@ -970,9 +970,11 @@
 	/** This pane's input is the recording surface (recording or transcribing). */
 	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
 	const composerDisabled = $derived(app.net !== "online");
+	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
 	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive);
 	const sessionDropCtx = {
 		get paneId() { return pane.id; },
+		get origin() { return drag.origin; },
 		get disabled() { return composerDisabled; },
 		get readonly() { return composerReadonly; },
 		getSession: (id: string) => app.session(id),
@@ -984,31 +986,35 @@
 		if (!canDropDraggedSession) sessionDropOver = false;
 	});
 
-	function dropSessionMention(id: string) {
-		const name = resolveSessionDropName(id, sessionDropCtx);
+	function dropSessionMention(id: string, origin?: string | null) {
+		const name = resolveSessionDropName(id, { ...sessionDropCtx, origin });
 		if (!name) return;
 		const focused = !!editor?.isFocused();
-		const pos = focused ? editor?.getSelection().start : undefined;
-		const next = insertSessionMention(text, name, { focused, caret: pos });
+		const selectionCaret = focused ? editor?.getSelection().start : undefined;
+		const next = insertSessionMention(text, name, { focused, selectionCaret, caret });
 		if (!next) return;
 		voiceEnter = false;
 		text = next.text;
 		caret = next.caret;
-		queueMicrotask(() => {
-			editor?.focus();
-			editor?.setSelection(next.caret, next.caret);
-			syncCaret();
-		});
+		if (!isTouch()) {
+			queueMicrotask(() => {
+				editor?.focus();
+				editor?.setSelection(next.caret, next.caret);
+				syncCaret();
+			});
+		} else {
+			void tick().then(() => editor?.scrollToOffset(next.caret));
+		}
 	}
 
 	const sessionDrop: DropOpts = {
-		accepts: (id) => resolveSessionDropName(id, sessionDropCtx) !== null,
+		accepts: (id) => acceptsSessionDrop(id, sessionDropCtx),
 		hover: (pt) => {
-			sessionDropOver = pt !== null && resolveSessionDropName(drag.id, sessionDropCtx) !== null;
+			sessionDropOver = pt !== null && acceptsSessionDrop(drag.id, sessionDropCtx);
 		},
-		drop: (id) => {
+		drop: (id, _pt, origin) => {
 			sessionDropOver = false;
-			dropSessionMention(id);
+			dropSessionMention(id, origin);
 		},
 	};
 

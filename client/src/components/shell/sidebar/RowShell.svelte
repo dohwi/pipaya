@@ -88,7 +88,7 @@
 	class:carried={drag.id === id}
 	class:grabbable={current && !renaming}
 	class:menuopen={sb.menuId === id}
-	use:dragSource={{ id, disabled: !current || renaming, menu: interactive && !renaming ? (pt) => sb.rowMenuAt(pt, n, target, member) : undefined }}
+	use:dragSource={{ id, origin: "sidebar", disabled: !current || renaming, menu: interactive && !renaming ? (pt) => sb.rowMenuAt(pt, n, target, member) : undefined }}
 	use:dropTarget={drop}
 	onkeydown={keys}
 >
