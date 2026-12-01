@@ -72,6 +72,39 @@ describe("composer editor-dom", () => {
 		expect(chips[5]!.querySelector("svg.ic")).not.toBeNull();
 	});
 
+	test("renders slash command chips and round-trips raw text", () => {
+		const k = { ...known, slashCommands: ["goal", "rm"] };
+		for (const raw of ["/GOAL", "/rm", "  /goal pause"]) {
+			const parts = tokenizeComposer(raw, k);
+			renderEditorDom(root, parts);
+			expect(readEditorText(root)).toBe(raw);
+			expect(domMatchesParts(root, parts)).toBe(true);
+			const chip = root.querySelector<HTMLElement>("[data-token]")!;
+			expect(chip.className).toBe("tok command");
+			expect(chip.dataset.token).toBe(raw.trim().split(" ")[0]!);
+			expect(chip.dataset.kind).toBe("command");
+			expect(chip.querySelector("svg.ic")).not.toBeNull();
+			expect(chip.querySelector(".tlabel")?.textContent).toBe(chip.dataset.token!);
+		}
+	});
+
+	test("selection, boundaries and edge moves around a command chip", () => {
+		const raw = "  /goal pause";
+		renderEditorDom(root, tokenizeComposer(raw, { ...known, slashCommands: ["goal"] }));
+		for (const pos of [0, 2, 7, 8, raw.length]) {
+			setEditorSelection(root, pos, pos);
+			expect(getEditorSelection(root)).toEqual({ start: pos, end: pos });
+		}
+		const chip = root.querySelector<HTMLElement>("[data-token]")!;
+		expect(tokenBoundaryOffset(root, chip, "before")).toBe(2);
+		expect(tokenBoundaryOffset(root, chip, "after")).toBe(7);
+		setEditorSelection(root, 2, 2);
+		expect(moveEditorEdge(root, "line-end", false)).toEqual({ handled: true, affinity: null });
+		expect(getEditorSelection(root)).toEqual({ start: raw.length, end: raw.length });
+		expect(moveEditorEdge(root, "line-start", false).handled).toBe(true);
+		expect(getEditorSelection(root)!.start).toBeLessThanOrEqual(2);
+	});
+
 	test("handles multiline text and trailing newline sentinel without leaking extra newlines", () => {
 		const raw = "#image1\n두 번째 줄\n";
 		const parts = tokenizeComposer(raw, known);

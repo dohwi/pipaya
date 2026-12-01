@@ -186,6 +186,63 @@ describe("tokenizeComposer", () => {
 	});
 });
 
+describe("tokenizeComposer slash commands", () => {
+	const base = { commands: ["prompt:daily", "snip:fix"], skills: [{ name: "review" }], mentions: ["미나"], images: 2, paths: ["LICENSE"] };
+	const known = { ...base, slashCommands: ["goal", "compact", "rm"] };
+	const cmd = (text: string, name: string) => ({ kind: "command", text, name });
+
+	test("chips a leading command", () => {
+		expect(tokenizeComposer("/goal", known)).toEqual([cmd("/goal", "goal")]);
+		expect(tokenizeComposer("/goal pause", known)).toEqual([cmd("/goal", "goal"), { kind: "text", text: " pause" }]);
+	});
+	test("keeps leading spaces outside the chip", () => {
+		expect(tokenizeComposer("  /goal pause", known)).toEqual([{ kind: "text", text: "  " }, cmd("/goal", "goal"), { kind: "text", text: " pause" }]);
+	});
+	test("multiline body", () => {
+		expect(tokenizeComposer("/goal\nbody", known)).toEqual([cmd("/goal", "goal"), { kind: "text", text: "\nbody" }]);
+	});
+	test("preserves raw casing and alias spelling", () => {
+		expect(tokenizeComposer("/GOAL x", known)[0]).toEqual(cmd("/GOAL", "goal"));
+		expect(tokenizeComposer("/rm", known)).toEqual([cmd("/rm", "rm")]);
+	});
+	test("only at the very start", () => {
+		expect(tokenizeComposer("hello /goal", known)).toEqual([{ kind: "text", text: "hello /goal" }]);
+		expect(tokenizeComposer("line1\n/goal", known)).toEqual([{ kind: "text", text: "line1\n/goal" }]);
+	});
+	test("requires a word boundary", () => {
+		for (const t of ["/goalx", "/goal을", "/goal/sub", "/goal.md", "/goal:x"]) {
+			expect(tokenizeComposer(t, known).some((p) => p.kind === "command")).toBe(false);
+		}
+	});
+	test("unknown command is plain text", () => {
+		expect(tokenizeComposer("/nope", known)).toEqual([{ kind: "text", text: "/nope" }]);
+	});
+	test("tokens in the arguments still tokenize", () => {
+		expect(tokenizeComposer("/goal #image1 #LICENSE @미나 /skill:review", known)).toEqual([
+			cmd("/goal", "goal"),
+			{ kind: "text", text: " " },
+			{ kind: "image", text: "#image1", name: "1" },
+			{ kind: "text", text: " " },
+			{ kind: "file", text: "#LICENSE", name: "LICENSE" },
+			{ kind: "text", text: " " },
+			{ kind: "mention", text: "@미나", name: "미나" },
+			{ kind: "text", text: " " },
+			{ kind: "skill", text: "/skill:review", name: "review" },
+		]);
+	});
+	test("omitted or empty slashCommands add no chips", () => {
+		expect(tokenizeComposer("/goal", base)).toEqual([{ kind: "text", text: "/goal" }]);
+		expect(tokenizeComposer("/goal", { ...base, slashCommands: [] })).toEqual([{ kind: "text", text: "/goal" }]);
+	});
+	test("/prompt:name and /prefix:name are unaffected", () => {
+		expect(tokenizeComposer("/prompt:daily", known)).toEqual([{ kind: "prompt", text: "/prompt:daily", name: "daily" }]);
+		expect(tokenizeComposer("/snip:fix", known)).toEqual([{ kind: "skill", text: "/snip:fix", name: "snip:fix" }]);
+	});
+	test("mirrorHtml marks the command", () => {
+		expect(mirrorHtml("/goal x", known)).toBe('<mark class="command">/goal</mark> x\n');
+	});
+});
+
 describe("mirrorHtml", () => {
 	const known = { commands: ["snip:fix"], skills: [{ name: "review" }], mentions: ["미나"], images: 1, paths: ["src/a.ts"] };
 	test("marks only tokens that refer to something real", () => {

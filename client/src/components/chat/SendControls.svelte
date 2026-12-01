@@ -29,6 +29,7 @@
 		onstop,
 		folded = false,
 		holdToQueue = false,
+		isCommand = false,
 	}: {
 		compacting: boolean;
 		running: boolean;
@@ -49,6 +50,8 @@
 		folded?: boolean;
 		/** Touch: hold the running send button to queue directly instead of opening the steer/queue chooser. */
 		holdToQueue?: boolean;
+		/** The draft is a slash command: the send button runs it. */
+		isCommand?: boolean;
 	} = $props();
 
 	const mode = $derived(compacting ? "compacting" : running ? "running" : "idle");
@@ -206,7 +209,7 @@
 				</div>
 			{:else}
 				<div class="slot" class:folded={fold} inert={fold}>
-					<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("보내기")} title={sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
+					<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
 						{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 					</button>
 				</div>

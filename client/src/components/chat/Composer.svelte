@@ -545,6 +545,10 @@
 	});
 
 	async function runSlash(cmd: SlashCommand, arg: string) {
+		if (cmd.needsChat && !pane.id) {
+			app.toast(t("열려 있는 대화가 없습니다"), "error", pane.id);
+			return;
+		}
 		if (cmd.argumentOptions && !arg.trim()) {
 			setText(`${commandText(cmd)} `);
 			return;
@@ -882,7 +886,12 @@
 
 	/** Paths picked from the # menu; extensionless root names like `#LICENSE` are marked when picked or dropped. */
 	let pickedPaths = $state<string[]>([]);
-	const parts = $derived(tokenizeComposer(text, { commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, paths: pickedPaths }));
+	const slashCommandNames = $derived(allCommands().filter((c) => !c.needsChat || Boolean(pane.id)).flatMap((c) => [c.name, ...(c.aliases ?? [])]));
+	const isSlashCommand = $derived.by(() => {
+		const p = parseSlash(text);
+		return !!p && (!p.cmd.needsChat || Boolean(pane.id));
+	});
+	const parts = $derived(tokenizeComposer(text, { slashCommands: slashCommandNames, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, paths: pickedPaths }));
 
 	function insertImageToken(n: number) {
 		const pos = editor?.isFocused() ? editor.getSelection().start : caret;
@@ -1099,6 +1108,7 @@
 
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: submit, stop: () => app.abort(pane.id) }}>
 			<SendControls
+				isCommand={isSlashCommand}
 				{compacting}
 				{running}
 				{canSend}

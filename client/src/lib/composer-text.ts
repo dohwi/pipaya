@@ -162,16 +162,19 @@ export interface Known {
 	images: number;
 	/** Paths picked from the # menu: only these exact tokens are marked */
 	paths: readonly string[];
+	/** Lowercased active slash command names and aliases (`goal`, `rm`): a leading `/name` becomes a chip */
+	slashCommands?: readonly string[];
 }
 
 /** A run of composer text: plain, or a token drawn as an inline chip matching TokenText. */
 export type ComposerPart = {
-	kind: "text" | "mention" | "image" | "file" | "skill" | "prompt";
+	kind: "text" | "mention" | "image" | "file" | "skill" | "prompt" | "command";
 	text: string;
 	name?: string;
 };
 
 const MIRROR_TOKEN = /(^|\s)(#image(\d+)(?=\s|$)|#[^\s#]+|@[^\s@]+|\/skill:[^\s]+|\/[a-z][a-z0-9-]*:[A-Za-z0-9_.-]+)(?=\s|$)/g;
+const LEADING_SLASH = /^(\s*)(\/([a-z][a-z0-9-]*))(?=\s|$)/i;
 const MIRROR_SKILL = /^\/skill:([a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9_/-])(.*)$/;
 
 /**
@@ -194,8 +197,17 @@ export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
 	};
 
 	let last = 0;
+	if (known.slashCommands?.length) {
+		const lm = LEADING_SLASH.exec(text);
+		if (lm && new Set(known.slashCommands.map((c) => c.toLowerCase())).has(lm[3]!.toLowerCase())) {
+			pushText(lm[1]!);
+			out.push({ kind: "command", text: lm[2]!, name: lm[3]!.toLowerCase() });
+			last = lm[0].length;
+		}
+	}
 	for (const m of text.matchAll(MIRROR_TOKEN)) {
 		const index = m.index ?? 0;
+		if (index < last) continue;
 		const full = m[0]!;
 		const lead = m[1]!;
 		const tok = m[2]!;

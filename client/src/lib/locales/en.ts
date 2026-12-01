@@ -2413,6 +2413,8 @@ export const en: Record<string, string> = {
 	"진행 중인 작업에 바로 끼워 넣기: 실행 중인 도구가 끝나면 다음 모델 호출 전에 전달됩니다 ({key})": "Steer into the current run: delivered before the next model call once the running tool finishes ({key})",
 	"진행 중인 작업에 바로 끼워 넣기: 실행 중인 도구가 끝나면 다음 모델 호출 전에 전달됩니다": "Steer into the current run: delivered before the next model call once the running tool finishes",
 	"보내기 ({key})": "Send ({key})",
+	"명령 실행": "Run command",
+	"명령 실행 ({key})": "Run command ({key})",
 
 	/* ---- file checkpoints & rewind ---- */
 	"파일 되돌리기": "Rewind files",
