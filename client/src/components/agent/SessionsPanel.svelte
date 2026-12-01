@@ -389,6 +389,7 @@
 	/* the `@name` handle before the title, as in the sidebar row (4px apart, centred on the title's line): the handle keeps
 	   its width, the title gives way */
 	.name {
+		--handle-max: 128px;
 		min-width: 0;
 		display: flex;
 		align-items: center;
