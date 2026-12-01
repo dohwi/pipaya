@@ -14,6 +14,26 @@ const forgottenDrafts = new Set<string>();
 /** Ref-counted keys currently mounted in a live Composer pane so LRU eviction never revokes active preview blob URLs. */
 const mountedDrafts = new Map<string, number>();
 
+const listeners = new Set<(key: string) => void>();
+/** Called with the changed key whenever a memory draft is stored or dropped. Returns an unsubscribe. */
+export function onMemoryDraftChange(fn: (key: string) => void): () => void {
+	listeners.add(fn);
+	return () => void listeners.delete(fn);
+}
+const notify = (key: string): void => {
+	for (const fn of [...listeners]) {
+		try {
+			fn(key);
+		} catch {
+			/* a broken listener must not break drafts */
+		}
+	}
+};
+
+/** Does the draft hold anything worth keeping (text, a reply quote, pictures or files)? */
+export const isMemoryDraftNonEmpty = (d: ComposerMemoryDraft | undefined): boolean =>
+	!!d && (d.text.trim() !== "" || d.reply !== null || d.attachments.length > 0 || d.files.length > 0);
+
 function releasePreviews(files: readonly FileDraft[]): void {
 	for (const f of files) if (f.preview) URL.revokeObjectURL(f.preview);
 }
@@ -41,14 +61,21 @@ export const memoryDrafts = new Map<string, ComposerMemoryDraft>();
 export function setMemoryDraft(sessionId: string, draft: ComposerMemoryDraft): void {
 	memoryDrafts.delete(sessionId);
 	memoryDrafts.set(sessionId, draft);
+	notify(sessionId);
 	if (memoryDrafts.size <= MAX_MEMORY_DRAFTS) return;
-	for (const key of memoryDrafts.keys()) {
+	for (const key of [...memoryDrafts.keys()]) {
 		if (memoryDrafts.size <= MAX_MEMORY_DRAFTS) break;
 		if (key === sessionId || mountedDrafts.has(key)) continue;
 		const oldest = memoryDrafts.get(key);
 		memoryDrafts.delete(key);
 		if (oldest) releasePreviews(oldest.files);
+		notify(key);
 	}
+}
+
+/** Drop a stored memory draft without touching its previews (the composer still shows them). */
+export function deleteMemoryDraft(sessionId: string): void {
+	if (memoryDrafts.delete(sessionId)) notify(sessionId);
 }
 
 /** Drop a stored memory draft and revoke any thumbnail blob URLs it owned (without marking the session deleted). */
@@ -57,6 +84,7 @@ export function releaseMemoryDraft(sessionId: string): void {
 	if (!existing) return;
 	memoryDrafts.delete(sessionId);
 	releasePreviews(existing.files);
+	notify(sessionId);
 }
 
 export function isDraftForgotten(sessionId: string): boolean {
@@ -67,6 +95,7 @@ export function forgetMemoryDraft(sessionId: string): void {
 	if (!sessionId) return;
 	releaseMemoryDraft(sessionId);
 	forgottenDrafts.add(sessionId);
+	notify(sessionId);
 	if (forgottenDrafts.size > MAX_FORGOTTEN) {
 		const oldest = forgottenDrafts.values().next().value;
 		if (oldest !== undefined) forgottenDrafts.delete(oldest);

@@ -4,6 +4,7 @@
 	import { fullTime } from "../../lib/format";
 	import { livePast } from "../../lib/minute-clock.svelte";
 	import { app } from "../../lib/store.svelte";
+	import { hasDraft } from "../../lib/composer/draft-state.svelte";
 	import { sessionTitle } from "../../lib/session-title";
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import { manualRoot } from "../../lib/projects";
@@ -210,6 +211,7 @@
 				{#each tabs as x (x.id)}
 					{@const on = x.id === activeTab}
 					{@const st = stateOf(x)}
+					{@const drafting = x.kind === "session" ? hasDraft(x.id) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id))}
 					{@const p = x.kind === "session" ? previewOf(x.id) : null}
 					<li class="cell" class:before={slot?.id === x.id && !slot.after} class:after={slot?.id === x.id && slot.after} animate:reflow out:rowOut use:dropTarget={cardTarget(x)}>
 						<!-- Enter / Space / Delete and the arrows are handled once for the whole grid (`keys` on the list) -->
@@ -223,7 +225,7 @@
 							tabindex="0"
 							aria-current={on ? "page" : undefined}
 							aria-keyshortcuts={x.kind !== "group" ? "Delete Shift+ArrowLeft Shift+ArrowRight" : "Shift+ArrowLeft Shift+ArrowRight"}
-							aria-label="{titleOf(x)}{st !== 'idle' ? ` · ${ACTIVITY_LABEL[st]}` : ''}"
+							aria-label="{titleOf(x)}{st !== 'idle' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
 							use:focusCurrent={x.id === current}
 							use:dragSource={{ id: x.id }}
 							onclick={() => open(x)}
@@ -264,6 +266,7 @@
 								</div>
 								<div class="meta">
 									{#if st !== "idle"}<span class="state {st}"><StatusDot tone={ACTIVITY_TONE[st]} pulse={st === "working"} size={7} />{ACTIVITY_LABEL[st]}</span>{/if}
+									{#if drafting}<span class="draft"><Icon name="pencil" />{t("작성 중")}</span>{/if}
 									<span class="info">
 										{#if x.kind === "group"}{t("대화 {n}개", { n: x.members.length })}
 										{:else if x.kind === "terminal"}{t("터미널")} · <span class="mono">{shortPath(x.terminal.cwd)}</span>
@@ -515,6 +518,18 @@
 		align-items: center;
 		gap: 4px;
 		font-weight: 600;
+	}
+	.draft {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		color: var(--text-dim);
+	}
+	.draft :global(svg) {
+		width: 12px;
+		height: 12px;
+		stroke-width: 2;
 	}
 	.state.working {
 		color: var(--info);

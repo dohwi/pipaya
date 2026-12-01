@@ -48,6 +48,7 @@ import { resolveSessionOpen } from "./ux-prefs";
 import { activityOf, mostUrgent, type Activity } from "./activity";
 import { parseConfiguration, type ConfigurationDocument } from "./extensions/configuration";
 import { rehydrateSettingsFromDurable } from "./durable-storage";
+import { initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
 import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
@@ -98,7 +99,7 @@ import { draftFromDefault, loadServers, normalizeThinking, pinLocal, readDraft }
 import type { Draft, PaletteSpec, Server } from "./store-model";
 import type { ServiceTier } from "./types";
 import type { SettingsProblem } from "./settings-problems";
-import { forgetDraft } from "./composer/saved-drafts";
+import { forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
 import { forgetMessageScroll } from "./chat-scroll";
@@ -1125,8 +1126,11 @@ class AppStore {
     if (this.stopInit) return this.stopInit;
     this.sidebar.onEdit = (id) => this.onSidebarEdit(id);
     this.bindUpdateHints();
+    initDraftState();
     void rehydrateSettingsFromDurable().then((restored) => {
       if (restored) {
+        resetDraftCache();
+        refreshDraftState();
         if (this.servers.length === 0) {
           this.servers = loadServers();
         }
