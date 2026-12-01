@@ -12,10 +12,11 @@
 		onpick,
 		onhover,
 		onpin,
+		onmove,
 		listId,
 		optionId,
 	}: {
-		items: { id: string; text: string; args?: string; desc: string; current?: boolean; badge?: string; accent?: boolean; group?: string; state?: Activity; pinned?: boolean; pinKey?: string }[];
+		items: { id: string; text: string; args?: string; desc: string; current?: boolean; badge?: string; accent?: boolean; group?: string; state?: Activity; pinned?: boolean; pinKey?: string; canMoveUp?: boolean; canMoveDown?: boolean }[];
 		index: number;
 		label?: string;
 		empty?: string;
@@ -23,6 +24,8 @@
 		onhover: (i: number) => void;
 		/** Star / unstar the row's `pinKey`; omit to hide the stars */
 		onpin?: (key: string) => void;
+		/** Move a pinned row up (`-1`) or down (`1`) within the "즐겨찾기" group */
+		onmove?: (key: string, dir: -1 | 1) => void;
 		/** ids the composer's textarea points at (aria-controls / aria-activedescendant) */
 		listId: string;
 		optionId: (i: number) => string;
@@ -50,19 +53,46 @@
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}
 			</button>
 			{#if item.pinKey && onpin}
-				<button
-					type="button"
-					class="pin tap"
-					class:on={item.pinned}
-					tabindex="-1"
-					aria-pressed={!!item.pinned}
-					aria-label={t("{name} 즐겨찾기", { name: item.text })}
-					title={item.pinned ? t("즐겨찾기 해제") : t("즐겨찾기")}
-					onmousedown={(e) => e.preventDefault()}
-					onclick={(e) => { e.stopPropagation(); onpin?.(item.pinKey!); }}
-				>
-					<Icon name="star" />
-				</button>
+				<div class="acts" role="presentation" onmousedown={(e) => e.preventDefault()}>
+					{#if onmove && (item.canMoveUp !== undefined || item.canMoveDown !== undefined)}
+						<button
+							type="button"
+							class="mv tap"
+							tabindex="-1"
+							disabled={!item.canMoveUp}
+							aria-label={t("{name} 위로 이동", { name: item.text })}
+							aria-keyshortcuts="Alt+ArrowUp"
+							title={`${t("위로")} (Alt+↑)`}
+							onclick={(e) => { e.stopPropagation(); onmove?.(item.pinKey!, -1); }}
+						>
+							<Icon name="arrow-up" />
+						</button>
+						<button
+							type="button"
+							class="mv tap"
+							tabindex="-1"
+							disabled={!item.canMoveDown}
+							aria-label={t("{name} 아래로 이동", { name: item.text })}
+							aria-keyshortcuts="Alt+ArrowDown"
+							title={`${t("아래로")} (Alt+↓)`}
+							onclick={(e) => { e.stopPropagation(); onmove?.(item.pinKey!, 1); }}
+						>
+							<Icon name="arrow-down" />
+						</button>
+					{/if}
+					<button
+						type="button"
+						class="pin tap"
+						class:on={item.pinned}
+						tabindex="-1"
+						aria-pressed={!!item.pinned}
+						aria-label={t("{name} 즐겨찾기", { name: item.text })}
+						title={item.pinned ? t("즐겨찾기 해제") : t("즐겨찾기")}
+						onclick={(e) => { e.stopPropagation(); onpin?.(item.pinKey!); }}
+					>
+						<Icon name="star" />
+					</button>
+				</div>
 			{/if}
 		</div>
 	{:else}
@@ -130,18 +160,30 @@
 		text-align: left;
 		align-items: center;
 	}
-	/* star toggle: a sibling of .cmd, so the right edge stays clean with or without a badge */
+	/* star & reorder actions: siblings of .cmd, so the right edge stays clean with or without a badge */
+	.row:has(.acts) .cmd {
+		padding-right: 4px;
+	}
+	.acts {
+		flex: none;
+		display: flex;
+		align-items: center;
+		margin-right: 7px; /* 1px menu border + 7 + half the 28px star button = the 16px glyph centred 22px from the edge */
+	}
+	.mv,
 	.pin {
 		flex: none;
 		display: grid;
 		place-items: center;
 		width: 28px;
 		height: 28px;
-		margin-right: 7px; /* 1px menu border + 7 + half the 28px button = the 16px glyph centred 22px from the edge */
 		border-radius: 50%;
 		color: var(--text-faint);
 		opacity: 0;
 	}
+	.row:hover .mv,
+	.row.on .mv,
+	.mv:focus-visible,
 	.row:hover .pin,
 	.row.on .pin,
 	.pin:focus-visible,
@@ -149,10 +191,21 @@
 		opacity: 1;
 	}
 	@media (pointer: coarse) {
+		.mv,
 		.pin { opacity: 1; }
 	}
 	@media (hover: hover) {
+		.mv:hover:not(:disabled),
 		.pin:hover { color: var(--text); }
+	}
+	.mv :global(svg) {
+		width: 14px;
+		height: 14px;
+		stroke-width: 1.8;
+	}
+	.mv:disabled {
+		color: var(--disabled-fg);
+		pointer-events: none;
 	}
 	.pin :global(svg) {
 		width: 16px;
@@ -161,6 +214,7 @@
 	}
 	.pin.on { color: var(--warn); }
 	.pin.on :global(svg) { fill: currentColor; }
+	.mv:active:not(:disabled),
 	.pin:active { scale: 0.85; }
 	.n {
 		flex: none;
@@ -212,6 +266,8 @@
 	@container (max-width: 420px) {
 		.head { padding-left: 11px; padding-right: 11px; }
 		.cmd { padding-left: 11px; padding-right: 11px; } /* same line as .head */
+		.row:has(.acts) .cmd { padding-right: 4px; }
+		.acts { margin-right: 4px; }
 		.none { padding-left: 11px; padding-right: 11px; } /* same line as .head */
 	}
 </style>
