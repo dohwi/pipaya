@@ -1,7 +1,13 @@
-import { SUMMARY_PREFIX, SUMMARY_REQUEST_TEMPLATE, SUMMARY_SYSTEM } from "./compaction.ts";
+import { compactionSummarySystemPrompt, SUMMARY_PREFIX, SUMMARY_REQUEST_TEMPLATE, type CompactionPrompt } from "./compaction.ts";
 import { withBytes, type SystemPromptEntry } from "./context.ts";
 import { HINT_OPEN, PEER_MESSAGE_TEMPLATE, READ_NOTE } from "./peers.ts";
-import { DESCRIBE_REFRESH_SYSTEM, DESCRIBE_SYSTEM, FOLLOW_UP_SYSTEM, GROUP_NAME_SYSTEM } from "./system-model.ts";
+import {
+	describeRefreshSystemPrompt,
+	describeSystemPrompt,
+	followUpSystemPrompt,
+	groupNameSystemPrompt,
+	type SystemModelPrompts,
+} from "./system-model.ts";
 
 /** What decides which provider-specific wording applies to a session's model. */
 export interface PromptModel {
@@ -14,9 +20,23 @@ export interface PromptModel {
  * reader would ask about it. Wording that lives inside the pi SDK is copied here from its source (see the `when` of each
  * entry); nothing is invented: an entry exists only where the code that sends it was read.
  */
-export function systemPromptEntries(model: PromptModel | null, opts: { hasExtensions: boolean; extensionHooks: string[]; anthropicOAuth?: boolean }): SystemPromptEntry[] {
+export function systemPromptEntries(
+	model: PromptModel | null,
+	opts: {
+		hasExtensions: boolean;
+		extensionHooks: string[];
+		anthropicOAuth?: boolean;
+		systemModelPrompts?: SystemModelPrompts;
+		compactionPrompt?: CompactionPrompt;
+	},
+): SystemPromptEntry[] {
 	const anthropic = model?.api === "anthropic-messages";
 	const codex = model?.api === "openai-codex-responses";
+	const summarySystem = compactionSummarySystemPrompt(opts.compactionPrompt);
+	const describeSystem = describeSystemPrompt({ title: true, purpose: true, name: true }, opts.systemModelPrompts);
+	const describeRefreshSystem = describeRefreshSystemPrompt({ title: true, purpose: true }, opts.systemModelPrompts);
+	const groupNameSystem = groupNameSystemPrompt(opts.systemModelPrompts);
+	const followUpSystem = followUpSystemPrompt(opts.systemModelPrompts);
 	return [
 		{
 			id: "sdk-claude-code",
@@ -87,7 +107,7 @@ export function systemPromptEntries(model: PromptModel | null, opts: { hasExtens
 			kind: "helper" as const,
 			title: "Compaction (summarizer)",
 			when: "A separate model call when the conversation is compacted; its system prompt, then the request below",
-			text: `${SUMMARY_SYSTEM}\n\n--- request ---\n${SUMMARY_REQUEST_TEMPLATE}`,
+			text: `${summarySystem}\n\n--- request ---\n${SUMMARY_REQUEST_TEMPLATE}`,
 			active: true,
 		},
 		{
@@ -96,7 +116,7 @@ export function systemPromptEntries(model: PromptModel | null, opts: { hasExtens
 			kind: "helper" as const,
 			title: "Session title, purpose, and @name",
 			when: "A separate call to the system model after a session's first message (only for fields enabled in system model settings)",
-			text: `${DESCRIBE_SYSTEM}\n\n--- request ---\nWorking directory: \${cwd}\n\nFirst user message:\n\${text}\n\nLatest user message:\n\${text}\n\nReply with the JSON object now.`,
+			text: `${describeSystem}\n\n--- request ---\nWorking directory: \${cwd}\n\nFirst user message:\n\${text}\n\nLatest user message:\n\${text}\n\nReply with the JSON object now.`,
 			active: true,
 		},
 		{
@@ -105,7 +125,7 @@ export function systemPromptEntries(model: PromptModel | null, opts: { hasExtens
 			kind: "helper" as const,
 			title: "Periodic session title and purpose refresh",
 			when: "A separate call to the system model every N user messages when periodic refresh is enabled (only for auto-generated title/purpose)",
-			text: `${DESCRIBE_REFRESH_SYSTEM}\n\n--- request ---\nWorking directory: \${cwd}\n\nCurrent title: \${title}\nCurrent purpose: \${purpose}\n\nFirst user message:\n\${first}\n\nRecent user messages (oldest to newest):\n1. \${message}\n\nReply with the JSON object now.`,
+			text: `${describeRefreshSystem}\n\n--- request ---\nWorking directory: \${cwd}\n\nCurrent title: \${title}\nCurrent purpose: \${purpose}\n\nFirst user message:\n\${first}\n\nRecent user messages (oldest to newest):\n1. \${message}\n\nReply with the JSON object now.`,
 			active: true,
 		},
 		{
@@ -114,7 +134,7 @@ export function systemPromptEntries(model: PromptModel | null, opts: { hasExtens
 			kind: "helper" as const,
 			title: "Group name",
 			when: "A separate call to the system model when a split group needs a name (only when a system model and the group name toggle are on)",
-			text: `${GROUP_NAME_SYSTEM}\n\n--- request ---\nSessions in the group:\n1. folder: …; title: …; role: …\n\nReply with the group name now.`,
+			text: `${groupNameSystem}\n\n--- request ---\nSessions in the group:\n1. folder: …; title: …; role: …\n\nReply with the group name now.`,
 			active: true,
 		},
 		{
@@ -123,7 +143,7 @@ export function systemPromptEntries(model: PromptModel | null, opts: { hasExtens
 			kind: "helper" as const,
 			title: "Follow-up prompt suggestions",
 			when: "A separate call to the system model after a completed user turn (only when a system model and the follow-up suggestions toggle are on)",
-			text: `${FOLLOW_UP_SYSTEM}\n\n--- request ---\n<user_message>\n\${userPrompt}\n</user_message>\n\n<assistant_reply>\n\${assistantReply}\n</assistant_reply>\n\nReply with the JSON object now.`,
+			text: `${followUpSystem}\n\n--- request ---\n<user_message>\n\${userPrompt}\n</user_message>\n\n<assistant_reply>\n\${assistantReply}\n</assistant_reply>\n\nReply with the JSON object now.`,
 			active: true,
 		},
 	].map(withBytes);

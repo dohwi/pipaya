@@ -1,7 +1,7 @@
 import { badRequest } from "./errors.ts";
 import { type GroupManager, type GroupRecord, panesOf } from "./groups.ts";
 import { THINKING_LEVELS, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
-import { GROUP_NAME_SYSTEM, groupNameRequest, parseGroupName, type SystemModelSettings } from "./system-model.ts";
+import { groupNameRequest, groupNameSystemPrompt, parseGroupName, type SystemModelSettings } from "./system-model.ts";
 import { isTerminalId } from "./terminals.ts";
 
 /**
@@ -84,7 +84,7 @@ export function autoNameGroup(
 	});
 	if (!members.length) return null;
 	const job = (async () => {
-		const raw = await deps.systemModel.complete(GROUP_NAME_SYSTEM, groupNameRequest(members), 60, deps.signal);
+		const raw = await deps.systemModel.complete(groupNameSystemPrompt(deps.systemModel.get?.().prompts), groupNameRequest(members), 60, deps.signal);
 		if (deps.signal?.aborted) return;
 		const name = parseGroupName(raw ?? "");
 		if (!name || name === rec.name || !deps.systemModel.resolveFor("groupName")) return;

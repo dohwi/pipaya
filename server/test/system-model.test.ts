@@ -12,13 +12,16 @@ import { SessionSuggester } from "../src/session-suggestions.ts";
 import { SessionStore } from "../src/store.ts";
 import {
 	DEFAULT_REFRESH_EVERY,
+	DEFAULT_SYSTEM_MODEL_PROMPTS,
 	DEFAULT_SYSTEM_MODEL_TASKS,
 	describeRefreshRequest,
 	describeRefreshSystemPrompt,
 	describeRequest,
 	describeSystemPrompt,
 	followUpRequest,
+	followUpSystemPrompt,
 	groupNameRequest,
+	groupNameSystemPrompt,
 	parseDescription,
 	parseFollowUpSuggestions,
 	parseGroupName,
@@ -27,6 +30,7 @@ import {
 	SystemModelSettings,
 	uniqueSessionName,
 } from "../src/system-model.ts";
+import { systemPromptEntries } from "../src/system-prompts.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 
 let app: App;
@@ -140,17 +144,123 @@ describe("parseDescription and session names", () => {
 		expect(parseRefreshDescription('{"other": "value"}')).toBeNull();
 		expect(parseRefreshDescription('{"title": 123}', { title: true })).toBeNull();
 	});
+
+	test("prompt builders apply language, styles, safe custom instructions, and overrides", () => {
+		const custom = {
+			...DEFAULT_SYSTEM_MODEL_PROMPTS(),
+			language: "ko" as const,
+			sessionTitle: { style: "tagged" as const, instructions: "always start with [tag]" },
+			sessionPurpose: { style: "detailed" as const, instructions: "include package name" },
+			sessionName: { style: "ascii" as const, instructions: "prefer verbs" },
+			groupName: { style: "concise" as const, instructions: "no emojis", override: null },
+			followUpSuggestions: { style: "verify" as const, count: 5, instructions: "ask about edge cases", override: null },
+			refresh: { instructions: "keep stable", override: null },
+		};
+		const desc = describeSystemPrompt({ title: true, purpose: true, name: true }, custom);
+		expect(desc).toContain("Reply with only a JSON object");
+		expect(desc).toContain("[feat]");
+		expect(desc).toContain("Write the values in Korean.");
+		expect(desc).toContain("Follow the explicit language rule on `name` above");
+		expect(desc).toContain("always start with [tag]");
+		expect(desc).toContain("include package name");
+		expect(desc).toContain("prefer verbs");
+
+		const descOverride = describeSystemPrompt({ title: true }, { ...custom, describe: { override: "EXACT DESCRIBE OVERRIDE" } });
+		expect(descOverride).toContain("EXACT DESCRIBE OVERRIDE");
+		expect(descOverride).toContain('Required output format: Reply with only a JSON object and nothing else: {"title": "..."}');
+
+		const ref = describeRefreshSystemPrompt({ title: true, purpose: true }, custom);
+		expect(ref).toContain("Write any new values in Korean.");
+		expect(ref).toContain("keep stable");
+		const refOverride = describeRefreshSystemPrompt({ title: true }, { ...custom, refresh: { instructions: "", override: "EXACT REFRESH OVERRIDE" } });
+		expect(refOverride).toContain("EXACT REFRESH OVERRIDE");
+		expect(refOverride).toContain('Required output format: Reply with only a JSON object and nothing else: {"title": "..." | null}');
+
+		const grp = groupNameSystemPrompt(custom);
+		expect(grp).toContain("1 to 2 short words");
+		expect(grp).toContain("Write it in Korean.");
+		expect(grp).toContain("no emojis");
+		expect(groupNameSystemPrompt({ ...custom, groupName: { style: "default", instructions: "", override: "EXACT GROUP OVERRIDE" } })).toBe(
+			"EXACT GROUP OVERRIDE",
+		);
+
+		const fu = followUpSystemPrompt(custom);
+		expect(fu).toContain("2 to 5 concise next prompts");
+		expect(fu).toContain("Prioritize verification");
+		expect(fu).toContain("Write each suggestion in Korean.");
+		expect(fu).toContain("ask about edge cases");
+		expect(
+			followUpSystemPrompt({ ...custom, followUpSuggestions: { style: "default", count: 1, instructions: "", override: null } }),
+		).toContain("1 concise next prompt");
+
+		// parseFollowUpSuggestions respects custom maxCount (1..5)
+		const five = JSON.stringify({ suggestions: ["one", "two", "three", "four", "five", "six"] });
+		expect(parseFollowUpSuggestions(five, 1)).toEqual(["one"]);
+		expect(parseFollowUpSuggestions(five, 5)).toEqual(["one", "two", "three", "four", "five"]);
+
+		// systemPromptEntries reflects customized prompts
+		const entries = systemPromptEntries(null, { hasExtensions: false, extensionHooks: [], systemModelPrompts: custom });
+		expect(entries.find((e) => e.id === "helper-describe")?.text).toContain("always start with [tag]");
+		expect(entries.find((e) => e.id === "helper-follow-up-suggestions")?.text).toContain("2 to 5 concise next prompts");
+	});
 });
 
 describe("system model", () => {
 	test("is off by default with default task toggles, saves a model, rejects unknown ones", async () => {
-		const expected = { model: null, tasks: DEFAULT_SYSTEM_MODEL_TASKS(), refreshEvery: DEFAULT_REFRESH_EVERY };
+		const expected = {
+			model: null,
+			tasks: DEFAULT_SYSTEM_MODEL_TASKS(),
+			refreshEvery: DEFAULT_REFRESH_EVERY,
+			prompts: DEFAULT_SYSTEM_MODEL_PROMPTS(),
+		};
 		expect((await api("GET", "/system-model")).json).toEqual({ settings: expected, defaults: expected });
 		expect((await api("PUT", "/system-model", { model: { provider: "echo", model: "nope" } })).status).toBe(400);
 		expect((await api("PUT", "/system-model", { model: null, refreshEvery: -1 })).status).toBe(400);
 		expect((await api("PUT", "/system-model", { model: null, refreshEvery: 101 })).status).toBe(400);
 		expect((await api("PUT", "/system-model", { model: null, refreshEvery: 2.5 })).status).toBe(400);
+		expect((await api("PUT", "/system-model", { model: null, prompts: { followUpSuggestions: { count: 0 } } })).status).toBe(400);
+		expect((await api("PUT", "/system-model", { model: null, prompts: { followUpSuggestions: { count: 6 } } })).status).toBe(400);
+		expect((await api("PUT", "/system-model", { model: null, prompts: { sessionTitle: { instructions: "x".repeat(501) } } })).status).toBe(400);
+		expect((await api("PUT", "/system-model", { model: null, prompts: { groupName: { override: "x".repeat(4001) } } })).status).toBe(400);
 		expect((await api("PUT", "/system-model", {})).status).toBe(400);
+	});
+
+	test("saves prompt styles, custom instructions, overrides, and keeps them when omitted by older clients", async () => {
+		const saved = await api("PUT", "/system-model", {
+			model: null,
+			prompts: {
+				language: "ko",
+				sessionTitle: { style: "tagged", instructions: "  use [feat]/[fix]  " },
+				sessionPurpose: { style: "detailed", instructions: "mention target module" },
+				sessionName: { style: "ascii", instructions: "max 2 words" },
+				groupName: { style: "project", instructions: "include repo", override: "   " },
+				followUpSuggestions: { style: "verify", count: 5, instructions: "focus on tests", override: "Custom follow-up prompt" },
+				refresh: { instructions: "only on big pivots", override: null },
+			},
+		});
+		expect(saved.status).toBe(200);
+		expect(saved.json.settings.prompts).toEqual({
+			language: "ko",
+			describe: { override: null },
+			sessionTitle: { style: "tagged", instructions: "use [feat]/[fix]" },
+			sessionPurpose: { style: "detailed", instructions: "mention target module" },
+			sessionName: { style: "ascii", instructions: "max 2 words" },
+			groupName: { style: "project", instructions: "include repo", override: null },
+			followUpSuggestions: { style: "verify", count: 5, instructions: "focus on tests", override: "Custom follow-up prompt" },
+			refresh: { instructions: "only on big pivots", override: null },
+		});
+
+		// Omitting `prompts` preserves existing prompt settings (older client compatibility).
+		const afterOmit = await api("PUT", "/system-model", { model: null, refreshEvery: 0 });
+		expect(afterOmit.status).toBe(200);
+		expect(afterOmit.json.settings.prompts.language).toBe("ko");
+		expect(afterOmit.json.settings.prompts.followUpSuggestions.count).toBe(5);
+		expect(afterOmit.json.settings.prompts.followUpSuggestions.override).toBe("Custom follow-up prompt");
+
+		// Reset back to defaults for subsequent tests.
+		const reset = await api("PUT", "/system-model", { model: null, prompts: DEFAULT_SYSTEM_MODEL_PROMPTS() });
+		expect(reset.status).toBe(200);
+		expect(reset.json.settings.prompts).toEqual(DEFAULT_SYSTEM_MODEL_PROMPTS());
 	});
 
 	test("off: the title is the first message cut short and no role is written", async () => {

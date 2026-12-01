@@ -23,43 +23,132 @@ export const MIN_THRESHOLD_PERCENT = 30;
 export const MAX_THRESHOLD_PERCENT = 95;
 export const DEFAULT_THRESHOLD_PERCENT = 90;
 
+export const MIN_KEEP_RECENT_TOKENS = 4_000;
+export const MAX_KEEP_RECENT_TOKENS = 100_000;
+export const MIN_SUMMARY_MAX_TOKENS = 1_024;
+export const MAX_SUMMARY_MAX_TOKENS = 16_384;
+export const COMPACTION_INSTRUCTIONS_MAX = 1_000;
+export const COMPACTION_OVERRIDE_MAX = 4_000;
+
+export const CompactionPromptStyleSchema = Type.Union([Type.Literal("default"), Type.Literal("concise"), Type.Literal("code")]);
+export type CompactionPromptStyle = Static<typeof CompactionPromptStyleSchema>;
+
+export const CompactionPromptSchema = Type.Object(
+	{
+		style: CompactionPromptStyleSchema,
+		instructions: Type.String({ maxLength: COMPACTION_INSTRUCTIONS_MAX }),
+		override: Type.Union([Type.String({ maxLength: COMPACTION_OVERRIDE_MAX }), Type.Null()]),
+	},
+	{ additionalProperties: false },
+);
+export type CompactionPrompt = Static<typeof CompactionPromptSchema>;
+export const DEFAULT_COMPACTION_PROMPT = (): CompactionPrompt => ({ style: "default", instructions: "", override: null });
+
 export const CompactionSettingsSchema = Type.Object(
 	{
 		auto: Type.Boolean({ description: "Compact automatically before a prompt when the context is nearly full" }),
 		model: Type.Union([ModelChoice, Type.Null()], { description: "Model (and reasoning strength) that writes the summary. null = the session's own model, without extra reasoning" }),
 		thresholdPercent: Type.Integer({ minimum: MIN_THRESHOLD_PERCENT, maximum: MAX_THRESHOLD_PERCENT, description: "Automatic compaction runs before a prompt once the context uses at least this percent of the model's context window" }),
+		keepRecentTokens: Type.Integer({ minimum: MIN_KEEP_RECENT_TOKENS, maximum: MAX_KEEP_RECENT_TOKENS, description: "Approximate tokens of recent conversation kept verbatim during compaction" }),
+		summaryMaxTokens: Type.Integer({ minimum: MIN_SUMMARY_MAX_TOKENS, maximum: MAX_SUMMARY_MAX_TOKENS, description: "Maximum output tokens allowed for the generated compaction summary" }),
+		prompt: CompactionPromptSchema,
 	},
 	{ additionalProperties: false },
 );
 export type CompactionSettingsValue = Static<typeof CompactionSettingsSchema>;
-/** `thresholdPercent` may be left out (older clients): the current value is kept. */
+/** Optional fields may be left out (older clients): existing values are kept. */
 export const CompactionSettingsBody = Type.Object(
-	{ auto: CompactionSettingsSchema.properties.auto, model: CompactionSettingsSchema.properties.model, thresholdPercent: Type.Optional(CompactionSettingsSchema.properties.thresholdPercent) },
+	{
+		auto: CompactionSettingsSchema.properties.auto,
+		model: CompactionSettingsSchema.properties.model,
+		thresholdPercent: Type.Optional(CompactionSettingsSchema.properties.thresholdPercent),
+		keepRecentTokens: Type.Optional(CompactionSettingsSchema.properties.keepRecentTokens),
+		summaryMaxTokens: Type.Optional(CompactionSettingsSchema.properties.summaryMaxTokens),
+		prompt: Type.Optional(Type.Partial(CompactionPromptSchema, { additionalProperties: false })),
+	},
 	{ additionalProperties: false },
 );
 export type CompactionSettingsInput = Static<typeof CompactionSettingsBody>;
 export const CompactionSettingsResult = Type.Object({ settings: CompactionSettingsSchema, defaults: CompactionSettingsSchema });
-export const DEFAULT_COMPACTION_SETTINGS = (): CompactionSettingsValue => ({ auto: true, model: null, thresholdPercent: DEFAULT_THRESHOLD_PERCENT });
+export const DEFAULT_COMPACTION_SETTINGS = (): CompactionSettingsValue => ({
+	auto: true,
+	model: null,
+	thresholdPercent: DEFAULT_THRESHOLD_PERCENT,
+	keepRecentTokens: KEEP_RECENT_TOKENS,
+	summaryMaxTokens: SUMMARY_MAX_TOKENS,
+	prompt: DEFAULT_COMPACTION_PROMPT(),
+});
 
 const KEY = "compaction";
+
+function normalizeCompactionPrompt(raw: unknown, fallback: CompactionPrompt): CompactionPrompt {
+	const p = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const style: CompactionPromptStyle =
+		p.style === "default" || p.style === "concise" || p.style === "code" ? p.style : fallback.style;
+	const instructions =
+		"instructions" in p && typeof p.instructions === "string"
+			? p.instructions.trim().slice(0, COMPACTION_INSTRUCTIONS_MAX)
+			: fallback.instructions;
+	let override = fallback.override;
+	if ("override" in p) {
+		if (p.override === null) override = null;
+		else if (typeof p.override === "string") override = p.override.trim().slice(0, COMPACTION_OVERRIDE_MAX) || null;
+	}
+	return { style, instructions, override };
+}
 
 export class CompactionSettings {
 	constructor(private db: Database, private registry: ModelRegistry) {}
 
 	get(): CompactionSettingsValue {
 		const row = this.db.query("SELECT data FROM settings WHERE key = $key").get({ key: KEY }) as { data: string } | null;
-		if (!row) return DEFAULT_COMPACTION_SETTINGS();
+		const def = DEFAULT_COMPACTION_SETTINGS();
+		if (!row) return def;
 		try {
-			// Merge over the defaults so settings saved before a field existed keep their other values.
-			const merged = { ...DEFAULT_COMPACTION_SETTINGS(), ...JSON.parse(row.data) };
-			return Value.Check(CompactionSettingsSchema, merged) ? merged : DEFAULT_COMPACTION_SETTINGS();
+			const parsed: unknown = JSON.parse(row.data);
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return def;
+			const raw = parsed as Record<string, unknown>;
+			// Pick each field individually so older rows or partially unknown fields keep saved values.
+			const auto = typeof raw.auto === "boolean" ? raw.auto : def.auto;
+			const model = raw.model === null || Value.Check(ModelChoice, raw.model) ? (raw.model as ModelChoiceValue | null) : def.model;
+			const thresholdPercent =
+				typeof raw.thresholdPercent === "number" &&
+				Number.isInteger(raw.thresholdPercent) &&
+				raw.thresholdPercent >= MIN_THRESHOLD_PERCENT &&
+				raw.thresholdPercent <= MAX_THRESHOLD_PERCENT
+					? raw.thresholdPercent
+					: def.thresholdPercent;
+			const keepRecentTokens =
+				typeof raw.keepRecentTokens === "number" &&
+				Number.isInteger(raw.keepRecentTokens) &&
+				raw.keepRecentTokens >= MIN_KEEP_RECENT_TOKENS &&
+				raw.keepRecentTokens <= MAX_KEEP_RECENT_TOKENS
+					? raw.keepRecentTokens
+					: def.keepRecentTokens;
+			const summaryMaxTokens =
+				typeof raw.summaryMaxTokens === "number" &&
+				Number.isInteger(raw.summaryMaxTokens) &&
+				raw.summaryMaxTokens >= MIN_SUMMARY_MAX_TOKENS &&
+				raw.summaryMaxTokens <= MAX_SUMMARY_MAX_TOKENS
+					? raw.summaryMaxTokens
+					: def.summaryMaxTokens;
+			const prompt = normalizeCompactionPrompt(raw.prompt, def.prompt);
+			return { auto, model, thresholdPercent, keepRecentTokens, summaryMaxTokens, prompt };
 		} catch {
-			return DEFAULT_COMPACTION_SETTINGS();
+			return def;
 		}
 	}
 
 	set(input: CompactionSettingsInput): CompactionSettingsValue {
-		const next: CompactionSettingsValue = { ...input, thresholdPercent: input.thresholdPercent ?? this.get().thresholdPercent };
+		const prev = this.get();
+		const next: CompactionSettingsValue = {
+			auto: input.auto,
+			model: input.model,
+			thresholdPercent: input.thresholdPercent ?? prev.thresholdPercent,
+			keepRecentTokens: input.keepRecentTokens ?? prev.keepRecentTokens,
+			summaryMaxTokens: input.summaryMaxTokens ?? prev.summaryMaxTokens,
+			prompt: input.prompt ? normalizeCompactionPrompt(input.prompt, prev.prompt) : prev.prompt,
+		};
 		if (next.model && !this.registry.models.getModel(next.model.provider, next.model.model)) {
 			throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
 		}
@@ -179,6 +268,22 @@ export function transcript(messages: AgentMessage[]): string {
 
 export const SUMMARY_SYSTEM = `You compress the earlier part of a coding-agent conversation so the agent can continue from your summary alone. Write a structured, factual summary. Keep: the user's goals and constraints, decisions made and why, files read or changed (with paths), commands run and their outcomes, errors and their fixes, and what is still open or next. Drop pleasantries and repetition. Do not invent anything. Do not answer or continue the conversation.`;
 
+const COMPACTION_STYLE_ADDONS: Record<CompactionPromptStyle, string> = {
+	default: "",
+	concise: "Be extra concise: use tight bullet points and keep only essential goals, final decisions, touched file paths, unresolved errors, and immediate next steps.",
+	code: "Prioritize technical fidelity: preserve exact file paths, symbol names, API/schema contracts, commands and test outcomes, and root causes of bugs or failed attempts.",
+};
+
+export function compactionSummarySystemPrompt(prompt?: CompactionPrompt): string {
+	const p = prompt ?? DEFAULT_COMPACTION_PROMPT();
+	if (p.override) return p.override;
+	const parts = [SUMMARY_SYSTEM];
+	const addon = COMPACTION_STYLE_ADDONS[p.style];
+	if (addon) parts.push(addon);
+	if (p.instructions) parts.push(`Additional summary instructions:\n${p.instructions}`);
+	return parts.join("\n\n");
+}
+
 /** The fixed wording of the request the summarizer gets (the conversation itself is filled in). */
 export const SUMMARY_REQUEST_TEMPLATE = [
 	"Conversation to summarize:  (or, after an earlier compaction: \"Summary so far (earlier compaction): …\" and \"New conversation since then:\")",
@@ -248,6 +353,7 @@ export interface CompleteSummaryOptions {
 	previousSummary: string | null;
 	messages: AgentMessage[];
 	instructions?: string;
+	systemPrompt?: string;
 	contextWindow?: number;
 	initialBudgetChars?: number;
 	minBudgetChars?: number;
@@ -333,7 +439,7 @@ export async function completeSummaryWithShrinkRetry(
 			concise,
 		);
 		const ctx: Context = {
-			systemPrompt: SUMMARY_SYSTEM,
+			systemPrompt: opts.systemPrompt ?? SUMMARY_SYSTEM,
 			messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
 		};
 
