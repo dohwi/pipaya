@@ -4,6 +4,7 @@
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { t } from "../../lib/i18n";
 	import { schedule, unschedule } from "../../lib/frame";
+	import DraftMark from "../ui/DraftMark.svelte";
 	import Handle from "../ui/Handle.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import FileIcon from "../workspace/FileIcon.svelte";
@@ -301,7 +302,7 @@
 						stopClick
 					/>
 				{:else}
-					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{titleOf(x)}</span>{#if on && parent}<span class="from mono" title={parent.title}><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}{#if sched.count}<span class="tclock" aria-hidden="true"><Icon name="clock" /></span>{/if}{#if drafting}<span class="tdraft" aria-hidden="true"><Icon name="pencil" /></span>{/if}
+					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{titleOf(x)}</span>{#if on && parent}<span class="from mono" title={parent.title}><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}{#if sched.count}<span class="tclock" aria-hidden="true"><Icon name="clock" /></span>{/if}{#if drafting}<span class="tdraft" aria-hidden="true"><DraftMark /></span>{/if}
 				{/if}
 				{#if x.kind === "group"}<span class="n mono">{x.members.length}</span>{/if}
 				{#if x.kind !== "group"}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={(e) => (e.stopPropagation(), close(x))} aria-label={closeLabel(x)} title={closeTip(x)}><Icon name="x" /></button>{/if}

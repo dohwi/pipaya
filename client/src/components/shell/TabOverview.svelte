@@ -17,6 +17,7 @@
 	import Modal from "../ui/Modal.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
+	import DraftMark from "../ui/DraftMark.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Pin from "../ui/Pin.svelte";
 	import PinMark from "../ui/PinMark.svelte";
@@ -266,7 +267,7 @@
 								</div>
 								<div class="meta">
 									{#if st !== "idle"}<span class="state {st}"><StatusDot tone={ACTIVITY_TONE[st]} pulse={st === "working"} size={7} />{ACTIVITY_LABEL[st]}</span>{/if}
-									{#if drafting}<span class="draft"><Icon name="pencil" />{t("작성 중")}</span>{/if}
+									{#if drafting}<span class="draft"><DraftMark />{t("작성 중")}</span>{/if}
 									<span class="info">
 										{#if x.kind === "group"}{t("대화 {n}개", { n: x.members.length })}
 										{:else if x.kind === "terminal"}{t("터미널")} · <span class="mono">{shortPath(x.terminal.cwd)}</span>
