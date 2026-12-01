@@ -261,6 +261,7 @@ export const en: Record<string, string> = {
 	"오른쪽에 놓기": "Drop on the right",
 	"위에 놓기": "Drop above",
 	"아래에 놓기": "Drop below",
+	"@{name} 멘션 넣기": "Insert @{name} mention",
 
 	/* ---- extensions ---- */
 	"테마": "Theme",

@@ -27,11 +27,10 @@
 </script>
 
 {#if drag.id && drag.id !== target && app.shows(drag.id)}
-	<div class="drop" bind:this={el} role="presentation" use:dropTarget={target_}>
-		{#if zone}
-			<div class="zone {zone}"><span>{t(LABEL[zone])}</span></div>
-		{/if}
-	</div>
+	<div class="drop" bind:this={el} role="presentation" use:dropTarget={target_}></div>
+	{#if zone}
+		<div class="zone {zone}"><span>{t(LABEL[zone])}</span></div>
+	{/if}
 {/if}
 
 <style>
@@ -42,6 +41,7 @@
 	}
 	.zone {
 		position: absolute;
+		z-index: calc(var(--z-droplayer) + 2);
 		display: grid;
 		place-items: center;
 		background: var(--accent-soft);
