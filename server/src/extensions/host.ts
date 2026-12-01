@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentTool, ToolExecutionMode } from "@earendil-works/pi-agent-core";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve, sep } from "node:path";
@@ -935,6 +935,8 @@ export class ExtensionHost {
 	}
 
 	private wrapTool(extension: string, t: ExtensionTool): ToolDef {
+		const executionMode: ToolExecutionMode | undefined =
+			t.executionMode === "parallel" || t.executionMode === "sequential" ? t.executionMode : undefined;
 		return {
 			name: t.name,
 			description: t.description,
@@ -943,6 +945,7 @@ export class ExtensionHost {
 				label: t.label ?? t.name,
 				description: t.description,
 				parameters: t.parameters,
+				...(executionMode ? { executionMode } : {}),
 				execute: async (toolCallId, params, signal, onUpdate) => {
 					const ectx = this.context(ctx?.sessionId ?? "", extension, cwd);
 					const out: ToolResult = await t.execute(toolCallId, params, ectx, signal, onUpdate ? (p) => onUpdate({ content: p.content as any, details: p.details ?? {} }) : undefined);

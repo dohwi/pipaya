@@ -248,6 +248,8 @@ export interface ExtensionTool {
 	alwaysActive?: boolean;
 	/** The user may switch it off in the settings (for every session). Default false. */
 	switchable?: boolean;
+	/** How calls to this tool execute alongside other tool calls in the same turn (`"parallel"` or `"sequential"`). Omit to use the default. */
+	executionMode?: "parallel" | "sequential";
 	execute(
 		toolCallId: string,
 		params: any,
