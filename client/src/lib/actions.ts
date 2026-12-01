@@ -363,6 +363,9 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
     }
     void app.closeActive();
   },
+  reopenSession: () => {
+    void app.reopenLastClosed();
+  },
   prevRow: () => stepRow(-1),
   nextRow: () => stepRow(1),
   prevWorkspace: () => stepWorkspace(-1),

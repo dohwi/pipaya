@@ -138,6 +138,7 @@
 		const gone = new Set(ids);
 		link.data.sessions = link.data.sessions.filter((x) => !gone.has(x.id));
 		for (const id of gone) {
+			app.forgetClosedSession(serverId, id);
 			link.data.running[id] = false;
 			delete link.data.compacting[id];
 			link.data.awaiting[id] = 0;
@@ -153,6 +154,7 @@
 		if (!link || !restored.length) return;
 		const ids = new Set(restored.map((s) => s.id));
 		link.data.closedSessions = link.data.closedSessions.filter((x) => !ids.has(x.id));
+		for (const id of ids) app.forgetClosedSession(serverId, id);
 		for (let i = restored.length - 1; i >= 0; i--) {
 			const s = restored[i]!;
 			const idx = link.data.sessions.findIndex((x) => x.id === s.id);

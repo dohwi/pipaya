@@ -16,6 +16,7 @@ export type ActionId =
   | "newChat"
   | "clearChat"
   | "closeSession"
+  | "reopenSession"
   | "prevRow"
   | "nextRow"
   | "prevWorkspace"
@@ -131,6 +132,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     label: msg("현재 대화 닫기"),
     hint: msg("탭을 닫습니다. 기록은 남아 다시 열 수 있습니다"),
     default: "Mod+D",
+  },
+  {
+    id: "reopenSession",
+    label: msg("닫은 대화 다시 열기"),
+    hint: msg("최근에 닫은 대화부터 차례로 하나씩 다시 엽니다"),
+    default: "Mod+Shift+T",
   },
   {
     id: "prevRow",
