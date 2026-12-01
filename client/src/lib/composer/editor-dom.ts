@@ -1031,8 +1031,8 @@ function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, to
 			label.textContent = raw;
 			chip.appendChild(label);
 		}
-	} else if (kind === "skill" || kind === "prompt") {
-		chip.appendChild(makeIconSvg(doc, kind === "prompt" ? "prompt" : "skill"));
+	} else if (kind === "skill" || kind === "prompt" || kind === "command") {
+		chip.appendChild(makeIconSvg(doc, kind === "skill" ? "skill" : "prompt"));
 		const label = doc.createElement("span");
 		label.className = "tlabel";
 		label.textContent = token;
