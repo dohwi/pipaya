@@ -23,11 +23,13 @@ export interface DropOpts {
 	accepts?: (id: string) => boolean;
 	/** The pointer is over the target (with where), or left it (null). */
 	hover?: (pt: Point | null) => void;
-	drop: (id: string, pt: Point) => void;
+	drop: (id: string, pt: Point, origin?: string | null) => void;
 }
 export interface SourceOpts {
 	id: string;
 	disabled?: boolean;
+	/** Optional tag identifying where the drag started (e.g. `"sidebar"`). */
+	origin?: string;
 	/** Context menu: right click, long press */
 	menu?: MenuOpener;
 }
@@ -55,14 +57,17 @@ const SLOP_MOUSE = 5;
 class Drag {
 	/** The session in the air, if any. */
 	id = $state<string | null>(null);
+	/** Where the current drag started (from `SourceOpts.origin`), if tagged. */
+	origin = $state<string | null>(null);
 	private cur: { el: Element; o: DropOpts } | null = null;
 	private ghost: DragGhost | null = null;
 	private pt: Point = { x: 0, y: 0 };
 	private raf = 0;
 
 	/** `at`: where the pointer went down, so the copy stays where it was grabbed (the pointer has moved a few px since). */
-	begin(id: string, node: HTMLElement, x: number, y: number, touch: boolean, at: Point = { x, y }) {
+	begin(id: string, node: HTMLElement, x: number, y: number, touch: boolean, at: Point = { x, y }, origin: string | null = null) {
 		this.id = id;
+		this.origin = origin;
 		this.ghost = createDragGhost(node, x, y, touch, at);
 		document.documentElement.classList.add("dnd");
 		this.move(x, y);
@@ -81,6 +86,7 @@ class Drag {
 	/** Let go (`drop`) or give up. */
 	end(drop = false) {
 		const id = this.id;
+		const origin = this.origin;
 		const cur = this.cur;
 		const pt = this.pt;
 		cancelAnimationFrame(this.raf);
@@ -89,9 +95,10 @@ class Drag {
 		document.documentElement.classList.remove("dnd");
 		this.cur = null;
 		this.id = null;
+		this.origin = null;
 		if (!cur) return;
 		cur.o.hover?.(null);
-		if (drop && id) cur.o.drop(id, pt);
+		if (drop && id) cur.o.drop(id, pt, origin);
 	}
 
 	private find(x: number, y: number): { el: Element; o: DropOpts } | null {
@@ -160,7 +167,7 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		active = true;
 		clearTimeout(st.timer);
 		if (!st.held) buzz();
-		drag.begin(opts.id, node, st.x, st.y, st.touch, { x: st.ox, y: st.oy });
+		drag.begin(opts.id, node, st.x, st.y, st.touch, { x: st.ox, y: st.oy }, opts.origin ?? null);
 	}
 	/** The hold is up: with a menu, a buzz says so and the finger decides (let go: the menu; move on: the session is picked up); without one, picked up at once. */
 	function hold() {

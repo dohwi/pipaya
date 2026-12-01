@@ -15,6 +15,8 @@
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
 	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
+	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
+	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
@@ -967,6 +969,54 @@
 
 	/** This pane's input is the recording surface (recording or transcribing). */
 	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
+	const composerDisabled = $derived(app.net !== "online");
+	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
+	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive);
+	const sessionDropCtx = {
+		get paneId() { return pane.id; },
+		get origin() { return drag.origin; },
+		get disabled() { return composerDisabled; },
+		get readonly() { return composerReadonly; },
+		getSession: (id: string) => app.session(id),
+	};
+	const draggedSessionName = $derived(resolveSessionDropName(drag.id, sessionDropCtx));
+	const canDropDraggedSession = $derived(draggedSessionName !== null);
+	let sessionDropOver = $state(false);
+	$effect(() => {
+		if (!canDropDraggedSession) sessionDropOver = false;
+	});
+
+	function dropSessionMention(id: string, origin?: string | null) {
+		const name = resolveSessionDropName(id, { ...sessionDropCtx, origin });
+		if (!name) return;
+		const focused = !!editor?.isFocused();
+		const selectionCaret = focused ? editor?.getSelection().start : undefined;
+		const next = insertSessionMention(text, name, { focused, selectionCaret, caret });
+		if (!next) return;
+		voiceEnter = false;
+		text = next.text;
+		caret = next.caret;
+		if (!isTouch()) {
+			queueMicrotask(() => {
+				editor?.focus();
+				editor?.setSelection(next.caret, next.caret);
+				syncCaret();
+			});
+		} else {
+			void tick().then(() => editor?.scrollToOffset(next.caret));
+		}
+	}
+
+	const sessionDrop: DropOpts = {
+		accepts: (id) => acceptsSessionDrop(id, sessionDropCtx),
+		hover: (pt) => {
+			sessionDropOver = pt !== null && acceptsSessionDrop(drag.id, sessionDropCtx);
+		},
+		drop: (id, _pt, origin) => {
+			sessionDropOver = false;
+			dropSessionMention(id, origin);
+		},
+	};
 
 	function attachWorkspacePath(path: string, dir: boolean) {
 		const tokenPath = dir ? `${path.replace(/\/+$/, "")}/` : path;
@@ -1048,7 +1098,14 @@
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{/if}
-	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={app.net !== "online"} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined}>
+	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
+		{#if canDropDraggedSession}
+			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
+				{#if sessionDropOver && draggedSessionName}
+					<span class="session-drop-pill">{t("@{name} 멘션 넣기", { name: draggedSessionName })}</span>
+				{/if}
+			</div>
+		{/if}
 		{#if slashOpen}
 			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
@@ -1075,7 +1132,7 @@
 			bind:this={editor}
 			bind:text
 			{parts}
-			readonly={voiceActive || uploadActive}
+			readonly={composerReadonly}
 			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("에이전트에게 메시지 보내기 · / 명령")}
 			ariaLabel={running ? runningHint : t("에이전트에게 메시지 보내기 · / 명령")}
 			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
@@ -1169,6 +1226,46 @@
 		background: var(--disabled-bg);
 		border-color: var(--disabled-border);
 		color: var(--disabled-fg);
+	}
+	/* Sit above DropLayer's hit plane (z-droplayer) while dragging a valid session so pointer drops over the composer
+	   insert @mention instead of splitting the pane; DropLayer's visual .zone sits one layer higher when hovering outside. */
+	.box.session-drop-ready {
+		z-index: calc(var(--z-droplayer) + 1);
+	}
+	.box.session-drop-over {
+		border-color: var(--info);
+		outline: 2px dashed var(--info);
+		outline-offset: -1px;
+	}
+	.session-drop-layer {
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		display: grid;
+		place-items: center;
+		padding: 8px 12px;
+		border-radius: inherit;
+		pointer-events: auto;
+		transition: background var(--motion-fast) var(--ease-std);
+	}
+	.session-drop-layer.over {
+		background: color-mix(in srgb, var(--info-soft) 72%, color-mix(in srgb, var(--bg-elev) 68%, transparent));
+	}
+	.session-drop-pill {
+		display: inline-block;
+		max-width: 100%;
+		padding: 4px 12px;
+		border-radius: var(--radius-pill);
+		background: var(--bg);
+		border: 1px solid var(--info);
+		color: var(--info);
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		pointer-events: none;
 	}
 	/* recording or transcribing: a draft above is only context, so it steps back; an empty line says what is happening instead */
 	.field-wrap {
