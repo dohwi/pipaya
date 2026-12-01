@@ -724,3 +724,220 @@ export default (pi) => {
 		expect(reachableUrls("localhost", 8787, nics)).toEqual([]);
 	});
 });
+
+describe("extension tool executionMode", () => {
+	const EXEC_MODE_EXT = `
+export default (pi) => {
+	const T = pi.Type;
+	const state = { active: 0, maxActive: 0, log: [], overlapped: false, waiting: null };
+	const reset = () => {
+		state.active = 0;
+		state.maxActive = 0;
+		state.log = [];
+		state.overlapped = false;
+		state.waiting = null;
+	};
+	const run = async (p) => {
+		state.active++;
+		if (state.active > state.maxActive) state.maxActive = state.active;
+		state.log.push("start:" + p.label);
+		if (p.barrier) {
+			if (state.waiting) {
+				state.overlapped = true;
+				state.waiting();
+				state.waiting = null;
+			} else {
+				await new Promise((resolve) => {
+					const timer = setTimeout(() => {
+						if (state.waiting) state.waiting = null;
+						resolve();
+					}, 1500);
+					state.waiting = () => {
+						clearTimeout(timer);
+						resolve();
+					};
+				});
+			}
+		} else {
+			await Bun.sleep(25);
+		}
+		state.active--;
+		state.log.push("end:" + p.label);
+		return { content: [{ type: "text", text: "ok:" + p.label }], details: {} };
+	};
+	const params = T.Object({ label: T.String(), barrier: T.Optional(T.Boolean()) });
+
+	pi.registerTool({ name: "ext_seq", description: "sequential tool", parameters: params, executionMode: "sequential", execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_par", description: "parallel tool", parameters: params, executionMode: "parallel", execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_default", description: "default tool", parameters: params, execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_bad_str", description: "invalid string mode", parameters: params, executionMode: "serial", execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_bad_empty", description: "empty string mode", parameters: params, executionMode: "", execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_bad_null", description: "null mode", parameters: params, executionMode: null, execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_bad_zero", description: "zero mode", parameters: params, executionMode: 0, execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_bad_false", description: "false mode", parameters: params, executionMode: false, execute: (_id, p) => run(p) });
+	pi.registerTool({ name: "ext_bad_obj", description: "object mode", parameters: params, executionMode: {}, execute: (_id, p) => run(p) });
+
+	pi.registerMethod("reset", () => { reset(); return true; });
+	pi.registerMethod("stats", () => ({ maxActive: state.maxActive, log: [...state.log], overlapped: state.overlapped }));
+};
+`;
+
+	let other: App;
+	let exDir: string;
+	let batchServer: ReturnType<typeof Bun.serve>;
+	let nextToolCalls: { id: string; name: string; args: Record<string, unknown> }[] = [];
+
+	const req = async (method: any, url: string, payload?: unknown) => {
+		const r = await other.server.inject({
+			method,
+			url,
+			headers: { authorization: "Bearer test-token", ...(payload !== undefined ? { "content-type": "application/json" } : {}) },
+			...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}),
+		});
+		return { status: r.statusCode, json: r.body ? r.json() : undefined };
+	};
+
+	const runBatchTurn = async (toolCalls: { id: string; name: string; args: Record<string, unknown> }[]) => {
+		expect((await req("POST", "/server-extensions/execmode/methods/reset", {})).status).toBe(200);
+		nextToolCalls = toolCalls;
+		const sid = (await req("POST", "/sessions", { cwd: ws })).json.id as string;
+		expect((await req("POST", `/sessions/${sid}/messages`, { text: "run batch" })).status).toBe(202);
+		await other.sessions.idle();
+		return (await req("POST", "/server-extensions/execmode/methods/stats", {})).json.result as {
+			maxActive: number;
+			log: string[];
+			overlapped: boolean;
+		};
+	};
+
+	beforeAll(async () => {
+		exDir = join(dir, "exec-mode-exts");
+		mkdirSync(exDir, { recursive: true });
+		writeFileSync(join(exDir, "execmode.js"), EXEC_MODE_EXT);
+
+		batchServer = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(r) {
+				const body = (await r.json()) as any;
+				const msgs: any[] = body.messages ?? [];
+				const last = msgs[msgs.length - 1];
+				const frames: string[] = [];
+				const push = (delta: Record<string, unknown>, finish_reason: string | null = null) => {
+					frames.push(
+						`data: ${JSON.stringify({
+							id: "chatcmpl-batch",
+							object: "chat.completion.chunk",
+							created: 1,
+							model: ECHO_MODEL.id,
+							choices: [{ index: 0, delta, finish_reason }],
+						})}\n\n`,
+					);
+				};
+				if (last?.role === "user" && nextToolCalls.length > 0) {
+					nextToolCalls.forEach((tc, i) => {
+						push({
+							...(i === 0 ? { role: "assistant" } : {}),
+							tool_calls: [{ index: i, id: tc.id, type: "function", function: { name: tc.name, arguments: JSON.stringify(tc.args) } }],
+						});
+					});
+					push({}, "tool_calls");
+				} else {
+					push({ role: "assistant", content: "Batch complete." });
+					push({}, "stop");
+				}
+				frames.push("data: [DONE]\n\n");
+				return new Response(frames.join(""), { headers: { "content-type": "text/event-stream" } });
+			},
+		});
+
+		const cfg: Config = {
+			host: "0.0.0.0",
+			port: 0,
+			dataDir: join(dir, "exec-mode-data"),
+			dbPath: join(dir, "exec-mode.sqlite"),
+			token: "test-token",
+			workspaceRoot: ws,
+			logLevel: "silent",
+		};
+		other = await buildApp(cfg, { strictResponses: true, extensionDirs: [exDir], home: dir });
+		expect((await req("PUT", "/configuration/providers/batch", echoProviderBody(`http://127.0.0.1:${batchServer.port}/v1`, "Batch"))).status).toBe(200);
+		expect((await req("PUT", "/configuration/defaults", { provider: "batch", model: ECHO_MODEL.id })).status).toBe(200);
+	});
+
+	afterAll(async () => {
+		await other.close();
+		batchServer.stop(true);
+		rmSync(exDir, { recursive: true, force: true });
+	});
+
+	test("forwards valid executionMode values and omits undefined or invalid values on created AgentTool", async () => {
+		const extInfo = (await req("GET", "/server-extensions")).json.extensions.find((e: any) => e.name === "execmode");
+		expect(extInfo.error).toBeUndefined();
+
+		const defs = other.sessions.toolDefs();
+		const create = (name: string) => {
+			expect(defs[name]).toBeDefined();
+			return defs[name]!.create(ws, [ws]);
+		};
+
+		const seqTool = create("ext_seq");
+		expect(seqTool.executionMode).toBe("sequential");
+
+		const parTool = create("ext_par");
+		expect(parTool.executionMode).toBe("parallel");
+
+		const defTool = create("ext_default");
+		expect(defTool.executionMode).toBeUndefined();
+		expect(Object.hasOwn(defTool, "executionMode")).toBe(false);
+
+		for (const badName of ["ext_bad_str", "ext_bad_empty", "ext_bad_null", "ext_bad_zero", "ext_bad_false", "ext_bad_obj"]) {
+			const badTool = create(badName);
+			expect(badTool.executionMode).toBeUndefined();
+			expect(Object.hasOwn(badTool, "executionMode")).toBe(false);
+		}
+	});
+
+	test("sequential executionMode runs multiple calls in the same turn strictly one after another", async () => {
+		const stats = await runBatchTurn([
+			{ id: "c1", name: "ext_seq", args: { label: "a" } },
+			{ id: "c2", name: "ext_seq", args: { label: "b" } },
+		]);
+		expect(stats.maxActive).toBe(1);
+		expect(stats.log).toEqual(["start:a", "end:a", "start:b", "end:b"]);
+	});
+
+	test("parallel executionMode runs multiple calls in the same turn concurrently", async () => {
+		const stats = await runBatchTurn([
+			{ id: "c1", name: "ext_par", args: { label: "a", barrier: true } },
+			{ id: "c2", name: "ext_par", args: { label: "b", barrier: true } },
+		]);
+		expect(stats.maxActive).toBe(2);
+		expect(stats.overlapped).toBe(true);
+	});
+
+	test("omitted and invalid runtime executionMode preserve default concurrent execution", async () => {
+		const defStats = await runBatchTurn([
+			{ id: "c1", name: "ext_default", args: { label: "a", barrier: true } },
+			{ id: "c2", name: "ext_default", args: { label: "b", barrier: true } },
+		]);
+		expect(defStats.maxActive).toBe(2);
+		expect(defStats.overlapped).toBe(true);
+
+		const badStats = await runBatchTurn([
+			{ id: "c1", name: "ext_bad_str", args: { label: "a", barrier: true } },
+			{ id: "c2", name: "ext_bad_str", args: { label: "b", barrier: true } },
+		]);
+		expect(badStats.maxActive).toBe(2);
+		expect(badStats.overlapped).toBe(true);
+	});
+
+	test("mixing a sequential tool with a parallel tool in one turn runs the batch sequentially", async () => {
+		const stats = await runBatchTurn([
+			{ id: "c1", name: "ext_par", args: { label: "par" } },
+			{ id: "c2", name: "ext_seq", args: { label: "seq" } },
+		]);
+		expect(stats.maxActive).toBe(1);
+		expect(stats.log).toEqual(["start:par", "end:par", "start:seq", "end:seq"]);
+	});
+});
