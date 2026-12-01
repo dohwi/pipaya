@@ -34,6 +34,7 @@ import { IdleExtensionStores } from "./idle-extension-stores.svelte";
 import { ServerExtensionFeed } from "./server-extension-feed.svelte";
 import type { PairingLink } from "./pairing";
 import { CloseGuard } from "./close-guard.svelte";
+import { ClosedSessionStack, reopenLastClosedSession } from "./closed-sessions";
 import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
@@ -1103,6 +1104,15 @@ class AppStore {
   );
   get sessionCloseConfirm() { return this.sessionClosing.ask; }
 
+  /** LIFO history of sessions closed from this client, backing the undo-close shortcut. */
+  private readonly closedHistory = new ClosedSessionStack();
+  private reopenQueue: Promise<void> = Promise.resolve();
+
+  /** Drop a session from the undo-close stack once it has been restored or permanently deleted. */
+  forgetClosedSession(serverId: string, id: string) {
+    this.closedHistory.remove(serverId, id);
+  }
+
   /** The link for `serverId`, defaulting to the open server. */
   private linkOf(serverId?: string | null): ServerLink | null {
     const sid = serverId === undefined ? this.serverId : serverId;
@@ -1297,6 +1307,7 @@ class AppStore {
     const removed = this.servers.find((s) => s.id === id);
     if (!removed || removed.local) return;
     this.sessionClosing.cancelServer(id);
+    this.closedHistory.forgetServer(id);
     // Discard any idle extension editor before syncLinks() so it does not flush settings-sync back into localStorage.
     this.idleExtensions.discard(id);
     this.sidebarSyncs.get(id)?.dispose();
@@ -1574,6 +1585,9 @@ class AppStore {
     if (e.type === "question_resolved" && e.sessionId && !link.data.awaiting[e.sessionId]) {
       this.feedback.dismissSessionNotices(e.sessionId, link.id, ["asking"]);
     }
+    if ((e.type === "session_updated" || e.type === "session_created") && !(e.data as Session).closed) {
+      this.closedHistory.remove(link.id, (e.data as Session).id);
+    }
     if (e.type === "session_updated" && (e.data as Session).closed) this.cleanupClosedSession(link.id, (e.data as Session).id, true);
     else if (e.type === "session_deleted") this.cleanupDeletedSession(link.id, (e.data as { id: string }).id, true);
     else if (e.type === "group_deleted") this.cleanupDeletedGroup(link.id, (e.data as { id: string }).id, true);
@@ -1670,6 +1684,9 @@ class AppStore {
     if (e.type === "server_update_changed") {
       serverUpdater.onServerEvent(e.data as Parameters<typeof serverUpdater.onServerEvent>[0], link.api, () => this.notifyServerUpdated());
       return;
+    }
+    if ((e.type === "session_updated" || e.type === "session_created") && !(e.data as Session).closed) {
+      this.closedHistory.remove(link.id, (e.data as Session).id);
     }
     handleOpenServerEvent(
       {
@@ -2198,6 +2215,7 @@ class AppStore {
     if (!serverId || !id) return false;
     this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
+    this.closedHistory.remove(serverId, id);
     const changed = this.sidebar.forgetTab(serverId, id, remote);
     forgetGraphPin(serverId, id);
     forgetDraft(id);
@@ -2268,6 +2286,8 @@ class AppStore {
       link.data.closedSessions = closed
         ? [closed, ...link.data.closedSessions.filter((x) => x.id !== id)]
         : link.data.closedSessions.filter((x) => x.id !== id);
+      if (closed) this.closedHistory.push({ server: sid, session: closed.id });
+      else this.closedHistory.remove(sid, id);
       link.data.running[id] = false;
       delete link.data.compacting[id];
       link.data.awaiting[id] = 0;
@@ -2356,14 +2376,68 @@ class AppStore {
     else if (this.activeId) await this.close(this.activeId);
   }
 
+  /** Reopen the most recently closed session (LIFO, across servers), focusing it without replacing a split pane. */
+  reopenLastClosed(): Promise<boolean> {
+    const run = this.reopenQueue.then(() =>
+      reopenLastClosedSession(this.closedHistory, {
+        hasServer: (sid) => !!this.links[sid],
+        isOpen: (sid, id) => !!this.links[sid]?.sessionById.has(id),
+        reopen: async (entry) => {
+          const link = this.links[entry.server];
+          if (!link) throw new ApiError(404, "server_removed", "Server removed");
+          const session = await link.api.patchSession(entry.session, { closed: false });
+          return { link, session };
+        },
+        isNotFound: (err) => err instanceof ApiError && err.status === 404,
+        onNotFound: (entry) => {
+          const link = this.links[entry.server];
+          if (link) link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== entry.session);
+        },
+        onReopened: async (entry, { link, session }) => {
+          if (this.links[entry.server] !== link) return;
+          link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== session.id);
+          const idx = link.data.sessions.findIndex((x) => x.id === session.id);
+          if (idx >= 0) link.data.sessions.splice(idx, 1);
+          link.data.sessions.unshift(session);
+          this.zoomId = null;
+          if (entry.server === this.serverId && this.net !== "idle") {
+            this.ui.closePeek();
+            await this.openSession(session.id, true);
+          } else {
+            this.openIn(entry.server, { session: session.id });
+          }
+          void link.refreshWorkspace();
+        },
+        onError: (entry, err) => {
+          const link = this.links[entry.server];
+          if (link) this.probeIfNetwork(link, err);
+          this.fail(err, t("다시 열지 못했습니다"));
+        },
+        onEmpty: () => {
+          this.toast(t("다시 열 대화가 없습니다"), "info");
+        },
+      }).catch((err) => {
+        this.fail(err, t("다시 열지 못했습니다"));
+        return false;
+      }),
+    );
+    this.reopenQueue = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
   /** Reopen a closed session and show it. */
   async resume(id: string): Promise<boolean> {
     if (!this.api) return false;
+    const sid = this.serverId;
     // Resumed from inside a group: the session takes the focused pane's place instead of opening outside the group.
     const from = this.activeId;
     const g = from ? this.groupOf(from) : undefined;
     try {
       const s = await this.api.patchSession(id, { closed: false });
+      if (sid) this.closedHistory.remove(sid, id);
       const i = this.sessions.findIndex((x) => x.id === id);
       if (i >= 0) this.sessions.splice(i, 1);
       this.sessions.unshift(s);
@@ -2394,6 +2468,7 @@ class AppStore {
     if (!link.sessionById.has(id) && link.closedSessionById.has(id)) {
       try {
         const s = await link.api.patchSession(id, { closed: false });
+        this.closedHistory.remove(serverId, id);
         link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== id);
         if (!link.data.sessions.some((x) => x.id === id)) link.data.sessions.unshift(s);
       } catch (e) {
@@ -2563,9 +2638,11 @@ class AppStore {
       if (g) void this.refreshGroups(sid); // the server is the authority on who is in which group
       // The replaced session leaves the active list instead of dropping out of the group as a loose session.
       try {
-        await link.api.patchSession(from.id, { closed: true });
+        const closed = await link.api.patchSession(from.id, { closed: true });
         if (this.links[sid] !== link) return;
         link.data.sessions = link.data.sessions.filter((x) => x.id !== from.id);
+        link.data.closedSessions = [closed, ...link.data.closedSessions.filter((x) => x.id !== closed.id)];
+        this.closedHistory.push({ server: sid, session: closed.id });
         link.data.running[from.id] = false;
         delete link.data.compacting[from.id];
         link.data.awaiting[from.id] = 0;

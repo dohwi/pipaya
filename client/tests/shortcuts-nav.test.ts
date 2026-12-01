@@ -151,6 +151,14 @@ describe("shortcut catalogue", () => {
 		expect(by.clearChat.group).toBe("general");
 	});
 
+	test("closing and reopening a closed chat pair up in general", () => {
+		const by = Object.fromEntries(ACTIONS.map((a) => [a.id, a]));
+		expect(by.closeSession.default).toBe("Mod+D");
+		expect(by.reopenSession.default).toBe("Mod+Shift+T");
+		expect(by.reopenSession.fixed).toBeUndefined();
+		expect(by.reopenSession.group).toBe("general");
+	});
+
 	test("stopping the agent is fixed to Esc", () => {
 		const stop = ACTIONS.find((a) => a.id === "stop")!;
 		expect(stop.default).toBe("Escape");
