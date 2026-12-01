@@ -127,6 +127,7 @@
 		gap: 4px;
 		height: 22px;
 		max-width: 100%; /* .gitem caps it at a tab's width */
+		--handle-max: 128px; /* keeps long @names inside the 220px chip with room for the title */
 		padding: 0 8px;
 		border-radius: var(--radius-xs);
 		color: var(--text-dim);

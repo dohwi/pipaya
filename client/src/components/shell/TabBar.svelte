@@ -512,6 +512,9 @@
 	}
 
 	.tab {
+		/* keeps realistic handles (~18 mono chars) whole while capping long @names inside the 200px pill
+		   even when both .tclock and .tdraft are shown (16 pad + 16 ico + 128 who + 24 marks + 16 gaps = 200px) */
+		--handle-max: 128px;
 		position: relative;
 		z-index: 1; /* above the sliding fill */
 		flex: none; /* as wide as its icon and title, up to 200px: a short title makes a short tab, and the strip scrolls when they do not fit */
@@ -532,6 +535,11 @@
 			background var(--motion-fast) var(--ease-std),
 			color var(--motion-fast) var(--ease-std),
 			margin var(--motion-fast) var(--ease-std);
+	}
+	/* the active tab alone carries the parent mark (.from, up to 96px): widen its cap so handle, title, @parent
+	   and both status marks all fit inside the pill (16 pad + 16 ico + 128 who + 96 from + 24 marks + 20 gaps = 300px) */
+	.tab:has(.from) {
+		max-width: 304px;
 	}
 	.tab.on {
 		background: var(--bg-tabbar-on); /* until the sliding marker is placed */
@@ -682,6 +690,7 @@
 	/* the parent mark (fork icon + "@parent", like "forked from"): who made this conversation, after its title and quieter than its own handle */
 	.from {
 		flex: none;
+		max-width: 96px; /* caps long parent @names inside the widened active pill */
 		display: flex;
 		align-items: center;
 		gap: 4px;
@@ -693,6 +702,12 @@
 		width: 12px;
 		height: 12px;
 		stroke-width: 2;
+	}
+	.fn {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
 	}
 	/* subtle clock icon for sessions with active scheduled tasks (matches sidebar SessionRow) */
 	.tclock {
@@ -799,6 +814,12 @@
 	}
 	/* no hover on a touch screen: the × is always there, after the title as before */
 	@media (pointer: coarse) {
+		.tab {
+			max-width: 224px; /* +24px for the in-flow 20px close button and its 4px gap */
+		}
+		.tab:has(.from) {
+			max-width: 328px; /* +24px over the 304px active cap for the in-flow close button */
+		}
 		.x {
 			position: static;
 			flex: none;
@@ -849,8 +870,11 @@
 			height: 28px;
 			padding: 0 4px 0 8px;
 			min-width: 0;
-			max-width: 220px;
+			max-width: 224px; /* matches coarse pointer cap so handle + marks + in-flow 22px close button fit without overflowing */
 			border-radius: var(--radius-sm);
+		}
+		.tab:has(.from) {
+			max-width: 328px;
 		}
 		.tab.on {
 			background: var(--bg-active);

@@ -17,6 +17,11 @@
 <style>
 	.who {
 		flex: none;
+		min-width: 0;
+		max-width: var(--handle-max, 100%); /* constrained rows set --handle-max so a long @name ellipsises instead of overflowing its pill */
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-size: var(--fs-2xs);
 		font-weight: 600;
 		color: var(--text-faint);

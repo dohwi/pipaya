@@ -1038,6 +1038,7 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
+		--handle-max: 128px; /* keeps long @names from crowding out the title and row actions */
 		min-height: 32px;
 		padding: 0 8px 0 4px;
 		text-align: left;
