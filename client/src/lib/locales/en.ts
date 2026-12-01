@@ -585,6 +585,8 @@ export const en: Record<string, string> = {
 
 	/* ---- model picker ---- */
 	"{name} 즐겨찾기": "Favorite {name}",
+	"{name} 위로 이동": "Move {name} up",
+	"{name} 아래로 이동": "Move {name} down",
 	"즐겨찾기 해제": "Remove from favorites",
 	"즐겨찾기": "Favorites",
 	"경로 옆 ☆를 누르면 여기에 추가됩니다": "Tap ☆ next to the path to add it here",

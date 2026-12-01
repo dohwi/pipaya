@@ -12,10 +12,13 @@ export interface MenuRow {
 	/** Name drawn in the accent colour (skills and extension commands). */
 	accent?: boolean;
 	group?: string;
-	/** A starred skill (filled star; drawn in the top "즐겨찾기" group unless already picked). */
+	/** A starred `/` entry (filled star; drawn in the top "즐겨찾기" group unless it is an already-picked skill). */
 	pinned?: boolean;
-	/** When set, the row shows a star toggle for this key (the skill name). */
+	/** When set, the row shows a star toggle for this key (see `slashPinKey`). */
 	pinKey?: string;
+	/** When set, the row sits in a multi-item "즐겨찾기" group and shows up/down reorder controls. */
+	canMoveUp?: boolean;
+	canMoveDown?: boolean;
 }
 
 /** A built-in command, a skill (`/skill:name`), a prompt template (`/prompt:name`) or a command found by a server extension (`/prefix:name`). */
@@ -27,6 +30,20 @@ export type SlashEntry =
 
 export const SKILL_PREFIX = "skill:";
 export const PROMPT_PREFIX = "prompt:";
+
+/**
+ * Stable favorite key for any slash-menu entry.
+ * Skills keep bare names (`orchestrate`) for backward compatibility with stored/synced `favSkills`;
+ * commands use `/<name>` (`/model`), prompt templates `prompt:<name>`, and extension families `ext:<prefix>:<name>`.
+ * None of these namespaces can collide: skill names are `[a-z0-9-]+`, commands start with `/`,
+ * templates carry a single `:` (`prompt:`), and extension families carry two (`ext:<prefix>:`).
+ */
+export function slashPinKey(entry: SlashEntry): string {
+	if ("skill" in entry) return entry.skill.name;
+	if ("command" in entry) return `/${entry.command.name}`;
+	if ("template" in entry) return `${PROMPT_PREFIX}${entry.template.name}`;
+	return `ext:${entry.family.prefix}:${entry.family.name}`;
+}
 
 const slash = (name: string) => `/${name}`;
 
@@ -58,56 +75,127 @@ export function starredFirst<T extends { name: string }>(skills: readonly T[], f
 	return [...starred, ...skills.filter((s) => !set.has(s.name))];
 }
 
+const isExactCommand = (e: SlashEntry, q: string) =>
+	!!q && "command" in e && (e.command.name.toLowerCase() === q || !!e.command.aliases?.some((a) => a.toLowerCase() === q));
+
+const buildFavOrder = (favs: readonly string[]): Map<string, number> => {
+	const m = new Map<string, number>();
+	for (const k of favs) if (!m.has(k)) m.set(k, m.size);
+	return m;
+};
+
 /**
- * Menu order: starred skills not yet picked, then commands, then the other skills (unpicked first, picked last, so a picked
- * skill never sits at index 0 and blocks Enter), then templates and extension commands. Idempotent; the composer's list and
- * the rows must share this order so row `i` is always entry `i`.
+ * Menu order: starred entries (commands, unpicked skills, templates, extension commands) in user-chosen favorite order,
+ * then remaining commands, then remaining skills (unpicked first, picked last, so a picked skill never sits at index 0
+ * and blocks Enter), then remaining templates and extension commands.
+ * A query that names a command (or its alias) exactly keeps that command at index 0 so Enter still runs it.
+ * Idempotent; the composer's list and the rows must share this order so row `i` is always entry `i`.
  */
 export function orderSlashEntries<E extends SlashEntry>(entries: readonly E[], favs: readonly string[] = [], picked?: ReadonlySet<string>, query = ""): E[] {
-	const fav = new Set(favs);
-	const nameOf = (e: SlashEntry) => ("skill" in e ? e.skill.name : "");
-	const isPicked = (e: E) => !!picked?.has(nameOf(e));
-	const skills = entries.filter((e) => "skill" in e);
-	const pinned = skills.filter((e) => fav.has(nameOf(e)) && !isPicked(e));
-	const rest = skills.filter((e) => !pinned.includes(e));
-	// a query that names a command (or its alias) exactly keeps that command first, so Enter still runs it
+	const favOrder = buildFavOrder(favs);
+	const isPickedSkill = (e: E) => "skill" in e && !!picked?.has(e.skill.name);
+	const isPinnedTop = (e: E) => favOrder.has(slashPinKey(e)) && !isPickedSkill(e);
 	const q = query.trim().toLowerCase();
-	const commands = entries.filter((e) => "command" in e);
-	const exact = !!q && entries.some((e: SlashEntry) => "command" in e && (e.command.name.toLowerCase() === q || !!e.command.aliases?.some((a) => a.toLowerCase() === q)));
+
+	const pinned = entries
+		.map((e, i) => ({ e, i, rank: favOrder.get(slashPinKey(e))! }))
+		.filter((x) => isPinnedTop(x.e))
+		.sort((a, b) => a.rank - b.rank || a.i - b.i)
+		.map((x) => x.e);
+
+	const unpinned = entries.filter((e) => !isPinnedTop(e));
+	const commands = unpinned.filter((e) => "command" in e);
+	const skills = unpinned.filter((e) => "skill" in e);
+	const macros = unpinned.filter((e) => !("skill" in e) && !("command" in e));
+
+	const exactInPinned = pinned.some((e) => isExactCommand(e, q));
+	const exactInCommands = !exactInPinned && commands.some((e) => isExactCommand(e, q));
+	const orderedPinned = exactInPinned
+		? [...pinned.filter((e) => isExactCommand(e, q)), ...pinned.filter((e) => !isExactCommand(e, q))]
+		: pinned;
+
 	return [
-		...(exact ? commands : pinned),
-		...(exact ? pinned : commands),
-		...rest.filter((e) => !isPicked(e)),
-		...rest.filter(isPicked),
-		...entries.filter((e) => !("skill" in e) && !("command" in e)),
+		...(exactInCommands ? commands : orderedPinned),
+		...(exactInCommands ? orderedPinned : commands),
+		...skills.filter((e) => !isPickedSkill(e)),
+		...skills.filter(isPickedSkill),
+		...macros,
 	];
 }
 
 export function slashRows(entries: readonly SlashEntry[], selectedSkills?: ReadonlySet<string>, favSkills: readonly string[] = [], query = ""): MenuRow[] {
-	const fav = new Set(favSkills);
-	return orderSlashEntries(entries, favSkills, selectedSkills, query).map((it): MenuRow => {
+	const favOrder = buildFavOrder(favSkills);
+	const ordered = orderSlashEntries(entries, favSkills, selectedSkills, query);
+	const favGroup = msg("즐겨찾기");
+
+	const rows = ordered.map((it): MenuRow => {
+		const pinKey = slashPinKey(it);
+		const starred = favOrder.has(pinKey);
 		if ("skill" in it) {
 			const name = it.skill.name;
 			const picked = selectedSkills?.has(name);
-			const starred = fav.has(name);
 			return {
 				id: `skill:${name}`,
 				text: slash(`${SKILL_PREFIX}${name}`),
 				desc: it.skill.description,
 				accent: true,
 				...(picked ? { badge: msg("선택됨") } : {}),
-				group: starred && !picked ? msg("즐겨찾기") : msg("스킬"),
+				group: starred && !picked ? favGroup : msg("스킬"),
 				pinned: starred,
-				pinKey: name,
+				pinKey,
 			};
 		}
-		if ("template" in it) return { id: `prompt:${it.template.name}`, text: slash(`${PROMPT_PREFIX}${it.template.name}`), desc: it.template.description, accent: true, group: msg("프롬프트 템플릿") };
+		if ("template" in it) {
+			return {
+				id: `prompt:${it.template.name}`,
+				text: slash(`${PROMPT_PREFIX}${it.template.name}`),
+				desc: it.template.description,
+				accent: true,
+				group: starred ? favGroup : msg("프롬프트 템플릿"),
+				pinned: starred,
+				pinKey,
+			};
+		}
 		if ("family" in it) {
 			const f = it.family;
-			return { id: `${f.prefix}:${f.name}`, text: slash(`${f.prefix}:${f.name}`), args: f.args, desc: f.description, accent: true, group: f.label };
+			return {
+				id: `${f.prefix}:${f.name}`,
+				text: slash(`${f.prefix}:${f.name}`),
+				args: f.args,
+				desc: f.description,
+				accent: true,
+				group: starred ? favGroup : f.label,
+				pinned: starred,
+				pinKey,
+			};
 		}
-		return { id: it.command.name, text: slash(it.command.name), args: it.command.args, desc: it.command.desc, group: msg("명령") };
+		return {
+			id: it.command.name,
+			text: slash(it.command.name),
+			args: it.command.args,
+			desc: it.command.desc,
+			group: starred ? favGroup : msg("명령"),
+			pinned: starred,
+			pinKey,
+		};
 	});
+
+	// Expose up/down reorder flags only when at least 2 favorites sit in the top "즐겨찾기" group and their displayed
+	// order matches saved order (an exact command query can temporarily promote a pinned command ahead of an earlier favorite).
+	const favIndices: number[] = [];
+	for (let i = 0; i < ordered.length; i++) {
+		const it = ordered[i]!;
+		if (favOrder.has(slashPinKey(it)) && !("skill" in it && selectedSkills?.has(it.skill.name))) favIndices.push(i);
+	}
+	const inSavedOrder = favIndices.every((rowIdx, pos) => pos === 0 || favOrder.get(rows[favIndices[pos - 1]!]!.pinKey!)! < favOrder.get(rows[rowIdx]!.pinKey!)!);
+	if (favIndices.length >= 2 && inSavedOrder) {
+		for (let pos = 0; pos < favIndices.length; pos++) {
+			const row = rows[favIndices[pos]!]!;
+			row.canMoveUp = pos > 0;
+			row.canMoveDown = pos < favIndices.length - 1;
+		}
+	}
+	return rows;
 }
 
 /** Which slash categories fit the cursor position and attachment state. */

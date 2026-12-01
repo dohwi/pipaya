@@ -21,7 +21,7 @@ export const K = {
   quietPeers: "pipaya.notify.quietPeers", // per server: pipaya.notify.quietPeers.<serverId>, "false" = also notify about agent-to-agent runs
   favModels: "pipaya.fav.models", // per server: pipaya.fav.models.<serverId>, entries "<provider>\u0000<modelId>"
   favDirs: "pipaya.fav.dirs", // per server: pipaya.fav.dirs.<serverId>, absolute directory paths
-  favSkills: "pipaya.fav.skills", // per server: pipaya.fav.skills.<serverId>, skill names in the order they were starred
+  favSkills: "pipaya.fav.skills", // per server: pipaya.fav.skills.<serverId>, starred `/` menu keys in display order (bare skill names, /command, prompt:name, ext:prefix:name; shared cap MAX_FAV_SKILLS)
   terminal: "pipaya.terminal", // terminal look: { fontFamily, fontSize, lineHeight, cursorBlink, scrollback }
   footer: "pipaya.footer", // footer items: { order, hidden, layout, align }
   uiScale: "pipaya.uiscale", // whole-app zoom in percent, 50-200 (100 = normal)

@@ -45,7 +45,7 @@ export class ServerPrefs {
   favModels = $state<string[]>([]);
   /** Starred working directories (absolute paths) of the open server, shown in the directory picker. */
   favDirs = $state<string[]>([]);
-  /** Starred skill names of the open server, in the order they were starred (pinned to the top of the `/` menu). */
+  /** Starred `/` menu entries of the open server in display order (bare skill names, `/command`, `prompt:name`, `ext:prefix:name`). */
   favSkills = $state<string[]>([]);
   /** Minutes an unread PC notification waits before the phone is pushed too (the server acts on it). */
   escalateMinutes = $state<number>(DEFAULT_ESCALATE);
@@ -113,8 +113,36 @@ export class ServerPrefs {
     return this.favSkills.includes(name);
   }
   toggleFavSkill(name: string) {
+    if (!name) return;
     if (!this.favSkills.includes(name) && this.favSkills.length >= MAX_FAV_SKILLS) return;
     this.favSkills = this.favSkills.includes(name) ? this.favSkills.filter((x) => x !== name) : [...this.favSkills, name];
+    if (this.serverId) write(`${K.favSkills}.${this.serverId}`, this.favSkills);
+    this.changed("favSkills");
+  }
+  /**
+   * Move a starred `/` menu entry up (`-1`) or down (`1`).
+   * When `visibleKeys` is given (the keys currently shown in the `"즐겨찾기"` group), swaps with the adjacent visible
+   * favorite so hidden/filtered/picked entries never cause a dead click.
+   */
+  moveFavSkill(name: string, dir: -1 | 1, visibleKeys?: readonly string[]) {
+    if (!name || (dir !== -1 && dir !== 1)) return;
+    const i = this.favSkills.indexOf(name);
+    if (i < 0) return;
+    let j: number;
+    if (visibleKeys) {
+      const vi = visibleKeys.indexOf(name);
+      if (vi < 0) return;
+      const neighbor = visibleKeys[vi + dir];
+      if (!neighbor) return;
+      j = this.favSkills.indexOf(neighbor);
+      if (j < 0 || j === i) return;
+    } else {
+      j = i + dir;
+      if (j < 0 || j >= this.favSkills.length) return;
+    }
+    const next = [...this.favSkills];
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    this.favSkills = next;
     if (this.serverId) write(`${K.favSkills}.${this.serverId}`, this.favSkills);
     this.changed("favSkills");
   }

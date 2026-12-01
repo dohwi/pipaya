@@ -336,7 +336,6 @@
 	const inlineSkills = $derived(new Set(extractSkillNames(text)));
 	const skillMatches = $derived.by(() => {
 		if (slashQuery === null || !slashScope?.skills) return [];
-		// starred skills go in first, so on equal relevance they keep the order they were starred in
 		return matchSkills(starredFirst(skillList, app.favSkills), slashQuery);
 	});
 	// Built-in prompt templates (`/prompt:name`) follow the skills.
@@ -347,7 +346,7 @@
 	let familyList = $state<FamilyEntry[]>([]);
 	const familyMatches = $derived(slashQuery !== null && slashScope?.startMacros ? matchFamilyEntries(familyList, slashQuery) : []);
 	type SlashItem = SlashCommand | { skill: { name: string; description: string } } | { template: { name: string; description: string } } | { family: FamilyEntry };
-	// Same order as the menu rows (starred skills on top, picked skills last): row i is always slashList[i].
+	// Same order as the menu rows (starred entries on top in saved order, picked skills last): row i is always slashList[i].
 	const slashList = $derived.by<SlashItem[]>(() => {
 		const entries = [
 			...commandList.map((command) => ({ command })),
@@ -573,10 +572,21 @@
 		return true;
 	}
 
-	/** Star or unstar a skill from the menu: the menu stays open, the highlight follows the row to its new place. */
-	function pinSkill(name: string) {
-		app.toggleFavSkill(name);
-		const at = menuItems.findIndex((r) => r.pinKey === name);
+	/** Star or unstar a `/` entry from the menu: the menu stays open, the highlight follows the row to its new place. */
+	function pinSlash(key: string) {
+		app.toggleFavSkill(key);
+		const at = menuItems.findIndex((r) => r.pinKey === key);
+		if (at >= 0) slashIndex = at;
+		editor?.focus();
+	}
+
+	/** Reorder a starred `/` entry up or down within the visible "즐겨찾기" group. */
+	function moveFav(key: string, dir: -1 | 1) {
+		const visible = menuItems
+			.filter((r) => r.pinKey && (r.canMoveUp !== undefined || r.canMoveDown !== undefined))
+			.map((r) => r.pinKey!);
+		app.moveFavSkill(key, dir, visible);
+		const at = menuItems.findIndex((r) => r.pinKey === key);
 		if (at >= 0) slashIndex = at;
 		editor?.focus();
 	}
@@ -769,6 +779,16 @@
 
 	function onKey(e: KeyboardEvent) {
 		if (slashOpen && !ime.composing && !e.isComposing) {
+			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group.
+			if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && menuKind === "slash" && !argSuggestions) {
+				const row = menuItems[slashIndex];
+				if (row?.pinKey && (row.canMoveUp !== undefined || row.canMoveDown !== undefined)) {
+					e.preventDefault();
+					const dir = e.key === "ArrowUp" ? -1 : 1;
+					if (dir < 0 ? row.canMoveUp : row.canMoveDown) moveFav(row.pinKey, dir);
+					return;
+				}
+			}
 			const act = menuKey(e.key, { index: slashIndex, count: menuItems.length, kind: menuKind, shift: e.shiftKey, touch: isTouch() });
 			if (act?.do === "move") {
 				e.preventDefault();
@@ -1004,7 +1024,7 @@
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{/if}
 	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={app.net !== "online"} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined}>
 		{#if slashOpen}
-			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" ? pinSkill : undefined} />
+			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
 		{#if chat?.waiting.length || ((scheduled.length || goal) && app.serverId && pane.id)}
 			<!-- keyed by session: a height pulled in one conversation does not carry over when the pane switches to another.

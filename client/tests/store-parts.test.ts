@@ -463,6 +463,48 @@ describe("server preferences", () => {
 		expect(b.prefs.favSkills).toEqual([]);
 	});
 
+	test("starred slash entries can be reordered up/down, including across hidden entries", () => {
+		store.clear();
+		const a = make();
+		a.prefs.load("s1");
+		a.prefs.toggleFavSkill(""); // ignored empty key
+		expect(a.prefs.favSkills).toEqual([]);
+		expect(a.changed).toEqual([]);
+
+		for (const k of ["hidden-top", "/compact", "picked-skill", "/model", "prompt:standup"]) a.prefs.toggleFavSkill(k);
+		a.changed.length = 0;
+
+		// Moving without visibleKeys swaps direct neighbors and ignores out-of-bounds / unknown keys
+		a.prefs.moveFavSkill("hidden-top", -1);
+		a.prefs.moveFavSkill("prompt:standup", 1);
+		a.prefs.moveFavSkill("missing", 1);
+		a.prefs.moveFavSkill("", 1);
+		expect(a.changed).toEqual([]);
+
+		a.prefs.moveFavSkill("/model", 1);
+		expect(a.prefs.favSkills).toEqual(["hidden-top", "/compact", "picked-skill", "prompt:standup", "/model"]);
+		expect(a.changed).toEqual(["favSkills"]);
+
+		// Moving with visibleKeys swaps directly with the adjacent visible favorite, skipping hidden/picked ones
+		const visible = ["/compact", "prompt:standup", "/model"];
+		a.prefs.moveFavSkill("/compact", 1, visible);
+		expect(a.prefs.favSkills).toEqual(["hidden-top", "prompt:standup", "picked-skill", "/compact", "/model"]);
+		expect(a.changed).toEqual(["favSkills", "favSkills"]);
+
+		// Boundary inside visibleKeys is a no-op even when hidden entries exist before/after
+		a.prefs.moveFavSkill("prompt:standup", -1, ["prompt:standup", "/compact", "/model"]);
+		expect(a.prefs.favSkills).toEqual(["hidden-top", "prompt:standup", "picked-skill", "/compact", "/model"]);
+		expect(a.changed).toEqual(["favSkills", "favSkills"]);
+
+		// Reordered list persists to localStorage and syncs mixed keys in order
+		const b = make();
+		b.prefs.load("s1");
+		expect(b.prefs.favSkills).toEqual(["hidden-top", "prompt:standup", "picked-skill", "/compact", "/model"]);
+		const ad = b.prefs.adapters("s1");
+		ad.favSkills!.apply(["/model", "orchestrate", "prompt:standup", "ext:snip:fix", "/model"]);
+		expect(b.prefs.favSkills).toEqual(["/model", "orchestrate", "prompt:standup", "ext:snip:fix"]);
+	});
+
 	test("only models that still exist are listed, in the order they were starred", () => {
 		store.clear();
 		const { prefs } = make([model("a", "1"), model("b", "2")]);

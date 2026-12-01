@@ -221,6 +221,7 @@ class AppStore {
   get favSkills() { return this.serverPrefs.favSkills; }
   isFavSkill(name: string) { return this.serverPrefs.isFavSkill(name); }
   toggleFavSkill(name: string) { this.serverPrefs.toggleFavSkill(name); }
+  moveFavSkill(name: string, dir: -1 | 1, visibleKeys?: readonly string[]) { this.serverPrefs.moveFavSkill(name, dir, visibleKeys); }
   /** Minutes an unread PC notification waits before the phone is pushed too (server scope: the server acts on it) */
   get escalateMinutes() { return this.serverPrefs.escalateMinutes; }
   setEscalateMinutes(minutes: number) { this.serverPrefs.setEscalateMinutes(minutes); }

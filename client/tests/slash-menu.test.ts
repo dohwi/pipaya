@@ -1,46 +1,131 @@
 import { describe, expect, test } from "bun:test";
-import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, slashRows, slashScopeOf, starredFirst } from "../src/lib/slash-menu";
+import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, slashPinKey, slashRows, slashScopeOf, starredFirst } from "../src/lib/slash-menu";
 
-describe("pinned skills", () => {
+describe("pinned slash entries", () => {
 	const sk = (name: string) => ({ skill: { name, description: name } });
-	const cmd = { command: { name: "model", desc: "m" } };
+	const cmd = (name: string, aliases?: string[]) => ({ command: { name, ...(aliases ? { aliases } : {}), desc: name } });
+	const tpl = (name: string) => ({ template: { name, description: name } });
+	const fam = (prefix: string, name: string, label = prefix) => ({ family: { prefix, label, name, description: name } });
 	const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
-	test("starred skills come before the commands, in the order given (the composer feeds starred order), under their own heading", () => {
-		const rows = slashRows([cmd, ...starredFirst([sk("a").skill, sk("b").skill, sk("c").skill], ["c", "a"]).map((skill) => ({ skill }))], undefined, ["c", "a"]);
+	test("slashPinKey uses collision-free keys and keeps bare skill names for backward compatibility", () => {
+		expect(slashPinKey(sk("orchestrate"))).toBe("orchestrate");
+		expect(slashPinKey(cmd("model"))).toBe("/model");
+		expect(slashPinKey(tpl("standup"))).toBe("prompt:standup");
+		expect(slashPinKey(fam("snip", "fix", "Snippets"))).toBe("ext:snip:fix");
+		// same bare name across all 4 kinds — even a family with prefix "prompt" — never collides
+		const keys = [
+			slashPinKey(sk("review")),
+			slashPinKey(cmd("review")),
+			slashPinKey(tpl("review")),
+			slashPinKey(fam("prompt", "review")),
+		];
+		expect(new Set(keys).size).toBe(4);
+	});
+
+	test("starred skills come before the commands, in the order given, under their own heading", () => {
+		const rows = slashRows([cmd("model"), sk("a"), sk("b"), sk("c")], undefined, ["c", "a"]);
 		expect(ids(rows)).toEqual(["skill:c", "skill:a", "model", "skill:b"]);
-		expect(rows[0]).toMatchObject({ group: "즐겨찾기", pinned: true, pinKey: "c", accent: true });
+		expect(rows[0]).toMatchObject({ group: "즐겨찾기", pinned: true, pinKey: "c", accent: true, canMoveUp: false, canMoveDown: true });
+		expect(rows[1]).toMatchObject({ group: "즐겨찾기", pinned: true, pinKey: "a", accent: true, canMoveUp: true, canMoveDown: false });
+		expect(rows[2]).toMatchObject({ group: "명령", pinned: false, pinKey: "/model" });
+		expect(rows[2]!.canMoveUp).toBeUndefined();
 		expect(rows[3]).toMatchObject({ group: "스킬", pinned: false, pinKey: "b" });
-		expect(rows[2]!.pinKey).toBeUndefined();
+		expect(rows[3]!.canMoveDown).toBeUndefined();
 	});
-	test("an already picked starred skill goes to the end of the skills, keeps its filled star and badge", () => {
-		const rows = slashRows([cmd, sk("a"), sk("b"), sk("c")], new Set(["a"]), ["a", "c"]);
+
+	test("commands, skills, templates and extension families can all be starred and ordered freely together", () => {
+		const entries = [cmd("new"), cmd("compact"), cmd("model"), sk("orchestrate"), sk("debug"), tpl("standup"), fam("snip", "fix", "Snippets")];
+		const favs = ["/compact", "orchestrate", "prompt:standup", "ext:snip:fix", "/model"];
+		const rows = slashRows(entries, undefined, favs);
+		expect(ids(rows)).toEqual(["compact", "skill:orchestrate", "prompt:standup", "snip:fix", "model", "new", "skill:debug"]);
+		expect(rows.slice(0, 5).map((r) => [r.group, r.pinned, r.canMoveUp, r.canMoveDown])).toEqual([
+			["즐겨찾기", true, false, true],
+			["즐겨찾기", true, true, true],
+			["즐겨찾기", true, true, true],
+			["즐겨찾기", true, true, true],
+			["즐겨찾기", true, true, false],
+		]);
+		expect(rows[5]).toMatchObject({ id: "new", group: "명령", pinned: false, pinKey: "/new" });
+		expect(rows[6]).toMatchObject({ id: "skill:debug", group: "스킬", pinned: false, pinKey: "debug" });
+	});
+
+	test("a single visible favorite omits reorder flags", () => {
+		const rows = slashRows([cmd("compact"), sk("a")], undefined, ["/compact"]);
+		expect(ids(rows)).toEqual(["compact", "skill:a"]);
+		expect(rows[0]).toMatchObject({ group: "즐겨찾기", pinned: true, pinKey: "/compact" });
+		expect(rows[0]!.canMoveUp).toBeUndefined();
+		expect(rows[0]!.canMoveDown).toBeUndefined();
+	});
+
+	test("an already picked starred skill goes to the end of the skills, keeps its filled star and badge, and is not reorderable", () => {
+		const rows = slashRows([cmd("model"), sk("a"), sk("b"), sk("c")], new Set(["a"]), ["a", "c"]);
 		expect(ids(rows)).toEqual(["skill:c", "model", "skill:b", "skill:a"]);
+		expect(rows[0]!.canMoveUp).toBeUndefined();
+		expect(rows[0]!.canMoveDown).toBeUndefined();
 		expect(rows[3]).toMatchObject({ group: "스킬", pinned: true, badge: "선택됨" });
+		expect(rows[3]!.canMoveUp).toBeUndefined();
 	});
-	test("a starred name that no longer exists is ignored", () => {
-		expect(ids(slashRows([sk("a")], undefined, ["gone", "a"]))).toEqual(["skill:a"]);
+
+	test("stale and duplicate starred keys are ignored without breaking order or reorder flags", () => {
+		const rows = slashRows([sk("a"), cmd("model")], undefined, ["gone", "/model", "a", "/model"]);
+		expect(ids(rows)).toEqual(["model", "skill:a"]);
+		expect(rows[0]).toMatchObject({ canMoveUp: false, canMoveDown: true });
+		expect(rows[1]).toMatchObject({ canMoveUp: true, canMoveDown: false });
 		expect(starredFirst([{ name: "a" }, { name: "b" }], ["gone", "b"]).map((s) => s.name)).toEqual(["b", "a"]);
 	});
-	test("the entry order matches the row order one to one, and toggling a star keeps the rest stable", () => {
-		const entries = [cmd, sk("a"), sk("b"), sk("c"), { template: { name: "t", description: "" } }];
+
+	test("the entry order matches the row order one to one and is idempotent", () => {
+		const entries = [cmd("model"), cmd("compact"), sk("a"), sk("b"), sk("c"), tpl("t"), fam("s", "x")];
 		const picked = new Set(["b"]);
-		const before = orderSlashEntries(entries, ["b"], picked);
-		expect(ids(slashRows(before, picked, ["b"]))).toEqual(ids(slashRows(entries, picked, ["b"])));
-		const after = orderSlashEntries(entries, ["c"], picked);
-		expect(ids(slashRows(entries, picked, ["c"]))).toEqual(["skill:c", "model", "skill:a", "skill:b", "prompt:t"]);
-		expect(after.length).toBe(entries.length);
+		const favs = ["ext:s:x", "/compact", "b", "c", "prompt:t"];
+		const ordered = orderSlashEntries(entries, favs, picked);
+		expect(ids(slashRows(ordered, picked, favs))).toEqual(ids(slashRows(entries, picked, favs)));
+		expect(ids(slashRows(entries, picked, favs))).toEqual(["s:x", "compact", "skill:c", "prompt:t", "model", "skill:a", "skill:b"]);
+		expect(ordered.length).toBe(entries.length);
 	});
-	test("a query that names a command exactly keeps the command first; otherwise a star wins index 0", () => {
-		const entries = [{ command: { name: "new", aliases: ["clear"], desc: "n" } }, sk("new-feature"), sk("orchestrate")];
-		expect(ids(slashRows(entries, undefined, ["new-feature"], "new"))[0]).toBe("new");
+
+	test("a query naming an unpinned command exactly keeps commands first while keeping pinned order and reorder flags intact", () => {
+		const entries = [cmd("new", ["clear"]), sk("new-feature"), sk("new-test"), sk("orchestrate")];
+		const exactRows = slashRows(entries, undefined, ["new-test", "new-feature"], "new");
+		expect(ids(exactRows)).toEqual(["new", "skill:new-test", "skill:new-feature", "skill:orchestrate"]);
+		expect(exactRows[0]!.canMoveUp).toBeUndefined();
+		expect(exactRows[1]).toMatchObject({ group: "즐겨찾기", canMoveUp: false, canMoveDown: true });
+		expect(exactRows[2]).toMatchObject({ group: "즐겨찾기", canMoveUp: true, canMoveDown: false });
 		expect(ids(slashRows(entries, undefined, ["new-feature"], "CLEAR"))[0]).toBe("new");
 		expect(ids(slashRows(entries, undefined, ["new-feature"], "ne"))[0]).toBe("skill:new-feature");
 		expect(ids(slashRows(entries, undefined, ["orchestrate"], "orch"))[0]).toBe("skill:orchestrate");
 		expect(ids(slashRows(entries, undefined, ["orchestrate"], ""))[0]).toBe("skill:orchestrate");
 	});
-	test("without stars nothing changes for unpicked skills", () => {
-		expect(ids(slashRows([cmd, sk("a"), sk("b")]))).toEqual(["model", "skill:a", "skill:b"]);
+
+	test("an extension family labelled 즐겨찾기 does not interfere with favorite reorder flags", () => {
+		const entries = [cmd("compact"), sk("orchestrate"), fam("custom", "run", "즐겨찾기")];
+		const rows = slashRows(entries, undefined, ["/compact", "orchestrate"]);
+		expect(ids(rows)).toEqual(["compact", "skill:orchestrate", "custom:run"]);
+		expect(rows[0]).toMatchObject({ group: "즐겨찾기", canMoveUp: false, canMoveDown: true });
+		expect(rows[1]).toMatchObject({ group: "즐겨찾기", canMoveUp: true, canMoveDown: false });
+		expect(rows[2]!.canMoveUp).toBeUndefined();
+		expect(rows[2]!.canMoveDown).toBeUndefined();
+	});
+
+	test("a query naming a pinned command exactly promotes it to index 0 within favorites and suppresses conflicting reorder flags", () => {
+		const entries = [cmd("new", ["clear"]), cmd("new-ext"), sk("new-feature")];
+		// /new is saved AFTER new-feature, so typing "new" promotes /new ahead of new-feature
+		const promoted = slashRows(entries, undefined, ["new-feature", "/new"], "new");
+		expect(ids(promoted)).toEqual(["new", "skill:new-feature", "new-ext"]);
+		expect(promoted[0]!.group).toBe("즐겨찾기");
+		expect(promoted[1]!.group).toBe("즐겨찾기");
+		expect(promoted[0]!.canMoveUp).toBeUndefined();
+		expect(promoted[1]!.canMoveDown).toBeUndefined();
+		// When /new is ALREADY first in saved order, displayed order matches saved order so reorder stays enabled
+		const alreadyFirst = slashRows(entries, undefined, ["/new", "new-feature"], "new");
+		expect(ids(alreadyFirst)).toEqual(["new", "skill:new-feature", "new-ext"]);
+		expect(alreadyFirst[0]).toMatchObject({ canMoveUp: false, canMoveDown: true });
+		expect(alreadyFirst[1]).toMatchObject({ canMoveUp: true, canMoveDown: false });
+	});
+
+	test("without stars nothing changes for unpicked entries", () => {
+		expect(ids(slashRows([cmd("model"), sk("a"), sk("b")]))).toEqual(["model", "skill:a", "skill:b"]);
 	});
 });
 
@@ -53,11 +138,11 @@ describe("recommendation menu rows", () => {
 			{ family: { prefix: "snip", label: "Snippets", name: "fix", description: "fix it", args: "<what>" } },
 		]);
 		expect(rows).toEqual([
-			{ id: "model", text: "/model", args: "[name]", desc: "pick a model", group: "명령" },
+			{ id: "model", text: "/model", args: "[name]", desc: "pick a model", group: "명령", pinned: false, pinKey: "/model" },
 			{ id: "skill:review", text: "/skill:review", desc: "review code", accent: true, group: "스킬", pinned: false, pinKey: "review" },
-			{ id: "prompt:standup", text: "/prompt:standup", desc: "daily note", accent: true, group: "프롬프트 템플릿" },
+			{ id: "prompt:standup", text: "/prompt:standup", desc: "daily note", accent: true, group: "프롬프트 템플릿", pinned: false, pinKey: "prompt:standup" },
 			{ id: "snip:fix", text: "/snip:fix", args: "<what>", desc: "fix it",
-				accent: true, group: "Snippets" },
+				accent: true, group: "Snippets", pinned: false, pinKey: "ext:snip:fix" },
 		]);
 	});
 	test("already selected skills get a selected badge in slashRows", () => {
