@@ -6,6 +6,8 @@
 	import { app } from "../../lib/store.svelte";
 	import { sessionTitle } from "../../lib/session-title";
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
+	import { manualRoot } from "../../lib/projects";
+	import { projectLabel } from "../../lib/rail-model";
 	import { tabPanes, type Tab } from "../../lib/nav";
 	import { gridNext, previewOfItems, previewOfStored, shortPath, type Preview } from "../../lib/tab-overview";
 	import { reflow, rowOut } from "../../lib/motion";
@@ -37,7 +39,26 @@
 	const sameDir = (a: string, b: string) => strip.find((d) => d.tabs.some((x) => x.id === a))?.path === strip.find((d) => d.tabs.some((x) => x.id === b))?.path;
 	const activeTab = $derived(app.activeTab?.tab.id ?? null);
 	const title = t("탭");
-	const sub = $derived(shortPath(path));
+	const projName = $derived.by(() => {
+		const p = app.tabProject;
+		if (!p || p.serverId !== app.serverId) return "";
+		const link = app.links[p.serverId];
+		return projectLabel({
+			root: p.root,
+			dirs: strip,
+			repos: link?.repos ?? {},
+			home: link?.workspace?.home,
+			customName: app.sidebar.projectName(p.serverId, p.root),
+			manualName: app.sidebar.overrides(p.serverId).projects?.find((m) => manualRoot(m.id) === p.root)?.name,
+		}).name;
+	});
+	const sub = $derived(
+		app.tabProject?.serverId === app.serverId && strip.length > 1
+			? projName
+				? `${projName} · ${t("프로젝트 · 폴더 {n}개", { n: strip.length })}`
+				: t("프로젝트 · 폴더 {n}개", { n: strip.length })
+			: shortPath(path),
+	);
 
 	const titleOf = (x: Tab) => (x.kind === "group" ? x.group.name : x.kind === "session" ? sessionTitle(x.session.title) : x.terminal.title);
 	function stateOf(x: Tab): Activity {

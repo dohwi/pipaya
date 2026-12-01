@@ -12,10 +12,14 @@
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { tilde } from "../../lib/format";
-	import { tabPanes, type DirBlock } from "../../lib/nav";
+	import type { DirBlock } from "../../lib/nav";
+	import { copyText } from "../../lib/clipboard";
+	import { dissolveProject, isManualRoot, manualRoot, projectKey, type RepoMap, type SidebarBlock } from "../../lib/projects";
+	import { leaveToStandalone } from "../../lib/dir-drop";
+	import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectHomeDir, projectLabel, projectShown, railServerVisible, type RailView } from "../../lib/rail-model";
 	import type { Server } from "../../lib/store.svelte";
-	import { ACTIVITY_LABEL, activityOf, URGENCY, type Activity } from "../../lib/activity";
-	import { asWorkdir, connectionState, newMenuEntries, orderServers, shortName, unreachable } from "../../lib/sidebar-model";
+	import { ACTIVITY_LABEL, activityOf, type Activity } from "../../lib/activity";
+	import { asWorkdir, connectionState, dirKey, newMenuEntries, orderServers, projectMenuEntries, type MenuEntry } from "../../lib/sidebar-model";
 	import { platformName } from "../../lib/terminal";
 	import { openContextMenu, closeContextMenu } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
@@ -36,17 +40,18 @@
 	const settingsAlert = $derived(problems ? t("설정 문제 {n}", { n: problems }) : app.compat !== "ok" ? t("업데이트 필요") : updater.visible ? t("업데이트 있음") : serverUpdater.available ? t("서버 업데이트 있음") : "");
 	const settingsTip = $derived(settingsAlert ? `${t("설정")} · ${settingsAlert}` : extensionUpdates.any ? `${t("설정")} · ${t("업데이트 있음")}` : t("설정"));
 
+	type Block = SidebarBlock;
 	interface Section {
 		server: Server;
 		current: boolean;
-		dirs: DirBlock[];
+		blocks: Block[];
 		/** activity of this server's sessions, by id */
 		state: Record<string, Activity>;
 	}
 	/**
-	 * Every server's active sessions, each read live from its own server, in the sidebar's server order. Servers with none
-	 * are left out, and so are the unreachable ones: their list is only the copy last seen, and the sidebar folds and locks
-	 * them, so the rail does not offer their folders either.
+	 * Every server's blocks (standalone folders and projects), each read live from its own server, in the sidebar's server
+	 * order. Servers with none are left out (pinned folders without tabs are blocks too), and so are the unreachable ones:
+	 * their list is only the copy last seen, and the sidebar folds and locks them, so the rail does not offer their folders either.
 	 */
 	const sections = $derived.by<Section[]>(() =>
 		orderServers(
@@ -55,58 +60,161 @@
 				return { server, local: server.local, state: link ? connectionState(link.net) : ("checking" as const) };
 			}),
 		).flatMap(({ server, state: conn }) => {
-			if (unreachable(conn)) return [];
-			const current = server.id === app.serverId;
+			const blocks = app.blocksByServer[server.id] ?? [];
+			if (!railServerVisible(conn, blocks.length)) return [];
 			const ov = app.links[server.id]?.data;
-			const sessions = ov?.sessions ?? [];
-			const terminals = ov?.terminals ?? [];
-			if (!sessions.length && !terminals.length) return [];
-			const dirs = app.dirsByServer[server.id] ?? [];
 			const state: Record<string, Activity> = {};
-			if (ov) for (const x of sessions) state[x.id] = activityOf(ov, x.id);
-			return [{ server, current, dirs, state }];
+			if (ov) for (const x of ov.sessions ?? []) state[x.id] = activityOf(ov, x.id);
+			return [{ server, current: server.id === app.serverId, blocks, state }];
 		}),
 	);
 	const multi = $derived(sections.length > 1);
 	const home = (sec: Section) => app.links[sec.server.id]?.workspace?.home;
-	const dirName = (sec: Section, path: string) => app.sidebar.dirName(sec.server.id, path) ?? shortName(path, home(sec));
-	/** The most urgent thing going on in a folder's tabs. */
-	function dirState(sec: Section, d: DirBlock): Activity {
-		const ids = d.tabs.flatMap((x) => tabPanes(x));
-		return URGENCY.find((a) => ids.some((id) => (sec.state[id] ?? "idle") === a)) ?? "idle";
+	const repos = (sec: Section): RepoMap => app.links[sec.server.id]?.repos ?? {};
+	const view = $derived<RailView>({
+		graphOpen: app.graphOpen,
+		current: true,
+		activeDirPath: app.activeTab?.dir.path ?? app.workdirAbs,
+		stripCount: app.stripDirs.length,
+		tabProject: app.tabProject,
+	});
+	const viewOf = (sec: Section): RailView => ({ ...view, current: sec.current });
+	const tone = (st: Activity) => (st === "working" ? "info" : st === "asking" ? "warn" : st === "done" ? "ok" : "danger");
+	const copy = (text: string) => void copyText(text).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error"));
+	const os = (sec: Section) => platformName(app.links[sec.server.id]?.terminalSupport?.platform);
+	const manualEntry = (sec: Section, root: string) => app.sidebar.overrides(sec.server.id).projects?.find((p) => manualRoot(p.id) === root);
+	const projectOf = (sec: Section, path: string) => {
+		const b = sec.blocks.find((x) => x.kind === "project" && x.dirs.some((d) => d.path === path));
+		return b?.kind === "project" ? b : null;
+	};
+	function dirTitle(sec: Section, path: string, name: string, st: Activity) {
+		return `${name} · ${tilde(path, home(sec))}${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`;
 	}
-	/** Right click / long press on a folder: start a conversation or a terminal there. */
+	/** Right click / long press on a folder: start a conversation or a terminal there, pin it, take it out of its project, copy its path. */
 	function dirMenu(pt: Point, sec: Section, d: DirBlock) {
 		const root = app.links[sec.server.id]?.workspace?.root;
 		const workdir = asWorkdir(d.path, root);
-		const os = app.links[sec.server.id]?.terminalSupport?.platform;
-		openContextMenu(pt, `rail:${d.path}`, newMenuEntries(platformName(os), {
-			chat: () => app.openIn(sec.server.id, { workdir }),
-			terminal: () => app.openIn(sec.server.id, { workdir, terminal: true }),
-		}));
+		const sid = sec.server.id;
+		const pinned = app.sidebar.isPinned(sid, d.path);
+		const proj = projectOf(sec, d.path);
+		const items: MenuEntry[] = [
+			...newMenuEntries(os(sec), {
+				chat: () => app.openIn(sid, { workdir }),
+				terminal: () => app.openIn(sid, { workdir, terminal: true }),
+			}),
+			{ icon: "pin", label: pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: pinned ? 0 : 35, run: () => app.sidebar.togglePinned(sid, d.path) },
+			...(proj
+				? [
+						{
+							icon: "unlink",
+							label: t("프로젝트에서 빼기"),
+							title: t("이 폴더를 프로젝트 밖에 따로 둡니다"),
+							run: () => {
+								const live = app.blocksByServer[sid] ?? [];
+								const liveProj = live.find((b): b is Extract<SidebarBlock, { kind: "project" }> => b.kind === "project" && b.dirs.some((x) => x.path === d.path));
+								if (liveProj) app.sidebar.setOverrides(sid, leaveToStandalone(app.sidebar.overrides(sid), d.path, liveProj, live, app.links[sid]?.repos ?? {}));
+							},
+						} satisfies MenuEntry,
+					]
+				: []),
+			{ icon: "copy", label: t("경로 복사"), title: "", run: () => copy(d.path) },
+		];
+		openContextMenu(pt, `rail:${dirKey(sid, d.path)}`, items);
 		return closeContextMenu;
 	}
-	/** How many of a folder's sessions have something going on (working, asking, done, failed). Idle ones are not counted, so a quiet folder shows no badge. */
-	const dirCount = (sec: Section, d: DirBlock) => d.tabs.reduce((n, x) => n + tabPanes(x).filter((id) => (sec.state[id] ?? "idle") !== "idle").length, 0);
+	/** Right click / long press on a project tile: the sidebar's project menu (new chat / terminal in its home folder, copy path, undo, fold). */
+	function projectMenu(pt: Point, sec: Section, b: Extract<Block, { kind: "project" }>) {
+		const sid = sec.server.id;
+		const manual = isManualRoot(b.root);
+		const key = projectKey(sid, b.root);
+		const folded = app.sidebar.folded.includes(key);
+		const dir = projectHomeDir({ root: b.root, dirs: b.dirs, repos: repos(sec), manualDirs: manualEntry(sec, b.root)?.dirs ?? [], serverRoot: app.links[sid]?.workspace?.root });
+		const workdir = asWorkdir(dir, app.links[sid]?.workspace?.root);
+		const items = projectMenuEntries(os(sec), folded, {
+			chat: () => app.openIn(sid, { workdir }),
+			terminal: () => app.openIn(sid, { workdir, terminal: true }),
+			toggle: () => app.sidebar.toggleFolded(key),
+			dissolve: manual ? () => app.sidebar.setOverrides(sid, dissolveProject(app.sidebar.overrides(sid), b.root.slice("manual:".length))) : undefined,
+			copyPath: manual ? undefined : () => copy(b.root),
+		});
+		openContextMenu(pt, `rail:${key}`, items);
+		return closeContextMenu;
+	}
 </script>
 
-{#snippet dirBtn(sec: Section, d: DirBlock)}
-	{@const st = dirState(sec, d)}
-	{@const name = dirName(sec, d.path)}
-	{@const n = dirCount(sec, d)}
-	{@const cur = !app.graphOpen && sec.current && app.activeTab?.dir.path === d.path}
+{#snippet pinned(sec: Section, d: DirBlock)}
+	{#if app.sidebar.isPinned(sec.server.id, d.path)}<span class="pin-mark" aria-hidden="true"><Icon name="pin" /></span>{/if}
+{/snippet}
+
+{#snippet dirBtn(sec: Section, d: DirBlock, member: boolean, m: { git: boolean; shown: boolean })}
+	{@const lbl = member ? memberLabel(d.path, home(sec), { git: m.git, repos: repos(sec), customName: app.sidebar.dirName(sec.server.id, d.path) }) : dirLabel(d.path, home(sec), app.sidebar.dirName(sec.server.id, d.path))}
+	{@const st = dirsState([d], sec.state)}
+	{@const n = dirsCount([d], sec.state)}
+	{@const empty = !d.tabs.length}
+	{@const cur = member ? memberActive(viewOf(sec), d.path, m.shown) : dirActive(viewOf(sec), d.path)}
 	<button
 		class="agent dir"
+		class:member
 		class:active={cur}
-		onclick={() => app.openDir(sec.server.id, d.path)}
+		onclick={() => (d.tabs.length ? app.openDir(sec.server.id, d.path) : undefined)}
 		use:pressMenu={(pt) => dirMenu(pt, sec, d)}
-		title="{name} · {tilde(d.path, home(sec))}{multi ? ` · ${app.serverLabel(sec.server)}` : ''}{st !== 'idle' ? ` · ${ACTIVITY_LABEL[st]}` : ''}"
-		aria-label="{name}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
+		title={dirTitle(sec, d.path, lbl.name, st)}
+		aria-label="{lbl.name}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
 		aria-current={cur ? "true" : undefined}
+		aria-disabled={empty ? "true" : undefined}
 	>
-		<span class="ini">{[...name][0]?.toUpperCase() ?? "?"}</span>
-		{#if n > 0}<Pin count={n} tone={st === "working" ? "info" : st === "asking" ? "warn" : st === "done" ? "ok" : "danger"} pulse={st === "working"} />{/if}
+		<span class="ini">{lbl.initial}</span>
+		{@render pinned(sec, d)}
+		{#if n > 0}<Pin count={n} tone={tone(st)} pulse={st === "working"} />{/if}
 	</button>
+{/snippet}
+
+{#snippet projectTiles(sec: Section, b: Extract<Block, { kind: "project" }>)}
+	{@const key = projectKey(sec.server.id, b.root)}
+	{@const folded = app.sidebar.folded.includes(key)}
+	{@const manual = isManualRoot(b.root) || !!b.manual}
+	{@const lbl = projectLabel({ root: b.root, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
+	{@const total = dirsTotal(b.dirs)}
+	{@const st = dirsState(b.dirs, sec.state)}
+	{@const pcount = dirsCount(b.dirs, sec.state)}
+	{@const cur = projectCur(viewOf(sec), b.dirs)}
+	{@const shown = projectShown(viewOf(sec), sec.server.id, b.root, b.dirs)}
+	{@const act = () => (total ? app.openProject(sec.server.id, b.root) : app.sidebar.toggleFolded(key))}
+	{@const shownPath = manual ? "" : tilde(gitDisplayRoot(b.root, b.dirs, repos(sec)), home(sec))}
+	{@const ptitle = `${lbl.name}${shownPath && shownPath !== lbl.name ? ` · ${shownPath}` : ""}${total ? ` · ${t("탭 모두 보기")}` : ""}${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
+	{#if folded}
+		<button
+			class="agent proj folded"
+			class:active={cur}
+			onclick={act}
+			use:pressMenu={(pt) => projectMenu(pt, sec, b)}
+			title={ptitle}
+			aria-label="{lbl.name}, {t('프로젝트 · 폴더 {n}개', { n: b.dirs.length })}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
+			aria-current={cur ? "true" : undefined}
+		>
+			<span class="ini">{lbl.initial}</span>
+			<span class="badge" aria-hidden="true"><Icon name="repo" /></span>
+			{#if pcount > 0}<Pin count={pcount} tone={tone(st)} pulse={st === "working"} />{/if}
+		</button>
+	{:else}
+		<div class="proj-group" class:shown role="group" aria-label={lbl.name}>
+			<button
+				class="agent proj-head"
+				class:active={shown}
+				onclick={act}
+				use:pressMenu={(pt) => projectMenu(pt, sec, b)}
+				title={ptitle}
+				aria-label="{lbl.name}, {t('프로젝트 · 폴더 {n}개', { n: b.dirs.length })}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
+				aria-current={shown ? "true" : undefined}
+			>
+				<Icon name="repo" />
+				<span>{lbl.initial}</span>
+			</button>
+			{#each b.dirs as d (d.path)}
+				{@render dirBtn(sec, d, true, { git: !manual, shown })}
+			{/each}
+		</div>
+	{/if}
 {/snippet}
 
 <!-- The folded sidebar: a narrow rail with one button per working folder; its tabs are in the tab bar. -->
@@ -122,8 +230,14 @@
 >
 		{#each sections as sec, si (sec.server.id)}
 			{#if si > 0}<li class="sep srv" role="separator" title={app.serverLabel(sec.server)}></li>{/if}
-			{#each sec.dirs as d (d.path)}
-				<li>{@render dirBtn(sec, d)}</li>
+			{#each sec.blocks as b (b.kind === "dir" ? `d${b.dir.path}` : `p${b.root}`)}
+				<li>
+					{#if b.kind === "dir"}
+						{@render dirBtn(sec, b.dir, false, { git: false, shown: false })}
+					{:else}
+						{@render projectTiles(sec, b)}
+					{/if}
+				</li>
 			{/each}
 		{/each}
 	</ul>
@@ -205,18 +319,13 @@
 	.agents::-webkit-scrollbar {
 		display: none;
 	}
+	/* between two servers: a long, strong line */
 	.sep {
 		flex: none;
-		width: 28px;
-		height: 2px;
-		margin: 4px 0;
-		border-radius: 1px;
-		background: color-mix(in srgb, var(--text-faint) 55%, transparent);
-	}
-	/* between two servers: a longer, stronger line than the one between workdirs */
-	.sep.srv {
 		width: 36px;
+		height: 2px;
 		margin: 8px 0;
+		border-radius: 1px;
 		background: var(--text-faint);
 	}
 	.agent {
@@ -243,7 +352,9 @@
 		color: var(--text);
 	}
 	@media (hover: hover) {
-		.agent.dir:hover {
+		.agent.dir:not([aria-disabled="true"]):hover,
+		.agent.proj.folded:hover,
+		.agent.proj-head:hover {
 			color: var(--text);
 		}
 	}
@@ -251,24 +362,141 @@
 	.agent.dir.active {
 		background: var(--accent-soft);
 	}
-	.agent.dir.active::before {
+	.agent.dir.active::before,
+	.agent.proj.active::before,
+	.agent.proj-head.active::before {
 		content: "";
 		position: absolute;
-		left: -6px;
+		left: -6px; /* standalone tile: the rail's edge, 6px outside the 44px tile */
 		top: 9px;
 		bottom: 9px;
 		width: 3px;
 		border-radius: 0 2px 2px 0;
 		background: var(--text);
 	}
-	.agents:global([data-indicator-ready]) .agent.dir.active {
+	/* a folded project: one tile with a stacked-card bar under it and the repo glyph in its corner */
+	.agent.proj.folded {
+		color: var(--text-faint);
+		background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+		border: 1px solid var(--border);
+		padding: 0 4px 4px 0; /* keeps wide initials clear of the bottom-right repo badge */
+		margin-bottom: 4px; /* clears the 3px stacked-card bar below the tile */
+	}
+	.agent.proj.folded .ini {
+		font-size: var(--fs-lg);
+	}
+	.agent.proj.folded::after {
+		content: "";
+		position: absolute;
+		left: 6px;
+		right: 6px;
+		bottom: -4px;
+		height: 3px;
+		border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+		border: 1px solid var(--border);
+		border-top: 0;
+		background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+	}
+	.agent.proj.folded .badge {
+		position: absolute;
+		bottom: 4px;
+		right: 4px;
+		display: grid;
+		color: var(--text-faint);
+	}
+	.agent.proj.folded .badge > :global(svg) {
+		width: 10px;
+		height: 10px;
+	}
+	.agent.proj.folded.active,
+	.agent.proj-head.active,
+	.agent.dir.member.active {
+		color: var(--text);
 		background: var(--accent-soft);
+	}
+	/* the hairline puts the bar 1px further out: 44px tile + 1px border, so the bar stays on the rail's edge */
+	.agent.proj.folded.active::before {
+		left: -7px;
+	}
+	/* an open project: a hairline tray holding a header tile and one tile per folder (4px padding + 4px gap, 8px tiles inside the 12px tray) */
+	.proj-group {
+		display: flex;
+		flex-direction: column;
+		box-sizing: border-box;
+		width: 48px;
+		padding: 4px;
+		gap: 4px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: color-mix(in srgb, var(--bg-hover) 28%, transparent);
+	}
+	.proj-group.shown {
+		border-color: var(--text-faint);
+	}
+	.agent.proj-head,
+	.agent.dir.member {
+		width: 100%;
+	}
+	.agent.proj-head {
+		height: 28px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+		line-height: 16px;
+		font-size: var(--fs-xs);
+		font-weight: 700;
+		color: var(--text-faint);
+	}
+	.agent.proj-head > :global(svg) {
+		width: 12px;
+		height: 12px;
+		flex: none;
+	}
+	.agent.dir.member {
+		height: 38px;
+	}
+	.agent.dir.member .ini {
+		font-size: var(--fs-lg);
+	}
+	.agent.dir[aria-disabled="true"] {
+		cursor: default;
+	}
+	.agent.dir[aria-disabled="true"]:not(.active) {
+		color: var(--disabled-fg);
+		background: color-mix(in srgb, var(--bg-hover) 28%, transparent);
+	}
+	/* the left bar stays on the rail's edge: the tray's 4px padding + 1px border + its own offset from the 48px column */
+	.agent.proj-head.active::before,
+	.agent.dir.member.active::before {
+		left: -9px;
+	}
+	.agent.proj-head.active::before {
+		top: 5px;
+		bottom: 5px;
+	}
+	/* a pinned folder: the pin glyph in the corner, a sibling of the tile's content (a PinMark inside .agent would mask it) */
+	.pin-mark {
+		position: absolute;
+		bottom: 4px;
+		right: 4px;
+		display: grid;
+		pointer-events: none;
+	}
+	.pin-mark > :global(svg) {
+		width: 9px;
+		height: 9px;
+		color: var(--pinned);
+		transform: rotate(35deg);
+	}
+	.agent:focus-visible {
+		outline-offset: -2px;
 	}
 	.agent {
 		-webkit-tap-highlight-color: transparent;
 	}
 	@media (hover: hover) {
-		.agent:hover {
+		.agent:not([aria-disabled="true"]):hover {
 			background: var(--bg-hover);
 		}
 	}
@@ -277,7 +505,7 @@
 		box-shadow: inset 0 0 0 1px var(--text-faint);
 	}
 	.agents:global([data-indicator-ready]) .agent.active {
-		background: transparent;
+		background: var(--accent-soft);
 		box-shadow: none;
 	}
 	/* the bottom's own buttons: the settings IconButton's small 32px circle and 16px glyph (like the fold button on top), so the three line up; the graph

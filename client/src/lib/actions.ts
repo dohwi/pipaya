@@ -1,3 +1,4 @@
+import { tick } from "svelte";
 import { errorText } from "./api";
 import { app } from "./store.svelte";
 import { workspaceViewer } from "./workspace-viewer.svelte";
@@ -333,9 +334,18 @@ async function toggleFullscreen() {
 const RUN: Record<ActionId, () => void | Promise<void>> = {
   toggleSidebar: () => {
     // Below the desktop breakpoint the sidebar is a drawer, not a collapsible rail
-    if (viewport.narrow)
+    if (viewport.narrow) {
       app.sidebar.open = !app.sidebar.open;
-    else app.sidebar.toggleCollapsed();
+      return;
+    }
+    // focus inside the panel about to be hidden would fall to <body>: hand it to the other one's toggle
+    const hiding = app.sidebar.collapsed ? "rail" : "sidebar";
+    const had = !!document.activeElement?.closest(`[data-part=${hiding}]`);
+    app.sidebar.toggleCollapsed();
+    if (had) {
+      const next = hiding === "rail" ? "[data-part=sidebar] .foldbtn" : "[data-part=rail] .tools .iconbtn";
+      void tick().then(() => document.querySelector<HTMLElement>(next)?.focus({ preventScroll: true }));
+    }
   },
   toggleFiles: () => {
     if (app.graphOpen || !workspaceViewer.sessionId) return;
@@ -364,7 +374,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   tabOverview: () => {
     // Only where the tab-count button shows: a server, and a folder with at least one tab.
     if (app.tabOverview) app.tabOverview = false;
-    else if (app.serverId && app.tabDir?.tabs.length) app.tabOverview = true;
+    else if (app.serverId && app.stripDirs.some((d) => d.tabs.length)) app.tabOverview = true;
   },
   lastSession,
   nextAttention,
