@@ -1,0 +1,155 @@
+import { describe, expect, test } from "bun:test";
+import type { Activity } from "../src/lib/activity";
+import type { DirBlock, Tab } from "../src/lib/nav";
+import type { RepoMap } from "../src/lib/projects";
+import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectHomeDir, projectLabel, projectShown, railInitial, railServerVisible, type RailView } from "../src/lib/rail-model";
+
+const sess = (id: string): Tab => ({ kind: "session", id, session: { id } as never });
+const term = (id: string): Tab => ({ kind: "terminal", id, terminal: { id } as never });
+const group = (id: string, members: string[]): Tab => ({ kind: "group", id, group: { id, name: id } as never, members: members.map((m) => ({ id: m }) as never) });
+const dir = (path: string, ...tabs: Tab[]): DirBlock => ({ path, tabs });
+const HOME = "/home/u";
+
+describe("railInitial", () => {
+	test("first letter, upper-cased", () => expect(railInitial("app")).toBe("A"));
+	test("Hangul and astral characters stay whole", () => {
+		expect(railInitial("한글")).toBe("한");
+		expect(railInitial("😀x")).toBe("😀");
+	});
+	test("blank gives ?", () => {
+		expect(railInitial("")).toBe("?");
+		expect(railInitial("   ")).toBe("?");
+	});
+	test("leading space is skipped", () => expect(railInitial("  b")).toBe("B"));
+});
+
+describe("labels", () => {
+	test("standalone: custom name wins, else leaf", () => {
+		expect(dirLabel("/home/u/work/app", HOME)).toEqual({ name: "app", initial: "A" });
+		expect(dirLabel("/home/u/work/app", HOME, "블로그")).toEqual({ name: "블로그", initial: "블" });
+		expect(dirLabel("/home/u/work/app", HOME, "   ")).toEqual({ name: "app", initial: "A" });
+		expect(dirLabel(HOME, HOME).initial).toBe("~");
+	});
+	test("git members read as their branch; detached uses the folder name; subpath uses the path below", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "feat/x", main: true },
+			"/r-wt": { root: "/r", top: "/r-wt", branch: null },
+			"/r/pkg/a": { root: "/r", top: "/r", branch: "main", main: true },
+		};
+		expect(memberLabel("/r", HOME, { git: true, repos }).name).toBe("feat/x");
+		expect(memberLabel("/r-wt", HOME, { git: true, repos })).toEqual({ name: "r-wt", initial: "R" });
+		expect(memberLabel("/r/pkg/a", HOME, { git: true, repos }).name).toBe("pkg/a");
+	});
+	test("custom dir name beats the branch; manual members use leaf", () => {
+		const repos: RepoMap = { "/r": { root: "/r", top: "/r", branch: "dev" } };
+		expect(memberLabel("/r", HOME, { git: true, repos, customName: "Main" }).name).toBe("Main");
+		expect(memberLabel("/r", HOME, { git: true, repos, customName: "  " }).name).toBe("dev");
+		expect(memberLabel("/home/u/missing", HOME, { git: true, repos })).toEqual({ name: "missing", initial: "M" });
+		expect(memberLabel("/r", HOME, { git: false, repos }).name).toBe("r");
+	});
+	test("git project: custom name, else short name with leaf initial", () => {
+		const dirs = [dir("/home/u/work/app")];
+		const repos: RepoMap = {};
+		expect(projectLabel({ root: "/home/u/work/app", dirs, repos, home: HOME })).toEqual({ name: "work/app", initial: "A" });
+		expect(projectLabel({ root: "/home/u/work/app", dirs, repos, home: HOME, customName: "Zed" })).toEqual({ name: "Zed", initial: "Z" });
+		expect(projectLabel({ root: "/home/u/work/app", dirs, repos, home: HOME, customName: "  " })).toEqual({ name: "work/app", initial: "A" });
+	});
+	test("symlinked main checkout keeps its visible path", () => {
+		const repos: RepoMap = { "/home/u/link/app": { root: "/real/app", top: "/home/u/link/app", branch: "main", main: true } };
+		const dirs = [dir("/home/u/link/app")];
+		expect(gitDisplayRoot("/real/app", dirs, repos)).toBe("/home/u/link/app");
+		expect(projectLabel({ root: "/real/app", dirs, repos, home: HOME }).name).toBe("link/app");
+	});
+	test("manual project: its name, else first folder's leaf", () => {
+		const dirs = [dir("/home/u/x/api")];
+		expect(projectLabel({ root: "manual:1", dirs, repos: {}, home: HOME, manualName: "Backend" })).toEqual({ name: "Backend", initial: "B" });
+		expect(projectLabel({ root: "manual:1", dirs, repos: {}, home: HOME })).toEqual({ name: "api", initial: "A" });
+		expect(projectLabel({ root: "manual:1", dirs, repos: {}, home: HOME, manualName: "   " })).toEqual({ name: "api", initial: "A" });
+		expect(projectLabel({ root: "manual:1", dirs: [], repos: {}, home: HOME }).initial).toBe("?");
+	});
+});
+
+describe("projectHomeDir", () => {
+	test("git: main checkout, else bare top, else display root", () => {
+		const repos: RepoMap = {
+			"/r": { root: "/r", top: "/r", branch: "main", main: true },
+			"/r-wt": { root: "/r", top: "/r-wt", branch: "x", main: false },
+		};
+		expect(projectHomeDir({ root: "/r", dirs: [dir("/r-wt"), dir("/r")], repos, manualDirs: [] })).toBe("/r");
+		const bare: RepoMap = { "/b/wt": { root: "/b/.bare", top: "/b/wt", branch: "x", main: false, bare: true } };
+		expect(projectHomeDir({ root: "/b/.bare", dirs: [dir("/b/wt")], repos: bare, manualDirs: [] })).toBe("/b/wt");
+		expect(projectHomeDir({ root: "/r", dirs: [dir("/r-wt")], repos: { "/r-wt": repos["/r-wt"] }, manualDirs: [] })).toBe("/r");
+		const symlinked: RepoMap = { "/link/app": { root: "/real/app", top: "/link/app", branch: "main", main: true } };
+		expect(projectHomeDir({ root: "/real/app", dirs: [dir("/link/app")], repos: symlinked, manualDirs: [] })).toBe("/link/app");
+		expect(projectHomeDir({ root: "/b/repo.git", dirs: [dir("/b/wt")], repos: {}, manualDirs: [] })).toBe("/b/wt");
+		expect(projectHomeDir({ root: "/b/.bare", dirs: [dir("/b/wt")], repos: {}, manualDirs: [] })).toBe("/b/wt");
+	});
+	test("manual: first explicit folder that is listed", () => {
+		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/b", "/a"] })).toBe("/a");
+		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a")], repos: {}, manualDirs: ["/gone"] })).toBe("/gone");
+		expect(projectHomeDir({ root: "manual:1", dirs: [], repos: {}, manualDirs: [], serverRoot: "/srv" })).toBe("/srv");
+		expect(projectHomeDir({ root: "manual:1", dirs: [], repos: {}, manualDirs: [] })).toBe(".");
+	});
+});
+
+describe("activity", () => {
+	const state: Record<string, Activity> = { a: "working", b: "done", c: "idle", d: "asking", e: "failed" };
+	test("urgency picks the most urgent over all folders", () => {
+		expect(dirsState([dir("/1", sess("a"))], state)).toBe("working");
+		expect(dirsState([dir("/1", sess("a")), dir("/2", sess("b"))], state)).toBe("done");
+		expect(dirsState([dir("/1", sess("b")), dir("/2", sess("e"))], state)).toBe("failed");
+		expect(dirsState([dir("/1", sess("e")), dir("/2", sess("d"))], state)).toBe("asking");
+		expect(dirsState([dir("/1", sess("c")), dir("/2")], state)).toBe("idle");
+		expect(dirsState([dir("/1", sess("zzz"))], state)).toBe("idle");
+	});
+	test("pane counts include every split member and terminal tabs; idle ones do not count", () => {
+		const d = dir("/1", group("g", ["a", "b", "c"]), sess("d"), term("t1"));
+		expect(dirsCount([d], state)).toBe(3);
+		expect(dirsTotal([d])).toBe(5);
+		expect(dirsCount([d, dir("/2", sess("a"))], state)).toBe(4);
+		expect(dirsCount([dir("/x")], state)).toBe(0);
+	});
+});
+
+describe("server visibility", () => {
+	test("pinned-only servers (blocks, no tabs) show; unreachable and empty do not", () => {
+		expect(railServerVisible("online", 1)).toBe(true);
+		expect(railServerVisible("checking", 2)).toBe(true);
+		expect(railServerVisible("online", 0)).toBe(false);
+		expect(railServerVisible("offline", 3)).toBe(false);
+		expect(railServerVisible("unauthorized", 3)).toBe(false);
+		expect(railServerVisible("incompatible", 3)).toBe(false);
+	});
+});
+
+describe("active states", () => {
+	const dirs = [dir("/a"), dir("/b")];
+	const v = (o: Partial<RailView> = {}): RailView => ({ graphOpen: false, current: true, activeDirPath: "/a", stripCount: 1, tabProject: null, ...o });
+	test("folder active only on the current server and not in the graph", () => {
+		expect(dirActive(v(), "/a")).toBe(true);
+		expect(dirActive(v(), "/b")).toBe(false);
+		expect(dirActive(v({ current: false }), "/a")).toBe(false);
+		expect(dirActive(v({ graphOpen: true }), "/a")).toBe(false);
+	});
+	test("folded project is current when any member is open", () => {
+		expect(projectCur(v(), dirs)).toBe(true);
+		expect(projectCur(v({ activeDirPath: "/z" }), dirs)).toBe(false);
+		expect(projectCur(v({ graphOpen: true }), dirs)).toBe(false);
+		expect(projectCur(v({ current: false }), dirs)).toBe(false);
+	});
+	test("shown needs the project in the strip with more than one folder", () => {
+		const tp = { serverId: "s", root: "/r" };
+		expect(projectShown(v({ tabProject: tp, stripCount: 2 }), "s", "/r", dirs)).toBe(true);
+		expect(projectShown(v({ tabProject: tp, stripCount: 1 }), "s", "/r", dirs)).toBe(false);
+		expect(projectShown(v({ tabProject: tp, stripCount: 2 }), "s", "/other", dirs)).toBe(false);
+		expect(projectShown(v({ tabProject: tp, stripCount: 2 }), "t", "/r", dirs)).toBe(false);
+		expect(projectShown(v({ tabProject: null, stripCount: 2 }), "s", "/r", dirs)).toBe(false);
+		expect(projectShown(v({ tabProject: tp, stripCount: 2, graphOpen: true }), "s", "/r", dirs)).toBe(false);
+		expect(projectShown(v({ tabProject: tp, stripCount: 2, current: false }), "s", "/r", dirs)).toBe(false);
+	});
+	test("a member is not active while its project is shown; workdir fallback is the caller's activeDirPath", () => {
+		expect(memberActive(v(), "/a", false)).toBe(true);
+		expect(memberActive(v(), "/a", true)).toBe(false);
+		expect(memberActive(v({ activeDirPath: "/b" }), "/a", false)).toBe(false);
+	});
+});

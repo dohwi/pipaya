@@ -395,3 +395,7 @@ sidebar, header, tab bar, composer, status line, messages, terminal, split tab.
 - 펼친 카드·그룹 카드 안쪽은 위·아래·좌우 여백을 같게 하고, 안쪽 행 사이 간격은 바깥 카드 사이와 같게 합니다. 부모가 `gap`을 주면 자식은 마진을 더하지 않습니다.
 - 로딩 스켈레톤: 얇은 선 여러 줄 대신 굵은 블록 몇 개(사이드바 16px, 답변 줄 24px 두 줄, 질문 버블 40px)를 씁니다. 모서리는 4 / 8 / 12, 알약 모양은 쓰지 않습니다. 각 블록은 실제 내용이 놓일 자리에 재서 맞추고(사이드바 x 41, 버블 위치·첫 답변 줄), 색·움직임은 `app.css`의 `.skeleton-bar`만 씁니다.
 - 질문·도구 호출 블록: 상태는 색으로 말하고 칩은 쓰지 않습니다(실행 중·준비 중·실행 안 됨만 칩). 실패는 빨간 테두리와 빨간 글씨, 대기는 주황 테두리. 보기는 같은 폭의 40px 버튼, 추천은 글자 앞 반짝이, 고른 답은 굵은 테두리와 체크, 입력창 안에 보내기 화살표. 여러 질문은 28px 번호 원(4개까지)을 선으로 이은 단계 표시, 5개부터는 `‹ 3 / 8 ›`. 어느 탭에서도 카드 높이는 같습니다.
+
+## Rail projects (collapsed sidebar)
+
+The rail reads `app.blocksByServer` (so pinned-only servers stay). A standalone folder is a 44px tile (`.agent.dir`, first letter of `customName ?? leafName`). An open project is a hairline tray `.proj-group` (48px, 4px padding and gap, `--radius` around 8px tiles): a 28px repo + initial header, then one 38px tile per folder (git members by branch, manual ones by name). A folded project is one 44px tile with a stacked-card bar and a repo badge. Pinned folders show a `.pin-mark` span (never a `PinMark` inside `.agent`, whose mask would cut the initial). The active bar sits on the rail edge: `left: -6px` (tile), `-7px` (folded, 1px border), `-9px` (inside the tray). Initials come from `railInitial` (`rail-model.ts`), whole code points, `?` when blank.
