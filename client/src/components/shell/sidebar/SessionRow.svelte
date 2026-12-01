@@ -12,6 +12,7 @@
 	import { app } from "../../../lib/store.svelte";
 	import { hasDraft } from "../../../lib/composer/draft-state.svelte";
 	import { workspaceViewer } from "../../../lib/workspace-viewer.svelte";
+	import DraftMark from "../../ui/DraftMark.svelte";
 	import Handle from "../../ui/Handle.svelte";
 	import Icon from "../../ui/Icon.svelte";
 	import PinMark from "../../ui/PinMark.svelte";
@@ -44,7 +45,7 @@
 	<RowTitle text={sessionTitle(x.title)} />
 	{#if parent}<span class="from mono"><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}
 	{#if drafting || sched.count}<span class="marks">
-		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} title={t("작성 중")}><Icon name="pencil" /></span>{/if}
+		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} title={t("작성 중")}><DraftMark /></span>{/if}
 		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} title={schedTip}><Icon name="clock" /></span>{/if}
 	</span>{/if}
 {/snippet}
