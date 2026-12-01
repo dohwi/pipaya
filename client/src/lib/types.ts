@@ -25,6 +25,12 @@ export type SendMode = "prompt" | "steer" | "follow_up";
 export interface ModelChoice extends ModelSelection {
 	thinkingLevel?: ThinkingLevel;
 }
+export type CompactionPromptStyle = "default" | "concise" | "code";
+export interface CompactionPrompt {
+	style: CompactionPromptStyle;
+	instructions: string;
+	override: string | null;
+}
 export interface CompactionSettings {
 	/** Compact automatically before a prompt when the context is nearly full */
 	auto: boolean;
@@ -32,6 +38,12 @@ export interface CompactionSettings {
 	model: ModelChoice | null;
 	/** Auto-compaction runs once the context uses at least this percent of the model's window */
 	thresholdPercent: number;
+	/** Approximate tokens of recent conversation kept verbatim (absent on older servers) */
+	keepRecentTokens?: number;
+	/** Maximum output tokens for the summary (absent on older servers) */
+	summaryMaxTokens?: number;
+	/** Summary prompt style, extra instructions, and optional full override (absent on older servers) */
+	prompt?: CompactionPrompt;
 }
 export interface CompactionSettingsInfo { settings: CompactionSettings; defaults: CompactionSettings }
 export interface RetentionSettings {
@@ -67,6 +79,22 @@ export interface SystemModelTasks {
 	/** Suggest 2-3 likely follow-up prompts below each completed assistant reply (absent on older servers) */
 	followUpSuggestions?: boolean;
 }
+export type PromptLanguage = "auto" | "ko" | "en";
+export type SessionTitleStyle = "default" | "concise" | "tagged";
+export type SessionPurposeStyle = "default" | "concise" | "detailed";
+export type SessionNameStyle = "default" | "ascii" | "native";
+export type GroupNameStyle = "default" | "project" | "concise";
+export type FollowUpStyle = "default" | "verify" | "next";
+export interface SystemModelPrompts {
+	language: PromptLanguage;
+	describe: { override: string | null };
+	sessionTitle: { style: SessionTitleStyle; instructions: string };
+	sessionPurpose: { style: SessionPurposeStyle; instructions: string };
+	sessionName: { style: SessionNameStyle; instructions: string };
+	groupName: { style: GroupNameStyle; instructions: string; override: string | null };
+	followUpSuggestions: { style: FollowUpStyle; count: number; instructions: string; override: string | null };
+	refresh: { instructions: string; override: string | null };
+}
 export interface SystemModelSettings {
 	/** The light model that runs background system tasks; null = off */
 	model: ModelChoice | null;
@@ -74,6 +102,8 @@ export interface SystemModelSettings {
 	tasks?: SystemModelTasks;
 	/** Re-check auto-generated title and purpose every N user messages; 0 = off (may be absent on older servers) */
 	refreshEvery?: number;
+	/** Per-task prompt styles, custom instructions, and overrides (may be absent on older servers) */
+	prompts?: SystemModelPrompts;
 }
 export interface SystemModelSettingsInfo { settings: SystemModelSettings; defaults: SystemModelSettings }
 export interface FallbackModelSettings {

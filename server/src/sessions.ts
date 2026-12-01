@@ -17,7 +17,7 @@ import type { EventBus } from "./events.ts";
 import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { attachTouchedFiles, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, KEEP_RECENT_TOKENS, pickCut, SUMMARY_MAX_TOKENS, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
+import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
 import { MCP_SEARCH_TOOL, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
@@ -136,7 +136,7 @@ export class SessionManager {
 		/** Switchable tools the user turned off in the settings; withheld from every session. */
 		private disabledTools: () => string[] = () => [],
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
-		systemModel?: SystemModelSettings,
+		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
 		private imageModel?: ImageModelSettings,
 		/** MCP servers; the tools of the connected ones reach every session. */
@@ -722,7 +722,12 @@ export class SessionManager {
 		try {
 			const revBefore = this.store.historyRevision(id);
 			const stored = this.store.projection(id);
-			const cutAt = pickCut(stored.messages.map((m) => m.message), KEEP_RECENT_TOKENS, reason === "threshold" && live.running, reason === "manual");
+			const compactionCfg = this.compaction.get();
+			const sessionModel = this.registry.models.getModel(record.provider, record.model);
+			const keepRecentBudget = sessionModel
+				? Math.min(compactionCfg.keepRecentTokens, Math.max(4_000, Math.floor(thresholdFor(sessionModel.contextWindow, compactionCfg.thresholdPercent) * 0.5)))
+				: compactionCfg.keepRecentTokens;
+			const cutAt = pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
 			if (cutAt === null) throw conflict("not enough history to compact yet");
 			const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
 			const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
@@ -749,7 +754,8 @@ export class SessionManager {
 			this.bus.publish(id, "compaction_started", { reason });
 			try {
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
-				const summaryOptions = { maxTokens: SUMMARY_MAX_TOKENS, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
+				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
+				const summaryOptions = { maxTokens: summaryMaxTokens, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
 				const reply = custom !== undefined
 					? ({ stopReason: "stop", content: [{ type: "text", text: custom }], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } } as unknown as Awaited<ReturnType<typeof this.registry.models.completeSimple>>)
 					: await completeSummaryWithShrinkRetry(
@@ -766,6 +772,7 @@ export class SessionManager {
 							previousSummary: stored.summary,
 							messages: toSummarizeMessages,
 							instructions,
+							systemPrompt: compactionSummarySystemPrompt(compactionCfg.prompt),
 							contextWindow: model.contextWindow,
 							signal: controller.signal,
 							onShrinkRetry: ({ attempt, maxRetries, reason: shrinkReason, previousChars, nextChars }) => {
@@ -2268,7 +2275,13 @@ export class SessionManager {
 	private systemPromptList(provider?: string, modelId?: string, anthropicOAuth?: boolean): SystemPromptEntry[] {
 		const m = provider && modelId ? this.registry.models.getModel(provider, modelId) : undefined;
 		const hooks = (["before_agent_start", "context", "input"] as const).filter((h) => this.ext?.has(h));
-		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, { hasExtensions: !!this.ext, extensionHooks: hooks, anthropicOAuth });
+		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, {
+			hasExtensions: !!this.ext,
+			extensionHooks: hooks,
+			anthropicOAuth,
+			systemModelPrompts: this.systemModel?.get().prompts,
+			compactionPrompt: this.compaction?.get().prompt,
+		});
 	}
 
 	private toolSpecs(names: string[], cwd: string, sessionId = "preview"): ContextTool[] {

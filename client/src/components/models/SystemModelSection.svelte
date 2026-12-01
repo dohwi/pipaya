@@ -1,4 +1,7 @@
 <script lang="ts">
+	import Accordion from "../ui/Accordion.svelte";
+	import Badge from "../ui/Badge.svelte";
+	import Button from "../ui/Button.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
 	import Switch from "../ui/Switch.svelte";
@@ -6,7 +9,19 @@
 	import { app } from "../../lib/store.svelte";
 	import { modelSetting } from "../../lib/model-setting.svelte";
 	import ModelField from "./ModelField.svelte";
-	import type { ModelInfo, ProviderInfo, SystemModelSettings, SystemModelTasks } from "../../lib/types";
+	import type {
+		FollowUpStyle,
+		GroupNameStyle,
+		ModelInfo,
+		PromptLanguage,
+		ProviderInfo,
+		SessionNameStyle,
+		SessionPurposeStyle,
+		SessionTitleStyle,
+		SystemModelPrompts,
+		SystemModelSettings,
+		SystemModelTasks,
+	} from "../../lib/types";
 
 	const FALLBACK_TASKS: SystemModelTasks = {
 		sessionTitle: true,
@@ -15,12 +30,23 @@
 		groupName: true,
 		followUpSuggestions: false,
 	};
+	const FALLBACK_PROMPTS: SystemModelPrompts = {
+		language: "auto",
+		describe: { override: null },
+		sessionTitle: { style: "default", instructions: "" },
+		sessionPurpose: { style: "default", instructions: "" },
+		sessionName: { style: "default", instructions: "" },
+		groupName: { style: "default", instructions: "", override: null },
+		followUpSuggestions: { style: "default", count: 3, instructions: "", override: null },
+		refresh: { instructions: "", override: null },
+	};
 	const REFRESH_PRESETS = [0, 5, 10, 20] as const;
+	const FOLLOW_UP_COUNTS = [1, 2, 3, 4, 5] as const;
 
 	/**
-	 * The light model the server uses for its own background jobs, plus per-task toggles deciding which jobs it runs
-	 * (session title, session role, session `@name`, and split group name) and optional periodic refresh of
-	 * auto-written title/purpose. Hidden when the settings cannot be read.
+	 * The light model the server uses for its own background jobs, plus per-task toggles, periodic refresh, and
+	 * safe per-task prompt customization (language, preset styles, extra instructions, and advanced full overrides).
+	 * Hidden when the settings cannot be read.
 	 */
 	let { serverId, models, providers }: { serverId: string; models: ModelInfo[]; providers: ProviderInfo[] } = $props();
 
@@ -30,11 +56,88 @@
 		(error) => t("시스템 모델을 저장하지 못했습니다: {error}", { error }),
 	);
 	const settings = $derived(setting.settings);
+	const def = $derived(setting.defaults);
 	const supportsTasks = $derived(settings?.tasks !== undefined);
 	const supportsFollowUp = $derived(settings?.tasks !== undefined && "followUpSuggestions" in settings.tasks);
 	const supportsRefresh = $derived(settings?.refreshEvery !== undefined);
+	const supportsPrompts = $derived(settings?.prompts !== undefined);
 	const tasks = $derived<SystemModelTasks>({ ...FALLBACK_TASKS, ...(settings?.tasks ?? {}) });
 	const refreshEvery = $derived(settings?.refreshEvery ?? 0);
+	const prompts = $derived<SystemModelPrompts>(settings?.prompts ?? FALLBACK_PROMPTS);
+	const defPrompts = $derived<SystemModelPrompts>(def?.prompts ?? FALLBACK_PROMPTS);
+
+	const promptsCustomized = $derived(
+		supportsPrompts && JSON.stringify(prompts) !== JSON.stringify(defPrompts),
+	);
+
+	// Local drafts for text inputs/textareas so typing doesn't fire a PUT on every keystroke.
+	// Track last synced server values per field so unrelated saves (switches, segments) never wipe unsaved typing.
+	let titleInst = $state("");
+	let purposeInst = $state("");
+	let nameInst = $state("");
+	let groupInst = $state("");
+	let followUpInst = $state("");
+	let refreshInst = $state("");
+	let describeOver = $state("");
+	let groupOver = $state("");
+	let followUpOver = $state("");
+	let refreshOver = $state("");
+
+	let synced = {
+		titleInst: "",
+		purposeInst: "",
+		nameInst: "",
+		groupInst: "",
+		followUpInst: "",
+		refreshInst: "",
+		describeOver: "",
+		groupOver: "",
+		followUpOver: "",
+		refreshOver: "",
+	};
+
+	$effect(() => {
+		const next = {
+			titleInst: prompts.sessionTitle.instructions,
+			purposeInst: prompts.sessionPurpose.instructions,
+			nameInst: prompts.sessionName.instructions,
+			groupInst: prompts.groupName.instructions,
+			followUpInst: prompts.followUpSuggestions.instructions,
+			refreshInst: prompts.refresh.instructions,
+			describeOver: prompts.describe.override ?? "",
+			groupOver: prompts.groupName.override ?? "",
+			followUpOver: prompts.followUpSuggestions.override ?? "",
+			refreshOver: prompts.refresh.override ?? "",
+		};
+		if (titleInst === synced.titleInst) titleInst = next.titleInst;
+		if (purposeInst === synced.purposeInst) purposeInst = next.purposeInst;
+		if (nameInst === synced.nameInst) nameInst = next.nameInst;
+		if (groupInst === synced.groupInst) groupInst = next.groupInst;
+		if (followUpInst === synced.followUpInst) followUpInst = next.followUpInst;
+		if (refreshInst === synced.refreshInst) refreshInst = next.refreshInst;
+		if (describeOver === synced.describeOver) describeOver = next.describeOver;
+		if (groupOver === synced.groupOver) groupOver = next.groupOver;
+		if (followUpOver === synced.followUpOver) followUpOver = next.followUpOver;
+		if (refreshOver === synced.refreshOver) refreshOver = next.refreshOver;
+		synced = next;
+	});
+
+	const normStr = (s: string) => s.trim();
+	const normOver = (s: string) => s.trim() || null;
+
+	const textDirty = $derived(
+		normStr(titleInst) !== prompts.sessionTitle.instructions ||
+			normStr(purposeInst) !== prompts.sessionPurpose.instructions ||
+			normStr(nameInst) !== prompts.sessionName.instructions ||
+			normStr(groupInst) !== prompts.groupName.instructions ||
+			normStr(followUpInst) !== prompts.followUpSuggestions.instructions ||
+			normStr(refreshInst) !== prompts.refresh.instructions ||
+			normOver(describeOver) !== prompts.describe.override ||
+			normOver(groupOver) !== prompts.groupName.override ||
+			normOver(followUpOver) !== prompts.followUpSuggestions.override ||
+			normOver(refreshOver) !== prompts.refresh.override,
+	);
+
 	const anyTask = $derived(
 		tasks.sessionTitle ||
 			tasks.sessionPurpose ||
@@ -61,7 +164,12 @@
 	const noKey = $derived(Boolean(settings?.model) && providers.some((p) => p.id === settings!.model!.provider && !p.configured));
 	const own = $derived(serverId === app.serverId); // favourites are the open server's
 
-	const saveSettings = (next: { model: SystemModelSettings["model"]; tasks?: SystemModelTasks; refreshEvery?: number }) => {
+	const saveSettings = (next: {
+		model: SystemModelSettings["model"];
+		tasks?: SystemModelTasks;
+		refreshEvery?: number;
+		prompts?: SystemModelPrompts;
+	}) => {
 		const body: SystemModelSettings = { model: next.model };
 		if (supportsTasks) {
 			const src = next.tasks ?? tasks;
@@ -74,12 +182,49 @@
 			};
 		}
 		if (supportsRefresh) body.refreshEvery = next.refreshEvery ?? refreshEvery;
+		if (supportsPrompts) body.prompts = next.prompts ?? prompts;
 		void setting.save(body);
 	};
 
 	const toggleTask = (key: keyof SystemModelTasks, on: boolean) => {
 		if (!settings) return;
 		saveSettings({ model: settings.model, tasks: { ...tasks, [key]: on } });
+	};
+
+	const savePrompts = (nextPrompts: SystemModelPrompts) => {
+		if (!settings) return;
+		saveSettings({ model: settings.model, prompts: nextPrompts });
+	};
+
+	const saveTextDrafts = () => {
+		savePrompts({
+			...prompts,
+			describe: { override: normOver(describeOver) },
+			sessionTitle: { ...prompts.sessionTitle, instructions: normStr(titleInst) },
+			sessionPurpose: { ...prompts.sessionPurpose, instructions: normStr(purposeInst) },
+			sessionName: { ...prompts.sessionName, instructions: normStr(nameInst) },
+			groupName: { ...prompts.groupName, instructions: normStr(groupInst), override: normOver(groupOver) },
+			followUpSuggestions: {
+				...prompts.followUpSuggestions,
+				instructions: normStr(followUpInst),
+				override: normOver(followUpOver),
+			},
+			refresh: { instructions: normStr(refreshInst), override: normOver(refreshOver) },
+		});
+	};
+
+	const resetAllPrompts = () => {
+		titleInst = defPrompts.sessionTitle.instructions;
+		purposeInst = defPrompts.sessionPurpose.instructions;
+		nameInst = defPrompts.sessionName.instructions;
+		groupInst = defPrompts.groupName.instructions;
+		followUpInst = defPrompts.followUpSuggestions.instructions;
+		refreshInst = defPrompts.refresh.instructions;
+		describeOver = defPrompts.describe.override ?? "";
+		groupOver = defPrompts.groupName.override ?? "";
+		followUpOver = defPrompts.followUpSuggestions.override ?? "";
+		refreshOver = defPrompts.refresh.override ?? "";
+		savePrompts(defPrompts);
 	};
 </script>
 
@@ -155,6 +300,259 @@
 				</SettingRow>
 			</div>
 		{/if}
+		{#if supportsPrompts}
+			<Accordion variant="line">
+				{#snippet head()}
+					<span>{t("작업별 프롬프트 설정")}</span>
+					{#if promptsCustomized}<Badge tone="accent">{t("수정됨")}</Badge>{/if}
+				{/snippet}
+				<div class="prompts-body">
+					<p class="hint note">
+						{t("각 작업의 스타일과 추가 지침을 조정합니다. JSON 출력 형식은 자동으로 유지되므로 안전하게 커스터마이징할 수 있습니다.")}
+					</p>
+
+					<SettingRow label={t("생성 언어")} hint={t("시스템 모델이 생성하는 제목·역할·추천 질문의 기본 언어")}>
+						<Segmented
+							size="sm"
+							full={false}
+							label={t("생성 언어")}
+							value={prompts.language}
+							onchange={(id) => savePrompts({ ...prompts, language: id as PromptLanguage })}
+							options={[
+								{ id: "auto", label: t("자동"), disabled: setting.busy },
+								{ id: "ko", label: "한국어", disabled: setting.busy }, // i18n-ok: language autonym
+								{ id: "en", label: "English", disabled: setting.busy },
+							]}
+						/>
+					</SettingRow>
+
+					<div class="prompt-card">
+						<SettingRow label={t("대화 제목")} hint={t("제목 스타일과 추가 지침")}>
+							<Segmented
+								size="sm"
+								full={false}
+								label={t("대화 제목 스타일")}
+								value={prompts.sessionTitle.style}
+								onchange={(id) => savePrompts({ ...prompts, sessionTitle: { ...prompts.sessionTitle, style: id as SessionTitleStyle } })}
+								options={[
+									{ id: "default", label: t("기본"), disabled: setting.busy },
+									{ id: "concise", label: t("간결"), disabled: setting.busy },
+									{ id: "tagged", label: t("태그형"), disabled: setting.busy },
+								]}
+							/>
+						</SettingRow>
+						<input
+							class="field"
+							type="text"
+							maxlength={500}
+							placeholder={t("추가 지침 (예: 핵심 모듈명을 포함)")}
+							aria-label={t("대화 제목 추가 지침")}
+							disabled={setting.busy}
+							bind:value={titleInst}
+						/>
+					</div>
+
+					<div class="prompt-card">
+						<SettingRow label={t("대화 역할")} hint={t("역할 요약 스타일과 추가 지침")}>
+							<Segmented
+								size="sm"
+								full={false}
+								label={t("대화 역할 스타일")}
+								value={prompts.sessionPurpose.style}
+								onchange={(id) => savePrompts({ ...prompts, sessionPurpose: { ...prompts.sessionPurpose, style: id as SessionPurposeStyle } })}
+								options={[
+									{ id: "default", label: t("기본"), disabled: setting.busy },
+									{ id: "concise", label: t("간결"), disabled: setting.busy },
+									{ id: "detailed", label: t("상세"), disabled: setting.busy },
+								]}
+							/>
+						</SettingRow>
+						<input
+							class="field"
+							type="text"
+							maxlength={500}
+							placeholder={t("추가 지침 (예: 작업 대상과 완료 기준 위주로)")}
+							aria-label={t("대화 역할 추가 지침")}
+							disabled={setting.busy}
+							bind:value={purposeInst}
+						/>
+					</div>
+
+					<div class="prompt-card">
+						<SettingRow label={t("대화 @이름")} hint={t("@핸들 스타일과 추가 지침")}>
+							<Segmented
+								size="sm"
+								full={false}
+								label={t("대화 @이름 스타일")}
+								value={prompts.sessionName.style}
+								onchange={(id) => savePrompts({ ...prompts, sessionName: { ...prompts.sessionName, style: id as SessionNameStyle } })}
+								options={[
+									{ id: "default", label: t("기본"), disabled: setting.busy },
+									{ id: "ascii", label: t("영문 소문자"), disabled: setting.busy },
+									{ id: "native", label: t("원어"), disabled: setting.busy },
+								]}
+							/>
+						</SettingRow>
+						<input
+							class="field"
+							type="text"
+							maxlength={500}
+							placeholder={t("추가 지침 (예: 기능명 위주 1단어)")}
+							aria-label={t("대화 @이름 추가 지침")}
+							disabled={setting.busy}
+							bind:value={nameInst}
+						/>
+					</div>
+
+					<div class="prompt-card">
+						<SettingRow label={t("그룹 이름")} hint={t("그룹 이름 스타일과 추가 지침")}>
+							<Segmented
+								size="sm"
+								full={false}
+								label={t("그룹 이름 스타일")}
+								value={prompts.groupName.style}
+								onchange={(id) => savePrompts({ ...prompts, groupName: { ...prompts.groupName, style: id as GroupNameStyle } })}
+								options={[
+									{ id: "default", label: t("기본"), disabled: setting.busy },
+									{ id: "project", label: t("프로젝트 중심"), disabled: setting.busy },
+									{ id: "concise", label: t("간결"), disabled: setting.busy },
+								]}
+							/>
+						</SettingRow>
+						<input
+							class="field"
+							type="text"
+							maxlength={500}
+							placeholder={t("추가 지침 (예: 저장소 이름 포함)")}
+							aria-label={t("그룹 이름 추가 지침")}
+							disabled={setting.busy}
+							bind:value={groupInst}
+						/>
+					</div>
+
+					{#if supportsFollowUp}
+						<div class="prompt-card">
+							<SettingRow label={t("다음 질문 추천")} hint={t("추천 성향, 개수 및 추가 지침")}>
+								<Segmented
+									size="sm"
+									full={false}
+									label={t("다음 질문 추천 스타일")}
+									value={prompts.followUpSuggestions.style}
+									onchange={(id) => savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, style: id as FollowUpStyle } })}
+									options={[
+										{ id: "default", label: t("기본"), disabled: setting.busy },
+										{ id: "verify", label: t("검증·테스트"), disabled: setting.busy },
+										{ id: "next", label: t("다음 단계"), disabled: setting.busy },
+									]}
+								/>
+							</SettingRow>
+							<SettingRow label={t("추천 개수")} hint={t("답변 아래에 표시할 최대 후속 질문 수")}>
+								<Segmented
+									size="sm"
+									full={false}
+									label={t("추천 개수")}
+									value={String(prompts.followUpSuggestions.count)}
+									onchange={(id) => savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, count: Number(id) } })}
+									options={FOLLOW_UP_COUNTS.map((n) => ({ id: String(n), label: String(n), disabled: setting.busy }))}
+								/>
+							</SettingRow>
+							<input
+								class="field"
+								type="text"
+								maxlength={500}
+								placeholder={t("추가 지침 (예: 코드 리뷰나 엣지케이스 질문 위주로)")}
+								aria-label={t("다음 질문 추천 추가 지침")}
+								disabled={setting.busy}
+								bind:value={followUpInst}
+							/>
+						</div>
+					{/if}
+
+					{#if supportsRefresh}
+						<div class="prompt-card">
+							<div class="card-title">{t("중간 자동 갱신 지침")}</div>
+							<input
+								class="field"
+								type="text"
+								maxlength={500}
+								placeholder={t("추가 지침 (예: 작업 주제가 크게 바뀐 경우에만 갱신)")}
+								aria-label={t("중간 자동 갱신 추가 지침")}
+								disabled={setting.busy}
+								bind:value={refreshInst}
+							/>
+						</div>
+					{/if}
+
+					<Accordion variant="text">
+						{#snippet head()}
+							<span>{t("고급: 전체 시스템 프롬프트 직접 편집")}</span>
+						{/snippet}
+						<div class="overrides-body">
+							<p class="hint note">
+								{t("비워 두면 기본 프롬프트와 위 스타일·추가 지침을 사용합니다. 값을 입력하면 해당 작업의 시스템 프롬프트 전체를 대체합니다 (JSON 출력 작업은 형식을 유지해야 합니다).")}
+							</p>
+							<label class="over-field">
+								<span class="over-label">{t("세션 라벨링 (제목·역할·@이름)")}</span>
+								<textarea
+									class="field area"
+									rows="3"
+									maxlength={4000}
+									placeholder={t("비워 두면 기본 프롬프트 사용")}
+									disabled={setting.busy}
+									bind:value={describeOver}
+								></textarea>
+							</label>
+							{#if supportsRefresh}
+								<label class="over-field">
+									<span class="over-label">{t("중간 자동 갱신")}</span>
+									<textarea
+										class="field area"
+										rows="3"
+										maxlength={4000}
+										placeholder={t("비워 두면 기본 프롬프트 사용")}
+										disabled={setting.busy}
+										bind:value={refreshOver}
+									></textarea>
+								</label>
+							{/if}
+							<label class="over-field">
+								<span class="over-label">{t("그룹 이름")}</span>
+								<textarea
+									class="field area"
+									rows="2"
+									maxlength={4000}
+									placeholder={t("비워 두면 기본 프롬프트 사용")}
+									disabled={setting.busy}
+									bind:value={groupOver}
+								></textarea>
+							</label>
+							{#if supportsFollowUp}
+								<label class="over-field">
+									<span class="over-label">{t("다음 질문 추천")}</span>
+									<textarea
+										class="field area"
+										rows="3"
+										maxlength={4000}
+										placeholder={t("비워 두면 기본 프롬프트 사용")}
+										disabled={setting.busy}
+										bind:value={followUpOver}
+									></textarea>
+								</label>
+							{/if}
+						</div>
+					</Accordion>
+
+					<div class="prompt-actions">
+						<Button variant="primary" size="sm" disabled={!textDirty || setting.busy} onclick={saveTextDrafts}>
+							{t("지침 저장")}
+						</Button>
+						<Button variant="ghost" size="sm" disabled={!promptsCustomized || setting.busy} onclick={resetAllPrompts}>
+							{t("기본값 복원")}
+						</Button>
+					</div>
+				</div>
+			</Accordion>
+		{/if}
 		{#if setting.error}<p class="hint note" role="alert">{setting.error}</p>{/if}
 	</section>
 {/if}
@@ -179,5 +577,49 @@
 		margin-top: 4px;
 		padding-top: 12px;
 		border-top: 1px solid var(--border);
+	}
+	.prompts-body {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.prompt-card {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 12px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		background: var(--item-bg, var(--bg));
+	}
+	.card-title {
+		font-size: var(--fs-sm);
+		font-weight: 500;
+		color: var(--text);
+	}
+	.overrides-body {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.over-field {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.over-label {
+		font-size: var(--fs-xs);
+		color: var(--text-dim);
+	}
+	.area {
+		min-height: 64px;
+		resize: vertical;
+		font-family: var(--mono);
+		font-size: var(--fs-xs);
+	}
+	.prompt-actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 	}
 </style>

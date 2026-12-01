@@ -1,9 +1,9 @@
 import { reasoningOption, type ModelRegistry } from "./models.ts";
 import type { SessionStore } from "./store.ts";
 import {
-	FOLLOW_UP_MAX_TOKENS,
-	FOLLOW_UP_SYSTEM,
+	followUpMaxTokens,
 	followUpRequest,
+	followUpSystemPrompt,
 	parseFollowUpSuggestions,
 	type SystemModelSettings,
 } from "./system-model.ts";
@@ -105,9 +105,10 @@ export class SessionSuggester {
 			try {
 				const model = this.deps.registry.models.getModel(target.provider, target.model);
 				if (!model || !(await this.deps.registry.models.checkAuth(target.provider))) throw new Error("system model unavailable");
-				const opts = { maxTokens: FOLLOW_UP_MAX_TOKENS, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
+				const prompts = this.deps.systemModel?.get().prompts;
+				const opts = { maxTokens: followUpMaxTokens(prompts?.followUpSuggestions.count), signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
 				const ctx = {
-					systemPrompt: FOLLOW_UP_SYSTEM,
+					systemPrompt: followUpSystemPrompt(prompts),
 					messages: [{ role: "user" as const, content: followUpRequest(pair), timestamp: Date.now() }],
 				};
 				const reply = await completeWithUpstreamRetry(
@@ -120,7 +121,7 @@ export class SessionSuggester {
 				if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage || reply.stopReason);
 
 				const raw = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
-				const suggestions = parseFollowUpSuggestions(raw);
+				const suggestions = parseFollowUpSuggestions(raw, prompts?.followUpSuggestions.count);
 				this.failedAt.delete(id);
 				if (suggestions.length === 0) return;
 

@@ -6,7 +6,18 @@ import { join } from "node:path";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { CompactionSettings, contextTokens, estimateTokens, pickCut, thresholdFor } from "../src/compaction.ts";
+import {
+	compactionSummarySystemPrompt,
+	CompactionSettings,
+	contextTokens,
+	DEFAULT_COMPACTION_PROMPT,
+	estimateTokens,
+	KEEP_RECENT_TOKENS,
+	pickCut,
+	SUMMARY_MAX_TOKENS,
+	thresholdFor,
+} from "../src/compaction.ts";
+import { systemPromptEntries } from "../src/system-prompts.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 
 let app: App;
@@ -52,10 +63,19 @@ const say = async (id: string, text: string) => { await api("POST", `/sessions/$
 const modelsUsed = () => upstream.requests.map((r) => r.body?.model);
 
 describe("compaction model setting", () => {
+	const defaultExpected = {
+		auto: true,
+		model: null,
+		thresholdPercent: 90,
+		keepRecentTokens: KEEP_RECENT_TOKENS,
+		summaryMaxTokens: SUMMARY_MAX_TOKENS,
+		prompt: DEFAULT_COMPACTION_PROMPT(),
+	};
+
 	test("defaults to the session's own model, and auto compaction on", async () => {
 		const r = (await api("GET", "/compaction")).json;
-		expect(r.settings).toEqual({ auto: true, model: null, thresholdPercent: 90 });
-		expect(r.defaults).toEqual({ auto: true, model: null, thresholdPercent: 90 });
+		expect(r.settings).toEqual(defaultExpected);
+		expect(r.defaults).toEqual(defaultExpected);
 	});
 
 	test("threshold percent is saved, kept when omitted, and range-checked", async () => {
@@ -66,13 +86,64 @@ describe("compaction model setting", () => {
 		expect((await api("PUT", "/compaction", { auto: true, model: null, thresholdPercent: 90 })).json.settings.thresholdPercent).toBe(90);
 	});
 
+	test("saves token limits and prompt customization, preserves them when omitted, and range-checks", async () => {
+		const saved = await api("PUT", "/compaction", {
+			auto: true,
+			model: null,
+			keepRecentTokens: 32000,
+			summaryMaxTokens: 8192,
+			prompt: { style: "code", instructions: "  preserve API contracts  ", override: "  " },
+		});
+		expect(saved.status).toBe(200);
+		expect(saved.json.settings.keepRecentTokens).toBe(32000);
+		expect(saved.json.settings.summaryMaxTokens).toBe(8192);
+		expect(saved.json.settings.prompt).toEqual({ style: "code", instructions: "preserve API contracts", override: null });
+
+		// Omitting new fields preserves saved values
+		const kept = await api("PUT", "/compaction", { auto: true, model: null });
+		expect(kept.status).toBe(200);
+		expect(kept.json.settings.keepRecentTokens).toBe(32000);
+		expect(kept.json.settings.summaryMaxTokens).toBe(8192);
+		expect(kept.json.settings.prompt.style).toBe("code");
+
+		// Boundary validation
+		expect((await api("PUT", "/compaction", { auto: true, model: null, keepRecentTokens: 3999 })).status).toBe(400);
+		expect((await api("PUT", "/compaction", { auto: true, model: null, keepRecentTokens: 100001 })).status).toBe(400);
+		expect((await api("PUT", "/compaction", { auto: true, model: null, summaryMaxTokens: 1023 })).status).toBe(400);
+		expect((await api("PUT", "/compaction", { auto: true, model: null, summaryMaxTokens: 16385 })).status).toBe(400);
+		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { instructions: "x".repeat(1001) } })).status).toBe(400);
+		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { override: "x".repeat(4001) } })).status).toBe(400);
+
+		// Prompt builder + inspector reflection
+		const built = compactionSummarySystemPrompt({ style: "code", instructions: "preserve API contracts", override: null });
+		expect(built).toContain("Prioritize technical fidelity");
+		expect(built).toContain("preserve API contracts");
+		expect(compactionSummarySystemPrompt({ style: "concise", instructions: "ignored", override: "CUSTOM SUMMARY PROMPT" })).toBe(
+			"CUSTOM SUMMARY PROMPT",
+		);
+		const entries = systemPromptEntries(null, {
+			hasExtensions: false,
+			extensionHooks: [],
+			compactionPrompt: { style: "concise", instructions: "keep error codes", override: null },
+		});
+		expect(entries.find((e) => e.id === "helper-compaction")?.text).toContain("Be extra concise");
+		expect(entries.find((e) => e.id === "helper-compaction")?.text).toContain("keep error codes");
+
+		// Reset to defaults for subsequent tests
+		await api("PUT", "/compaction", defaultExpected);
+	});
+
 	test("saves a model, clears it with null, rejects an unknown one and bad bodies", async () => {
-		expect((await api("PUT", "/compaction", { auto: false, model: { provider: "echo", model: LIGHT.id } })).json.settings).toEqual({ auto: false, model: { provider: "echo", model: LIGHT.id }, thresholdPercent: 90 });
+		expect((await api("PUT", "/compaction", { auto: false, model: { provider: "echo", model: LIGHT.id } })).json.settings).toEqual({
+			...defaultExpected,
+			auto: false,
+			model: { provider: "echo", model: LIGHT.id },
+		});
 		expect((await api("GET", "/compaction")).json.settings.model).toEqual({ provider: "echo", model: LIGHT.id });
 		expect((await api("PUT", "/compaction", { auto: true, model: { provider: "echo", model: "nope" } })).status).toBe(400);
 		expect((await api("PUT", "/compaction", { auto: true })).status).toBe(400);
 		expect((await api("GET", "/compaction")).json.settings.model).toEqual({ provider: "echo", model: LIGHT.id });
-		expect((await api("PUT", "/compaction", { auto: true, model: null, thresholdPercent: 90 })).json.settings).toEqual({ auto: true, model: null, thresholdPercent: 90 });
+		expect((await api("PUT", "/compaction", { auto: true, model: null, thresholdPercent: 90 })).json.settings).toEqual(defaultExpected);
 	});
 });
 

@@ -138,7 +138,7 @@ export class SessionDescriber {
 				if (!model || !(await this.deps.registry.models.checkAuth(target.provider))) throw new Error("system model unavailable");
 				const describeOpts = { maxTokens: DESCRIBE_MAX_TOKENS, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
 				const describeCtx = {
-					systemPrompt: describeSystemPrompt(want),
+					systemPrompt: describeSystemPrompt(want, settings.prompts),
 					messages: [{ role: "user" as const, content: describeRequest(record.cwd, firstText, first === undefined ? latest : undefined), timestamp: Date.now() }],
 				};
 				const reply = await completeWithUpstreamRetry(
@@ -267,8 +267,9 @@ export class SessionDescriber {
 				const model = this.deps.registry.models.getModel(target.provider, target.model);
 				if (!model || !(await this.deps.registry.models.checkAuth(target.provider))) throw new Error("system model unavailable");
 				const describeOpts = { maxTokens: DESCRIBE_MAX_TOKENS, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
+				const refreshPrompts = this.deps.systemModel?.get().prompts;
 				const describeCtx = {
-					systemPrompt: describeRefreshSystemPrompt(want),
+					systemPrompt: describeRefreshSystemPrompt(want, refreshPrompts),
 					messages: [
 						{
 							role: "user" as const,
