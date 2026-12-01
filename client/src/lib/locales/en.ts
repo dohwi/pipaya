@@ -675,6 +675,7 @@ export const en: Record<string, string> = {
 	"다음 실행 {when}": "Next run {when}",
 	"다음 실행: {when}": "Next run: {when}",
 	"예약 {n}개": "{n} scheduled",
+	"작성 중": "Draft",
 	"마지막 {when}": "Last {when}",
 	"예정된 작업이 없습니다.": "Nothing scheduled.",
 	"지난 작업": "Past tasks",

@@ -102,3 +102,19 @@ describe("helpers", () => {
 		expect(attachmentsSignature([], [file, picFile])).not.toBe(attachmentsSignature([], [picFile, file]));
 	});
 });
+
+describe("saved attachments: keys and change events", () => {
+	test("listAttachmentKeys skips broken entries; errors give []", async () => {
+		const { listAttachmentKeys, onSavedAttachmentChange } = await import("../src/lib/composer/saved-attachments");
+		const seen: [string, boolean][] = [];
+		const off = onSavedAttachmentChange((k, h) => void seen.push([k, h]));
+		await saveAttachments("ok", [image], []);
+		mem.set("broken", { nope: 1 });
+		expect(await listAttachmentKeys()).toEqual(["ok"]);
+		forgetAttachments("ok");
+		off();
+		expect(seen).toEqual([["ok", true], ["ok", false]]);
+		useAttachmentStore({ get: async () => null, put: async () => {}, delete: async () => {}, entries: async () => { throw new Error("x"); } });
+		expect(await listAttachmentKeys()).toEqual([]);
+	});
+});

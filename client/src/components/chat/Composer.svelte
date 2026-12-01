@@ -1,6 +1,6 @@
 <script lang="ts" module>
 	import type { Outgoing } from "../../lib/chat.svelte";
-	import { claimMemoryDraft, isDraftForgotten, memoryDrafts as drafts, releaseMemoryDraft, setMemoryDraft } from "../../lib/composer/memory-drafts";
+	import { claimMemoryDraft, deleteMemoryDraft, isDraftForgotten, memoryDrafts as drafts, releaseMemoryDraft, setMemoryDraft } from "../../lib/composer/memory-drafts";
 </script>
 
 <script lang="ts">
@@ -51,6 +51,7 @@
 	import { uniqueBy } from "../../lib/unique";
 	import { voice } from "../../lib/voice.svelte";
 	import { forgetDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
+	import { clearLiveDraft, setLiveDraft } from "../../lib/composer/draft-state.svelte";
 	import { attachmentsSignature, forgetAttachments, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
 
 	const domId = $props.id();
@@ -157,16 +158,28 @@
 		const sig = attachmentsSignature(attached.images, attached.files);
 		untrack(() => saveAttachmentsNow(sig));
 	});
+	/** Tell the draft indicator what this composer holds right now (no save delay); attachments unknown while loading. */
+	function reportLive() {
+		if (!draftKey) return;
+		setLiveDraft(draftKey, text.trim() !== "" || reply !== null, attachLoading ? null : attached.any, domId);
+	}
+	$effect(() => {
+		void text;
+		void reply;
+		void attached.any;
+		untrack(reportLive);
+	});
 	function stash() {
 		if (draftKey === undefined || (draftKey && isDraftForgotten(draftKey))) return;
 		saveNow();
 		saveAttachmentsNow();
 		const k = draftKey ?? "";
 		if (text || attached.any || reply) setMemoryDraft(k, { text, attachments: attached.images, files: attached.files, reply });
-		else drafts.delete(k);
+		else deleteMemoryDraft(k);
 	}
 	$effect(() => {
 		const id = pane.id;
+		let cancelled = false;
 		const unclaim = claimMemoryDraft(id ?? "");
 		untrack(() => {
 			stash();
@@ -182,7 +195,7 @@
 			attachLoading = !kept;
 			if (!kept)
 				void loadAttachments(id ?? "").then((back) => {
-					if (draftKey !== id) {
+					if (cancelled || draftKey !== id) {
 						if (back) releaseFiles(back.files);
 						return;
 					}
@@ -194,11 +207,15 @@
 						if (back) releaseFiles(back.files);
 						saveAttachmentsNow();
 					}
+					reportLive();
 				});
+			reportLive();
 		});
 		if (pane.focused && !isTouch()) queueMicrotask(() => { if (shouldTakeFocus(document.activeElement)) editor?.focus(); });
 		return () => {
+			cancelled = true;
 			untrack(stash);
+			clearLiveDraft(id ?? "", domId);
 			unclaim();
 		};
 	});
@@ -629,7 +646,7 @@
 		}
 		// Keep text the user typed while a slow send/upload was in flight instead of wiping it.
 		if (text === sentText) {
-			drafts.delete(key ?? "");
+			deleteMemoryDraft(key ?? "");
 			forgetDraft(key ?? "");
 			text = "";
 			caret = 0;

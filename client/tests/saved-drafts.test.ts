@@ -90,3 +90,20 @@ describe("pruneDrafts", () => {
 		expect(out[`s${MAX_DRAFTS}`]).toBeUndefined();
 	});
 });
+
+describe("saved drafts: keys and change events", () => {
+	test("listDraftKeys and onSavedDraftChange", async () => {
+		const { listDraftKeys, onSavedDraftChange } = await import("../src/lib/composer/saved-drafts");
+		const seen: (string | null)[] = [];
+		const off = onSavedDraftChange((k) => void seen.push(k));
+		saveDraft("a", "x", null);
+		saveDraft("a", "x", null); // unchanged: no event
+		saveDraft("b", "  ", null); // nothing to keep: no event
+		expect(listDraftKeys()).toEqual(["a"]);
+		forgetDraft("a");
+		resetDraftCache();
+		off();
+		saveDraft("c", "y", null);
+		expect(seen).toEqual(["a", "a", null]);
+	});
+});

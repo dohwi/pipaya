@@ -40,6 +40,27 @@ export function pruneDrafts(all: unknown, now: number): SavedDrafts {
 let cache: SavedDrafts | null = null;
 const all = (): SavedDrafts => (cache ??= pruneDrafts(read<unknown>(K.drafts, {}), Date.now()));
 
+const listeners = new Set<(key: string | null) => void>();
+/** Called with the changed key, or null when everything may have changed. Returns an unsubscribe. */
+export function onSavedDraftChange(fn: (key: string | null) => void): () => void {
+	listeners.add(fn);
+	return () => void listeners.delete(fn);
+}
+const notify = (key: string | null): void => {
+	for (const fn of [...listeners]) {
+		try {
+			fn(key);
+		} catch {
+			/* a broken listener must not break saving */
+		}
+	}
+};
+
+/** Keys that hold a saved draft (text or reply). */
+export function listDraftKeys(): string[] {
+	return Object.keys(all());
+}
+
 export function loadDraft(key: string): SavedDraft | null {
 	return all()[key] ?? null;
 }
@@ -56,8 +77,10 @@ export function saveDraft(key: string, text: string, reply: SavedDraft["reply"])
 		if (prev && prev.text === text && prev.reply?.text === reply?.text && prev.reply?.who === reply?.who) return;
 		map[key] = { text, reply, at: Date.now() };
 	}
+	const beforeCount = Object.keys(map).length;
 	cache = pruneDrafts(map, Date.now());
 	write(K.drafts, cache);
+	notify(Object.keys(cache).length < beforeCount ? null : key);
 }
 
 export function forgetDraft(key: string): void {
@@ -67,4 +90,5 @@ export function forgetDraft(key: string): void {
 /** Tests only: drop the in-memory copy so the next call reads storage again. */
 export function resetDraftCache(): void {
 	cache = null;
+	notify(null);
 }

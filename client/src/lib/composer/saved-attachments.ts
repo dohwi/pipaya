@@ -129,6 +129,32 @@ function prune(): Promise<void> {
 		));
 }
 
+const listeners = new Set<(key: string, has: boolean) => void>();
+/** Called after attachments of `key` were stored (`has` true) or dropped. */
+export function onSavedAttachmentChange(fn: (key: string, has: boolean) => void): () => void {
+	listeners.add(fn);
+	return () => void listeners.delete(fn);
+}
+const notify = (key: string, has: boolean): void => {
+	for (const fn of [...listeners]) {
+		try {
+			fn(key, has);
+		} catch {
+			/* a broken listener must not break saving */
+		}
+	}
+};
+
+/** Keys that hold a usable (non-empty, well-formed) attachment entry. IndexedDB errors give []. */
+export async function listAttachmentKeys(): Promise<string[]> {
+	try {
+		await prune();
+		return (await store.entries()).filter(([, v]) => fromStored(v) !== null).map(([k]) => k);
+	} catch {
+		return [];
+	}
+}
+
 export async function loadAttachments(key: string): Promise<{ images: Attachment[]; files: FileDraft[] } | null> {
 	await prune();
 	try {
@@ -143,11 +169,16 @@ export async function saveAttachments(key: string, images: readonly Attachment[]
 	try {
 		if (!images.length && !files.length) await store.delete(key);
 		else await store.put(key, toStored(images, files, Date.now()));
+		notify(key, images.length > 0 || files.length > 0);
 	} catch {
 		/* storage full or unavailable: the attachments just do not survive a restart */
 	}
 }
 
 export function forgetAttachments(key: string): void {
-	void store.delete(key).catch(() => undefined);
+	notify(key, false);
+	void store.delete(key).then(
+		() => undefined,
+		() => undefined,
+	);
 }

@@ -29,6 +29,7 @@
 	import { tabPanes, type Tab } from "../../lib/nav";
 	import { isManualRoot, tabLead, tabLeads } from "../../lib/projects";
 	import { app } from "../../lib/store.svelte";
+	import { hasDraft } from "../../lib/composer/draft-state.svelte";
 	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 
@@ -248,6 +249,7 @@
 	{@const pinned = !!app.serverId && app.sidebar.isTabPinned(app.serverId, x.id)}
 	{@const who = handleOf(x)}
 	{@const parent = parentOf(x)}
+	{@const drafting = !on && (x.kind === "session" ? hasDraft(x.id) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id)))}
 	{@const sched = x.kind === "session" && app.serverId ? app.schedules.of(app.serverId, x.id) : { count: 0, next: null }}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
@@ -261,7 +263,7 @@
 				role="tab"
 				tabindex={on ? 0 : -1}
 				aria-selected={on}
-				title="{who ? `${who.title} · ` : ''}{titleOf(x)}{parent ? ` · ${parent.title}` : ''}{sched.count ? ` · ${t('예약 {n}개', { n: sched.count })}` : ''}{x.kind === 'session' ? ` · ${ACTIVITY_LABEL[st]}` : ''}"
+				title="{who ? `${who.title} · ` : ''}{titleOf(x)}{parent ? ` · ${parent.title}` : ''}{sched.count ? ` · ${t('예약 {n}개', { n: sched.count })}` : ''}{x.kind === 'session' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
 				use:dragSource={{ id: x.id, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
 				use:dropTarget={tabTarget(x)}
 				onclick={() => {
@@ -299,7 +301,7 @@
 						stopClick
 					/>
 				{:else}
-					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{titleOf(x)}</span>{#if on && parent}<span class="from mono" title={parent.title}><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}{#if sched.count}<span class="tclock" aria-hidden="true"><Icon name="clock" /></span>{/if}
+					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{titleOf(x)}</span>{#if on && parent}<span class="from mono" title={parent.title}><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}{#if sched.count}<span class="tclock" aria-hidden="true"><Icon name="clock" /></span>{/if}{#if drafting}<span class="tdraft" aria-hidden="true"><Icon name="pencil" /></span>{/if}
 				{/if}
 				{#if x.kind === "group"}<span class="n mono">{x.members.length}</span>{/if}
 				{#if x.kind !== "group"}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={(e) => (e.stopPropagation(), close(x))} aria-label={closeLabel(x)} title={closeTip(x)}><Icon name="x" /></button>{/if}
@@ -698,6 +700,17 @@
 		display: inline-flex;
 		align-items: center;
 		color: var(--text-faint);
+	}
+	.tdraft {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		color: var(--text-dim);
+	}
+	.tdraft :global(svg) {
+		width: 12px;
+		height: 12px;
+		stroke-width: 2;
 	}
 	.tclock :global(svg) {
 		width: 12px;

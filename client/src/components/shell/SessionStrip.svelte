@@ -12,6 +12,7 @@
 	import type { Tab } from "../../lib/nav";
 	import { panesOf } from "../../lib/layout";
 	import { app } from "../../lib/store.svelte";
+	import { hasDraft } from "../../lib/composer/draft-state.svelte";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import { closeContextMenu, openContextMenu } from "../../lib/context-menu";
 	import type { Point } from "../../lib/press-menu";
@@ -53,6 +54,7 @@
 		{#each items as x (x.id)}
 			{@const st = app.terminal(x.id) ? "idle" : activityOf(app, x.id)}
 			{@const who = whoOf(x.id)}
+			{@const drafting = !(open && x.id === app.activeId) && !app.terminal(x.id) && hasDraft(x.id)}
 			{#if rename.is(x.id)}
 				<InlineRenameField
 					variant="tab"
@@ -65,9 +67,9 @@
 				/>
 			{:else}
 				<span class="gitem">
-				<button class="gchip wide tap" tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => (workspaceViewer.deactivateFile(), app.openSession(x.id))} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} title="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}">
+				<button class="gchip wide tap" tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => (workspaceViewer.deactivateFile(), app.openSession(x.id))} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} title="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}{drafting ? ` · ${t('작성 중')}` : ''}">
 					{#if app.terminal(x.id)}<span class="tico"><Icon name="terminal" /></span>{:else}<AgentBadge id={x.id} state={st} size={16} />{/if}
-					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{sessionTitle(x.title)}</span>
+					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{sessionTitle(x.title)}</span>{#if drafting}<span class="gdraft" aria-hidden="true"><Icon name="pencil" /></span>{/if}
 				</button>
 				<!-- a pane steps out into a tab of its own, like the × of a pane's title bar (Pane.svelte). A sibling of the chip, not
 				     inside it (no button in a button), laid over its right end like a tab's × (TabBar.svelte) -->
@@ -209,6 +211,17 @@
 			padding: 0 8px;
 			border-radius: var(--radius-sm);
 		}
+	}
+	.gdraft {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		color: var(--text-dim);
+	}
+	.gdraft :global(svg) {
+		width: 12px;
+		height: 12px;
+		stroke-width: 2;
 	}
 	.t {
 		min-width: 0;
