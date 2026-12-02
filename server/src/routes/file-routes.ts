@@ -46,7 +46,8 @@ const PREVIEW_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/bm
 const PREVIEW_CACHE_MAX_ENTRIES = 80;
 const PREVIEW_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const PREVIEW_CACHE_MAX_RAW_FALLBACK_BYTES = 4 * 1024 * 1024;
-const FILE_CACHE_CONTROL = "private, max-age=60, must-revalidate";
+// Always revalidate with ETag (`If-None-Match` -> 304) so overwriting a file at the same path never serves a stale preview.
+const FILE_CACHE_CONTROL = "private, no-cache";
 
 const MIME: Record<string, string> = {
 	png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif",
@@ -265,7 +266,8 @@ export function registerFileRoutes(
 			const origMime = mimeOf(abs);
 			const maxDim = req.query.max;
 			const usePreview = maxDim !== undefined && PREVIEW_MIME.has(origMime) && info.size > PREVIEW_MIN_BYTES;
-			const etag = `"${Math.trunc(info.mtimeMs)}-${info.size}${usePreview ? `-m${maxDim}` : ""}"`;
+			const fileVersion = `${info.mtimeMs}-${info.ctimeMs}-${info.ino}-${info.size}`;
+			const etag = `"${fileVersion}${usePreview ? `-m${maxDim}` : ""}"`;
 
 			if (etagMatches(req.headers["if-none-match"], etag)) {
 				return reply
@@ -276,7 +278,7 @@ export function registerFileRoutes(
 			}
 
 			if (usePreview) {
-				const body = await previewCache.getOrBuild(`${abs}\0${Math.trunc(info.mtimeMs)}\0${info.size}\0${maxDim}`, abs, origMime, maxDim);
+				const body = await previewCache.getOrBuild(`${abs}\0${fileVersion}\0${maxDim}`, abs, origMime, maxDim);
 				return reply
 					.header("content-type", body.mimeType)
 					.header("etag", etag)

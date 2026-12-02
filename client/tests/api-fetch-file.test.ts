@@ -1,0 +1,84 @@
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { Api } from "../src/lib/api";
+
+let server: ReturnType<typeof Bun.serve>;
+let etag = '"v1"';
+let body = "image-v1";
+let seenIfNoneMatch: (string | null)[] = [];
+
+beforeAll(() => {
+	server = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: (req) => {
+			const inm = req.headers.get("if-none-match");
+			seenIfNoneMatch.push(inm);
+			if (inm && inm === etag) {
+				return new Response(null, {
+					status: 304,
+					headers: { etag, "cache-control": "private, no-cache" },
+				});
+			}
+			return new Response(body, {
+				status: 200,
+				headers: {
+					"content-type": "image/png",
+					etag,
+					"cache-control": "private, no-cache",
+				},
+			});
+		},
+	});
+});
+afterAll(() => server.stop(true));
+
+describe("Api.fetchFile and fetchFileChecked", () => {
+	test("sends cache: no-cache by default, uses If-None-Match + cache: no-store for revalidation, and surfaces new bytes on overwrite", async () => {
+		seenIfNoneMatch = [];
+		etag = '"v1"';
+		body = "image-v1";
+		const cacheModes: (RequestCache | undefined)[] = [];
+		const origFetch = globalThis.fetch;
+		const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
+			cacheModes.push(init?.cache);
+			return origFetch(input, init);
+		}) as typeof fetch);
+
+		try {
+			const api = new Api({ baseUrl: `http://127.0.0.1:${server.port}`, token: "t" });
+
+			// First checked fetch (no ETag -> cache: no-cache)
+			const r1 = await api.fetchFileChecked("s1", "out/shot.png", undefined, { max: 1280 });
+			expect(r1.status).toBe("ok");
+			if (r1.status !== "ok") throw new Error("expected ok");
+			expect(r1.etag).toBe('"v1"');
+			expect(await r1.blob.text()).toBe("image-v1");
+
+			// Empty/whitespace ifNoneMatch is ignored (falsy edge case)
+			const rEmpty = await api.fetchFileChecked("s1", "out/shot.png", undefined, { ifNoneMatch: "   " });
+			expect(rEmpty.status).toBe("ok");
+
+			// Revalidate unchanged file -> 304 not_modified with cache: no-store
+			const r304 = await api.fetchFileChecked("s1", "out/shot.png", undefined, { max: 1280, ifNoneMatch: r1.etag });
+			expect(r304).toEqual({ status: "not_modified", etag: '"v1"' });
+
+			// Overwrite file on server -> same If-None-Match now gets 200 with updated bytes and new ETag
+			etag = '"v2"';
+			body = "image-v2";
+			const r2 = await api.fetchFileChecked("s1", "out/shot.png", undefined, { max: 1280, ifNoneMatch: r1.etag });
+			expect(r2.status).toBe("ok");
+			if (r2.status !== "ok") throw new Error("expected ok");
+			expect(r2.etag).toBe('"v2"');
+			expect(await r2.blob.text()).toBe("image-v2");
+
+			// Plain fetchFile also sends cache: no-cache and returns latest bytes
+			const blob = await api.fetchFile("s1", "out/shot.png");
+			expect(await blob.text()).toBe("image-v2");
+
+			expect(seenIfNoneMatch).toEqual([null, null, '"v1"', '"v1"', null]);
+			expect(cacheModes).toEqual(["no-cache", "no-cache", "no-store", "no-store", "no-cache"]);
+		} finally {
+			fetchSpy.mockRestore();
+		}
+	});
+});

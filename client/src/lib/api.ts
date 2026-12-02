@@ -309,6 +309,10 @@ export async function consumeBtwSse(
 	}
 }
 
+export type CheckedFileResult =
+	| { status: "not_modified"; etag: string | null }
+	| { status: "ok"; blob: Blob; etag: string | null };
+
 export class Api {
 	constructor(
 		private conn: Connection,
@@ -930,18 +934,40 @@ export class Api {
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");
 	/** A file of the session's working directory (an upload, or something the agent wrote), as bytes. */
 	async fetchFile(id: string, path: string, signal?: AbortSignal, opts?: { max?: number; timeoutMs?: number }): Promise<Blob> {
+		const res = await this.fetchFileChecked(id, path, signal, opts);
+		if (res.status === "not_modified") {
+			throw new ApiError(304, "not_modified", "Not Modified");
+		}
+		return res.blob;
+	}
+	/**
+	 * Fetch a session file with conditional ETag revalidation.
+	 * With `ifNoneMatch`, bypasses the browser HTTP cache (`no-store`) so a 304 reaches the caller directly without
+	 * rebuilding a Blob; without it, uses `no-cache` so browsers always revalidate before returning cached bytes.
+	 */
+	async fetchFileChecked(
+		id: string,
+		path: string,
+		signal?: AbortSignal,
+		opts?: { max?: number; timeoutMs?: number; ifNoneMatch?: string | null },
+	): Promise<CheckedFileResult> {
 		const params = new URLSearchParams({ path });
 		if (opts?.max !== undefined) params.set("max", String(opts.max));
 		const deadline = this.defaultTimeout(opts?.timeoutMs ?? 60_000);
+		const ifNoneMatch = opts?.ifNoneMatch?.trim() || null;
 		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/files?${params}`, {
 			signal: this.signalFor(this.combineSignals(signal, deadline)),
-			headers: this.authHeaders(),
+			headers: this.authHeaders(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : undefined),
+			cache: ifNoneMatch ? "no-store" : "no-cache",
 		});
+		if (res.status === 304) {
+			return { status: "not_modified", etag: res.headers.get("etag") ?? ifNoneMatch };
+		}
 		if (!res.ok) {
 			const json = await res.json().catch(() => undefined);
 			throw this.toApiError(res, json);
 		}
-		return res.blob();
+		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag") };
 	}
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>

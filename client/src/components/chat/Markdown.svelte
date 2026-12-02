@@ -113,7 +113,7 @@
 	import { errorText } from "../../lib/api";
 	import { saveFile, sourceBlob } from "../../lib/save-file";
 	import { openExternal } from "../../lib/tauri";
-	import { sharedMedia } from "../../lib/media-urls";
+	import { sharedMedia, type MediaLoader } from "../../lib/media-urls";
 	import { patchHtml, type PatchInput } from "../../lib/patch-html";
 	import { decorateMarkdownTokens, mentionSignature } from "../../lib/markdown-tokens";
 	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
@@ -125,6 +125,8 @@
 	import { openMentionMenu } from "../../lib/mention-menu";
 
 	const INLINE_IMAGE_MAX = 1280;
+	const REVALIDATE_MIN_INTERVAL_MS = 1500;
+	const LIVE_REVALIDATE_DEBOUNCE_MS = 250;
 
 	let {
 		text,
@@ -239,6 +241,7 @@
 	const videos: HTMLDivElement[] = [];
 	const audios: HTMLDivElement[] = [];
 	const compactPictures: Array<{ wrap: HTMLElement; dispose: () => void }> = [];
+	const mediaSubs: Array<{ el: HTMLElement; dispose: () => void }> = [];
 	function pruneDetachedPlayers() {
 		for (let i = videos.length - 1; i >= 0; i--) {
 			if (!videos[i].isConnected) {
@@ -256,6 +259,12 @@
 			if (!compactPictures[i].wrap.isConnected) {
 				compactPictures[i].dispose();
 				compactPictures.splice(i, 1);
+			}
+		}
+		for (let i = mediaSubs.length - 1; i >= 0; i--) {
+			if (!mediaSubs[i].el.isConnected) {
+				mediaSubs[i].dispose();
+				mediaSubs.splice(i, 1);
 			}
 		}
 	}
@@ -279,29 +288,103 @@
 	function mediaKey(owner: NonNullable<typeof media>, kind: "image" | "image-full" | "audio" | "video", path: string): string {
 		return `${owner.base}\0${owner.id}\0${kind === "image" ? INLINE_IMAGE_MAX : kind}\0${path}`;
 	}
-	function loadSlotBlob(owner: NonNullable<typeof media>, kind: "image" | "audio" | "video", path: string): (signal: AbortSignal) => Promise<Blob> {
-		return async (signal) => {
-			const blob = await owner.api.fetchFile(owner.id, path, signal, kind === "image" ? { max: INLINE_IMAGE_MAX } : undefined);
-			if (blob.type.startsWith(`${kind}/`)) return blob;
+	function loadSlotChecked(owner: NonNullable<typeof media>, kind: "image" | "audio" | "video", path: string): MediaLoader {
+		return async (signal, etag) => {
+			const res = await owner.api.fetchFileChecked(owner.id, path, signal, {
+				...(kind === "image" ? { max: INLINE_IMAGE_MAX } : {}),
+				ifNoneMatch: etag,
+			});
+			if (res.status === "not_modified") return res;
+			const blob = res.blob;
+			if (blob.type.startsWith(`${kind}/`)) return res;
 			if (kind === "image") throw new Error("Not an image");
 			// Some servers return application/octet-stream; players need a media type to pick a decoder.
-			return new Blob([blob], { type: kind === "video" ? "video/mp4" : "audio/mpeg" });
+			return { status: "ok", blob: new Blob([blob], { type: kind === "video" ? "video/mp4" : "audio/mpeg" }), etag: res.etag };
 		};
 	}
-	function loadFullImageBlob(owner: NonNullable<typeof media>, path: string): (signal: AbortSignal) => Promise<Blob> {
-		return async (signal) => {
-			const blob = await owner.api.fetchFile(owner.id, path, signal);
-			if (blob.type.startsWith("image/")) return blob;
+	function loadFullImageChecked(owner: NonNullable<typeof media>, path: string): MediaLoader {
+		return async (signal, etag) => {
+			const res = await owner.api.fetchFileChecked(owner.id, path, signal, { ifNoneMatch: etag });
+			if (res.status === "not_modified") return res;
+			if (res.blob.type.startsWith("image/")) return res;
 			throw new Error("Not an image");
 		};
 	}
-	/** Prefetch completed image links into `sharedMedia` while the rest of the reply still streams, without touching the DOM. */
+	/** Prefetch or revalidate completed image links into `sharedMedia` while the rest of the reply still streams, without touching the DOM. */
 	function prefetchPictures(host: HTMLElement, owner: NonNullable<typeof media>) {
 		for (const slot of host.querySelectorAll<HTMLElement>("span.wd-img[data-wd-src]")) {
 			const path = slot.dataset.wdSrc!;
-			sharedMedia.prefetch(mediaKey(owner, "image", path), loadSlotBlob(owner, "image", path));
+			sharedMedia.prefetch(mediaKey(owner, "image", path), loadSlotChecked(owner, "image", path), {
+				minIntervalMs: REVALIDATE_MIN_INTERVAL_MS,
+			});
 		}
 	}
+	// When workspace files change or a run finishes for this session, quietly revalidate visible images immediately and
+	// defer off-screen images until they scroll into view via IntersectionObserver.
+	$effect(() => {
+		const host = root;
+		const owner = media;
+		if (!host || !owner) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let ctl: AbortController | undefined;
+		const dirtyPaths = new Set<string>();
+
+		const revalidatePath = (path: string, signal?: AbortSignal) => {
+			const key = mediaKey(owner, "image", path);
+			void sharedMedia.revalidate(key, loadSlotChecked(owner, "image", path), signal, { minIntervalMs: 0 }).catch(() => {});
+		};
+
+		const observer =
+			typeof IntersectionObserver !== "undefined"
+				? new IntersectionObserver(
+						(entries) => {
+							for (const entry of entries) {
+								if (!entry.isIntersecting) continue;
+								const img = entry.target as HTMLImageElement;
+								const path = img.dataset.wdSrc;
+								observer?.unobserve(img);
+								if (path && dirtyPaths.delete(path)) {
+									revalidatePath(path, ctl?.signal);
+								}
+							}
+						},
+						{ rootMargin: "200px 0px" },
+					)
+				: null;
+
+		const off = sharedMedia.onSessionInvalidate(owner.id, () => {
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(() => {
+				timer = undefined;
+				ctl?.abort();
+				ctl = new AbortController();
+				const seen = new Set<string>();
+				for (const img of host.querySelectorAll<HTMLImageElement>("img.wd-pic[data-wd-src]")) {
+					const path = img.dataset.wdSrc;
+					if (!path || seen.has(path)) continue;
+					seen.add(path);
+					const rect = img.getBoundingClientRect();
+					const laidOut = rect.width > 0 || rect.height > 0;
+					const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+					const nearViewport = !laidOut || (rect.bottom >= -200 && rect.top <= vh + 200);
+					if (nearViewport || !observer) {
+						dirtyPaths.delete(path);
+						revalidatePath(path, ctl.signal);
+					} else {
+						dirtyPaths.add(path);
+						observer.observe(img);
+					}
+				}
+			}, LIVE_REVALIDATE_DEBOUNCE_MS);
+		});
+		return () => {
+			off();
+			if (timer) clearTimeout(timer);
+			ctl?.abort();
+			observer?.disconnect();
+			dirtyPaths.clear();
+		};
+	});
 	$effect(() => {
 		if (!root) return;
 		return attachMarkdownCopy(root, () => ({ sessionId, mentions }));
@@ -418,11 +501,23 @@
 			img.className = "wd-pic";
 			if (slot.dataset.wdSrc) img.dataset.wdSrc = slot.dataset.wdSrc;
 			const owner = media;
+			if (owner && path) {
+				const imgKey = mediaKey(owner, "image", path);
+				const unsub = sharedMedia.subscribe(imgKey, (nextUrl) => {
+					if (img.isConnected && img.src !== nextUrl) img.src = nextUrl;
+				});
+				mediaSubs.push({ el: img, dispose: unsub });
+			}
 			slot.replaceWith(
 				pictureWrap(img, async () => {
-					// the inline picture is downscaled: save the original when the file is on the server
+					// the inline picture is downscaled: always revalidate & save the latest original on the server
 					if (owner && path) {
-						const full = await sharedMedia.get(mediaKey(owner, "image-full", path), loadFullImageBlob(owner, path));
+						const full = await sharedMedia.revalidate(
+							mediaKey(owner, "image-full", path),
+							loadFullImageChecked(owner, path),
+							undefined,
+							{ minIntervalMs: 0 },
+						);
 						return await saveFile(full, baseName(path));
 					}
 					return await saveFile(img.src, remoteName(img.src));
@@ -437,6 +532,10 @@
 		const cached = sharedMedia.peek(key);
 		if (cached) {
 			applyLoadedSlot(slot, kind, cached);
+			// Revalidate in the background via ETag (304 = zero bytes, zero flicker; 200 = updates `img.src` / cache entry).
+			void sharedMedia
+				.revalidate(key, loadSlotChecked(owner, kind, path), signal, { minIntervalMs: REVALIDATE_MIN_INTERVAL_MS })
+				.catch(() => {});
 			return;
 		}
 		slot.classList.remove("missing");
@@ -444,7 +543,7 @@
 		slot.removeAttribute("role");
 		slot.removeAttribute("tabindex");
 		slot.removeAttribute("title");
-		void sharedMedia.get(key, loadSlotBlob(owner, kind, path), signal).then((src) => {
+		void sharedMedia.get(key, loadSlotChecked(owner, kind, path), signal).then((src) => {
 			if (signal?.aborted || !slot.isConnected) return;
 			applyLoadedSlot(slot, kind, src);
 		}).catch(() => {
@@ -486,9 +585,11 @@
 		audios.length = 0;
 		for (const pic of compactPictures) pic.dispose();
 		compactPictures.length = 0;
+		for (const sub of mediaSubs) sub.dispose();
+		mediaSubs.length = 0;
 	});
 
-	/** Every picture and video of this message in one viewer, in document order, opened at `target`; full resolution is fetched on demand. */
+	/** Every picture and video of this message in one viewer, in document order, opened at `target`; full resolution is fetched/revalidated on demand. */
 	function openMessageMedia(target: Element) {
 		if (!root) return;
 		const all = [...root.querySelectorAll<HTMLElement>("img.wd-pic, .wd-video-wrap")];
@@ -503,12 +604,12 @@
 				const name = baseName(path);
 				const fullKey = mediaKey(owner, "image-full", path);
 				const cachedFull = sharedMedia.peek(fullKey);
-				if (cachedFull) return { src: cachedFull, mimeType: "image/*", name };
 				return {
-					src: el.src,
+					src: cachedFull ?? el.src,
 					mimeType: "image/*",
 					name,
-					loadFull: (signal?: AbortSignal) => sharedMedia.get(fullKey, loadFullImageBlob(owner, path), signal),
+					loadFull: (signal?: AbortSignal) =>
+						sharedMedia.revalidate(fullKey, loadFullImageChecked(owner, path), signal, { minIntervalMs: 0 }),
 				};
 			}
 			const wrap = el as HTMLDivElement;

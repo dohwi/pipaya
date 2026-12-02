@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as photon from "@silvia-odwyer/photon-node";
@@ -178,16 +178,18 @@ describe("fast session messages, events and cached file previews", () => {
 		writeFileSync(join(ws, "small.png"), small);
 		writeFileSync(join(ws, "icon.svg"), svg);
 
-		// Original + ETag + 304
-		const orig = await call("GET", `/sessions/${id}/files?path=big.png`);
+		// Original + ETag + 304 + no-cache (always revalidate, never serve stale for max-age)
+		const orig = await call("GET", `/sessions/${id}/files?path=big.png`, undefined, { origin: "http://localhost:1420" });
 		expect(orig.status).toBe(200);
 		expect(orig.body.byteLength).toBe(big.byteLength);
 		const origEtag = String(orig.headers.etag);
 		expect(origEtag).toBeTruthy();
-		expect(String(orig.headers["cache-control"])).toContain("max-age=60");
+		expect(String(orig.headers["cache-control"])).toBe("private, no-cache");
+		expect(String(orig.headers["access-control-expose-headers"] ?? "").toLowerCase()).toContain("etag");
 
 		const notMod = await call("GET", `/sessions/${id}/files?path=big.png`, undefined, { "if-none-match": origEtag });
 		expect(notMod.status).toBe(304);
+		expect(String(notMod.headers["cache-control"])).toBe("private, no-cache");
 
 		// Downscaled preview (concurrent requests share work and shrink big.png)
 		const [p1, p2] = await Promise.all([
@@ -221,6 +223,26 @@ describe("fast session messages, events and cached file previews", () => {
 		expect(corruptRes.body.byteLength).toBe(hugeRaw.byteLength);
 		const stillCached = await call("GET", `/sessions/${id}/files?path=big.png&max=300`, undefined, { "if-none-match": String(p1.headers.etag) });
 		expect(stillCached.status).toBe(304);
+
+		// Overwriting the file at the same path busts both the ETag and the resized preview cache immediately,
+		// even if the replacement preserves the original mtime via atomic rename.
+		const origStat = statSync(join(ws, "big.png"));
+		const updated = noisePng(600, 600, 128);
+		const tmpPath = join(ws, "big.png.tmp");
+		writeFileSync(tmpPath, updated);
+		utimesSync(tmpPath, origStat.atime, origStat.mtime);
+		renameSync(tmpPath, join(ws, "big.png"));
+
+		const origUpdated = await call("GET", `/sessions/${id}/files?path=big.png`, undefined, { "if-none-match": origEtag });
+		expect(origUpdated.status).toBe(200);
+		expect(origUpdated.headers.etag).not.toBe(origEtag);
+		expect(origUpdated.body.equals(updated)).toBe(true);
+
+		const previewUpdated = await call("GET", `/sessions/${id}/files?path=big.png&max=300`, undefined, { "if-none-match": String(p1.headers.etag) });
+		expect(previewUpdated.status).toBe(200);
+		expect(previewUpdated.headers.etag).not.toBe(p1.headers.etag);
+		expect(previewUpdated.headers["content-type"]).toBe("image/png");
+		expect(previewUpdated.body.equals(p1.body)).toBe(false);
 	});
 
 	test("file route supports Accept-Ranges, 206 Partial Content slices, and 416 for unsatisfiable ranges", async () => {
