@@ -28,7 +28,7 @@
 	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
-	import { tabPanes, type Tab } from "../../lib/nav";
+	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
 	import { isManualRoot, tabLead, tabLeads } from "../../lib/projects";
 	import { app } from "../../lib/store.svelte";
 	import { hasDraft } from "../../lib/composer/draft-state.svelte";
@@ -96,7 +96,7 @@
 		if (!serverId || id === target || !path) return;
 		if (!ids.includes(id)) await app.leaveGroup(id);
 		// as listed now (stepping out of a group may have changed the tabs)
-		const now = app.dirs.find((d) => d.path === path)?.tabs.map((x) => x.id) ?? [];
+		const now = app.allDirs.find((d) => d.path === path)?.tabs.map((x) => x.id) ?? [];
 		const others = now.filter((x) => x !== id);
 		const anchor = target && others.includes(target) ? target : others[others.length - 1];
 		if (anchor) app.sidebar.moveTab(serverId, now, id, anchor, target ? after : true);
@@ -174,7 +174,11 @@
 		})
 	);
 	const targetOf = (x: Tab): RowTarget =>
-		x.kind === "group" ? { kind: "group", g: { id: x.id, name: x.group.name } } : { kind: x.kind, x: { id: x.id, title: titleOf(x) } };
+		x.kind === "group"
+			? { kind: "group", g: { id: x.id, name: x.group.name } }
+			: x.kind === "session"
+				? { kind: "session", x: { id: x.id, title: titleOf(x), scheduled: x.session.scheduled } }
+				: { kind: "terminal", x: { id: x.id, title: titleOf(x) } };
 	const tabItems = (x: Tab): RowMenuItem[] =>
 		rowMenuEntries(targetOf(x), {
 			renameTab: (id, title) => rename.start(id, title),
@@ -187,6 +191,7 @@
 			togglePin: (id) => app.sidebar.toggleTabPinned(app.serverId!, id),
 			isPinned: (id) => app.sidebar.isTabPinned(app.serverId!, id),
 			schedule: (id) => app.openScheduleFor(id),
+			toggleScheduled: app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
 		});
 	function tabMenu(pt: Point, x: Tab) {
 		menu?.openAt(pt, x.id, tabItems(x));
@@ -237,6 +242,7 @@
 		const el = e.target as HTMLElement;
 		if (!app.serverId || el.closest(".tab, .gbox, .lead, button, input")) return;
 		const p = app.tabDir?.path ?? app.workdirAbs;
+		if (isScheduledDir(p)) return app.openScheduleNew();
 		void app.openIn(app.serverId, { workdir: p === app.workspace?.root ? "." : p });
 	}
 	/** The wheel scrolls the strip sideways, as in an editor. */

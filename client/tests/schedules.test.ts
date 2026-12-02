@@ -29,8 +29,9 @@ import {
 	toLocalInput,
 } from "../src/lib/schedules";
 import { rowMenuEntries } from "../src/lib/sidebar-model";
+import { SCHEDULED_DIR, isScheduledDir, needsLook, scheduledDir, sessionOrder, sidebarDirs, tabOf } from "../src/lib/nav";
 import { SETTINGS_TABS, queryWords, searchSettings } from "../src/lib/settings-search";
-import type { PipayaEvent, Schedule, UserItem } from "../src/lib/types";
+import type { PipayaEvent, Schedule, Session, UserItem } from "../src/lib/types";
 
 beforeEach(() => setLang("ko"));
 afterAll(() => setLang("en"));
@@ -262,5 +263,100 @@ describe("above the input", () => {
 		expect(nextRunLabel(at(22, 11, 30), now, "en-US")).toBe("in 2 h 30 min");
 		expect(nextRunLabel(at(23, 9, 0), now, "en-US")).toBe("tomorrow 9:00 AM");
 		expect(nextRunLabel(at(29, 12, 5), now, "en-US")).toBe("Nov 29");
+	});
+});
+
+describe("dedicated scheduled sessions", () => {
+	const sess = (id: string, over: Partial<Session> = {}): Session => ({
+		id,
+		title: id,
+		name: "",
+		purpose: "",
+		cwd: "/work/a",
+		provider: "p",
+		model: "m",
+		thinkingLevel: "off",
+		systemPrompt: "",
+		tools: [],
+		parentId: null,
+		closed: false,
+		createdAt: 1,
+		updatedAt: 1,
+		...over,
+	});
+
+	test("sidebarDirs keeps scheduled sessions out of regular folders while preserving pinned empty folders", () => {
+		const list = [
+			sess("r1", { cwd: "/work/a", createdAt: 1 }),
+			sess("r2", { cwd: "/work/a", scheduled: false, createdAt: 2 }),
+			sess("s1", { cwd: "/work/a", scheduled: true, createdAt: 3 }),
+			sess("s2", { cwd: "/work/b", scheduled: true, createdAt: 4 }),
+		];
+		const dirs = sidebarDirs(list, [], [], { keep: ["/work/b"] });
+		expect(dirs.map((d) => [d.path, d.tabs.map((x) => x.id)])).toEqual([
+			["/work/a", ["r1", "r2"]],
+			["/work/b", []],
+		]);
+		// without keep, a folder holding only scheduled sessions disappears from the regular folder list
+		expect(sidebarDirs(list, []).map((d) => d.path)).toEqual(["/work/a"]);
+	});
+
+	test("scheduledDir returns null when none exist, deduplicates, and sorts pinned -> tabOrder -> createdAt", () => {
+		expect(scheduledDir([sess("r1")])).toBeNull();
+		const list = [
+			sess("s1", { scheduled: true, createdAt: 10 }),
+			sess("s2", { scheduled: true, createdAt: 5 }),
+			sess("s3", { scheduled: true, createdAt: 20 }),
+			sess("s2", { scheduled: true, createdAt: 5 }),
+			sess("r1", { scheduled: false, createdAt: 1 }),
+		];
+		const dir = scheduledDir(list, { tabOrder: ["s1", "s2"], pinnedTabs: ["s3"] });
+		expect(dir).not.toBeNull();
+		expect(dir!.path).toBe(SCHEDULED_DIR);
+		expect(isScheduledDir(dir!.path)).toBe(true);
+		expect(isScheduledDir("/work/a")).toBe(false);
+		expect(dir!.tabs.map((x) => x.id)).toEqual(["s3", "s1", "s2"]);
+		expect(tabOf([dir!], "s1")?.dir.path).toBe(SCHEDULED_DIR);
+		expect(scheduledDir(list, { match: (s) => s.id === "none" })).toBeNull();
+	});
+
+	test("sessionOrder includes scheduled sessions after regular ones so needsLook surfaces attention marks", () => {
+		const list = [
+			sess("r1", { cwd: "/work/a", createdAt: 1 }),
+			sess("s1", { cwd: "/work/a", scheduled: true, createdAt: 2 }),
+		];
+		const order = sessionOrder(list, []);
+		expect(order).toEqual(["r1", "s1"]);
+		expect(needsLook(order, { awaiting: { s1: 1 }, failed: {}, unread: {} }, "r1")).toBe("s1");
+		expect(needsLook(order, { awaiting: {}, failed: { s1: true }, unread: {} }, "r1")).toBe("s1");
+	});
+
+	test("rowMenuEntries offers move between regular and scheduled lists for standalone sessions and hides groupWith on scheduled sessions", () => {
+		const moved: Array<[string, boolean]> = [];
+		const act = {
+			renameTab: () => {},
+			renameGroup: () => {},
+			groupWith: () => {},
+			closeSession: () => {},
+			closeTerminal: () => {},
+			toggleScheduled: (id: string, scheduled: boolean) => moved.push([id, scheduled]),
+		};
+		const regular = rowMenuEntries({ kind: "session", x: { id: "r1", title: "Reg" } }, act);
+		expect(regular.some((e) => e.label === "예약 목록으로 이동")).toBe(true);
+		expect(regular.some((e) => e.icon === "columns")).toBe(true);
+		regular.find((e) => e.label === "예약 목록으로 이동")!.run();
+
+		const dedicated = rowMenuEntries({ kind: "session", x: { id: "s1", title: "Sched", scheduled: true } }, act);
+		expect(dedicated.some((e) => e.label === "작업 폴더로 이동")).toBe(true);
+		expect(dedicated.some((e) => e.icon === "columns")).toBe(false);
+		dedicated.find((e) => e.label === "작업 폴더로 이동")!.run();
+
+		expect(moved).toEqual([["r1", true], ["s1", false]]);
+
+		// split-group members, terminals and groups never show the scheduled toggle
+		const memberEntries = rowMenuEntries({ kind: "session", x: { id: "m1", title: "M" } }, act, true);
+		expect(memberEntries.some((e) => e.label === "예약 목록으로 이동" || e.label === "작업 폴더로 이동")).toBe(false);
+		expect(rowMenuEntries({ kind: "terminal", x: { id: "t1", title: "sh" } }, act).some((e) => e.label === "예약 목록으로 이동")).toBe(false);
+		expect(rowMenuEntries({ kind: "group", g: { id: "g1", name: "G" } }, act).some((e) => e.label === "예약 목록으로 이동")).toBe(false);
 	});
 });

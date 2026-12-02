@@ -42,6 +42,7 @@ export function sessionInfo(r: SessionRecord, opts: { running: boolean; busy: bo
 		thinkingLevel: r.thinkingLevel,
 		tools: r.tools,
 		closed: r.closed,
+		scheduled: Boolean(r.scheduled),
 		parentId: r.parentId,
 		createdAt: r.createdAt,
 		updatedAt: r.updatedAt,

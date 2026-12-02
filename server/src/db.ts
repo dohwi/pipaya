@@ -412,6 +412,8 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		addColumn(db, "notification_devices", "owner_token", "TEXT");
 		db.exec("DELETE FROM notification_devices WHERE owner_token IS NULL");
 	},
+	// Mark sessions dedicated to scheduled tasks so the client can separate them from regular workspace folders.
+	(db) => addColumn(db, "sessions", "scheduled", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

@@ -163,6 +163,8 @@ export interface Session {
 	parentId: string | null;
 	/** Closed sessions are hidden from the active list; reopen with PATCH closed=false */
 	closed: boolean;
+	/** Dedicated to scheduled tasks: separated from regular working-directory folders while remaining active for the scheduler. */
+	scheduled?: boolean;
 	/** Unix ms */
 	createdAt: number;
 	/** Unix ms */

@@ -47,6 +47,7 @@
 		server: Server;
 		current: boolean;
 		blocks: Block[];
+		scheduled: DirBlock | null;
 		/** activity of this server's sessions, by id */
 		state: Record<string, Activity>;
 	}
@@ -63,11 +64,12 @@
 			}),
 		).flatMap(({ server, state: conn }) => {
 			const blocks = app.blocksByServer[server.id] ?? [];
-			if (!railServerVisible(conn, blocks.length)) return [];
+			const scheduled = app.scheduledDirByServer[server.id] ?? null;
+			if (!railServerVisible(conn, blocks.length + (scheduled ? 1 : 0))) return [];
 			const ov = app.links[server.id]?.data;
 			const state: Record<string, Activity> = {};
 			if (ov) for (const x of ov.sessions ?? []) state[x.id] = activityOf(ov, x.id);
-			return [{ server, current: server.id === app.serverId, blocks, state }];
+			return [{ server, current: server.id === app.serverId, blocks, scheduled, state }];
 		}),
 	);
 	const multi = $derived(sections.length > 1);
@@ -308,6 +310,25 @@
 					{/if}
 				</li>
 			{/each}
+			{#if sec.scheduled}
+				{@const d = sec.scheduled}
+				{@const st = dirsState([d], sec.state)}
+				{@const cnt = dirsCount([d], sec.state)}
+				{@const cur = dirActive(viewOf(sec), d.path)}
+				<li>
+					<button
+						class="agent dir sched"
+						class:active={cur}
+						onclick={(e) => activateDir(e, sec.server.id, d.path, d.tabs.length > 0)}
+						title={`${t("예약 전용 대화")} (${d.tabs.length})${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
+						aria-label="{t('예약 전용 대화')}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
+						aria-current={cur ? "true" : undefined}
+					>
+						<span class="sico"><Icon name="clock" /></span>
+						{#if cnt > 0}<Pin count={cnt} tone={tone(st)} pulse={st === "working"} />{/if}
+					</button>
+				</li>
+			{/if}
 		{/each}
 	</ul>
 
@@ -416,6 +437,16 @@
 		font-size: var(--fs-xl);
 		font-weight: 700;
 		line-height: 1;
+	}
+	.sico {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.sico :global(svg) {
+		width: 18px;
+		height: 18px;
+		stroke-width: 1.9;
 	}
 	.agent.dir.active {
 		color: var(--text);

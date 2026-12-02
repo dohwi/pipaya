@@ -89,10 +89,12 @@ export function openMentionMenu(
 
 			// Offer side-by-side split into a group with the current active chat on wide screens.
 			const anchorId = app.activeId ?? opts.currentSessionId ?? null;
+			const anchorSession = anchorId ? app.session(anchorId) : undefined;
+			const targetSession = app.links[targetServer]?.sessionById.get(target.id);
 			const anchorGroup = anchorId ? app.groupOf(anchorId) : undefined;
 			const targetGroup = app.groupOf(target.id);
 			const alreadyTogether = !!anchorGroup && anchorGroup.id === targetGroup?.id;
-			if (!viewport.narrow && anchorId && anchorId !== target.id && app.session(anchorId) && !alreadyTogether) {
+			if (!viewport.narrow && anchorId && anchorId !== target.id && anchorSession && !anchorSession.scheduled && !targetSession?.scheduled && !alreadyTogether) {
 				items.push({
 					icon: "columns",
 					label: t("옆에 분할해서 열기"),

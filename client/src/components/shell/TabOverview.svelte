@@ -9,7 +9,7 @@
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import { manualRoot } from "../../lib/projects";
 	import { projectLabel } from "../../lib/rail-model";
-	import { tabPanes, type Tab } from "../../lib/nav";
+	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
 	import { gridNext, previewOfItems, previewOfStored, shortPath, type Preview } from "../../lib/tab-overview";
 	import { reflow, rowOut } from "../../lib/motion";
 	import { drag, dragSource, dropTarget, type Point } from "../../lib/dnd.svelte";
@@ -55,11 +55,13 @@
 		}).name;
 	});
 	const sub = $derived(
-		app.tabProject?.serverId === app.serverId && strip.length > 1
-			? projName
-				? `${projName} · ${t("프로젝트 · 폴더 {n}개", { n: strip.length })}`
-				: t("프로젝트 · 폴더 {n}개", { n: strip.length })
-			: shortPath(path),
+		isScheduledDir(path)
+			? t("예약 전용 대화")
+			: app.tabProject?.serverId === app.serverId && strip.length > 1
+				? projName
+					? `${projName} · ${t("프로젝트 · 폴더 {n}개", { n: strip.length })}`
+					: t("프로젝트 · 폴더 {n}개", { n: strip.length })
+				: shortPath(path),
 	);
 
 	const titleOf = (x: Tab) => (x.kind === "group" ? x.group.name : x.kind === "session" ? sessionTitle(x.session.title) : x.terminal.title);
@@ -148,6 +150,11 @@
 	const closeLabel = (x: Tab) => (x.kind === "terminal" ? t("터미널 닫기 (셸 종료)") : t("닫기 (/resume 으로 다시 열기)"));
 	const workdir = $derived(path === app.workspace?.root ? "." : path);
 	function newChat() {
+		if (isScheduledDir(path)) {
+			onclose();
+			app.openScheduleNew();
+			return;
+		}
 		if (app.serverId) app.openIn(app.serverId, { workdir });
 		onclose();
 	}

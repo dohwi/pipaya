@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
+	import { isScheduledDir } from "../../lib/nav";
 	import { app } from "../../lib/store.svelte";
 	import { platformName } from "../../lib/terminal";
 	import { newMenuEntries } from "../../lib/sidebar-model";
@@ -16,6 +17,7 @@
 	let { place = "bar", part = "both" }: { place?: "bar" | "header"; part?: "both" | "add" | "count" } = $props();
 
 	const dir = $derived(app.tabDir);
+	const inScheduled = $derived(isScheduledDir(dir?.path));
 	const path = $derived(dir?.path ?? app.workdirAbs);
 	/** as many as the strip lists: a whole project's when its name was clicked */
 	const count = $derived(app.stripDirs.reduce((k, d) => k + d.tabs.length, 0));
@@ -31,16 +33,27 @@
 </script>
 
 <div class="ctl {place}" data-part="tab-controls">
-	{#if part !== "count"}<button
-		class="add tap"
-		class:on={menuId === "new"}
-		onpointerenter={(e) => menu?.hover(e, "new", newItems())}
-		onpointerleave={(e) => menu?.leave(e)}
-		onclick={(e) => menu?.click(e, "new", newItems())}
-		aria-label={t("새 대화 또는 터미널")}
-		aria-haspopup="menu"
-		title={t("이 폴더에서 새 대화 또는 터미널")}><Icon name="plus" /></button
-	>{/if}
+	{#if part !== "count"}
+		{#if inScheduled}
+			<button
+				class="add tap"
+				onclick={() => app.openScheduleNew()}
+				aria-label={t("예약 추가")}
+				title={t("새 예약 작업 추가")}><Icon name="plus" /></button
+			>
+		{:else}
+			<button
+				class="add tap"
+				class:on={menuId === "new"}
+				onpointerenter={(e) => menu?.hover(e, "new", newItems())}
+				onpointerleave={(e) => menu?.leave(e)}
+				onclick={(e) => menu?.click(e, "new", newItems())}
+				aria-label={t("새 대화 또는 터미널")}
+				aria-haspopup="menu"
+				title={t("이 폴더에서 새 대화 또는 터미널")}><Icon name="plus" /></button
+			>
+		{/if}
+	{/if}
 	{#if count && part !== "add"}<TabCountButton {count} {place} />{/if}
 </div>
 <RowMenu bind:this={menu} bind:open={menuId} />

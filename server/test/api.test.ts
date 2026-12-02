@@ -482,6 +482,51 @@ describe("sessions", () => {
 		expect((await api("PATCH", `/sessions/${id}`, { archived: true })).status).toBe(400);
 	});
 
+	test("scheduled flag marks dedicated sessions, toggles via PATCH, survives close/resume, resets on fork, and evicts from split groups", async () => {
+		const regular = await api("POST", "/sessions", { title: "regular", cwd: "proj/sched" });
+		expect(regular.status).toBe(201);
+		expect(regular.json.scheduled).toBe(false);
+
+		const dedicated = await api("POST", "/sessions", { title: "daily check", cwd: "proj/sched", scheduled: true });
+		expect(dedicated.status).toBe(201);
+		expect(dedicated.json.scheduled).toBe(true);
+		expect((await api("GET", `/sessions/${dedicated.json.id}`)).json.scheduled).toBe(true);
+		const listed = (await api("GET", "/sessions?closed=false&limit=200")).json.sessions as Array<{ id: string; scheduled?: boolean }>;
+		expect(listed.find((s) => s.id === dedicated.json.id)?.scheduled).toBe(true);
+
+		// fork starts as a regular session
+		const forked = await api("POST", `/sessions/${dedicated.json.id}/fork`, {});
+		expect(forked.status).toBe(201);
+		expect(forked.json.scheduled).toBe(false);
+
+		// close + resume preserves scheduled
+		expect((await api("PATCH", `/sessions/${dedicated.json.id}`, { closed: true })).json.scheduled).toBe(true);
+		expect((await api("PATCH", `/sessions/${dedicated.json.id}`, { closed: false })).json.scheduled).toBe(true);
+
+		// toggle off and back on
+		expect((await api("PATCH", `/sessions/${dedicated.json.id}`, { scheduled: false })).json.scheduled).toBe(false);
+		expect((await api("PATCH", `/sessions/${dedicated.json.id}`, { scheduled: true })).json.scheduled).toBe(true);
+
+		// a dedicated scheduled session cannot be placed in a split group
+		const rejected = await api("POST", "/groups", {
+			name: "bad",
+			layout: { type: "split", dir: "row", ratio: 0.5, a: { type: "pane", sessionId: dedicated.json.id }, b: { type: "pane", sessionId: regular.json.id } },
+		});
+		expect(rejected.status).toBe(400);
+
+		// moving a grouped session to scheduled evicts it from its split group (dissolving a 2-pane group)
+		const grp = await api("POST", "/groups", {
+			name: "pair",
+			layout: { type: "split", dir: "row", ratio: 0.5, a: { type: "pane", sessionId: regular.json.id }, b: { type: "pane", sessionId: forked.json.id } },
+		});
+		expect(grp.status).toBe(201);
+		expect((await api("PATCH", `/sessions/${regular.json.id}`, { scheduled: true })).status).toBe(200);
+		// eviction runs in a microtask on the event bus
+		await new Promise((r) => setTimeout(r, 20));
+		const groups = (await api("GET", "/groups")).json.groups as Array<{ id: string }>;
+		expect(groups.find((g) => g.id === grp.json.id)).toBeUndefined();
+	});
+
 	test("closed sessions leave the active list, refuse work, and can be resumed", async () => {
 		const id = (await api("POST", "/sessions", { title: "closeme", cwd: "proj/a" })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "hello" });

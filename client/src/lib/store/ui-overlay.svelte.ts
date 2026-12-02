@@ -103,6 +103,7 @@ export class UiOverlayState {
   goalDialog = $state<string | null>(null);
   schedulesDialog = $state(false);
   scheduleFor = $state<string | null>(null);
+  scheduleCreate = $state<string | null>(null);
   scheduleEdit = $state<string | null>(null);
   subagentsDialog = $state<{ cwd: string } | null>(null);
   commandsDialog = $state<{ cwd: string } | null>(null);
@@ -186,6 +187,12 @@ export class UiOverlayState {
   openScheduleFor(sessionId: string) {
     this.scheduleFor = sessionId;
     this.openSettings("schedules");
+  }
+
+  openScheduleNew(targetServerId: string, openInSettings = false) {
+    this.scheduleCreate = targetServerId;
+    if (openInSettings) this.openSettings("schedules", targetServerId);
+    else this.schedulesDialog = true;
   }
 
   openScheduleEdit(id: string) {
