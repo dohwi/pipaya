@@ -95,6 +95,9 @@
 		<p class="hint note">
 			{t("새 대화가 시작될 때 모델에 전달되는 기본 시스템 프롬프트입니다. 이미 시작된 대화에는 영향을 주지 않습니다.")}
 		</p>
+		<Notice tone="warn" size="sm" raised>
+			{t("기본 시스템 프롬프트를 수정하거나 핵심 지침을 지우면 도구 사용, 작업 폴더 이동, 파일 링크 같은 기본 기능이 제대로 동작하지 않을 수 있습니다. 지침을 추가하려면 AGENTS.md를 사용하는 편이 안전합니다.")}
+		</Notice>
 		<textarea
 			class="field area"
 			rows="7"
@@ -104,7 +107,7 @@
 			bind:value={draft}
 		></textarea>
 		<p class="hint note">
-			{t("작업 폴더(worktree) 이동이나 파일 링크 안내를 지우면 해당 기능이 제대로 동작하지 않을 수 있습니다. 비우거나 기본 프롬프트와 같게 저장하면 기본값이 계속 적용됩니다.")}
+			{t("비우거나 기본 프롬프트와 같게 저장하면 기본 프롬프트가 계속 적용되고, 이후 업데이트도 자동으로 반영됩니다.")}
 		</p>
 		<div class="locked-box">
 			<div class="locked-label">{t("대화 시작 시 자동으로 덧붙는 내용 (읽기 전용)")}</div>
