@@ -65,7 +65,10 @@ beforeEach(() => {
 		constructor(public cb: (...a: any[]) => void) {
 			observers.push(this);
 		}
-		observe() {}
+		targets: any[] = [];
+		observe(t: any) {
+			this.targets.push(t);
+		}
 		disconnect() {
 			this.disconnected = true;
 		}
@@ -114,7 +117,7 @@ interface Setup {
 	media: { listeners: Map<string, () => void>; matches: boolean };
 }
 /** bar 1000px: padding 0, tabs strip with padding 8/4, "+" 30px, count slot padding 8 + 28px button (stretched wide) */
-function setup(o: { tabs?: number[]; barWidth?: number; mobile?: boolean; compact?: boolean; paused?: boolean } = {}) {
+function setup(o: { tabs?: number[]; barWidth?: number; mobile?: boolean; compact?: boolean; paused?: boolean; fonts?: Promise<unknown> } = {}) {
 	const widths = o.tabs ?? [300, 300, 300];
 	const props = new Map<string, string>();
 	const events: string[] = [];
@@ -160,7 +163,7 @@ function setup(o: { tabs?: number[]; barWidth?: number; mobile?: boolean; compac
 			removeEventListener: (t: string) => void media.listeners.delete(t),
 		}),
 	};
-	strip.ownerDocument = { defaultView: view, fonts: { ready: Promise.resolve() } };
+	strip.ownerDocument = { defaultView: view, fonts: { ready: o.fonts ?? Promise.resolve() } };
 	const act = tabFit(strip, { paused: o.paused });
 	return { strip, bar, props, events, media, act, kids, view } as Setup & { act: ReturnType<typeof tabFit>; kids: Mock[]; view: Mock };
 }
@@ -211,10 +214,56 @@ describe("tabFit", () => {
 		s.strip.children.splice(1, 0, box);
 		s.act.update({ paused: true });
 		s.act.update({ paused: false });
-		// natural = 8 + 1420 + 4(tail at 8+...) ; the cap is below the item width
-		const cap = parseInt(s.props.get("--tab-max")!, 10);
-		expect(cap).toBeLessThan(700);
-		expect(cap).toBeGreaterThanOrEqual(D);
+		// natural 1428 - items 1400 = fixed 28; budget 934 - 28 - 1 = 905 -> 452 each
+		expect(s.props.get("--tab-max")).toBe("452px");
+	});
+	test("mutations schedule one frame; running it measures", () => {
+		const s = setup({ tabs: [300, 300, 300, 300, 300] });
+		const mo = observers[1];
+		const rec = [{ type: "attributes", target: { nodeType: 1, closest: () => null } }];
+		mo.cb(rec);
+		mo.cb(rec);
+		expect(frames.length).toBe(1);
+		s.bar.clientWidth = 2000;
+		frames[0]!();
+		expect(s.props.get("--tab-max")).toBe(`${TAB_UNBOUNDED}px`);
+		mo.cb(rec);
+		expect(frames.length).toBe(2); // the slot is free again
+	});
+	test("a direct measure cancels the queued frame", () => {
+		const s = setup({ tabs: [300] });
+		observers[1].cb([{ type: "attributes", target: { nodeType: 1, closest: () => null } }]);
+		observers[0].cb();
+		expect(cancelled).toBe(1);
+		s.act.destroy();
+		expect(cancelled).toBe(1);
+	});
+	test("scrolled strip: origin accounts for scrollLeft", () => {
+		const s = setup({ tabs: [300, 300, 300, 300, 300] });
+		s.strip.scrollLeft = 100;
+		for (const c of s.strip.children) c.rect.left -= 100;
+		s.act.update({ paused: true });
+		s.act.update({ paused: false });
+		expect(s.props.get("--tab-max")).toBe("180px");
+		expect(s.strip.scrollLeft).toBe(100);
+	});
+	test("fonts.ready after destroy is a no-op", async () => {
+		let done!: () => void;
+		const s = setup({ tabs: [300, 300, 300, 300, 300], fonts: new Promise<void>((r) => (done = r)) });
+		s.act.destroy();
+		done();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(s.props.has("--tab-max")).toBe(false);
+	});
+	test("ResizeObserver watches the count button, not the stretching slot", () => {
+		const s = setup();
+		const seen: any[] = observers[0].targets;
+		const count = s.bar.children[2];
+		expect(seen).toContain(s.bar);
+		expect(seen).toContain(s.bar.children[1]);
+		expect(seen).toContain(count.firstElementChild);
+		expect(seen).not.toContain(count);
 	});
 	test("paused (drag) skips measuring; resume re-measures", () => {
 		const s = setup({ tabs: [300, 300, 300, 300, 300], paused: true });

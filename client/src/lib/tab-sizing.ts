@@ -83,11 +83,16 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 		return w;
 	}
 
+	const requestFrame = (f: () => void) => (view.requestAnimationFrame ? view.requestAnimationFrame(f) : requestAnimationFrame(f));
+	const cancelFrame = (id: number) => (view.cancelAnimationFrame ? view.cancelAnimationFrame(id) : cancelAnimationFrame(id));
+
 	function measure() {
-		raf = 0;
+		if (raf) {
+			cancelFrame(raf);
+			raf = 0;
+		}
 		if (disposed || paused || !bar) return;
 		const avail = available();
-		const prevApplied = lastApplied;
 		const prevScrollLeft = strip.scrollLeft;
 		strip.style.setProperty("--tab-max", px(TAB_UNBOUNDED));
 		const cs = view.getComputedStyle(strip);
@@ -114,20 +119,24 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 			lastApplied = next;
 			// the strip's own size did not change, but its content did: the edge fade must look again
 			strip.dispatchEvent(new Event("scroll"));
-		} else if (next === prevApplied && strip.scrollLeft !== prevScrollLeft) {
+		} else if (strip.scrollLeft !== prevScrollLeft) {
 			strip.scrollLeft = prevScrollLeft;
 		}
 	}
 
 	const later = () => {
 		if (disposed || paused || raf) return;
-		raf = requestAnimationFrame(measure);
+		raf = requestFrame(() => {
+			raf = 0;
+			measure();
+		});
 	};
 
 	const resize = typeof ResizeObserver !== "undefined" && bar ? new ResizeObserver(() => measure()) : null;
 	if (resize && bar) {
 		resize.observe(bar);
-		for (const s of slots()) resize.observe(s);
+		// the count slot stretches (flex: 1 0 auto) with the strip: watch its button, not the slot
+		for (const s of slots()) resize.observe(s.classList.contains("count") ? (s.firstElementChild ?? s) : s);
 	}
 	const mutations =
 		typeof MutationObserver !== "undefined"
@@ -159,7 +168,7 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 		},
 		destroy() {
 			disposed = true;
-			if (raf) cancelAnimationFrame(raf);
+			if (raf) cancelFrame(raf);
 			raf = 0;
 			resize?.disconnect();
 			mutations?.disconnect();

@@ -407,7 +407,7 @@
 <style>
 	/* A browser's tab strip (wider than a phone): the bar is a tone off the page (--bg-tabbar), the tab in front is a 28px grey pill
 	   (--bg-tabbar-on, 8px corners all round, no ring or shadow) set into the middle of the bar, clear of its bottom hairline:
-	   a step past a group's faint tray, so it reads as the one in front. The other tabs have no fill and no hairline: each is as wide as its content (up to 200px, the title
+	   a step past a group's faint tray, so it reads as the one in front. The other tabs have no fill and no hairline: each is as wide as its content (up to --tab-max, which tab-sizing.ts narrows as the bar fills; the title
 	   ellipsised past that), so they sit edge to edge, and the strip scrolls sideways when they do not fit. "+" follows the last tab
 	   like a browser's new-tab button (at the strip's edge once the tabs overflow); the tab count is pinned to the bar's right end. */
 	.bar {
@@ -520,7 +520,7 @@
 		--handle-max: clamp(44px, calc(var(--tab-max, 9999px) - 80px), 128px);
 		position: relative;
 		z-index: 1; /* above the sliding fill */
-		flex: none; /* as wide as its icon and title, up to 200px: a short title makes a short tab, and the strip scrolls when they do not fit */
+		flex: none; /* as wide as its icon and title, up to --tab-max: a short title makes a short tab, and the strip scrolls when they do not fit */
 		display: flex;
 		align-items: center;
 		gap: 4px;
@@ -539,10 +539,10 @@
 			color var(--motion-fast) var(--ease-std),
 			margin var(--motion-fast) var(--ease-std);
 	}
-	/* the active tab alone carries the parent mark (.from, up to 96px): widen its cap so handle, title, @parent
-	   and both status marks all fit inside the pill (16 pad + 16 ico + 128 who + 96 from + 24 marks + 20 gaps = 300px) */
+	/* the active tab alone carries the parent mark (.from, up to 96px): the handle gives way to it as --tab-max shrinks,
+	   leaving the title a sliver (full 128px handle from --tab-max 300px; 32px at the 128px floor) */
 	.tab:has(.from) {
-		--handle-max: clamp(32px, calc(var(--tab-max, 9999px) - 156px), 128px);
+		--handle-max: clamp(32px, calc(var(--tab-max, 9999px) - 172px), 128px);
 	}
 	.tab:has(:global(.inline-rename)) {
 		max-width: none;
@@ -837,7 +837,7 @@
 			--handle-max: clamp(44px, calc(var(--tab-max, 9999px) - 104px), 128px);
 		}
 		.tab:has(.from) {
-			--handle-max: clamp(32px, calc(var(--tab-max, 9999px) - 180px), 128px);
+			--handle-max: clamp(32px, calc(var(--tab-max, 9999px) - 196px), 128px);
 		}
 		.from {
 			max-width: clamp(32px, calc(var(--tab-max, 9999px) - 156px), 96px);
