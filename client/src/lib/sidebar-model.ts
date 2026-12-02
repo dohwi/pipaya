@@ -296,7 +296,7 @@ export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[])
 /** Whether there is anything to fold, and whether any of it is open now (decides the button's icon and action). */
 export function sidebarFoldSummary(
 	servers: readonly SidebarFoldServer[],
-	state: { folded: readonly string[]; openDirs: readonly string[]; foldedProjectDirs: readonly string[] },
+	state: { folded: readonly string[]; openDirs: readonly string[] },
 ): { hasFoldable: boolean; anyExpanded: boolean } {
 	let hasFoldable = false;
 	let anyExpanded = false;

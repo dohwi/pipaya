@@ -306,7 +306,7 @@ describe("sidebar fold all", () => {
 	const grpTab = (id: string) => ({ kind: "group", id, group: { id }, members: [] }) as never;
 	const dir = (path: string, tabs: unknown[] = [sess("x")]): DirBlock => ({ path, tabs: tabs as never });
 	const srv = (serverId: string, blocks: SidebarBlock[], reachable = true): SidebarFoldServer => ({ serverId, reachable, blocks });
-	const none = { folded: [], openDirs: [], foldedProjectDirs: [] };
+	const none = { folded: [], openDirs: [] };
 
 	test("collects every foldable node of reachable servers and skips empty folders and unreachable servers", () => {
 		const t = collectSidebarFoldTargets([
@@ -345,6 +345,6 @@ describe("sidebar fold all", () => {
 
 	test("summary: a folded server hides its open project and folder", () => {
 		const s = [srv("a", [{ kind: "project", root: "/r", dirs: [dir("/r/a")] }, { kind: "dir", dir: dir("/one") }])];
-		expect(sidebarFoldSummary(s, { folded: ["a"], openDirs: [dirKey("a", "/one")], foldedProjectDirs: [] })).toEqual({ hasFoldable: true, anyExpanded: false });
+		expect(sidebarFoldSummary(s, { folded: ["a"], openDirs: [dirKey("a", "/one")] })).toEqual({ hasFoldable: true, anyExpanded: false });
 	});
 });

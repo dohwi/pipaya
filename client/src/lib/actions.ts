@@ -359,7 +359,25 @@ async function toggleFullscreen() {
 
 /** Fold or unfold the whole sidebar; with the sidebar hidden nothing moves on screen, so say that it happened */
 function foldAllSidebar(collapse: boolean) {
+  // focus inside a folder / project body that is about to unmount would fall to <body>: remember the outermost block holding it
+  let block: Element | null = null;
+  const active = collapse ? document.activeElement : null;
+  if (active?.closest("[data-part=sidebar]")) {
+    for (let b = active.closest(".projblock, .dirblock"); b; b = b.parentElement?.closest(".projblock, .dirblock") ?? null) {
+      if (b.querySelector(":scope > .fold")?.contains(active)) block = b;
+    }
+  }
   const changed = collapse ? app.collapseAllSidebar() : app.expandAllSidebar();
+  if (block) {
+    const held = block;
+    void tick().then(() => {
+      const at = document.activeElement;
+      if (at && at !== document.body && at.isConnected) return;
+      const head = held.isConnected ? held.querySelector<HTMLElement>(":scope > .proj .projtoggle, :scope > .dir .dirtoggle") : null;
+      const target = head ? (head.matches("button") ? head : head.querySelector<HTMLElement>("button") ?? head) : document.querySelector<HTMLElement>("[data-part=sidebar] .foldallbtn");
+      target?.focus({ preventScroll: true });
+    });
+  }
   const hidden = viewport.narrow ? !app.sidebar.open : app.sidebar.collapsed;
   if (changed && hidden) app.toast(collapse ? t("사이드바 항목을 모두 접었습니다") : t("사이드바 항목을 모두 펼쳤습니다"));
 }

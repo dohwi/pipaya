@@ -1663,9 +1663,9 @@ export const en: Record<string, string> = {
 	/* ---- keyboard shortcut catalogue ---- */
 	"사이드바 접기 / 펼치기": "Collapse / expand sidebar",
 	"좁은 화면에서는 사이드바 서랍을 열고 닫습니다": "On a narrow screen, opens and closes the sidebar drawer",
-	"사이드바 모두 접기": "Collapse all in sidebar",
+	"사이드바 모두 접기": "Collapse all sidebar items",
 	"사이드바의 프로젝트, 폴더, 분할 탭을 모두 접습니다": "Collapses every project, folder and split tab in the sidebar",
-	"사이드바 모두 펼치기": "Expand all in sidebar",
+	"사이드바 모두 펼치기": "Expand all sidebar items",
 	"사이드바의 서버, 프로젝트, 폴더, 분할 탭을 모두 펼칩니다": "Expands every server, project, folder and split tab in the sidebar",
 	"사이드바 항목을 모두 접었습니다": "Collapsed all sidebar items",
 	"사이드바 항목을 모두 펼쳤습니다": "Expanded all sidebar items",
