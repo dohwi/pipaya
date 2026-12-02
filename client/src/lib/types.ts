@@ -47,6 +47,7 @@ export interface CompactionSettings {
 }
 export interface RenderedCompactionPrompt {
 	defaultBody: string;
+	lockedFooter?: string;
 }
 export interface CompactionSettingsInfo {
 	settings: CompactionSettings;

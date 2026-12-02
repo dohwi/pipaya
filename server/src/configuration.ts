@@ -425,7 +425,10 @@ export class Configuration {
 		if (row) {
 			try {
 				const parsed = JSON.parse(row.data);
-				if (typeof parsed === "string" && parsed.trim()) saved = parsed;
+				if (typeof parsed === "string") {
+					const cleaned = parsed.trim();
+					if (cleaned && cleaned !== DEFAULT_SYSTEM_PROMPT.trim()) saved = cleaned;
+				}
 			} catch { /* ignore corrupt legacy row and fall back to built-in default */ }
 		}
 		return { saved, effective: saved ?? DEFAULT_SYSTEM_PROMPT, fallback: DEFAULT_SYSTEM_PROMPT };
