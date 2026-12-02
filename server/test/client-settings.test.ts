@@ -113,9 +113,37 @@ describe("client settings (server scoped)", () => {
 
 describe("sidebar setting", () => {
 	test("accepts pins, names and order; rejects other shapes", async () => {
-		const ok = { pinnedDirs: ["/a"], pinnedTabs: ["g1"], dirOrder: ["/a"], tabOrder: ["g1"], dirNames: { "/a": "A" }, projectNames: { "/a": "Proj" }, groupDir: { g1: "/a" }, projects: [{ id: "p1", name: "회사", dirs: ["/a", "/b"] }], ungrouped: ["/c"] };
+		const ok = {
+			pinnedDirs: ["/a"],
+			pinnedTabs: ["g1"],
+			dirOrder: ["/a"],
+			tabOrder: ["g1"],
+			dirNames: { "/a": "A" },
+			projectNames: { "/a": "Proj" },
+			groupDir: { g1: "/a" },
+			projects: [
+				{ id: "p1", name: "회사", dirs: ["/a", "/b"] },
+				{ id: "p2", name: "모노레포", dirs: ["/m/a", "/m/b"], workdir: "/m" },
+			],
+			ungrouped: ["/c"],
+		};
 		expect((await api("PUT", "/client-settings/sidebar", { value: ok })).status).toBe(200);
-		for (const value of [[], "x", { pinnedDirs: "/a" }, { dirNames: { "/a": 1 } }, { projectNames: { "/a": 1 } }, { projectNames: [] }, { projectNames: "x" }, { width: 3 }, { projects: [{ id: "p", name: "x", dirs: "/a" }] }, { projects: "x" }, { ungrouped: [1] }]) expect((await api("PUT", "/client-settings/sidebar", { value })).status).toBe(400);
+		for (const value of [
+			[],
+			"x",
+			{ pinnedDirs: "/a" },
+			{ dirNames: { "/a": 1 } },
+			{ projectNames: { "/a": 1 } },
+			{ projectNames: [] },
+			{ projectNames: "x" },
+			{ width: 3 },
+			{ projects: [{ id: "p", name: "x", dirs: "/a" }] },
+			{ projects: [{ id: "p", name: "x", dirs: ["/a", "/b"], workdir: 123 }] },
+			{ projects: [{ id: "p", name: "x", dirs: ["/a", "/b"], workdir: null }] },
+			{ projects: "x" },
+			{ ungrouped: [1] },
+		])
+			expect((await api("PUT", "/client-settings/sidebar", { value })).status).toBe(400);
 	});
 
 	test("GET /client-settings?keys=... filters returned settings without 404 on missing keys", async () => {

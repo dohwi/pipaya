@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { asWorkdir, connectionState, dirKey, edgeOf, groupKey, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, parentPath, rowMenuEntries, shortName, targetId, unreachable, type RowActions, type ServerState } from "../src/lib/sidebar-model";
+import { asWorkdir, connectionState, dirKey, edgeOf, groupKey, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, parentPath, projectMenuEntries, rowMenuEntries, shortName, targetId, unreachable, type RowActions, type ServerState } from "../src/lib/sidebar-model";
 
 beforeEach(() => setLang("ko"));
 afterAll(() => setLang("en"));
@@ -261,5 +261,28 @@ describe("background server row menu", () => {
 		expect(entries.map((e) => e.icon)).toEqual(["pencil", "pin", "fork", "x"]);
 		entries.forEach((e) => e.run());
 		expect(calls).toEqual(["rename:s1", "pin:s1", "move:s1", "close:s1"]);
+	});
+});
+
+describe("manual project workdir menu entries", () => {
+	const base = { chat: () => {}, terminal: () => {}, toggle: () => {} };
+	test("headMenuEntries includes setProjectWorkdir only when supplied", () => {
+		expect(headMenuEntries(undefined, false, base).some((e) => e.icon === "folder")).toBe(false);
+		let ran = false;
+		const entries = headMenuEntries(undefined, false, { ...base, setProjectWorkdir: () => { ran = true; } });
+		const entry = entries.find((e) => e.icon === "folder")!;
+		expect(entry).toBeTruthy();
+		entry.run();
+		expect(ran).toBe(true);
+	});
+	test("projectMenuEntries includes setWorkdir with workdirHint tooltip when supplied", () => {
+		expect(projectMenuEntries(undefined, false, base).some((e) => e.icon === "folder")).toBe(false);
+		let ran = false;
+		const entries = projectMenuEntries(undefined, false, { ...base, setWorkdir: () => { ran = true; }, workdirHint: "~/work/b" });
+		const entry = entries.find((e) => e.icon === "folder")!;
+		expect(entry).toBeTruthy();
+		expect(entry.title).toContain("~/work/b");
+		entry.run();
+		expect(ran).toBe(true);
 	});
 });

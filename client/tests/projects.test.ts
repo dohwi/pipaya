@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, projectBlocks, rejoinGit, reorderProjectDir, subPath, tabLead, tabLeads, type RepoMap } from "../src/lib/projects";
+import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, projectBlocks, projectHomeDir, rejoinGit, reorderProjectDir, setProjectWorkdir, subPath, tabLead, tabLeads, type RepoMap } from "../src/lib/projects";
 import { withoutDirKeys } from "../src/lib/sidebar.svelte";
 import type { DirBlock } from "../src/lib/nav";
 
@@ -410,5 +410,83 @@ describe("tabLeads", () => {
 	test("one folder or none gives nothing", () => {
 		expect(tabLeads([dir("/a", "a1")], lead)).toEqual({});
 		expect(tabLeads([], lead)).toEqual({});
+	});
+});
+
+describe("manual project workdir", () => {
+	test("setProjectWorkdir sets, trims, clears on null/blank, and ignores unknown ids", () => {
+		const base = { projects: [{ id: "p1", name: "Work", dirs: ["/a", "/b"] }], ungrouped: [] };
+		const setB = setProjectWorkdir(base, "p1", "  /b  ");
+		expect(setB.projects).toEqual([{ id: "p1", name: "Work", dirs: ["/a", "/b"], workdir: "/b" }]);
+		const setRoot = setProjectWorkdir(setB, "p1", "/root");
+		expect(setRoot.projects).toEqual([{ id: "p1", name: "Work", dirs: ["/a", "/b"], workdir: "/root" }]);
+		expect(setProjectWorkdir(setRoot, "p1", null).projects).toEqual([{ id: "p1", name: "Work", dirs: ["/a", "/b"] }]);
+		expect(setProjectWorkdir(setRoot, "p1", "   ").projects).toEqual([{ id: "p1", name: "Work", dirs: ["/a", "/b"] }]);
+		expect(setProjectWorkdir(setRoot, "missing", "/x").projects).toEqual(setRoot.projects);
+	});
+
+	test("cleanManualProjects preserves non-blank workdir and strips empty/whitespace workdir", () => {
+		expect(
+			cleanManualProjects([
+				{ id: "p1", name: "A", dirs: ["/a", "/b"], workdir: " /b " },
+				{ id: "p2", name: "B", dirs: ["/c", "/d"], workdir: "   " },
+			]),
+		).toEqual([
+			{ id: "p1", name: "A", dirs: ["/a", "/b"], workdir: "/b" },
+			{ id: "p2", name: "B", dirs: ["/c", "/d"] },
+		]);
+	});
+
+	test("leaveProject / rejoinGit / joinProject clear workdir only when that exact folder leaves the project", () => {
+		const withMemberWd = { projects: [{ id: "p1", name: "Work", dirs: ["/a", "/b", "/c"], workdir: "/b" }], ungrouped: [] };
+		// Leaving /b clears workdir; leaving /c keeps workdir=/b
+		expect(leaveProject(withMemberWd, "/c", false).projects[0]?.workdir).toBe("/b");
+		expect(leaveProject(withMemberWd, "/b", false).projects[0]?.workdir).toBeUndefined();
+
+		// External workdir survives leaving any member
+		const withExternalWd = { projects: [{ id: "p1", name: "Work", dirs: ["/a", "/b", "/c"], workdir: "/root" }], ungrouped: [] };
+		expect(leaveProject(withExternalWd, "/b", false).projects[0]?.workdir).toBe("/root");
+
+		// Reordering inside the same project preserves workdir
+		expect(reorderProjectDir(withMemberWd, "p1", "/b", "/a", false)?.projects[0]?.workdir).toBe("/b");
+
+		// Moving /b into another project clears /b as p1's workdir, while repositioning inside p1 keeps it
+		const twoProjects = {
+			projects: [
+				{ id: "p1", name: "One", dirs: ["/a", "/b", "/c"], workdir: "/b" },
+				{ id: "p2", name: "Two", dirs: ["/x", "/y"], workdir: "/x" },
+			],
+			ungrouped: [],
+		};
+		const movedOut = joinProject(twoProjects, "/b", { root: "manual:p2" });
+		expect(movedOut.projects.find((p) => p.id === "p1")?.workdir).toBeUndefined();
+		expect(movedOut.projects.find((p) => p.id === "p2")?.workdir).toBe("/x");
+
+		const movedWithin = joinProject(twoProjects, "/b", { root: "manual:p1", at: { path: "/a", after: false } });
+		expect(movedWithin.projects.find((p) => p.id === "p1")?.workdir).toBe("/b");
+
+		// Moving /b via `with` into another project clears p1's workdir; via `with` into a folder of p1 keeps it
+		const movedViaWith = joinProject(twoProjects, "/b", { with: "/x", id: "new", name: "New" });
+		expect(movedViaWith.projects.find((p) => p.id === "p1")?.workdir).toBeUndefined();
+		const reorderedViaWith = joinProject(twoProjects, "/b", { with: "/a", id: "new", name: "New", at: { path: "/a", after: false } });
+		expect(reorderedViaWith.projects.find((p) => p.id === "p1")?.workdir).toBe("/b");
+
+		// Promoting a git project whose member was another manual project's workdir clears that manual project's workdir
+		const promoted = joinProject(
+			{ projects: [{ id: "p1", name: "One", dirs: ["/a", "/b", "/c"], workdir: "/b" }], ungrouped: [] },
+			"/z",
+			{ root: "/repo", members: ["/b", "/r"], id: "promo", name: "Promo", gitRoot: "/other" },
+		);
+		expect(promoted.projects.find((p) => p.id === "p1")?.workdir).toBeUndefined();
+
+		// rejoinGit clears workdir when the rejoined folder was the project's workdir
+		expect(rejoinGit(withMemberWd, ["/b"]).projects[0]?.workdir).toBeUndefined();
+		expect(rejoinGit(withExternalWd, ["/b"]).projects[0]?.workdir).toBe("/root");
+	});
+
+	test("projectHomeDir prefers explicit manualWorkdir over the default first folder", () => {
+		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/a", "/b"], manualWorkdir: "/b" })).toBe("/b");
+		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/a", "/b"], manualWorkdir: "/root" })).toBe("/root");
+		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/a", "/b"], manualWorkdir: "   " })).toBe("/a");
 	});
 });

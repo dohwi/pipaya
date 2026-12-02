@@ -5,7 +5,7 @@
 	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
-	import { isMainCheckout, isManualRoot, projectKey } from "../../../lib/projects";
+	import { gitDisplayRoot, isManualRoot, projectHomeDir, projectKey } from "../../../lib/projects";
 	import { asWorkdir, parentPath } from "../../../lib/sidebar-model";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import Icon from "../../ui/Icon.svelte";
@@ -25,16 +25,24 @@
 	const key = $derived(projectKey(n.server.id, root));
 	const folded = $derived(sb.isFolded(key));
 	const manual = $derived(isManualRoot(root));
-	const manualDirs = $derived(manual ? (app.sidebar.overrides(n.server.id).projects?.find((p) => `manual:${p.id}` === root)?.dirs ?? []) : []);
+	const manualProject = $derived(manual ? app.sidebar.overrides(n.server.id).projects?.find((p) => `manual:${p.id}` === root) : undefined);
+	const manualDirs = $derived(manualProject?.dirs ?? []);
+	const manualWorkdir = $derived(manualProject?.workdir);
 	/** Keep a symlinked main checkout's user-facing path when available, falling back to canonical `root`. */
-	const gitDisplayRoot = $derived.by(() => {
-		if (manual) return root;
-		const first = dirs[0];
-		const info = first ? n.repos[first.path] : null;
-		return first && info?.main && first.path === info.top ? first.path : root;
-	});
+	const displayRoot = $derived(manual ? root : gitDisplayRoot(root, dirs, n.repos));
 	const name = $derived(sb.projectName(n, root));
-	const above = $derived(manual ? "" : parentPath(gitDisplayRoot, n.home, name));
+	/** Where "+" starts: a hand-made project's chosen workdir (or first explicit folder), else the git repo's main checkout. */
+	const home = $derived(
+		projectHomeDir({
+			root,
+			dirs,
+			repos: n.repos,
+			manualDirs,
+			manualWorkdir,
+			serverRoot: n.root,
+		}),
+	);
+	const above = $derived(manual ? (manualWorkdir ? sb.pretty(n, manualWorkdir) : "") : parentPath(displayRoot, n.home, name));
 	/** Another git project on this server shares the same header name (`shortName`): keep a distinguishing parent visible */
 	const peerAboves = $derived.by(() => {
 		if (manual) return [];
@@ -48,24 +56,6 @@
 	});
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
-	/** Where "+" starts: the repository's main checkout (lexical when visible; first worktree's top for bare repos), or a hand-made project's first explicit folder */
-	const hasNewRepoMeta = $derived(dirs.some((d) => n.repos[d.path]?.bare !== undefined || n.repos[d.path]?.main !== undefined));
-	const isBareGit = $derived(
-		!manual &&
-			(dirs.some((d) => n.repos[d.path]?.bare) ||
-				(!hasNewRepoMeta && (gitDisplayRoot.endsWith(".git") || gitDisplayRoot.endsWith("/.bare")))),
-	);
-	const mainVisiblePath = $derived(
-		!manual ? (dirs.find((d) => isMainCheckout(d.path, root, n.repos))?.path ?? null) : null,
-	);
-	const home = $derived(
-		manual
-			? (dirs.find((d) => manualDirs.includes(d.path))?.path ?? manualDirs[0] ?? dirs[0]?.path ?? n.root ?? ".")
-			: mainVisiblePath ??
-				(isBareGit && dirs[0]
-					? (n.repos[dirs[0].path]?.top ?? dirs[0].path)
-					: gitDisplayRoot),
-	);
 	const workdir = $derived(asWorkdir(home, n.root));
 	const total = $derived(dirs.reduce((k, d) => k + dirPaneCount(d), 0));
 	const pstate = $derived(mostUrgent(dirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))));
@@ -80,7 +70,7 @@
 </script>
 
 <div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
-	<div class="dir proj grabbable" class:folded class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: dirs[0]?.path ?? root, paths: [], disabled: true, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir) }}>
+	<div class="dir proj grabbable" class:folded class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: dirs[0]?.path ?? root, paths: [], disabled: true, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
 		<button class="projfold" onclick={() => app.sidebar.toggleFolded(key)} aria-expanded={!folded} aria-label={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")} title={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")}>
 			<span class="chev" class:folded><Icon name="chevron-down" /></span>
 		</button>
@@ -101,7 +91,7 @@
 				</span>
 			</div>
 		{:else}
-			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : app.sidebar.toggleFolded(key))} aria-current={shown ? "true" : undefined} title={manual ? (total ? t("{name}의 탭 모두 보기", { name }) : name) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
+			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : app.sidebar.toggleFolded(key))} aria-current={shown ? "true" : undefined} title={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
 				<span class="dicon"><Icon name="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
@@ -116,7 +106,7 @@
 				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate]}" title={t("{n}개", { n: total }) + (pstate !== "idle" ? ` · ${ACTIVITY_LABEL[pstate]}` : "")}>{total}</span>{/if}
 			</button>
 		{/if}
-		<NewButton {n} {workdir} key={key} name={name} tip={t("이 프로젝트에서 새 대화 또는 터미널")} />
+		<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded}
 		<div class="fold projdirs" in:collapseIn out:collapseOut>

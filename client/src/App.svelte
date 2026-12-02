@@ -590,6 +590,24 @@
 	<Lazy load={load.dirPicker} onclose={() => (app.dirPicker = false)} />
 {/if}
 
+{#if app.customDirPicker}
+	{@const pick = app.customDirPicker}
+	{#key pick}
+		<Lazy
+			load={load.dirPicker}
+			mode="pick"
+			serverId={pick.serverId}
+			title={pick.title}
+			initialPath={pick.initialPath}
+			confirmLabel={pick.confirmLabel}
+			resetLabel={pick.resetLabel}
+			onpick={pick.onpick}
+			onreset={pick.onreset}
+			onclose={() => (app.customDirPicker = null)}
+		/>
+	{/key}
+{/if}
+
 {#if app.serverForm}
 	{#key app.serverForm}<Lazy load={load.serverForm} target={app.serverForm} />{/key}
 {/if}

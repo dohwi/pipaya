@@ -32,6 +32,8 @@ export interface ManualProject {
 	id: string;
 	name: string;
 	dirs: string[];
+	/** Optional user-chosen main working folder (absolute path) for "+" / new chat / new terminal; falls back to the first folder in `dirs`. */
+	workdir?: string;
 }
 
 /** What the user set on top of the automatic grouping: hand-made projects (they win), and folders taken out of their repository's project. */
@@ -84,9 +86,44 @@ export function cleanManualProjects(projects: readonly ManualProject[]): ManualP
 		}
 		if (dirs.length < 2) continue;
 		for (const d of dirs) seen.add(d);
-		out.push({ ...p, dirs });
+		const wd = typeof p.workdir === "string" ? p.workdir.trim() : "";
+		out.push(wd ? { id: p.id, name: p.name, dirs, workdir: wd } : { id: p.id, name: p.name, dirs });
 	}
 	return out;
+}
+
+/** A symlinked main checkout keeps the path the user sees (its first folder) rather than the canonical root. */
+export function gitDisplayRoot(root: string, dirs: readonly DirBlock[], repos: RepoMap): string {
+	const first = dirs[0];
+	const info = first ? repos[first.path] : null;
+	return first && info?.main && first.path === info.top ? first.path : root;
+}
+
+/**
+ * Where a project's "new chat / terminal" starts: a hand-made project's explicit `manualWorkdir` if set, else its first
+ * explicit folder; a git project's visible main checkout, else (bare repository) the first folder's working tree, else
+ * the repository root.
+ */
+export function projectHomeDir(o: {
+	root: string;
+	dirs: readonly DirBlock[];
+	repos: RepoMap;
+	manualDirs: readonly string[];
+	manualWorkdir?: string;
+	serverRoot?: string;
+}): string {
+	const { root, dirs, repos } = o;
+	if (isManualRoot(root)) {
+		const explicit = o.manualWorkdir?.trim();
+		if (explicit) return explicit;
+		return dirs.find((d) => o.manualDirs.includes(d.path))?.path ?? o.manualDirs[0] ?? dirs[0]?.path ?? o.serverRoot ?? ".";
+	}
+	const display = gitDisplayRoot(root, dirs, repos);
+	const main = dirs.find((d) => isMainCheckout(d.path, root, repos))?.path;
+	if (main) return main;
+	const hasMeta = dirs.some((d) => repos[d.path]?.bare !== undefined || repos[d.path]?.main !== undefined);
+	const bare = dirs.some((d) => repos[d.path]?.bare) || (!hasMeta && (display.endsWith(".git") || display.endsWith("/.bare")));
+	return bare && dirs[0] ? (repos[dirs[0].path]?.top ?? dirs[0].path) : display;
 }
 
 /**
@@ -298,7 +335,18 @@ export function joinProject(over: ProjectOverrides, path: string, target: JoinTa
 			return { projects: base, ungrouped: ungrouped0.filter((d) => d !== path) };
 		}
 	}
-	const projects = base.map((p) => ({ ...p, dirs: p.dirs.filter((d) => d !== path) }));
+	const targetManualId =
+		"root" in target && isManualRoot(target.root)
+			? target.root.slice("manual:".length)
+			: "with" in target
+				? (base.find((p) => p.dirs.includes(target.with))?.id ?? null)
+				: null;
+	const projects = base.map((p) => {
+		const dirs = p.dirs.filter((d) => d !== path);
+		// Clear custom workdir when the removed folder leaves this project for elsewhere (keep when repositioning inside the same project or when workdir is an external path).
+		const clearWorkdir = p.id !== targetManualId && p.workdir === path;
+		return clearWorkdir ? { id: p.id, name: p.name, dirs } : { ...p, dirs };
+	});
 	const ungrouped = ungrouped0.filter((d) => d !== path);
 	if ("root" in target) {
 		if (isManualRoot(target.root)) {
@@ -313,7 +361,10 @@ export function joinProject(over: ProjectOverrides, path: string, target: JoinTa
 		} else if (target.members?.length && target.id && target.name && target.gitRoot !== target.root) {
 			const members = target.members.filter((d, i, a) => d !== path && a.indexOf(d) === i);
 			const memberSet = new Set(members);
-			for (const p of projects) p.dirs = p.dirs.filter((d) => !memberSet.has(d));
+			for (const p of projects) {
+				p.dirs = p.dirs.filter((d) => !memberSet.has(d));
+				if (p.workdir && memberSet.has(p.workdir)) delete p.workdir;
+			}
 			projects.push({ id: target.id, name: target.name, dirs: insertDir(members, path, target.at) });
 		}
 	} else {
@@ -416,7 +467,12 @@ export function reorderProjectDir(
 export function leaveProject(over: ProjectOverrides, path: string, inGitProject: boolean): Required<ProjectOverrides> {
 	const base = cleanManualProjects(over.projects ?? []);
 	const wasManual = base.some((p) => p.dirs.includes(path));
-	const projects = cleanManualProjects(base.map((p) => ({ ...p, dirs: p.dirs.filter((d) => d !== path) })));
+	const projects = cleanManualProjects(
+		base.map((p) => {
+			const dirs = p.dirs.filter((d) => d !== path);
+			return p.workdir === path ? { id: p.id, name: p.name, dirs } : { ...p, dirs };
+		}),
+	);
 	const ungrouped = [...(over.ungrouped ?? [])];
 	if (!wasManual && inGitProject && !ungrouped.includes(path)) ungrouped.push(path);
 	return { projects, ungrouped };
@@ -426,9 +482,25 @@ export function leaveProject(over: ProjectOverrides, path: string, inGitProject:
 export function rejoinGit(over: ProjectOverrides, paths: readonly string[]): Required<ProjectOverrides> {
 	const set = new Set(paths);
 	const base = cleanManualProjects(over.projects ?? []);
-	const projects = cleanManualProjects(base.map((p) => ({ ...p, dirs: p.dirs.filter((d) => !set.has(d)) })));
+	const projects = cleanManualProjects(
+		base.map((p) => {
+			const dirs = p.dirs.filter((d) => !set.has(d));
+			return p.workdir && set.has(p.workdir) ? { id: p.id, name: p.name, dirs } : { ...p, dirs };
+		}),
+	);
 	const ungrouped = (over.ungrouped ?? []).filter((d) => !set.has(d));
 	return { projects, ungrouped };
+}
+
+/** Set (or clear, with null/blank) a hand-made project's main working folder. */
+export function setProjectWorkdir(over: ProjectOverrides, id: string, path: string | null): Required<ProjectOverrides> {
+	const next = path?.trim() ?? "";
+	const base = cleanManualProjects(over.projects ?? []);
+	const projects = base.map((p) => {
+		if (p.id !== id) return p;
+		return next ? { id: p.id, name: p.name, dirs: [...p.dirs], workdir: next } : { id: p.id, name: p.name, dirs: [...p.dirs] };
+	});
+	return { projects, ungrouped: [...(over.ungrouped ?? [])] };
 }
 
 /** Undo a hand-made project: its folders go back to the automatic grouping. */

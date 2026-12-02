@@ -55,7 +55,7 @@ import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
-import { UiOverlayState, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
+import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
@@ -209,6 +209,9 @@ class AppStore {
   /** Open the directory picker */
   get dirPicker(): boolean { return this.ui.dirPicker; }
   set dirPicker(v: boolean) { this.ui.dirPicker = v; }
+  /** Custom directory picker modal target */
+  get customDirPicker(): DirPickerSpec | null { return this.ui.customDirPicker; }
+  set customDirPicker(v: DirPickerSpec | null) { this.ui.customDirPicker = v; }
   /** Images open in the full-screen viewer (null = closed) */
   get viewer(): ViewerState | null { return this.ui.viewer; }
   set viewer(v: ViewerState | null) { this.ui.viewer = v; }

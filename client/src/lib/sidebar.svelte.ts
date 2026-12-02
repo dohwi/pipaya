@@ -4,7 +4,7 @@
  */
 import { clampTo } from "./number";
 import { K, read, remove, write } from "./persist";
-import { cleanManualProjects, manualRoot, projectKey, type ManualProject, type ProjectOverrides } from "./projects";
+import { cleanManualProjects, manualRoot, projectKey, setProjectWorkdir as applyProjectWorkdir, type ManualProject, type ProjectOverrides } from "./projects";
 
 export const SIDEBAR_W = { min: 220, max: 560, def: 288 };
 const clamp = (n: number) => clampTo(Number.isFinite(n) ? Math.round(n) : n, SIDEBAR_W.min, SIDEBAR_W.max, SIDEBAR_W.def);
@@ -95,7 +95,10 @@ const projectList = (v: unknown): ManualProject[] =>
     ? cleanManualProjects(
         v
           .filter((p): p is ManualProject => !!p && typeof p === "object" && typeof p.id === "string" && typeof p.name === "string" && Array.isArray(p.dirs))
-          .map((p) => ({ id: p.id, name: p.name, dirs: strs(p.dirs) })),
+          .map((p) => {
+            const wd = typeof p.workdir === "string" ? p.workdir.trim() : "";
+            return wd ? { id: p.id, name: p.name, dirs: strs(p.dirs), workdir: wd } : { id: p.id, name: p.name, dirs: strs(p.dirs) };
+          }),
       )
     : [];
 const projectMap = (v: unknown): Record<string, ManualProject[]> =>
@@ -211,6 +214,19 @@ export class SidebarState {
     const v = name.trim();
     if (!v) return;
     this.projects = { ...this.projects, [serverId]: (this.projects[serverId] ?? []).map((p) => (p.id === id ? { ...p, name: v } : p)) };
+    write(K.projects, this.projects);
+    this.onEdit(serverId);
+  }
+
+  /** Set (or clear, with null/blank) a hand-made project's main working folder. */
+  setProjectWorkdir(serverId: string, id: string, path: string | null) {
+    const list = this.projects[serverId] ?? [];
+    const cur = list.find((p) => p.id === id);
+    if (!cur) return;
+    const next = path?.trim() || undefined;
+    if ((cur.workdir ?? undefined) === next) return;
+    const updated = applyProjectWorkdir({ projects: list, ungrouped: this.ungrouped[serverId] ?? [] }, id, path);
+    this.projects = { ...this.projects, [serverId]: [...updated.projects] };
     write(K.projects, this.projects);
     this.onEdit(serverId);
   }

@@ -43,6 +43,17 @@ export interface RewindDialogTarget {
   userText: string;
 }
 
+/** Custom folder-picking dialog (e.g. changing a hand-made project's main working folder). */
+export interface DirPickerSpec {
+  serverId: string;
+  title?: string;
+  initialPath?: string;
+  confirmLabel?: string;
+  resetLabel?: string;
+  onpick: (path: string) => void;
+  onreset?: () => void;
+}
+
 export class UiOverlayState {
   /** Add-server / edit-server dialog: `null` = closed, `"new"` = add, otherwise the id being edited. */
   serverForm = $state<string | "new" | null>(null);
@@ -56,6 +67,8 @@ export class UiOverlayState {
   sessionsFilter = $state<{ cwd?: string } | null>(null);
   /** Open the directory picker. */
   dirPicker = $state(false);
+  /** Custom folder picker opened for a specific server/callback (`null` = closed). */
+  customDirPicker = $state.raw<DirPickerSpec | null>(null);
   /** Images open in the full-screen viewer (null = closed). */
   viewer = $state<ViewerState | null>(null);
   /** Picker overlay opened by a slash command. */
@@ -149,6 +162,7 @@ export class UiOverlayState {
     this.templatesDialog = null;
     this.goalDialog = null;
     this.dirPicker = false;
+    this.customDirPicker = null;
     this.serverForm = null;
     this.rewindDialog = null;
     this.viewer = null;

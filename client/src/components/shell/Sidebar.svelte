@@ -29,6 +29,7 @@
 	import { chooseGroup } from "../../lib/group-picker";
 	import { chooseGroupLayout } from "../../lib/layout-picker";
 	import { chooseWorkdir } from "../../lib/workdir-picker";
+	import { pickProjectWorkdir, setManualProjectWorkdir } from "../../lib/project-workdir-picker";
 	import type { Point } from "../../lib/press-menu";
 	import { drag } from "../../lib/dnd.svelte";
 	import { blockDrag } from "../../lib/block-drag";
@@ -37,7 +38,7 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
 	import { dirPaneCount, workDir, type DirBlock, type Tab } from "../../lib/nav";
-	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, joinProject, manualRoot, projectKey, type SidebarBlock } from "../../lib/projects";
+	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, joinProject, manualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, shortName, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
@@ -582,6 +583,20 @@
 		const dir = path !== null;
 		const proj = dir ? projectOf(n, path) : null;
 		const inProject = !!proj;
+		const manualProj = proj && isManualRoot(proj.root) ? proj : null;
+		const manualId = manualProj ? manualProj.root.slice("manual:".length) : null;
+		const manualEntry = manualId ? app.sidebar.overrides(n.server.id).projects?.find((p) => p.id === manualId) : undefined;
+		const manualHome =
+			manualProj && manualEntry
+				? projectHomeDir({
+						root: manualProj.root,
+						dirs: manualProj.dirs,
+						repos: n.repos,
+						manualDirs: manualEntry.dirs,
+						manualWorkdir: manualEntry.workdir,
+						serverRoot: n.root,
+					})
+				: null;
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
@@ -591,6 +606,7 @@
 			rename: path !== null ? () => dirRename.start(key, shortLabel(n, path)) : undefined,
 			copyPath: path === null ? undefined : () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
 			joinProject: path !== null ? () => pickProject(n.server.id, path) : undefined,
+			setProjectWorkdir: path !== null && manualId && manualHome !== path ? () => setManualProjectWorkdir(n.server.id, manualId, path) : undefined,
 			leaveProject: proj
 				? () => {
 						const live = nodes.find((item) => item.server.id === n.server.id);
@@ -658,7 +674,7 @@
 		};
 	}
 	/** Right click / long press on a project header. */
-	function projectMenuAt(pt: Point, n: Node, root: string, key: string, workdir: string) {
+	function projectMenuAt(pt: Point, n: Node, root: string, key: string, workdir: string, home: string) {
 		const id = newKey(key);
 		const manual = isManualRoot(root);
 		const block = n.blocks.find((b) => b.kind === "project" && b.root === root);
@@ -666,16 +682,19 @@
 		const keys = block?.kind === "project" ? block.dirs.filter((d) => d.tabs.length).map((d) => dirKey(n.server.id, d.path)) : [];
 		const anyFolded = keys.some((k) => isDirFolded(k, true));
 		const anyOpen = keys.some((k) => !isDirFolded(k, true));
+		const copyTarget = manual ? (home && home !== "." ? home : null) : root;
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
 			toggle: () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
+			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,
+			workdirHint: manual && home && home !== "." ? pretty(n, home) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(n.server.id, dissolveProject(app.sidebar.overrides(n.server.id), root.slice("manual:".length))) : undefined,
 			// the header itself folds the whole project: the per-folder entries only mean something while it is open
 			openAll: !isFolded(key) && anyFolded ? () => app.sidebar.setProjectDirsFolded(keys, false) : undefined,
 			foldAll: !isFolded(key) && anyOpen ? () => app.sidebar.setProjectDirsFolded(keys, true) : undefined,
-			copyPath: manual ? undefined : () => void copyText(root).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
+			copyPath: copyTarget ? () => void copyText(copyTarget).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")) : undefined,
 		});
 		trackAnchor(null);
 		rowMenu?.openAt(pt, id, items);

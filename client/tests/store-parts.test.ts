@@ -179,6 +179,20 @@ describe("sidebar shared part", () => {
 		sb.setOverrides("s1", { projects: [{ id: "p", name: "회사", dirs: ["/a", "/b"] }], ungrouped: ["/c"] });
 		expect(sb.shared("s1")?.projects).toEqual([{ id: "p", name: "회사", dirs: ["/a", "/b"] }]);
 		expect(sb.shared("s1")?.ungrouped).toEqual(["/c"]);
+		// setProjectWorkdir updates, syncs, skips no-ops, and clears on null/blank
+		const beforeWd = edits.length;
+		sb.setProjectWorkdir("s1", "p", "/b");
+		expect(edits.length).toBe(beforeWd + 1);
+		expect(sb.shared("s1")?.projects).toEqual([{ id: "p", name: "회사", dirs: ["/a", "/b"], workdir: "/b" }]);
+		sb.setProjectWorkdir("s1", "p", "  /b  ");
+		expect(edits.length).toBe(beforeWd + 1); // no-op does not trigger onEdit
+		sb.setProjectWorkdir("s1", "missing", "/c");
+		expect(edits.length).toBe(beforeWd + 1);
+		sb.setProjectWorkdir("s1", "p", null);
+		expect(edits.length).toBe(beforeWd + 2);
+		expect(sb.shared("s1")?.projects).toEqual([{ id: "p", name: "회사", dirs: ["/a", "/b"] }]);
+		sb.applyShared("s1", { projects: [{ id: "p", name: "회사", dirs: ["/a", "/b"], workdir: " /mono " }] });
+		expect(sb.overrides("s1").projects).toEqual([{ id: "p", name: "회사", dirs: ["/a", "/b"], workdir: "/mono" }]);
 		sb.applyShared("s1", { projects: [{ id: "q", name: "x", dirs: [] }, { id: 1 }], ungrouped: "x" });
 		expect(sb.overrides("s1")).toEqual({ projects: [], ungrouped: [] });
 		sb.togglePinned("s2", "/z");
