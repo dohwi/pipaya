@@ -76,6 +76,7 @@ describe("compaction model setting", () => {
 		const r = (await api("GET", "/compaction")).json;
 		expect(r.settings).toEqual(defaultExpected);
 		expect(r.defaults).toEqual(defaultExpected);
+		expect(r.renderedPrompt.defaultBody).toContain("compress the earlier part of a coding-agent conversation");
 	});
 
 	test("threshold percent is saved, kept when omitted, and range-checked", async () => {

@@ -10,7 +10,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { modelSetting } from "../../lib/model-setting.svelte";
 	import ModelField from "./ModelField.svelte";
-	import type { CompactionPrompt, CompactionPromptStyle, CompactionSettings, ModelInfo, ProviderInfo } from "../../lib/types";
+	import type { CompactionPrompt, CompactionPromptStyle, CompactionSettings, CompactionSettingsInfo, ModelInfo, ProviderInfo } from "../../lib/types";
 
 	const FALLBACK_PROMPT: CompactionPrompt = { style: "default", instructions: "", override: null };
 	const DEFAULT_KEEP_RECENT = 20_000;
@@ -23,7 +23,7 @@
 	let { serverId, models, providers }: { serverId: string; models: ModelInfo[]; providers: ProviderInfo[] } = $props();
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
-	const setting = modelSetting<CompactionSettings>(
+	const setting = modelSetting<CompactionSettings, CompactionSettingsInfo>(
 		() => server, (a) => a.compactionSettings(), (a, next) => a.setCompactionSettings(next),
 		(error) => t("압축 설정을 저장하지 못했습니다: {error}", { error }),
 	);
@@ -41,6 +41,7 @@
 	const supportsTokens = $derived(settings?.keepRecentTokens !== undefined && settings?.summaryMaxTokens !== undefined);
 	const prompt = $derived<CompactionPrompt>(settings?.prompt ?? FALLBACK_PROMPT);
 	const defPrompt = $derived<CompactionPrompt>(def?.prompt ?? FALLBACK_PROMPT);
+	const renderedDefault = $derived(setting.snapshot?.renderedPrompt?.defaultBody ?? "");
 	const defKeepRecent = $derived(def?.keepRecentTokens ?? DEFAULT_KEEP_RECENT);
 	const defSummaryMax = $derived(def?.summaryMaxTokens ?? DEFAULT_SUMMARY_MAX);
 	const keepRecent = $derived(settings?.keepRecentTokens ?? defKeepRecent);
@@ -55,15 +56,25 @@
 	let overDraft = $state("");
 	let synced = { inst: "", over: "" };
 
+	const resolveOverride = (draft: string, defaultBody: string): string | null => {
+		const trimmed = draft.trim();
+		if (!trimmed) return null;
+		if (defaultBody && trimmed === defaultBody.trim()) return null;
+		return trimmed;
+	};
+
 	$effect(() => {
-		const next = { inst: prompt.instructions, over: prompt.override ?? "" };
+		const next = { inst: prompt.instructions, over: prompt.override ?? renderedDefault };
 		if (instDraft === synced.inst) instDraft = next.inst;
 		if (overDraft === synced.over) overDraft = next.over;
 		synced = next;
 	});
 
+	const resolvedOver = $derived(resolveOverride(overDraft, renderedDefault));
+	const overrideActive = $derived(prompt.override !== null);
+	const overrideEdited = $derived(overrideActive || resolvedOver !== null);
 	const promptDirty = $derived(
-		instDraft.trim() !== prompt.instructions || (overDraft.trim() || null) !== prompt.override,
+		instDraft.trim() !== prompt.instructions || resolvedOver !== prompt.override,
 	);
 
 	const saveCompaction = (patch: Partial<CompactionSettings>) => {
@@ -76,14 +87,23 @@
 			prompt: {
 				...prompt,
 				instructions: instDraft.trim(),
-				override: overDraft.trim() || null,
+				override: resolvedOver,
 			},
 		});
 	};
 
+	const resetOverride = () => {
+		overDraft = renderedDefault;
+		synced = { ...synced, over: renderedDefault };
+		if (prompt.override !== null) {
+			saveCompaction({ prompt: { ...prompt, override: null } });
+		}
+	};
+
 	const resetAdvanced = () => {
 		instDraft = defPrompt.instructions;
-		overDraft = defPrompt.override ?? "";
+		overDraft = renderedDefault;
+		synced = { inst: defPrompt.instructions, over: renderedDefault };
 		saveCompaction({
 			...(supportsTokens
 				? {
@@ -153,7 +173,7 @@
 				{/snippet}
 				<div class="adv-body">
 					{#if supportsPrompt}
-						<SettingRow label={t("요약 스타일")} hint={t("압축 요약이 중점적으로 보존할 정보")}>
+						<SettingRow label={t("요약 스타일")} hint={overrideActive ? t("전체 요약 프롬프트를 직접 편집 중이어서 스타일과 추가 지침은 적용되지 않습니다") : t("압축 요약이 중점적으로 보존할 정보")} dim={overrideActive}>
 							<Segmented
 								size="sm"
 								full={false}
@@ -161,20 +181,20 @@
 								value={prompt.style}
 								onchange={(id) => saveCompaction({ prompt: { ...prompt, style: id as CompactionPromptStyle } })}
 								options={[
-									{ id: "default", label: t("기본"), disabled: setting.busy },
-									{ id: "concise", label: t("간결"), disabled: setting.busy },
-									{ id: "code", label: t("코드 중심"), disabled: setting.busy },
+									{ id: "default", label: t("기본"), disabled: setting.busy || overrideActive },
+									{ id: "concise", label: t("간결"), disabled: setting.busy || overrideActive },
+									{ id: "code", label: t("코드 중심"), disabled: setting.busy || overrideActive },
 								]}
 							/>
 						</SettingRow>
-						<label class="field-wrap">
+						<label class="field-wrap" class:dim={overrideActive}>
 							<span class="field-label">{t("추가 요약 지침")}</span>
 							<textarea
 								class="field area"
 								rows="2"
 								maxlength={1000}
 								placeholder={t("예: 결정된 API 스펙과 실패한 시도를 반드시 기록")}
-								disabled={setting.busy}
+								disabled={setting.busy || overrideActive}
 								bind:value={instDraft}
 							></textarea>
 						</label>
@@ -219,16 +239,27 @@
 						<Accordion variant="text">
 							{#snippet head()}
 								<span>{t("고급: 전체 요약 프롬프트 직접 편집")}</span>
+								{#if overrideActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 							{/snippet}
 							<div class="over-body">
 								<p class="hint note">
-									{t("비워 두면 기본 프롬프트와 위 요약 스타일·추가 지침을 사용합니다.")}
+									{renderedDefault
+										? t("현재 적용 중인 기본 요약 프롬프트가 미리 채워져 있습니다. 수정하지 않으면 위의 스타일·추가 지침이 계속 적용되고, 기본 프롬프트가 업데이트되면 함께 반영됩니다.")
+										: t("비워 두면 기본 프롬프트와 위 요약 스타일·추가 지침을 사용합니다.")}
 								</p>
+								<div class="over-head">
+									<span class="field-label">{t("전체 요약 프롬프트")}</span>
+									{#if overrideEdited}
+										<Button variant="ghost" size="sm" disabled={setting.busy} onclick={resetOverride}>
+											{t("기본값 복원")}
+										</Button>
+									{/if}
+								</div>
 								<textarea
 									class="field area"
-									rows="4"
-									maxlength={4000}
-									placeholder={t("비워 두면 기본 프롬프트 사용")}
+									rows="6"
+									maxlength={8000}
+									placeholder={renderedDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
 									aria-label={t("전체 요약 프롬프트")}
 									disabled={setting.busy}
 									bind:value={overDraft}
@@ -285,15 +316,29 @@
 		flex-direction: column;
 		gap: 4px;
 	}
+	.field-wrap.dim {
+		opacity: 0.55;
+	}
+	.over-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		min-height: 28px;
+	}
 	.field-label {
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-dim);
 	}
 	.area {
+		height: auto;
 		min-height: 64px;
+		padding: 8px 12px;
 		resize: vertical;
 		font-family: var(--mono);
 		font-size: var(--fs-xs);
+		line-height: 20px;
 	}
 	.adv-actions {
 		display: flex;

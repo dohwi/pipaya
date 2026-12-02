@@ -45,7 +45,19 @@ export interface CompactionSettings {
 	/** Summary prompt style, extra instructions, and optional full override (absent on older servers) */
 	prompt?: CompactionPrompt;
 }
-export interface CompactionSettingsInfo { settings: CompactionSettings; defaults: CompactionSettings }
+export interface RenderedCompactionPrompt {
+	defaultBody: string;
+}
+export interface CompactionSettingsInfo {
+	settings: CompactionSettings;
+	defaults: CompactionSettings;
+	renderedPrompt?: RenderedCompactionPrompt;
+}
+export interface SystemPromptInfo {
+	saved: string | null;
+	effective: string;
+	fallback: string;
+}
 export interface RetentionSettings {
 	/** Delete sessions not used for `days` days */
 	enabled: boolean;
@@ -105,7 +117,21 @@ export interface SystemModelSettings {
 	/** Per-task prompt styles, custom instructions, and overrides (may be absent on older servers) */
 	prompts?: SystemModelPrompts;
 }
-export interface SystemModelSettingsInfo { settings: SystemModelSettings; defaults: SystemModelSettings }
+export interface RenderedPrompt {
+	defaultBody: string;
+	lockedFooter: string;
+}
+export interface SystemModelRenderedPrompts {
+	describe: RenderedPrompt;
+	refresh: RenderedPrompt;
+	groupName: RenderedPrompt;
+	followUpSuggestions: RenderedPrompt;
+}
+export interface SystemModelSettingsInfo {
+	settings: SystemModelSettings;
+	defaults: SystemModelSettings;
+	renderedPrompts?: SystemModelRenderedPrompts;
+}
 export interface FallbackModelSettings {
 	/** Automatic fallback model used after repeated zero-output upstream failures; null = off */
 	model: ModelChoice | null;

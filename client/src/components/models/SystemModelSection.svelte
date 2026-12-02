@@ -20,6 +20,7 @@
 		SessionTitleStyle,
 		SystemModelPrompts,
 		SystemModelSettings,
+		SystemModelSettingsInfo,
 		SystemModelTasks,
 	} from "../../lib/types";
 
@@ -51,12 +52,21 @@
 	let { serverId, models, providers }: { serverId: string; models: ModelInfo[]; providers: ProviderInfo[] } = $props();
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
-	const setting = modelSetting<SystemModelSettings>(
+	const setting = modelSetting<SystemModelSettings, SystemModelSettingsInfo>(
 		() => server, (a) => a.systemModelSettings(), (a, next) => a.setSystemModelSettings(next),
 		(error) => t("시스템 모델을 저장하지 못했습니다: {error}", { error }),
 	);
 	const settings = $derived(setting.settings);
 	const def = $derived(setting.defaults);
+	const rendered = $derived(setting.snapshot?.renderedPrompts);
+	const describeDefault = $derived(rendered?.describe.defaultBody ?? "");
+	const describeLocked = $derived(rendered?.describe.lockedFooter ?? "");
+	const refreshDefault = $derived(rendered?.refresh.defaultBody ?? "");
+	const refreshLocked = $derived(rendered?.refresh.lockedFooter ?? "");
+	const groupDefault = $derived(rendered?.groupName.defaultBody ?? "");
+	const groupLocked = $derived(rendered?.groupName.lockedFooter ?? "");
+	const followUpDefault = $derived(rendered?.followUpSuggestions.defaultBody ?? "");
+	const followUpLocked = $derived(rendered?.followUpSuggestions.lockedFooter ?? "");
 	const supportsTasks = $derived(settings?.tasks !== undefined);
 	const supportsFollowUp = $derived(settings?.tasks !== undefined && "followUpSuggestions" in settings.tasks);
 	const supportsRefresh = $derived(settings?.refreshEvery !== undefined);
@@ -96,6 +106,13 @@
 		refreshOver: "",
 	};
 
+	const resolveOverride = (draft: string, defaultBody: string): string | null => {
+		const trimmed = draft.trim();
+		if (!trimmed) return null;
+		if (defaultBody && trimmed === defaultBody.trim()) return null;
+		return trimmed;
+	};
+
 	$effect(() => {
 		const next = {
 			titleInst: prompts.sessionTitle.instructions,
@@ -104,10 +121,10 @@
 			groupInst: prompts.groupName.instructions,
 			followUpInst: prompts.followUpSuggestions.instructions,
 			refreshInst: prompts.refresh.instructions,
-			describeOver: prompts.describe.override ?? "",
-			groupOver: prompts.groupName.override ?? "",
-			followUpOver: prompts.followUpSuggestions.override ?? "",
-			refreshOver: prompts.refresh.override ?? "",
+			describeOver: prompts.describe.override ?? describeDefault,
+			groupOver: prompts.groupName.override ?? groupDefault,
+			followUpOver: prompts.followUpSuggestions.override ?? followUpDefault,
+			refreshOver: prompts.refresh.override ?? refreshDefault,
 		};
 		if (titleInst === synced.titleInst) titleInst = next.titleInst;
 		if (purposeInst === synced.purposeInst) purposeInst = next.purposeInst;
@@ -123,7 +140,23 @@
 	});
 
 	const normStr = (s: string) => s.trim();
-	const normOver = (s: string) => s.trim() || null;
+
+	const resolvedDescribeOver = $derived(resolveOverride(describeOver, describeDefault));
+	const resolvedGroupOver = $derived(resolveOverride(groupOver, groupDefault));
+	const resolvedFollowUpOver = $derived(resolveOverride(followUpOver, followUpDefault));
+	const resolvedRefreshOver = $derived(resolveOverride(refreshOver, refreshDefault));
+
+	const describeOverActive = $derived(prompts.describe.override !== null);
+	const refreshOverActive = $derived(prompts.refresh.override !== null);
+	const groupOverActive = $derived(prompts.groupName.override !== null);
+	const followUpOverActive = $derived(prompts.followUpSuggestions.override !== null);
+	const anyOverActive = $derived(describeOverActive || refreshOverActive || groupOverActive || followUpOverActive);
+	const allOverActive = $derived(
+		describeOverActive &&
+			groupOverActive &&
+			(!supportsRefresh || refreshOverActive) &&
+			(!supportsFollowUp || followUpOverActive),
+	);
 
 	const textDirty = $derived(
 		normStr(titleInst) !== prompts.sessionTitle.instructions ||
@@ -132,10 +165,10 @@
 			normStr(groupInst) !== prompts.groupName.instructions ||
 			normStr(followUpInst) !== prompts.followUpSuggestions.instructions ||
 			normStr(refreshInst) !== prompts.refresh.instructions ||
-			normOver(describeOver) !== prompts.describe.override ||
-			normOver(groupOver) !== prompts.groupName.override ||
-			normOver(followUpOver) !== prompts.followUpSuggestions.override ||
-			normOver(refreshOver) !== prompts.refresh.override,
+			resolvedDescribeOver !== prompts.describe.override ||
+			resolvedGroupOver !== prompts.groupName.override ||
+			resolvedFollowUpOver !== prompts.followUpSuggestions.override ||
+			resolvedRefreshOver !== prompts.refresh.override,
 	);
 
 	const anyTask = $derived(
@@ -199,18 +232,40 @@
 	const saveTextDrafts = () => {
 		savePrompts({
 			...prompts,
-			describe: { override: normOver(describeOver) },
+			describe: { override: resolvedDescribeOver },
 			sessionTitle: { ...prompts.sessionTitle, instructions: normStr(titleInst) },
 			sessionPurpose: { ...prompts.sessionPurpose, instructions: normStr(purposeInst) },
 			sessionName: { ...prompts.sessionName, instructions: normStr(nameInst) },
-			groupName: { ...prompts.groupName, instructions: normStr(groupInst), override: normOver(groupOver) },
+			groupName: { ...prompts.groupName, instructions: normStr(groupInst), override: resolvedGroupOver },
 			followUpSuggestions: {
 				...prompts.followUpSuggestions,
 				instructions: normStr(followUpInst),
-				override: normOver(followUpOver),
+				override: resolvedFollowUpOver,
 			},
-			refresh: { instructions: normStr(refreshInst), override: normOver(refreshOver) },
+			refresh: { instructions: normStr(refreshInst), override: resolvedRefreshOver },
 		});
+	};
+
+	const resetTaskOverride = (task: "describe" | "refresh" | "groupName" | "followUpSuggestions") => {
+		if (task === "describe") {
+			describeOver = describeDefault;
+			synced = { ...synced, describeOver: describeDefault };
+			if (prompts.describe.override !== null) savePrompts({ ...prompts, describe: { override: null } });
+		} else if (task === "refresh") {
+			refreshOver = refreshDefault;
+			synced = { ...synced, refreshOver: refreshDefault };
+			if (prompts.refresh.override !== null) savePrompts({ ...prompts, refresh: { ...prompts.refresh, override: null } });
+		} else if (task === "groupName") {
+			groupOver = groupDefault;
+			synced = { ...synced, groupOver: groupDefault };
+			if (prompts.groupName.override !== null) savePrompts({ ...prompts, groupName: { ...prompts.groupName, override: null } });
+		} else {
+			followUpOver = followUpDefault;
+			synced = { ...synced, followUpOver: followUpDefault };
+			if (prompts.followUpSuggestions.override !== null) {
+				savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, override: null } });
+			}
+		}
 	};
 
 	const resetAllPrompts = () => {
@@ -220,10 +275,22 @@
 		groupInst = defPrompts.groupName.instructions;
 		followUpInst = defPrompts.followUpSuggestions.instructions;
 		refreshInst = defPrompts.refresh.instructions;
-		describeOver = defPrompts.describe.override ?? "";
-		groupOver = defPrompts.groupName.override ?? "";
-		followUpOver = defPrompts.followUpSuggestions.override ?? "";
-		refreshOver = defPrompts.refresh.override ?? "";
+		describeOver = describeDefault;
+		groupOver = groupDefault;
+		followUpOver = followUpDefault;
+		refreshOver = refreshDefault;
+		synced = {
+			titleInst,
+			purposeInst,
+			nameInst,
+			groupInst,
+			followUpInst,
+			refreshInst,
+			describeOver,
+			groupOver,
+			followUpOver,
+			refreshOver,
+		};
 		savePrompts(defPrompts);
 	};
 </script>
@@ -311,7 +378,11 @@
 						{t("각 작업의 스타일과 추가 지침을 조정합니다. JSON 출력 형식은 자동으로 유지되므로 안전하게 커스터마이징할 수 있습니다.")}
 					</p>
 
-					<SettingRow label={t("생성 언어")} hint={t("시스템 모델이 생성하는 제목·역할·추천 질문의 기본 언어")}>
+					<SettingRow
+						label={t("생성 언어")}
+						hint={allOverActive ? t("모든 작업의 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("시스템 모델이 생성하는 제목·역할·추천 질문의 기본 언어")}
+						dim={allOverActive}
+					>
 						<Segmented
 							size="sm"
 							full={false}
@@ -319,15 +390,19 @@
 							value={prompts.language}
 							onchange={(id) => savePrompts({ ...prompts, language: id as PromptLanguage })}
 							options={[
-								{ id: "auto", label: t("자동"), disabled: setting.busy },
-								{ id: "ko", label: "한국어", disabled: setting.busy }, // i18n-ok: language autonym
-								{ id: "en", label: "English", disabled: setting.busy },
+								{ id: "auto", label: t("자동"), disabled: setting.busy || allOverActive },
+								{ id: "ko", label: "한국어", disabled: setting.busy || allOverActive }, // i18n-ok: language autonym
+								{ id: "en", label: "English", disabled: setting.busy || allOverActive },
 							]}
 						/>
 					</SettingRow>
 
-					<div class="prompt-card">
-						<SettingRow label={t("대화 제목")} hint={t("제목 스타일과 추가 지침")}>
+					<div class="prompt-card" class:dim={describeOverActive}>
+						<SettingRow
+							label={t("대화 제목")}
+							hint={describeOverActive ? t("세션 라벨링 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("제목 스타일과 추가 지침")}
+							dim={describeOverActive}
+						>
 							<Segmented
 								size="sm"
 								full={false}
@@ -335,9 +410,9 @@
 								value={prompts.sessionTitle.style}
 								onchange={(id) => savePrompts({ ...prompts, sessionTitle: { ...prompts.sessionTitle, style: id as SessionTitleStyle } })}
 								options={[
-									{ id: "default", label: t("기본"), disabled: setting.busy },
-									{ id: "concise", label: t("간결"), disabled: setting.busy },
-									{ id: "tagged", label: t("태그형"), disabled: setting.busy },
+									{ id: "default", label: t("기본"), disabled: setting.busy || describeOverActive },
+									{ id: "concise", label: t("간결"), disabled: setting.busy || describeOverActive },
+									{ id: "tagged", label: t("태그형"), disabled: setting.busy || describeOverActive },
 								]}
 							/>
 						</SettingRow>
@@ -347,13 +422,17 @@
 							maxlength={500}
 							placeholder={t("추가 지침 (예: 핵심 모듈명을 포함)")}
 							aria-label={t("대화 제목 추가 지침")}
-							disabled={setting.busy}
+							disabled={setting.busy || describeOverActive}
 							bind:value={titleInst}
 						/>
 					</div>
 
-					<div class="prompt-card">
-						<SettingRow label={t("대화 역할")} hint={t("역할 요약 스타일과 추가 지침")}>
+					<div class="prompt-card" class:dim={describeOverActive}>
+						<SettingRow
+							label={t("대화 역할")}
+							hint={describeOverActive ? t("세션 라벨링 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("역할 요약 스타일과 추가 지침")}
+							dim={describeOverActive}
+						>
 							<Segmented
 								size="sm"
 								full={false}
@@ -361,9 +440,9 @@
 								value={prompts.sessionPurpose.style}
 								onchange={(id) => savePrompts({ ...prompts, sessionPurpose: { ...prompts.sessionPurpose, style: id as SessionPurposeStyle } })}
 								options={[
-									{ id: "default", label: t("기본"), disabled: setting.busy },
-									{ id: "concise", label: t("간결"), disabled: setting.busy },
-									{ id: "detailed", label: t("상세"), disabled: setting.busy },
+									{ id: "default", label: t("기본"), disabled: setting.busy || describeOverActive },
+									{ id: "concise", label: t("간결"), disabled: setting.busy || describeOverActive },
+									{ id: "detailed", label: t("상세"), disabled: setting.busy || describeOverActive },
 								]}
 							/>
 						</SettingRow>
@@ -373,13 +452,17 @@
 							maxlength={500}
 							placeholder={t("추가 지침 (예: 작업 대상과 완료 기준 위주로)")}
 							aria-label={t("대화 역할 추가 지침")}
-							disabled={setting.busy}
+							disabled={setting.busy || describeOverActive}
 							bind:value={purposeInst}
 						/>
 					</div>
 
-					<div class="prompt-card">
-						<SettingRow label={t("대화 @이름")} hint={t("@핸들 스타일과 추가 지침")}>
+					<div class="prompt-card" class:dim={describeOverActive}>
+						<SettingRow
+							label={t("대화 @이름")}
+							hint={describeOverActive ? t("세션 라벨링 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("@핸들 스타일과 추가 지침")}
+							dim={describeOverActive}
+						>
 							<Segmented
 								size="sm"
 								full={false}
@@ -387,9 +470,9 @@
 								value={prompts.sessionName.style}
 								onchange={(id) => savePrompts({ ...prompts, sessionName: { ...prompts.sessionName, style: id as SessionNameStyle } })}
 								options={[
-									{ id: "default", label: t("기본"), disabled: setting.busy },
-									{ id: "ascii", label: t("영문 소문자"), disabled: setting.busy },
-									{ id: "native", label: t("원어"), disabled: setting.busy },
+									{ id: "default", label: t("기본"), disabled: setting.busy || describeOverActive },
+									{ id: "ascii", label: t("영문 소문자"), disabled: setting.busy || describeOverActive },
+									{ id: "native", label: t("원어"), disabled: setting.busy || describeOverActive },
 								]}
 							/>
 						</SettingRow>
@@ -399,13 +482,17 @@
 							maxlength={500}
 							placeholder={t("추가 지침 (예: 기능명 위주 1단어)")}
 							aria-label={t("대화 @이름 추가 지침")}
-							disabled={setting.busy}
+							disabled={setting.busy || describeOverActive}
 							bind:value={nameInst}
 						/>
 					</div>
 
-					<div class="prompt-card">
-						<SettingRow label={t("그룹 이름")} hint={t("그룹 이름 스타일과 추가 지침")}>
+					<div class="prompt-card" class:dim={groupOverActive}>
+						<SettingRow
+							label={t("그룹 이름")}
+							hint={groupOverActive ? t("그룹 이름 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("그룹 이름 스타일과 추가 지침")}
+							dim={groupOverActive}
+						>
 							<Segmented
 								size="sm"
 								full={false}
@@ -413,9 +500,9 @@
 								value={prompts.groupName.style}
 								onchange={(id) => savePrompts({ ...prompts, groupName: { ...prompts.groupName, style: id as GroupNameStyle } })}
 								options={[
-									{ id: "default", label: t("기본"), disabled: setting.busy },
-									{ id: "project", label: t("프로젝트 중심"), disabled: setting.busy },
-									{ id: "concise", label: t("간결"), disabled: setting.busy },
+									{ id: "default", label: t("기본"), disabled: setting.busy || groupOverActive },
+									{ id: "project", label: t("프로젝트 중심"), disabled: setting.busy || groupOverActive },
+									{ id: "concise", label: t("간결"), disabled: setting.busy || groupOverActive },
 								]}
 							/>
 						</SettingRow>
@@ -425,14 +512,18 @@
 							maxlength={500}
 							placeholder={t("추가 지침 (예: 저장소 이름 포함)")}
 							aria-label={t("그룹 이름 추가 지침")}
-							disabled={setting.busy}
+							disabled={setting.busy || groupOverActive}
 							bind:value={groupInst}
 						/>
 					</div>
 
 					{#if supportsFollowUp}
-						<div class="prompt-card">
-							<SettingRow label={t("다음 질문 추천")} hint={t("추천 성향, 개수 및 추가 지침")}>
+						<div class="prompt-card" class:dim={followUpOverActive}>
+							<SettingRow
+								label={t("다음 질문 추천")}
+								hint={followUpOverActive ? t("다음 질문 추천 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("추천 성향, 개수 및 추가 지침")}
+								dim={followUpOverActive}
+							>
 								<Segmented
 									size="sm"
 									full={false}
@@ -440,20 +531,20 @@
 									value={prompts.followUpSuggestions.style}
 									onchange={(id) => savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, style: id as FollowUpStyle } })}
 									options={[
-										{ id: "default", label: t("기본"), disabled: setting.busy },
-										{ id: "verify", label: t("검증·테스트"), disabled: setting.busy },
-										{ id: "next", label: t("다음 단계"), disabled: setting.busy },
+										{ id: "default", label: t("기본"), disabled: setting.busy || followUpOverActive },
+										{ id: "verify", label: t("검증·테스트"), disabled: setting.busy || followUpOverActive },
+										{ id: "next", label: t("다음 단계"), disabled: setting.busy || followUpOverActive },
 									]}
 								/>
 							</SettingRow>
-							<SettingRow label={t("추천 개수")} hint={t("답변 아래에 표시할 최대 후속 질문 수")}>
+							<SettingRow label={t("추천 개수")} hint={t("답변 아래에 표시할 최대 후속 질문 수")} dim={followUpOverActive}>
 								<Segmented
 									size="sm"
 									full={false}
 									label={t("추천 개수")}
 									value={String(prompts.followUpSuggestions.count)}
 									onchange={(id) => savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, count: Number(id) } })}
-									options={FOLLOW_UP_COUNTS.map((n) => ({ id: String(n), label: String(n), disabled: setting.busy }))}
+									options={FOLLOW_UP_COUNTS.map((n) => ({ id: String(n), label: String(n), disabled: setting.busy || followUpOverActive }))}
 								/>
 							</SettingRow>
 							<input
@@ -462,22 +553,25 @@
 								maxlength={500}
 								placeholder={t("추가 지침 (예: 코드 리뷰나 엣지케이스 질문 위주로)")}
 								aria-label={t("다음 질문 추천 추가 지침")}
-								disabled={setting.busy}
+								disabled={setting.busy || followUpOverActive}
 								bind:value={followUpInst}
 							/>
 						</div>
 					{/if}
 
 					{#if supportsRefresh}
-						<div class="prompt-card">
+						<div class="prompt-card" class:dim={refreshOverActive}>
 							<div class="card-title">{t("중간 자동 갱신 지침")}</div>
+							{#if refreshOverActive}
+								<p class="hint note">{t("중간 자동 갱신 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다")}</p>
+							{/if}
 							<input
 								class="field"
 								type="text"
 								maxlength={500}
 								placeholder={t("추가 지침 (예: 작업 주제가 크게 바뀐 경우에만 갱신)")}
 								aria-label={t("중간 자동 갱신 추가 지침")}
-								disabled={setting.busy}
+								disabled={setting.busy || refreshOverActive}
 								bind:value={refreshInst}
 							/>
 						</div>
@@ -486,58 +580,129 @@
 					<Accordion variant="text">
 						{#snippet head()}
 							<span>{t("고급: 전체 시스템 프롬프트 직접 편집")}</span>
+							{#if anyOverActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 						{/snippet}
 						<div class="overrides-body">
 							<p class="hint note">
-								{t("비워 두면 기본 프롬프트와 위 스타일·추가 지침을 사용합니다. 값을 입력하면 해당 작업의 시스템 프롬프트 전체를 대체합니다 (JSON 출력 작업은 형식을 유지해야 합니다).")}
+								{rendered
+									? t("현재 적용 중인 기본 프롬프트가 미리 채워져 있습니다. 수정하지 않으면 위의 스타일·추가 지침이 계속 적용되고, 기본 프롬프트가 업데이트되면 함께 반영됩니다. 출력 형식과 보안 규칙은 아래 고정 영역에 자동으로 추가됩니다.")
+									: t("비워 두면 기본 프롬프트와 위 스타일·추가 지침을 사용합니다. 값을 입력하면 해당 작업의 시스템 프롬프트 전체를 대체합니다 (JSON 출력 작업은 형식을 유지해야 합니다).")}
 							</p>
-							<label class="over-field">
-								<span class="over-label">{t("세션 라벨링 (제목·역할·@이름)")}</span>
+							<div class="over-field">
+								<div class="over-head">
+									<span class="over-label">
+										{t("세션 라벨링 (제목·역할·@이름)")}
+										{#if describeOverActive || resolvedDescribeOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+									</span>
+									{#if describeOverActive || resolvedDescribeOver !== null}
+										<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("describe")}>
+											{t("기본값 복원")}
+										</Button>
+									{/if}
+								</div>
 								<textarea
 									class="field area"
-									rows="3"
-									maxlength={4000}
-									placeholder={t("비워 두면 기본 프롬프트 사용")}
+									rows="5"
+									maxlength={8000}
+									placeholder={describeDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
+									aria-label={t("세션 라벨링 (제목·역할·@이름)")}
 									disabled={setting.busy}
 									bind:value={describeOver}
 								></textarea>
-							</label>
+								{#if describeLocked}
+									<div class="locked-box">
+										<div class="locked-label">{t("자동 추가됨 (출력 형식·보안, 읽기 전용)")}</div>
+										<pre class="locked-pre">{describeLocked}</pre>
+									</div>
+								{/if}
+							</div>
 							{#if supportsRefresh}
-								<label class="over-field">
-									<span class="over-label">{t("중간 자동 갱신")}</span>
+								<div class="over-field">
+									<div class="over-head">
+										<span class="over-label">
+											{t("중간 자동 갱신")}
+											{#if refreshOverActive || resolvedRefreshOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+										</span>
+										{#if refreshOverActive || resolvedRefreshOver !== null}
+											<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("refresh")}>
+												{t("기본값 복원")}
+											</Button>
+										{/if}
+									</div>
 									<textarea
 										class="field area"
-										rows="3"
-										maxlength={4000}
-										placeholder={t("비워 두면 기본 프롬프트 사용")}
+										rows="5"
+										maxlength={8000}
+										placeholder={refreshDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
+										aria-label={t("중간 자동 갱신")}
 										disabled={setting.busy}
 										bind:value={refreshOver}
 									></textarea>
-								</label>
+									{#if refreshLocked}
+										<div class="locked-box">
+											<div class="locked-label">{t("자동 추가됨 (출력 형식·보안, 읽기 전용)")}</div>
+											<pre class="locked-pre">{refreshLocked}</pre>
+										</div>
+									{/if}
+								</div>
 							{/if}
-							<label class="over-field">
-								<span class="over-label">{t("그룹 이름")}</span>
+							<div class="over-field">
+								<div class="over-head">
+									<span class="over-label">
+										{t("그룹 이름")}
+										{#if groupOverActive || resolvedGroupOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+									</span>
+									{#if groupOverActive || resolvedGroupOver !== null}
+										<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("groupName")}>
+											{t("기본값 복원")}
+										</Button>
+									{/if}
+								</div>
 								<textarea
 									class="field area"
-									rows="2"
-									maxlength={4000}
-									placeholder={t("비워 두면 기본 프롬프트 사용")}
+									rows="4"
+									maxlength={8000}
+									placeholder={groupDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
+									aria-label={t("그룹 이름")}
 									disabled={setting.busy}
 									bind:value={groupOver}
 								></textarea>
-							</label>
+								{#if groupLocked}
+									<div class="locked-box">
+										<div class="locked-label">{t("자동 추가됨 (출력 형식·보안, 읽기 전용)")}</div>
+										<pre class="locked-pre">{groupLocked}</pre>
+									</div>
+								{/if}
+							</div>
 							{#if supportsFollowUp}
-								<label class="over-field">
-									<span class="over-label">{t("다음 질문 추천")}</span>
+								<div class="over-field">
+									<div class="over-head">
+										<span class="over-label">
+											{t("다음 질문 추천")}
+											{#if followUpOverActive || resolvedFollowUpOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+										</span>
+										{#if followUpOverActive || resolvedFollowUpOver !== null}
+											<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("followUpSuggestions")}>
+												{t("기본값 복원")}
+											</Button>
+										{/if}
+									</div>
 									<textarea
 										class="field area"
-										rows="3"
-										maxlength={4000}
-										placeholder={t("비워 두면 기본 프롬프트 사용")}
+										rows="5"
+										maxlength={8000}
+										placeholder={followUpDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
+										aria-label={t("다음 질문 추천")}
 										disabled={setting.busy}
 										bind:value={followUpOver}
 									></textarea>
-								</label>
+									{#if followUpLocked}
+										<div class="locked-box">
+											<div class="locked-label">{t("자동 추가됨 (출력 형식·보안, 읽기 전용)")}</div>
+											<pre class="locked-pre">{followUpLocked}</pre>
+										</div>
+									{/if}
+								</div>
 							{/if}
 						</div>
 					</Accordion>
@@ -592,8 +757,12 @@
 		border-radius: var(--radius-sm);
 		background: var(--item-bg, var(--bg));
 	}
+	.prompt-card.dim {
+		opacity: 0.6;
+	}
 	.card-title {
 		font-size: var(--fs-sm);
+		line-height: 20px;
 		font-weight: 500;
 		color: var(--text);
 	}
@@ -607,15 +776,53 @@
 		flex-direction: column;
 		gap: 4px;
 	}
+	.over-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		min-height: 28px;
+	}
 	.over-label {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-dim);
 	}
 	.area {
-		min-height: 64px;
+		height: auto;
+		min-height: 96px;
+		padding: 8px 12px;
 		resize: vertical;
 		font-family: var(--mono);
 		font-size: var(--fs-xs);
+		line-height: 20px;
+	}
+	.locked-box {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 8px 12px;
+		border: 1px dashed var(--border-strong);
+		border-radius: var(--radius-sm);
+		background: var(--bg-code);
+	}
+	.locked-label {
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-dim);
+		font-weight: 500;
+	}
+	.locked-pre {
+		margin: 0;
+		font-family: var(--mono);
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-dim);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 	.prompt-actions {
 		display: flex;

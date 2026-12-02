@@ -28,7 +28,7 @@ export const MAX_KEEP_RECENT_TOKENS = 100_000;
 export const MIN_SUMMARY_MAX_TOKENS = 1_024;
 export const MAX_SUMMARY_MAX_TOKENS = 16_384;
 export const COMPACTION_INSTRUCTIONS_MAX = 1_000;
-export const COMPACTION_OVERRIDE_MAX = 4_000;
+export const COMPACTION_OVERRIDE_MAX = 8_000;
 
 export const CompactionPromptStyleSchema = Type.Union([Type.Literal("default"), Type.Literal("concise"), Type.Literal("code")]);
 export type CompactionPromptStyle = Static<typeof CompactionPromptStyleSchema>;
@@ -69,7 +69,15 @@ export const CompactionSettingsBody = Type.Object(
 	{ additionalProperties: false },
 );
 export type CompactionSettingsInput = Static<typeof CompactionSettingsBody>;
-export const CompactionSettingsResult = Type.Object({ settings: CompactionSettingsSchema, defaults: CompactionSettingsSchema });
+export const RenderedCompactionPromptSchema = Type.Object({
+	defaultBody: Type.String({ description: "Default editable summary system prompt rendered from current style and extra instructions" }),
+});
+export type RenderedCompactionPrompt = Static<typeof RenderedCompactionPromptSchema>;
+export const CompactionSettingsResult = Type.Object({
+	settings: CompactionSettingsSchema,
+	defaults: CompactionSettingsSchema,
+	renderedPrompt: RenderedCompactionPromptSchema,
+});
 export const DEFAULT_COMPACTION_SETTINGS = (): CompactionSettingsValue => ({
 	auto: true,
 	model: null,
@@ -274,14 +282,22 @@ const COMPACTION_STYLE_ADDONS: Record<CompactionPromptStyle, string> = {
 	code: "Prioritize technical fidelity: preserve exact file paths, symbol names, API/schema contracts, commands and test outcomes, and root causes of bugs or failed attempts.",
 };
 
-export function compactionSummarySystemPrompt(prompt?: CompactionPrompt): string {
+export function compactionPromptParts(prompt?: CompactionPrompt): { defaultBody: string; body: string } {
 	const p = prompt ?? DEFAULT_COMPACTION_PROMPT();
-	if (p.override) return p.override;
 	const parts = [SUMMARY_SYSTEM];
 	const addon = COMPACTION_STYLE_ADDONS[p.style];
 	if (addon) parts.push(addon);
 	if (p.instructions) parts.push(`Additional summary instructions:\n${p.instructions}`);
-	return parts.join("\n\n");
+	const defaultBody = parts.join("\n\n");
+	return { defaultBody, body: p.override ?? defaultBody };
+}
+
+export function renderCompactionPrompt(prompt?: CompactionPrompt): RenderedCompactionPrompt {
+	return { defaultBody: compactionPromptParts(prompt).defaultBody };
+}
+
+export function compactionSummarySystemPrompt(prompt?: CompactionPrompt): string {
+	return compactionPromptParts(prompt).body;
 }
 
 /** The fixed wording of the request the summarizer gets (the conversation itself is filled in). */

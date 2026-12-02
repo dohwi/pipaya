@@ -26,6 +26,7 @@ import {
 	parseFollowUpSuggestions,
 	parseGroupName,
 	parseRefreshDescription,
+	renderSystemModelPrompts,
 	sanitizeSessionName,
 	SystemModelSettings,
 	uniqueSessionName,
@@ -213,7 +214,23 @@ describe("system model", () => {
 			refreshEvery: DEFAULT_REFRESH_EVERY,
 			prompts: DEFAULT_SYSTEM_MODEL_PROMPTS(),
 		};
-		expect((await api("GET", "/system-model")).json).toEqual({ settings: expected, defaults: expected });
+		expect((await api("GET", "/system-model")).json).toEqual({
+			settings: expected,
+			defaults: expected,
+			renderedPrompts: renderSystemModelPrompts(expected.tasks, expected.prompts),
+		});
+		// Edge case: all describe/refresh toggles disabled still yields non-empty renderedPrompts with fallback fields
+		const allOff = await api("PUT", "/system-model", {
+			model: null,
+			tasks: { sessionTitle: false, sessionPurpose: false, sessionName: false, groupName: false, followUpSuggestions: false },
+		});
+		expect(allOff.status).toBe(200);
+		expect(allOff.json.renderedPrompts.describe.defaultBody).toContain("- title:");
+		expect(allOff.json.renderedPrompts.describe.lockedFooter).toContain('"title": "..."');
+		expect(allOff.json.renderedPrompts.refresh.lockedFooter).toContain('"title": "..." | null');
+		expect(allOff.json.renderedPrompts.groupName.lockedFooter).toBe("");
+		expect(allOff.json.renderedPrompts.followUpSuggestions.lockedFooter).toContain("untrusted conversation data");
+		await api("PUT", "/system-model", { model: null, tasks: DEFAULT_SYSTEM_MODEL_TASKS() });
 		expect((await api("PUT", "/system-model", { model: { provider: "echo", model: "nope" } })).status).toBe(400);
 		expect((await api("PUT", "/system-model", { model: null, refreshEvery: -1 })).status).toBe(400);
 		expect((await api("PUT", "/system-model", { model: null, refreshEvery: 101 })).status).toBe(400);

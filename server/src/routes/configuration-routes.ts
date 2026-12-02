@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, Selection, WorkdirBody, WorkdirInfo } from "../configuration.ts";
+import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
 import { IdParams, Ok, Tier, errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { EventBus } from "../events.ts";
@@ -199,6 +199,18 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 			const workdir = config.setWorkdir(req.body.path);
 			bus.publish(null, "configuration_updated", { scope: "workdir", ...workdir });
 			return workdir;
+		},
+	});
+	app.get("/configuration/system-prompt", {
+		schema: { response: { 200: SystemPromptInfo, ...errors(401) } },
+		handler: async () => config.systemPromptInfo(),
+	});
+	app.put("/configuration/system-prompt", {
+		schema: { body: SystemPromptBody, response: { 200: SystemPromptInfo, ...errors(400, 401) } },
+		handler: async (req) => {
+			const info = config.setSystemPrompt(req.body.prompt);
+			bus.publish(null, "configuration_updated", { scope: "system-prompt" });
+			return info;
 		},
 	});
 	app.put("/configuration/tools", {

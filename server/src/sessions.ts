@@ -154,6 +154,8 @@ export class SessionManager {
 		private shutdownStopMs = SHUTDOWN_STOP_MS,
 		/** Optional automatic fallback model used when the primary model repeatedly fails with zero output. */
 		private fallbackModel?: FallbackModelSettings,
+		/** Base system prompt for new sessions (falls back to built-in DEFAULT_SYSTEM_PROMPT). */
+		private defaultSystemPrompt: () => string = () => DEFAULT_SYSTEM_PROMPT,
 	) {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
@@ -448,7 +450,7 @@ export class SessionManager {
 			provider,
 			model,
 			thinkingLevel: input.thinkingLevel ?? this.defaultThinkingLevel(provider, model),
-			systemPrompt: input.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
+			systemPrompt: input.systemPrompt ?? this.defaultSystemPrompt(),
 			tools,
 			parentId,
 			closed: false,
@@ -530,7 +532,7 @@ export class SessionManager {
 	previewContext(cwdInput?: string): SessionContext {
 		const cwd = this.skills?.resolveCwd(cwdInput) ?? resolve(this.defaultWorkdir(), cwdInput?.trim() || ".");
 		const tools = this.ext?.defaultTools() ?? DEFAULT_TOOLS;
-		const base = previewContext({ cwd, tools, systemPrompt: DEFAULT_SYSTEM_PROMPT } as SessionRecord, this.skills?.active(cwd), undefined);
+		const base = previewContext({ cwd, tools, systemPrompt: this.defaultSystemPrompt() } as SessionRecord, this.skills?.active(cwd), undefined);
 		const skills = base.skills ?? [];
 		const envContext = buildEnvContext(cwd);
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
