@@ -257,7 +257,7 @@ export function audioPlayer(src: string, opts?: AudioPlayerOptions): HTMLDivElem
 		label(play, playing ? t("일시정지") : t("재생"));
 		setGlyph(mute, silent() ? "muted" : "volume");
 		paintVolume();
-		label(mute, audio.muted ? t("소리 켜기") : t("음소거"));
+		label(mute, silent() ? t("소리 켜기") : t("음소거"));
 		speed.textContent = speedLabel(audio.playbackRate);
 		label(speed, t("재생 속도"));
 		wrap.classList.toggle("playing", playing);

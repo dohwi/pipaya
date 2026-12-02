@@ -2324,7 +2324,7 @@ html.dnd {
 }
 .wd-audio-volpop {
 	position: absolute;
-	bottom: calc(100% + 8px);
+	bottom: calc(100% + 12px);
 	left: 0;
 	z-index: var(--z-popover);
 	width: 32px;
@@ -2340,14 +2340,14 @@ html.dnd {
 	transition: opacity var(--motion-fast) var(--ease-std), transform var(--motion-fast) var(--ease-std), visibility 0s linear var(--motion-fast);
 	touch-action: none;
 }
-/* invisible bridge over the 8px gap so the pointer can travel from the speaker into the popup */
+/* invisible bridge over the 12px gap so the pointer can travel from the speaker into the popup */
 .wd-audio-volpop::after {
 	content: "";
 	position: absolute;
 	top: 100%;
 	left: -4px;
 	right: -4px;
-	height: 12px;
+	height: 16px;
 }
 .wd-audio-volbox.open .wd-audio-volpop,
 .wd-audio-volbox.dragging .wd-audio-volpop,
