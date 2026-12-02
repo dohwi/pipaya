@@ -368,13 +368,15 @@ function foldAllSidebar(collapse: boolean) {
     }
   }
   const changed = collapse ? app.collapseAllSidebar() : app.expandAllSidebar();
-  if (block) {
+  if (changed && block) {
     const held = block;
     void tick().then(() => {
       const at = document.activeElement;
-      if (at && at !== document.body && at.isConnected) return;
+      // outro transitions (`collapseOut`) keep `.fold` connected until the animation ends, so move focus out while it is still inside
+      const leaving = !at || at === document.body || !at.isConnected || !!held.querySelector(":scope > .fold")?.contains(at);
+      if (!leaving) return;
       const head = held.isConnected ? held.querySelector<HTMLElement>(":scope > .proj .projtoggle, :scope > .dir .dirtoggle") : null;
-      const target = head ? (head.matches("button") ? head : head.querySelector<HTMLElement>("button") ?? head) : document.querySelector<HTMLElement>("[data-part=sidebar] .foldallbtn");
+      const target = head ? (head.matches("button") ? head : (head.querySelector<HTMLElement>("button") ?? head)) : document.querySelector<HTMLElement>("[data-part=sidebar] .foldallbtn");
       target?.focus({ preventScroll: true });
     });
   }
