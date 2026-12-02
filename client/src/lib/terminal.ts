@@ -1,4 +1,5 @@
 import { actionFor, buildCombo, hasLongerBinding, isMac, isNativeTextEditEvent, keyName } from "./keys";
+import { isNavAction, startsNavChord } from "./nav-focus";
 import { PROTOCOL_QUERY, PROTOCOL_VERSION } from "./protocol";
 
 /**
@@ -71,13 +72,20 @@ export function appTakesKey(
 	appFirst = false,
 	nativeEdit = false,
 	mac = isMac,
+	navChaining = false,
 ): boolean {
 	const mod = e.ctrlKey || e.metaKey;
 	const fn = /^F\d{1,2}$/.test(e.code);
+	const combo = buildCombo({ mod, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+	// While chaining navigation shortcuts right after switching onto a terminal (before typing or clicking in it),
+	// let bound modifier/F-key navigation shortcuts glide straight past xterm instead of trapping the user.
+	if (navChaining && (fn || mod || e.altKey)) {
+		const id = actionFor(combo, bindings);
+		if (isNavAction(id) || (!id && startsNavChord(combo, bindings))) return true;
+	}
 	// appFirst: every bound combo with Ctrl/⌘/Alt wins (also the start of a longer one, Ctrl+B of Ctrl+B+\). Plain and
 	// Shift-only keys stay the shell's, or typing in the terminal would break.
 	if (!fn && !(mod && (e.shiftKey || e.altKey)) && !(appFirst && (mod || e.altKey))) return false;
-	const combo = buildCombo({ mod, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
 	if (nativeEdit && !e.shiftKey && isNativeTextEditEvent(e, combo, mac)) return false;
 	return !!actionFor(combo, bindings) || (appFirst && hasLongerBinding(combo, bindings));
 }

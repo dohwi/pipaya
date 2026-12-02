@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { attentionTarget, stepRowTarget, stepWorkspaceTarget, type AttentionMarks, type StepServer } from "../src/lib/step-session";
+import { attentionTarget, stepRailTarget, stepRowTarget, stepWorkspaceTarget, type AttentionMarks, type StepServer } from "../src/lib/step-session";
 import { projectKey, type SidebarBlock } from "../src/lib/projects";
 import { dirKey, groupKey } from "../src/lib/sidebar-model";
 import type { DirBlock } from "../src/lib/nav";
@@ -144,6 +144,79 @@ describe("stepWorkspaceTarget with projects", () => {
 		const B2: StepServer = { id: "B", dirs: [d1, d2], blocks: [proj("/p", d1, d2)] };
 		expect(stepWorkspaceTarget([A, B2], ["B", projectKey("B", "/p")], { server: "A", id: "a3" }, 1)).toEqual({ server: "A", id: "a1", dir: "/a" });
 		expect(stepWorkspaceTarget([A, { ...B2, hidden: true }], [projectKey("B", "/p")], { server: "A", id: "a3" }, 1)).toEqual({ server: "A", id: "a1", dir: "/a" });
+	});
+	test("from a new chat (id null), stepping starts from current.dir instead of resetting to ends", () => {
+		const emptyMid: StepServer = { id: "A", dirs: [dir("/a", "a1", "a2"), dir("/empty"), dir("/z", "z1")] };
+		expect(stepWorkspaceTarget([emptyMid], [], { server: "A", id: null, dir: "/empty" }, 1)).toEqual({ server: "A", id: "z1", dir: "/z" });
+		expect(stepWorkspaceTarget([emptyMid], [], { server: "A", id: null, dir: "/empty" }, -1)).toEqual({ server: "A", id: "a1", dir: "/a" });
+		expect(stepRowTarget([emptyMid], [], () => true, { server: "A", id: null, dir: "/empty" }, 1)).toEqual({ server: "A", id: "z1", dir: "/z" });
+		expect(stepRowTarget([emptyMid], [], () => true, { server: "A", id: null, dir: "/empty" }, -1)).toEqual({ server: "A", id: "a1", dir: "/a" });
+		// New chat in an unfolded non-empty folder: Down enters its first tab (`a1`), Up goes above it (`z1`)
+		expect(stepRowTarget([emptyMid], [], () => false, { server: "A", id: null, dir: "/a" }, 1)).toEqual({ server: "A", id: "a1" });
+		expect(stepRowTarget([emptyMid], [], () => false, { server: "A", id: null, dir: "/a" }, -1)).toEqual({ server: "A", id: "z1" });
+		// New chat in a folded folder: Down moves to next folder (`/z`), Up moves to previous folder (`/z`)
+		expect(stepRowTarget([emptyMid], [], () => true, { server: "A", id: null, dir: "/a" }, 1)).toEqual({ server: "A", id: "z1", dir: "/z" });
+	});
+});
+
+describe("stepRailTarget", () => {
+	const d1 = dir("/p", "p1");
+	const d2 = dir("/p-x", "x1", "x2");
+	const dn = dir("/n", "n1");
+	const dm = dir("/m", "m1");
+	const q1 = dir("/q", "q1");
+	const q2 = dir("/q-wt", "q2");
+	const S: StepServer = {
+		id: "A",
+		dirs: [dn, d1, d2, dm, q1, q2],
+		blocks: [solo(dn), proj("/p", d1, d2), solo(dm), proj("/q", q1, q2)],
+	};
+
+	test("walks standalone dirs and multi-folder projects in exact visual order (header -> members) and reverses symmetrically", () => {
+		// Down: /n -> P(header) -> /p -> /p-x -> /m -> Q(header) -> /q -> /q-wt -> wrap to /n
+		expect(stepRailTarget([S], { server: "A", id: "n1" }, 1)).toEqual({ server: "A", id: "p1", project: "/p" });
+		expect(stepRailTarget([S], { server: "A", id: "p1", tabProject: { serverId: "A", root: "/p" } }, 1)).toEqual({ server: "A", id: "p1", dir: "/p", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "p1", tabProject: null }, 1)).toEqual({ server: "A", id: "x1", dir: "/p-x", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "x2", tabProject: null }, 1)).toEqual({ server: "A", id: "m1", dir: "/m", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "m1" }, 1)).toEqual({ server: "A", id: "q1", project: "/q" });
+		expect(stepRailTarget([S], { server: "A", id: "q1", tabProject: { serverId: "A", root: "/q" } }, 1)).toEqual({ server: "A", id: "q1", dir: "/q", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "q1" }, 1)).toEqual({ server: "A", id: "q2", dir: "/q-wt", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "q2" }, 1)).toEqual({ server: "A", id: "n1", dir: "/n", clearProject: true });
+
+		// Up reverses the exact same sequence
+		expect(stepRailTarget([S], { server: "A", id: "n1" }, -1)).toEqual({ server: "A", id: "q2", dir: "/q-wt", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "q2" }, -1)).toEqual({ server: "A", id: "q1", dir: "/q", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "q1" }, -1)).toEqual({ server: "A", id: "q1", project: "/q" });
+		expect(stepRailTarget([S], { server: "A", id: "q1", tabProject: { serverId: "A", root: "/q" } }, -1)).toEqual({ server: "A", id: "m1", dir: "/m", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "m1" }, -1)).toEqual({ server: "A", id: "x1", dir: "/p-x", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "x1" }, -1)).toEqual({ server: "A", id: "p1", dir: "/p", clearProject: true });
+		expect(stepRailTarget([S], { server: "A", id: "p1" }, -1)).toEqual({ server: "A", id: "p1", project: "/p" });
+		expect(stepRailTarget([S], { server: "A", id: "p1", tabProject: { serverId: "A", root: "/p" } }, -1)).toEqual({ server: "A", id: "n1", dir: "/n", clearProject: true });
+	});
+
+	test("single-folder project has no separate header stop; multi-folder project with an empty sibling keeps its header", () => {
+		const singleProj: StepServer = { id: "A", dirs: [d1, dn], blocks: [proj("/p", d1), solo(dn)] };
+		expect(stepRailTarget([singleProj], { server: "A", id: "p1" }, 1)).toEqual({ server: "A", id: "n1", dir: "/n", clearProject: true });
+		expect(stepRailTarget([singleProj], { server: "A", id: "n1" }, 1)).toEqual({ server: "A", id: "p1", dir: "/p", clearProject: true });
+
+		const pinnedSibling: StepServer = { id: "A", dirs: [d1, dir("/p-empty"), dn], blocks: [proj("/p", d1, dir("/p-empty")), solo(dn)] };
+		expect(stepRailTarget([pinnedSibling], { server: "A", id: "n1" }, 1)).toEqual({ server: "A", id: "p1", project: "/p" });
+		expect(stepRailTarget([pinnedSibling], { server: "A", id: "p1", tabProject: { serverId: "A", root: "/p" } }, 1)).toEqual({ server: "A", id: "p1", dir: "/p", clearProject: true });
+		expect(stepRailTarget([pinnedSibling], { server: "A", id: "p1" }, 1)).toEqual({ server: "A", id: "n1", dir: "/n", clearProject: true });
+	});
+
+	test("walks across all reachable servers, skips unreachable servers and empty blocks, and anchors new chats by dir", () => {
+		const srv1: StepServer = { id: "A", dirs: [dir("/a", "a1"), dir("/empty")] };
+		const srv2: StepServer = { id: "B", dirs: [dir("/b", "b1")] };
+		const offline: StepServer = { id: "C", dirs: [dir("/c", "c1")], hidden: true };
+		expect(stepRailTarget([srv1, srv2, offline], { server: "A", id: "a1" }, 1)).toEqual({ server: "B", id: "b1", dir: "/b", clearProject: true });
+		expect(stepRailTarget([srv1, srv2, offline], { server: "B", id: "b1" }, 1)).toEqual({ server: "A", id: "a1", dir: "/a", clearProject: true });
+		expect(stepRailTarget([srv1, srv2], { server: "A", id: null, dir: "/empty" }, 1)).toEqual({ server: "B", id: "b1", dir: "/b", clearProject: true });
+		expect(stepRailTarget([srv1, srv2], { server: "A", id: null, dir: "/empty" }, -1)).toEqual({ server: "A", id: "a1", dir: "/a", clearProject: true });
+		// lone stop or empty / all-hidden returns null
+		expect(stepRailTarget([{ id: "A", dirs: [dir("/only", "x")] }], { server: "A", id: "x" }, 1)).toBeNull();
+		expect(stepRailTarget([offline], { server: "C", id: "c1" }, 1)).toBeNull();
+		expect(stepRailTarget([], { server: null, id: null }, 1)).toBeNull();
 	});
 });
 

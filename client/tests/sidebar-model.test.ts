@@ -286,3 +286,14 @@ describe("manual project workdir menu entries", () => {
 		expect(ran).toBe(true);
 	});
 });
+
+describe("project context menu", () => {
+	test("includes fold/unfold when toggle is supplied and omits it in the collapsed rail", () => {
+		const calls: string[] = [];
+		const base = { chat: () => calls.push("chat"), terminal: () => calls.push("term") };
+		const full = projectMenuEntries(undefined, false, { ...base, toggle: () => calls.push("toggle") });
+		expect(full.map((e) => e.icon)).toEqual(["chat", "terminal", "chevron-right"]);
+		const rail = projectMenuEntries(undefined, false, base);
+		expect(rail.map((e) => e.icon)).toEqual(["chat", "terminal"]);
+	});
+});
