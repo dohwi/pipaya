@@ -12,7 +12,10 @@
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
+	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
+	import SkillEditor from "./SkillEditor.svelte";
+	import SkillViewer from "./SkillViewer.svelte";
 	import { abortable } from "../../lib/abortable";
 	import { recentreOn } from "../../lib/dialog";
 	import { errorText, type Api } from "../../lib/api";
@@ -21,7 +24,7 @@
 	import { t } from "../../lib/i18n";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
-	import type { McpInfo, McpServer, McpServerInfo } from "../../lib/types";
+	import type { McpInfo, McpServer, McpServerInfo, SkillList, SkillSource } from "../../lib/types";
 
 	/** The MCP server list and its add/edit form for one server (`api`): the dialog and the settings page both show it. */
 	let {
@@ -43,6 +46,12 @@
 
 	let error = $state("");
 	let busy = $state(false);
+	let skillList = $state<SkillList | null>(null);
+	let skillBusy = $state(false);
+	let viewingSkill = $state<string | null>(null);
+	let editingSkill = $state<SkillSource | null>(null);
+
+	const MAX_ATTACHED_SKILLS = 8;
 
 	// Re-read on manual refresh and whenever a server connects, fails or is edited (mcp_updated).
 	$effect(() => {
@@ -55,6 +64,18 @@
 			done: () => (loading = false),
 		});
 	});
+
+	// Keep the available skills list fresh for attaching/inspecting MCP usage guides.
+	$effect(() => {
+		refresh;
+		app.skillsTick;
+		return abortable((signal) => api.skills(undefined, signal), {
+			ok: (r) => { skillList = r; },
+			fail: () => {},
+		});
+	});
+
+	const skillMap = $derived(new Map((skillList?.skills ?? []).map((s) => [s.name, s])));
 
 	/** Saving sends the whole list; the server answers with the new state and starts connecting. */
 	async function save(servers: McpServer[]): Promise<boolean> {
@@ -88,10 +109,10 @@
 	}
 
 	/* ---------- form ---------- */
-	type Form = { original: string | null; name: string; transport: "stdio" | "http"; command: string; args: string; env: string; inheritEnv: boolean; url: string; headers: string; denyTools: string };
+	type Form = { original: string | null; name: string; transport: "stdio" | "http"; command: string; args: string; env: string; inheritEnv: boolean; url: string; headers: string; denyTools: string; skills: string[] };
 	let form = $state<Form | null>(null);
 	// a half-filled add or edit form survives leaving the section or Settings (per server: the panel's own api)
-	keepDraft(() => `mcp:${api.baseUrl}`, () => form, (f) => (form = f));
+	keepDraft(() => `mcp:${api.baseUrl}`, () => form, (f) => (form = f ? { ...f, skills: Array.isArray(f.skills) ? f.skills : [] } : null));
 
 	const lines = (s: string) => s.split("\n").map(l => l.trim()).filter(Boolean);
 	const pairs = (s: string, sep: string): Record<string, string> => {
@@ -105,7 +126,7 @@
 	const show = (r: Record<string, string> | undefined, sep: string) => Object.entries(r ?? {}).map(([k, v]) => `${k}${sep}${v}`).join("\n");
 
 	function add() {
-		form = { original: null, name: "", transport: "stdio", command: "", args: "", env: "", inheritEnv: false, url: "", headers: "", denyTools: "" };
+		form = { original: null, name: "", transport: "stdio", command: "", args: "", env: "", inheritEnv: false, url: "", headers: "", denyTools: "", skills: [] };
 	}
 	function edit(s: McpServerInfo) {
 		form = {
@@ -119,6 +140,7 @@
 			url: s.url ?? "",
 			headers: show(s.headers, ": "),
 			denyTools: (s.denyTools ?? []).join("\n"),
+			skills: [...(s.skills ?? [])],
 		};
 		onselect?.(s.name);
 	}
@@ -127,6 +149,90 @@
 		form = null;
 		if (wasEdit) onselect?.(null);
 	}
+	function attachSkill(name: string) {
+		if (!form || !name) return;
+		const cur = form.skills ?? [];
+		if (cur.includes(name) || cur.length >= MAX_ATTACHED_SKILLS) return;
+		form.skills = [...cur, name];
+	}
+	function detachSkill(name: string) {
+		if (!form) return;
+		form.skills = (form.skills ?? []).filter((x) => x !== name);
+	}
+	const slugifyServerName = (raw: string): string =>
+		raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+	function nextGuideSkillName(serverName: string): string {
+		const slug = slugifyServerName(serverName) || "server";
+		const base = `mcp-${slug}-guide`.slice(0, 58).replace(/-+$/, "");
+		if (!skillMap.has(base)) return base;
+		for (let i = 2; i < 100; i++) {
+			const candidate = `${base}-${i}`;
+			if (!skillMap.has(candidate)) return candidate;
+		}
+		return `${base}-${Date.now() % 10000}`;
+	}
+	async function openSkillEditor(name: string) {
+		if (skillBusy) return;
+		skillBusy = true;
+		error = "";
+		try {
+			editingSkill = await api.skillSource(name, skillList?.cwd);
+		} catch (e) {
+			error = errorText(e);
+		} finally {
+			skillBusy = false;
+		}
+	}
+	async function createGuideSkill() {
+		if (!form || skillBusy) return;
+		const serverName = form.name.trim();
+		if (!serverName) {
+			error = t("서버 이름을 먼저 입력해 주세요.");
+			return;
+		}
+		if ((form.skills ?? []).length >= MAX_ATTACHED_SKILLS) return;
+		const targetOriginal = form.original;
+		const targetName = form.name;
+		skillBusy = true;
+		error = "";
+		try {
+			const name = nextGuideSkillName(serverName);
+			const description = t("{name} MCP 서버 사용 가이드 (호출 순서, 자주 겪는 문제와 해결 방법)", { name: serverName });
+			const body = [
+				`# ${serverName} MCP usage guide`,
+				"",
+				"## Call order & workflow",
+				"- Describe the required order of tool calls or setup steps here.",
+				"",
+				"## Known pitfalls & fixes",
+				"- Record recurring errors, parameter quirks, and how to avoid them.",
+				"",
+				"## Safety & conventions",
+				"- Note any destructive actions, rate limits, or formatting rules.",
+			].join("\n");
+			const res = await api.createSkill({ name, description, manualOnly: true, body, cwd: skillList?.cwd });
+			skillList = res.list;
+			app.skillsTick++;
+			if (form && form.original === targetOriginal && form.name === targetName) {
+				attachSkill(res.source.name);
+				editingSkill = res.source;
+			}
+		} catch (e) {
+			error = errorText(e);
+		} finally {
+			skillBusy = false;
+		}
+	}
+	const availableSkillOptions = $derived.by(() => {
+		const attached = new Set(form?.skills ?? []);
+		return (skillList?.skills ?? [])
+			.filter((s) => s.scope !== "project" && !attached.has(s.name))
+			.map((s) => ({
+				value: s.name,
+				label: s.name,
+				hint: s.description,
+			}));
+	});
 	// Sidebar navigation: returning to root "MCP" (only -> null) or picking another server leaves the previous edit form.
 	$effect(() => {
 		const targetOnly = only;
@@ -141,6 +247,7 @@
 		if (!f) return;
 		const old = all().find(x => x.name === f.original);
 		const denyTools = lines(f.denyTools ?? "");
+		const skills = (f.skills ?? []).map((x) => x.trim()).filter(Boolean);
 		const next: McpServer = {
 			name: f.name.trim(),
 			enabled: old?.enabled ?? true,
@@ -150,6 +257,7 @@
 				: { url: f.url.trim(), headers: pairs(f.headers, ":") }),
 			...(old?.allowTools !== undefined ? { allowTools: old.allowTools } : {}),
 			...(denyTools.length ? { denyTools } : {}),
+			...(skills.length ? { skills } : {}),
 		};
 		const rest = all().filter(x => x.name !== f.original);
 		const list = f.original ? all().map(x => (x.name === f.original ? next : x)) : [...rest, next];
@@ -223,6 +331,53 @@
 			<FormField label={t("제외할 도구 (한 줄에 하나)")} hint={t("비워 두면 이 서버의 모든 도구를 에이전트에 보여 줍니다.")}>
 				<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.denyTools} rows="2" placeholder="delete_file" spellcheck="false"></textarea>
 			</FormField>
+			<FormField label={t("첨부된 가이드 스킬")} group hint={t("이 MCP 서버의 도구를 불러오거나 사용할 때 에이전트에 자동으로 전달됩니다. 수동 전용 스킬도 첨부할 수 있습니다.")}>
+				<div class="skills-box">
+					{#if form.skills.length}
+						<ul class="attached-skills">
+							{#each form.skills as skillName (skillName)}
+								{@const info = skillMap.get(skillName)}
+								<li class="skill-row">
+									<div class="skill-id">
+										<span class="skill-name mono">{skillName}</span>
+										{#if (!info || info.scope === "project") && skillList}
+											<Badge size="sm" tone="warn">{t("스킬 없음")}</Badge>
+										{:else if info && !info.enabled}
+											<Badge size="sm" tone="neutral">{t("비활성")}</Badge>
+										{:else if info && !info.modelInvocable}
+											<Badge size="sm" variant="outline">{t("수동 전용")}</Badge>
+										{/if}
+									</div>
+									<div class="skill-actions">
+										{#if info && info.scope === "global"}
+											<Button size="sm" onclick={() => openSkillEditor(skillName)} disabled={busy || skillBusy}>{t("수정")}</Button>
+										{:else if info && info.scope === "builtin"}
+											<Button size="sm" onclick={() => (viewingSkill = skillName)} disabled={busy}>{t("내용 보기")}</Button>
+										{/if}
+										<IconButton icon="x" size="sm" label={t("가이드 첨부 해제")} tip onclick={() => detachSkill(skillName)} disabled={busy} />
+									</div>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+					<div class="skill-picker-row">
+						<div class="skill-select">
+							<Select
+								label={t("기존 스킬 첨부…")}
+								placeholder={t("기존 스킬 첨부…")}
+								value=""
+								options={availableSkillOptions}
+								disabled={busy || form.skills.length >= MAX_ATTACHED_SKILLS || availableSkillOptions.length === 0}
+								onchange={(val) => attachSkill(String(val))}
+							/>
+						</div>
+						<Button onclick={createGuideSkill} disabled={busy || skillBusy || form.skills.length >= MAX_ATTACHED_SKILLS}>
+							<Icon name="plus" />
+							<span>{t("새 가이드 만들기")}</span>
+						</Button>
+					</div>
+				</div>
+			</FormField>
 			<p class="hint">{t("저장된 비밀 값은 ••••••••로 가려 보입니다. 그대로 두면 기존 값이 유지됩니다.")}</p>
 			<div class="actions form-actions">
 				<Button onclick={closeForm} disabled={busy}>{t("취소")}</Button>
@@ -253,6 +408,7 @@
 							<span class="name mono">{s.name}</span>
 							<Badge size="sm" tone={statusTone(s.status)}>{statusText(s.status)}</Badge>
 							{#if s.status === "ready"}<Badge size="sm" variant="outline">{t("도구 {n}개", { n: s.tools.length })}</Badge>{/if}
+							{#if s.skills?.length}<Badge size="sm" variant="outline">{t("가이드 {n}개", { n: s.skills.length })}</Badge>{/if}
 							<Badge size="sm" variant="outline">{s.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
 						{/snippet}
 						{#snippet actions()}
@@ -261,6 +417,15 @@
 							<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(s)} disabled={busy}>{t("삭제")}</ConfirmButton>
 						{/snippet}
 						<p class="meta mono">{target(s)}</p>
+						{#if s.skills?.length}
+							<p class="meta guides">
+								<span>{t("첨부된 가이드 스킬")}:</span>
+								{#each s.skills as skillName, idx (skillName)}
+									{#if idx > 0}<span class="sep">,</span>{/if}
+									<button type="button" class="skill-link mono" onclick={() => (viewingSkill = skillName)}>{skillName}</button>
+								{/each}
+							</p>
+						{/if}
 						{#if s.error}<p class="meta err">{s.error}</p>{/if}
 						{#if s.tools.length}<p class="meta tools mono">{s.tools.map(x => x.tool).join(", ")}</p>{/if}
 					</ListItem>
@@ -274,11 +439,37 @@
 	{/if}
 </div>
 
+{#if viewingSkill && !editingSkill}
+	<SkillViewer
+		name={viewingSkill}
+		cwd={skillList?.cwd ?? ""}
+		{api}
+		layer={2}
+		onedit={(src) => { viewingSkill = null; editingSkill = src; }}
+		onclose={() => (viewingSkill = null)}
+	/>
+{/if}
+
+{#if editingSkill}
+	<SkillEditor
+		source={editingSkill}
+		cwd={skillList?.cwd ?? ""}
+		{api}
+		onsaved={(list) => { skillList = list; app.skillsTick++; }}
+		onclose={() => (editingSkill = null)}
+	/>
+{/if}
+
 <style>
 	.body { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.hint { margin: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.tools { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+	.guides { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; line-height: 20px; }
+	.sep { color: var(--text-faint); }
+	.skill-link { padding: 0; border: 0; background: none; color: var(--text-dim); font-size: var(--fs-xs); line-height: 20px; text-decoration: underline; cursor: pointer; }
+	.skill-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+	@media (hover: hover) { .skill-link:hover { color: var(--text); } }
 	.err { color: var(--danger); }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -287,5 +478,13 @@
 	.back :global(svg) { width: 18px; height: 18px; stroke-width: 1.9; }
 	.ftitle { font-size: var(--fs-sm); line-height: 20px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.area { height: auto; padding: 8px 12px; resize: vertical; font-size: var(--fs-sm); line-height: 1.5; }
+	.skills-box { display: flex; flex-direction: column; gap: 8px; }
+	.attached-skills { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+	.skill-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: var(--radius-control); background: var(--bg-side); border: 1px solid var(--border); }
+	.skill-id { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+	.skill-name { font-size: var(--fs-sm); line-height: 20px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.skill-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+	.skill-picker-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+	.skill-select { flex: 1 1 200px; min-width: 0; }
 	.actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

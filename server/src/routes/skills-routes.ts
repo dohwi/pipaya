@@ -47,6 +47,17 @@ const EditBody = Type.Object({
 	body: Type.String({ maxLength: 200_000 }),
 	cwd: Type.Optional(Type.String({ maxLength: 4096 })),
 }, { additionalProperties: false });
+const CreateBody = Type.Object({
+	name: Type.String({ minLength: 1, maxLength: 64 }),
+	description: Type.String({ maxLength: 4096 }),
+	manualOnly: Type.Boolean({ description: "true = `disable-model-invocation: true`" }),
+	body: Type.String({ maxLength: 200_000 }),
+	cwd: Type.Optional(Type.String({ maxLength: 4096 })),
+}, { additionalProperties: false });
+const CreateResult = Type.Object({
+	list: SkillListResult,
+	source: SkillSourceResult,
+});
 
 /** Skills are discovered from disk on every request; only on/off switches are stored. */
 export function registerSkillRoutes(server: FastifyInstance, skills: SkillService, bus: EventBus): void {
@@ -54,6 +65,15 @@ export function registerSkillRoutes(server: FastifyInstance, skills: SkillServic
 	app.get("/skills", {
 		schema: { querystring: ListQuery, response: { 200: SkillListResult, ...errors(400, 401) } },
 		handler: async (req) => skills.list(req.query.cwd, req.query.sessionId),
+	});
+	app.post("/skills", {
+		schema: { body: CreateBody, response: { 201: CreateResult, ...errors(400, 401, 409) } },
+		handler: async (req, reply) => {
+			const { cwd, ...input } = req.body;
+			const result = skills.create(input, cwd);
+			bus.publish(null, "skills_updated", { name: result.source.name, scope: "global", project: result.list.project, source: "files" });
+			return reply.code(201).send(result);
+		},
 	});
 	app.put("/skills/:id", {
 		schema: { params: IdParams, body: SetBody, response: { 200: SkillListResult, ...errors(400, 401, 404, 409) } },

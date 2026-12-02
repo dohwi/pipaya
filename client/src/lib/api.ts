@@ -8,6 +8,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ActivityInfo,
 	ConfigurationInfo,
 	ToolsInfo,
+	SkillCreateResult,
 	SkillSource,
 	SubagentInput,
 	SubagentList,
@@ -839,6 +840,8 @@ export class Api {
 		this.req<SkillList>("PUT", `/skills/${encodeURIComponent(name)}`, body);
 	skillSource = (name: string, cwd?: string, signal?: AbortSignal) =>
 		this.req<SkillSource>("GET", `/skills/${encodeURIComponent(name)}/source${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);
+	createSkill = (body: { name: string; description: string; manualOnly: boolean; body: string; cwd?: string }) =>
+		this.req<SkillCreateResult>("POST", "/skills", body);
 	saveSkill = (name: string, body: { description: string; manualOnly: boolean; body: string; cwd?: string }) => this.req<SkillList>("PUT", `/skills/${encodeURIComponent(name)}/source`, body);
 	deleteSkill = (name: string, cwd?: string) => this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
