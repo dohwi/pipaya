@@ -218,7 +218,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => mcp.close());
 	// Seed once from an older copy's saved settings when the built-in setting is not yet in SQLite.
 	const guard = new GuardSettings(db, join(cfg.dataDir, "extensions", "guard", "settings.json"));
-	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel);
+	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
 	teardown.onClose(async () => {
 		sessions.shutdown();

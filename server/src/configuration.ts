@@ -20,6 +20,7 @@ import { DEFAULT_TOOLS, isInside } from "./tools.ts";
 import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
+import { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 
@@ -119,6 +120,17 @@ export const WorkdirInfo = Type.Object({
 	saved: Type.Union([Type.String(), Type.Null()]),
 	effective: Type.String({ description: "Where a session without an explicit cwd starts, and what relative cwd values resolve against" }),
 	fallback: Type.String({ description: "Startup default (PIPAYA_WORKSPACE), used when nothing is saved" }),
+});
+export const SYSTEM_PROMPT_MAX = 100_000;
+export const SystemPromptBody = Type.Object({
+	prompt: Type.Union([Type.String({ maxLength: SYSTEM_PROMPT_MAX }), Type.Null()], {
+		description: "Default base system prompt for new sessions; null or empty restores the built-in default",
+	}),
+}, { additionalProperties: false });
+export const SystemPromptInfo = Type.Object({
+	saved: Type.Union([Type.String(), Type.Null()], { description: "User-saved override, or null when following the built-in default" }),
+	effective: Type.String({ description: "Base system prompt used for new sessions" }),
+	fallback: Type.String({ description: "Built-in DEFAULT_SYSTEM_PROMPT" }),
 });
 export const DefaultsResult = Type.Object({ defaults: DefaultsBody, effectiveDefaults: DefaultsBody });
 export const ToolsBody = Type.Object({ disabled: Type.Array(Type.String(), { description: "Switchable tools to withhold from every session. Unknown or locked names are rejected" }) }, { additionalProperties: false });
@@ -404,6 +416,31 @@ export class Configuration {
 		if (this.cfg.restrictWorkspace && !isInside(this.cfg.workspaceRoot, abs)) throw badRequest(`the working directory must be inside the workspace (${this.cfg.workspaceRoot})`);
 		this.db.query("INSERT INTO settings (key, data) VALUES ('default_workdir', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(abs) });
 		return this.workdirInfo();
+	}
+
+	/** Base system prompt that new sessions start with (before Environment, AGENTS.md, and skills). */
+	systemPromptInfo(): Static<typeof SystemPromptInfo> {
+		const row = this.db.query("SELECT data FROM settings WHERE key = 'default_system_prompt'").get() as { data: string } | null;
+		let saved: string | null = null;
+		if (row) {
+			try {
+				const parsed = JSON.parse(row.data);
+				if (typeof parsed === "string" && parsed.trim()) saved = parsed;
+			} catch { /* ignore corrupt legacy row and fall back to built-in default */ }
+		}
+		return { saved, effective: saved ?? DEFAULT_SYSTEM_PROMPT, fallback: DEFAULT_SYSTEM_PROMPT };
+	}
+
+	defaultSystemPrompt(): string { return this.systemPromptInfo().effective; }
+
+	setSystemPrompt(prompt: string | null): Static<typeof SystemPromptInfo> {
+		const cleaned = prompt === null ? null : prompt.trim();
+		if (!cleaned || cleaned === DEFAULT_SYSTEM_PROMPT.trim()) {
+			this.db.query("DELETE FROM settings WHERE key = 'default_system_prompt'").run();
+			return this.systemPromptInfo();
+		}
+		this.db.query("INSERT INTO settings (key, data) VALUES ('default_system_prompt', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(cleaned) });
+		return this.systemPromptInfo();
 	}
 
 	effectiveDefaults(): DefaultModelSelection | null {

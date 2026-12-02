@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import { loadConfig, type Config } from "../src/config.ts";
+import { DEFAULT_SYSTEM_PROMPT } from "../src/session-types.ts";
 
 let app: App;
 let dir: string;
@@ -322,5 +323,54 @@ describe("disabled upstream models", () => {
 		const saved = cfg2.providers.find((p: any) => p.id === "offtest").models.map((m: any) => [m.id, m.disabled === true]);
 		expect(saved).toEqual([["keep", false], ["off", true]]);
 		await api("DELETE", "/configuration/providers/offtest");
+	});
+});
+
+describe("default system prompt", () => {
+	test("starts at built-in default, saves custom prompt, feeds new sessions & preview, and restores on null/empty/default", async () => {
+		const initial = await api("GET", "/configuration/system-prompt");
+		expect(initial.status).toBe(200);
+		expect(initial.body).toEqual({ saved: null, effective: DEFAULT_SYSTEM_PROMPT, fallback: DEFAULT_SYSTEM_PROMPT });
+
+		// Save a custom global default prompt
+		const custom = "You are a terse Rust assistant.";
+		const put = await api("PUT", "/configuration/system-prompt", { prompt: `  ${custom}  ` });
+		expect(put.status).toBe(200);
+		expect(put.body).toEqual({ saved: custom, effective: custom, fallback: DEFAULT_SYSTEM_PROMPT });
+
+		// Preview context reflects the customized global default
+		const preview = await api("GET", "/context");
+		expect(preview.status).toBe(200);
+		expect(preview.body.systemPrompt).toBe(custom);
+
+		// Creating a session without systemPrompt uses the global default; explicit systemPrompt overrides it
+		const sDefault = await api("POST", "/sessions", { title: "global-prompt" });
+		expect(sDefault.status).toBe(201);
+		expect(sDefault.body.systemPrompt).toBe(custom);
+
+		const sExplicit = await api("POST", "/sessions", { title: "explicit-prompt", systemPrompt: "Session-specific prompt" });
+		expect(sExplicit.status).toBe(201);
+		expect(sExplicit.body.systemPrompt).toBe("Session-specific prompt");
+
+		// Saving exact built-in default (even with whitespace) clears saved override so future updates apply
+		const sameAsDefault = await api("PUT", "/configuration/system-prompt", { prompt: `\n${DEFAULT_SYSTEM_PROMPT}\n` });
+		expect(sameAsDefault.status).toBe(200);
+		expect(sameAsDefault.body).toEqual({ saved: null, effective: DEFAULT_SYSTEM_PROMPT, fallback: DEFAULT_SYSTEM_PROMPT });
+
+		// Save custom again, then whitespace-only clears back to null
+		await api("PUT", "/configuration/system-prompt", { prompt: custom });
+		const blank = await api("PUT", "/configuration/system-prompt", { prompt: "   \n  " });
+		expect(blank.status).toBe(200);
+		expect(blank.body).toEqual({ saved: null, effective: DEFAULT_SYSTEM_PROMPT, fallback: DEFAULT_SYSTEM_PROMPT });
+
+		// Explicit null restores default as well
+		await api("PUT", "/configuration/system-prompt", { prompt: custom });
+		const cleared = await api("PUT", "/configuration/system-prompt", { prompt: null });
+		expect(cleared.status).toBe(200);
+		expect(cleared.body.saved).toBeNull();
+
+		// Rejects overlong prompt
+		const tooLong = await api("PUT", "/configuration/system-prompt", { prompt: "a".repeat(100_001) });
+		expect(tooLong.status).toBe(400);
 	});
 });

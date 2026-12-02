@@ -1,7 +1,7 @@
 import { EVENT_TYPES } from "@shared/events";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
 import type { DelegateRun } from "./graph";
-import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo,
+import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo, SystemPromptInfo,
 	AgentMessage,
 	CheckpointTurnSummary,
 	Question,
@@ -762,6 +762,8 @@ export class Api {
 	repos = (paths: string[], signal?: AbortSignal) => this.req<{ repos: Record<string, RepoInfo | null> }>("POST", "/fs/repos", { paths }, signal);
 	makeDir = (parent: string, name: string) => this.req<{ path: string }>("POST", "/fs/dirs", { parent, name });
 	testModel = (sel: ModelSelection) => this.req<ConnectionResult>("POST", "/configuration/test", sel, undefined, 60_000);
+	systemPrompt = () => this.req<SystemPromptInfo>("GET", "/configuration/system-prompt");
+	setSystemPrompt = (prompt: string | null) => this.req<SystemPromptInfo>("PUT", "/configuration/system-prompt", { prompt });
 
 	compactionSettings = () => this.req<CompactionSettingsInfo>("GET", "/compaction");
 	setCompactionSettings = (settings: CompactionSettings) => this.req<CompactionSettingsInfo>("PUT", "/compaction", settings);

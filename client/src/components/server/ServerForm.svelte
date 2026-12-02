@@ -21,6 +21,7 @@
 	import DirPicker from "./DirPicker.svelte";
 	import DevicesPanel from "./DevicesPanel.svelte";
 	import RetentionSection from "./RetentionSection.svelte";
+	import SystemPromptSection from "./SystemPromptSection.svelte";
 	import ServerUpdate from "./ServerUpdate.svelte";
 	import LocalServerSettings from "./LocalServerSettings.svelte";
 	import { app, defaultServerUrl } from "../../lib/store.svelte";
@@ -260,6 +261,7 @@
 			<p class="hint">{t("새 대화가 시작되는 폴더입니다. 바꾸면 바로 저장됩니다.")}</p>
 	{/if}
 			</section>
+			{#key editing.id}<SystemPromptSection serverId={editing.id} />{/key}
 			<section class="set-group policy-group">
 				<div class="section-label">{t("알림 정책")}</div>
 				<SettingRow label={t("에이전트 간 대화는 알림 안 함")} hint={t("다른 대화의 메시지로 시작된 작업은 알리지 않습니다. 내 메시지에 대한 답과 확인 질문만 알립니다")}>

@@ -76,6 +76,7 @@ describe("compaction model setting", () => {
 		const r = (await api("GET", "/compaction")).json;
 		expect(r.settings).toEqual(defaultExpected);
 		expect(r.defaults).toEqual(defaultExpected);
+		expect(r.renderedPrompt.defaultBody).toContain("compress the earlier part of a coding-agent conversation");
 	});
 
 	test("threshold percent is saved, kept when omitted, and range-checked", async () => {
@@ -112,7 +113,7 @@ describe("compaction model setting", () => {
 		expect((await api("PUT", "/compaction", { auto: true, model: null, summaryMaxTokens: 1023 })).status).toBe(400);
 		expect((await api("PUT", "/compaction", { auto: true, model: null, summaryMaxTokens: 16385 })).status).toBe(400);
 		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { instructions: "x".repeat(1001) } })).status).toBe(400);
-		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { override: "x".repeat(4001) } })).status).toBe(400);
+		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { override: "x".repeat(8001) } })).status).toBe(400);
 
 		// Prompt builder + inspector reflection
 		const built = compactionSummarySystemPrompt({ style: "code", instructions: "preserve API contracts", override: null });

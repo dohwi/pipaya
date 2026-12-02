@@ -81,6 +81,8 @@ describe("settings search", () => {
 			expect(find(q).some((h) => h.target.tab === "tools" && h.target.sub === "guard"), q).toBe(true);
 		for (const q of ["프롬프트 템플릿", "template", "/prompt:"])
 			expect(find(q).some((h) => h.target.tab === "sessions" && h.target.sub === "templates"), q).toBe(true);
+		for (const q of ["기본 시스템 프롬프트", "system prompt"])
+			expect(find(q).some((h) => h.title === "기본 시스템 프롬프트" && h.target.tab === "sessions" && !h.target.sub), q).toBe(true);
 		for (const q of ["접속 기기", "qr", "phone", "페어링"])
 			expect(find(q).some((h) => h.target.tab === "info" && h.target.sub === "devices"), q).toBe(true);
 	});
