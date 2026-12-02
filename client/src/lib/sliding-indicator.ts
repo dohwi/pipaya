@@ -104,6 +104,8 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 	let lastBox: Box | null = null;
 	/** A slide is in flight: re-measuring the same target must retarget it, not cut it short. */
 	let sliding = false;
+	/** The previous target this slide started from: if it leaves the container mid-slide, snap instead of gliding from empty space. */
+	let slideFrom: HTMLElement | null = null;
 	let slideTimer: ReturnType<typeof setTimeout> | undefined;
 	let frame = 0;
 	let disposed = false;
@@ -142,6 +144,7 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 
 	const endSlide = () => {
 		sliding = false;
+		slideFrom = null;
 		clearTimeout(slideTimer);
 	};
 	el.addEventListener("transitionend", (e) => {
@@ -186,17 +189,21 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 			else if (el.getAttribute(name) !== v) el.setAttribute(name, v);
 		}
 
-		// Same target, same place: nothing to do. (Badge animations and observers re-measure constantly.)
+		// Same target, same place: nothing to do, unless the tab we are sliding from was just removed.
+		const originGone = sliding && !!slideFrom && (!slideFrom.isConnected || !container.contains(slideFrom));
 		const unchanged = last === selected && lastBox && lastBox.x === box.x && lastBox.y === box.y && lastBox.width === box.width && lastBox.height === box.height;
-		if (unchanged && el.style.display !== "none") return;
+		if (unchanged && !originGone && el.style.display !== "none") return;
 
 		const newTarget = shouldSlide(last, selected, !!last && last.isConnected && container.contains(last)) && el.style.display !== "none";
-		// A moved-but-same target snaps (reflow), unless it is mid-slide, where it just keeps gliding.
-		const slide = newTarget || (sliding && last === selected);
+		// A moved-but-same target snaps (reflow), unless it is mid-slide from a still-present origin, where it keeps gliding.
+		const slide = newTarget || (sliding && !originGone && last === selected);
 		if (newTarget) {
+			slideFrom = last;
 			sliding = true;
 			clearTimeout(slideTimer);
 			slideTimer = setTimeout(endSlide, 1000); // transitionend does not fire when motion is reduced
+		} else if (!slide && sliding) {
+			endSlide();
 		}
 		if (!slide) el.style.transition = "none";
 		el.style.display = "";
@@ -239,6 +246,7 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 		update(next: SlidingOptions) {
 			if (next.selector !== selector) {
 				selector = next.selector;
+				endSlide();
 				last = null;
 				lastBox = null;
 				schedule();
@@ -246,7 +254,7 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 		},
 		destroy() {
 			disposed = true;
-			clearTimeout(slideTimer);
+			endSlide();
 			view.cancelAnimationFrame(frame);
 			resize?.disconnect();
 			mutations.disconnect();
