@@ -96,7 +96,7 @@ describe("ripple", () => {
 	});
 });
 
-import { clipToRect, indicatorBox, shouldSlide } from "../src/lib/sliding-indicator";
+import { clipToRect, indicatorBox, shouldSlide, slidingIndicator } from "../src/lib/sliding-indicator";
 
 describe("sliding indicator", () => {
 	const container = { left: 10, top: 20, width: 200, height: 400, scrollLeft: 0, scrollTop: 0, clientLeft: 0, clientTop: 0 };
@@ -134,6 +134,122 @@ describe("sliding indicator", () => {
 		const a = {}, b = {};
 		expect(shouldSlide(a, b, false)).toBe(false);
 		expect(shouldSlide(a, b, true)).toBe(true);
+	});
+	test("snaps immediately if the tab we are sliding from is removed mid-slide", () => {
+		const frames: (() => void)[] = [];
+		const flush = () => {
+			while (frames.length) frames.shift()!();
+		};
+		let onMutation: ((records: MutationRecord[]) => void) | undefined;
+		const savedMO = globalThis.MutationObserver;
+		const savedRO = globalThis.ResizeObserver;
+		globalThis.MutationObserver = class {
+			constructor(cb: (records: MutationRecord[]) => void) {
+				onMutation = cb;
+			}
+			observe() {}
+			disconnect() {}
+		} as unknown as typeof MutationObserver;
+		globalThis.ResizeObserver = undefined as unknown as typeof ResizeObserver;
+		try {
+			const makeTab = (left: number, width: number) => ({
+				isConnected: true,
+				parentElement: null as any,
+				getAttribute: () => null,
+				getBoundingClientRect: () => ({ left, top: 5, width, height: 28 }),
+			});
+			const tab1 = makeTab(8, 200);
+			const tab2 = makeTab(212, 180);
+			const children: any[] = [tab1, tab2];
+			let active: any = tab2;
+			const transitions: string[] = [];
+			let transitionVal = "";
+			const marker: any = {
+				className: "",
+				dataset: {},
+				style: {
+					display: "",
+					width: "",
+					height: "",
+					transform: "",
+					get transition() {
+						return transitionVal;
+					},
+					set transition(v: string) {
+						transitionVal = v;
+						transitions.push(v);
+					},
+				},
+				offsetWidth: 0,
+				setAttribute() {},
+				getAttribute: () => null,
+				removeAttribute() {},
+				addEventListener() {},
+				remove() {},
+			};
+			const container: any = {
+				isConnected: true,
+				children,
+				scrollLeft: 0,
+				scrollTop: 0,
+				clientLeft: 0,
+				clientTop: 0,
+				offsetWidth: 404,
+				offsetHeight: 38,
+				getBoundingClientRect: () => ({ left: 0, top: 0, width: container.offsetWidth, height: 38 }),
+				prepend: (el: any) => children.unshift(el),
+				contains: (n: any) => children.includes(n),
+				querySelector: () => active,
+				setAttribute() {},
+				removeAttribute() {},
+				addEventListener() {},
+				removeEventListener() {},
+				ownerDocument: {
+					createElement: () => marker,
+					defaultView: {
+						getComputedStyle: () => ({ overflowX: "visible", overflowY: "visible" }),
+						requestAnimationFrame: (f: () => void) => frames.push(f),
+						cancelAnimationFrame: () => {},
+						addEventListener() {},
+						removeEventListener() {},
+					},
+				},
+			};
+			tab1.parentElement = container;
+			tab2.parentElement = container;
+
+			const act = slidingIndicator(container, { selector: ".tab.on" });
+			flush();
+			expect(marker.style.transform).toBe("translate(212px, 5px)");
+
+			// Switch active tab from tab2 -> tab1: starts a slide (no "none" transition snap).
+			transitions.length = 0;
+			active = tab1;
+			onMutation!([{ type: "attributes", target: tab1, addedNodes: [], removedNodes: [] } as unknown as MutationRecord]);
+			flush();
+			expect(marker.style.transform).toBe("translate(8px, 5px)");
+			expect(transitions).toEqual([]);
+
+			// Reflow while tab2 is still in the strip keeps gliding instead of snapping.
+			tab1.getBoundingClientRect = () => ({ left: 12, top: 5, width: 196, height: 28 });
+			onMutation!([{ type: "attributes", target: tab1, addedNodes: [], removedNodes: [] } as unknown as MutationRecord]);
+			flush();
+			expect(marker.style.transform).toBe("translate(12px, 5px)");
+			expect(transitions).toEqual([]);
+
+			// Remove tab2 mid-slide: origin is gone, so the indicator must snap (transition = "none" then "") instead of gliding from dead space.
+			tab2.isConnected = false;
+			children.splice(children.indexOf(tab2), 1);
+			container.offsetWidth = 216;
+			onMutation!([{ type: "childList", target: container, addedNodes: [], removedNodes: [tab2] } as unknown as MutationRecord]);
+			flush();
+			expect(transitions).toEqual(["none", ""]);
+
+			act.destroy?.();
+		} finally {
+			globalThis.MutationObserver = savedMO;
+			globalThis.ResizeObserver = savedRO;
+		}
 	});
 });
 
