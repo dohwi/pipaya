@@ -480,6 +480,11 @@ export function cancelChord() {
   chord.prefix = null;
 }
 
+/** Keep the waiting shortcut open but stop its auto-run timer (the user is browsing the options strip). */
+export function holdChord() {
+  disarmPrefixAction();
+}
+
 /**
  * Ctrl+B is bound itself *and* starts longer shortcuts (Ctrl+B+B, Ctrl+B+\). Waiting forever would make plain Ctrl+B
  * dead, so when no next key comes within this time the shortcut runs its own action (like a prefix key in tmux).

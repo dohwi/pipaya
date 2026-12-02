@@ -4,24 +4,79 @@
 	import { chord } from "../../lib/chord.svelte";
 	import { ACTIONS, chordOptions, recordingCombo, recordingLabel } from "../../lib/keys";
 	import { fadeIn, fadeOut } from "../../lib/motion";
+	import { dragScroll } from "../../lib/drag-scroll";
+	import { holdChord } from "../../lib/actions";
+	import { hFadeEdges, wheelToHorizontal } from "../../lib/h-scroll";
 
-	const MAX_SHOWN = 6;
 	const prefix = $derived(chord.prefix);
 	const next = $derived(prefix ? chordOptions(prefix, app.prefs.bindings) : []);
 	const label = (id: string) => t(id === "focusArrows" ? msg("창 이동") : (ACTIONS.find((a) => a.id === id)?.label ?? id));
 	const alone = $derived(prefix ? ACTIONS.find((a) => !a.fixed && app.prefs.bindings[a.id] === recordingCombo(prefix)) : undefined);
+
+	let scroller = $state<HTMLElement>();
+	let fadeStart = $state(false);
+	let fadeEnd = $state(false);
+	let resync: (() => void) | undefined;
+
+	/** Tracks horizontal overflow edges for .next-wrap's fade overlays, like verticalFade does for the sidebar. */
+	function hFade(node: HTMLElement) {
+		let raf = 0;
+		const sync = () => {
+			raf = 0;
+			const f = hFadeEdges(node.scrollLeft, node.scrollWidth, node.clientWidth);
+			fadeStart = f.start;
+			fadeEnd = f.end;
+		};
+		const schedule = () => {
+			if (!raf) raf = requestAnimationFrame(sync);
+		};
+		resync = sync;
+		node.addEventListener("scroll", schedule, { passive: true });
+		const size = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+		size?.observe(node);
+		const kids = typeof MutationObserver !== "undefined" ? new MutationObserver(schedule) : null;
+		kids?.observe(node, { childList: true, subtree: true, characterData: true });
+		sync();
+		return {
+			destroy() {
+				if (raf) cancelAnimationFrame(raf);
+				raf = 0;
+				resync = undefined;
+				node.removeEventListener("scroll", schedule);
+				size?.disconnect();
+				kids?.disconnect();
+				fadeStart = false;
+				fadeEnd = false;
+			},
+		};
+	}
+
+	// a new prefix (a 2-key chord chained into a 3-key one) lists different options: start from the left again
+	$effect(() => {
+		if (!prefix || !scroller) return;
+		scroller.scrollLeft = 0;
+		resync?.();
+	});
+
+	function onWheel(e: WheelEvent) {
+		holdChord();
+		if (!scroller || !wheelToHorizontal(e, scroller.scrollWidth, scroller.clientWidth)) return;
+		scroller.scrollLeft += e.deltaY;
+		e.preventDefault();
+	}
 </script>
 
 {#if prefix}
-	<div class="strip" role="status" aria-live="polite" in:fadeIn out:fadeOut>
+	<div class="strip" data-part="chord-strip" role="status" aria-live="polite" onpointerdown={holdChord} onwheel={onWheel} in:fadeIn out:fadeOut>
 		<kbd class="now">{recordingLabel(prefix)}</kbd>
 		<span class="wait">{t("다음 키를 기다리는 중")}</span>
-		<span class="next">
-			{#each next.slice(0, MAX_SHOWN) as n (n.id)}
-				<span class="opt"><kbd>{n.rest}</kbd>{label(n.id)}</span>
-			{/each}
-			{#if next.length > MAX_SHOWN}<span class="more">+{next.length - MAX_SHOWN}</span>{/if}
-		</span>
+		<div class="next-wrap" data-fade-start={fadeStart ? "" : undefined} data-fade-end={fadeEnd ? "" : undefined}>
+			<div class="next" bind:this={scroller} use:dragScroll use:hFade>
+				{#each next as n (n.id)}
+					<span class="opt"><kbd>{n.rest}</kbd>{label(n.id)}</span>
+				{/each}
+			</div>
+		</div>
 		<span class="keys">
 			{#if alone}<span class="opt"><kbd>Enter</kbd>{label(alone.id)}</span>{/if}
 			<span class="opt"><kbd>Esc</kbd>{t("취소")}</span>
@@ -45,9 +100,11 @@
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		user-select: none;
+		--fade-bg: var(--accent);
 	}
 	/* In the dark theme the accent is near white, which makes a glaring bar: use the raised dark surface instead. */
 	:global(:root[data-theme="dark"]) .strip {
+		--fade-bg: var(--bg-elev);
 		background: var(--bg-elev);
 		color: var(--text);
 		border-top: 1px solid var(--border-strong);
@@ -74,13 +131,53 @@
 		flex: none;
 		opacity: 0.85;
 	}
+	.next-wrap {
+		position: relative;
+		isolation: isolate;
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+	}
+	/* edge fades like the sidebar's .vfade: background-coloured gradients that appear on the hidden side only */
+	.next-wrap::before,
+	.next-wrap::after {
+		content: "";
+		position: absolute;
+		inset-block: 0;
+		width: 32px;
+		pointer-events: none;
+		z-index: 4;
+		opacity: 0;
+		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	.next-wrap::before {
+		left: 0;
+		background: linear-gradient(to right, var(--fade-bg), transparent);
+	}
+	.next-wrap::after {
+		right: 0;
+		background: linear-gradient(to left, var(--fade-bg), transparent);
+	}
+	.next-wrap[data-fade-start]::before,
+	.next-wrap[data-fade-end]::after {
+		opacity: 1;
+	}
 	.next {
 		flex: 1;
 		min-width: 0;
 		display: flex;
+		align-items: center;
 		gap: 12px;
-		overflow: hidden;
+		overflow-x: auto;
+		overflow-y: hidden;
+		overscroll-behavior-x: contain;
 		white-space: nowrap;
+		scrollbar-width: none;
+		-webkit-overflow-scrolling: touch;
+	}
+	.next::-webkit-scrollbar {
+		display: none;
 	}
 	.keys {
 		flex: none;
@@ -89,16 +186,13 @@
 	}
 	.opt {
 		display: inline-flex;
+		flex: none;
 		align-items: center;
 		gap: 4px;
 		white-space: nowrap;
 	}
-	.more {
-		opacity: 0.7;
-	}
 	@media (max-width: 640px) {
-		.wait,
-		.next {
+		.wait {
 			display: none;
 		}
 		.keys {
