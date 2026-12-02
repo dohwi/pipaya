@@ -6,5 +6,5 @@
  * the same way (Enter on a row opens it and the arrows go on), so it keeps the focus too.
  */
 export function shouldTakeFocus(active: Pick<Element, "closest"> | null | undefined): boolean {
-  return !active?.closest('[role="tablist"], [role="dialog"], [role="alertdialog"], [role="menu"], dialog[open], [data-part="sidebar"] nav');
+  return !active?.closest('[role="tablist"], [role="dialog"], [role="alertdialog"], [role="menu"], dialog[open], [data-part="sidebar"] nav, [data-part="rail"] .agents');
 }

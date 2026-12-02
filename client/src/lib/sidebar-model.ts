@@ -221,7 +221,8 @@ export function headMenuEntries(os: string | undefined, folded: boolean, act: He
 
 /** What a project header's context menu does. */
 export interface ProjectActions extends NewActions {
-	toggle(): void;
+	/** Fold or unfold the project (omitted in the collapsed rail, which expands only the focused project). */
+	toggle?(): void;
 	/** Rename the project (hand-made projects keep it in their entry, git projects in `projectNames`) */
 	rename?(): void;
 	/** Change the main working folder of a hand-made project */
@@ -247,6 +248,6 @@ export function projectMenuEntries(os: string | undefined, folded: boolean, act:
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
 		...(act.openAll ? [{ icon: "chevron-down", label: t("폴더 모두 펼치기"), title: t("이 프로젝트의 폴더마다 탭을 펼칩니다"), run: act.openAll } satisfies MenuEntry] : []),
 		...(act.foldAll ? [{ icon: "chevron-right", label: t("폴더 모두 접기"), title: t("이 프로젝트의 폴더를 한 줄씩으로 접습니다"), run: act.foldAll } satisfies MenuEntry] : []),
-		folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle },
+		...(act.toggle ? [folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } satisfies MenuEntry : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle } satisfies MenuEntry] : []),
 	];
 }

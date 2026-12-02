@@ -31,6 +31,7 @@
 		resetKeyboard,
 		stepSessionHistory,
 	} from "./lib/actions";
+	import { navChain } from "./lib/nav-focus";
 	import Header from "./components/shell/Header.svelte";
 	import Pane from "./components/shell/Pane.svelte";
 	import SessionQuickModal from "./components/shell/SessionQuickModal.svelte";
@@ -422,6 +423,8 @@
 	onkeydown={onShortcut}
 	onkeyup={onShortcutUp}
 	onkeyupcapture={onShortcutUpCapture}
+	oninputcapture={() => navChain.clear()}
+	oncompositionstartcapture={() => navChain.clear()}
 	onmousedowncapture={onMouseNavDown}
 	onmouseupcapture={onMouseNavUp}
 	onauxclickcapture={onMouseNavAuxClick}

@@ -48,6 +48,7 @@
 	import FileStrip from "./FileStrip.svelte";
 	import { isTouch, uid } from "../../lib/format";
 	import { shouldTakeFocus } from "../../lib/focus-guard";
+	import { isNavShortcutEvent, navChain } from "../../lib/nav-focus";
 	import { buildCombo, formatCombo, keyName } from "../../lib/keys";
 	import { msg, t } from "../../lib/i18n";
 	import { uniqueBy } from "../../lib/unique";
@@ -802,8 +803,18 @@
 
 	function onKey(e: KeyboardEvent) {
 		if (slashOpen && !ime.composing && !e.isComposing) {
-			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group.
-			if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && menuKind === "slash" && !argSuggestions) {
+			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group,
+			// unless the user is chaining a bound navigation shortcut onto a draft that happens to start with "/".
+			if (
+				e.altKey &&
+				!e.ctrlKey &&
+				!e.metaKey &&
+				!e.shiftKey &&
+				(e.key === "ArrowUp" || e.key === "ArrowDown") &&
+				menuKind === "slash" &&
+				!argSuggestions &&
+				!(navChain.active && isNavShortcutEvent(e, app.prefs.bindings, { typing: true }))
+			) {
 				const row = menuItems[slashIndex];
 				if (row?.pinKey && (row.canMoveUp !== undefined || row.canMoveDown !== undefined)) {
 					e.preventDefault();

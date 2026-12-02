@@ -81,6 +81,9 @@ export function projectShown(v: RailView, serverId: string, root: string, dirs: 
 /** One of the project's folders is the open one. */
 export const projectCur = (v: RailView, dirs: readonly DirBlock[]): boolean => !v.graphOpen && v.current && dirs.some((d) => d.path === v.activeDirPath);
 
+/** In the collapsed rail, only the currently focused project expands to show its folders; every other project stays folded. */
+export const projectExpandedInRail = (v: RailView, dirs: readonly DirBlock[]): boolean => projectCur(v, dirs);
+
 /** A standalone folder is the open one. */
 export const dirActive = (v: RailView, path: string): boolean => !v.graphOpen && v.current && v.activeDirPath === path;
 

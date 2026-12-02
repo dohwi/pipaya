@@ -2124,6 +2124,7 @@ class AppStore {
     const own = this.projectDirs(serverId, root);
     const first = own?.find((d) => d.tabs.length);
     if (!own || !first) return;
+    if (this.graphOpen) this.graphOpen = false;
     this.tabProject = { serverId, root };
     if (serverId === this.serverId && this.activeTab && own.some((d) => d.path === this.activeTab!.dir.path)) return;
     this.showDir(serverId, first.path);

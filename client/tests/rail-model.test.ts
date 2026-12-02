@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Activity } from "../src/lib/activity";
 import type { DirBlock, Tab } from "../src/lib/nav";
 import type { RepoMap } from "../src/lib/projects";
-import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectHomeDir, projectLabel, projectShown, railInitial, railServerVisible, type RailView } from "../src/lib/rail-model";
+import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectExpandedInRail, projectHomeDir, projectLabel, projectShown, railInitial, railServerVisible, type RailView } from "../src/lib/rail-model";
 
 const sess = (id: string): Tab => ({ kind: "session", id, session: { id } as never });
 const term = (id: string): Tab => ({ kind: "terminal", id, terminal: { id } as never });
@@ -153,5 +153,12 @@ describe("active states", () => {
 		expect(memberActive(v(), "/a", false)).toBe(true);
 		expect(memberActive(v(), "/a", true)).toBe(false);
 		expect(memberActive(v({ activeDirPath: "/b" }), "/a", false)).toBe(false);
+	});
+	test("collapsed rail expands only the currently focused project", () => {
+		expect(projectExpandedInRail(v({ activeDirPath: "/a" }), dirs)).toBe(true);
+		expect(projectExpandedInRail(v({ activeDirPath: "/b" }), dirs)).toBe(true);
+		expect(projectExpandedInRail(v({ activeDirPath: "/other" }), dirs)).toBe(false);
+		expect(projectExpandedInRail(v({ current: false }), dirs)).toBe(false);
+		expect(projectExpandedInRail(v({ graphOpen: true }), dirs)).toBe(false);
 	});
 });
