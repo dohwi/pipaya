@@ -433,6 +433,8 @@
 			return;
 		}
 		notePress(e);
+		// dragging / swiping the chord strip's options must not close it
+		if (e.target instanceof Element && e.target.closest('[data-part="chord-strip"]')) return;
 		cancelChord();
 	}}
 	onblur={resetKeyboard}

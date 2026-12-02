@@ -4,6 +4,8 @@ import { dirPaneCount, needsLook, sessionOrder, sidebarDirs, stepFrom, tabOf } f
 import { registerRenamePlace, renameNow } from "../src/lib/rename-places";
 import { ACTIONS, DEFAULT_BINDINGS, MAX_KEYS, RENAME_KEY, actionFor, fixedActionFor, buildCombo, chordNext, chordOptions, hasLongerBinding, isNativeTextEditCombo, nextChord, emptyRecording, escapeShouldStop, escapeShouldUnzoom, renameShouldFallThrough, tabComboYieldsFocus, yieldsToNativeTextEdit, OVERLAY_SELECTOR, keyCount, recordKey, recordingCombo, recordingIsEmpty, recordingLabel, undoRecording, type Recording, type TextEditTarget } from "../src/lib/keys";
 import type { Group, Session } from "../src/lib/types";
+import { hFadeEdges, wheelToHorizontal } from "../src/lib/h-scroll";
+import { readFileSync } from "node:fs";
 
 const sess = (id: string, cwd: string, updatedAt: number) => ({ id, cwd, updatedAt }) as Session;
 const grp = (id: string, layout: Layout) => ({ id, layout }) as Group;
@@ -208,7 +210,7 @@ describe("shortcut catalogue", () => {
 		expect(opts.filter((o) => o.id === "focusArrows")).toEqual([{ id: "focusArrows", rest: "← ↑ → ↓" }]);
 		expect(opts.some((o) => o.id === "focusLeft")).toBe(false);
 		expect(opts.length).toBe(chordNext(prefix, DEFAULT_BINDINGS).length - 3);
-		expect(opts.length).toBeLessThanOrEqual(6); // ChordStrip shows six before "+n"
+		expect(opts.length).toBeGreaterThan(0); // ChordStrip lists every option and scrolls sideways when they overflow
 		// one arrow moved elsewhere: nothing is folded, each move is listed on its own
 		const moved = { ...DEFAULT_BINDINGS, focusUp: "Mod+B+K" };
 		expect(chordOptions(prefix, moved).some((o) => o.id === "focusArrows")).toBe(false);
@@ -615,5 +617,38 @@ describe("isNativeTextEditCombo / yieldsToNativeTextEdit", () => {
 		expect(yieldsToNativeTextEdit({ combo: "Mod+ArrowLeft", event: ctrlLeft, target: filledComposer, mac: false, enabled: true })).toBe(true);
 		expect(yieldsToNativeTextEdit({ combo: "Mod+ArrowLeft", event: cmdLeft, target: filledComposer, mac: false, enabled: true })).toBe(false);
 		expect(yieldsToNativeTextEdit({ combo: "Mod+ArrowLeft", event: bothMods, target: filledComposer, mac: false, enabled: true })).toBe(false);
+	});
+});
+
+describe("chord strip scrolling", () => {
+	test("fade edges: boundaries 0, 1, max", () => {
+		expect(hFadeEdges(0, 300, 100)).toEqual({ start: false, end: true });
+		expect(hFadeEdges(1, 300, 100)).toEqual({ start: false, end: true });
+		expect(hFadeEdges(2, 300, 100)).toEqual({ start: true, end: true });
+		expect(hFadeEdges(198, 300, 100)).toEqual({ start: true, end: true });
+		expect(hFadeEdges(199, 300, 100)).toEqual({ start: true, end: false });
+		expect(hFadeEdges(200, 300, 100)).toEqual({ start: true, end: false });
+	});
+
+	test("no fades when nothing overflows or the strip is hidden", () => {
+		expect(hFadeEdges(0, 100, 100)).toEqual({ start: false, end: false });
+		expect(hFadeEdges(0, 101, 100)).toEqual({ start: false, end: false });
+		expect(hFadeEdges(5, 50, 0)).toEqual({ start: false, end: false });
+	});
+
+	test("wheel turns sideways only for vertical-dominant, non-zoom wheel over an overflowing strip", () => {
+		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 0, deltaY: 40 }, 300, 100)).toBe(true);
+		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 40, deltaY: 0 }, 300, 100)).toBe(false);
+		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 10, deltaY: 10 }, 300, 100)).toBe(false);
+		expect(wheelToHorizontal({ ctrlKey: true, deltaX: 0, deltaY: 40 }, 300, 100)).toBe(false);
+		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 0, deltaY: 40 }, 100, 100)).toBe(false);
+		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 0, deltaY: 0 }, 300, 100)).toBe(false);
+	});
+
+	test("holdChord only disarms the timer (keeps chord.prefix); the strip and App are wired to it", () => {
+		const src = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
+		expect(src("../src/lib/actions.ts")).toMatch(/export function holdChord\(\) \{\s*disarmPrefixAction\(\);\s*\}/);
+		expect(src("../src/components/shell/ChordStrip.svelte")).toContain('data-part="chord-strip"');
+		expect(src("../src/App.svelte")).toContain('closest(\'[data-part="chord-strip"]\')');
 	});
 });
