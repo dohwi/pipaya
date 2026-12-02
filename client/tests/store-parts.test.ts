@@ -163,6 +163,65 @@ describe("sidebar folders", () => {
 	});
 });
 
+describe("sidebar fold all", () => {
+	const targets = (o: Partial<Record<"servers" | "projects" | "standaloneDirs" | "projectDirs" | "groups", string[]>> = {}) => ({ servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [], ...o });
+	test("collapseAll folds projects, groups and project folders, closes standalone folders, keeps servers and unrelated keys", () => {
+		const sb = new SidebarState();
+		sb.folded = ["srv-x", "p1"];
+		sb.openDirs = ["d1", "d2", "other"];
+		sb.foldedProjectDirs = ["pd0"];
+		const changed = sb.collapseAll(targets({ servers: ["srv"], projects: ["p1", "p2", "p2"], groups: ["g1"], standaloneDirs: ["d1", "d2"], projectDirs: ["pd1", "pd0"] }));
+		expect(changed).toBe(true);
+		expect(sb.folded).toEqual(["srv-x", "p1", "p2", "g1"]);
+		expect(sb.openDirs).toEqual(["other"]);
+		expect(sb.foldedProjectDirs).toEqual(["pd0", "pd1"]);
+	});
+	test("collapseAll leaves a folded server and returns false when nothing changes", () => {
+		const sb = new SidebarState();
+		sb.folded = ["srv"];
+		expect(sb.collapseAll(targets({ servers: ["srv"] }))).toBe(false);
+		expect(sb.folded).toEqual(["srv"]);
+		expect(sb.collapseAll(targets())).toBe(false);
+		sb.folded = ["p1"];
+		sb.openDirs = ["x"];
+		sb.foldedProjectDirs = ["pd"];
+		expect(sb.collapseAll(targets({ projects: ["p1"], standaloneDirs: ["d"], projectDirs: ["pd"] }))).toBe(false);
+	});
+	test("expandAll unfolds servers, projects and groups, opens standalone folders, unfolds project folders", () => {
+		const sb = new SidebarState();
+		sb.folded = ["srv", "p1", "g1", "keep"];
+		sb.openDirs = ["d1", "other"];
+		sb.foldedProjectDirs = ["pd1", "keep2"];
+		const changed = sb.expandAll(targets({ servers: ["srv"], projects: ["p1"], groups: ["g1"], standaloneDirs: ["d1", "d2", "d2"], projectDirs: ["pd1"] }));
+		expect(changed).toBe(true);
+		expect(sb.folded).toEqual(["keep"]);
+		expect(sb.openDirs).toEqual(["d1", "other", "d2"]);
+		expect(sb.foldedProjectDirs).toEqual(["keep2"]);
+	});
+	test("expandAll returns false when everything is already open", () => {
+		const sb = new SidebarState();
+		sb.openDirs = ["d1"];
+		expect(sb.expandAll(targets({ servers: ["srv"], projects: ["p"], standaloneDirs: ["d1"], projectDirs: ["pd"] }))).toBe(false);
+		expect(sb.expandAll(targets())).toBe(false);
+	});
+	test("only the lists that changed are persisted", () => {
+		const writes: string[] = [];
+		const ls = (globalThis as any).localStorage;
+		const orig = ls.setItem;
+		ls.setItem = (k: string) => { writes.push(k); };
+		try {
+			const sb = new SidebarState();
+			sb.collapseAll(targets({ projects: ["p"] }));
+			expect(writes.length).toBe(1);
+			writes.length = 0;
+			sb.collapseAll(targets({ projects: ["p"] }));
+			expect(writes).toEqual([]);
+		} finally {
+			ls.setItem = orig;
+		}
+	});
+});
+
 describe("sidebar shared part", () => {
 	test("edits are reported; the server's value replaces one server's pins only", () => {
 		(globalThis as any).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };

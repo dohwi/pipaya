@@ -357,7 +357,16 @@ async function toggleFullscreen() {
   }
 }
 
+/** Fold or unfold the whole sidebar; with the sidebar hidden nothing moves on screen, so say that it happened */
+function foldAllSidebar(collapse: boolean) {
+  const changed = collapse ? app.collapseAllSidebar() : app.expandAllSidebar();
+  const hidden = viewport.narrow ? !app.sidebar.open : app.sidebar.collapsed;
+  if (changed && hidden) app.toast(collapse ? t("사이드바 항목을 모두 접었습니다") : t("사이드바 항목을 모두 펼쳤습니다"));
+}
+
 const RUN: Record<ActionId, () => void | Promise<void>> = {
+  collapseAllSidebar: () => foldAllSidebar(true),
+  expandAllSidebar: () => foldAllSidebar(false),
   toggleSidebar: () => {
     // Below the desktop breakpoint the sidebar is a drawer, not a collapsible rail
     if (viewport.narrow) {

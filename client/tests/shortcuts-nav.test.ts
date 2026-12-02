@@ -204,6 +204,20 @@ describe("shortcut catalogue", () => {
 		expect(DEFAULT_BINDINGS.navForward).toBe("Mod+BracketRight");
 	});
 
+	test("fold-all shortcuts sit right after toggleSidebar on Mod+B chords and show in the waiting strip", () => {
+		const ids = ACTIONS.map((a) => a.id);
+		expect(ids.indexOf("collapseAllSidebar")).toBe(ids.indexOf("toggleSidebar") + 1);
+		expect(ids.indexOf("expandAllSidebar")).toBe(ids.indexOf("toggleSidebar") + 2);
+		expect(DEFAULT_BINDINGS.collapseAllSidebar).toBe("Mod+B+BracketLeft");
+		expect(DEFAULT_BINDINGS.expandAllSidebar).toBe("Mod+B+BracketRight");
+		expect(ACTIONS.find((a) => a.id === "collapseAllSidebar")!.group).toBe("general");
+		expect(ACTIONS.find((a) => a.id === "expandAllSidebar")!.group).toBe("general");
+		const opts = chordOptions({ mod: true, alt: false, shift: false, keys: ["B"] }, DEFAULT_BINDINGS);
+		expect(opts).toContainEqual({ id: "collapseAllSidebar", rest: "[" });
+		expect(opts).toContainEqual({ id: "expandAllSidebar", rest: "]" });
+		expect(actionFor("Mod+B+BracketLeft", DEFAULT_BINDINGS)).toBe("collapseAllSidebar");
+	});
+
 	test("the waiting strip folds the four Ctrl+B arrows into one option, and keeps every other one", () => {
 		const prefix = { mod: true, alt: false, shift: false, keys: ["B"] };
 		const opts = chordOptions(prefix, DEFAULT_BINDINGS);
