@@ -178,6 +178,7 @@ export interface CreateSessionInput {
 	serviceTier?: ServiceTier | null;
 	systemPrompt?: string;
 	tools?: string[];
+	scheduled?: boolean;
 }
 
 export interface PatchSessionInput {
@@ -187,6 +188,7 @@ export interface PatchSessionInput {
 	thinkingLevel?: ThinkingLevel;
 	serviceTier?: ServiceTier | null;
 	closed?: boolean;
+	scheduled?: boolean;
 	/** Move the session to another working tree (main checkout or worktree) of its repository; null: back to its own folder */
 	workDir?: string | null;
 }

@@ -93,7 +93,11 @@ function needTwo(layout: Layout): Layout {
 }
 
 /** Validate untrusted input into a clean layout (unknown keys dropped, ratio clamped). */
-export function cleanLayout(input: unknown, sessionExists: (id: string) => boolean): Layout {
+export function cleanLayout(
+	input: unknown,
+	sessionExists: (id: string) => boolean,
+	isScheduled?: (id: string) => boolean,
+): Layout {
 	const seen = new Set<string>();
 	const walk = (n: unknown, depth: number): Layout => {
 		if (depth > MAX_DEPTH) throw badRequest("layout is nested too deeply");
@@ -103,6 +107,7 @@ export function cleanLayout(input: unknown, sessionExists: (id: string) => boole
 			if (typeof o.sessionId !== "string" || !o.sessionId) throw badRequest("pane needs a sessionId");
 			if (seen.has(o.sessionId)) throw badRequest("a session can only appear once in a group");
 			if (!sessionExists(o.sessionId)) throw notFound(`session ${o.sessionId}`);
+			if (isScheduled?.(o.sessionId)) throw badRequest("scheduled sessions cannot be placed in a split group");
 			seen.add(o.sessionId);
 			if (seen.size > MAX_PANES) throw badRequest(`a group holds at most ${MAX_PANES} sessions`);
 			return { type: "pane", sessionId: o.sessionId };
@@ -132,6 +137,8 @@ export class GroupManager {
 		private sessionExists: (id: string) => boolean,
 		/** Lower-cased @names of the active sessions: a group may not take one, or the tag would be ambiguous. */
 		private sessionNames: () => ReadonlySet<string> = () => new Set(),
+		/** Dedicated scheduled sessions are kept separate from regular folders and may not join split groups. */
+		private isScheduled: (id: string) => boolean = () => false,
 	) {
 		// A deleted or closed session leaves its group, so groups never point at sessions that are gone.
 		// Deferred a tick so the session event reaches every subscriber (and gets its cursor) before the group event it causes.
@@ -145,7 +152,10 @@ export class GroupManager {
 			});
 		bus.subscribe((e) => {
 			if (e.type === "session_deleted" || e.type === "terminal_closed") later((e.data as { id: string }).id);
-			else if (e.type === "session_updated" && (e.data as { closed?: boolean }).closed && e.sessionId) later(e.sessionId);
+			else if (e.type === "session_updated" && e.sessionId) {
+				const d = e.data as { closed?: boolean; scheduled?: boolean };
+				if (d.closed || d.scheduled) later(e.sessionId);
+			}
 		});
 	}
 
@@ -160,7 +170,7 @@ export class GroupManager {
 	}
 
 	create(input: CreateGroupInput): GroupRecord {
-		const layout = needTwo(cleanLayout(input.layout, this.sessionExists));
+		const layout = needTwo(cleanLayout(input.layout, this.sessionExists, this.isScheduled));
 		const now = Date.now();
 		const id = randomUUID();
 		const name = this.uniqueName(input.name?.trim() || this.nextName());
@@ -179,7 +189,7 @@ export class GroupManager {
 		const cur = this.get(id);
 		const wanted = patch.name?.trim();
 		const name = wanted && wanted !== cur.name ? this.uniqueName(wanted, id) : cur.name;
-		const layout = patch.layout === undefined ? cur.layout : needTwo(cleanLayout(patch.layout, this.sessionExists));
+		const layout = patch.layout === undefined ? cur.layout : needTwo(cleanLayout(patch.layout, this.sessionExists, this.isScheduled));
 		this.db.transaction(() => {
 			this.claim(layout, id);
 			this.db

@@ -44,6 +44,7 @@ export interface CreateSessionInput {
 	serviceTier?: import("./openrouter-catalog.ts").ServiceTier | null;
 	systemPrompt?: string;
 	tools?: string[];
+	scheduled?: boolean;
 }
 
 export interface SessionStatus {

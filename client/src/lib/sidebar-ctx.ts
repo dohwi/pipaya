@@ -24,6 +24,8 @@ export interface SidebarNode {
 	home: string | undefined;
 	total: number;
 	dirs: DirBlock[];
+	/** Dedicated scheduled-task sessions of this server, kept outside regular folders (null when none) */
+	scheduled: DirBlock | null;
 	/** The same folders as listed: plain folders, and projects holding a repository's folders together */
 	blocks: SidebarBlock[];
 	/** The git repository of each folder, as far as the server said */

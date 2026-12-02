@@ -504,6 +504,7 @@ export class SessionManager {
 			tools,
 			parentId,
 			closed: false,
+			scheduled: Boolean(input.scheduled),
 			createdAt: now,
 			updatedAt: now,
 		};

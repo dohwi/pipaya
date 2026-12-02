@@ -9,7 +9,7 @@ export function chooseGroup(x: { id: string; title: string }) {
 		title: t("'{title}'와 묶기", { title: x.title }),
 		empty: msg("묶을 다른 대화가 없습니다"),
 		items: [...app.sessions, ...app.terminals]
-			.filter((s) => s.id !== x.id)
+			.filter((s) => s.id !== x.id && !("scheduled" in s && s.scheduled))
 			.map((s) => ({ id: s.id, title: s.title, sub: app.groupOf(s.id)?.name ?? tilde(s.cwd, app.workspace?.home), current: !!own && app.groupOf(s.id)?.id === own.id })),
 		onpick: (it) => void app.groupWith(x.id, it.id),
 	};

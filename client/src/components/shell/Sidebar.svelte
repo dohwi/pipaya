@@ -37,7 +37,7 @@
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
-	import { dirPaneCount, workDir, type DirBlock, type Tab } from "../../lib/nav";
+	import { dirPaneCount, isScheduledDir, workDir, type DirBlock, type Tab } from "../../lib/nav";
 	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, joinProject, manualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, shortName, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
@@ -102,8 +102,9 @@
 			// The shared list (see app.blocksByServer): the rail and the shortcuts walk the same one.
 			const blocks = app.blocksByServer[server.id] ?? [];
 			const dirs = flattenBlocks(blocks);
-			const total = dirs.reduce((sum, x) => sum + dirPaneCount(x), 0);
-			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos: link?.repos ?? {}, root: ws?.root, total, dirs, blocks };
+			const scheduled = app.scheduledDirByServer[server.id] ?? null;
+			const total = dirs.reduce((sum, x) => sum + dirPaneCount(x), 0) + (scheduled ? dirPaneCount(scheduled) : 0);
+			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos: link?.repos ?? {}, root: ws?.root, total, dirs, scheduled, blocks };
 		});
 		// A server that is up rises above the ones still being checked, and both above the unreachable (shown only; the saved order is untouched).
 		return orderServers(list);
@@ -112,8 +113,10 @@
 	/* Freeze the order as listed, so nothing jumps when tabs close or group. */
 	$effect(() => {
 		for (const n of nodes)
-			if (n.loaded && n.state === "online" && n.dirs.length)
-				untrack(() => app.sidebar.pin(n.server.id, n.dirs.map((d) => d.path), n.dirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path])))));
+			if (n.loaded && n.state === "online" && (n.dirs.length || n.scheduled)) {
+				const allDirs = n.scheduled ? [...n.dirs, n.scheduled] : n.dirs;
+				untrack(() => app.sidebar.pin(n.server.id, n.dirs.map((d) => d.path), allDirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path])))));
+			}
 	});
 	/** Activity of a session, from its own server's live state. */
 	const stateOfId = (n: Node, id: string): Activity => {
@@ -249,7 +252,7 @@
 	const ofDir = (d: DirBlock, id: string) => d.tabs.some((x) => x.id === id || (x.kind === "group" && x.members.some((m) => m.id === id)));
 	/** The edge a drag over tab `x` means, when it is a reorder. */
 	const reorderEdge = (d: DirBlock, x: string, pt: { x: number; y: number }, carried: string | null = drag.id) =>
-		carried && carried !== x && ofDir(d, carried) ? edgeAt(pt, isGroupId(carried)) : null;
+		carried && carried !== x && ofDir(d, carried) ? edgeAt(pt, isGroupId(carried) || isScheduledDir(d.path)) : null;
 	/**
 	 * A pinned tab always leads its folder, so a reorder across that border cannot happen (the list would sort it right
 	 * back): dragging a lone tab to the edge of a row of the other kind opens no gap and drops nothing.
@@ -268,7 +271,8 @@
 		const blocked = !!raw && (acrossPins(n, d, x.id, drag.id) || inPlace(d, x.id, drag.id, raw));
 		const edge = blocked ? null : raw;
 		marks.setTab(x.id, edge);
-		const pairs = !!pt && !raw && !isGroupId(drag.id) && !(x.kind === "group" && x.members.some((m) => m.id === drag.id));
+		const carriedScheduled = Boolean(drag.id && app.session(drag.id)?.scheduled);
+		const pairs = !!pt && !raw && !isScheduledDir(d.path) && !carriedScheduled && !isGroupId(drag.id) && !(x.kind === "group" && x.members.some((m) => m.id === drag.id));
 		marks.hover(x.id, pairs);
 	};
 	const tabDropAt = (n: Node, d: DirBlock, x: Tab) => async (id: string, pt: { x: number; y: number }) => {
@@ -278,15 +282,15 @@
 		if (edge && (acrossPins(n, d, x.id, id) || inPlace(d, x.id, id, edge))) return;
 		if (edge) {
 			if (!d.tabs.some((t) => t.id === id)) await app.leaveGroup(id); // a pane steps out of its group into a tab
-			const now = app.dirs.find((y) => y.path === d.path)?.tabs.map((t) => t.id) ?? d.tabs.map((t) => t.id);
+			const now = app.allDirs.find((y) => y.path === d.path)?.tabs.map((t) => t.id) ?? d.tabs.map((t) => t.id);
 			app.sidebar.moveTab(n.server.id, now, id, x.id, edge === "after");
-		} else if (isGroupId(id)) return;
+		} else if (isScheduledDir(d.path) || isGroupId(id) || app.session(id)?.scheduled) return;
 		else if (x.kind === "group") void app.addToGroup(id, x.id);
 		else void app.groupWith(id, x.id);
 	};
 	/** A row inside a group: something dropped on it joins that group. */
 	const memberTarget = (n: Node, m: { id: string }) => ({
-		accepts: (id: string) => n.current && id !== m.id && !isGroupId(id) && app.groupOf(id)?.id !== app.groupOf(m.id)?.id,
+		accepts: (id: string) => n.current && id !== m.id && !isGroupId(id) && !app.session(id)?.scheduled && app.groupOf(id)?.id !== app.groupOf(m.id)?.id,
 		hover: hover(m.id),
 		drop: (id: string) => void app.groupWith(id, m.id),
 	});
@@ -497,7 +501,7 @@
 	 */
 	const movesTo = (n: Node, id: string, path: string) => {
 		const s = app.session(id);
-		if (!s || app.groupOf(id) || app.running[id]) return false;
+		if (!s || s.scheduled || app.groupOf(id) || app.running[id]) return false;
 		const from = n.repos[workDir(s)];
 		const to = n.repos[path];
 		return !!from && !!to && from.root === to.root && to.top === path && from.top !== path;
@@ -541,6 +545,7 @@
 			togglePin: (id) => app.sidebar.toggleTabPinned(sid, id),
 			isPinned: (id) => app.sidebar.isTabPinned(sid, id),
 			schedule: n.current ? (id) => app.openScheduleFor(id) : undefined,
+			toggleScheduled: app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
 		};
 	};

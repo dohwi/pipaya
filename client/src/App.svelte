@@ -53,7 +53,7 @@
 	import WorkspaceFileTree from "./components/workspace/WorkspaceFileTree.svelte";
 	import WorkspaceFilePane from "./components/workspace/WorkspaceFilePane.svelte";
 	import { workspaceViewer } from "./lib/workspace-viewer.svelte";
-	import { workDir } from "./lib/nav";
+	import { isScheduledDir, workDir } from "./lib/nav";
 	import ExtensionFloating from "./components/extensions/ExtensionFloating.svelte";
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
@@ -274,7 +274,7 @@
 		const api = app.api;
 		const s = app.current;
 		const term = !s ? app.terminal(app.activeId) : undefined;
-		const targetDir = term?.cwd ?? app.tabDir?.path ?? "";
+		const targetDir = term?.cwd ?? (app.tabDir && !isScheduledDir(app.tabDir.path) ? app.tabDir.path : "");
 		const fallbackSession = !s && targetDir ? app.sessions.find((x) => workDir(x) === targetDir) ?? null : null;
 		const boundSession = s ?? fallbackSession;
 		const dir = boundSession ? workDir(boundSession) : targetDir;
@@ -356,7 +356,14 @@
 	let scrimOver = $state(false);
 	const catchable = (id: string) => {
 		const cur = app.activeId;
-		return !!cur && cur !== id && !app.groups.some((g) => g.id === id) && (!app.groupOf(id) || app.groupOf(id)?.id !== app.groupOf(cur)?.id);
+		return (
+			!!cur &&
+			cur !== id &&
+			!app.groups.some((g) => g.id === id) &&
+			!app.session(id)?.scheduled &&
+			!app.session(cur)?.scheduled &&
+			(!app.groupOf(id) || app.groupOf(id)?.id !== app.groupOf(cur)?.id)
+		);
 	};
 	const canCatch = $derived(app.sidebar.open && !!drag.id && catchable(drag.id));
 	const scrimDrop = {

@@ -103,12 +103,15 @@ function stepBands() {
   return orderServers(
     app.servers.map((s) => {
       const link = app.links[s.id];
+      const regularDirs = app.dirsByServer[s.id] ?? [];
+      const regularBlocks = app.blocksByServer[s.id] ?? [];
+      const sched = app.scheduledDirByServer[s.id] ?? null;
       return {
         id: s.id,
         local: s.local,
         state: link ? connectionState(link.net) : ("checking" as const),
-        dirs: app.dirsByServer[s.id] ?? [],
-        blocks: app.blocksByServer[s.id] ?? [],
+        dirs: sched ? [...regularDirs, sched] : regularDirs,
+        blocks: sched ? [...regularBlocks, { kind: "dir" as const, dir: sched }] : regularBlocks,
       };
     }),
   ).map((b) => ({ id: b.id, dirs: b.dirs, blocks: b.blocks, hidden: unreachable(b.state) }));

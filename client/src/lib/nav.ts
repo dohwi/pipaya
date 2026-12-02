@@ -7,6 +7,13 @@ import { uniqueBy } from "./unique";
 export type Member = Session | TerminalInfo;
 
 /**
+ * Virtual directory path for sessions dedicated to scheduled tasks (`Session.scheduled === true`).
+ * Starts with a NUL byte so it can never collide with a real filesystem path.
+ */
+export const SCHEDULED_DIR = "\u0000scheduled";
+export const isScheduledDir = (path: string | null | undefined): boolean => path === SCHEDULED_DIR;
+
+/**
  * The folder a conversation or terminal is listed under: where it works now. A conversation whose agent moved into
  * another git worktree of its repository goes by that worktree (`Session.activeDir`), not the folder it was made in.
  */
@@ -87,8 +94,9 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 	const match = o.match ?? (() => true);
 	const matchTerminal = o.matchTerminal ?? (() => true);
 	const matchGroup = o.matchGroup ?? (() => false);
+	const regular = sessions.filter((s) => !s.scheduled);
 	const termIds = new Set(terminals.map((t) => t.id));
-	const byId = new Map<string, Member>([...sessions.map((s) => [s.id, s] as const), ...terminals.map((t) => [t.id, t] as const)]);
+	const byId = new Map<string, Member>([...regular.map((s) => [s.id, s] as const), ...terminals.map((t) => [t.id, t] as const)]);
 	const matches = (m: Member) => (termIds.has(m.id) ? matchTerminal(m as TerminalInfo) : match(m as Session));
 	const grouped = new Set<string>();
 	const all: { cwd: string; tab: Tab; created: number }[] = [];
@@ -102,7 +110,7 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 		if (!shown.length) continue;
 		all.push({ cwd: dirOf(members, o.groupDir?.[g.id]), tab: { kind: "group", id: g.id, group: g, members: shown }, created: g.createdAt ?? 0 });
 	}
-	for (const s of sessions) {
+	for (const s of regular) {
 		if (grouped.has(s.id) || !match(s)) continue;
 		all.push({ cwd: workDir(s), tab: { kind: "session", id: s.id, session: s }, created: s.createdAt ?? 0 });
 	}
@@ -149,6 +157,26 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 		.map(({ path, d }) => ({ path, tabs: d.tabs }));
 }
 
+/**
+ * Sessions dedicated to scheduled tasks (`Session.scheduled === true`), ordered the same way tabs in a folder are:
+ * pinned first, then hand-set `tabOrder`, then creation order. Returns null when none exist (or match).
+ */
+export function scheduledDir(
+	sessions: readonly Session[],
+	o: Pick<BlockOpts, "match" | "tabOrder" | "pinnedTabs"> = {},
+): DirBlock | null {
+	const match = o.match ?? (() => true);
+	const list = uniqueBy(sessions.filter((s) => Boolean(s.scheduled) && match(s)), (s) => s.id);
+	if (!list.length) return null;
+	const tabRank = new Map<string, number>();
+	(o.tabOrder ?? []).forEach((id, i) => { if (!tabRank.has(id)) tabRank.set(id, i); });
+	const trank = (id: string) => tabRank.get(id) ?? Number.MAX_SAFE_INTEGER;
+	const pinnedTabs = new Set(o.pinnedTabs ?? []);
+	const pin = (id: string) => (pinnedTabs.has(id) ? 0 : 1);
+	list.sort((a, b) => pin(a.id) - pin(b.id) || trank(a.id) - trank(b.id) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
+	return { path: SCHEDULED_DIR, tabs: list.map((session) => ({ kind: "session", id: session.id, session })) };
+}
+
 /** The tab showing pane `id` (a session or terminal id, or a group id), if any. */
 export function tabOf(dirs: readonly DirBlock[], id: string | null | undefined): { dir: DirBlock; tab: Tab } | null {
 	if (!id) return null;
@@ -156,11 +184,13 @@ export function tabOf(dirs: readonly DirBlock[], id: string | null | undefined):
 	return null;
 }
 
-/** Session and terminal ids in the order the sidebar lists them. "Go to a chat that needs a look" breaks ties with it. */
+/** Session and terminal ids in the order the sidebar lists them (including dedicated scheduled sessions last). "Go to a chat that needs a look" breaks ties with it. */
 export function sessionOrder(sessions: readonly Session[], groups: readonly Group[], dirOrder: readonly string[] = [], tabOrder: readonly string[] = [], terminals: readonly TerminalInfo[] = [], pinnedTabs: readonly string[] = []): string[] {
 	const out: string[] = [];
 	const seen = new Set<string>();
-	for (const d of sidebarDirs(sessions, groups, terminals, { dirOrder, tabOrder, pinnedTabs }))
+	const dirs = sidebarDirs(sessions, groups, terminals, { dirOrder, tabOrder, pinnedTabs });
+	const sched = scheduledDir(sessions, { tabOrder, pinnedTabs });
+	for (const d of sched ? [...dirs, sched] : dirs)
 		for (const t of d.tabs) for (const id of tabPanes(t)) if (!seen.has(id)) (seen.add(id), out.push(id));
 	return out;
 }

@@ -93,7 +93,7 @@ export interface MenuEntry {
 }
 
 /** What a row's menu can act on: a conversation, a terminal, or a split tab (group). */
-export type RowTarget = { kind: "session"; x: { id: string; title: string } } | { kind: "terminal"; x: { id: string; title: string } } | { kind: "group"; g: { id: string; name: string } };
+export type RowTarget = { kind: "session"; x: { id: string; title: string; scheduled?: boolean } } | { kind: "terminal"; x: { id: string; title: string } } | { kind: "group"; g: { id: string; name: string } };
 
 /** What the menu entries do; the sidebar supplies these, so the entries themselves are plain data. */
 export interface RowActions {
@@ -116,6 +116,8 @@ export interface RowActions {
 	isPinned?(id: string): boolean;
 	/** Open the scheduled-tasks page with a new task for this conversation (offered for conversations only, not terminals or split tabs) */
 	schedule?(id: string): void;
+	/** Move a standalone conversation between its working directory and the dedicated scheduled-sessions list (conversations only, not split members) */
+	toggleScheduled?(id: string, scheduled: boolean): void;
 	/** Pick another working tree of the conversation's repository to move it to (conversations only) */
 	moveWorkdir?(x: { id: string; title: string }): void;
 }
@@ -153,13 +155,23 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 			? { icon: "x", label: t("터미널 닫기"), title: t("셸을 종료합니다"), run: () => act.closeTerminal(x.id) }
 			: { icon: "x", label: t("닫기"), title: t("닫기 (/resume 으로 다시 열기)"), run: () => act.closeSession(x.id) };
 	const leave = act.leaveGroup;
+	const scheduled = target.kind === "session" && Boolean(target.x.scheduled);
+	const toggleSched: MenuEntry[] =
+		target.kind === "session" && !member && act.toggleScheduled
+			? [
+					scheduled
+						? { icon: "folder", label: t("작업 폴더로 이동"), title: t("원래 작업 폴더로 되돌립니다"), run: () => act.toggleScheduled!(x.id, false) }
+						: { icon: "clock", label: t("예약 목록으로 이동"), title: t("작업 폴더와 따로 예약 목록에 둡니다"), run: () => act.toggleScheduled!(x.id, true) },
+				]
+			: [];
 	// most used first, grouping in the middle, and the way out (close) last
 	return [
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
-		...(act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
+		...(!scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가…"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
+		...toggleSched,
 		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기…"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
