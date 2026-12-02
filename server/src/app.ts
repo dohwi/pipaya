@@ -329,7 +329,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	if (corsPolicy.allowsAll) server.log.warn("PIPAYA_CORS_ORIGINS=* lets every web page call this server from a browser that holds a token; list exact origins instead");
 	// Every request carries a bearer token, so a browser client asks first (OPTIONS) for each new URL: a whole extra round
 	// trip on a slow link. `maxAge` lets it reuse the answer (Chromium caps it at 2h).
-	await server.register(cors, { origin: (origin, cb) => cb(null, !origin || corsPolicy.allows(origin)), methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"], maxAge: CORS_MAX_AGE_S });
+	await server.register(cors, { origin: (origin, cb) => cb(null, !origin || corsPolicy.allows(origin)), methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"], exposedHeaders: ["etag"], maxAge: CORS_MAX_AGE_S });
 	registerCompression(server);
 
 	const deviceTokens = new DeviceTokens(db, Date.now, cfg.deviceTokenIdleDays);

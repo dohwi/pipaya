@@ -92,3 +92,236 @@ test("SharedMediaCache aborts fetch when the only waiter cancels, and keeps goin
 	expect(await pb).toBeTruthy();
 	cache.dispose();
 });
+
+test("SharedMediaCache revalidates via ETag (304 keeps URL, 200 swaps URL and notifies subscribers)", async () => {
+	let clock = 1_000;
+	const cache = new SharedMediaCache(8, () => clock);
+	const revoke = spyOn(URL, "revokeObjectURL");
+	try {
+		const key = `http://s\x00sess-1\x00${1280}\x00out/chart.png`;
+		const seenEtags: (string | null)[] = [];
+		const updates: string[] = [];
+		let badSubCalls = 0;
+
+		const unsubBad = cache.subscribe(key, () => {
+			badSubCalls++;
+			throw new Error("subscriber boom");
+		});
+		const unsub = cache.subscribe(key, (u) => updates.push(u));
+
+		// Initial load stores URL + ETag
+		const url1 = await cache.get(key, async (_s, etag) => {
+			seenEtags.push(etag);
+			return { status: "ok", blob: new Blob(["v1"]), etag: '"e1"' };
+		});
+		expect(seenEtags).toEqual([null]);
+		expect(updates).toEqual([url1]);
+		expect(badSubCalls).toBe(1);
+
+		// Within minIntervalMs -> skipped without network call
+		clock += 500;
+		const still1 = await cache.revalidate(
+			key,
+			async () => {
+				throw new Error("should not call loader within minIntervalMs");
+			},
+			undefined,
+			{ minIntervalMs: 1500 },
+		);
+		expect(still1).toBe(url1);
+
+		// Past minIntervalMs -> sends stored ETag; 304 keeps exact same URL and does not notify subscribers
+		clock += 2000;
+		const same = await cache.revalidate(
+			key,
+			async (_s, etag) => {
+				seenEtags.push(etag);
+				return { status: "not_modified", etag: '"e1"' };
+			},
+			undefined,
+			{ minIntervalMs: 1500 },
+		);
+		expect(same).toBe(url1);
+		expect(seenEtags).toEqual([null, '"e1"']);
+		expect(updates).toEqual([url1]);
+
+		// Overwrite on disk -> 200 swaps URL, notifies subscribers, retires old URL (revoked on dispose)
+		clock += 2000;
+		const url2 = await cache.revalidate(
+			key,
+			async (_s, etag) => {
+				seenEtags.push(etag);
+				return { status: "ok", blob: new Blob(["v2"]), etag: '"e2"' };
+			},
+			undefined,
+			{ minIntervalMs: 1500 },
+		);
+		expect(url2).not.toBe(url1);
+		expect(cache.peek(key)).toBe(url2);
+		expect(seenEtags).toEqual([null, '"e1"', '"e1"']);
+		expect(updates).toEqual([url1, url2]);
+		expect(revoke).not.toHaveBeenCalled();
+
+		// Error during revalidation preserves existing cached URL
+		clock += 2000;
+		await expect(
+			cache.revalidate(key, async () => {
+				throw new Error("offline");
+			}),
+		).rejects.toThrow("offline");
+		expect(cache.peek(key)).toBe(url2);
+
+		unsub();
+		unsubBad();
+		cache.dispose();
+		// Both active url2 and retired url1 are revoked on dispose
+		expect(revoke.mock.calls.flat().sort()).toEqual([url1, url2].sort());
+	} finally {
+		revoke.mockRestore();
+	}
+});
+
+test("SharedMediaCache invalidateSession bypasses cooldown, handles in-flight races, and evictSession isolates sessions", async () => {
+	const clock = 10_000;
+	const cache = new SharedMediaCache(8, () => clock);
+	const revoke = spyOn(URL, "revokeObjectURL");
+	try {
+		const k1 = `http://s\x00sess-a\x00${1280}\x00img.png`;
+		const k2 = `http://s\x00sess-b\x00${1280}\x00img.png`;
+		const invalidated: string[] = [];
+		const off = cache.onSessionInvalidate("sess-a", () => invalidated.push("sess-a"));
+
+		const u1 = await cache.get(k1, async () => ({ status: "ok", blob: new Blob(["a1"]), etag: '"a1"' }));
+		const u2 = await cache.get(k2, async () => ({ status: "ok", blob: new Blob(["b1"]), etag: '"b1"' }));
+
+		// Invalidate sess-a: peek still returns u1 (no flicker), but get/revalidate immediately hits server even within minIntervalMs
+		cache.invalidateSession("sess-a");
+		expect(invalidated).toEqual(["sess-a"]);
+		expect(cache.peek(k1)).toBe(u1);
+
+		let callsA = 0;
+		let callsB = 0;
+		const u1b = await cache.get(k1, async (_s, etag) => {
+			callsA++;
+			expect(etag).toBe('"a1"');
+			return { status: "ok", blob: new Blob(["a2"]), etag: '"a2"' };
+		});
+		const u2b = await cache.get(k2, async () => {
+			callsB++;
+			return { status: "ok", blob: new Blob(["b2"]), etag: '"b2"' };
+		});
+		expect(callsA).toBe(1);
+		expect(callsB).toBe(0);
+		expect(u1b).not.toBe(u1);
+		expect(u2b).toBe(u2);
+
+		// In-flight race: a caller requesting fresh data after invalidation starts a fresh request instead of joining the pre-invalidation one
+		const gateOld = Promise.withResolvers<{ status: "ok"; blob: Blob; etag: string }>();
+		let loaderCalls = 0;
+		const stalePending = cache.revalidate(
+			k1,
+			() => {
+				loaderCalls++;
+				return gateOld.promise;
+			},
+			undefined,
+			{ minIntervalMs: 0 },
+		);
+		await Promise.resolve();
+		cache.invalidateSession("sess-a");
+		const freshPending = cache.revalidate(
+			k1,
+			async () => {
+				loaderCalls++;
+				return { status: "ok", blob: new Blob(["fresh-after-invalidation"]), etag: '"a3"' };
+			},
+			undefined,
+			{ minIntervalMs: 0 },
+		);
+		const uFresh = await freshPending;
+		expect(loaderCalls).toBe(2);
+		expect(cache.peek(k1)).toBe(uFresh);
+
+		// Completing the older pre-invalidation request afterwards must not clobber the newer entry
+		gateOld.resolve({ status: "ok", blob: new Blob(["stale-late-arrival"]), etag: '"a2"' });
+		expect(await stalePending).toBe(uFresh);
+		expect(cache.peek(k1)).toBe(uFresh);
+
+		// Next get returns uFresh immediately without needing another network round trip
+		let postRaceCalls = 0;
+		const u1c = await cache.get(k1, async () => {
+			postRaceCalls++;
+			return { status: "ok", blob: new Blob(["should-not-run"]), etag: '"a99"' };
+		});
+		expect(u1c).toBe(uFresh);
+		expect(postRaceCalls).toBe(0);
+
+		// Invalidating sess-b does not affect sess-a's in-flight freshness
+		const gateA = Promise.withResolvers<{ status: "ok"; blob: Blob; etag: string }>();
+		const pendingA = cache.revalidate(k1, () => gateA.promise, undefined, { minIntervalMs: 0 });
+		await Promise.resolve();
+		cache.invalidateSession("sess-b");
+		gateA.resolve({ status: "ok", blob: new Blob(["a-isolated"]), etag: '"a4"' });
+		const uA4 = await pendingA;
+		let extraCalls = 0;
+		expect(
+			await cache.get(k1, async () => {
+				extraCalls++;
+				return { status: "ok", blob: new Blob(["should-not-run"]), etag: '"a5"' };
+			}),
+		).toBe(uA4);
+		expect(extraCalls).toBe(0);
+
+		// 200 response carrying the same non-null ETag preserves the existing blob URL (no unnecessary swap)
+		const sameEtagUrl = await cache.revalidate(
+			k1,
+			async () => ({ status: "ok", blob: new Blob(["same-bytes"]), etag: '"a4"' }),
+			undefined,
+			{ minIntervalMs: 0 },
+		);
+		expect(sameEtagUrl).toBe(uA4);
+
+		// evictSession drops only sess-a and keeps sess-b intact
+		cache.evictSession("sess-a");
+		expect(cache.peek(k1)).toBeNull();
+		expect(cache.peek(k2)).toBe(u2);
+		expect(revoke.mock.calls.flat()).toContain(uA4);
+		expect(revoke.mock.calls.flat()).not.toContain(u2);
+
+		off();
+		cache.dispose();
+	} finally {
+		revoke.mockRestore();
+	}
+});
+
+test("SharedMediaCache recovers if an entry is LRU-evicted while a 304 revalidation is in flight", async () => {
+	const cache = new SharedMediaCache(1);
+	try {
+		const urlA = await cache.get("a", async () => ({ status: "ok", blob: new Blob(["a1"]), etag: '"e1"' }));
+		const gate = Promise.withResolvers<void>();
+		const receivedEtags: (string | null)[] = [];
+
+		const reval = cache.revalidate("a", async (_s, etag) => {
+			receivedEtags.push(etag);
+			if (etag === '"e1"') {
+				await gate.promise;
+				return { status: "not_modified", etag: '"e1"' };
+			}
+			return { status: "ok", blob: new Blob(["a-refetched"]), etag: '"e1"' };
+		});
+		await Promise.resolve();
+		// Evict "a" while revalidation is in flight
+		await cache.get("b", async () => ({ status: "ok", blob: new Blob(["b"]), etag: '"eb"' }));
+		expect(cache.peek("a")).toBeNull();
+
+		gate.resolve();
+		const recovered = await reval;
+		expect(recovered).not.toBe(urlA);
+		expect(receivedEtags).toEqual(['"e1"', null]);
+		expect(cache.peek("a")).toBe(recovered);
+		cache.dispose();
+	} finally {
+		cache.dispose();
+	}
+});

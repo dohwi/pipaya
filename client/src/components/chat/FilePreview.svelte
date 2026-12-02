@@ -125,28 +125,65 @@
 		revoke();
 	});
 
+	let previewRefreshTick = $state(0);
+	let previewEtag: string | null = null;
+	let loadedPreviewTarget = "";
+
 	$effect(() => {
 		const f = open;
-		if (!f || !app.api) return;
-		const ctl = new AbortController();
-		untrack(revoke);
-		text = null;
-		failed = null;
-		truncated = false;
-		source = false;
-		mediaFailed = false;
-		saving = false;
-		copyGen += 1;
-		copying = false;
-		copied = false;
-		clearTimeout(copiedTimer);
-		size = f.file.size;
-		loading = true;
+		if (!f) return;
 		const reqKind = previewKind(f.file.name, f.file.mimeType);
+		if (reqKind !== "image") return;
+		return sharedMedia.onSessionInvalidate(f.sessionId, () => {
+			previewRefreshTick += 1;
+		});
+	});
+
+	$effect(() => {
+		const f = open;
+		void previewRefreshTick;
+		if (!f || !app.api) {
+			loadedPreviewTarget = "";
+			previewEtag = null;
+			return;
+		}
+		const targetKey = `${app.api.baseUrl}\0${f.sessionId}\0${f.file.path}`;
+		const isSameTarget = targetKey === loadedPreviewTarget;
+		const reqKind = previewKind(f.file.name, f.file.mimeType);
+		const ctl = new AbortController();
+
+		if (!isSameTarget) {
+			loadedPreviewTarget = targetKey;
+			previewEtag = null;
+			untrack(revoke);
+			text = null;
+			failed = null;
+			truncated = false;
+			source = false;
+			mediaFailed = false;
+			saving = false;
+			copyGen += 1;
+			copying = false;
+			copied = false;
+			clearTimeout(copiedTimer);
+			size = f.file.size;
+		}
+
+		const hasExistingPreview = isSameTarget && untrack(() => url !== null);
+		if (!hasExistingPreview) loading = true;
 		app.api
-			.fetchFile(f.sessionId, f.file.path, ctl.signal, reqKind === "image" ? { max: FILE_PREVIEW_IMAGE_MAX } : undefined)
-			.then(async (blob) => {
+			.fetchFileChecked(f.sessionId, f.file.path, ctl.signal, {
+				...(reqKind === "image" ? { max: FILE_PREVIEW_IMAGE_MAX } : {}),
+				ifNoneMatch: hasExistingPreview ? previewEtag : null,
+			})
+			.then(async (res) => {
 				if (ctl.signal.aborted) return;
+				if (res.status === "not_modified") {
+					if (res.etag) previewEtag = res.etag;
+					return;
+				}
+				const blob = res.blob;
+				previewEtag = res.etag;
 				// Keep the known original file size when loading a downscaled image preview.
 				if (reqKind !== "image") size = blob.size;
 				// the server names the type; trust the file name for the preview kind, and always hand the browser the right type
@@ -163,11 +200,17 @@
 					if (nextHtmlUrl) URL.revokeObjectURL(nextHtmlUrl);
 					return;
 				}
+				const prevUrl = untrack(() => url);
+				const prevHtmlUrl = untrack(() => htmlUrl);
+				failed = null;
+				mediaFailed = false;
 				url = URL.createObjectURL(blob);
 				if (nextHtmlUrl) htmlUrl = nextHtmlUrl;
+				if (prevUrl) URL.revokeObjectURL(prevUrl);
+				if (prevHtmlUrl && nextHtmlUrl) URL.revokeObjectURL(prevHtmlUrl);
 			})
 			.catch((e) => {
-				if (!ctl.signal.aborted && (e as Error).name !== "AbortError") failed = errorText(e);
+				if (!ctl.signal.aborted && (e as Error).name !== "AbortError" && !hasExistingPreview) failed = errorText(e);
 			})
 			.finally(() => {
 				if (!ctl.signal.aborted) loading = false;
@@ -202,7 +245,7 @@
 		};
 	});
 
-	/** the viewer opens on the preview and swaps in the full-resolution file; its save writes the original under the file's name */
+	/** the viewer opens on the preview (or cached full-res) and swaps in the revalidated full-resolution file; its save writes the original under the file's name */
 	function openViewer() {
 		const target = open;
 		const api = app.api;
@@ -214,10 +257,15 @@
 				src: cachedFull ?? url,
 				mimeType: target.file.mimeType ?? "image/png",
 				name: target.file.name,
-				...(api && !cachedFull
+				...(api
 					? {
 							loadFull: (signal?: AbortSignal) =>
-								sharedMedia.get(fullKey, (s) => api.fetchFile(target.sessionId, target.file.path, s), signal),
+								sharedMedia.revalidate(
+									fullKey,
+									(s, etag) => api.fetchFileChecked(target.sessionId, target.file.path, s, { ifNoneMatch: etag }),
+									signal,
+									{ minIntervalMs: 0 },
+								),
 						}
 					: {}),
 			},

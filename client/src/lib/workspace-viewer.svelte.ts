@@ -94,6 +94,8 @@ export class WorkspaceViewerStore {
 
 	selectedPath = $state<string | null>(null);
 	fileData = $state<WorkspaceFileData | null>(null);
+	/** Incremented when workspace files may have changed on disk so open media previews revalidate via ETag. */
+	mediaRefreshTick = $state(0);
 	diffData = $state<WorkspaceDiffData | null>(null);
 	diffScope = $state<"unstaged" | "staged" | undefined>(undefined);
 
@@ -405,6 +407,7 @@ export class WorkspaceViewerStore {
 				if (opts.preserveOpenDirs) {
 					const openDirs = Object.keys(this.expandedDirs).filter((k) => this.expandedDirs[k]);
 					await Promise.all(openDirs.map((d) => this.loadDir(d)));
+					if (this.selectedPath || this.activeFile) this.bumpMediaRefresh();
 				}
 				return;
 			}
@@ -450,6 +453,7 @@ export class WorkspaceViewerStore {
 			const list = [...topMap.values()].sort((a, b) => Number(b.dir) - Number(a.dir) || cmp(a.name, b.name));
 			this.rootEntries = list;
 			this.syncRecentChanges();
+			if (opts.preserveOpenDirs && (this.selectedPath || this.activeFile)) this.bumpMediaRefresh();
 		} catch (e) {
 			if (this.seq.tree === ticket) this.treeError = errorText(e);
 		} finally {
@@ -789,6 +793,11 @@ export class WorkspaceViewerStore {
 			this.syncTimer = null;
 			this.syncRecentChanges();
 		}, 120);
+	}
+
+	/** Signal open binary/media previews in `WorkspaceFilePane` to revalidate against the server. */
+	bumpMediaRefresh() {
+		this.mediaRefreshTick += 1;
 	}
 
 	private scheduleLiveRefresh() {
