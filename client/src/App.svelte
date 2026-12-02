@@ -432,9 +432,9 @@
 			e.stopPropagation();
 			return;
 		}
-		notePress(e);
-		// dragging / swiping the chord strip's options must not close it
+		// dragging / swiping the chord strip's options must not close it or clobber the F2 rename target
 		if (e.target instanceof Element && e.target.closest('[data-part="chord-strip"]')) return;
+		notePress(e);
 		cancelChord();
 	}}
 	onblur={resetKeyboard}

@@ -53,8 +53,7 @@
 
 	// a new prefix (a 2-key chord chained into a 3-key one) lists different options: start from the left again
 	$effect(() => {
-		void prefix;
-		if (!scroller) return;
+		if (!prefix || !scroller) return;
 		scroller.scrollLeft = 0;
 		resync?.();
 	});

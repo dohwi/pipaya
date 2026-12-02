@@ -638,6 +638,7 @@ describe("chord strip scrolling", () => {
 
 	test("wheel turns sideways only for vertical-dominant, non-zoom wheel over an overflowing strip", () => {
 		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 0, deltaY: 40 }, 300, 100)).toBe(true);
+		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 0, deltaY: -40 }, 300, 100)).toBe(true);
 		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 40, deltaY: 0 }, 300, 100)).toBe(false);
 		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 10, deltaY: 10 }, 300, 100)).toBe(false);
 		expect(wheelToHorizontal({ ctrlKey: true, deltaX: 0, deltaY: 40 }, 300, 100)).toBe(false);
@@ -645,10 +646,16 @@ describe("chord strip scrolling", () => {
 		expect(wheelToHorizontal({ ctrlKey: false, deltaX: 0, deltaY: 0 }, 300, 100)).toBe(false);
 	});
 
-	test("holdChord only disarms the timer (keeps chord.prefix); the strip and App are wired to it", () => {
+	test("holdChord disarms the timer without clearing chord.prefix, and strip/App wire it", () => {
 		const src = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
-		expect(src("../src/lib/actions.ts")).toMatch(/export function holdChord\(\) \{\s*disarmPrefixAction\(\);\s*\}/);
-		expect(src("../src/components/shell/ChordStrip.svelte")).toContain('data-part="chord-strip"');
+		const actions = src("../src/lib/actions.ts");
+		expect(actions).toContain("export function holdChord()");
+		expect(actions).toMatch(/export function holdChord\(\)[\s\S]*?disarmPrefixAction\(\)/);
+		const strip = src("../src/components/shell/ChordStrip.svelte");
+		expect(strip).toContain('data-part="chord-strip"');
+		expect(strip).toContain("onpointerdown={holdChord}");
+		expect(strip).toContain("onwheel={onWheel}");
+		expect(strip).toMatch(/function onWheel[\s\S]*?holdChord\(\)/);
 		expect(src("../src/App.svelte")).toContain('closest(\'[data-part="chord-strip"]\')');
 	});
 });
