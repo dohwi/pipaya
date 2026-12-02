@@ -78,7 +78,7 @@ export const newKey = (key: string) => `new${SEP}${key}`;
 import { t } from "./i18n";
 
 /** The icons a row's menu uses (a subset of the app's icon names, so no component import is needed here). */
-export type MenuIcon = "clock" | "columns" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork";
+export type MenuIcon = "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork";
 
 /** One entry of a row's "more" menu. */
 export interface MenuEntry {
@@ -197,6 +197,8 @@ export interface HeadActions extends NewActions {
 	rename?(): void;
 	/** Put the folder in a project with other folders (a picker) */
 	joinProject?(): void;
+	/** Make this folder the main working folder of its hand-made project */
+	setProjectWorkdir?(): void;
 	/** Take the folder out of the project it is listed in */
 	leaveProject?(): void;
 }
@@ -210,6 +212,7 @@ export function headMenuEntries(os: string | undefined, folded: boolean, act: He
 		...(pin ? [{ icon: "pin", label: act.pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: act.pinned ? 0 : 35, /* pinning drives the pin in at the same slant as a pinned folder's icon; unpinning stands it upright */ run: pin } satisfies MenuEntry] : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: t("경로 대신 보일 이름을 붙입니다"), run: act.rename } satisfies MenuEntry] : []),
 		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기…"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
+		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
 		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
 		...(copy ? [{ icon: "copy", label: t("경로 복사"), title: "", run: copy } satisfies MenuEntry] : []),
 		folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle },
@@ -221,6 +224,10 @@ export interface ProjectActions extends NewActions {
 	toggle(): void;
 	/** Rename the project (hand-made projects keep it in their entry, git projects in `projectNames`) */
 	rename?(): void;
+	/** Change the main working folder of a hand-made project */
+	setWorkdir?(): void;
+	/** Formatted current main working folder shown as tooltip for `setWorkdir` */
+	workdirHint?: string;
 	/** Undo a hand-made project, its folders going back to the automatic grouping */
 	dissolve?(): void;
 	copyPath?(): void;
@@ -235,6 +242,7 @@ export function projectMenuEntries(os: string | undefined, folded: boolean, act:
 	return [
 		...newMenuEntries(os, act),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: act.rename } satisfies MenuEntry] : []),
+		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경…"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
 		...(act.openAll ? [{ icon: "chevron-down", label: t("폴더 모두 펼치기"), title: t("이 프로젝트의 폴더마다 탭을 펼칩니다"), run: act.openAll } satisfies MenuEntry] : []),

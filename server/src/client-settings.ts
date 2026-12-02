@@ -32,10 +32,24 @@ const VALIDATORS: Partial<Record<ClientSettingKey, (value: unknown) => string | 
 		const maps = ["dirNames", "groupDir", "projectNames"];
 		const o = v as Record<string, unknown>;
 		if (Object.keys(o).some((k) => !lists.includes(k) && !maps.includes(k) && k !== "projects")) return "sidebar has an unknown field";
-		// hand-made projects: [{ id, name, dirs: [path, ...] }, ...]
+		// hand-made projects: [{ id, name, dirs: [path, ...], workdir?: path }, ...]
 		const isStrs = (x: unknown) => Array.isArray(x) && x.every((y) => typeof y === "string");
-		if (o.projects !== undefined && !(Array.isArray(o.projects) && o.projects.every((p) => p && typeof p === "object" && typeof p.id === "string" && typeof p.name === "string" && isStrs(p.dirs))))
-			return "sidebar.projects must be a list of { id, name, dirs }";
+		if (
+			o.projects !== undefined &&
+			!(
+				Array.isArray(o.projects) &&
+				o.projects.every(
+					(p) =>
+						p &&
+						typeof p === "object" &&
+						typeof p.id === "string" &&
+						typeof p.name === "string" &&
+						isStrs(p.dirs) &&
+						(p.workdir === undefined || typeof p.workdir === "string"),
+				)
+			)
+		)
+			return "sidebar.projects must be a list of { id, name, dirs, workdir? }";
 		for (const k of lists) if (o[k] !== undefined && !(Array.isArray(o[k]) && (o[k] as unknown[]).every((x) => typeof x === "string"))) return `sidebar.${k} must be a list of strings`;
 		for (const k of maps) {
 			const m = o[k];

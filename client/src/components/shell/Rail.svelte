@@ -16,6 +16,7 @@
 	import { copyText } from "../../lib/clipboard";
 	import { dissolveProject, isManualRoot, manualRoot, projectKey, type RepoMap, type SidebarBlock } from "../../lib/projects";
 	import { leaveToStandalone } from "../../lib/dir-drop";
+	import { pickProjectWorkdir, setManualProjectWorkdir } from "../../lib/project-workdir-picker";
 	import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectHomeDir, projectLabel, projectShown, railServerVisible, type RailView } from "../../lib/rail-model";
 	import type { Server } from "../../lib/store.svelte";
 	import { ACTIVITY_LABEL, activityOf, type Activity } from "../../lib/activity";
@@ -97,12 +98,36 @@
 		const sid = sec.server.id;
 		const pinned = app.sidebar.isPinned(sid, d.path);
 		const proj = projectOf(sec, d.path);
+		const manualProj = proj && isManualRoot(proj.root) ? proj : null;
+		const manualId = manualProj ? manualProj.root.slice("manual:".length) : null;
+		const entry = manualProj ? manualEntry(sec, manualProj.root) : undefined;
+		const manualHome =
+			manualProj && entry
+				? projectHomeDir({
+						root: manualProj.root,
+						dirs: manualProj.dirs,
+						repos: repos(sec),
+						manualDirs: entry.dirs,
+						manualWorkdir: entry.workdir,
+						serverRoot: root,
+					})
+				: null;
 		const items: MenuEntry[] = [
 			...newMenuEntries(os(sec), {
 				chat: () => app.openIn(sid, { workdir }),
 				terminal: () => app.openIn(sid, { workdir, terminal: true }),
 			}),
 			{ icon: "pin", label: pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: pinned ? 0 : 35, run: () => app.sidebar.togglePinned(sid, d.path) },
+			...(manualId && manualHome !== d.path
+				? [
+						{
+							icon: "folder",
+							label: t("기본 작업 폴더로 지정"),
+							title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"),
+							run: () => setManualProjectWorkdir(sid, manualId, d.path),
+						} satisfies MenuEntry,
+					]
+				: []),
 			...(proj
 				? [
 						{
@@ -128,14 +153,25 @@
 		const manual = isManualRoot(b.root);
 		const key = projectKey(sid, b.root);
 		const folded = app.sidebar.folded.includes(key);
-		const dir = projectHomeDir({ root: b.root, dirs: b.dirs, repos: repos(sec), manualDirs: manualEntry(sec, b.root)?.dirs ?? [], serverRoot: app.links[sid]?.workspace?.root });
+		const entry = manual ? manualEntry(sec, b.root) : undefined;
+		const dir = projectHomeDir({
+			root: b.root,
+			dirs: b.dirs,
+			repos: repos(sec),
+			manualDirs: entry?.dirs ?? [],
+			manualWorkdir: entry?.workdir,
+			serverRoot: app.links[sid]?.workspace?.root,
+		});
 		const workdir = asWorkdir(dir, app.links[sid]?.workspace?.root);
+		const copyTarget = manual ? (dir && dir !== "." ? dir : null) : b.root;
 		const items = projectMenuEntries(os(sec), folded, {
 			chat: () => app.openIn(sid, { workdir }),
 			terminal: () => app.openIn(sid, { workdir, terminal: true }),
 			toggle: () => app.sidebar.toggleFolded(key),
+			setWorkdir: manual ? () => pickProjectWorkdir(sid, b.root.slice("manual:".length), b.dirs) : undefined,
+			workdirHint: manual && dir && dir !== "." ? tilde(dir, home(sec)) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(sid, dissolveProject(app.sidebar.overrides(sid), b.root.slice("manual:".length))) : undefined,
-			copyPath: manual ? undefined : () => copy(b.root),
+			copyPath: copyTarget ? () => copy(copyTarget) : undefined,
 		});
 		openContextMenu(pt, `rail:${key}`, items);
 		return closeContextMenu;

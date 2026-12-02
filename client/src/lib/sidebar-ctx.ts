@@ -51,7 +51,7 @@ export interface SidebarCtx {
 	readonly projectRename: InlineRename;
 	commitProjectRename(n: SidebarNode, root: string): void;
 	/** Context menu of a project header; returns how to close it */
-	projectMenuAt(pt: Point, n: SidebarNode, root: string, key: string, workdir: string): () => void;
+	projectMenuAt(pt: Point, n: SidebarNode, root: string, key: string, workdir: string, home: string): () => void;
 	/** A project's label (a hand-made one's name, else the repository folder's) */
 	projectName(n: SidebarNode, root: string): string;
 	/** Id the "more" / "+" menu is open for (its button stays highlighted) */

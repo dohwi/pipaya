@@ -84,7 +84,9 @@ describe("projectHomeDir", () => {
 		expect(projectHomeDir({ root: "/b/repo.git", dirs: [dir("/b/wt")], repos: {}, manualDirs: [] })).toBe("/b/wt");
 		expect(projectHomeDir({ root: "/b/.bare", dirs: [dir("/b/wt")], repos: {}, manualDirs: [] })).toBe("/b/wt");
 	});
-	test("manual: first explicit folder that is listed", () => {
+	test("manual: explicit manualWorkdir wins, else first explicit folder that is listed", () => {
+		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/a", "/b"], manualWorkdir: "/b" })).toBe("/b");
+		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/a", "/b"], manualWorkdir: "/mono" })).toBe("/mono");
 		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/b", "/a"] })).toBe("/a");
 		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a")], repos: {}, manualDirs: ["/gone"] })).toBe("/gone");
 		expect(projectHomeDir({ root: "manual:1", dirs: [], repos: {}, manualDirs: [], serverRoot: "/srv" })).toBe("/srv");

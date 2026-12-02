@@ -6,7 +6,7 @@
 	import { splitTyped } from "../../lib/workdir-path";
 	import { DirBrowser } from "../../lib/dir-browser.svelte";
 	import { msg, t, tc } from "../../lib/i18n";
-	import { onDestroy } from "svelte";
+	import { onDestroy, untrack } from "svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Icon from "../ui/Icon.svelte";
@@ -17,7 +17,8 @@
 
 	/**
 	 * Pick the directory a chat works in. Browses the server's folders; the choice is an absolute path.
-	 * `mode: "chat"` starts a new chat there, `mode: "default"` saves it as the server's default directory.
+	 * `mode: "chat"` starts a new chat there, `mode: "default"` saves it as the server's default directory,
+	 * `mode: "pick"` returns the chosen folder via `onpick` (with an optional `onreset` action).
 	 */
 	let {
 		mode = "chat",
@@ -25,18 +26,36 @@
 		serverId,
 		info,
 		onsaved,
+		title,
+		initialPath,
+		confirmLabel,
+		resetLabel,
+		onpick,
+		onreset,
 	}: {
-		mode?: "chat" | "default";
+		mode?: "chat" | "default" | "pick";
 		onclose: () => void;
-		/** `default` mode only: the server whose default is edited (falls back to the open one) */
+		/** `default` / `pick` modes: the server to browse (falls back to the open one) */
 		serverId?: string;
 		/** Current default of that server, when it is not the open one */
 		info?: WorkdirInfo | null;
 		onsaved?: (info: WorkdirInfo) => void;
+		/** `pick` mode: dialog title override */
+		title?: string;
+		/** `pick` mode: initial folder to open */
+		initialPath?: string;
+		/** `pick` mode: primary button label */
+		confirmLabel?: string;
+		/** `pick` mode: optional secondary reset button label (shown when `onreset` is supplied) */
+		resetLabel?: string;
+		/** `pick` mode: called with the chosen absolute path */
+		onpick?: (path: string) => void;
+		/** `pick` mode: called when the reset button is clicked */
+		onreset?: () => void;
 	} = $props();
 
-	/** The server being browsed: the open one, or another saved server when editing its default */
-	const remote = $derived(mode === "default" && !!serverId && serverId !== app.serverId);
+	/** The server being browsed: the open one, or another saved server when editing its default or a project's folder */
+	const remote = $derived((mode === "default" || mode === "pick") && !!serverId && serverId !== app.serverId);
 	const current = $derived(remote ? (info ?? null) : app.workdirInfo);
 	const client = () => {
 		if (!remote) return app.api;
@@ -53,12 +72,13 @@
 
 	const base = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/";
 
-	/** Shortcuts: the server's workspace first, then its home, then the folders used lately */
+	/** Shortcuts: the browsed server's workspace first, then its home */
 	const places = $derived.by(() => {
 		const out: { path: string; label: string; title: string }[] = [];
-		const root = app.workspace?.root;
+		const ws = remote && serverId ? app.links[serverId]?.workspace : app.workspace;
+		const root = ws?.root;
 		if (root) out.push({ path: root, label: msg("서버 기본 폴더"), title: root });
-		const home = app.workspace?.home ?? browser.listing?.home;
+		const home = ws?.home ?? browser.listing?.home;
 		if (home && home !== root) out.push({ path: home, label: msg("홈"), title: home });
 		return out;
 	});
@@ -82,6 +102,11 @@
 	}
 
 	async function choose(path: string) {
+		if (mode === "pick") {
+			onpick?.(path);
+			onclose();
+			return;
+		}
 		if (mode === "default") {
 			saving = true;
 			if (await saveDefault(path)) onclose();
@@ -123,13 +148,16 @@
 
 	$effect(() => {
 		// start in the directory the next chat would use, falling back to the server default
-		void browser.go(mode === "default" ? current?.effective : app.workdirAbs || undefined);
+		const start = mode === "pick" ? (initialPath && initialPath !== "." ? initialPath : undefined) : mode === "default" ? current?.effective : app.workdirAbs || undefined;
+		untrack(() => {
+			void browser.go(start);
+		});
 	});
 	onDestroy(() => browser.dispose());
 </script>
 
 <!-- opened over the server dialog (layer 2) when it picks the default folder -->
-<Modal closeShortcut={mode === "chat" ? "workdir" : undefined} {onclose} title={mode === "default" ? t("기본 작업 폴더") : t("작업 폴더 선택")} width="l" layer={3} safeArea>
+<Modal closeShortcut={mode === "chat" ? "workdir" : undefined} {onclose} title={title ?? (mode === "default" ? t("기본 작업 폴더") : t("작업 폴더 선택"))} width="l" layer={3} safeArea>
 
 	<form
 		class="path"
@@ -216,9 +244,11 @@
 		{/snippet}
 		{#if mode === "default" && current?.saved}
 			<Button variant="ghost" disabled={saving} onclick={async () => (await saveDefault(null)) && onclose()}>{t("처음 설정으로")}</Button>
+		{:else if mode === "pick" && onreset}
+			<Button variant="ghost" disabled={saving} onclick={() => { onreset(); onclose(); }}>{resetLabel ?? t("자동 설정으로")}</Button>
 		{/if}
 		<Button variant="primary" disabled={!browser.listing || saving} onclick={() => browser.listing && void choose(browser.listing.path)}>
-			{mode === "default" ? t("기본값으로 저장") : t("여기서 시작")}
+			{mode === "pick" ? (confirmLabel ?? t("선택")) : mode === "default" ? t("기본값으로 저장") : t("여기서 시작")}
 		</Button>
 	</DialogFooter>
 </Modal>
