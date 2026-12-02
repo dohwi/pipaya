@@ -2,6 +2,7 @@
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
+	import Notice from "../ui/Notice.svelte";
 	import RangeField from "../ui/RangeField.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
@@ -42,6 +43,8 @@
 	const prompt = $derived<CompactionPrompt>(settings?.prompt ?? FALLBACK_PROMPT);
 	const defPrompt = $derived<CompactionPrompt>(def?.prompt ?? FALLBACK_PROMPT);
 	const renderedDefault = $derived(setting.snapshot?.renderedPrompt?.defaultBody ?? "");
+	const renderedLockedFooter = $derived(setting.snapshot?.renderedPrompt?.lockedFooter ?? "");
+	const overrideMax = $derived(setting.snapshot?.renderedPrompt ? 8000 : 4000);
 	const defKeepRecent = $derived(def?.keepRecentTokens ?? DEFAULT_KEEP_RECENT);
 	const defSummaryMax = $derived(def?.summaryMaxTokens ?? DEFAULT_SUMMARY_MAX);
 	const keepRecent = $derived(settings?.keepRecentTokens ?? defKeepRecent);
@@ -63,48 +66,61 @@
 		return trimmed;
 	};
 
-	$effect(() => {
-		const next = { inst: prompt.instructions, over: prompt.override ?? renderedDefault };
-		if (instDraft === synced.inst) instDraft = next.inst;
-		if (overDraft === synced.over) overDraft = next.over;
+	const syncFromConfirmed = (force = false) => {
+		const snap = setting.snapshot;
+		const confirmedPrompt = snap?.settings.prompt ?? FALLBACK_PROMPT;
+		const confirmedDefault = snap?.renderedPrompt?.defaultBody ?? "";
+		const next = { inst: confirmedPrompt.instructions, over: confirmedPrompt.override ?? confirmedDefault };
+		if (force || instDraft.trim() === synced.inst.trim()) instDraft = next.inst;
+		if (force || overDraft.trim() === synced.over.trim()) overDraft = next.over;
 		synced = next;
+	};
+
+	$effect(() => {
+		// Re-sync only against server-confirmed snapshots so optimistic rollbacks never wipe an unsaved draft.
+		void setting.snapshot;
+		syncFromConfirmed(false);
 	});
 
 	const resolvedOver = $derived(resolveOverride(overDraft, renderedDefault));
 	const overrideActive = $derived(prompt.override !== null);
-	const overrideEdited = $derived(overrideActive || resolvedOver !== null);
+	const overrideRestorable = $derived(overrideActive || overDraft !== renderedDefault);
 	const promptDirty = $derived(
 		instDraft.trim() !== prompt.instructions || resolvedOver !== prompt.override,
 	);
+	const canResetAdvanced = $derived(advancedCustomized || promptDirty);
 
 	const saveCompaction = (patch: Partial<CompactionSettings>) => {
-		if (!settings) return;
-		void setting.save({ ...settings, ...patch });
+		if (!settings) return Promise.resolve(false);
+		return setting.save({ ...settings, ...patch });
 	};
 
-	const savePromptDrafts = () => {
-		saveCompaction({
+	const savePromptDrafts = async () => {
+		const ok = await saveCompaction({
 			prompt: {
 				...prompt,
 				instructions: instDraft.trim(),
 				override: resolvedOver,
 			},
 		});
+		if (ok) syncFromConfirmed(true);
 	};
 
-	const resetOverride = () => {
+	const resetOverride = async () => {
 		overDraft = renderedDefault;
 		synced = { ...synced, over: renderedDefault };
 		if (prompt.override !== null) {
-			saveCompaction({ prompt: { ...prompt, override: null } });
+			const ok = await saveCompaction({ prompt: { ...prompt, override: null } });
+			if (ok) syncFromConfirmed(true);
 		}
 	};
 
-	const resetAdvanced = () => {
+	const resetAdvanced = async () => {
 		instDraft = defPrompt.instructions;
 		overDraft = renderedDefault;
 		synced = { inst: defPrompt.instructions, over: renderedDefault };
-		saveCompaction({
+		if (!advancedCustomized) return;
+		const ok = await saveCompaction({
 			...(supportsTokens
 				? {
 						keepRecentTokens: defKeepRecent,
@@ -113,6 +129,7 @@
 				: {}),
 			...(supportsPrompt ? { prompt: defPrompt } : {}),
 		});
+		if (ok) syncFromConfirmed(true);
 	};
 </script>
 
@@ -242,6 +259,9 @@
 								{#if overrideActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 							{/snippet}
 							<div class="over-body">
+								<Notice tone="warn" size="sm" raised>
+									{t("전체 요약 프롬프트를 수정하면 자동 압축에도 적용됩니다. 핵심 지침을 지우면 요약 품질이 떨어져 이후 대화 문맥이 제대로 이어지지 않을 수 있으므로, 위 추가 요약 지침을 사용하는 편이 안전합니다.")}
+								</Notice>
 								<p class="hint note">
 									{renderedDefault
 										? t("현재 적용 중인 기본 요약 프롬프트가 미리 채워져 있습니다. 수정하지 않으면 위의 스타일·추가 지침이 계속 적용되고, 기본 프롬프트가 업데이트되면 함께 반영됩니다.")
@@ -249,7 +269,7 @@
 								</p>
 								<div class="over-head">
 									<span class="field-label">{t("전체 요약 프롬프트")}</span>
-									{#if overrideEdited}
+									{#if overrideRestorable}
 										<Button variant="ghost" size="sm" disabled={setting.busy} onclick={resetOverride}>
 											{t("기본값 복원")}
 										</Button>
@@ -258,12 +278,18 @@
 								<textarea
 									class="field area"
 									rows="6"
-									maxlength={8000}
+									maxlength={overrideMax}
 									placeholder={renderedDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
 									aria-label={t("전체 요약 프롬프트")}
 									disabled={setting.busy}
 									bind:value={overDraft}
 								></textarea>
+								{#if renderedLockedFooter}
+									<div class="locked-box" aria-label={t("자동 추가됨 (출력 형식·보안, 읽기 전용)")}>
+										<div class="locked-label">{t("자동 추가됨 (출력 형식·보안, 읽기 전용)")}</div>
+										<pre class="locked-text">{renderedLockedFooter}</pre>
+									</div>
+								{/if}
 							</div>
 						</Accordion>
 					{/if}
@@ -273,7 +299,7 @@
 								{t("지침 저장")}
 							</Button>
 						{/if}
-						<Button variant="ghost" size="sm" disabled={!advancedCustomized || setting.busy} onclick={resetAdvanced}>
+						<Button variant="ghost" size="sm" disabled={!canResetAdvanced || setting.busy} onclick={resetAdvanced}>
 							{t("기본값 복원")}
 						</Button>
 					</div>
@@ -344,5 +370,28 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+	}
+	.locked-box {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 8px 12px;
+		border: 1px dashed var(--border-strong);
+		border-radius: var(--radius-sm);
+		background: var(--bg-code);
+	}
+	.locked-label {
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-dim);
+	}
+	.locked-text {
+		margin: 0;
+		font-family: var(--mono);
+		font-size: var(--fs-xs);
+		line-height: 18px;
+		color: var(--text-dim);
+		white-space: pre-wrap;
+		word-break: break-word;
 	}
 </style>

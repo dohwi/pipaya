@@ -2,6 +2,7 @@
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
+	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
 	import Switch from "../ui/Switch.svelte";
@@ -67,6 +68,7 @@
 	const groupLocked = $derived(rendered?.groupName.lockedFooter ?? "");
 	const followUpDefault = $derived(rendered?.followUpSuggestions.defaultBody ?? "");
 	const followUpLocked = $derived(rendered?.followUpSuggestions.lockedFooter ?? "");
+	const overrideMax = $derived(rendered ? 8000 : 4000);
 	const supportsTasks = $derived(settings?.tasks !== undefined);
 	const supportsFollowUp = $derived(settings?.tasks !== undefined && "followUpSuggestions" in settings.tasks);
 	const supportsRefresh = $derived(settings?.refreshEvery !== undefined);
@@ -113,30 +115,39 @@
 		return trimmed;
 	};
 
-	$effect(() => {
+	const syncFromConfirmed = (force = false) => {
+		const snap = setting.snapshot;
+		const confirmedPrompts = snap?.settings.prompts ?? FALLBACK_PROMPTS;
+		const confirmedRendered = snap?.renderedPrompts;
 		const next = {
-			titleInst: prompts.sessionTitle.instructions,
-			purposeInst: prompts.sessionPurpose.instructions,
-			nameInst: prompts.sessionName.instructions,
-			groupInst: prompts.groupName.instructions,
-			followUpInst: prompts.followUpSuggestions.instructions,
-			refreshInst: prompts.refresh.instructions,
-			describeOver: prompts.describe.override ?? describeDefault,
-			groupOver: prompts.groupName.override ?? groupDefault,
-			followUpOver: prompts.followUpSuggestions.override ?? followUpDefault,
-			refreshOver: prompts.refresh.override ?? refreshDefault,
+			titleInst: confirmedPrompts.sessionTitle.instructions,
+			purposeInst: confirmedPrompts.sessionPurpose.instructions,
+			nameInst: confirmedPrompts.sessionName.instructions,
+			groupInst: confirmedPrompts.groupName.instructions,
+			followUpInst: confirmedPrompts.followUpSuggestions.instructions,
+			refreshInst: confirmedPrompts.refresh.instructions,
+			describeOver: confirmedPrompts.describe.override ?? confirmedRendered?.describe.defaultBody ?? "",
+			groupOver: confirmedPrompts.groupName.override ?? confirmedRendered?.groupName.defaultBody ?? "",
+			followUpOver: confirmedPrompts.followUpSuggestions.override ?? confirmedRendered?.followUpSuggestions.defaultBody ?? "",
+			refreshOver: confirmedPrompts.refresh.override ?? confirmedRendered?.refresh.defaultBody ?? "",
 		};
-		if (titleInst === synced.titleInst) titleInst = next.titleInst;
-		if (purposeInst === synced.purposeInst) purposeInst = next.purposeInst;
-		if (nameInst === synced.nameInst) nameInst = next.nameInst;
-		if (groupInst === synced.groupInst) groupInst = next.groupInst;
-		if (followUpInst === synced.followUpInst) followUpInst = next.followUpInst;
-		if (refreshInst === synced.refreshInst) refreshInst = next.refreshInst;
-		if (describeOver === synced.describeOver) describeOver = next.describeOver;
-		if (groupOver === synced.groupOver) groupOver = next.groupOver;
-		if (followUpOver === synced.followUpOver) followUpOver = next.followUpOver;
-		if (refreshOver === synced.refreshOver) refreshOver = next.refreshOver;
+		if (force || titleInst.trim() === synced.titleInst.trim()) titleInst = next.titleInst;
+		if (force || purposeInst.trim() === synced.purposeInst.trim()) purposeInst = next.purposeInst;
+		if (force || nameInst.trim() === synced.nameInst.trim()) nameInst = next.nameInst;
+		if (force || groupInst.trim() === synced.groupInst.trim()) groupInst = next.groupInst;
+		if (force || followUpInst.trim() === synced.followUpInst.trim()) followUpInst = next.followUpInst;
+		if (force || refreshInst.trim() === synced.refreshInst.trim()) refreshInst = next.refreshInst;
+		if (force || describeOver.trim() === synced.describeOver.trim()) describeOver = next.describeOver;
+		if (force || groupOver.trim() === synced.groupOver.trim()) groupOver = next.groupOver;
+		if (force || followUpOver.trim() === synced.followUpOver.trim()) followUpOver = next.followUpOver;
+		if (force || refreshOver.trim() === synced.refreshOver.trim()) refreshOver = next.refreshOver;
 		synced = next;
+	};
+
+	$effect(() => {
+		// Re-sync only against server-confirmed snapshots so optimistic rollbacks never wipe an unsaved draft.
+		void setting.snapshot;
+		syncFromConfirmed(false);
 	});
 
 	const normStr = (s: string) => s.trim();
@@ -170,6 +181,7 @@
 			resolvedFollowUpOver !== prompts.followUpSuggestions.override ||
 			resolvedRefreshOver !== prompts.refresh.override,
 	);
+	const canResetPrompts = $derived(promptsCustomized || textDirty);
 
 	const anyTask = $derived(
 		tasks.sessionTitle ||
@@ -216,21 +228,21 @@
 		}
 		if (supportsRefresh) body.refreshEvery = next.refreshEvery ?? refreshEvery;
 		if (supportsPrompts) body.prompts = next.prompts ?? prompts;
-		void setting.save(body);
+		return setting.save(body);
 	};
 
 	const toggleTask = (key: keyof SystemModelTasks, on: boolean) => {
 		if (!settings) return;
-		saveSettings({ model: settings.model, tasks: { ...tasks, [key]: on } });
+		void saveSettings({ model: settings.model, tasks: { ...tasks, [key]: on } });
 	};
 
 	const savePrompts = (nextPrompts: SystemModelPrompts) => {
-		if (!settings) return;
-		saveSettings({ model: settings.model, prompts: nextPrompts });
+		if (!settings) return Promise.resolve(false);
+		return saveSettings({ model: settings.model, prompts: nextPrompts });
 	};
 
-	const saveTextDrafts = () => {
-		savePrompts({
+	const saveTextDrafts = async () => {
+		const ok = await savePrompts({
 			...prompts,
 			describe: { override: resolvedDescribeOver },
 			sessionTitle: { ...prompts.sessionTitle, instructions: normStr(titleInst) },
@@ -244,31 +256,42 @@
 			},
 			refresh: { instructions: normStr(refreshInst), override: resolvedRefreshOver },
 		});
+		if (ok) syncFromConfirmed(true);
 	};
 
-	const resetTaskOverride = (task: "describe" | "refresh" | "groupName" | "followUpSuggestions") => {
+	const resetTaskOverride = async (task: "describe" | "refresh" | "groupName" | "followUpSuggestions") => {
 		if (task === "describe") {
 			describeOver = describeDefault;
 			synced = { ...synced, describeOver: describeDefault };
-			if (prompts.describe.override !== null) savePrompts({ ...prompts, describe: { override: null } });
+			if (prompts.describe.override !== null) {
+				const ok = await savePrompts({ ...prompts, describe: { override: null } });
+				if (ok) syncFromConfirmed(true);
+			}
 		} else if (task === "refresh") {
 			refreshOver = refreshDefault;
 			synced = { ...synced, refreshOver: refreshDefault };
-			if (prompts.refresh.override !== null) savePrompts({ ...prompts, refresh: { ...prompts.refresh, override: null } });
+			if (prompts.refresh.override !== null) {
+				const ok = await savePrompts({ ...prompts, refresh: { ...prompts.refresh, override: null } });
+				if (ok) syncFromConfirmed(true);
+			}
 		} else if (task === "groupName") {
 			groupOver = groupDefault;
 			synced = { ...synced, groupOver: groupDefault };
-			if (prompts.groupName.override !== null) savePrompts({ ...prompts, groupName: { ...prompts.groupName, override: null } });
+			if (prompts.groupName.override !== null) {
+				const ok = await savePrompts({ ...prompts, groupName: { ...prompts.groupName, override: null } });
+				if (ok) syncFromConfirmed(true);
+			}
 		} else {
 			followUpOver = followUpDefault;
 			synced = { ...synced, followUpOver: followUpDefault };
 			if (prompts.followUpSuggestions.override !== null) {
-				savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, override: null } });
+				const ok = await savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, override: null } });
+				if (ok) syncFromConfirmed(true);
 			}
 		}
 	};
 
-	const resetAllPrompts = () => {
+	const resetAllPrompts = async () => {
 		titleInst = defPrompts.sessionTitle.instructions;
 		purposeInst = defPrompts.sessionPurpose.instructions;
 		nameInst = defPrompts.sessionName.instructions;
@@ -291,7 +314,9 @@
 			followUpOver,
 			refreshOver,
 		};
-		savePrompts(defPrompts);
+		if (!promptsCustomized) return;
+		const ok = await savePrompts(defPrompts);
+		if (ok) syncFromConfirmed(true);
 	};
 </script>
 
@@ -375,12 +400,12 @@
 				{/snippet}
 				<div class="prompts-body">
 					<p class="hint note">
-						{t("각 작업의 스타일과 추가 지침을 조정합니다. JSON 출력 형식은 자동으로 유지되므로 안전하게 커스터마이징할 수 있습니다.")}
+						{t("각 작업의 스타일과 추가 지침을 조정합니다. 출력 형식과 기본 보호 규칙은 서버가 자동으로 유지합니다.")}
 					</p>
 
 					<SettingRow
 						label={t("생성 언어")}
-						hint={allOverActive ? t("모든 작업의 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("시스템 모델이 생성하는 제목·역할·추천 질문의 기본 언어")}
+						hint={allOverActive ? t("모든 작업의 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("시스템 모델이 생성하는 제목·역할·그룹 이름·추천 질문의 기본 언어")}
 						dim={allOverActive}
 					>
 						<Segmented
@@ -518,10 +543,10 @@
 					</div>
 
 					{#if supportsFollowUp}
-						<div class="prompt-card" class:dim={followUpOverActive}>
+						<div class="prompt-card">
 							<SettingRow
 								label={t("다음 질문 추천")}
-								hint={followUpOverActive ? t("다음 질문 추천 전체 프롬프트를 직접 편집 중이어서 적용되지 않습니다") : t("추천 성향, 개수 및 추가 지침")}
+								hint={followUpOverActive ? t("다음 질문 추천 전체 프롬프트를 직접 편집 중이어서 스타일과 추가 지침은 적용되지 않습니다") : t("추천 성향, 개수 및 추가 지침")}
 								dim={followUpOverActive}
 							>
 								<Segmented
@@ -537,14 +562,14 @@
 									]}
 								/>
 							</SettingRow>
-							<SettingRow label={t("추천 개수")} hint={t("답변 아래에 표시할 최대 후속 질문 수")} dim={followUpOverActive}>
+							<SettingRow label={t("추천 개수")} hint={t("답변 아래에 표시할 최대 후속 질문 수")}>
 								<Segmented
 									size="sm"
 									full={false}
 									label={t("추천 개수")}
 									value={String(prompts.followUpSuggestions.count)}
 									onchange={(id) => savePrompts({ ...prompts, followUpSuggestions: { ...prompts.followUpSuggestions, count: Number(id) } })}
-									options={FOLLOW_UP_COUNTS.map((n) => ({ id: String(n), label: String(n), disabled: setting.busy || followUpOverActive }))}
+									options={FOLLOW_UP_COUNTS.map((n) => ({ id: String(n), label: String(n), disabled: setting.busy }))}
 								/>
 							</SettingRow>
 							<input
@@ -583,6 +608,9 @@
 							{#if anyOverActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 						{/snippet}
 						<div class="overrides-body">
+							<Notice tone="warn" size="sm" raised>
+								{t("전체 프롬프트를 수정하거나 핵심 지침을 지우면 제목·역할·@이름·그룹 이름·후속 질문 생성이 실패하거나 엉뚱한 값이 저장될 수 있습니다. 평소에는 위 작업별 스타일과 추가 지침을 사용하는 편이 안전합니다.")}
+							</Notice>
 							<p class="hint note">
 								{rendered
 									? t("현재 적용 중인 기본 프롬프트가 미리 채워져 있습니다. 수정하지 않으면 위의 스타일·추가 지침이 계속 적용되고, 기본 프롬프트가 업데이트되면 함께 반영됩니다. 출력 형식과 보안 규칙은 아래 고정 영역에 자동으로 추가됩니다.")
@@ -592,9 +620,9 @@
 								<div class="over-head">
 									<span class="over-label">
 										{t("세션 라벨링 (제목·역할·@이름)")}
-										{#if describeOverActive || resolvedDescribeOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+										{#if describeOverActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 									</span>
-									{#if describeOverActive || resolvedDescribeOver !== null}
+									{#if describeOverActive || describeOver !== describeDefault}
 										<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("describe")}>
 											{t("기본값 복원")}
 										</Button>
@@ -603,7 +631,7 @@
 								<textarea
 									class="field area"
 									rows="5"
-									maxlength={8000}
+									maxlength={overrideMax}
 									placeholder={describeDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
 									aria-label={t("세션 라벨링 (제목·역할·@이름)")}
 									disabled={setting.busy}
@@ -621,9 +649,9 @@
 									<div class="over-head">
 										<span class="over-label">
 											{t("중간 자동 갱신")}
-											{#if refreshOverActive || resolvedRefreshOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+											{#if refreshOverActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 										</span>
-										{#if refreshOverActive || resolvedRefreshOver !== null}
+										{#if refreshOverActive || refreshOver !== refreshDefault}
 											<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("refresh")}>
 												{t("기본값 복원")}
 											</Button>
@@ -632,7 +660,7 @@
 									<textarea
 										class="field area"
 										rows="5"
-										maxlength={8000}
+										maxlength={overrideMax}
 										placeholder={refreshDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
 										aria-label={t("중간 자동 갱신")}
 										disabled={setting.busy}
@@ -650,9 +678,9 @@
 								<div class="over-head">
 									<span class="over-label">
 										{t("그룹 이름")}
-										{#if groupOverActive || resolvedGroupOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+										{#if groupOverActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 									</span>
-									{#if groupOverActive || resolvedGroupOver !== null}
+									{#if groupOverActive || groupOver !== groupDefault}
 										<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("groupName")}>
 											{t("기본값 복원")}
 										</Button>
@@ -661,7 +689,7 @@
 								<textarea
 									class="field area"
 									rows="4"
-									maxlength={8000}
+									maxlength={overrideMax}
 									placeholder={groupDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
 									aria-label={t("그룹 이름")}
 									disabled={setting.busy}
@@ -679,9 +707,9 @@
 									<div class="over-head">
 										<span class="over-label">
 											{t("다음 질문 추천")}
-											{#if followUpOverActive || resolvedFollowUpOver !== null}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
+											{#if followUpOverActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
 										</span>
-										{#if followUpOverActive || resolvedFollowUpOver !== null}
+										{#if followUpOverActive || followUpOver !== followUpDefault}
 											<Button variant="ghost" size="sm" disabled={setting.busy} onclick={() => resetTaskOverride("followUpSuggestions")}>
 												{t("기본값 복원")}
 											</Button>
@@ -690,7 +718,7 @@
 									<textarea
 										class="field area"
 										rows="5"
-										maxlength={8000}
+										maxlength={overrideMax}
 										placeholder={followUpDefault ? "" : t("비워 두면 기본 프롬프트 사용")}
 										aria-label={t("다음 질문 추천")}
 										disabled={setting.busy}
@@ -711,7 +739,7 @@
 						<Button variant="primary" size="sm" disabled={!textDirty || setting.busy} onclick={saveTextDrafts}>
 							{t("지침 저장")}
 						</Button>
-						<Button variant="ghost" size="sm" disabled={!promptsCustomized || setting.busy} onclick={resetAllPrompts}>
+						<Button variant="ghost" size="sm" disabled={!canResetPrompts || setting.busy} onclick={resetAllPrompts}>
 							{t("기본값 복원")}
 						</Button>
 					</div>

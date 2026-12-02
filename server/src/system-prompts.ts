@@ -7,6 +7,7 @@ import {
 	followUpSystemPrompt,
 	groupNameSystemPrompt,
 	type SystemModelPrompts,
+	type SystemModelTasks,
 } from "./system-model.ts";
 
 /** What decides which provider-specific wording applies to a session's model. */
@@ -27,14 +28,36 @@ export function systemPromptEntries(
 		extensionHooks: string[];
 		anthropicOAuth?: boolean;
 		systemModelPrompts?: SystemModelPrompts;
+		systemModelTasks?: SystemModelTasks;
+		systemModelActive?: boolean;
+		refreshEvery?: number;
 		compactionPrompt?: CompactionPrompt;
 	},
 ): SystemPromptEntry[] {
 	const anthropic = model?.api === "anthropic-messages";
 	const codex = model?.api === "openai-codex-responses";
 	const summarySystem = compactionSummarySystemPrompt(opts.compactionPrompt);
-	const describeSystem = describeSystemPrompt({ title: true, purpose: true, name: true }, opts.systemModelPrompts);
-	const describeRefreshSystem = describeRefreshSystemPrompt({ title: true, purpose: true }, opts.systemModelPrompts);
+	const tasks = opts.systemModelTasks;
+	const describeWant = tasks
+		? tasks.sessionTitle || tasks.sessionPurpose || tasks.sessionName
+			? { title: tasks.sessionTitle, purpose: tasks.sessionPurpose, name: tasks.sessionName }
+			: { title: true, purpose: true, name: false }
+		: { title: true, purpose: true, name: true };
+	const refreshWant = tasks
+		? tasks.sessionTitle || tasks.sessionPurpose
+			? { title: tasks.sessionTitle, purpose: tasks.sessionPurpose }
+			: { title: true, purpose: true }
+		: { title: true, purpose: true };
+	const hasSystemModel = opts.systemModelActive ?? true;
+	const describeActive = hasSystemModel && (!tasks || tasks.sessionTitle || tasks.sessionPurpose || tasks.sessionName);
+	const refreshActive =
+		hasSystemModel &&
+		(opts.refreshEvery === undefined || opts.refreshEvery > 0) &&
+		(!tasks || tasks.sessionTitle || tasks.sessionPurpose);
+	const groupActive = hasSystemModel && (!tasks || tasks.groupName);
+	const followUpActive = hasSystemModel && (!tasks || tasks.followUpSuggestions);
+	const describeSystem = describeSystemPrompt(describeWant, opts.systemModelPrompts);
+	const describeRefreshSystem = describeRefreshSystemPrompt(refreshWant, opts.systemModelPrompts);
 	const groupNameSystem = groupNameSystemPrompt(opts.systemModelPrompts);
 	const followUpSystem = followUpSystemPrompt(opts.systemModelPrompts);
 	return [
@@ -117,7 +140,7 @@ export function systemPromptEntries(
 			title: "Session title, purpose, and @name",
 			when: "A separate call to the system model after a session's first message (only for fields enabled in system model settings)",
 			text: `${describeSystem}\n\n--- request ---\nWorking directory: \${cwd}\n\nFirst user message:\n\${text}\n\nLatest user message:\n\${text}\n\nReply with the JSON object now.`,
-			active: true,
+			active: describeActive,
 		},
 		{
 			id: "helper-describe-refresh",
@@ -126,7 +149,7 @@ export function systemPromptEntries(
 			title: "Periodic session title and purpose refresh",
 			when: "A separate call to the system model every N user messages when periodic refresh is enabled (only for auto-generated title/purpose)",
 			text: `${describeRefreshSystem}\n\n--- request ---\nWorking directory: \${cwd}\n\nCurrent title: \${title}\nCurrent purpose: \${purpose}\n\nFirst user message:\n\${first}\n\nRecent user messages (oldest to newest):\n1. \${message}\n\nReply with the JSON object now.`,
-			active: true,
+			active: refreshActive,
 		},
 		{
 			id: "helper-group-name",
@@ -135,7 +158,7 @@ export function systemPromptEntries(
 			title: "Group name",
 			when: "A separate call to the system model when a split group needs a name (only when a system model and the group name toggle are on)",
 			text: `${groupNameSystem}\n\n--- request ---\nSessions in the group:\n1. folder: …; title: …; role: …\n\nReply with the group name now.`,
-			active: true,
+			active: groupActive,
 		},
 		{
 			id: "helper-follow-up-suggestions",
@@ -144,7 +167,7 @@ export function systemPromptEntries(
 			title: "Follow-up prompt suggestions",
 			when: "A separate call to the system model after a completed user turn (only when a system model and the follow-up suggestions toggle are on)",
 			text: `${followUpSystem}\n\n--- request ---\n<user_message>\n\${userPrompt}\n</user_message>\n\n<assistant_reply>\n\${assistantReply}\n</assistant_reply>\n\nReply with the JSON object now.`,
-			active: true,
+			active: followUpActive,
 		},
 	].map(withBytes);
 }

@@ -2277,11 +2277,15 @@ export class SessionManager {
 	private systemPromptList(provider?: string, modelId?: string, anthropicOAuth?: boolean): SystemPromptEntry[] {
 		const m = provider && modelId ? this.registry.models.getModel(provider, modelId) : undefined;
 		const hooks = (["before_agent_start", "context", "input"] as const).filter((h) => this.ext?.has(h));
+		const sm = this.systemModel?.get();
 		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, {
 			hasExtensions: !!this.ext,
 			extensionHooks: hooks,
 			anthropicOAuth,
-			systemModelPrompts: this.systemModel?.get().prompts,
+			systemModelPrompts: sm?.prompts,
+			systemModelTasks: sm?.tasks,
+			systemModelActive: this.systemModel ? this.systemModel.resolve() !== null : undefined,
+			refreshEvery: sm?.refreshEvery,
 			compactionPrompt: this.compaction?.get().prompt,
 		});
 	}

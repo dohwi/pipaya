@@ -25,17 +25,19 @@ export function modelSetting<T, S extends Snapshot<T> = Snapshot<T>>(
 		}).catch(() => { /* an older server may not support this setting */ });
 		return () => { current = null; };
 	});
-	async function save(next: T) {
+	async function save(next: T): Promise<boolean> {
 		const api = current, before = settings;
-		if (!api || before === null || busy) return;
+		if (!api || before === null || busy) return false;
 		settings = next;
 		busy = true;
 		error = "";
 		try {
 			const r = await write(api, next);
 			if (api === current) { settings = r.settings; defaults = r.defaults; snapshot = r; }
+			return api === current;
 		} catch (e) {
 			if (api === current) { settings = before; error = failure(errorText(e)); }
+			return false;
 		} finally {
 			if (api === current) busy = false;
 		}
