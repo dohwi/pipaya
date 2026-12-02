@@ -14,18 +14,18 @@
 	const alone = $derived(prefix ? ACTIONS.find((a) => !a.fixed && app.prefs.bindings[a.id] === recordingCombo(prefix)) : undefined);
 
 	let scroller = $state<HTMLElement>();
+	let fadeStart = $state(false);
+	let fadeEnd = $state(false);
 	let resync: (() => void) | undefined;
 
-	/** Sets data-fade-start / data-fade-end on the .next-wrap host, like verticalFade does for the sidebar. */
+	/** Tracks horizontal overflow edges for .next-wrap's fade overlays, like verticalFade does for the sidebar. */
 	function hFade(node: HTMLElement) {
-		const host = node.parentElement;
-		if (!host) return { destroy() {} };
 		let raf = 0;
 		const sync = () => {
 			raf = 0;
 			const f = hFadeEdges(node.scrollLeft, node.scrollWidth, node.clientWidth);
-			host.toggleAttribute("data-fade-start", f.start);
-			host.toggleAttribute("data-fade-end", f.end);
+			fadeStart = f.start;
+			fadeEnd = f.end;
 		};
 		const schedule = () => {
 			if (!raf) raf = requestAnimationFrame(sync);
@@ -45,8 +45,8 @@
 				node.removeEventListener("scroll", schedule);
 				size?.disconnect();
 				kids?.disconnect();
-				host.removeAttribute("data-fade-start");
-				host.removeAttribute("data-fade-end");
+				fadeStart = false;
+				fadeEnd = false;
 			},
 		};
 	}
@@ -70,7 +70,7 @@
 	<div class="strip" data-part="chord-strip" role="status" aria-live="polite" onpointerdown={holdChord} onwheel={onWheel} in:fadeIn out:fadeOut>
 		<kbd class="now">{recordingLabel(prefix)}</kbd>
 		<span class="wait">{t("다음 키를 기다리는 중")}</span>
-		<div class="next-wrap">
+		<div class="next-wrap" data-fade-start={fadeStart ? "" : undefined} data-fade-end={fadeEnd ? "" : undefined}>
 			<div class="next" bind:this={scroller} use:dragScroll use:hFade>
 				{#each next as n (n.id)}
 					<span class="opt"><kbd>{n.rest}</kbd>{label(n.id)}</span>
@@ -145,7 +145,7 @@
 		content: "";
 		position: absolute;
 		inset-block: 0;
-		width: 24px;
+		width: 32px;
 		pointer-events: none;
 		z-index: 4;
 		opacity: 0;
