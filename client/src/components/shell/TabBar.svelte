@@ -24,6 +24,7 @@
 	import { drag, dragSource, dropTarget, type Point } from "../../lib/dnd.svelte";
 	import { dragScroll } from "../../lib/drag-scroll";
 	import { edgeFade } from "../../lib/edge-fade";
+	import { tabFit } from "../../lib/tab-sizing";
 	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
@@ -314,7 +315,7 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="bar" data-part="tabbar" class:solo={tabs.length <= 1 && tabs[0]?.kind !== "group" && fileTabs.length === 0} class:group={!activeFile && app.activeTab?.tab.kind === "group"} use:dropTarget={stripTarget} ondblclick={blankDouble}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="tabs" role="tablist" aria-label={t("탭")} bind:this={strip} onwheel={wheel} onfocusin={reveal} use:rovingKeys={{ item: '[role="tab"], .gchip' }} use:dragScroll use:slidingIndicator={{ selector: ".tab.on, .gchip.on" }} use:edgeFade>
+		<div class="tabs" role="tablist" aria-label={t("탭")} bind:this={strip} onwheel={wheel} onfocusin={reveal} use:rovingKeys={{ item: '[role="tab"], .gchip' }} use:dragScroll use:tabFit={{ paused: !!drag.id }} use:slidingIndicator={{ selector: ".tab.on, .gchip.on" }} use:edgeFade>
 			{#each tabs as x (x.id)}
 				{@const on = x.id === activeTab}
 				{@const st = stateOf(x)}
@@ -406,7 +407,7 @@
 <style>
 	/* A browser's tab strip (wider than a phone): the bar is a tone off the page (--bg-tabbar), the tab in front is a 28px grey pill
 	   (--bg-tabbar-on, 8px corners all round, no ring or shadow) set into the middle of the bar, clear of its bottom hairline:
-	   a step past a group's faint tray, so it reads as the one in front. The other tabs have no fill and no hairline: each is as wide as its content (up to 200px, the title
+	   a step past a group's faint tray, so it reads as the one in front. The other tabs have no fill and no hairline: each is as wide as its content (up to --tab-max, which tab-sizing.ts narrows as the bar fills; the title
 	   ellipsised past that), so they sit edge to edge, and the strip scrolls sideways when they do not fit. "+" follows the last tab
 	   like a browser's new-tab button (at the strip's edge once the tabs overflow); the tab count is pinned to the bar's right end. */
 	.bar {
@@ -436,6 +437,7 @@
 	}
 	/* the tabs are as wide as they need, up to every pixel left of the controls, so "+" right after them follows the last tab */
 	.tabs {
+		--tab-max: 9999px; /* tab-sizing.ts narrows it (always a length: calc() on it must stay valid) */
 		position: relative;
 		flex: 0 1 auto;
 		min-width: 0;
@@ -513,17 +515,17 @@
 	}
 
 	.tab {
-		/* keeps realistic handles (~18 mono chars) whole while capping long @names inside the 200px pill
-		   even when both .tclock and .tdraft are shown (16 pad + 16 ico + 128 who + 24 marks + 16 gaps = 200px) */
-		--handle-max: 128px;
+		/* keeps realistic handles (~18 mono chars) whole while capping long @names inside the pill, down to the 128px floor
+		   (16 pad + 16 ico + 48 handle + 24 marks + 16 gaps = 120px) */
+		--handle-max: clamp(44px, calc(var(--tab-max, 9999px) - 80px), 128px);
 		position: relative;
 		z-index: 1; /* above the sliding fill */
-		flex: none; /* as wide as its icon and title, up to 200px: a short title makes a short tab, and the strip scrolls when they do not fit */
+		flex: none; /* as wide as its icon and title, up to --tab-max: a short title makes a short tab, and the strip scrolls when they do not fit */
 		display: flex;
 		align-items: center;
 		gap: 4px;
 		height: 28px;
-		max-width: 200px;
+		max-width: var(--tab-max, 9999px);
 		padding: 0 8px; /* the icon and the close glyph both clear the pill's edges by 8px */
 		border-radius: var(--radius-sm);
 		color: var(--text-dim);
@@ -537,10 +539,13 @@
 			color var(--motion-fast) var(--ease-std),
 			margin var(--motion-fast) var(--ease-std);
 	}
-	/* the active tab alone carries the parent mark (.from, up to 96px): widen its cap so handle, title, @parent
-	   and both status marks all fit inside the pill (16 pad + 16 ico + 128 who + 96 from + 24 marks + 20 gaps = 300px) */
+	/* the active tab alone carries the parent mark (.from, up to 96px): the handle gives way to it as --tab-max shrinks,
+	   leaving the title a sliver (full 128px handle from --tab-max 300px; 32px at the 128px floor) */
 	.tab:has(.from) {
-		max-width: 304px;
+		--handle-max: clamp(32px, calc(var(--tab-max, 9999px) - 172px), 128px);
+	}
+	.tab:has(:global(.inline-rename)) {
+		max-width: none;
 	}
 	.tab.on {
 		background: var(--bg-tabbar-on); /* until the sliding marker is placed */
@@ -691,7 +696,7 @@
 	/* the parent mark (fork icon + "@parent", like "forked from"): who made this conversation, after its title and quieter than its own handle */
 	.from {
 		flex: none;
-		max-width: 96px; /* caps long parent @names inside the widened active pill */
+		max-width: clamp(32px, calc(var(--tab-max, 9999px) - 132px), 96px); /* caps long parent @names inside the active pill */
 		display: flex;
 		align-items: center;
 		gap: 4px;
@@ -815,12 +820,6 @@
 	}
 	/* no hover on a touch screen: the × is always there, after the title as before */
 	@media (pointer: coarse) {
-		.tab {
-			max-width: 224px; /* +24px for the in-flow 20px close button and its 4px gap */
-		}
-		.tab:has(.from) {
-			max-width: 328px; /* +24px over the 304px active cap for the in-flow close button */
-		}
 		.x {
 			position: static;
 			flex: none;
@@ -833,6 +832,16 @@
 	}
 	/* where the × sits after the title (touch, the phone strip) it has room of its own: no backing, no fade */
 	@media (pointer: coarse), (max-width: 600px) {
+		/* the in-flow close button takes 24px more of the pill */
+		.tab {
+			--handle-max: clamp(44px, calc(var(--tab-max, 9999px) - 104px), 128px);
+		}
+		.tab:has(.from) {
+			--handle-max: clamp(32px, calc(var(--tab-max, 9999px) - 196px), 128px);
+		}
+		.from {
+			max-width: clamp(32px, calc(var(--tab-max, 9999px) - 156px), 96px);
+		}
 		.x {
 			background-color: transparent;
 		}
@@ -871,11 +880,7 @@
 			height: 28px;
 			padding: 0 4px 0 8px;
 			min-width: 0;
-			max-width: 224px; /* matches coarse pointer cap so handle + marks + in-flow 22px close button fit without overflowing */
 			border-radius: var(--radius-sm);
-		}
-		.tab:has(.from) {
-			max-width: 328px;
 		}
 		.tab.on {
 			background: var(--bg-active);
