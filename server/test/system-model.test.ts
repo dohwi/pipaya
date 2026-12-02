@@ -238,7 +238,7 @@ describe("system model", () => {
 		expect((await api("PUT", "/system-model", { model: null, prompts: { followUpSuggestions: { count: 0 } } })).status).toBe(400);
 		expect((await api("PUT", "/system-model", { model: null, prompts: { followUpSuggestions: { count: 6 } } })).status).toBe(400);
 		expect((await api("PUT", "/system-model", { model: null, prompts: { sessionTitle: { instructions: "x".repeat(501) } } })).status).toBe(400);
-		expect((await api("PUT", "/system-model", { model: null, prompts: { groupName: { override: "x".repeat(4001) } } })).status).toBe(400);
+		expect((await api("PUT", "/system-model", { model: null, prompts: { groupName: { override: "x".repeat(8001) } } })).status).toBe(400);
 		expect((await api("PUT", "/system-model", {})).status).toBe(400);
 	});
 
