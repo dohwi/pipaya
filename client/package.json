@@ -46,5 +46,8 @@
     "highlight.js": "11.11.1",
     "marked": "^18.1.2",
     "qrcode-generator": "^2.0.4"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
   }
 }
