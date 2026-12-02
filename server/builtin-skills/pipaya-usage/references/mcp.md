@@ -8,7 +8,7 @@ Use the built-in `mcp` tool whenever it is enabled in the session — it works i
 
 - `mcp(action="list")` — see configured servers, connection status (`ready` / `connecting` / `error` / `off`), env/header key names (never values), and exposed `mcp_<server>_<tool>` names.
 - `mcp(action="add", name=..., transport="stdio"|"http", ...)` — register one server (defaults to `enabled: true`) and wait briefly for it to connect.
-- `mcp(action="update", name=..., ...)` — patch one server without touching others. `env` and `headers` merge keys (`null` removes a key; omitted keys preserve stored secrets). `allowTools` / `denyTools` accept `null` to clear.
+- `mcp(action="update", name=..., ...)` — patch one server without touching others. `env` and `headers` merge keys (`null` removes a key; omitted keys preserve stored secrets). `allowTools` / `denyTools` / `skills` accept `null` to clear.
 - `mcp(action="enable"|"disable", name=...)` — switch a server on or off.
 - `mcp(action="remove", name=...)` — delete a server.
 - `mcp(action="reload", name=?)` — reconnect one server (or all if `name` is omitted).
@@ -22,6 +22,14 @@ When `add`, `update`, `enable`, or `reload` succeeds, the server connects immedi
 - **Custom binary paths (Windows/macOS/Linux)**: pass absolute paths directly in `command` or `env` (e.g. `env: { OPENSCAD_PATH: "C:\\Program Files\\OpenSCAD\\openscad.exe" }`).
 - **Streamable HTTP**: `transport: "http"`, `url: "https://example.com/mcp"`, optional `headers`.
 - **PATH caveats**: stdio commands run inside the **server process's** environment (filtered by default; set `inheritEnv: true` to pass host env excluding `PIPAYA_*`). In macOS GUI/Tauri builds or Docker containers, tools like `uvx` or `npx` may not be on the default PATH — check `which uvx` / `where uvx` or pass an absolute path.
+
+### Attached guide skills (`skills`)
+
+- Set `skills: ["mcp-browser-guide"]` (up to 8 skill names) on any MCP server via Settings → MCP servers or `mcp(action="add"|"update", skills=[...])` so agents automatically receive usage instructions and pitfalls before calling that server's tools.
+- Editing `skills` never disconnects or reconnects a live MCP server.
+- **Deferred mode (> 15 total MCP tools)**: attached skill bodies are injected automatically into the `mcp_search` tool result the first time a session loads tools from that server (and re-displayed whenever `mcp_search(loadServer: "<name>")` is called explicitly).
+- **Non-deferred mode (≤ 15 total MCP tools)**: attached skills are listed in `<mcp_guides>` in the system prompt so the agent reads them before first use.
+- **Tip**: mark dedicated MCP guide skills with `disable-model-invocation: true` (manual-only) so they don't clutter `<available_skills>` in unrelated chats, while still auto-delivering whenever their attached MCP server is used.
 
 ### Secrets hygiene
 

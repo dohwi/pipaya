@@ -296,6 +296,11 @@ export interface SkillInfo {
 	sessionOverride: boolean | null;
 }
 
+export interface SkillCreateResult {
+	list: SkillList;
+	source: SkillSource;
+}
+
 export interface McpServer {
 	name: string;
 	enabled: boolean;
@@ -308,6 +313,7 @@ export interface McpServer {
 	headers?: Record<string, string>;
 	allowTools?: string[];
 	denyTools?: string[];
+	skills?: string[];
 }
 
 export interface McpServerInfo extends McpServer {

@@ -161,12 +161,19 @@ export function buildEnvContext(cwd: string, opts?: { platform?: NodeJS.Platform
 	return `Environment: home cwd=${cwd} (active folder may change via workdir) | os=${platform}/${arch} | shell=${shell.name} (${shell.path})`;
 }
 
-/** The model's system prompt: base + optional static env context + current AGENTS.md + the skills that are currently enabled. */
-export function buildSystemPrompt(base: string, instructions: Instruction[], skills: SkillRef[], envContext?: string): string {
+/** The model's system prompt: base + optional static env context + current AGENTS.md + enabled skills + optional non-deferred MCP guides. */
+export function buildSystemPrompt(
+	base: string,
+	instructions: Instruction[],
+	skills: SkillRef[],
+	envContext?: string,
+	mcpGuides?: string,
+): string {
 	const parts = [base];
 	if (envContext?.trim()) parts.push(envContext.trim());
 	if (instructions.length) parts.push(`# Project instructions\n\n${instructions.map((i) => `## ${i.path}\n\n${i.content}`).join("\n\n")}`);
 	if (skills.length) parts.push(skillsPrompt(skills));
+	if (mcpGuides?.trim()) parts.push(mcpGuides.trim());
 	return parts.join("\n\n");
 }
 

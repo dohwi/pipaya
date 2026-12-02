@@ -19,7 +19,7 @@ import { streamAtTier } from "./served-tier.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
-import { MCP_SEARCH_TOOL, type McpManager } from "./mcp.ts";
+import { formatMcpGuidesPrompt, MCP_SEARCH_TOOL, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
@@ -115,6 +115,8 @@ export class SessionManager {
 	private groupSource: () => GroupRef[] = () => [];
 	/** Per-session deferred MCP tools loaded via `mcp_search`, in stable load order (survives idle eviction, cleared on delete). */
 	private loadedMcpTools = new Map<string, Set<string>>();
+	/** Per-session MCP servers whose attached guide skills were already delivered in the active (post-compaction) window. */
+	private guidedMcpServers = new Map<string, Set<string>>();
 	/** Per-session background bash jobs; cleaned up on session delete and server shutdown. */
 	private bgBash = new BackgroundBashManager();
 
@@ -356,6 +358,54 @@ export class SessionManager {
 		return { loaded, alreadyLoaded };
 	}
 
+	/**
+	 * Returns the MCP servers whose attached guide skills were already delivered in this session's active
+	 * (post-compaction) context window, hydrating lazily from persisted `mcp_search` results.
+	 */
+	private getGuidedMcpServers(sessionId: string): Set<string> {
+		let set = this.guidedMcpServers.get(sessionId);
+		if (set) return set;
+		set = new Set<string>();
+		const compactionSeq = this.store.latestCompaction(sessionId)?.uptoSeq ?? 0;
+		for (const row of this.store.toolResults(sessionId, MCP_SEARCH_TOOL)) {
+			if (row.seq <= compactionSeq) continue;
+			const details = (row.message as { details?: { guided?: unknown } }).details;
+			if (Array.isArray(details?.guided)) {
+				for (const srv of details.guided) {
+					if (typeof srv === "string" && srv) set.add(srv);
+				}
+			}
+		}
+		this.guidedMcpServers.set(sessionId, set);
+		return set;
+	}
+
+	private markGuidedMcpServers(sessionId: string, servers: readonly string[]): void {
+		if (!servers.length || sessionId === "preview") return;
+		const set = this.getGuidedMcpServers(sessionId);
+		for (const srv of servers) set.add(srv);
+	}
+
+	/**
+	 * Renders the `<mcp_guides>` block for the system prompt when the session is in non-deferred mode (<= 15 MCP tools).
+	 * Uses enabled server config (not transient connection state) so reconnects don't churn the system prompt cache.
+	 * Empty in deferred mode (where guides are delivered on demand inside `mcp_search` results to keep prompts small).
+	 */
+	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">): string {
+		if (!this.mcp || !this.skills || this.mcp.isDeferred()) return "";
+		const configured = this.mcp.enabledServerSkills();
+		if (!configured.length) return "";
+		const hasReadTool = snapshot.tools.includes("read");
+		const entries = configured.map(({ server, skills }) => ({
+			server,
+			skills: this.skills!.resolveByNames(skills, snapshot.cwd, id, {
+				trustedOnly: true,
+				includeBody: !hasReadTool,
+			}),
+		}));
+		return formatMcpGuidesPrompt(entries, { hasReadTool });
+	}
+
 	/** What `schedule` may do, on behalf of session `selfId`. */
 	private scheduleOps(selfId: string): ToolContext["schedules"] {
 		const s = this.scheduler;
@@ -493,13 +543,15 @@ export class SessionManager {
 		const envContext = buildEnvContext(snapshot ? snapshot.cwd : base.cwd);
 		const sysPrompt = snapshot ? snapshot.systemPrompt : base.systemPrompt;
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
+		const renderedMcpGuides = this.currentMcpGuides(id, snapshot ? snapshot : base);
+		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
 		const includeBreakdown = opts.includeBreakdown !== false;
 		const breakdown = includeBreakdown
 			? buildContextBreakdown({
 					systemPrompt: sysPrompt,
 					envContext,
-					skillsPrompt: renderedSkillsPrompt,
+					skillsPrompt: combinedSkillsPrompt,
 					instructions,
 					toolSpecs,
 					historyBytes: measureHistoryBytes(this.projectedMessages(id)),
@@ -509,12 +561,13 @@ export class SessionManager {
 			...base,
 			instructions,
 			warnings,
-			skillsPrompt: renderedSkillsPrompt,
+			skillsPrompt: combinedSkillsPrompt,
 			effectiveSystemPrompt: buildSystemPrompt(
 				sysPrompt,
 				instructions,
 				skills,
 				envContext,
+				renderedMcpGuides,
 			),
 			// baseDir is an internal read allow-list entry, not part of the API.
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
@@ -536,11 +589,13 @@ export class SessionManager {
 		const skills = base.skills ?? [];
 		const envContext = buildEnvContext(cwd);
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
+		const renderedMcpGuides = this.currentMcpGuides(undefined, base);
+		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(tools, cwd, "preview");
 		return {
 			...base,
-			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext),
-			skillsPrompt: renderedSkillsPrompt,
+			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext, renderedMcpGuides),
+			skillsPrompt: combinedSkillsPrompt,
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: "preview",
 			capturedAt: null,
@@ -550,7 +605,7 @@ export class SessionManager {
 			breakdown: buildContextBreakdown({
 				systemPrompt: base.systemPrompt,
 				envContext,
-				skillsPrompt: renderedSkillsPrompt,
+				skillsPrompt: combinedSkillsPrompt,
 				instructions: base.instructions,
 				toolSpecs,
 				historyBytes: 0,
@@ -660,7 +715,8 @@ export class SessionManager {
 				const snapshot = this.store.context(id) ?? previewContext(record, this.skills?.active(record.cwd, record.id), undefined);
 				const skills = this.currentSkills(record.id, snapshot);
 				const { instructions } = this.currentInstructions(snapshot);
-				systemPrompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd));
+				const mcpGuides = this.currentMcpGuides(record.id, snapshot);
+				systemPrompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
 				rawMessages = this.projectedMessages(id);
 			}
 
@@ -803,6 +859,7 @@ export class SessionManager {
 					usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
 				});
 				resetContextPruneState(live.pruneState);
+				this.guidedMcpServers.delete(id);
 				const head = live.agent.state.messages[0];
 				const projected = this.projectedMessages(id);
 				live.agent.state.messages = head?.role === "system" ? [head, ...projected] : projected;
@@ -1038,6 +1095,8 @@ export class SessionManager {
 		if (atSeq === undefined) {
 			const srcLoaded = this.loadedMcpTools.get(id);
 			if (srcLoaded?.size) this.loadedMcpTools.set(copy.id, new Set(srcLoaded));
+			const srcGuided = this.guidedMcpServers.get(id);
+			if (srcGuided?.size) this.guidedMcpServers.set(copy.id, new Set(srcGuided));
 		}
 		if (src.activeDir) this.store.setActiveDir(copy.id, src.activeDir); // the copy goes on in the worktree its history moved to
 		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: atSeq ?? null, messages: copied });
@@ -1126,6 +1185,7 @@ export class SessionManager {
 				commitTx();
 				if (truncatedFromSeq !== null) {
 					this.loadedMcpTools.delete(id);
+					this.guidedMcpServers.delete(id);
 					this.describer.abort(id);
 					this.suggester.clear(id, { notify: true });
 					if (live) {
@@ -2187,10 +2247,11 @@ export class SessionManager {
 		});
 		const skills = this.currentSkills(record.id, snapshot);
 		const { instructions } = this.currentInstructions(snapshot);
+		const mcpGuides = this.currentMcpGuides(record.id, snapshot);
 		const readTracker = new Map<string, ReadTrackEntry>();
 		const agent = new Agent({
 			initialState: {
-				systemPrompt: buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd)),
+				systemPrompt: buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides),
 				model,
 				thinkingLevel: record.thinkingLevel,
 				tools: this.sessionTools(record.id, snapshot.tools, workDirOf(record), readTracker),
@@ -2225,7 +2286,7 @@ export class SessionManager {
 			origin: "user",
 			lastActive: Date.now(),
 			unsubscribe: () => {},
-			promptKey: promptKey(skills, instructions),
+			promptKey: promptKey(skills, instructions, mcpGuides),
 			readTracker,
 			pruneState: createContextPruneState(),
 			cacheStats: { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, hitRate: 0 },
@@ -2251,9 +2312,10 @@ export class SessionManager {
 		if (!snapshot) return;
 		const skills = this.currentSkills(id, snapshot);
 		const { instructions } = this.currentInstructions(snapshot);
-		const key = promptKey(skills, instructions);
+		const mcpGuides = this.currentMcpGuides(id, snapshot);
+		const key = promptKey(skills, instructions, mcpGuides);
 		if (key === live.promptKey) return;
-		const prompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd));
+		const prompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
 		const [head, ...rest] = live.agent.state.messages;
 		if (head?.role === "system") {
 			live.agent.state.messages = [{ ...head, content: prompt } as AgentMessage, ...rest];
@@ -2645,6 +2707,15 @@ export class SessionManager {
 			[MCP_SEARCH_TOOL]: this.mcp.searchToolDef({
 				getLoaded: () => (sid === "preview" ? new Set<string>() : this.getLoadedMcpTools(sid)),
 				load: (names) => this.loadSessionMcpTools(sid, names),
+				getGuidedServers: () => (sid === "preview" ? new Set<string>() : this.getGuidedMcpServers(sid)),
+				markGuidedServers: (servers) => this.markGuidedMcpServers(sid, servers),
+				resolveSkills: (names) => {
+					if (!this.skills || sid === "preview") return [];
+					const snapshot = this.store.context(sid);
+					const rec = snapshot ? null : this.store.get(sid);
+					const cwd = snapshot?.cwd ?? (rec ? workDirOf(rec) : this.defaultWorkdir());
+					return this.skills.resolveByNames(names, cwd, sid, { trustedOnly: true });
+				},
 			}),
 		};
 	}
@@ -3030,6 +3101,7 @@ export class SessionManager {
 			this.delegates.forget(id);
 			this.peers.forget(id);
 			this.loadedMcpTools.delete(id);
+			this.guidedMcpServers.delete(id);
 			const prefix = `${id}\0`;
 			for (const k of this.recentSends.keys()) if (k.startsWith(prefix)) this.recentSends.delete(k);
 		}
