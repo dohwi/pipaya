@@ -4,6 +4,7 @@
  */
 import { clampTo } from "./number";
 import { K, read, remove, write } from "./persist";
+import type { SidebarFoldTargets } from "./sidebar-model";
 import { cleanManualProjects, manualRoot, projectKey, setProjectWorkdir as applyProjectWorkdir, type ManualProject, type ProjectOverrides } from "./projects";
 
 export const SIDEBAR_W = { min: 220, max: 560, def: 288 };
@@ -291,6 +292,38 @@ export class SidebarState {
     }
     this.openDirs = this.openDirs.includes(key) ? this.openDirs.filter((p) => p !== key) : [...this.openDirs, key];
     write(K.openDirs, this.openDirs);
+  }
+
+  /**
+   * Fold everything under the servers: projects, split tabs, folders. Servers stay as they are. Only the lists that change
+   * are written; true when any did.
+   */
+  collapseAll(t: SidebarFoldTargets): boolean {
+    let changed = false;
+    const addTo = (cur: string[], keys: readonly string[]) => {
+      const add = keys.filter((k, i) => !cur.includes(k) && keys.indexOf(k) === i);
+      return add.length ? [...cur, ...add] : null;
+    };
+    const nf = addTo(this.folded, [...t.projects, ...t.groups]);
+    if (nf) { this.folded = nf; write(K.folded, nf); changed = true; }
+    const od = this.openDirs.filter((k) => !t.standaloneDirs.includes(k));
+    if (od.length !== this.openDirs.length) { this.openDirs = od; write(K.openDirs, od); changed = true; }
+    const np = addTo(this.foldedProjectDirs, t.projectDirs);
+    if (np) { this.foldedProjectDirs = np; write(K.foldedProjectDirs, np); changed = true; }
+    return changed;
+  }
+
+  /** Unfold servers, projects, split tabs and folders. Only the lists that change are written; true when any did. */
+  expandAll(t: SidebarFoldTargets): boolean {
+    let changed = false;
+    const drop = new Set([...t.servers, ...t.projects, ...t.groups]);
+    const nf = this.folded.filter((k) => !drop.has(k));
+    if (nf.length !== this.folded.length) { this.folded = nf; write(K.folded, nf); changed = true; }
+    const add = t.standaloneDirs.filter((k, i) => !this.openDirs.includes(k) && t.standaloneDirs.indexOf(k) === i);
+    if (add.length) { this.openDirs = [...this.openDirs, ...add]; write(K.openDirs, this.openDirs); changed = true; }
+    const np = this.foldedProjectDirs.filter((k) => !t.projectDirs.includes(k));
+    if (np.length !== this.foldedProjectDirs.length) { this.foldedProjectDirs = np; write(K.foldedProjectDirs, np); changed = true; }
+    return changed;
   }
 
   /** Open or fold every folder of a project at once (`keys`: their `dirKey`s); the project header's menu offers it. */

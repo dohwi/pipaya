@@ -1,4 +1,5 @@
 import { nameSegs, tilde } from "./format";
+import { projectKey, type SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
 
@@ -250,4 +251,71 @@ export function projectMenuEntries(os: string | undefined, folded: boolean, act:
 		...(act.foldAll ? [{ icon: "chevron-right", label: t("폴더 모두 접기"), title: t("이 프로젝트의 폴더를 한 줄씩으로 접습니다"), run: act.foldAll } satisfies MenuEntry] : []),
 		...(act.toggle ? [folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } satisfies MenuEntry : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle } satisfies MenuEntry] : []),
 	];
+}
+
+/** What the fold-all buttons read of one server: its id, whether its list can be read, and its blocks. */
+export interface SidebarFoldServer {
+	serverId: string;
+	reachable: boolean;
+	blocks: readonly SidebarBlock[];
+}
+
+/** The fold keys that "collapse all / expand all" act on, by kind (they live in different lists of the sidebar state). */
+export interface SidebarFoldTargets {
+	servers: string[];
+	projects: string[];
+	standaloneDirs: string[];
+	projectDirs: string[];
+	groups: string[];
+}
+
+/** Every foldable node of the reachable servers; a folder with no tabs has nothing to fold. */
+export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[]): SidebarFoldTargets {
+	const out: SidebarFoldTargets = { servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [] };
+	for (const s of servers) {
+		if (!s.reachable) continue;
+		out.servers.push(s.serverId);
+		for (const block of s.blocks) {
+			if (block.kind === "dir") {
+				if (block.dir.tabs.length === 0) continue;
+				out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
+				for (const tab of block.dir.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+			} else {
+				out.projects.push(projectKey(s.serverId, block.root));
+				for (const d of block.dirs) {
+					if (d.tabs.length === 0) continue;
+					out.projectDirs.push(dirKey(s.serverId, d.path));
+					for (const tab of d.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+				}
+			}
+		}
+	}
+	return out;
+}
+
+/** Whether there is anything to fold, and whether any of it is open now (decides the button's icon and action). */
+export function sidebarFoldSummary(
+	servers: readonly SidebarFoldServer[],
+	state: { folded: readonly string[]; openDirs: readonly string[] },
+): { hasFoldable: boolean; anyExpanded: boolean } {
+	let hasFoldable = false;
+	let anyExpanded = false;
+	for (const s of servers) {
+		if (!s.reachable) continue;
+		if (state.folded.includes(s.serverId)) {
+			hasFoldable = true;
+			continue;
+		}
+		for (const block of s.blocks) {
+			if (block.kind === "dir") {
+				if (block.dir.tabs.length === 0) continue;
+				hasFoldable = true;
+				if (state.openDirs.includes(dirKey(s.serverId, block.dir.path))) anyExpanded = true;
+			} else {
+				hasFoldable = true;
+				if (!state.folded.includes(projectKey(s.serverId, block.root))) anyExpanded = true;
+			}
+		}
+	}
+	return { hasFoldable, anyExpanded };
 }

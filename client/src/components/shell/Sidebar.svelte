@@ -45,6 +45,9 @@
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
+	const foldSummary = $derived(app.sidebarFoldSummary());
+	const collapseAllHint = $derived(app.prefs.bindings.collapseAllSidebar ? ` (${formatCombo(app.prefs.bindings.collapseAllSidebar)})` : "");
+	const expandAllHint = $derived(app.prefs.bindings.expandAllSidebar ? ` (${formatCombo(app.prefs.bindings.expandAllSidebar)})` : "");
 	/** The drawer's own close button: focus goes back to the header's menu button that opened it */
 	function closeDrawer() {
 		app.sidebar.open = false;
@@ -786,11 +789,22 @@
 		<PipayaMark tone="color" size={26} />
 		<Wordmark size={16} />
 		<!-- folds the sidebar into the rail; on a phone it closes the drawer instead (it had no visible way out but the scrim) -->
-		{#if viewport.narrow}
-			<IconButton icon="x" label={t("사이드바 닫기")} title={t("사이드바 닫기") + hint} class="foldbtn" onclick={closeDrawer} />
-		{:else}
-			<IconButton icon="sidebar" label={t("사이드바 접기")} title={t("사이드바 접기") + hint} class="foldbtn" onclick={foldSidebar} />
-		{/if}
+		<div class="brandactions">
+			{#if foldSummary.hasFoldable}
+				<IconButton
+					icon={foldSummary.anyExpanded ? "chevrons-down-up" : "chevrons-up-down"}
+					label={foldSummary.anyExpanded ? t("모두 접기") : t("모두 펼치기")}
+					title={foldSummary.anyExpanded ? t("모두 접기") + collapseAllHint : t("모두 펼치기") + expandAllHint}
+					class="foldallbtn"
+					onclick={() => (foldSummary.anyExpanded ? app.collapseAllSidebar() : app.expandAllSidebar())}
+				/>
+			{/if}
+			{#if viewport.narrow}
+				<IconButton icon="x" label={t("사이드바 닫기")} title={t("사이드바 닫기") + hint} class="foldbtn" onclick={closeDrawer} />
+			{:else}
+				<IconButton icon="sidebar" label={t("사이드바 접기")} title={t("사이드바 접기") + hint} class="foldbtn" onclick={foldSidebar} />
+			{/if}
+		</div>
 	</div>
 	<ExtensionMount slot="sidebar.top" />
 
@@ -858,12 +872,14 @@
 		height: 16px;
 		stroke-width: 2;
 	}
-	.brandrow :global(.iconbtn.foldbtn) {
+	.brandactions {
 		margin-left: auto;
-		margin-right: -9.5px; /* the 38px box bleeds 9.5px into the 16px gutter: its 19px icon's right edge sits on the gutter line (x = 16 from the edge), like the server chevron below */
+		display: flex;
+		align-items: center;
+		margin-right: -9.5px; /* the last 38px box bleeds 9.5px into the 16px gutter: its 19px icon's right edge sits on the gutter line (x = 16 from the edge), like the server chevron below */
 	}
 	/* 38px in a 44px row: an outer ring would run into the window's top edge, so it is drawn inside */
-	.brandrow :global(.iconbtn.foldbtn:focus-visible) {
+	.brandrow :global(.iconbtn:focus-visible) {
 		outline-offset: -2px; /* like the other header buttons: the box now ends inside the sidebar's edge (16 - 9.5 = 6.5px in), so nothing is clipped */
 	}
 	@media (min-width: 861px) {

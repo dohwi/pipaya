@@ -22,7 +22,7 @@ import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
 import { sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, projectBlocks, projectKey, type SidebarBlock } from "./projects";
-import { dirKey } from "./sidebar-model";
+import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
@@ -2031,6 +2031,26 @@ class AppStore {
     }
     return out;
   });
+
+  /** What the sidebar's fold-all buttons act on: each server's reachability and blocks. */
+  sidebarFoldServers(): SidebarFoldServer[] {
+    return this.servers.map((s) => {
+      const link = this.links[s.id];
+      return { serverId: s.id, reachable: !!link && !unreachable(connectionState(link.net)), blocks: this.blocksByServer[s.id] ?? [] };
+    });
+  }
+
+  sidebarFoldSummary() {
+    return sidebarFoldSummary(this.sidebarFoldServers(), this.sidebar);
+  }
+
+  collapseAllSidebar(): boolean {
+    return this.sidebar.collapseAll(collectSidebarFoldTargets(this.sidebarFoldServers()));
+  }
+
+  expandAllSidebar(): boolean {
+    return this.sidebar.expandAll(collectSidebarFoldTargets(this.sidebarFoldServers()));
+  }
 
   /**
    * Rows per top-level entry of a server's list as drawn now (its header, then the rows open under it), so a cold start's
