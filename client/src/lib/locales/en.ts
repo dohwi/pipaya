@@ -2025,7 +2025,6 @@ export const en: Record<string, string> = {
 	"마켓플레이스": "Marketplace",
 	"확장 마켓플레이스": "Extension Marketplace",
 	"도구·테마·자동화 확장을 찾아 한 번에 설치합니다.": "Browse and install tools, themes, and automation extensions in one click.",
-	"마켓플레이스 열기": "Open Marketplace",
 	"MCP 서버 목록": "MCP server list",
 	"마켓플레이스 형식이 올바르지 않습니다.": "This marketplace has an invalid format.",
 	"공개 카탈로그에서 확장을 찾아 설치합니다. 설치 전에 권한을 다시 확인합니다.": "Find and install extensions from a public catalog. Permissions are shown again before installing.",
