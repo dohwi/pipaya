@@ -12,9 +12,6 @@ import type { Component } from "svelte";
 import * as svelte from "svelte";
 // @ts-expect-error the runtime has no public typings; components compiled by the app link to it
 import * as internal from "svelte/internal/client";
-// Svelte 5.59+: a DOM component sets up the DOM helpers by importing this module (no longer `mount`). The app's own
-// components import it; an extension component's import is dropped below, so it is loaded here once for them.
-import "svelte/internal/init-operations";
 import * as transition from "svelte/transition";
 import * as animate from "svelte/animate";
 import * as easing from "svelte/easing";

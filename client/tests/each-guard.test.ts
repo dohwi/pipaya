@@ -118,6 +118,8 @@ describe("an extension component with a repeated key", () => {
 			const { loadComponents } = await import("../src/lib/extensions/components");
 			// the client build (bun resolves plain "svelte" to the server one)
 			const { mount, unmount, flushSync } = await import("../node_modules/svelte/src/index-client.js" as string);
+			// in the app its own components have set up Svelte's DOM helpers (svelte/internal/init-operations) long before
+			await import("../node_modules/svelte/src/internal/init-operations.js" as string);
 			const { List } = loadComponents(pkg as never, {});
 			const target = doc.createElement("div");
 			const app = mount(List!, { target, props: { items: [{ id: "a", label: "A" }, { id: "a", label: "A again" }, { id: "b", label: "B" }] } });
