@@ -230,16 +230,15 @@ describe("tokenizeComposer slash commands", () => {
 			{ kind: "skill", text: "/skill:review", name: "review" },
 		]);
 	});
-	test("a known finite argument continues the command chip", () => {
+	test("a known finite argument joins the command in one chip", () => {
 		const withArgs = { ...base, slashCommands: ["model", "goal"], slashArgs: ["claude-opus-5.5", "clear"] };
-		const arg = (text: string, name: string) => ({ kind: "arg", text, name });
-		expect(tokenizeComposer("/model claude-opus-5.5", withArgs)).toEqual([cmd("/model", "model"), { kind: "text", text: " " }, arg("claude-opus-5.5", "claude-opus-5.5")]);
-		expect(tokenizeComposer("/model Claude-Opus-5.5 ", withArgs)).toEqual([cmd("/model", "model"), { kind: "text", text: " " }, arg("Claude-Opus-5.5", "claude-opus-5.5"), { kind: "text", text: " " }]);
-		// partial, unknown, or followed by more words: plain text
+		expect(tokenizeComposer("/model claude-opus-5.5", withArgs)).toEqual([cmd("/model claude-opus-5.5", "model")]);
+		expect(tokenizeComposer("/model Claude-Opus-5.5 ", withArgs)).toEqual([cmd("/model Claude-Opus-5.5", "model"), { kind: "text", text: " " }]);
+		expect(tokenizeComposer("  /model\tclaude-opus-5.5", withArgs)).toEqual([{ kind: "text", text: "  " }, cmd("/model\tclaude-opus-5.5", "model")]);
+		// partial, unknown, or followed by more words: the command alone is the chip
 		expect(tokenizeComposer("/model claude-op", withArgs)).toEqual([cmd("/model", "model"), { kind: "text", text: " claude-op" }]);
 		expect(tokenizeComposer("/goal clear the bugs", withArgs)).toEqual([cmd("/goal", "goal"), { kind: "text", text: " clear the bugs" }]);
-		expect(tokenizeComposer("/goal clear", withArgs)).toEqual([cmd("/goal", "goal"), { kind: "text", text: " " }, arg("clear", "clear")]);
-		// never without a command chip
+		expect(tokenizeComposer("/goal clear", withArgs)).toEqual([cmd("/goal clear", "goal")]);
 		expect(tokenizeComposer("clear", withArgs)).toEqual([{ kind: "text", text: "clear" }]);
 		expect(tokenizeComposer("/model claude-opus-5.5", { ...withArgs, slashArgs: [] })).toEqual([cmd("/model", "model"), { kind: "text", text: " claude-opus-5.5" }]);
 	});
