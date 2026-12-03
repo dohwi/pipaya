@@ -507,6 +507,7 @@ export class SessionManager {
 		const now = Date.now();
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+		this.assertVisibleModel(provider, model);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
@@ -953,6 +954,7 @@ export class SessionManager {
 			// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
 			if (patch.serviceTier === undefined && (model !== current.model || provider !== current.provider)) clean.serviceTier = this.startingTier(provider, model);
 			if (!this.registry.models.getModel(provider, model)) throw badRequest(`unknown model ${provider}/${model}${this.availableModelsHint()}`);
+			if (provider !== current.provider || model !== current.model) this.assertVisibleModel(provider, model);
 			this.assertChatModel(provider, model);
 			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
 			// A first prompt still on its way (before it is stored) counts too.
@@ -3238,7 +3240,7 @@ export class SessionManager {
 		if (Date.now() - this.chatModelsAt < 5_000) return;
 		try {
 			const all = await this.registry.models.getAvailable();
-			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
+			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.registry.isModelHidden?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
 			this.chatModelsAt = Date.now();
 		} catch { /* keep the last list: the tool text only loses its hint */ }
 	}
@@ -3254,6 +3256,10 @@ export class SessionManager {
 		return this.registry.models.getModel(model.slice(0, i), model.slice(i + 1)) ? { provider: model.slice(0, i), model: model.slice(i + 1) } : { provider, model };
 	}
 
+	private assertVisibleModel(provider: string, model: string): void {
+		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
+	}
+
 	private async resolveModel(provider?: string, model?: string): Promise<{ provider: string; model: string }> {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
@@ -3261,10 +3267,11 @@ export class SessionManager {
 		const m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
 		if (p && m) {
 			if (!this.registry.models.getModel(p, m)) throw badRequest(`unknown model ${p}/${m}${this.availableModelsHint()}`);
+			this.assertVisibleModel(p, m);
 			if (!(await this.registry.models.checkAuth(p))) throw badRequest(`provider ${p} is not configured; set its API key first`);
 			return { provider: p, model: m };
 		}
-		const available = await this.registry.models.getAvailable(p);
+		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.registry.isModelHidden?.(m.provider, m.id));
 		const pick = m ? available.find((x) => x.id === m) : available[0];
 		if (!pick) {
 			throw badRequest("no usable model is registered: add an endpoint and model via PUT /configuration/providers/:id, then save its API key if required");

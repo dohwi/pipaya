@@ -96,6 +96,8 @@ export async function checkAdvertisedTier(lookup: ModelRegistry["serviceTiers"],
 export interface ModelRegistry {
 	models: MutableModels;
 	serviceTiers?: (id: string) => Promise<ServiceTier[]>;
+	/** Excluded from new model selections, but still registered for an existing session. */
+	isModelHidden?: (provider: string, id: string) => boolean;
 	/** Whether this model makes pictures (image generation) instead of writing text. */
 	isImageModel?: (provider: string, id: string) => boolean;
 	/** Persisted defaults take priority over startup environment defaults. */
@@ -166,7 +168,7 @@ export interface ModelInfo {
 
 export async function describeModels(reg: ModelRegistry, provider?: string, unavailable: (provider: string, id: string) => boolean = () => false, icons: ReadonlyMap<string, string> = new Map()): Promise<ModelInfo[]> {
 	const available = new Set((await reg.models.getAvailable(provider)).map((m) => `${m.provider}/${m.id}`));
-	return reg.models.getModels(provider).map((m: Model<Api>) => ({
+	return reg.models.getModels(provider).filter((m) => !reg.isModelHidden?.(m.provider, m.id)).map((m: Model<Api>) => ({
 		provider: m.provider,
 		id: m.id,
 		name: m.name,

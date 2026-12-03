@@ -482,16 +482,17 @@ export class AcpProfiles {
 		return out;
 	}
 
-	/**
-	 * An account's models in the picker: the CLI's own default first (always: an account keeps at least one model), then
-	 * every model the CLI offered that the person did not hide.
-	 */
+	/** Snapshot of selection-only exclusions. A session already on one of these models can still resolve it. */
+	hiddenModelKeys(): Set<string> {
+		return new Set(this.list().flatMap((p) => (p.hiddenModels ?? []).filter((v) => v !== "default").map((v) => `${acpProviderId(p.agent)}/${p.id}/${v}`)));
+	}
+
+	/** Keep the full catalog in the registry for existing sessions, including models hidden from the picker. */
 	private models(p: AcpProfile): Model<typeof ACP_API>[] {
 		const c = this.catalogs.get(p.id);
 		const levels = levelsOf(c?.efforts ?? []);
 		const base = acpModel(p, { levels });
-		const hidden = new Set(p.hiddenModels ?? []);
-		return [base, ...(c?.models ?? []).filter((m) => m.value !== "default" && !hidden.has(m.value)).map((m) => acpModel(p, { value: m.value, name: m.name, levels }))];
+		return [base, ...(c?.models ?? []).filter((m) => m.value !== "default").map((m) => acpModel(p, { value: m.value, name: m.name, levels }))];
 	}
 
 	/** One provider per CLI (in profile order, so the order in Settings is the order in the picker). */

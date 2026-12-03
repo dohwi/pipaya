@@ -541,6 +541,15 @@ describe("each account's models", () => {
 		const deps = (app.sessions as any).acp;
 		deps.profiles.catalogs.set("claude1", { modelOption: "model", models: [{ value: "default", name: "Default" }, { value: "big", name: "Big 1" }, { value: "small", name: "Small 1" }], efforts: [] });
 		const hide = (hiddenModels: string[]) => api("PUT", "/acp/profiles", { profiles: PROFILES.map((p) => (p.id === "claude1" ? { ...p, hiddenModels } : p)) });
+		const create = (model: string) => api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model });
+		const original = await create("claude1/big");
+		expect(original.status).toBe(201);
+		const id = original.json.id as string;
+		const configDefault = (model: string) => api("PUT", "/configuration/defaults", { provider: "acp-claude", model });
+		expect((await configDefault("claude1/big")).status).toBe(200);
+		expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+		await untilIdle(id);
+		expect((await transcript(id)).at(-1).content[0].text).toMatch(/^big\//);
 		expect((await hide([""])).status).toBe(400);
 		const put = await hide(["big", " big ", "default", " "]);
 		expect(put.status).toBe(200);
@@ -549,8 +558,25 @@ describe("each account's models", () => {
 		expect(claude.models.list.map((m: any) => [m.value, m.hidden])).toEqual([["big", true], ["small", false]]);
 		const ids = async () => (await api("GET", "/models")).json.models.filter((m: any) => m.provider === "acp-claude").map((m: any) => m.id);
 		expect(await ids()).toEqual(["claude1", "claude1/small"]);
-		// a hidden model is not offered to a new session either
-		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1/big" })).status).toBe(400);
+		expect((await create("claude1/big")).status).toBe(400);
+		expect((await api("POST", "/sessions", { cwd: ws, model: "acp-claude/claude1/big" })).status).toBe(400);
+		expect((await configDefault("claude1/big")).status).toBe(400);
+		expect((await api("GET", "/configuration")).json.effectiveDefaults).toBeNull();
+		const other = await create("claude1/small");
+		expect(other.status).toBe(201);
+		expect((await api("PATCH", `/sessions/${other.json.id}`, { model: "claude1/big" })).status).toBe(400);
+		// A hidden model remains usable both in the current process and after it is disposed on close.
+		expect((await api("PATCH", `/sessions/${id}`, { model: "claude1/big", thinkingLevel: "high" })).status).toBe(200);
+		for (const reopen of [false, true]) {
+			if (reopen) {
+				expect((await api("PATCH", `/sessions/${id}`, { closed: true })).status).toBe(200);
+				expect((await api("PATCH", `/sessions/${id}`, { closed: false })).status).toBe(200);
+			}
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text).toBe("big/high");
+		}
+		expect((await api("PUT", "/configuration/defaults", null)).status).toBe(200);
 		// every model hidden: the account's own default is still there
 		expect((await hide(["big", "small"])).status).toBe(200);
 		expect(await ids()).toEqual(["claude1"]);

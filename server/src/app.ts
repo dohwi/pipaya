@@ -245,6 +245,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => acpLogins.close());
 	teardown.onClose(() => acpProfiles.close());
 	const registerAcp = () => {
+		const hidden = acpProfiles.hiddenModelKeys();
+		registry.isModelHidden = (provider, model) => hidden.has(`${provider}/${model}`);
 		// a CLI with no account switched on is not a provider at all (nothing to list, nothing to name in the picker)
 		for (const p of acpProfiles.providers()) {
 			if (p.getModels().length) registry.models.setProvider(p);
