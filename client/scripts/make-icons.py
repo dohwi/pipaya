@@ -17,16 +17,20 @@ Needs Pillow and `bun` (the Tauri CLI builds the .icns/.ico containers).  Run fr
 """
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent / "src-tauri"
-ICONS = ROOT / "icons"
-MASTER = Image.open(ROOT / "app-icon.png").convert("RGB")
+# `python3 scripts/make-icons.py canary` builds icons-canary/ from app-icon-canary*.png (render-icons.ts canary); stable is untouched.
+CANARY = len(sys.argv) > 1 and sys.argv[1] == "canary"
+ICONS = ROOT / ("icons-canary" if CANARY else "icons")
+SUFFIX = "-canary" if CANARY else ""
+MASTER = Image.open(ROOT / f"app-icon{SUFFIX}.png").convert("RGB")
 assert MASTER.size == (1024, 1024), MASTER.size
-ADAPTIVE = Image.open(ROOT / "app-icon-adaptive.png").convert("RGBA")  # Android adaptive foreground, transparent
+ADAPTIVE = Image.open(ROOT / f"app-icon{SUFFIX}-adaptive.png").convert("RGBA")  # Android adaptive foreground, transparent
 SILHOUETTE = Image.open(ROOT / "app-icon-mark.png").convert("RGBA")  # whole tree, single colour, transparent
 
 BG = MASTER.getpixel((4, 4))  # flat background colour of the master
@@ -120,6 +124,7 @@ def windows_icons(tmp: Path):
 
 
 def desktop():
+    ICONS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         # Windows / Linux: rounded square, full size
@@ -132,6 +137,9 @@ def desktop():
 
 def android():
     base = ICONS / "android"
+    (base / "values").mkdir(parents=True, exist_ok=True)
+    if CANARY:  # the adaptive icon XML only points at the background colour and foreground mipmap, same as stable
+        shutil.copytree(ROOT / "icons" / "android" / "mipmap-anydpi-v26", base / "mipmap-anydpi-v26", dirs_exist_ok=True)
     (base / "values" / "ic_launcher_background.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#%02X%02X%02X</color>\n</resources>' % BG
     )
@@ -177,5 +185,6 @@ if __name__ == "__main__":
     desktop()
     android()
     notification_icon()
-    web()
+    if not CANARY:
+        web()
     print("icons regenerated")
