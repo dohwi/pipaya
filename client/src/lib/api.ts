@@ -550,8 +550,9 @@ export class Api {
 		this.req<{ ok: boolean }>("PUT", `/providers/${encodeURIComponent(id)}/credential`, { key });
 	removeCredential = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/providers/${encodeURIComponent(id)}/credential`);
-	startLogin = (id: string, type: "api_key" | "oauth") =>
-		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type });
+	/** The provider's interactive API-key setup (subscription/OAuth logins are not supported). */
+	startLogin = (id: string) =>
+		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type: "api_key" });
 	login = (loginId: string) => this.req<LoginState>("GET", `/logins/${encodeURIComponent(loginId)}`);
 	answerLogin = (loginId: string, promptId: number, value: string) =>
 		this.req<LoginState>("POST", `/logins/${encodeURIComponent(loginId)}/answer`, { promptId, value });

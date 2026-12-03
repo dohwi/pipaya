@@ -1,5 +1,5 @@
-import { getSupportedThinkingLevels, type Api, type CredentialStore, type Model, type MutableModels, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { builtinModels, builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { createModels, getSupportedThinkingLevels, type Api, type CredentialStore, type Model, type MutableModels, type Provider, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { builtinProviders as sdkProviders } from "@earendil-works/pi-ai/providers/all";
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 import type { ServiceTier } from "./openrouter-catalog.ts";
@@ -123,9 +123,20 @@ export function modelDefaultTier(m: Model<Api> | undefined): ServiceTier | undef
 	return takesServiceTier(m) ? (m as Model<Api> & { defaultServiceTier?: ServiceTier }).defaultServiceTier : undefined;
 }
 
-/** Starts with every pi-ai built-in provider (OpenAI, Anthropic, Google, OpenRouter, Copilot …); Configuration adds the user's own endpoints on top. */
+/**
+ * pi-ai's built-in providers with their API-key auth only. Subscription logins (OAuth: Claude Pro/Max, ChatGPT/Codex,
+ * Copilot …) are not offered: using a subscription outside the vendor's own app breaks its terms. A provider that has
+ * nothing but OAuth (e.g. `openai-codex`) is left out. Agent CLIs over ACP are the supported way to use a subscription.
+ */
+export function builtinProviders(): Provider[] {
+	return sdkProviders().flatMap((p) => (p.auth.apiKey ? [{ ...p, auth: { apiKey: p.auth.apiKey } }] : []));
+}
+
+/** Starts with every built-in provider (OpenAI, Anthropic, Google, OpenRouter …, API keys only); Configuration adds the user's own endpoints on top. */
 export function createModelRegistry(credentials: CredentialStore): ModelRegistry {
-	return { models: builtinModels({ credentials }) };
+	const models = createModels({ credentials });
+	for (const p of builtinProviders()) models.setProvider(p);
+	return { models };
 }
 
 /** A fresh copy of the built-in provider with this id, if there is one (a custom endpoint may have replaced it). */

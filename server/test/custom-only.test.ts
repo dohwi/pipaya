@@ -48,8 +48,10 @@ describe("built-in + custom catalog", () => {
 		const ids = providers.map((p: any) => p.id);
 		for (const id of ["openai", "anthropic", "google", "openrouter", "github-copilot"]) expect(ids).toContain(id);
 		expect(providers.every((p: any) => p.builtin)).toBe(true);
-		expect(providers.find((p: any) => p.id === "anthropic").loginMethods).toContain("oauth");
-		expect(providers.find((p: any) => p.id === "openai").loginMethods).toContain("oauth");
+		// API keys only: no subscription (OAuth) login is offered, and OAuth-only providers are left out
+		for (const p of providers) expect(p.loginMethods).not.toContain("oauth");
+		expect(providers.some((p: any) => "oauthLabel" in p || "accountEmail" in p)).toBe(false);
+		expect(ids).not.toContain("openai-codex");
 		expect((await api("GET", "/models")).json.models.length).toBeGreaterThan(100);
 		expect((await api("GET", "/models?configured=true")).json.models).toEqual([]);
 		const config = (await api("GET", "/configuration")).json;
@@ -69,8 +71,11 @@ describe("built-in + custom catalog", () => {
 			expect((await api("PUT", `/providers/${id}/credential`, { key: "secret-key" })).status).toBe(404);
 		}
 		expect((await api("GET", "/providers")).json.providers.map((p: any) => p.id)).not.toContain("nope");
-		expect((await api("POST", "/providers/nope/login", { type: "oauth" })).status).toBe(404);
-		expect((await api("POST", "/providers/deepseek/login", { type: "oauth" })).status).toBe(400); // no OAuth for this one
+		expect((await api("POST", "/providers/nope/login", { type: "api_key" })).status).toBe(404);
+		// subscription logins are refused at the boundary, whatever the provider
+		for (const id of ["anthropic", "openai", "github-copilot", "deepseek"]) {
+			expect((await api("POST", `/providers/${id}/login`, { type: "oauth" })).status).toBe(400);
+		}
 		expect((await api("GET", "/logins/unknown")).status).toBe(404);
 	});
 
