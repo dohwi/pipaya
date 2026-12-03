@@ -18,6 +18,8 @@
     "@fastify/websocket": "^11.3.4",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@silvia-odwyer/photon-node": "0.3.4",
+    "@xterm/addon-serialize": "0.14.0",
+    "@xterm/headless": "6.0.0",
     "fastify": "^5.12.7",
     "firebase-admin": "^14.5.0",
     "typebox": "^1.4.3"

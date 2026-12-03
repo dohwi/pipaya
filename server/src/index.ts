@@ -1,5 +1,6 @@
-import { ACP_BRIDGE_PROXY_FLAG } from "./acp/bridge.ts";
+import { ACP_BRIDGE_PROXY_FLAG, ACP_TTY_HOOK_FLAG } from "./acp/bridge.ts";
 import { runAcpBridgeProxy } from "./acp/bridge-proxy.ts";
+import { runTtyHook } from "./acp/tty-hook.ts";
 import { buildApp } from "./app.ts";
 import { isLoopback } from "./auth-throttle.ts";
 import { loadConfig } from "./config.ts";
@@ -7,6 +8,8 @@ import { installCrashGuard } from "./crash-guard.ts";
 
 if (process.argv[2] === ACP_BRIDGE_PROXY_FLAG) {
 	await runAcpBridgeProxy(process.argv[3]);
+} else if (process.argv[2] === ACP_TTY_HOOK_FLAG) {
+	await runTtyHook(process.argv.slice(3));
 } else {
 	await startServer();
 }
