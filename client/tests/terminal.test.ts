@@ -3,7 +3,7 @@ import { pair } from "../src/lib/layout";
 import { sessionOrder, sidebarDirs } from "../src/lib/nav";
 import { DEFAULT_BINDINGS } from "../src/lib/keys";
 import { PROTOCOL_VERSION } from "../src/lib/protocol";
-import { appTakesKey, clipboardKey, isTerminalId, localEcho, platformName, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../src/lib/terminal";
+import { appTakesKey, clipboardKey, cliSessionSocketUrl, isTerminalId, localEcho, platformName, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../src/lib/terminal";
 import type { Group, Session } from "../src/lib/types";
 
 const sess = (id: string, cwd: string, updatedAt: number) => ({ id, cwd, updatedAt, title: id }) as Session;
@@ -19,6 +19,9 @@ describe("terminal ids and urls", () => {
 	test("the socket url swaps the scheme and carries the credential it is given", () => {
 		expect(terminalSocketUrl("https://h:1", "ticket=abc", "term_x")).toBe(`wss://h:1/terminals/term_x/ws?protocol=${PROTOCOL_VERSION}&ticket=abc`);
 		expect(terminalSocketUrl("http://h", "token=t", "x").startsWith("ws://h/")).toBe(true);
+		// an agent CLI session's terminal: same protocol and credential, the session's own path, and its first size
+		expect(cliSessionSocketUrl("https://h:1", "ticket=abc", "s 1", { cols: 100, rows: 30 })).toBe(`wss://h:1/sessions/s%201/tty/ws?protocol=${PROTOCOL_VERSION}&cols=100&rows=30&ticket=abc`);
+		expect(cliSessionSocketUrl("http://h", "ticket=t", "s")).toBe(`ws://h/sessions/s/tty/ws?protocol=${PROTOCOL_VERSION}&ticket=t`);
 	});
 	test("platform names", () => {
 		expect(platformName("win32")).toBe("Windows");
