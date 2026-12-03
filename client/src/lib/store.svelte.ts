@@ -2040,8 +2040,8 @@ class AppStore {
   });
 
   /** What the sidebar's fold-all buttons act on: each server's reachability and blocks (including the scheduled section). */
-  sidebarFoldServers(): SidebarFoldServer[] {
-    return this.servers.map((s) => {
+  sidebarFoldServers(serverId?: string): SidebarFoldServer[] {
+    return this.servers.filter((s) => serverId === undefined || s.id === serverId).map((s) => {
       const link = this.links[s.id];
       const base = this.blocksByServer[s.id] ?? [];
       const sched = this.scheduledDirByServer[s.id];
@@ -2053,16 +2053,17 @@ class AppStore {
     });
   }
 
-  sidebarFoldSummary() {
-    return sidebarFoldSummary(this.sidebarFoldServers(), this.sidebar);
+  /** `serverId`: only that server's card (its header's fold-all button); omitted: every server (the shortcuts). */
+  sidebarFoldSummary(serverId?: string) {
+    return sidebarFoldSummary(this.sidebarFoldServers(serverId), this.sidebar);
   }
 
-  collapseAllSidebar(): boolean {
-    return this.sidebar.collapseAll(collectSidebarFoldTargets(this.sidebarFoldServers()));
+  collapseAllSidebar(serverId?: string): boolean {
+    return this.sidebar.collapseAll(collectSidebarFoldTargets(this.sidebarFoldServers(serverId)));
   }
 
-  expandAllSidebar(): boolean {
-    return this.sidebar.expandAll(collectSidebarFoldTargets(this.sidebarFoldServers()));
+  expandAllSidebar(serverId?: string): boolean {
+    return this.sidebar.expandAll(collectSidebarFoldTargets(this.sidebarFoldServers(serverId)));
   }
 
   /**

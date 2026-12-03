@@ -11,6 +11,7 @@
 	import ProjectBlock from "./ProjectBlock.svelte";
 	import ScheduledBlock from "./ScheduledBlock.svelte";
 	import ListButton from "./ListButton.svelte";
+	import FoldAllButton from "./FoldAllButton.svelte";
 	import NewButton from "./NewButton.svelte";
 	import { skeletonGate } from "../../../lib/skeleton-gate.svelte";
 
@@ -48,6 +49,7 @@
 				{#if sfold && !off && (n.state === "online" || n.loaded)}<span class="cbadge tint {ACTIVITY_TONE[sstate]}" title={t("{n}개", { n: n.total }) + (sstate !== "idle" ? ` · ${ACTIVITY_LABEL[sstate]}` : "")}>{n.total}</span>{/if}
 			</button>
 			{#if !off}
+				<FoldAllButton serverId={n.server.id} />
 				<ListButton serverId={n.server.id} name={t("삭제된 대화 목록")} tip={t("삭제된 대화 목록 (복원·영구 삭제)")} />
 				<NewButton {n} workdir="." key={n.server.id} name={app.serverLabel(n.server)} tip={t("이 서버에서 새 대화 또는 터미널")} />
 			{/if}
