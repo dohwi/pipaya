@@ -43,27 +43,27 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			const showAccount = !extensionCallerOf.has(req.raw);
 			const stored = new Map((await credentials.list()).map((c) => [c.providerId, c.type]));
 			const custom = new Set(configuration.list().map((c) => c.id));
-			return {
-				providers: await Promise.all(
-					// the agent CLIs are listed for their names (the picker groups models by them) but take no key here:
-					// their accounts live in Settings → Models → <CLI>
-					registry.models.getProviders().map(async (p) => ({
-						id: p.id,
-						name: p.name ?? p.id,
-						configured: isAcpProvider(p.id) || Boolean(await registry.models.checkAuth(p.id).catch(() => undefined)),
-						storedCredential: isAcpProvider(p.id) ? null : (stored.get(p.id) ?? null),
-						...(showAccount && !isAcpProvider(p.id) && stored.get(p.id) === "oauth"
-							? await accountEmails.backfill(p.id).then((email) => (email ? { accountEmail: email } : {}))
-							: {}),
-						loginMethods: isAcpProvider(p.id)
-							? []
-							: [...(p.auth.apiKey?.login ? ["api_key" as const] : []), ...(p.auth.oauth ? ["oauth" as const] : [])],
-						...(!isAcpProvider(p.id) && p.auth.oauth ? { oauthLabel: p.auth.oauth.loginLabel ?? p.auth.oauth.name } : {}),
-						apiKey: !isAcpProvider(p.id) && Boolean(p.auth.apiKey),
-						builtin: !isAcpProvider(p.id) && !custom.has(p.id) && builtinProvider(p.id) !== undefined,
-					})),
-				),
-			};
+			// CLI providers are listed for picker group names; their credentials live in their own settings tabs.
+			const providers = await Promise.all(registry.models.getProviders().map(async (p) => {
+				const acp = isAcpProvider(p.id);
+				const configured = acp || Boolean(await registry.models.checkAuth(p.id).catch(() => undefined));
+				if (showAccount && !acp && stored.get(p.id) === "oauth") await accountEmails.backfill(p.id);
+				return {
+					id: p.id,
+					name: p.name ?? p.id,
+					configured,
+					storedCredential: acp ? null : (stored.get(p.id) ?? null),
+					loginMethods: acp ? [] : [...(p.auth.apiKey?.login ? ["api_key" as const] : []), ...(p.auth.oauth ? ["oauth" as const] : [])],
+					...(!acp && p.auth.oauth ? { oauthLabel: p.auth.oauth.loginLabel ?? p.auth.oauth.name } : {}),
+					apiKey: !acp && Boolean(p.auth.apiKey),
+					builtin: !acp && !custom.has(p.id) && builtinProvider(p.id) !== undefined,
+				};
+			}));
+			// A different provider may have kept the list waiting after this account finished. Do not send stale identity.
+			return { providers: showAccount ? providers.map((p) => {
+				const email = p.storedCredential === "oauth" ? accountEmails.current(p.id) : undefined;
+				return email ? { ...p, accountEmail: email } : p;
+			}) : providers };
 		},
 	});
 

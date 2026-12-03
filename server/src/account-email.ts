@@ -67,6 +67,12 @@ export class AccountEmails {
 		} catch { return undefined; }
 	}
 
+	/** Synchronous final read for a combined response, after all other providers finished their work. */
+	current(id: string): string | undefined {
+		const raw = this.snapshot(id);
+		return raw ? this.known(id, fingerprint(raw)) : undefined;
+	}
+
 	clear(id: string) {
 		this.tried.delete(id);
 		this.db.query("DELETE FROM settings WHERE key = ?").run(key(id));

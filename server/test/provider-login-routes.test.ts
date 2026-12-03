@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +58,31 @@ describe("provider login HTTP lifecycle", () => {
 		const ext = await providerInfo(true);
 		expect(ext).toMatchObject({ storedCredential: "oauth" });
 		expect(ext).not.toHaveProperty("accountEmail");
+	});
+
+	test("the combined catalog revalidates an email if another provider delays the response", async () => {
+		sdkLogin = async () => sub;
+		expect(await state(await start())).toMatchObject({ status: "done" });
+		expect(await providerInfo()).toHaveProperty("accountEmail");
+		const { models } = (app.sessions as unknown as { registry: ModelRegistry }).registry;
+		const original = models.checkAuth.bind(models);
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const check = spyOn(models, "checkAuth").mockImplementation(async (provider, options) => {
+			if (provider === "anthropic") { entered.resolve(); await gate.promise; }
+			return original(provider, options);
+		});
+		const response = providerInfo();
+		try {
+			await entered.promise;
+			await Bun.sleep(0); // let the undelayed providers finish while Anthropic holds the combined response
+			expect((await api("DELETE", `/providers/${id}/credential`)).statusCode).toBe(200);
+			gate.resolve();
+			expect(await response).not.toHaveProperty("accountEmail");
+		} finally {
+			gate.resolve();
+			check.mockRestore();
+		}
 	});
 
 	test("SDK errors in an OAuth flow are replaced by a safe polling message", async () => {
