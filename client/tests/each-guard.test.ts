@@ -94,8 +94,9 @@ export function run(target) {
 				root: dir, logLevel: "silent", configFile: false, plugins: [svelte({ configFile: false }), eachGuard()],
 				build: { outDir: join(dir, "out"), minify: true, lib: { entry: join(dir, "entry.svelte.js"), formats: ["es"], fileName: "entry" } },
 			});
-			const { run } = await import(join(dir, "out", "entry.js"));
-			const errors = await inDom((doc) => {
+			const errors = await inDom(async (doc) => {
+				// Svelte 5.59 sets up its DOM helpers when the bundle loads, so it must load inside the window
+				const { run } = await import(join(dir, "out", "entry.js"));
 				const target = doc.createElement("div");
 				const stop = run(target);
 				expect(texts(target)).toEqual(["A", "B"]);
@@ -110,13 +111,16 @@ export function run(target) {
 
 describe("an extension component with a repeated key", () => {
 	test("draws the first item instead of throwing, and names the extension", async () => {
-		const { loadComponents } = await import("../src/lib/extensions/components");
-		// the client build (bun resolves plain "svelte" to the server one)
-		const { mount, unmount, flushSync } = await import("../node_modules/svelte/src/index-client.js" as string);
 		const pkg = { manifest: { id: "dup-ext" }, components: { List: `<script>let { items } = $props();</script>
 <ul>{#each items as x (x.id)}<li>{x.label}</li>{/each}</ul>` } };
-		const { List } = loadComponents(pkg as never, {});
-		const errors = await inDom((doc) => {
+		const errors = await inDom(async (doc) => {
+			// Svelte 5.59 sets up its DOM helpers when its runtime loads, so it must load inside the window
+			const { loadComponents } = await import("../src/lib/extensions/components");
+			// the client build (bun resolves plain "svelte" to the server one)
+			const { mount, unmount, flushSync } = await import("../node_modules/svelte/src/index-client.js" as string);
+			// in the app its own components have set up Svelte's DOM helpers (svelte/internal/init-operations) long before
+			await import("../node_modules/svelte/src/internal/init-operations.js" as string);
+			const { List } = loadComponents(pkg as never, {});
 			const target = doc.createElement("div");
 			const app = mount(List!, { target, props: { items: [{ id: "a", label: "A" }, { id: "a", label: "A again" }, { id: "b", label: "B" }] } });
 			flushSync();
