@@ -43,7 +43,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	app.put("/acp/profiles", {
-		schema: { body: AcpProfilesBody, response: { 200: AcpProfilesResult, ...errors(400, 401) } },
+		schema: { body: AcpProfilesBody, response: { 200: AcpProfilesResult, ...errors(400, 401, 409) } },
 		handler: async (req) => {
 			profiles.set(req.body.profiles);
 			installMissing();

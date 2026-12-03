@@ -1,5 +1,6 @@
 import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { GOAL_NOTE } from "../session-helpers.ts";
 import { effortFor, readCatalog, type AcpCatalog } from "./catalog.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
@@ -16,6 +17,8 @@ export interface AcpAgentOptions {
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
+	promptNote?: () => string | null;
+	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
 	/** What the CLI offered when the session opened (models, efforts). */
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">) => void;
@@ -40,7 +43,7 @@ const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite
 function summary(items: Wire[]): string {
 	return items.map(c => c.type === "content" ? c.content?.text ?? `[${c.content?.type}]`
 		: c.type === "diff" ? `diff ${c.path}\n${String(c.newText ?? "").slice(0, 4000)}`
-		: c.type === "terminal" ? `[terminal ${c.terminalId}]` : "").join("\n").slice(0, 20000);
+		: c.type === "terminal" ? `[terminal ${c.terminalId}]` : "").join("\n");
 }
 const stops: Record<string, StopReason> = { end_turn: "stop", max_tokens: "length", max_turn_requests: "length", refusal: "error", cancelled: "aborted" };
 type Listener = (event: AgentEvent, signal: AbortSignal) => void | Promise<void>;
@@ -52,6 +55,7 @@ export class AcpAgent {
 	private rpc?: AcpRpc;
 	private id?: string;
 	private ready = false;
+	private lastPromptNote?: string | null;
 	private accepting = false;
 	private disposed = false;
 	private controller?: AbortController;
@@ -64,6 +68,7 @@ export class AcpAgent {
 	private killTimer?: ReturnType<typeof setTimeout>;
 	private runMessages: AgentMessage[] = [];
 	private block?: "text" | "thinking";
+	private deltaCarry = "";
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
 	private calls = new Map<string, { call: ToolCall; text: string }>();
@@ -104,6 +109,8 @@ export class AcpAgent {
 	}
 	private endBlock() {
 		if (!this.block) return;
+		this.appendDelta(this.block, this.deltaCarry);
+		this.deltaCarry = "";
 		const partial = this.state.streamingMessage!, contentIndex = partial.content.length - 1;
 		const b = partial.content[contentIndex]!;
 		if (b.type !== "toolCall") this.update({ type: `${b.type}_end`, partial, contentIndex, content: b.type === "text" ? b.text : b.thinking });
@@ -116,7 +123,18 @@ export class AcpAgent {
 			partial.content.push(type === "text" ? { type, text: "" } : { type, thinking: "" });
 			this.update({ type: `${type}_start`, partial, contentIndex: partial.content.length - 1 });
 		}
-		const contentIndex = partial.content.length - 1, b = partial.content[contentIndex]!;
+		const bearer = this.opts.bridgeBearer;
+		if (!bearer) { this.appendDelta(type, delta); return; }
+		const safe = (this.deltaCarry + delta).replaceAll(bearer, "[redacted]");
+		// Keep only the suffix that could still become a credential with the next ACP chunk.
+		let hold = Math.min(bearer.length - 1, safe.length);
+		while (hold > 0 && !safe.endsWith(bearer.slice(0, hold))) hold--;
+		this.deltaCarry = hold ? safe.slice(-hold) : "";
+		this.appendDelta(type, hold ? safe.slice(0, -hold) : safe);
+	}
+	private appendDelta(type: "text" | "thinking", delta: string) {
+		if (!delta) return;
+		const partial = this.state.streamingMessage!, contentIndex = partial.content.length - 1, b = partial.content[contentIndex]!;
 		if (b.type === "text") b.text += delta;
 		else if (b.type === "thinking") b.thinking += delta;
 		this.update({ type: `${type}_delta`, partial, contentIndex, delta });
@@ -174,7 +192,10 @@ export class AcpAgent {
 	private toolUpdate(u: Wire) {
 		this.flushCalls(); const entry = this.calls.get(u.toolCallId);
 		if (!entry) return;
-		if (Array.isArray(u.content)) entry.text = summary(u.content);
+		if (Array.isArray(u.content)) {
+			const text = summary(u.content);
+			entry.text = (this.opts.bridgeBearer ? text.replaceAll(this.opts.bridgeBearer, "[redacted]") : text).slice(0, 20000);
+		}
 		this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: entry.call.name, args: entry.call.arguments,
 			partialResult: { content: [{ type: "text", text: entry.text }] } });
 		if (u.status === "completed" || u.status === "failed") this.finishCall(u.toolCallId, u.status === "failed", entry.text);
@@ -199,7 +220,8 @@ export class AcpAgent {
 	private async connect() {
 		if (this.ready && this.rpc && !this.rpc.dead) return this.rpc;
 		this.ready = false;
-		const rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p));
+		this.lastPromptNote = undefined;
+		const rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer);
 		this.rpc = rpc;
 		try {
 			const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
@@ -261,6 +283,12 @@ export class AcpAgent {
 			this.controller!.signal.throwIfAborted();
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc); this.controller!.signal.throwIfAborted();
+			const note = this.opts.promptNote?.();
+			// Automatic continuations must carry the objective even when it has not changed.
+			const goalContinuation = prompt.some((part) => part.type === "text" && part.text === GOAL_NOTE);
+			if (note && (goalContinuation || note !== this.lastPromptNote)) prompt.push({ type: "text", text: note });
+			else if (!note && this.lastPromptNote) prompt.push({ type: "text", text: "The previous session goal is no longer active." });
+			this.lastPromptNote = note;
 			this.accepting = true;
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt });
 			reason = stops[res.stopReason] ?? "error";
@@ -297,6 +325,7 @@ export class AcpAgent {
 		});
 		return this.idle;
 	}
+	get runSignal(): AbortSignal | undefined { return this.controller?.signal; }
 	abort() {
 		if (!this.controller || this.controller.signal.aborted) return;
 		this.controller.abort(); this.clearAllQueues();

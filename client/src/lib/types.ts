@@ -543,6 +543,8 @@ export interface ModelInfo {
 	icon?: string;
 	/** A usable credential exists for this model's provider */
 	configured: boolean;
+	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
+	agentFamily?: string;
 	/** false = the connection's own model list no longer has it. */
 	available: boolean;
 }

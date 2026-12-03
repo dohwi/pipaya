@@ -497,7 +497,7 @@ export class GoalManager {
 	 * System instructions injected transiently via `transformContext` (never persisted to messages, survives compaction).
 	 * Returns null when the session has no active goal (and no in-turn budget wrap-up).
 	 */
-	systemNote(sessionId: string): string | null {
+	systemNote(sessionId: string, { managesContext = false } = {}): string | null {
 		const g = this.get(sessionId);
 		if (!g) return null;
 		if (g.status === "budget_limited" && this.budgetReported.get(sessionId) === g.goalId && this.host.isRunning(sessionId)) {
@@ -516,7 +516,7 @@ export class GoalManager {
 				: `Tokens used: ${g.tokensUsed.toLocaleString("en-US")} (budget: unbounded) · Time used: ${g.timeUsedSeconds}s`;
 		return [
 			"[Active Session Goal]",
-			"You are pursuing a persistent session goal. After each turn finishes, the server will automatically continue this session until you mark the goal `complete` or `blocked`, or the user pauses/clears it. Context compaction runs automatically if needed; use `goal` (`action: \"get\"`) if the objective is ever truncated.",
+			`You are pursuing a persistent session goal. After each turn finishes, the server will automatically continue this session until you mark the goal \`complete\` or \`blocked\`, or the user pauses/clears it. ${managesContext ? "Use" : "Context compaction runs automatically if needed; use"} \`goal\` (\`action: "get"\`) if the objective is ever truncated.`,
 			`<goal_objective>${xmlEscape(g.objective)}</goal_objective>`,
 			budgetLine,
 			"Rules:",

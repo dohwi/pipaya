@@ -205,6 +205,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		schema: { params: S.IdParams, body: S.ForkBody, response: { 201: S.Session, ...S.errors(400, 401, 404) } },
 		handler: async (req, reply) => reply.status(201).send(await sessions.fork(req.params.id, req.body.atSeq, req.body.title)),
 	});
+	/** Continue in another agent family: a new session seeded with a summary (a model switch across families is refused). */
+	app.post("/sessions/:id/handoff", {
+		schema: { params: S.IdParams, body: S.HandoffBody, response: { 201: S.Session, ...S.errors(400, 401, 404, 409) } },
+		handler: async (req, reply) => reply.status(201).send(await sessions.handoff(req.params.id, req.body)),
+	});
 	app.get("/sessions/:id/checkpoints", {
 		schema: { params: S.IdParams, response: { 200: S.CheckpointList, ...S.errors(401, 404) } },
 		handler: async (req) => ({ turns: sessions.listCheckpoints(req.params.id) }),

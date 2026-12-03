@@ -192,6 +192,7 @@
 			isPinned: (id) => app.sidebar.isTabPinned(app.serverId!, id),
 			schedule: (id) => app.openScheduleFor(id),
 			toggleScheduled: app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
+			handoff: (x) => app.askHandoff(x.id),
 		});
 	function tabMenu(pt: Point, x: Tab) {
 		menu?.openAt(pt, x.id, tabItems(x));

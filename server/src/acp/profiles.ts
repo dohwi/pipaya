@@ -181,6 +181,9 @@ export class AcpProfiles {
 
 	/** Called after the list is saved (re-registers the provider). */
 	listen(fn: () => void): void { this.onChange = fn; }
+	/** Checks a new list against the saved one before it is saved (may throw: the list is then not saved). */
+	private guard: ((before: ProfileBinding[], after: ProfileBinding[]) => void) | undefined;
+	guardChanges(fn: (before: ProfileBinding[], after: ProfileBinding[]) => void): void { this.guard = fn; }
 
 	list(): AcpProfile[] {
 		const row = this.db.query("SELECT data FROM settings WHERE key = 'acp_profiles'").get() as { data: string } | null;
@@ -218,6 +221,7 @@ export class AcpProfiles {
 			dirs.set(dir, p.id);
 		}
 		const before = this.list();
+		this.guard?.(before.map((p) => ({ id: p.id, agent: p.agent, dir: this.configDir(p) })), clean.map((p) => ({ id: p.id, agent: p.agent, dir: this.configDir(p) })));
 		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data")
 			.run({ data: JSON.stringify(clean) });
 		for (const old of before) {
@@ -436,6 +440,9 @@ export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent">, m: { val
 		acpAgent: p.agent,
 	} as Model<typeof ACP_API>;
 }
+
+/** What binds a profile's conversations: the CLI and the folder it keeps them in. */
+export type ProfileBinding = { id: string; agent: string; dir: string };
 
 export function isAcpProvider(provider: string | undefined): boolean {
 	return provider === LEGACY_PROVIDER_ID || (!!provider && ACP_AGENT_KINDS.some((a) => provider === acpProviderId(a)));

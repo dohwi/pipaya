@@ -1,3 +1,4 @@
+import { isAcpProvider } from "./acp/profiles.ts";
 import { reasoningOption, type ModelRegistry } from "./models.ts";
 import type { SessionStore } from "./store.ts";
 import {
@@ -89,7 +90,8 @@ export class SessionSuggester {
 		const target = this.deps.systemModel?.resolveFor("followUpSuggestions");
 		if (!target || this.deps.isClosing() || afterSeq < 0) return;
 		const record = this.deps.store.get(id);
-		if (!record || record.closed) return;
+		// an agent CLI runs on a subscription; suggestions from the system model would cost API tokens
+		if (!record || record.closed || isAcpProvider(record.provider)) return;
 		if (Date.now() - (this.failedAt.get(id) ?? 0) < SUGGEST_RETRY_MS) return;
 
 		const pair = this.latestExchange(id);

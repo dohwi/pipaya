@@ -26,7 +26,10 @@ import { registerAcpRoutes } from "./routes/acp-routes.ts";
 import { AcpLogins } from "./acp/login.ts";
 import { AcpProfiles } from "./acp/profiles.ts";
 import { AcpTools } from "./acp/tools.ts";
+import { AcpBridge, acpBridgeBaseUrl } from "./acp/bridge.ts";
+import { registerAcpBridgeRoutes } from "./routes/acp-bridge-routes.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
+import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
 import { registerImageModelRoutes } from "./routes/image-model-routes.ts";
@@ -130,6 +133,8 @@ export interface BuildOptions {
 	selfUpdate?: Partial<SelfUpdateOptions>;
 	/** Where agent CLIs (claude-agent-acp, codex-acp, agy) are looked up first (tests put a fake agent here); PATH and node_modules/.bin follow. */
 	acpBinDirs?: string[];
+	/** Override the local ACP MCP endpoint origin (e.g. HTTP test harnesses). */
+	acpBridgeBaseUrl?: string;
 	/** Downloads of the Antigravity CLI (tests stub the release server). */
 	acpFetch?: typeof fetch;
 }
@@ -249,8 +254,22 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	};
 	registerAcp();
 	acpProfiles.listen(registerAcp);
+	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
+	acpProfiles.guardChanges((before, after) =>
+		assertProfileAgentsKept(
+			before,
+			after,
+			(pid) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid }) as { n: number }).n,
+			(pid) => {
+				const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid }).changes;
+				server.log.warn(`agent profile ${pid} was added again: ${n} conversation(s) under it start a fresh CLI session`);
+			},
+		),
+	);
 	configuration.extraIcons = () => acpProfiles.icons();
+	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
 	sessions.attachAcp({
+		bridge: acpBridge,
 		profiles: acpProfiles,
 		ids: new AcpSessionIds(db),
 		questions,
@@ -260,7 +279,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	teardown.onClose(async () => {
 		sessions.shutdown();
-		await sessions.idle();
+		try { await sessions.idle(); }
+		finally { acpBridge.close(); }
 	});
 	const busy = (id: string) => sessions.isRunning(id) || questions.list(id).length > 0;
 	const info = (r: NonNullable<ReturnType<typeof store.get>>) => sessionInfo(r, { running: sessions.isRunning(r.id), busy: busy(r.id) });
@@ -640,6 +660,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);
+	registerAcpBridgeRoutes(server, acpBridge, sessions);
 	registerExtensionSettingsRoutes(
 		server,
 		extensionSettings,

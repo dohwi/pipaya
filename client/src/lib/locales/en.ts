@@ -5,6 +5,17 @@
  * `node scripts/extract-i18n.cjs` lists keys that are used but missing here, and keys that are here but unused.
  */
 export const en: Record<string, string> = {
+	/* ---- continue in another agent (handoff) ---- */
+	"다른 에이전트로 이어가기": "Continue in another agent",
+	"다른 에이전트로 이어가기…": "Continue in another agent…",
+	"이 대화를 요약해서 다른 에이전트의 새 세션으로 이어갑니다": "Summarizes this chat and continues it in a new session on another agent",
+	"{model}(으)로 이어갈까요?": "Continue with {model}?",
+	"이 대화를 요약해서 새 세션으로 이어갑니다. 지금 대화는 그대로 남습니다.": "This chat is summarized and continued in a new session. This chat stays as it is.",
+	"요약하는 중…": "Summarizing…",
+	"새 세션으로 이어가기": "Continue in a new session",
+	"새 세션에서 이어갑니다": "Continuing in a new session",
+	"새 세션으로 이어가지 못했습니다": "Could not continue in a new session",
+	"모델을 바꿨습니다": "Model changed",
 	/* ---- /btw side question ---- */
 	"응답 스트림을 열 수 없습니다": "Could not open the response stream",
 	"질문이 너무 깁니다 (최대 {max}자)": "Question is too long (max {max} characters)",

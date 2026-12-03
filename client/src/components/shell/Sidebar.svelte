@@ -547,6 +547,7 @@
 			schedule: n.current ? (id) => app.openScheduleFor(id) : undefined,
 			toggleScheduled: app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
+			handoff: (x) => app.askHandoff(x.id, null, sid),
 		};
 	};
 	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n), member);

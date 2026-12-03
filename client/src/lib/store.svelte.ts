@@ -55,7 +55,8 @@ import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
-import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
+import { handoffOrSwitch, isAgentLocked, sameAgentFamily } from "./agent-family";
+import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
@@ -3988,6 +3989,12 @@ class AppStore {
       this.updateDraft(patch);
       return true;
     }
+    // A conversation with messages is bound to its agent: another family continues in a new session (after a confirm).
+    const to = patch.provider !== undefined || patch.model !== undefined ? { provider: patch.provider ?? s.provider, model: patch.model ?? s.model } : null;
+    if (to && !sameAgentFamily(s, to, this.models) && (this.chatOf(s.id)?.items.length ?? 0) > 0) {
+      this.askHandoff(s.id, { ...to, ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}) });
+      return false;
+    }
     try {
       const updated = await this.api.patchSession(s.id, patch);
       const i = this.sessions.findIndex((x) => x.id === s.id);
@@ -3999,7 +4006,62 @@ class AppStore {
         };
       return true;
     } catch (e) {
+      if (to && isAgentLocked(e)) {
+        this.askHandoff(s.id, { ...to, ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}) });
+        return false;
+      }
       this.fail(e, t("변경하지 못했습니다"), s.id);
+      return false;
+    }
+  }
+
+  get handoffDialog(): HandoffTarget | null { return this.ui.handoff; }
+
+  /**
+   * "Continue in another agent" for conversation `id` on this server (or `serverId`): with `model` it goes straight to the
+   * confirm, without it the model picker opens first (the row menu).
+   */
+  askHandoff(id: string, model: HandoffTarget["model"] = null, serverId: string | null = this.serverId): void {
+    const link = serverId ? this.links[serverId] : null;
+    const s = link?.data.sessions.find((x) => x.id === id);
+    if (!serverId || !s) return;
+    this.ui.handoff = { serverId, sessionId: id, title: s.title, model, requestId: uid() };
+  }
+
+  closeHandoff(): void {
+    this.ui.handoff = null;
+  }
+
+  /**
+   * Make the new session (the server writes the summary, which can take a while) and open it. A conversation the server
+   * finds empty takes the chosen model itself instead (it has nothing to carry over).
+   */
+  async handoff(target: HandoffTarget): Promise<boolean> {
+    const link = this.links[target.serverId];
+    if (!link || !target.model) return false;
+    const sid = target.serverId;
+    try {
+      const done = await handoffOrSwitch(link.api, target.sessionId, { ...target.model, requestId: target.requestId });
+      if (this.links[sid] !== link) return false;
+      const s = done.session;
+      const list = link.data.sessions;
+      if (this.ui.handoff === target) this.ui.handoff = null;
+      if (done.kind === "switched") {
+        const i = list.findIndex((x) => x.id === s.id);
+        if (i >= 0) list[i] = { ...list[i]!, ...s, updatedAt: list[i]!.updatedAt };
+        this.toast(t("모델을 바꿨습니다"), "ok", this.serverId === sid ? s.id : null);
+        return true;
+      }
+      if (!list.some((x) => x.id === s.id)) list.unshift(s);
+      await this.openAnyOn(sid, s.id);
+      this.toast(t("새 세션에서 이어갑니다"), "ok", s.id, {
+        label: t("원래 대화로"),
+        run: () => void this.openAnyOn(sid, target.sessionId),
+      });
+      return true;
+    } catch (e) {
+      this.probeIfNetwork(link, e);
+      this.fail(e, t("새 세션으로 이어가지 못했습니다"), this.serverId === sid ? target.sessionId : null);
       return false;
     }
   }

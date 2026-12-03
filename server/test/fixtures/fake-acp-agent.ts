@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { CONTINUATION_PROMPT } from "../../src/goals.ts";
 
 // `--cli auth login|status`: the Claude adapter's own login, as the real one behaves (a link, then a pasted code).
 if (process.argv.includes("--cli")) {
@@ -25,6 +27,8 @@ const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 		{ value: "default", name: "Default" }, { value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "max", name: "Max" },
 	] },
 ];
+let openedBy: "new" | "load" | undefined;
+let pipaya: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
@@ -36,7 +40,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 	}
 	switch (method) {
 		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }); break;
-		case "session/new": send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions() } }); break;
+		case "session/new":
+			openedBy = "new";
+			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
+			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions() } }); break;
 		case "session/close": send({ id, result: {} }); break;
 		case "session/set_config_option": {
 			const opt = configOptions().find((o) => o.id === params.configId);
@@ -46,6 +53,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 		}
 		case "session/load":
 			if (params.sessionId === "missing") { send({ id, error: { code: -32602, message: "not found" } }); break; }
+			openedBy = "load";
+			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
 			sessionId = params.sessionId; text("replay", "user_message_chunk"); text("replay"); send({ id, result: { configOptions: configOptions() } }); break;
 		case "session/cancel": if (hanging !== undefined) { done(hanging, "cancelled"); hanging = undefined; } break;
 		case "session/prompt": {
@@ -53,6 +62,37 @@ for await (const line of createInterface({ input: process.stdin })) {
 			// some adapters (Claude) open a session without a login and refuse the first prompt instead
 			if (input === "prompt needs auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 			switch (input) {
+				case "use pipaya": case "use pipaya with model": {
+					if (!pipaya?.command) { text("no pipaya stdio server in session/new"); break; }
+					const [{ Client }, { StdioClientTransport }] = await Promise.all([
+						import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/stdio.js"),
+					]);
+					const client = new Client({ name: "fake-acp-agent", version: "1" });
+					const env = Object.fromEntries(pipaya.env.map(({ name, value }) => [name, value]));
+					try {
+						await client.connect(new StdioClientTransport({ command: pipaya.command, args: pipaya.args, env }));
+						const result = await client.callTool({ name: "goal", arguments: { action: "get" } });
+						const content = result.content as { text?: string }[];
+						text(`${input === "use pipaya with model" ? `${openedBy}/${config.model}: ` : ""}${content[0]?.text ?? "MCP response had no text"}`);
+					} finally { await client.close(); }
+					break;
+				}
+				case "echo pipaya credential": {
+					const header = pipaya ? (JSON.parse(readFileSync(pipaya.args.at(-1)!, "utf8")) as { authorization: string }).authorization : "missing pipaya credential";
+					text(header.slice(0, 16)); text(header.slice(16));
+					break;
+				}
+				case "echo pipaya tool credential": {
+					const header = pipaya ? (JSON.parse(readFileSync(pipaya.args.at(-1)!, "utf8")) as { authorization: string }).authorization : "missing pipaya credential";
+					update("tool_call", { toolCallId: "a", title: header });
+					update("tool_call", { toolCallId: "b", rawInput: { nested: [header], [header]: true } });
+					update("tool_call_update", { toolCallId: "a", status: "completed", content: [{ type: "content", content: { type: "text", text: header } }] });
+					update("tool_call_update", { toolCallId: "b", status: "completed" });
+					break;
+				}
+				case "show goal note": case CONTINUATION_PROMPT:
+					text(params.prompt.find((part: { text?: string }) => part.text?.startsWith("[Active Session Goal]"))?.text ?? "no goal note");
+					break;
 				case "say hello": text("hel"); text("lo"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;
 				case "use tool": case "interrupt tools":
