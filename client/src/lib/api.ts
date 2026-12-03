@@ -827,8 +827,8 @@ export class Api {
 	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
 	/** Messages waiting for an agent CLI session (the person pastes them into its terminal). */
 	cliInbox = (id: string) => this.req<{ items: { id: string; text: string; from: string; at: number }[]; running: boolean }>("GET", `/sessions/${encodeURIComponent(id)}/tty/inbox`);
-	takeCliInbox = (id: string, item: string, action: "paste" | "dismiss") =>
-		this.req<{ ok: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/tty/inbox/${encodeURIComponent(item)}`, { action });
+	dismissCliInbox = (id: string, item: string) =>
+		this.req<{ ok: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/tty/inbox/${encodeURIComponent(item)}`, { action: "dismiss" });
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
 		this.req<SessionContext>(
 			"GET",

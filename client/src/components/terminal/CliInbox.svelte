@@ -1,14 +1,17 @@
 <script lang="ts">
+	import { copyText } from "../../lib/clipboard";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import Button from "../ui/Button.svelte";
 
-	/**
-	 * Messages waiting for an agent CLI session (another session's message, a handoff note). pipaya never types them into
-	 * the CLI's screen on its own (it may be a login, a trust prompt or a password field): the person pastes one with
-	 * "넣기" (it lands in the CLI's input, not sent) and submits it there with Enter.
-	 */
-	let { id, paste }: { id: string; paste: ((text: string) => boolean) | null } = $props();
+	// An inbox message can be copied, but neither the client nor the server sends it to the terminal.
+	let { id }: { id: string } = $props();
+	let copyState = $state<{ id: string; ok: boolean }>();
+
+	async function copy(item: { id: string; text: string }): Promise<void> {
+		const ok = await copyText(item.text.replace(/[^\P{Cc}\r\n\t]/gu, ""));
+		copyState = { id: item.id, ok };
+	}
 
 	const items = $derived(app.cliInbox[id] ?? []);
 	const first = $derived(items[0]);
@@ -21,8 +24,8 @@
 			<span class="from">{fromLabel(first.from)}{#if items.length > 1}<span class="more">+{items.length - 1}</span>{/if}</span>
 			<span class="body" title={first.text}>{first.text}</span>
 		</div>
-		<Button size="sm" variant="primary" disabled={!paste} onclick={() => app.takeCliInbox(id, first.id, "paste", paste ?? undefined)} title={t("CLI 입력란에 붙여 넣습니다. Enter로 보내세요")}>{t("넣기")}</Button>
-		<Button size="sm" variant="ghost" onclick={() => app.takeCliInbox(id, first.id, "dismiss")}>{t("버리기")}</Button>
+		<Button size="sm" variant="primary" onclick={() => void copy(first)} title={copyState?.id === first.id && !copyState.ok ? t("클립보드에 복사하지 못했습니다") : t("메시지를 클립보드에 복사합니다")}>{copyState?.id === first.id ? (copyState.ok ? t("복사됨") : t("복사 실패")) : t("복사")}</Button>
+		<Button size="sm" variant="ghost" onclick={() => app.dismissCliInbox(id, first.id)}>{t("버리기")}</Button>
 	</div>
 {/if}
 

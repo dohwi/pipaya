@@ -24,7 +24,7 @@ export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge,
 			const lease = leases.get(req.raw);
 			if (!lease || lease.signal.aborted) throw new HttpError(401, "unauthorized", "missing or invalid session token");
 			const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-			ttys?.hook(req.params.id, body);
+			ttys?.hook(req.params.id, lease.signal, body);
 			return reply.code(204).send();
 		},
 	});

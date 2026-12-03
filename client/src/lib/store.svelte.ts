@@ -964,18 +964,14 @@ class AppStore {
     } catch { /* shown again with the next event */ }
   }
 
-  /** Puts a waiting message into the CLI's input (`paste`, via the open terminal) or drops it. */
-  async takeCliInbox(id: string, itemId: string, action: "paste" | "dismiss", paste?: (text: string) => boolean): Promise<void> {
+  async dismissCliInbox(id: string, itemId: string): Promise<void> {
     const api = this.api;
     if (!api) return;
-    const item = this.cliInbox[id]?.find((x) => x.id === itemId);
     try {
-      // the terminal on screen pastes it itself (as a clipboard paste would); the server only drops it then
-      if (action === "paste" && (!item || !paste?.(item.text))) throw new Error(t("메시지를 넣지 못했습니다"));
-      await api.takeCliInbox(id, itemId, "dismiss");
+      await api.dismissCliInbox(id, itemId);
       this.cliInbox = { ...this.cliInbox, [id]: (this.cliInbox[id] ?? []).filter((x) => x.id !== itemId) };
     } catch (e) {
-      this.fail(e, t("메시지를 넣지 못했습니다"));
+      this.fail(e, t("메시지를 버리지 못했습니다"));
     }
   }
 

@@ -10,6 +10,7 @@ import { Terminal } from "@xterm/headless";
 /** Lines of normal-screen history the mirror keeps for a re-attaching viewer. */
 export const TTY_MIRROR_SCROLLBACK = 2000;
 const KILL_GRACE_MS = 2000;
+const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 
 export interface TtyLaunch { command: string; args: string[]; env: Record<string, string>; cwd: string }
 
@@ -28,10 +29,10 @@ export interface TtyInfo {
 	createdAt: number;
 }
 
-/** Bracketed paste as a terminal sends it: embedded ESC cannot close the frame, line ends are what Enter sends. */
-export function bracketedPaste(text: string): string {
-	return `\x1b[200~${text.replaceAll("\x1b", "\u241b").replace(/[^\P{Cc}\r\n\t]/gu, "").replace(/\r?\n/g, "\r")}\x1b[201~`;
-}
+export const TTY_COLS = [2, 400] as const;
+export const TTY_ROWS = [1, 200] as const;
+const validDimension = (n: number, [min, max]: readonly [number, number]) => Number.isInteger(n) && n >= min && n <= max;
+export const ttyDimension = (n: number | undefined, bounds: readonly [number, number], fallback: number): number => n !== undefined && validDimension(n, bounds) ? n : fallback;
 
 export class AcpTty {
 	readonly info: TtyInfo;
@@ -40,20 +41,23 @@ export class AcpTty {
 	private serializer = new SerializeAddon();
 	private clients = new Set<TtyClient>();
 	/** Viewers waiting for the mirror to catch up; they collect what arrives meanwhile. */
-	private joining = new Set<Uint8Array[]>();
+	private joining = new Set<{ chunks: Uint8Array[]; bytes: number; done: () => void }>();
+	private stopping = false;
 	private cols: number;
 	private rows: number;
 	exitCode: number | null | undefined = undefined;
 	readonly exited: Promise<number | null>;
 
 	constructor(id: string, title: string, launch: TtyLaunch, opts: { cols?: number; rows?: number; onOutput?: (data: Uint8Array) => void } = {}) {
-		this.cols = opts.cols ?? 120;
-		this.rows = opts.rows ?? 32;
+		this.cols = ttyDimension(opts.cols, TTY_COLS, 120);
+		this.rows = ttyDimension(opts.rows, TTY_ROWS, 32);
 		this.mirror = new Terminal({ cols: this.cols, rows: this.rows, scrollback: TTY_MIRROR_SCROLLBACK, allowProposedApi: true });
 		this.mirror.loadAddon(this.serializer as unknown as Parameters<Terminal["loadAddon"]>[0]);
 		const emit = (data: Uint8Array) => {
 			this.mirror.write(data);
-			for (const j of this.joining) j.push(data);
+			for (const j of this.joining) {
+				if (j.bytes + data.length <= MAX_SNAPSHOT_BYTES) { j.chunks.push(data); j.bytes += data.length; }
+			}
 			for (const c of this.clients) c.output(data);
 			opts.onOutput?.(data);
 		};
@@ -68,6 +72,8 @@ export class AcpTty {
 			try { this.proc.terminal?.close(); } catch { /* closed */ }
 			for (const c of this.clients) c.exit(code);
 			this.clients.clear();
+			for (const j of this.joining) j.done();
+			this.joining.clear();
 			this.mirror.dispose();
 			return code;
 		});
@@ -79,32 +85,32 @@ export class AcpTty {
 	attach(client: TtyClient): Promise<{ snapshot: Uint8Array; detach(): void }> {
 		const detach = () => { this.clients.delete(client); };
 		if (!this.alive) return Promise.resolve({ snapshot: new Uint8Array(), detach });
-		const pending: Uint8Array[] = [];
-		this.joining.add(pending);
 		return new Promise((resolve) => {
-			// the empty write's callback runs once everything written before it is on the mirror's screen
+			const joining = { chunks: [] as Uint8Array[], bytes: 0, done: () => resolve({ snapshot: new Uint8Array(), detach }) };
+			this.joining.add(joining);
+			// The barrier is after preceding output and before the chunks that arrived during attach.
 			this.mirror.write("", () => {
-				this.joining.delete(pending);
-				const screen = new TextEncoder().encode(this.alive ? this.serializer.serialize() : "");
-				const after = pending.reduce((n, c) => n + c.length, 0);
-				const snapshot = new Uint8Array(screen.length + after);
-				snapshot.set(screen);
-				let at = screen.length;
-				for (const c of pending) (snapshot.set(c, at), (at += c.length));
-				if (this.alive) this.clients.add(client);
+				if (!this.joining.delete(joining) || !this.alive) return joining.done();
+				let snapshot = new Uint8Array();
+				try {
+					const screen = new TextEncoder().encode(this.serializer.serialize());
+					snapshot = new Uint8Array(screen.length + joining.bytes);
+					snapshot.set(screen);
+					let at = screen.length;
+					for (const c of joining.chunks) { snapshot.set(c, at); at += c.length; }
+				} catch { /* the live output can still be attached */ }
+				this.clients.add(client);
 				resolve({ snapshot, detach });
 			});
 		});
 	}
 
-	get acceptsPaste(): boolean { return this.alive && this.mirror.modes.bracketedPasteMode; }
-
 	write(data: string): void {
-		if (this.alive) this.proc.terminal?.write(data);
+		if (this.alive && !this.stopping) this.proc.terminal?.write(data);
 	}
 
 	resize(cols: number, rows: number): void {
-		if (!this.alive || !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1 || cols > 1000 || rows > 500) return;
+		if (!this.alive || !validDimension(cols, TTY_COLS) || !validDimension(rows, TTY_ROWS)) return;
 		if (cols === this.cols && rows === this.rows) return;
 		this.cols = cols;
 		this.rows = rows;
@@ -116,7 +122,8 @@ export class AcpTty {
 
 	/** Ends the CLI and everything it started: the PTY child leads its own process group. */
 	kill(): Promise<number | null> {
-		if (this.alive) {
+		if (this.alive && !this.stopping) {
+			this.stopping = true;
 			const pid = this.proc.pid;
 			const signal = (sig: NodeJS.Signals) => {
 				try { process.kill(-pid, sig); } catch { try { this.proc.kill(sig); } catch { /* gone */ } }

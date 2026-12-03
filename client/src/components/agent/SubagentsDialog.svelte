@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isAcpProvider } from "../../lib/agent-family";
 	import DialogBody from "../ui/DialogBody.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Modal from "../ui/Modal.svelte";
@@ -15,7 +16,7 @@
 	let refresh = $state(0);
 	let count = $state<{ on: number; total: number } | null>(null);
 	const home = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
-	const models = $derived(app.models.filter((m) => !m.imageGeneration));
+	const models = $derived(app.models.filter((m) => !m.imageGeneration && !isAcpProvider(m.provider)));
 </script>
 
 <Modal {onclose} title={t("서브에이전트 역할")} sub={count ? `${t("{total}개 중 {on}개 사용", count)} · ${home(target.cwd)}` : home(target.cwd)} width="xl" maxHeight="760px" safeArea>

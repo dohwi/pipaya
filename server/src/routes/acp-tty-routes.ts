@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { isAcpProvider } from "../acp/profiles.ts";
+import { ttyDimension, TTY_COLS, TTY_ROWS } from "../acp/tty.ts";
 import type { AcpTtySessions } from "../acp/tty-sessions.ts";
 import { HttpError, notFound } from "../errors.ts";
 import { IdParams, errors } from "../schemas.ts";
@@ -15,7 +16,7 @@ const InboxItem = Type.Object({ id: Type.String(), text: Type.String(), from: Ty
 
 /**
  * An agent CLI session's terminal (the same WebSocket protocol as `/terminals/:id/ws`): attaching starts the CLI's TUI
- * when it is not running. Plus the session's inbox: messages from other sessions the person pastes into the CLI.
+ * when it is not running. Plus the session's inbox: messages from other sessions the person can copy.
  *
  * server -> client   text   { type: "hello", terminal }   then the screen as it is now as one binary frame
  *                    binary  output bytes
@@ -41,23 +42,19 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 	app.post("/sessions/:id/tty/inbox/:item", {
 		schema: {
 			params: Type.Object({ id: Type.String(), item: Type.String() }),
-			body: Type.Object({ action: Type.Union([Type.Literal("paste"), Type.Literal("dismiss")], { description: "paste: put it in the CLI's input (the person submits it with Enter); dismiss: drop it" }) }),
+			body: Type.Object({ action: Type.Literal("dismiss") }),
 			response: { 200: Type.Object({ ok: Type.Boolean() }), ...errors(400, 401, 404, 409) },
 		},
 		handler: async (req) => {
 			ttySession(req.params.id);
-			return { ok: ttys.take(req.params.id, req.params.item, req.body.action === "paste") };
+			return { ok: ttys.dismiss(req.params.id, req.params.item) };
 		},
 	});
 
 	server.get("/sessions/:id/tty/ws", { websocket: true }, async (socket, req) => {
 		const { id } = req.params as { id: string };
 		const q = req.query as { cols?: string; rows?: string };
-		const dimension = (value: string | undefined, min: number, max: number, fallback: number) => {
-			const n = Number(value);
-			return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
-		};
-		const size = { cols: dimension(q.cols, 2, 1000, 120), rows: dimension(q.rows, 1, 500, 32) };
+		const size = { cols: ttyDimension(Number(q.cols), TTY_COLS, 120), rows: ttyDimension(Number(q.rows), TTY_ROWS, 32) };
 		const MAX_BUFFERED = 4 * 1024 * 1024;
 		const closeWith = (code: number, reason: string, msg: object) => {
 			if (socket.readyState !== socket.OPEN) return;
@@ -69,16 +66,16 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 			if (socket.bufferedAmount > MAX_BUFFERED) return void socket.close(1013, "client too slow");
 			socket.send(data);
 		};
-		// messages that arrive while the CLI starts are kept and applied once attached
-		const early: { raw: Buffer; isBinary: boolean }[] = [];
-		let ready = false;
+		// No PTY input until attachment; one small text frame is enough for a resize or a user paste.
+		let terminal: Awaited<ReturnType<AcpTtySessions["attach"]>> | undefined;
 		const onMessage = (raw: Buffer, isBinary: boolean) => {
-			if (!ready) return void (early.length < 64 && early.push({ raw, isBinary }));
-			if (isBinary) return void ttys.write(id, raw.toString("utf8"));
+			if (isBinary || raw.byteLength > 256 * 1024) return void socket.close(1009, "invalid terminal frame size or type");
+			if (!terminal) return;
 			let msg: { type?: unknown; data?: unknown; cols?: unknown; rows?: unknown };
 			try { msg = JSON.parse(raw.toString()); } catch { return; }
-			if (msg.type === "input" && typeof msg.data === "string" && msg.data.length <= 1_000_000) ttys.write(id, msg.data);
-			else if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") ttys.resize(id, msg.cols, msg.rows);
+			if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+			if (msg.type === "input" && typeof msg.data === "string") terminal.write(msg.data);
+			else if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") terminal.resize(msg.cols, msg.rows);
 		};
 		socket.on("message", onMessage);
 		let detach = () => {};
@@ -106,8 +103,7 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 			detach = attached.detach;
 			socket.send(JSON.stringify({ type: "hello", terminal: attached.info }));
 			if (attached.snapshot.length) sendBinary(attached.snapshot);
-			ready = true;
-			for (const m of early.splice(0)) onMessage(m.raw, m.isBinary);
+			terminal = attached;
 		} catch (e) {
 			closeWith(4400, "cannot start", { type: "exit", code: null, error: e instanceof Error ? e.message.slice(0, 300) : "the agent CLI could not start" });
 		}

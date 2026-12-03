@@ -263,19 +263,6 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		bus.publish(null, "configuration_updated", { scope: "acp" });
 	};
 	registerAcp();
-	acpProfiles.listen(registerAcp);
-	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
-	acpProfiles.guardChanges((before, after) =>
-		assertProfileAgentsKept(
-			before,
-			after,
-			(pid) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid }) as { n: number }).n,
-			(pid) => {
-				const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid }).changes;
-				server.log.warn(`agent profile ${pid} was added again: ${n} conversation(s) under it start a fresh CLI session`);
-			},
-		),
-	);
 	configuration.extraIcons = () => acpProfiles.icons();
 	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
 	sessions.attachAcp({
@@ -295,6 +282,22 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		effort: (pid, level) => effortFor(level as Parameters<typeof effortFor>[0], acpProfiles.catalogs.get(pid)?.efforts ?? []),
 		onPrompt: (id, text) => sessions.titleFromTerminal(id, text),
 		log: (m) => server.log.warn(m),
+	});
+	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
+	acpProfiles.guardChanges((before, after) =>
+		assertProfileAgentsKept(
+			before,
+			after,
+			(pid) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid }) as { n: number }).n + ttys.profileMemory(pid),
+			(pid) => {
+				const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid }).changes + ttys.forgetProfile(pid);
+				server.log.warn(`agent profile ${pid} was added again: ${n} conversation(s) under it start a fresh CLI session`);
+			},
+		),
+	);
+	acpProfiles.listen(() => {
+		ttys.stopDisabledProfiles();
+		registerAcp();
 	});
 	if (!opts.acpChatSessions) sessions.attachTtys(ttys);
 	teardown.onClose(async () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isAcpProvider } from "../../lib/agent-family";
 	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { sortActiveFirst } from "../../lib/list-order";
@@ -51,7 +52,7 @@
 	let models = $state<{ id: string; list: ModelInfo[] } | null>(null);
 	$effect(() => {
 		const id = serverId;
-		apiOf(id)?.models().then((list) => (models = { id, list: list.filter((m) => !m.imageGeneration) })).catch(() => {});
+		apiOf(id)?.models().then((list) => (models = { id, list: list.filter((m) => !m.imageGeneration && !isAcpProvider(m.provider)) })).catch(() => {});
 	});
 	const modelList = $derived(models && models.id === serverId ? models.list : []);
 

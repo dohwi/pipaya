@@ -25,9 +25,7 @@ const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
  * session's: switching to another profile is a person's choice (a new model pick), never something pipaya does on its own.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: { entry: AcpBridgeEntry; bearer: string }; promptNote?: () => string | null;
-	/** Answers permission requests without asking anyone (a subagent): the chosen optionId, or null to cancel. */
-	autoPermission?: (req: AcpPermissionRequest) => string | null }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: { entry: AcpBridgeEntry; bearer: string }; promptNote?: () => string | null }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -53,7 +51,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 			deps.profiles.catalogs.set(profileId, c);
 			if (JSON.stringify(c.models) !== before) deps.onCatalogChange?.();
 		},
-		askPermission: input.autoPermission ? async (req) => input.autoPermission!(req) : (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
+		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
 		log: deps.log,
 	});
 }

@@ -33,7 +33,6 @@
 	import Lazy from "../ui/Lazy.svelte";
 	import { isTerminalId, platformName } from "../../lib/terminal";
 	import CliInbox from "../terminal/CliInbox.svelte";
-	import { cliHolder } from "../terminal/cli-paste.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { holdPrevious } from "../../lib/hold-previous.svelte";
 
@@ -78,11 +77,6 @@
 	const isTerm = $derived(isTerminalId(id));
 	/** An agent CLI session: the CLI's own terminal instead of a conversation and the input */
 	const isCli = $derived(!isTerm && app.isCliSession(id));
-	/** Pastes into the CLI terminal on screen (set once it is mounted), for the inbox bar. (`state` names the activity here.) */
-	const cli = $derived.by(() => {
-		void id;
-		return cliHolder();
-	});
 	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session) ?? extensions.labelOf(id)) : undefined);
@@ -192,9 +186,9 @@
 	{#if isCli && id}
 	<div class="body">
 		<SessionToasts {id} />
-		{#key id}<Lazy load={loadTerminal} cliSession={id} {focused} onready={(p: ((text: string) => boolean) | null) => (cli.paste = p)} />{/key}
+		{#key id}<Lazy load={loadTerminal} cliSession={id} {focused} />{/key}
 	</div>
-	<CliInbox {id} paste={cli.paste} />
+	<CliInbox {id} />
 	{#if !peek}<DropLayer target={id} />{/if}
 	{:else if isTerm}
 	<div class="body">

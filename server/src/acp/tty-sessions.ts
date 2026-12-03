@@ -16,14 +16,13 @@ import { AcpTty, type TtyClient, type TtyInfo } from "./tty.ts";
  * the apps show it raw. pipaya starts it in the session's folder with the profile's login, the session's model and
  * effort, the pipaya MCP tools (peer, delegate, schedule, goal, ask_user, generate_image) and, for Claude, status hooks.
  *
- * - One TUI per session while it is open; it starts when a viewer attaches (or a message is queued for it) and ends
+ * - One TUI per session while it is open; it starts when a viewer attaches and ends
  *   when the session is closed or deleted, or the server stops (the whole process group).
  * - Resume: the CLI's own conversation id is kept per session and profile. Claude gets an id pipaya picks
- *   (`--session-id`, later `--resume <id>`); Codex and Antigravity report theirs through hooks / the conversation env,
- *   and resume only by that id. Nothing guesses (`--continue`, `--last` could open another session's conversation).
+ *   (`--session-id`, later `--resume <id>`); Codex can report its own id through its turn hook; Antigravity currently starts a fresh conversation. Nothing guesses (`--continue`, `--last` could open another session's conversation).
  * - Messages from other sessions (peer, watcher reports, a handoff note) are never typed into the live screen on their
  *   own: the screen may be a login, a trust or approval prompt or a password field. They wait in the session's inbox,
- *   which the app shows; the person pastes one with a click (bracketed paste) and submits it themselves.
+ *   which the app shows; the person can copy the text and use it at their discretion.
  * - Status: Claude's hooks report working / idle / waiting for input; the session shows it like a chat session does.
  */
 
@@ -119,11 +118,31 @@ export class AcpTtySessions {
 		return row && row.profile_id === profileId ? row.conversation : undefined;
 	}
 
-	private remember(sessionId: string, profileId: string, conversation: string): void {
-		if (!/^[A-Za-z0-9._:-]{1,128}$/.test(conversation)) return;
-		this.deps.db.query(`INSERT INTO acp_tty_sessions (session_id, profile_id, conversation, updated_at) VALUES ($sid, $pid, $c, $at)
-			ON CONFLICT(session_id) DO UPDATE SET profile_id = excluded.profile_id, conversation = excluded.conversation, updated_at = excluded.updated_at`)
-			.run({ sid: sessionId, pid: profileId, c: conversation, at: Date.now() });
+	private remember(sessionId: string, profileId: string, conversation: string): boolean {
+		if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(conversation)) return false;
+		return !!this.deps.db.query(`INSERT INTO acp_tty_sessions (session_id, profile_id, conversation, updated_at)
+			SELECT $sid, $pid, $c, $at WHERE NOT EXISTS (
+				SELECT 1 FROM acp_tty_sessions WHERE profile_id = $pid AND conversation = $c
+			) ON CONFLICT(session_id) DO NOTHING`)
+			.run({ sid: sessionId, pid: profileId, c: conversation, at: Date.now() }).changes;
+	}
+
+	profileMemory(profileId: string): number {
+		const stored = (this.deps.db.query("SELECT COUNT(*) AS n FROM acp_tty_sessions WHERE profile_id = $pid").get({ pid: profileId }) as { n: number }).n;
+		const live = [...this.live].filter(([id, l]) => l.profileId === profileId && !this.conversation(id, profileId)).length;
+		return stored + live;
+	}
+
+	forgetProfile(profileId: string): number {
+		for (const [id, live] of this.live) if (live.profileId === profileId) void this.stop(id);
+		const n = this.deps.db.query("DELETE FROM acp_tty_sessions WHERE profile_id = $pid").run({ pid: profileId }).changes;
+		this.deps.db.query("DELETE FROM settings WHERE substr(key, 1, 16) = 'acp_tty_started:' AND substr(key, -length($suffix)) = $suffix").run({ suffix: `:${profileId}` });
+		return n;
+	}
+
+	stopDisabledProfiles(): void {
+		const enabled = new Set(this.deps.profiles.list().filter((p) => p.enabled).map((p) => p.id));
+		for (const [id, live] of this.live) if (!enabled.has(live.profileId)) void this.stop(id);
 	}
 
 	/* ---------- the TUI ---------- */
@@ -136,7 +155,7 @@ export class AcpTtySessions {
 		if (running?.tty.alive) return running.tty;
 		let pending = this.starting.get(rec.id);
 		if (!pending) {
-			if (this.live.size >= TTY_MAX) throw conflict(`at most ${TTY_MAX} agent CLI sessions can run at once; close one first`);
+			if (this.live.size + this.starting.size >= TTY_MAX) throw conflict(`at most ${TTY_MAX} agent CLI sessions can run at once; close one first`);
 			pending = Promise.resolve().then(() => this.start(rec, size));
 			this.starting.set(rec.id, pending);
 			void pending.finally(() => this.starting.delete(rec.id)).catch(() => {});
@@ -159,7 +178,7 @@ export class AcpTtySessions {
 			let conversation = this.conversation(rec.id, profile.id);
 			if (!conversation && agent === "claude") {
 				conversation = randomUUID();
-				this.remember(rec.id, profile.id, conversation);
+				if (!this.remember(rec.id, profile.id, conversation)) throw conflict("cannot bind the CLI conversation");
 			}
 			const fresh = !this.hasStarted(rec.id, profile.id);
 			const cli = cliCommand(agent, launch, this.deps.profiles);
@@ -240,14 +259,11 @@ export class AcpTtySessions {
 		this.deps.bus.publish(id, "tty_exited", { code }, { ephemeral: true });
 	}
 
-	async attach(rec: TtySessionRecord, client: TtyClient, size?: { cols: number; rows: number }): Promise<{ info: TtyInfo; snapshot: Uint8Array; detach(): void }> {
+	async attach(rec: TtySessionRecord, client: TtyClient, size?: { cols: number; rows: number }): Promise<{ info: TtyInfo; snapshot: Uint8Array; detach(): void; write(data: string): void; resize(cols: number, rows: number): void }> {
 		const tty = await this.ensure(rec, size);
 		const a = await tty.attach(client);
-		return { info: tty.info, ...a };
+		return { info: tty.info, ...a, write: (data) => tty.write(data), resize: (cols, rows) => tty.resize(cols, rows) };
 	}
-
-	write(id: string, data: string): void { this.live.get(id)?.tty.write(data); }
-	resize(id: string, cols: number, rows: number): void { this.live.get(id)?.tty.resize(cols, rows); }
 
 	/** Ends the session's TUI (close, delete, a model change). Resolves once the process group is gone. */
 	stop(id: string): Promise<unknown> {
@@ -270,19 +286,19 @@ export class AcpTtySessions {
 	/* ---------- status from the CLI's own hooks ---------- */
 
 	/** A hook report (authorized by the session's bridge lease). Unknown events are ignored. */
-	hook(id: string, report: { event?: unknown; conversation?: unknown; notification?: unknown; prompt?: unknown }): void {
+	hook(id: string, signal: AbortSignal, report: { event?: unknown; conversation?: unknown; notification?: unknown; prompt?: unknown }): void {
 		const live = this.live.get(id);
-		if (!live) return;
+		if (!live?.bridge || live.bridge.signal !== signal || signal.aborted) return;
 		if (report.event === "UserPromptSubmit" && typeof report.prompt === "string" && report.prompt.trim()) {
 			try { this.deps.onPrompt?.(id, report.prompt.slice(0, 200)); } catch { /* a title is cosmetic */ }
 		}
-		if (typeof report.conversation === "string" && report.conversation && report.conversation !== live.conversation) {
-			live.conversation = report.conversation;
-			this.remember(id, live.profileId, report.conversation);
-		}
-		// the CLI has a conversation under that id now: the next start resumes it instead of naming a new one
-		if (typeof report.conversation === "string" && report.conversation) this.markStarted(id, live.profileId);
 		const e = report.event;
+		const c = report.conversation;
+		if (typeof c === "string") {
+			// Claude's id is server-assigned. Codex may bind just once on the authenticated turn-complete hook.
+			if (!live.conversation && live.agent === "codex" && e === "agent-turn-complete" && this.remember(id, live.profileId, c)) live.conversation = c;
+			if (c === live.conversation && (e === "Stop" || e === "StopFailure" || e === "agent-turn-complete")) this.markStarted(id, live.profileId);
+		}
 		if (e === "UserPromptSubmit") this.setStatus(id, live, "running");
 		else if (e === "Stop" || e === "StopFailure" || e === "SessionEnd" || e === "agent-turn-complete") this.setStatus(id, live, "idle");
 		else if (e === "Notification" && (report.notification === "idle_prompt" || report.notification === "permission_prompt")) this.setStatus(id, live, "needs-input");
@@ -338,16 +354,9 @@ export class AcpTtySessions {
 		return item;
 	}
 
-	/** Takes one message out: `paste` puts it in the CLI's input (bracketed paste, no Enter: the person submits it). */
-	take(id: string, itemId: string, paste: boolean): boolean {
-		const row = this.deps.db.query("SELECT text FROM acp_tty_inbox WHERE session_id = $sid AND id = $id").get({ sid: id, id: itemId }) as { text: string } | null;
-		if (!row) throw notFound("inbox message");
-		if (paste) {
-			const live = this.live.get(id);
-			if (!live?.tty.acceptsPaste) throw conflict("open the CLI input before pasting this message");
-			live.tty.write(bracketedPasteFrame(row.text));
-		}
-		this.deps.db.query("DELETE FROM acp_tty_inbox WHERE id = $id").run({ id: itemId });
+	/** Removes an inbox message; only ordinary keyboard input ever reaches the PTY. */
+	dismiss(id: string, itemId: string): boolean {
+		if (!this.deps.db.query("DELETE FROM acp_tty_inbox WHERE session_id = $sid AND id = $id").run({ sid: id, id: itemId }).changes) throw notFound("inbox message");
 		this.deps.bus.publish(id, "tty_inbox", { items: this.inbox(id) }, { ephemeral: true });
 		return true;
 	}
@@ -360,8 +369,6 @@ export class AcpTtySessions {
 		this.deps.db.query("DELETE FROM settings WHERE key LIKE $k").run({ k: `acp_tty_started:${id}:%` });
 	}
 }
-
-import { bracketedPaste as bracketedPasteFrame } from "./tty.ts";
 
 const ZERO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 

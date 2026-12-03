@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkillRef } from "../skills.ts";
 import type { AcpAgentKind } from "./profiles.ts";
@@ -66,6 +67,7 @@ export interface ProvisionResult {
 const SKILL_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 export function provisionProfile(input: ProvisionInput): ProvisionResult {
+	if (!safeDirectory(input.configDir, true)) throw new Error("profile provisioning requires real directories");
 	const layout = agentLayout(input.agent, input.configDir);
 	const manifest = readManifest(input.configDir);
 	const owned = new Set(manifest.links);
@@ -89,6 +91,7 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 
 	for (const [link, target] of wanted) {
 		const abs = join(input.configDir, link);
+		if (!safeDirectory(dirname(abs), true)) { out.kept.push(abs); continue; }
 		let current: string | null = null;
 		let exists = false;
 		try {
@@ -100,7 +103,6 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 		if (exists && current === null) { out.kept.push(abs); owned.delete(link); continue; } // replaced by a real file or folder since
 		if (current === target) continue;
 		if (exists) unlinkSync(abs);
-		mkdirSync(dirname(abs), { recursive: true, mode: 0o700 });
 		symlinkSync(target, abs, isDir(target) ? "dir" : "file");
 		owned.add(link);
 		out.linked.push(abs);
@@ -108,6 +110,7 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 	for (const link of [...owned]) {
 		if (wanted.has(link)) continue;
 		const abs = join(input.configDir, link);
+		if (!safeDirectory(dirname(abs), false)) continue;
 		try {
 			if (lstatSync(abs).isSymbolicLink()) { unlinkSync(abs); out.removed.push(abs); }
 		} catch { /* already gone */ }
@@ -128,10 +131,11 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
  * or a server of that name the person made, is left untouched (returns false).
  */
 function setMcpServer(file: string, name: string, entry: { command: string; args: string[] }, ours: boolean): boolean {
+	if (!safeDirectory(dirname(file), true)) return false;
 	let config: Record<string, unknown> = {};
-	if (existsSync(file)) {
+	if (entryExists(file)) {
 		try {
-			const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+			const parsed: unknown = JSON.parse(readRegular(file));
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
 			config = parsed as Record<string, unknown>;
 		} catch { return false; }
@@ -143,16 +147,13 @@ function setMcpServer(file: string, name: string, entry: { command: string; args
 	const next = { command: entry.command, args: entry.args };
 	if (JSON.stringify(existing) === JSON.stringify(next)) return true;
 	config.mcpServers = { ...(servers as Record<string, unknown>), [name]: next };
-	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-	const tmp = `${file}.pipaya-${process.pid}`;
-	writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-	renameSync(tmp, file);
+	atomicWrite(file, `${JSON.stringify(config, null, 2)}\n`);
 	return true;
 }
 
 function readManifest(dir: string): Manifest {
 	try {
-		const m = JSON.parse(readFileSync(join(dir, MANIFEST), "utf8")) as Partial<Manifest>;
+		const m = JSON.parse(readRegular(join(dir, MANIFEST))) as Partial<Manifest>;
 		const clean = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is string => typeof x === "string" && !isAbsolute(x) && !x.split(/[\\/]/).includes("..")) : []);
 		return { version: 1, links: clean(m.links), mcpServers: clean(m.mcpServers) };
 	} catch {
@@ -161,31 +162,78 @@ function readManifest(dir: string): Manifest {
 }
 
 function writeManifest(dir: string, m: Manifest): void {
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const file = join(dir, MANIFEST);
 	const text = `${JSON.stringify(m, null, 2)}\n`;
-	try { if (readFileSync(file, "utf8") === text) return; } catch { /* first write */ }
-	const tmp = `${file}.${process.pid}`;
-	writeFileSync(tmp, text, { mode: 0o600 });
-	renameSync(tmp, file);
+	if (entryExists(file)) {
+		try { if (readRegular(file) === text) return; } catch { return; }
+	}
+	atomicWrite(file, text);
 }
 
-/** Removes everything pipaya created in a profile's folder (links that are still its links, its MCP entry). */
+/** Remove the managed links and only the managed MCP entry without following profile-local symlinks. */
 export function unprovisionProfile(agent: AcpAgentKind, configDir: string): void {
+	if (!safeDirectory(configDir, false)) return;
 	const m = readManifest(configDir);
 	for (const link of m.links) {
 		const abs = join(configDir, link);
+		if (!safeDirectory(dirname(abs), false)) continue;
 		try { if (lstatSync(abs).isSymbolicLink()) unlinkSync(abs); } catch { /* gone */ }
 	}
-	const layout = agentLayout(agent, configDir);
-	if (layout.mcpConfig && m.mcpServers.length && existsSync(layout.mcpConfig)) {
+	const { mcpConfig } = agentLayout(agent, configDir);
+	if (mcpConfig && m.mcpServers.includes("pipaya") && safeDirectory(dirname(mcpConfig), false)) {
 		try {
-			const config = JSON.parse(readFileSync(layout.mcpConfig, "utf8")) as { mcpServers?: Record<string, unknown> };
-			for (const name of m.mcpServers) delete config.mcpServers?.[name];
-			writeFileSync(layout.mcpConfig, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+			const config = JSON.parse(readRegular(mcpConfig)) as { mcpServers?: Record<string, unknown> };
+			delete config.mcpServers?.pipaya;
+			atomicWrite(mcpConfig, `${JSON.stringify(config, null, 2)}\n`);
 		} catch { /* the person's file now: leave it */ }
 	}
-	rmSync(join(configDir, MANIFEST), { force: true });
+	try { if (lstatSync(join(configDir, MANIFEST)).isFile()) unlinkSync(join(configDir, MANIFEST)); } catch { /* gone */ }
+}
+
+/** Reject symlinks/non-directories along a path before any profile write. */
+function safeDirectory(path: string, create: boolean): boolean {
+	const dir = resolve(path);
+	const parent = dirname(dir);
+	if (dir !== parent && !safeDirectory(parent, create)) return false;
+	try { return lstatSync(dir).isDirectory(); } catch (e) {
+		if (!create || (e as NodeJS.ErrnoException).code !== "ENOENT") return false;
+		try { mkdirSync(dir, { mode: 0o700 }); return lstatSync(dir).isDirectory(); } catch { return false; }
+	}
+}
+
+function entryExists(path: string): boolean {
+	try { lstatSync(path); return true; } catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw e;
+	}
+}
+
+function readRegular(path: string): string {
+	const before = lstatSync(path);
+	if (!before.isFile() || before.size > 1024 * 1024) throw new Error("invalid profile JSON file");
+	const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+	try {
+		const file = fstatSync(fd);
+		if (!file.isFile() || before.size !== file.size || before.dev !== file.dev || before.ino !== file.ino) throw new Error("profile JSON file changed");
+		const bytes = Buffer.alloc(file.size + 1);
+		let length = 0;
+		while (length < bytes.length) {
+			const n = readSync(fd, bytes, length, bytes.length - length, null);
+			if (!n) break;
+			length += n;
+		}
+		if (length !== file.size) throw new Error("profile JSON file changed");
+		return bytes.toString("utf8", 0, length);
+	} finally { closeSync(fd); }
+}
+
+function atomicWrite(file: string, text: string): void {
+	if (!safeDirectory(dirname(file), false)) throw new Error("profile provisioning requires real directories");
+	const tmp = join(dirname(file), `.pipaya-${randomUUID()}.tmp`);
+	writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+	try { renameSync(tmp, file); } finally {
+		try { unlinkSync(tmp); } catch { /* renamed */ }
+	}
 }
 
 const rel = (base: string, p: string) => relative(base, p);

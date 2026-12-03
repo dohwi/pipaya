@@ -1,17 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentLayout, MANIFEST, provisionProfile, unprovisionProfile } from "../src/acp/provision.ts";
-import { AcpTty, bracketedPaste } from "../src/acp/tty.ts";
+import { AcpTty, ttyDimension, TTY_COLS, TTY_ROWS } from "../src/acp/tty.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 
 /**
  * Agent CLI sessions as terminals: the CLI's own TUI in a PTY (a fake CLI that echoes what it gets), attached over the
- * session's tty socket; messages for it wait in an inbox until the person pastes them; its hooks report the turn status;
- * pipaya's skills and instructions are linked into each profile's folder; and CLI models work as `delegate` subagents.
+ * session's tty socket; messages for it wait in an inbox, separate from keyboard input; its hooks report the turn status;
+ * pipaya's skills and instructions are linked into each profile's folder; and headless `delegate` refuses CLI models without enforceable restrictions.
  */
 let app: App;
 let dir: string;
@@ -113,8 +113,12 @@ describe("pty and screen mirror", () => {
 		expect(left).toBe("");
 	});
 
-	test("bracketed paste keeps text inert", () => {
-		expect(bracketedPaste("a\nb\x1b[201~c\x03\u009b")).toBe("\x1b[200~a\rb\u241b[201~c\x1b[201~");
+	test("initial screen dimensions fall back for out-of-range or noninteger input", () => {
+		for (const n of [NaN, Infinity, -1, 0, 2.5, 100_000]) {
+			expect(ttyDimension(n, TTY_COLS, 120)).toBe(120);
+			expect(ttyDimension(n, TTY_ROWS, 32)).toBe(32);
+		}
+		expect(ttyDimension(80, TTY_COLS, 120)).toBe(80);
 	});
 });
 
@@ -156,11 +160,13 @@ describe("agent CLI sessions run the CLI's own TUI", () => {
 		await until(() => v.out.includes("FAKE TUI"), "first screen");
 		const first = log().trim().split("\n").filter((l) => l.startsWith("start ")).at(-1)!;
 		const conv = JSON.parse(first.split(" ")[2]!)[JSON.parse(first.split(" ")[2]!).indexOf("--session-id") + 1];
-		// the CLI's hook confirms the conversation exists
-		const lease = JSON.parse(first.split(" ")[2]!).find((a: string) => a.endsWith(".json"));
-		expect(lease).toBeTruthy();
-		const session = (app.sessions as any).ttys;
-		session.hook(id, { event: "SessionStart", conversation: conv });
+		const liveBridge = (app.sessions as any).ttys.live.get(id).bridge;
+		const postHook = (conversation: string) => fetch(`${liveBridge.url}/hook`, {
+			method: "POST", headers: { authorization: `Bearer ${liveBridge.bearer}`, "content-type": "application/json" },
+			body: JSON.stringify({ event: "Stop", conversation }),
+		});
+		expect((await postHook(conv)).status).toBe(204);
+		expect((await postHook("other-conversation")).status).toBe(204); // cannot rebind the server-assigned id
 		v.sock.send(JSON.stringify({ type: "input", data: "exit\r" }));
 		await until(() => v.control.some((c) => c.type === "exit"), "exit message");
 		expect(v.control.find((c) => c.type === "exit").code).toBe(7);
@@ -172,6 +178,20 @@ describe("agent CLI sessions run the CLI's own TUI", () => {
 		expect(args).not.toContain("--continue");
 		again.sock.close();
 		await api("DELETE", `/sessions/${id}`);
+	});
+
+	test("an invalid client frame cannot write to the PTY", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "screen");
+			v.sock.send("null");
+			v.sock.send(JSON.stringify({ type: "input", data: "still-connected" }));
+			await until(() => log().includes("still-connected"), "valid input");
+			v.sock.send(new TextEncoder().encode("binary-input"));
+			await until(() => v.closed, "socket close");
+			expect(log()).not.toContain("binary-input");
+		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
 	test("deleting the session ends the CLI", async () => {
@@ -199,7 +219,7 @@ describe("agent CLI sessions run the CLI's own TUI", () => {
 });
 
 describe("messages for a CLI session wait in its inbox", () => {
-	test("send and peer delivery never type into the screen; paste puts the text in the input, without Enter", async () => {
+	test("send and peer delivery never type into the screen; only dismissal is accepted", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		const v = await attach(id);
 		await until(() => v.out.includes("FAKE TUI"), "screen");
@@ -211,10 +231,10 @@ describe("messages for a CLI session wait in its inbox", () => {
 		const inbox = (await api("GET", `/sessions/${id}/tty/inbox`)).json;
 		expect(inbox.items).toHaveLength(1);
 		expect(inbox.items[0]).toMatchObject({ text: "do the thing\nline two", from: "user" });
-		expect((await api("POST", `/sessions/${id}/tty/inbox/${inbox.items[0].id}`, { action: "paste" })).json.ok).toBe(true);
-		await until(() => log().includes("\\u001b[200~do the thing\\rline two\\u001b[201~"), "the pasted frame");
-		expect(log()).not.toContain("line two\\u001b[201~\\r"); // the person submits it
-		expect((await api("GET", `/sessions/${id}/tty/inbox`)).json.items).toEqual([]);
+		expect((await api("POST", `/sessions/${id}/tty/inbox/${inbox.items[0].id}`, { action: "paste" })).status).toBe(400);
+		expect(log()).not.toContain("do the thing");
+		expect((await api("GET", `/sessions/${id}/tty/inbox`)).json.items).toHaveLength(1);
+		expect((await api("POST", `/sessions/${id}/tty/inbox/${inbox.items[0].id}`, { action: "dismiss" })).json.ok).toBe(true);
 		// scheduled and goal runs are refused, compaction too
 		expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
 		// a peer message from a chat session lands in the inbox, marked as from a peer
@@ -238,7 +258,7 @@ describe("messages for a CLI session wait in its inbox", () => {
 			await api("POST", `/sessions/${id}/messages`, { text: "keep this for later" });
 			const { items } = (await api("GET", `/sessions/${id}/tty/inbox`)).json;
 			expect(items).toHaveLength(1);
-			expect((await api("POST", `/sessions/${id}/tty/inbox/${items[0].id}`, { action: "paste" })).status).toBe(409);
+			expect((await api("POST", `/sessions/${id}/tty/inbox/${items[0].id}`, { action: "paste" })).status).toBe(400);
 			expect((await api("GET", `/sessions/${id}/tty/inbox`)).json.items).toEqual(items);
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
@@ -371,6 +391,29 @@ describe("skills and instructions in each profile's folder", () => {
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
 
+	test("leaves profile-local directory and config symlinks untouched", () => {
+		const cfg = join(dir, "symlink-profile");
+		const external = join(dir, "symlink-profile-external");
+		mkdirSync(join(cfg, ".gemini"), { recursive: true });
+		mkdirSync(external);
+		const target = join(external, "mcp_config.json");
+		writeFileSync(target, '{"mcpServers":{}}');
+		const link = join(cfg, ".gemini", "config");
+		symlinkSync(external, link, "dir");
+		const input = { agent: "agy" as const, configDir: cfg, home, skills: [], mcp: { command: "test", args: [] } };
+		expect(provisionProfile(input).kept).toContain(`${join(link, "mcp_config.json")}#pipaya`);
+		unprovisionProfile("agy", cfg);
+		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
+		unlinkSync(link);
+		mkdirSync(link);
+		const leaf = join(link, "mcp_config.json");
+		symlinkSync(target, leaf);
+		expect(provisionProfile(input).kept).toContain(`${leaf}#pipaya`);
+		unprovisionProfile("agy", cfg);
+		expect(readlinkSync(leaf)).toBe(target);
+		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
+	});
+
 	test("starting a CLI session links the person's skills into its profile", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		const v = await attach(id);
@@ -384,16 +427,13 @@ describe("skills and instructions in each profile's folder", () => {
 });
 
 describe("agent CLIs as subagents", () => {
-	test("delegate with a CLI model runs it headless over ACP and returns its answer", async () => {
+	test("delegate rejects CLI models that cannot enforce role restrictions", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: `!delegate ${JSON.stringify({ role: "cli", task: "say hello" })}` });
 		await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "delegate to finish", 15000);
 		const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages.map((m: any) => m.message);
 		const result = msgs.findLast((m: any) => m.role === "toolResult" && m.toolName === "delegate");
-		expect(result.isError).toBeFalsy();
-		// the fake agent answers its own prompt text: the role's instructions came first, then the task
-		expect(result.details).toMatchObject({ role: "cli", model: "acp-claude/claude1" });
-		expect(result.content[0].text).toContain("Be brief.");
-		expect(result.content[0].text).toContain("say hello");
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain("not available for headless delegation");
 	});
 });

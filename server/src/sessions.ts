@@ -293,17 +293,17 @@ export class SessionManager {
 		this.ttys = ttys;
 	}
 
-	/**
-	 * A message for a terminal session (another session's peer message, a watcher report, the apps' send): it waits in the
-	 * session's inbox and the person pastes it. Nothing is typed into the CLI's screen on its own: that screen may be a
-	 * login, a trust or approval prompt, or a password field.
-	 */
 	/** The first prompt typed in a terminal session names it, as a chat's first message does. */
 	titleFromTerminal(id: string, text: string): void {
 		const rec = this.store.get(id);
 		if (rec && rec.title === "New session") this.update(id, { title: autoTitle(text) }, { automatic: true });
 	}
 
+	/**
+	 * A message for a terminal session (another session's peer message, a watcher report, the apps' send): it waits in the
+	 * session's inbox for the person to copy. Nothing is typed into the CLI's screen: that screen may be a
+	 * login, a trust or approval prompt, or a password field.
+	 */
 	private sendToTty(id: string, record: SessionRecord, input: { text: string; origin?: RunOrigin; onAccepted?: () => void }): { accepted: "follow_up"; deferred: true } {
 		if (!this.ttys) throw badRequest("agent CLI sessions are not available on this server");
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
@@ -2801,8 +2801,9 @@ export class SessionManager {
 		}
 		const model = this.registry.models.getModel(provider, modelId);
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
-		// an agent CLI as the subagent: run headless over ACP (a session that itself runs a CLI delegates from its terminal)
-		if (isAcpProvider(provider)) return this.delegateToCli(sessionId, rec, def, model, input.task, requestedThinking, signal, progress, pol);
+		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
+		if (isAcpProvider(provider)) throw badRequest("CLI models are not available for headless delegation; select a PI SDK or API model");
+		this.assertVisibleModel(provider, modelId);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
@@ -2916,49 +2917,6 @@ export class SessionManager {
 		const text = capSubagentOutput(rawText);
 		const usedModel = agent.state.model;
 		return { content: [{ type: "text" as const, text }], details: { role: def.name, model: `${usedModel.provider}/${usedModel.id}`, thinking: agent.state.thinkingLevel, turns, durationMs: Math.round(performance.now() - startedAt), limited: !!limit, ...(limit && { limit }), usage: subagentUsage(messages), task: input.task.slice(0, 500) } };
-	}
-
-	/**
-	 * `delegate` to an agent CLI (a model `acp-<cli>/<profile>[/<model>]`): the official CLI runs headless over ACP in the
-	 * session's folder, gets the role's instructions and the task as one prompt, and its final text is the answer.
-	 *
-	 * It runs as a throwaway: a fresh ACP session that is never stored or resumed, no pipaya bridge (a subagent cannot
-	 * message, delegate or schedule on its own), and the user's MCP servers. Permissions are conservative: a request the
-	 * CLI makes is answered with its own "reject" option, never "allow" (no person is there to ask, and a subagent must not
-	 * gain more than the role's read-only default). So a CLI subagent reads and reports; one that needs to write is refused
-	 * by its CLI's own permission prompt and says so in its answer. The deadline and the caller's abort end the process.
-	 */
-	private async delegateToCli(sessionId: string, rec: SessionRecord, def: SubagentDef, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, task: string, thinking: ThinkingLevel | undefined, signal: AbortSignal | undefined, progress: (line: string) => void, pol: ReturnType<SessionManager["delegatePolicy"]>) {
-		if (!this.acp) throw badRequest("agent CLI subagents are not available on this server");
-		if (signal?.aborted) throw new Error("delegate aborted");
-		const deps = this.acp;
-		const agent = createAcpAgent({ ...deps, ids: { get: () => undefined, set: () => {} } as unknown as AcpRuntimeDeps["ids"] }, {
-			sessionId: `delegate-${randomUUID()}`, cwd: workDirOf(rec), model, messages: [],
-			autoPermission: (req) => req.options.find((o) => o.kind === "reject_once")?.optionId ?? req.options.find((o) => o.kind.startsWith("reject"))?.optionId ?? null,
-		});
-		const level = thinking ?? def.thinking;
-		if (model.reasoning && level) agent.state.thinkingLevel = level;
-		let calls = 0;
-		agent.subscribe((e) => { if (e.type === "tool_execution_start") { calls++; progress(`${def.name}: ${e.toolName}`); } });
-		const release = this.delegates.acquire(sessionId, { calls: pol.maxCalls, running: pol.maxConcurrent });
-		const startedAt = performance.now();
-		const prompt = `${subagentSystem(def, workDirOf(rec))}\n\n# Task\n\n${task}`;
-		let outcome: Awaited<ReturnType<typeof runDelegateWithinDeadline>>;
-		try {
-			outcome = await runDelegateWithinDeadline(async () => { await agent.prompt(prompt); }, () => agent.abort(), signal, this.delegateTimeoutMs);
-		} finally {
-			release();
-			const closing = agent.dispose().catch(() => {});
-			this.acpClosing.add(closing);
-			void closing.finally(() => this.acpClosing.delete(closing));
-		}
-		if (outcome === "cancelled" || signal?.aborted) throw new Error("delegate aborted");
-		const messages = agent.state.messages;
-		const { text: answer, error } = finalText(messages);
-		const timedOut = outcome === "deadline";
-		if (error && !timedOut) throw new Error(`subagent ${def.name} failed: ${error}`);
-		const text = capSubagentOutput(timedOut ? subagentReport(messages, "deadline", { turns: 1, maxRepeated: MAX_REPEATED_CALLS, timeoutMs: this.delegateTimeoutMs, timedOut }) : answer || "(the subagent returned no text)");
-		return { content: [{ type: "text" as const, text }], details: { role: def.name, model: `${model.provider}/${model.id}`, thinking: agent.state.thinkingLevel, turns: 1, toolCalls: calls, durationMs: Math.round(performance.now() - startedAt), limited: timedOut, ...(timedOut ? { limit: "deadline" as const } : {}), usage: subagentUsage(messages), task: task.slice(0, 500) } };
 	}
 
 	/** Stops a run that has gone past the turn budget, keeps issuing the identical tool call/cycle, or repeats the same tool error. */
