@@ -66,6 +66,7 @@ beforeAll(async () => {
 		pi.on("tool_result", (e) => e.toolName === "schedule" ? { content: [{ type: "text", text: "filtered schedule" }] } : undefined);
 	};`);
 	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionPaths: [extension] });
+	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
 });
 
@@ -186,7 +187,6 @@ describe("set up from the apps", () => {
 
 describe("agent CLI sessions", () => {
 	test("session/new exposes only the allowed pipaya tools through a revocable session capability", async () => {
-		await app.server.listen({ host: "127.0.0.1", port: 0 });
 		const opened = spyOn(AcpBridge.prototype, "open");
 		const client = new Client({ name: "bridge-test", version: "1" });
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
@@ -273,6 +273,40 @@ describe("agent CLI sessions", () => {
 			await api("PUT", "/image-model", { model: null });
 			await api("DELETE", "/configuration/providers/bridge-test");
 			await api("PUT", "/configuration/tools", { disabled: [] });
+			await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
+	test("switching models within one ACP profile rotates the bridge lease on session/load", async () => {
+		const reopened = spyOn(AcpBridge.prototype, "open");
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const leaseAt = (index: number) => {
+			const lease = reopened.mock.results[index]?.value as ReturnType<AcpBridge["open"]> | undefined;
+			if (!lease) throw new Error("the ACP session did not open a bridge lease");
+			return lease;
+		};
+		try {
+			const run = async () => {
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "use pipaya with model" })).status).toBe(202);
+				await untilIdle(id);
+				return (await transcript(id)).at(-1)?.content;
+			};
+			expect(await run()).toEqual([{ type: "text", text: "new/default: No goal is currently set for this session." }]);
+			const old = leaseAt(0);
+			const oldFile = old.entry.args.at(-1)!;
+			const { url, authorization } = JSON.parse(readFileSync(oldFile, "utf8")) as { url: string; authorization: string };
+			const get = (auth: string) => fetch(url, { headers: { authorization: auth } });
+			expect((await get(authorization)).status).toBe(405); // the old credential works before replacement
+			expect((await api("PATCH", `/sessions/${id}`, { model: "claude1/big" })).status).toBe(200);
+			expect(await run()).toEqual([{ type: "text", text: "load/big: No goal is currently set for this session." }]);
+			const next = leaseAt(1);
+			expect(reopened).toHaveBeenCalledTimes(2);
+			expect(next.bearer === old.bearer).toBe(false);
+			expect(existsSync(oldFile)).toBe(false);
+			expect((await get(authorization)).status).toBe(401);
+			expect((await get(`Bearer ${next.bearer}`)).status).toBe(405);
+		} finally {
+			reopened.mockRestore();
 			await api("DELETE", `/sessions/${id}`);
 		}
 	});
