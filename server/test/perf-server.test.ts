@@ -267,10 +267,19 @@ describe("WebSocket replay buffer cap & multi-client broadcast", () => {
 			});
 
 			const beforeSubs = app.bus.subscriberCount;
+			// Burst live events right after the socket subscribes: the microtask runs once the first replay batch has been
+			// sent and replay is waiting on setImmediate, so the burst always lands while replaying. (Polling for the
+			// subscription instead let the replay finish first on a slow runner, and then nothing overflowed.)
+			const subscribe = app.bus.subscribe.bind(app.bus);
+			app.bus.subscribe = ((...args: Parameters<typeof subscribe>) => {
+				const off = subscribe(...args);
+				app.bus.subscribe = subscribe;
+				queueMicrotask(() => {
+					for (let i = 0; i < 10; i++) app.bus.publish(null, "ping", { live: i }, { ephemeral: true });
+				});
+				return off;
+			}) as typeof subscribe;
 			ws.send(JSON.stringify({ id: 1, op: "subscribe", after: first - 1 }));
-			// Wait until the subscription is registered, then burst live events while replay is yielded.
-			for (let i = 0; i < 50 && app.bus.subscriberCount === beforeSubs; i++) await Bun.sleep(1);
-			for (let i = 0; i < 10; i++) app.bus.publish(null, "ping", { live: i }, { ephemeral: true });
 
 			const closed = await closePromise;
 			expect(closed.code).toBe(1013);
