@@ -1,3 +1,4 @@
+import { isAcpProvider } from "./acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
@@ -41,6 +42,7 @@ export class FallbackModelSettings {
 			if (this.registry.isImageModel?.(next.model.provider, next.model.model)) {
 				throw badRequest(`${next.model.provider}/${next.model.model} is an image model`);
 			}
+			if (isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the fallback model");
 		}
 		this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ key: KEY, data: JSON.stringify(next) });
 		return this.get();
@@ -55,7 +57,7 @@ export class FallbackModelSettings {
 		if (!chosen) return null;
 		if (primary && chosen.provider === primary.provider && chosen.model === primary.model) return null;
 		if (!this.registry.models.getModel(chosen.provider, chosen.model)) return null;
-		if (this.registry.isImageModel?.(chosen.provider, chosen.model)) return null;
+		if (this.registry.isImageModel?.(chosen.provider, chosen.model) || isAcpProvider(chosen.provider)) return null;
 		return chosen;
 	}
 }

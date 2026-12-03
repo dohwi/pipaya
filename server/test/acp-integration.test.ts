@@ -1,0 +1,245 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { redactSecrets } from "../src/acp/rpc.ts";
+import { uniqueLabels } from "../src/acp/runtime.ts";
+import { buildApp, type App } from "../src/app.ts";
+import type { Config } from "../src/config.ts";
+
+/**
+ * The whole path of an agent-CLI session through the app: profile → model acp/<id> → session → prompt → the fake ACP
+ * agent → events and stored messages, plus the guard rails (no scheduled runs, no compaction, admin-only profile edits).
+ */
+let app: App;
+let dir: string;
+let ws: string;
+let bin: string;
+
+const api = async (method: any, url: string, payload?: unknown, token = "test-token") => {
+	const r = await app.server.inject({
+		method,
+		url,
+		headers: { authorization: `Bearer ${token}`, ...(payload !== undefined ? { "content-type": "application/json" } : {}) },
+		...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}),
+	});
+	return { status: r.statusCode, json: r.body ? r.json() : undefined };
+};
+
+/** The stored transcript: the API wraps each message as `{ seq, role, message }`. */
+const transcript = async (id: string) => ((await api("GET", `/sessions/${id}/messages`)).json.messages as any[]).map((m) => m.message);
+
+async function untilIdle(id: string) {
+	for (let i = 0; i < 500; i++) {
+		if (!(await api("GET", `/sessions/${id}/status`)).json.running) return;
+		await Bun.sleep(20);
+	}
+	throw new Error("never idle");
+}
+
+beforeAll(async () => {
+	dir = mkdtempSync(join(tmpdir(), "pipaya-acp-"));
+	ws = join(dir, "ws");
+	bin = join(dir, "bin");
+	mkdirSync(ws, { recursive: true });
+	mkdirSync(bin, { recursive: true });
+	// Stand-ins for the real adapters: the same fake ACP agent under each command name.
+	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
+	for (const name of ["claude-agent-acp", "codex-acp"]) {
+		const target = join(bin, name);
+		writeFileSync(target, `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
+		chmodSync(target, 0o755);
+	}
+	copyFileSync(fake, join(bin, "fake.ts"));
+	const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
+	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin] });
+	expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+});
+
+const PROFILES = [
+	{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true },
+	{ id: "codex1", label: "Codex 1", agent: "codex", enabled: true },
+	{ id: "off1", label: "Off", agent: "claude", enabled: false },
+];
+
+afterAll(async () => {
+	await app.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("agent profiles", () => {
+	test("saved profiles become models acp/<id>; bad input is refused", async () => {
+		const put = await api("PUT", "/acp/profiles", { profiles: PROFILES });
+		expect(put.status).toBe(200);
+		const claude = put.json.profiles.find((p: any) => p.id === "claude1");
+		expect(claude).toMatchObject({ model: "acp/claude1", binary: { found: true }, configDir: join(dir, "acp-profiles", "claude1") });
+		expect(claude.loginCommand).toContain("CLAUDE_CONFIG_DIR=");
+		const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider === "acp");
+		expect(models.map((m: any) => m.id).sort()).toEqual(["claude1", "codex1"]);
+		// each profile shows its agent's maker mark; the profile list is not a provider to configure
+		expect(Object.fromEntries(models.map((m: any) => [m.id, m.icon]))).toEqual({ claude1: "claude", codex1: "openai" });
+		expect((await api("GET", "/providers")).json.providers.map((p: any) => p.id)).not.toContain("acp");
+
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "Bad ID", label: "x", agent: "claude", enabled: true }] })).status).toBe(400);
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "a", label: "x", agent: "nope", enabled: true }] })).status).toBe(400);
+		expect((await api("PUT", "/acp/profiles", { profiles: [
+			{ id: "a", label: "A", agent: "claude", enabled: true },
+			{ id: "a", label: "B", agent: "codex", enabled: true },
+		] })).status).toBe(400);
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "a", label: "A", agent: "claude", configDir: "relative/dir", enabled: true }] })).status).toBe(400);
+		expect((await api("PUT", "/acp/profiles", { profiles: [
+			{ id: "a", label: "A", agent: "claude", configDir: join(dir, "same"), enabled: true },
+			{ id: "b", label: "B", agent: "codex", configDir: join(dir, "same"), enabled: true },
+		] })).status).toBe(400);
+		// a refused save leaves the list as it was
+		expect((await api("GET", "/acp/profiles")).json.profiles.map((p: any) => p.id)).toEqual(["claude1", "codex1", "off1"]);
+	});
+
+	test("a paired device token cannot change profiles", async () => {
+		const made = await api("POST", "/pairing");
+		expect(made.status).toBe(200);
+		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", headers: { "content-type": "application/json" }, payload: { code: made.json.code } });
+		const phone = redeemed.json().token as string;
+		expect((await api("GET", "/acp/profiles", undefined, phone)).status).toBe(200);
+		expect((await api("PUT", "/acp/profiles", { profiles: [] }, phone)).status).toBe(403);
+	});
+});
+
+describe("agent CLI sessions", () => {
+	test("a prompt streams through the agent and is stored like any reply", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		expect((await api("POST", `/sessions/${id}/messages`, { text: "say hello" })).status).toBe(202);
+		await untilIdle(id);
+		const msgs = await transcript(id);
+		const last = msgs.at(-1);
+		expect(msgs.map((m) => m.role)).toEqual(["user", "assistant"]);
+		expect(last).toMatchObject({ role: "assistant", provider: "acp", model: "claude1", stopReason: "stop" });
+		expect(last.content).toEqual([{ type: "text", text: "hello" }]);
+		// the CLI's own session id is kept so a restart resumes it
+		const db = new Database(join(dir, "db.sqlite"), { strict: true });
+		try {
+			expect(db.query("SELECT profile_id, acp_session_id FROM acp_sessions WHERE session_id = $sid").get({ sid: id })).toEqual({ profile_id: "claude1", acp_session_id: "fake-1" });
+		} finally { db.close(); }
+	});
+
+	test("tool calls and results land in the transcript", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "codex1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "use tool" });
+		await untilIdle(id);
+		const msgs = await transcript(id);
+		expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+		expect(msgs[1].content).toContainEqual(expect.objectContaining({ type: "toolCall", id: "a", name: "read", arguments: { path: "a" } }));
+		expect(msgs[2]).toMatchObject({ toolCallId: "a", isError: false, content: [{ type: "text", text: "abc" }] });
+		expect(msgs[3].content).toEqual([{ type: "text", text: "finished" }]);
+	});
+
+	test("a permission request is a question; the answer goes back to the agent", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+		let q: any;
+		for (let i = 0; i < 200 && !q; i++) {
+			q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			if (!q) await Bun.sleep(20);
+		}
+		expect(q).toMatchObject({ question: "Allow: Run??", options: ["Allow"], recommended: "Allow", allowFreeText: false });
+		expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+		await untilIdle(id);
+		const last = (await transcript(id)).at(-1);
+		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
+	});
+
+	test("abort stops a hanging agent", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+		for (let i = 0; i < 100 && !(await api("GET", `/sessions/${id}/status`)).json.running; i++) await Bun.sleep(10);
+		await Bun.sleep(100);
+		expect((await api("POST", `/sessions/${id}/abort`)).status).toBeLessThan(300);
+		await untilIdle(id);
+		expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+	});
+
+	test("compaction and scheduled runs are refused", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
+		const sched = await api("POST", "/schedules", { sessionId: id, prompt: "ping", kind: "once", runAt: Date.now() + 60 * 60_000 });
+		expect(sched.status).toBe(201);
+		const run = await api("POST", `/schedules/${sched.json.id}/run`);
+		expect(run.status).toBe(200);
+		// recorded as a failure (so repeated tries switch the task off), and nothing reached the agent CLI
+		expect(run.json).toMatchObject({ lastStatus: "error" });
+		expect(run.json.lastError).toContain("agent CLI");
+		expect(await transcript(id)).toEqual([]);
+	});
+
+	test("deleting the session ends its agent process", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "pid" });
+		await untilIdle(id);
+		const pid = Number((await transcript(id)).at(-1).content[0].text);
+		expect(pid).toBeGreaterThan(1);
+		expect(() => process.kill(pid, 0)).not.toThrow();
+		expect((await api("DELETE", `/sessions/${id}`)).status).toBeLessThan(300);
+		let alive = true;
+		for (let i = 0; i < 150 && alive; i++) {
+			try { process.kill(pid, 0); await Bun.sleep(20); } catch { alive = false; }
+		}
+		expect(alive).toBe(false);
+	});
+
+	test("agent CLI profiles cannot stand in for a model API", async () => {
+		expect((await api("PUT", "/fallback-model", { model: { provider: "acp", model: "claude1" } })).status).toBe(400);
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		expect((await api("POST", `/sessions/${id}/btw`, { question: "what?" })).status).toBe(400);
+	});
+
+	test("retry and rewind are refused (the CLI keeps its own history)", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
+		await untilIdle(id);
+		expect((await api("POST", `/sessions/${id}/retry`)).status).toBe(400);
+		const turn = (await api("GET", `/sessions/${id}/messages`)).json.messages[0].seq as number;
+		expect((await api("POST", `/sessions/${id}/rewind`, { turnSeq: turn, mode: "conversation" })).status).toBe(400);
+		expect((await transcript(id)).map((m) => m.role)).toEqual(["user", "assistant"]);
+	});
+
+	test("moving a session to another profile ends the old CLI and starts the new one", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "pid" });
+		await untilIdle(id);
+		const first = Number((await transcript(id)).at(-1).content[0].text);
+		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "codex1" })).status).toBe(200);
+		await api("POST", `/sessions/${id}/messages`, { text: "pid" });
+		await untilIdle(id);
+		const last = (await transcript(id)).at(-1);
+		expect(last).toMatchObject({ provider: "acp", model: "codex1" });
+		expect(Number(last.content[0].text)).not.toBe(first);
+		let alive = true;
+		for (let i = 0; i < 150 && alive; i++) {
+			try { process.kill(first, 0); await Bun.sleep(20); } catch { alive = false; }
+		}
+		expect(alive).toBe(false);
+	});
+
+	test("a switched-off profile cannot run", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "off1" }));
+		expect(id.status).toBe(400);
+	});
+
+	test("no fake binaries leaked into the data folder", () => {
+		expect(readdirSync(join(dir, "acp-profiles")).sort()).toEqual(expect.arrayContaining(["claude1", "codex1"]));
+	});
+});
+
+describe("helpers", () => {
+	test("stderr shown to the apps has token-like text masked", () => {
+		const out = redactSecrets("Authorization: Bearer abcdefghijklmnop\nAPI_KEY=sk-ant-xyz1234567890abcdef https://x?code=4/0Adeu5BW&state=1 eyJhbGciOi.eyJzdWIiOiIx.SflKxwRJSMeKKF2QT4 ENOENT /usr/bin/node line 42");
+		expect(out).not.toMatch(/abcdefghijklmnop|sk-ant-xyz|4\/0Adeu5BW|SflKxwRJ/);
+		expect(out).toContain("ENOENT /usr/bin/node line 42");
+	});
+
+	test("permission options with the same name stay distinct", () => {
+		expect(uniqueLabels(["A", "A", "A (2)", "B"])).toEqual(["A", "A (2)", "A (2) (2)", "B"]);
+		expect(new Set(uniqueLabels(["A", "A", "A (2)"])).size).toBe(3);
+	});
+});

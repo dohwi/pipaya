@@ -25,6 +25,8 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/mcp/:name" && (method === "PATCH" || method === "DELETE")) ||
 	(path === "/mcp/reload" && method === "POST") ||
 	(path === "/guard" && method === "PUT") ||
+	// agent profiles pick which agent CLI the server starts and the folder that holds its login
+	(path === "/acp/profiles" && method === "PUT") ||
 	path === "/server/update";
 
 /**
@@ -54,6 +56,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/mcp" ||
 	path.startsWith("/mcp/") ||
 	(path === "/guard" && method !== "GET") ||
+	(path === "/acp/profiles" && method !== "GET") ||
 	path === "/sessions/:id/questions/:toolCallId" ||
 	/^\/sessions\/[^/]+\/questions\//.test(path) ||
 	path === "/sessions/:id/files" ||

@@ -1,3 +1,4 @@
+import { isAcpProvider } from "../acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import type { FastifyInstance } from "fastify";
 import type { Configuration } from "../configuration.ts";
@@ -39,7 +40,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			const custom = new Set(configuration.list().map((c) => c.id));
 			return {
 				providers: await Promise.all(
-					registry.models.getProviders().map(async (p) => ({
+					// agent CLI profiles have their own settings (Agent CLI) and no credential here
+					registry.models.getProviders().filter((p) => !isAcpProvider(p.id)).map(async (p) => ({
 						id: p.id,
 						name: p.name ?? p.id,
 						configured: Boolean(await registry.models.checkAuth(p.id).catch(() => undefined)),

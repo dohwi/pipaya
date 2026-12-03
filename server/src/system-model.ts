@@ -1,3 +1,4 @@
+import { isAcpProvider } from "./acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
@@ -380,7 +381,8 @@ export class SystemModelSettings {
 	/** The configured model while it still exists; a deleted one simply turns the feature off. */
 	resolve(): ModelChoiceValue | null {
 		const chosen = this.get().model;
-		return chosen && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
+		// titles and summaries need a model API; an agent CLI profile has none
+		return chosen && !isAcpProvider(chosen.provider) && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
 	}
 
 	/** Whether a specific system-model task toggle is enabled. */

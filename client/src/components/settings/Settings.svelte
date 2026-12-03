@@ -12,6 +12,7 @@
 	import VoicePane from "./VoicePane.svelte";
 	import SchedulesPane from "./SchedulesPane.svelte";
 	import GuardPane from "./GuardPane.svelte";
+	import AgentProfilesPane from "./AgentProfilesPane.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
 	import Extensions from "../extensions/Extensions.svelte";
 	import Backup from "../server/Backup.svelte";
@@ -35,7 +36,7 @@
 	let tab = $state<string>(initial.tab);
 	/** Sub-tabs inside grouped sections ("info": info|devices, "tools": tools|guard, "sessions": sessions|templates|voice). */
 	let infoSub = $state<"info" | "devices">(initial.tab === "info" && initial.sub === "devices" ? "devices" : "info");
-	let toolsSub = $state<"tools" | "guard">(initial.tab === "tools" && initial.sub === "guard" ? "guard" : "tools");
+	let toolsSub = $state<"tools" | "guard" | "acp">(initial.tab === "tools" && (initial.sub === "guard" || initial.sub === "acp") ? initial.sub : "tools");
 	let sessionsSub = $state<"sessions" | "templates" | "voice">(
 		initial.tab === "sessions" && (initial.sub === "templates" || initial.sub === "voice") ? initial.sub : "sessions",
 	);
@@ -138,7 +139,7 @@
 		if (h.target.tab === "info") {
 			infoSub = h.target.sub === "devices" ? "devices" : "info";
 		} else if (h.target.tab === "tools") {
-			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
+			toolsSub = h.target.sub === "guard" || h.target.sub === "acp" ? h.target.sub : "tools";
 		} else if (h.target.tab === "sessions") {
 			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
 		}
@@ -252,11 +253,13 @@
 						label={t("에이전트 세부 구역")}
 						value={toolsSub}
 						onchange={(v) => (toolsSub = v)}
-						options={[{ id: "tools" as const, label: t("도구 · 위임") }, { id: "guard" as const, label: t("명령 보호") }]}
+						options={[{ id: "tools" as const, label: t("도구 · 위임") }, { id: "guard" as const, label: t("명령 보호") }, { id: "acp" as const, label: t("에이전트 CLI") }]}
 					/>
 				</div>
 				{#if toolsSub === "guard"}
 					{#key server.id}<GuardPane serverId={server.id} />{/key}
+				{:else if toolsSub === "acp"}
+					{#key server.id}<AgentProfilesPane serverId={server.id} />{/key}
 				{:else}
 					{#key server.id}<ServerForm target={server.id} embedded section="tools" />{/key}
 				{/if}

@@ -382,9 +382,15 @@ export class Configuration {
 	/** Remove uploaded icon images that no model uses (recent ones stay). */
 	pruneIcons() { this.images.prune(this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [m.icon] : [])))); }
 
+	/** Icons from models this class does not own (agent CLI profiles), merged under the custom ones. */
+	extraIcons: () => ReadonlyMap<string, string> = () => new Map();
+
 	/** `provider/model` -> chosen icon, for the models that have one. */
 	icons(): Map<string, string> {
-		return new Map(this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [[`${p.id}/${m.id}`, m.icon] as [string, string]] : []))));
+		return new Map([
+			...this.extraIcons(),
+			...this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [[`${p.id}/${m.id}`, m.icon] as [string, string]] : []))),
+		]);
 	}
 
 	private get(id: string): CustomProvider | undefined { return this.list().find((p) => p.id === id); }

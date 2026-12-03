@@ -22,6 +22,9 @@ import { autoNameGroup, groupInfo, parseThinkingLevel, sessionInfo, TeardownStac
 import { registerSystemModelRoutes } from "./routes/system-model-routes.ts";
 import { FallbackModelSettings } from "./fallback-model.ts";
 import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
+import { registerAcpRoutes } from "./routes/acp-routes.ts";
+import { AcpProfiles } from "./acp/profiles.ts";
+import { AcpSessionIds } from "./acp/session-ids.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
 import { registerImageModelRoutes } from "./routes/image-model-routes.ts";
@@ -123,6 +126,8 @@ export interface BuildOptions {
 	shutdownStopMs?: number;
 	/** Self-update wiring (tests replace git, the installer and the restart); defaults to this checkout and a SIGTERM restart. */
 	selfUpdate?: Partial<SelfUpdateOptions>;
+	/** Where agent CLIs (claude-agent-acp, codex-acp, agy) are looked up first (tests put a fake agent here); PATH and node_modules/.bin follow. */
+	acpBinDirs?: string[];
 }
 
 /** The closing text of the latest assistant message: what a person wants to see in a notification. */
@@ -220,6 +225,19 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const guard = new GuardSettings(db, join(cfg.dataDir, "extensions", "guard", "settings.json"));
 	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
+	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
+	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs);
+	const registerAcp = () => registry.models.setProvider(acpProfiles.provider());
+	registerAcp();
+	acpProfiles.listen(registerAcp);
+	configuration.extraIcons = () => acpProfiles.icons();
+	sessions.attachAcp({
+		profiles: acpProfiles,
+		ids: new AcpSessionIds(db),
+		questions,
+		mcpServers: () => mcp.acpServers(),
+		log: (m) => server.log.warn(m),
+	});
 	teardown.onClose(async () => {
 		sessions.shutdown();
 		await sessions.idle();
@@ -529,6 +547,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
+	registerAcpRoutes(server, acpProfiles, bus);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

@@ -409,6 +409,26 @@ export interface GuardInfo {
 	defaults: GuardSettings;
 }
 
+/** An official agent CLI a session can run on (model `acp/<id>`), with its own login folder. The server names the agents. */
+export interface AcpProfileInput {
+	id: string;
+	label: string;
+	agent: string;
+	configDir?: string;
+	enabled: boolean;
+}
+export interface AcpProfile extends AcpProfileInput {
+	agentName: string;
+	configDir: string;
+	model: string;
+	binary: { found: boolean; command: string; path?: string; install: string };
+	loginCommand: string;
+}
+export interface AcpProfilesInfo {
+	profiles: AcpProfile[];
+	agents: { id: string; name: string }[];
+}
+
 export type TemplateScope = "global" | "project";
 
 export interface TemplateInfo {

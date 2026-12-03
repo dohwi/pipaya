@@ -37,6 +37,8 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	McpServer,
 	CommandFamily,
 	GuardInfo,
+	AcpProfileInput,
+	AcpProfilesInfo,
 	GuardSettings,
 	TemplateList,
 	TemplateScope,
@@ -82,6 +84,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path === "/mcp" ||
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
+		(path === "/acp/profiles" && m !== "GET") ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
 		/^\/sessions\/[^/]+\/workspace\//.test(path) ||
@@ -855,6 +858,8 @@ export class Api {
 	commandFamilies = (cwd?: string, signal?: AbortSignal) =>
 		this.req<{ cwd: string; families: CommandFamily[] }>("GET", `/server-extensions/commands${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, undefined, signal);
 	guard = (signal?: AbortSignal) => this.req<GuardInfo>("GET", "/guard", undefined, signal);
+	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
+	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
 	setGuard = (body: GuardSettings) => this.req<GuardInfo>("PUT", "/guard", body);
 	templates = (cwd?: string, signal?: AbortSignal) =>
 		this.req<TemplateList>("GET", `/templates${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);

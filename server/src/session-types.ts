@@ -1,4 +1,5 @@
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AcpAgent } from "./acp/agent.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
 import type { RunStopCause } from "./run-guard.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
@@ -87,7 +88,10 @@ export interface RecallCandidate {
 }
 
 export interface Live {
+	/** pi's agent loop, or for an agent-CLI session the ACP agent standing in for it (the same object as `acp`). */
 	agent: Agent;
+	/** Set when an official agent CLI (Claude Code, Codex, Antigravity) runs this session over ACP; its process ends with the session. */
+	acp?: AcpAgent;
 	nextSeq: number;
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;

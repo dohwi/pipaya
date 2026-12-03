@@ -51,6 +51,8 @@ import { runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { isAcpProvider } from "./acp/profiles.ts";
+import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
 import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
@@ -267,6 +269,13 @@ export class SessionManager {
 
 	setGoals(g: GoalManager): void {
 		this.goals = g;
+	}
+
+	/** Agent CLIs over ACP (models `acp/<profile>`), wired by the app; without it those sessions refuse to run. */
+	private acp?: AcpRuntimeDeps;
+
+	attachAcp(deps: AcpRuntimeDeps): void {
+		this.acp = deps;
 	}
 
 	private goalOps(selfId: string): ToolContext["goals"] {
@@ -675,6 +684,7 @@ export class SessionManager {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 
+		if (isAcpProvider(record.provider)) throw badRequest("/btw needs a model API; this session runs on an agent CLI");
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
 		if (signal?.aborted) {
@@ -764,6 +774,7 @@ export class SessionManager {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot compact while the session is rewinding");
+		if (isAcpProvider(record.provider)) throw badRequest("the agent CLI manages its own context; compaction is not available here");
 		const live = this.ensureLive(record);
 		if (live.compacting) throw conflict("this session is already being compacted");
 		if (live.running && reason === "manual") throw conflict("the session is working; compact after it finishes");
@@ -889,7 +900,7 @@ export class SessionManager {
 	/** Before a prompt: compact first when automatic compaction is on and the context is nearly full. */
 	private async autoCompact(id: string): Promise<void> {
 		const settings = this.compaction?.get();
-		if (!settings?.auto) return;
+		if (!settings?.auto || this.live.get(id)?.acp) return;
 		const usage = this.effectiveContextUsage(id);
 		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
 		try {
@@ -988,7 +999,8 @@ export class SessionManager {
 		if (live) {
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
-				if (m) live.agent.state.model = m;
+				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
+				if (m && !live.acp && !isAcpProvider(updated.provider)) live.agent.state.model = m;
 			}
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
 			if (clean.systemPrompt !== undefined || clean.tools) this.dispose(id);
@@ -1136,6 +1148,8 @@ export class SessionManager {
 	}> {
 		const rec = this.get(id);
 		if (rec.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		// truncating pipaya's transcript would leave the CLI's own session out of step with it
+		if (isAcpProvider(rec.provider)) throw badRequest("the agent CLI keeps its own history; rewind is not available here");
 		const liveNow = this.live.get(id);
 		if (
 			this.rewinding.has(id) ||
@@ -1312,6 +1326,12 @@ export class SessionManager {
 		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		this.assertChatModel(record.provider, record.model);
+		if (isAcpProvider(record.provider)) {
+			// Subscription agent CLIs are for a person at the keyboard: unattended scheduled runs go through API models instead.
+			// 400, not 409: the scheduler reads 409 as "busy, try later"; this is a failure it records (and switches off after repeats)
+			if (input.origin === "schedule") throw badRequest("scheduled tasks cannot run on an agent CLI profile; give the task's session an API model");
+			if (input.command?.name === "compact") throw badRequest("the agent CLI manages its own context; /compact is not available here");
+		}
 		const requestedMode = input.mode ?? "prompt";
 		const isAuto = requestedMode === "auto";
 		const busyMode: "steer" | "follow_up" = input.busyMode ?? "follow_up";
@@ -1546,6 +1566,8 @@ export class SessionManager {
 	retry(id: string): void {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		// the CLI keeps its own history: dropping pipaya's copy of the failed reply would not reach it
+		if (isAcpProvider(record.provider)) throw badRequest("the agent CLI keeps its own history; send the message again instead of retrying");
 		if (this.rewinding.has(id)) throw conflict("cannot retry while the session is rewinding");
 		const liveNow = this.live.get(id);
 		if (liveNow?.running || liveNow?.compacting || (this.activeSends.get(id) ?? 0) > 0) {
@@ -1765,7 +1787,11 @@ export class SessionManager {
 		}
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
+		await Promise.all([...this.acpClosing]);
 	}
+
+	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
+	private acpClosing = new Set<Promise<void>>();
 
 	// ── Internals ───────────────────────────────────────────────────────────
 
@@ -1810,8 +1836,10 @@ export class SessionManager {
 				} catch (e) {
 					error = e instanceof Error ? e.message : String(e);
 				}
+				// An agent CLI owns its context, retries and model: none of pipaya's recoveries below apply to it.
+				const ownLoop = !live.acp;
 				// The provider rejected the request because the context is too big: compact once and carry on.
-				if (!error && !live.forceStopped && !live.stopCause && (await this.recoverFromOverflow(id, live))) {
+				if (ownLoop && !error && !live.forceStopped && !live.stopCause && (await this.recoverFromOverflow(id, live))) {
 					try {
 						await live.agent.continue();
 					} catch (e) {
@@ -1820,7 +1848,7 @@ export class SessionManager {
 				}
 				// The gateway closed the socket after part of the reply had streamed: a half-written answer cannot be resumed,
 				// so drop it and ask again with backoff instead of ending the run on a transport hiccup.
-				if (!error && !live.forceStopped && live.stopCause !== "shutdown") {
+				if (ownLoop && !error && !live.forceStopped && live.stopCause !== "shutdown") {
 					const retried = await retryDroppedMidStream({
 						getLastMessage: () => live.agent.state.messages[live.agent.state.messages.length - 1],
 						shouldStop: () => live.forceStopped || live.stopCause === "shutdown",
@@ -1841,7 +1869,7 @@ export class SessionManager {
 					if (retried.error !== null) error = retried.error;
 				}
 				// When the primary model stalls repeatedly with zero output, switch to the configured fallback model for this run.
-				if (!error && !interrupted && !live.forceStopped && !live.stopCause) {
+				if (ownLoop && !error && !interrupted && !live.forceStopped && !live.stopCause) {
 					const fb = await this.recoverWithFallbackModel(id, live);
 					if (live.forceStopped) return;
 					if (fb.interrupted) interrupted = true;
@@ -1851,7 +1879,7 @@ export class SessionManager {
 				// deterministically even after pre-commit / mid-stream retries): compact once and continue.
 				// Even if fallback also failed with a zero-output error, still attempt zero-output compaction recovery.
 				const fallbackZeroOutput = error !== null && isZeroOutputError(error);
-				if ((!error || fallbackZeroOutput) && !interrupted && !live.forceStopped && !live.stopCause && (await this.recoverFromZeroOutput(id, live))) {
+				if (ownLoop && (!error || fallbackZeroOutput) && !interrupted && !live.forceStopped && !live.stopCause && (await this.recoverFromZeroOutput(id, live))) {
 					error = null;
 					try {
 						await live.agent.continue();
@@ -2220,7 +2248,15 @@ export class SessionManager {
 	private ensureLive(record: SessionRecord): Live {
 		// a worktree removed since the last run sends the session home before its tools are built
 		if (isGone(record.activeDir) && !this.live.get(record.id)?.running) { this.workdirOps.homeIfGone(record.id); record = this.store.get(record.id) ?? record; }
-		const existing = this.live.get(record.id);
+		let existing = this.live.get(record.id);
+		// An idle session that moves between pi and an agent CLI, to another agent profile, or to another folder gets a fresh
+		// runtime (its CLI process ends); the transcript stays.
+		if (existing && !existing.running && (Boolean(existing.acp) !== isAcpProvider(record.provider)
+			|| (existing.acp && (existing.agent.state.model?.provider !== record.provider || existing.agent.state.model?.id !== record.model || existing.toolsDir !== workDirOf(record))))) {
+			this.dispose(record.id);
+			existing = undefined;
+		}
+		if (existing?.acp) return existing;
 		if (existing) {
 			// Refresh idle sessions after provider endpoint/model configuration changes.
 			if (!existing.running) {
@@ -2241,6 +2277,7 @@ export class SessionManager {
 
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
+		if (isAcpProvider(record.provider)) return this.ensureAcpLive(record, model);
 
 		const history = this.projectedMessages(record.id);
 		const snapshot = this.store.context(record.id) ?? this.store.captureContext(record.id, {
@@ -2299,6 +2336,45 @@ export class SessionManager {
 		};
 		live.unsubscribe = agent.subscribe((event) => this.onAgentEvent(record.id, live, event));
 		this.mcpCatalogRevisions.set(live, this.mcp?.catalogRevision ?? 0);
+		this.live.set(record.id, live);
+		return live;
+	}
+
+	/**
+	 * A session run by an official agent CLI over ACP: the CLI owns its tools, context and login; pipaya keeps the
+	 * transcript, the stream to the apps and the questions (tool permissions). No pi tools, compaction or model fallback.
+	 */
+	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
+		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
+		const acp = createAcpAgent(this.acp, { sessionId: record.id, cwd: workDirOf(record), model, messages: this.projectedMessages(record.id) });
+		const live: Live = {
+			agent: acp as unknown as Agent,
+			acp,
+			nextSeq: this.store.nextSeq(record.id),
+			currentTurnSeq: this.store.lastUserSeq(record.id),
+			running: false,
+			runStartedAt: 0,
+			origin: "user",
+			lastActive: Date.now(),
+			unsubscribe: () => {},
+			promptKey: "",
+			readTracker: new Map(),
+			pruneState: createContextPruneState(),
+			cacheStats: { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, hitRate: 0 },
+			toolsDir: workDirOf(record),
+			turns: 0,
+			recentCalls: [],
+			cycleWindow: [],
+			recentErrors: [],
+		};
+		const off = acp.subscribe((event) => this.onAgentEvent(record.id, live, event));
+		// Dropping the live session (delete, close, idle eviction, shutdown, model change) also ends the CLI process.
+		live.unsubscribe = () => {
+			off();
+			const closing = acp.dispose().catch(() => {});
+			this.acpClosing.add(closing);
+			void closing.finally(() => this.acpClosing.delete(closing));
+		};
 		this.live.set(record.id, live);
 		return live;
 	}
@@ -2507,7 +2583,8 @@ export class SessionManager {
 			}
 		}
 		const model = this.registry.models.getModel(provider, modelId);
-		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
+		// an agent CLI cannot be driven as a pi subagent (and an ACP session has no pipaya tools to delegate from)
+		if (!model || isAcpProvider(provider) || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
