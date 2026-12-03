@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 const version = process.argv[2]?.replace(/^v/, "");
-if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+if (!version || !/^\d+\.\d+\.\d+(?:-canary\.(?:0|[1-9]\d*))?$/.test(version)) {
 	console.error("usage: bun scripts/bump-version.ts <major.minor.patch>");
 	process.exit(1);
 }

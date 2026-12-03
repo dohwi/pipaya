@@ -8,20 +8,13 @@
 set -euo pipefail
 
 REPO_URL="${PIPAYA_REPO:-https://github.com/dohwi/pipaya.git}"
-RELEASE_URL="${PIPAYA_RELEASE_URL:-https://github.com/dohwi/pipaya/releases/download/latest}"
+CHANNEL="stable"
+REF=""
+RELEASE_BRANCH="${PIPAYA_RELEASE_BRANCH:-}"
 BUN_VERSION="${PIPAYA_BUN_VERSION:-1.3.14}"
-APP_DIR="${PIPAYA_APP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pipaya}"
-DATA_DIR="${PIPAYA_DATA_DIR:-$HOME/.pipaya}"
-CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/pipaya"
-ENV_FILE="$CONF_DIR/server.env"
-UNIT_NAME="pipaya"
-PLIST_LABEL="app.pipaya.server"
-PLIST="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
-UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT_NAME.service"
-
-REF="latest"   # the rolling release tag; any other value is a branch or tag to pin
 HOST=""
-PORT="8787"
+PORT=""
+APP_DIR=""
 SERVICE=1
 ASSUME_YES=0
 
@@ -46,8 +39,10 @@ Commands
 Server options
   --host ADDR      Listen address. Default: the Tailscale IPv4 address if there is one, else 127.0.0.1.
                    Use 0.0.0.0 only behind a firewall or a private network.
-  --port N         Listen port (default 8787)
-  --ref REF        Git branch or tag to install (default latest: the newest release, not every commit on main)
+  --port N         Listen port (default 8787, canary 8789)
+  --channel NAME   stable (default) or canary; also selects a separate server service and data directory
+  --branch BRANCH    Trusted release branch (default: remote default branch)
+  --ref REF        Git branch or tag to install (default: the selected rolling release tag)
   --dir PATH       Install location (default ~/.local/share/pipaya)
   --no-service     Install only; do not register or start a service
   -y, --yes        Do not ask before installing Bun
@@ -118,7 +113,7 @@ install_bun() {
 
 # Verify that `sha` in the repository at `$1` lies on the remote's release branch (`main`), matching SelfUpdater.provenance.
 verify_provenance() {
-	local repo="$1" sha="$2" branch="${PIPAYA_RELEASE_BRANCH:-}" head=""
+	local repo="$1" sha="$2" branch="$RELEASE_BRANCH" head=""
 	if [ -z "$branch" ]; then
 		branch="$(git -C "$repo" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -n 1)"
 	fi
@@ -142,11 +137,11 @@ verify_provenance() {
 fetch_code() {
 	# The default follows the `latest` release tag but stays on a branch, so the server can still update itself.
 	local branch="$REF" want="$REF" sha=""
-	if [ "$REF" = latest ]; then branch="main"; want="refs/tags/latest"; fi
+	if [ "$REF" = "$RELEASE_TAG" ]; then branch="${RELEASE_BRANCH:-main}"; want="refs/tags/$RELEASE_TAG"; fi
 	if [ -d "$APP_DIR/.git" ]; then
 		git -C "$APP_DIR" fetch --quiet --depth 1 origin "$want"
 		sha="$(git -C "$APP_DIR" rev-parse FETCH_HEAD)"
-		if [ "$REF" = latest ]; then verify_provenance "$APP_DIR" "$sha"; fi
+		if [ "$REF" = "$RELEASE_TAG" ]; then verify_provenance "$APP_DIR" "$sha"; fi
 		git -C "$APP_DIR" reset --quiet --hard "$sha"
 	else
 		[ ! -e "$APP_DIR" ] || [ -z "$(ls -A "$APP_DIR" 2>/dev/null)" ] || die "$APP_DIR exists and is not a pipaya checkout (use --dir)"
@@ -156,7 +151,7 @@ fetch_code() {
 			if ! (
 				git -C "$APP_DIR" fetch --quiet --depth 1 origin "$want" &&
 				sha="$(git -C "$APP_DIR" rev-parse FETCH_HEAD)" &&
-				{ [ "$REF" != latest ] || verify_provenance "$APP_DIR" "$sha"; } &&
+				{ [ "$REF" != "$RELEASE_TAG" ] || verify_provenance "$APP_DIR" "$sha"; } &&
 				git -C "$APP_DIR" reset --quiet --hard "$sha"
 			); then
 				rm -rf "$APP_DIR"
@@ -172,6 +167,11 @@ write_env() {
 	chmod 700 "$CONF_DIR"
 	umask 077
 	{
+		if [ "$CHANNEL" = canary ]; then
+			echo "PIPAYA_RELEASE_TAG=canary"
+			echo "PIPAYA_LAUNCHD_LABEL=$PLIST_LABEL"
+		fi
+		if [ -n "$RELEASE_BRANCH" ]; then echo "PIPAYA_RELEASE_BRANCH=$RELEASE_BRANCH"; fi
 		echo "PIPAYA_HOST=$HOST"
 		echo "PIPAYA_PORT=$PORT"
 		echo "PIPAYA_DATA_DIR=$DATA_DIR"
@@ -183,6 +183,7 @@ write_env() {
 
 load_env() {
 	[ -f "$ENV_FILE" ] || return 0
+	if [ -z "$RELEASE_BRANCH" ]; then RELEASE_BRANCH="$(sed -n 's/^PIPAYA_RELEASE_BRANCH=//p' "$ENV_FILE" | head -n 1)"; fi
 	HOST="$(sed -n 's/^PIPAYA_HOST=//p' "$ENV_FILE" | head -n 1)"
 	PORT="$(sed -n 's/^PIPAYA_PORT=//p' "$ENV_FILE" | head -n 1)"
 }
@@ -237,6 +238,9 @@ install_launchd() {
 	<key>ProgramArguments</key><array><string>$(command -v bun | xml_escape)</string><string>src/index.ts</string></array>
 	<key>WorkingDirectory</key><string>$(printf '%s' "$APP_DIR/server" | xml_escape)</string>
 	<key>EnvironmentVariables</key><dict>
+		<key>PIPAYA_RELEASE_TAG</key><string>$RELEASE_TAG</string>
+		<key>PIPAYA_RELEASE_BRANCH</key><string>$RELEASE_BRANCH</string>
+		<key>PIPAYA_LAUNCHD_LABEL</key><string>$PLIST_LABEL</string>
 		<key>PIPAYA_HOST</key><string>$(printf '%s' "$HOST" | xml_escape)</string>
 		<key>PIPAYA_PORT</key><string>$PORT</string>
 		<key>PIPAYA_DATA_DIR</key><string>$(printf '%s' "$DATA_DIR" | xml_escape)</string>
@@ -245,8 +249,8 @@ install_launchd() {
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><true/>
 	<key>ThrottleInterval</key><integer>3</integer>
-	<key>StandardOutPath</key><string>$HOME/Library/Logs/pipaya.log</string>
-	<key>StandardErrorPath</key><string>$HOME/Library/Logs/pipaya.log</string>
+	<key>StandardOutPath</key><string>$HOME/Library/Logs/$PRODUCT.log</string>
+	<key>StandardErrorPath</key><string>$HOME/Library/Logs/$PRODUCT.log</string>
 </dict>
 </plist>
 EOF
@@ -298,7 +302,7 @@ print_summary() {
 	fi
 	say ""
 	say "Open the client, enter the URL and token, then add a model connection under Settings > Models."
-	say "Desktop/Android clients: https://github.com/dohwi/pipaya/releases/tag/latest"
+	say "Desktop/Android clients: https://github.com/dohwi/pipaya/releases/tag/$RELEASE_TAG"
 }
 
 # ---------- commands ----------
@@ -329,7 +333,7 @@ cmd_server() {
 		say "  cd $APP_DIR/server && set -a && . $ENV_FILE && set +a && bun src/index.ts"
 		return
 	fi
-	wait_healthy || die "the server did not become healthy; see: $( [ "$(os)" = macos ] && echo "$HOME/Library/Logs/pipaya.log" || echo "journalctl --user -u $UNIT_NAME" )"
+	wait_healthy || die "the server did not become healthy; see: $( [ "$(os)" = macos ] && echo "$HOME/Library/Logs/$PRODUCT.log" || echo "journalctl --user -u $UNIT_NAME" )"
 	print_summary
 }
 
@@ -387,7 +391,7 @@ cmd_client() {
 	have curl || die "curl is required"
 	case "$(os)" in
 		macos)
-			local dest="${PIPAYA_DOWNLOAD_DIR:-$HOME/Downloads}" name="pipaya-macos-arm64.dmg"
+			local dest="${PIPAYA_DOWNLOAD_DIR:-$HOME/Downloads}" name="$PRODUCT-macos-arm64.dmg"
 			[ "$(uname -m)" = arm64 ] || die "the macOS build is for Apple Silicon only"
 			mkdir -p "$dest"
 			curl -fSL --proto '=https' --tlsv1.2 -o "$dest/SHA256SUMS.txt" "$RELEASE_URL/SHA256SUMS.txt"
@@ -400,7 +404,7 @@ cmd_client() {
 		linux)
 			say "There is no prebuilt Linux client. Build the desktop app from source (see client/README.md),"
 			say "or run the web client: cd client && bun install && bun run dev."
-			say "Android: $RELEASE_URL/pipaya-android-arm64.apk (verify with SHA256SUMS.txt)" ;;
+			say "Android: $RELEASE_URL/$PRODUCT-android-arm64.apk (verify with SHA256SUMS.txt)" ;;
 		*) die "unsupported OS; on Windows run install.ps1" ;;
 	esac
 }
@@ -413,6 +417,8 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--host) [ $# -ge 2 ] || die "--host needs a value"; HOST="$2"; shift 2 ;;
 		--port) [ $# -ge 2 ] || die "--port needs a value"; PORT="$2"; shift 2 ;;
+		--channel) [ $# -ge 2 ] || die "--channel needs a value"; CHANNEL="$2"; shift 2 ;;
+		--branch) [ $# -ge 2 ] || die "--branch needs a value"; RELEASE_BRANCH="$2"; shift 2 ;;
 		--ref) [ $# -ge 2 ] || die "--ref needs a value"; REF="$2"; shift 2 ;;
 		--dir) [ $# -ge 2 ] || die "--dir needs a value"; APP_DIR="$2"; shift 2 ;;
 		--no-service) SERVICE=0; shift ;;
@@ -421,6 +427,25 @@ while [ $# -gt 0 ]; do
 		*) die "unknown option: $1 (see --help)" ;;
 	esac
 done
+
+case "$CHANNEL" in
+	stable) PRODUCT=pipaya; RELEASE_TAG=latest; PORT="${PORT:-8787}" ;;
+	canary) PRODUCT=pipaya-canary; RELEASE_TAG=canary; PORT="${PORT:-8789}" ;;
+	*) die "unknown channel: $CHANNEL" ;;
+esac
+if [ -n "$RELEASE_BRANCH" ]; then
+	[[ "$RELEASE_BRANCH" =~ ^[A-Za-z0-9._/-]+$ && "$RELEASE_BRANCH" != -* ]] || die "invalid --branch"
+fi
+REF="${REF:-$RELEASE_TAG}"
+RELEASE_URL="${PIPAYA_RELEASE_URL:-https://github.com/dohwi/pipaya/releases/download/$RELEASE_TAG}"
+APP_DIR="${APP_DIR:-${PIPAYA_APP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/$PRODUCT}}"
+DATA_DIR="${PIPAYA_DATA_DIR:-$HOME/.$PRODUCT}"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$PRODUCT"
+ENV_FILE="$CONF_DIR/server.env"
+UNIT_NAME="$PRODUCT"
+PLIST_LABEL="app.$PRODUCT.server"
+PLIST="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
+UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT_NAME.service"
 
 case "$COMMAND" in
 	server) cmd_server ;;

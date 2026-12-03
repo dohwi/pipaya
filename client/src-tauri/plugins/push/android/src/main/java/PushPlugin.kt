@@ -129,17 +129,10 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
      * JS side checks it too, but this is the side that writes the file, so it does not rely on that.
      */
     private fun isAllowedApkUrl(url: String): Boolean {
-        if (!url.startsWith("https://github.com/dohwi/pipaya/releases/download/latest/")) return false
-        if (url.contains("..") || url.contains('\\')) return false
-        val uri = try { java.net.URI(url) } catch (_: Exception) { return false }
-        val norm = uri.normalize()
-        if (norm.scheme != "https" || norm.host != "github.com" || norm.port != -1) return false
-        if (norm.userInfo != null || norm.query != null || norm.fragment != null) return false
-        val prefix = "/dohwi/pipaya/releases/download/latest/"
-        val path = norm.path ?: return false
-        if (uri.rawPath != path || !path.startsWith(prefix) || !path.endsWith(".apk")) return false
-        val file = path.removePrefix(prefix)
-        return file.isNotEmpty() && !file.contains('/')
+        val canary = activity.packageName == "work.pipaya.app.canary"
+        val tag = if (canary) "canary" else "latest"
+        val product = if (canary) "pipaya-canary" else "pipaya"
+        return url == "https://github.com/dohwi/pipaya/releases/download/$tag/$product-android-arm64.apk"
     }
 
     @Command

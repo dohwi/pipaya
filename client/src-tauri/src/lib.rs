@@ -173,7 +173,13 @@ mod local_server {
             return Ok(i);
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let name = if cfg!(windows) { "pipaya-server.exe" } else { "pipaya-server" };
+        let name = if cfg!(windows) && app.config().identifier == "work.pipaya.app.canary" {
+            "pipaya-canary-server.exe"
+        } else if cfg!(windows) {
+            "pipaya-server.exe"
+        } else {
+            "pipaya-server"
+        };
         let bin = exe.parent().ok_or("no exe dir")?.join(name);
         if !bin.exists() {
             return Err(format!("bundled server not found: {}", bin.display()));

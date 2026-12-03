@@ -8,8 +8,15 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$base = if ($env:PIPAYA_RELEASE_URL) { $env:PIPAYA_RELEASE_URL } else { 'https://github.com/dohwi/pipaya/releases/download/latest' }
-$name = 'pipaya-windows-x64-setup.exe'
+$channel = 'stable'
+if ($args.Count -ne 0) {
+    if ($args.Count -ne 2 -or $args[0] -notin @('--channel', '-Channel') -or $args[1] -notin @('stable', 'canary')) { throw 'Usage: install.ps1 [--channel stable|canary]' }
+    $channel = $args[1]
+}
+$tag = if ($channel -eq 'canary') { 'canary' } else { 'latest' }
+$product = if ($channel -eq 'canary') { 'pipaya-canary' } else { 'pipaya' }
+$base = if ($env:PIPAYA_RELEASE_URL) { $env:PIPAYA_RELEASE_URL } else { "https://github.com/dohwi/pipaya/releases/download/$tag" }
+$name = "$product-windows-x64-setup.exe"
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('pipaya-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dir | Out-Null
 
