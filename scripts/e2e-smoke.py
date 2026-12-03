@@ -192,8 +192,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             print(f"ok   {name} ({time.time() - t:.1f}s)", flush=True)
 
         def a_first_screen():
+            channel = "canary" if os.environ.get("VITE_PIPAYA_CHANNEL") == "canary" else "stable"
+            prefix = f"/brand/{channel}/"
             page.goto(client_url + "/")
             expect(page.get_by_role("button", name="주소와 토큰으로 연결")).to_be_visible()
+            expect(page.locator('link[rel="apple-touch-icon"]')).to_have_attribute("href", prefix + "apple-icon.png")
+            expect(page.locator('link[rel="icon"][sizes="32x32"]')).to_have_attribute("href", prefix + "favicon-32.png")
+            logo = page.locator(".logo[data-logo-frame] [data-pipaya-logo]")
+            expect(logo).to_be_visible()
+            page.wait_for_function("src => performance.getEntriesByName(new URL(src, location.href).href).length > 0", arg=prefix + "mark.png")
+            assert logo.evaluate("node => node.shadowRoot === null")
             expect(page.get_by_text("서버가 아직 없나요?")).to_be_visible()  # the "how to get a server" help
             page.get_by_role("button", name="주소와 토큰으로 연결").click()
             dialog = page.get_by_role("dialog", name="서버 추가")

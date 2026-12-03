@@ -35,22 +35,21 @@ cd logo && python3 -m http.server 4747 --bind 0.0.0.0
 ## 앱 적용 상태 (정사각 크라운 마크)
 
 - 마크 기하의 기준은 `build_mark.py`. 양쪽 잎을 수평 아래로 늘어뜨려 크라운을 1:1에 가깝게 만들고 열매를 키웠다.
-- 사이드바·레일·빈 화면·QR 등은 `client/src/components/ui/PipayaMark.svelte` (`build_mark.py`와 같은 값). 단색이던 곳은 단색, `color`인 곳은 투톤 그대로.
-- 파비콘(`client/public/favicon*`)과 문서 사이트(별도 저장소 `wiki`의 `public/img/`)는 같은 마크. 파비콘은 컬러(DARK 팔레트, 위키와 동일).
-- 앱 아이콘은 크림 타일(`#fbf3e2`) + 라이트 팔레트 컬러 나무. 크라운이 타일 폭의 86%, 줄기는 타일 아래로 흘러 나간다. 평면 마크에 종이 질감과 짧은 그림자를 더한다.
-- 카나리 앱 아이콘은 노란 타일(`#f9cf3f`) + 안정판과 같은 나무 (`client/src-tauri/icons-canary/`, 안정판 아이콘은 그대로). `release-config.ts`와 `prepare-android.ts`가 카나리일 때 이 세트를 쓴다.
-- 알림 아이콘(안드로이드 상태 표시줄)은 나무 전체 실루엣(`app-icon-mark.svg`).
+- 출시용 양모 펠트 원본은 `felt/{stable,canary}-{tile,mark}.png`다. Stable은 초록 잎·주황 열매, Canary는 주황 잎·레몬 열매다. 둘 다 크림 타일, 갈색 줄기, 링 없는 열매를 사용한다.
+- `color` 로고(사이드바·레일·온보딩·빈 화면 컬러 애니메이션), 웹 파비콘·Apple Touch·웹 알림은 빌드의 `VITE_PIPAYA_CHANNEL`로 `client/public/brand/{stable,canary}/`에서 선택한다. 기능 아이콘·빈 화면 기본 워터마크·워드마크는 기존 단색 SVG를 유지한다. 현재 웹 매니페스트나 서비스 워커는 없다.
+- Windows 앱·바로가기·작업표시줄은 같은 PE 아이콘 그룹을 사용한다. `icon.ico`는 투명 여백을 덧붙이지 않고 마스터에서 직접 만든 16/20/22/24/32/40/48/64/128/256px 프레임이다. NSIS 설치/제거 EXE용 `installer.ico`는 별도 DIB 프레임이며, 릴리스에서 앱과 설치 EXE 리소스를 실제로 읽어 검사한다. Windows와 macOS에 앱 자체 트레이/템플릿 아이콘 기능은 없다.
+- `icon.icns`는 Dock 여백을, Linux는 투명 PNG를, iOS·Apple Touch는 시스템 마스킹용 불투명 캔버스를 사용한다. `release-config.ts`와 `prepare-android.ts`가 채널별 네이티브 세트를 고른다. 현재 공개 릴리스 타깃은 Windows·macOS·Android다.
+- Android adaptive 전경은 투명 마크를 66dp 안전 원 안에 배치한다. 레거시·원형 런처와 시스템 시작 화면은 런처 아이콘을 사용한다. 상태 표시줄 알림 아이콘은 투명 마크의 알파에서 만든 단색 실루엣이다.
 
 ### 다시 만들기
 
 ```
-python3 logo/build_mark.py                  # logo/svg/ 의 mark*, favicon, app-icon* SVG
-cd client && bun scripts/render-icons.ts    # SVG -> src-tauri/app-icon*.png, public/favicon*
-python3 scripts/make-icons.py               # OS별 아이콘 세트 (데스크톱·안드로이드·apple-touch)
-bun scripts/render-icons.ts canary && python3 scripts/make-icons.py canary   # 카나리: 노란 타일 + 라이트 팔레트 나무 -> icons-canary/ (Windows 작업표시줄·설치 프로그램·macOS·안드로이드)
+python3 client/scripts/make-icons.py        # Pillow + client의 Bun 의존성 필요. stable/canary를 인자로 주면 한 채널만 생성
+python3 client/scripts/check-icon-assets.py  # 크기·투명도·원본 일치·adaptive 안전 영역 검증
+python3 logo/build_mark.py                   # SVG 문서/기존 단색 참조용. 펠트 원본은 덮어쓰지 않음
 ```
 
-`PipayaMark.svelte`과 문서 사이트의 `public/img/`(별도 `wiki` 저장소)는 `build_mark.py` 값을 바꿨을 때 직접 맞춘다.
+문서 사이트 `public/img/`는 별도 `wiki` 저장소다.
 `build.py`(표정 시안), `build_papaya.py`, `build_small.py`는 이전 시안 생성기 (`svg/papaya/`, `svg/small/`, `papaya.html`, `small.html`).
 
 ## 앱 안의 로고

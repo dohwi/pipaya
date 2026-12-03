@@ -4,15 +4,16 @@ import { beforeEach, describe, expect, test } from "bun:test";
 const listeners = new Map<string, Set<() => void>>();
 const store = (): Storage => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, String(v)), removeItem: (k: string) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage; };
 const state = { visible: "hidden" as "hidden" | "visible", focus: false, permission: "granted" };
-const shown: { title: string; tag?: string; click?: () => void }[] = [];
+const shown: { title: string; tag?: string; icon?: string; click?: () => void }[] = [];
 Object.assign(globalThis, {
   localStorage: store(), sessionStorage: store(),
   navigator: { userAgent: "Linux x86_64", platform: "Linux", maxTouchPoints: 0 },
   document: { documentElement: {}, get visibilityState() { return state.visible; }, hasFocus: () => state.focus, addEventListener: (n: string, f: () => void) => { (listeners.get(n) ?? listeners.set(n, new Set()).get(n)!).add(f); }, removeEventListener: (n: string, f: () => void) => void listeners.get(n)?.delete(f) },
   window: { addEventListener: (n: string, f: () => void) => { (listeners.get(`w:${n}`) ?? listeners.set(`w:${n}`, new Set()).get(`w:${n}`)!).add(f); }, removeEventListener: () => {}, focus: () => {} },
-  Notification: class { static get permission() { return state.permission; } static requestPermission = async () => state.permission; onclick: (() => void) | null = null; constructor(public title: string, o?: { tag?: string }) { const rec: { title: string; tag?: string; click?: () => void } = { title, tag: o?.tag }; shown.push(rec); Object.defineProperty(this, "onclick", { set: (f: () => void) => { rec.click = f; } }); } close() {} },
+  Notification: class { static get permission() { return state.permission; } static requestPermission = async () => state.permission; onclick: (() => void) | null = null; constructor(public title: string, o?: { tag?: string; icon?: string }) { const rec: { title: string; tag?: string; icon?: string; click?: () => void } = { title, tag: o?.tag, icon: o?.icon }; shown.push(rec); Object.defineProperty(this, "onclick", { set: (f: () => void) => { rec.click = f; } }); } close() {} },
 });
 const { NotificationClient } = await import("../src/lib/notifications");
+const { BRAND_ASSETS } = await import("../src/lib/release-channel");
 
 function fakeApi() {
   const calls = { presence: [] as { focused: boolean; enabled: boolean }[], received: [] as string[] };
@@ -34,6 +35,7 @@ describe("notification client", () => {
     const c = new NotificationClient(); const { api, calls } = fakeApi(); c.connect(api); await c.setEnabled(true);
     await c.receive(c.id, payload("n1"));
     expect(shown).toHaveLength(1); expect(calls.received).toEqual(["n1"]);
+    expect(shown[0]?.icon).toBe(`${BRAND_ASSETS}/notification.png`);
   });
 
   test("a notice addressed to another device is ignored", async () => {

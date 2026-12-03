@@ -2,6 +2,6 @@
   "bundle": {
     "externalBin": ["binaries/pipaya-server"],
     "resources": { "../../server/builtin-skills": "builtin-skills" },
-    "windows": { "nsis": { "installerHooks": "./installer-hooks.nsh" } }
+    "windows": { "nsis": { "installerHooks": "./installer-hooks.nsh", "installerIcon": "./icons/installer.ico", "uninstallerIcon": "./icons/installer.ico" } }
   }
 }
