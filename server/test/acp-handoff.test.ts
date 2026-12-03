@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { agentFamily } from "../src/agent-family.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { handoffTranscript } from "../src/session-handoff.ts";
+import { handoffContext, handoffTranscript, recentMessages, summarizeForHandoff } from "../src/session-handoff.ts";
 import type { StoredMessage } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 
@@ -67,8 +67,11 @@ const setSystemModel = (on: boolean) =>
 	});
 
 async function start() {
-	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin] });
+	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionDirs: [join(dir, "ext")] });
 }
+/** The first prompt of a session waits in `before_agent_start` while the file `<dir>/hold` exists. */
+const hold = () => writeFileSync(join(dir, "hold"), "");
+const release = () => rmSync(join(dir, "hold"), { force: true });
 
 beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "pipaya-handoff-"));
@@ -82,6 +85,17 @@ beforeAll(async () => {
 		writeFileSync(target, `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(target, 0o755);
 	}
+	const ext = join(dir, "ext", "hold-start");
+	mkdirSync(ext, { recursive: true });
+	writeFileSync(
+		join(ext, "index.ts"),
+		`import { existsSync } from "node:fs";
+		export default (pi: any) => {
+			pi.on("before_agent_start", async () => {
+				while (existsSync(${JSON.stringify(join(dir, "hold"))})) await new Promise((r) => setTimeout(r, 10));
+			});
+		};`,
+	);
 	upstream = startEchoUpstream();
 	cfg = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 	await start();
@@ -165,11 +179,12 @@ describe("continue in another agent", () => {
 		await api("POST", `/sessions/${id}/messages`, { text: "go on" });
 		await untilIdle(id);
 		const first = await transcript(id);
-		// the fake agent echoes the first prompt part: the note reached the CLI
-		expect(textOf(first[1])).toContain(`handed off from "${srcRec.title}" (${src})`);
-		expect(textOf(first[1])).toContain("remember the word pineapple");
-		expect(textOf(first[1])).toContain("older messages left out");
-		expect(textOf(first[0])).toContain("go on");
+		// what is stored is what the CLI was sent (the note is a hidden block the app does not show)
+		expect(textOf(first[0])).toStartWith("go on");
+		expect(textOf(first[0])).toContain(`handed off from "${srcRec.title}" (${src})`);
+		expect(textOf(first[0])).toContain("remember the word pineapple");
+		expect(textOf(first[0])).toContain("older messages left out");
+		expect(textOf(first[1])).toBe("go on");
 
 		await api("POST", `/sessions/${id}/messages`, { text: "again" });
 		await untilIdle(id);
@@ -219,7 +234,7 @@ describe("continue in another agent", () => {
 		await start();
 		await api("POST", `/sessions/${id}/messages`, { text: "next" });
 		await untilIdle(id);
-		expect(textOf((await transcript(id))[1])).toContain("the code name is mango");
+		expect(textOf((await transcript(id))[0])).toContain("the code name is mango");
 
 		const other = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "claude1" })).json.id as string;
 		expect((await api("DELETE", `/sessions/${other}`)).status).toBeLessThan(300);
@@ -261,5 +276,121 @@ describe("agent CLI sessions spare API tokens", () => {
 		await api("POST", `/sessions/${id}/abort`);
 		await untilIdle(id);
 		expect((await transcript(id)).some((m) => m.role === "user" && textOf(m).includes("turn left"))).toBe(false);
+	});
+});
+
+describe("review follow-ups", () => {
+	const stored = (texts: [string, string][]) =>
+		texts.map(([role, text], seq) => ({ seq, role, createdAt: 0, message: { role, content: [{ type: "text", text }] } })) as unknown as StoredMessage[];
+
+	test("a cross-family switch is refused while the first prompt is still on its way", async () => {
+		const id = await session("echo", ECHO_MODEL.id);
+		hold();
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "first" });
+			await untilRunning(id);
+			const refused = await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "claude1" });
+			expect(refused.status).toBe(400);
+			expect(refused.json.error.code).toBe("agent_locked");
+		} finally {
+			release();
+		}
+		await untilIdle(id);
+		expect((await api("GET", `/sessions/${id}`)).json.provider).toBe("echo");
+	});
+
+	test("a first prompt stopped before the agent got it keeps the note for the next one", async () => {
+		const src = await talked("echo", ECHO_MODEL.id, "the colour is teal");
+		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "claude1" })).json.id as string;
+		hold();
+		await api("POST", `/sessions/${id}/messages`, { text: "first try" });
+		await untilRunning(id);
+		await api("POST", `/sessions/${id}/abort`);
+		release();
+		await untilIdle(id);
+		expect(await transcript(id)).toEqual([]); // recalled: nothing reached the agent
+		await api("POST", `/sessions/${id}/messages`, { text: "second try" });
+		await untilIdle(id);
+		const t = await transcript(id);
+		expect(textOf(t[0])).toContain("the colour is teal");
+		await api("POST", `/sessions/${id}/messages`, { text: "third" });
+		await untilIdle(id);
+		expect(textOf((await transcript(id)).at(-2))).toBe("third");
+	});
+
+	test("a first prompt the agent fails on keeps the note for the next one", async () => {
+		const src = await talked("echo", ECHO_MODEL.id, "the animal is otter");
+		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "codex1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "crash" });
+		await untilIdle(id);
+		expect(textOf((await transcript(id))[0])).toContain("the animal is otter");
+		await api("POST", `/sessions/${id}/messages`, { text: "after" });
+		await untilIdle(id);
+		const t = await transcript(id);
+		expect(textOf(t.at(-2))).toContain("the animal is otter"); // the CLI died on the first one: sent again
+		await api("POST", `/sessions/${id}/messages`, { text: "then" });
+		await untilIdle(id);
+		expect(textOf((await transcript(id)).at(-2))).toBe("then");
+	});
+
+	test("the same request id returns the first handoff instead of a second session", async () => {
+		const src = await talked("echo", ECHO_MODEL.id, "once");
+		const body = { provider: "acp", model: "claude1", requestId: "r-1" };
+		const [a, b] = await Promise.all([api("POST", `/sessions/${src}/handoff`, body), api("POST", `/sessions/${src}/handoff`, body)]);
+		expect(a.status).toBe(201);
+		expect(b.json.id).toBe(a.json.id);
+		expect((await api("POST", `/sessions/${src}/handoff`, body)).json.id).toBe(a.json.id);
+		expect((await api("POST", `/sessions/${src}/handoff`, { ...body, requestId: "r-2" })).json.id).not.toBe(a.json.id);
+	});
+
+	test("changing a profile's agent under conversations that remember it is refused; a new profile id is fine", async () => {
+		await talked("acp", "claude1");
+		const refused = await api("PUT", "/acp/profiles", { profiles: [{ ...PROFILES[0], agent: "codex" }, PROFILES[1]] });
+		expect(refused.status).toBe(409);
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1").agent).toBe("claude");
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, { id: "spare", label: "Spare", agent: "codex", enabled: true }] })).status).toBe(200);
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, { id: "spare", label: "Spare", agent: "claude", enabled: true }] })).status).toBe(200);
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+	});
+
+	test("the model list names each model's family", async () => {
+		const models = (await api("GET", "/models")).json as any[];
+		const list = Array.isArray(models) ? models : (models as any).models;
+		expect(list.find((m: any) => m.provider === "echo").agentFamily).toBe("pi");
+		expect(list.find((m: any) => m.provider === "acp" && m.id === "claude1").agentFamily).toBe("acp:acp:claude1");
+	});
+
+	test("the summary has a deadline and falls back", async () => {
+		expect(await summarizeForHandoff(() => new Promise(() => {}), "x", 30)).toBeNull();
+		let aborted = false;
+		expect(await summarizeForHandoff((_s, _u, _m, signal) => new Promise((r) => signal.addEventListener("abort", () => { aborted = true; r("late"); })), "x", 30)).toBeNull();
+		expect(aborted).toBe(true);
+		expect(await summarizeForHandoff(() => Promise.reject(new Error("down")), "x")).toBeNull();
+		expect(await summarizeForHandoff(async () => " sum ", "x")).toBe("sum");
+		expect(await summarizeForHandoff(async () => "sum", "  ")).toBeNull();
+	});
+
+	test("the newest exchange wins the budget over a long compaction summary", () => {
+		const msgs = stored([["user", "old question"], ["assistant", "old answer"], ["user", "LATEST REQUEST"]]);
+		const out = handoffContext("S".repeat(50_000), msgs, 2_000);
+		expect(out.length).toBeLessThanOrEqual(2_000);
+		expect(out).toContain("LATEST REQUEST");
+		expect(out).toContain("Summary of the earlier conversation:");
+		expect(handoffContext(null, msgs, 2_000)).not.toContain("Summary");
+		expect(handoffContext("short", msgs, 2_000)).toContain("short");
+	});
+
+	test("recent messages are read backwards a page at a time and stop at the budget", () => {
+		const all = stored(Array.from({ length: 500 }, (_, i) => ["user", `m${i} ${"x".repeat(100)}`] as [string, string]));
+		const pages: number[] = [];
+		const page = (before: number) => {
+			pages.push(before);
+			return all.filter((m) => m.seq < before).slice(-50);
+		};
+		const got = recentMessages(page, 1_000);
+		expect(pages.length).toBe(1);
+		expect(got.at(-1)!.seq).toBe(499);
+		expect(recentMessages(page, 10_000).length).toBe(100);
+		expect(recentMessages(() => [], 1_000)).toEqual([]);
 	});
 });

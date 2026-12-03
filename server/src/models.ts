@@ -3,6 +3,7 @@ import { builtinProviders as sdkProviders } from "@earendil-works/pi-ai/provider
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 import type { ServiceTier } from "./openrouter-catalog.ts";
+import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
 
 /** Match the actual transport destination, not the provider name (custom connections can shadow built-ins). */
@@ -170,6 +171,8 @@ export interface ModelInfo {
 	configured: boolean;
 	/** false = the connection's own model list no longer contains this model */
 	available: boolean;
+	/** Which agent keeps a chat's memory with this model ("pi" for every API model, "acp:…" per agent CLI profile) */
+	agentFamily: string;
 }
 
 export async function describeModels(reg: ModelRegistry, provider?: string, unavailable: (provider: string, id: string) => boolean = () => false, icons: ReadonlyMap<string, string> = new Map()): Promise<ModelInfo[]> {
@@ -194,5 +197,6 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		...(m.reasoning && modelDefaultLevel(m) ? { defaultThinkingLevel: modelDefaultLevel(m)! } : {}),
 		configured: available.has(`${m.provider}/${m.id}`),
 		available: !unavailable(m.provider, m.id),
+		agentFamily: agentFamily(m.provider, m.id),
 	}));
 }

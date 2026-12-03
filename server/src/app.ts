@@ -567,7 +567,17 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	registerAcpRoutes(server, acpProfiles, acpLogins, bus);
+	registerAcpRoutes(
+		server,
+		acpProfiles,
+		acpLogins,
+		bus,
+		(profileId) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid: profileId }) as { n: number }).n,
+		(profileId) => {
+			const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid: profileId }).changes;
+			server.log.warn(`agent profile ${profileId} was added again: ${n} conversation(s) under it start a fresh CLI session`);
+		},
+	);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

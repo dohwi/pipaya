@@ -278,6 +278,7 @@ export const HandoffBody = Type.Object({
 	provider: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
 	model: Type.String({ minLength: 1, maxLength: 400, description: "Model of another agent family (an API model, or an agent CLI profile)" }),
 	thinkingLevel: Type.Optional(Thinking),
+	requestId: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Client-made id: the same id again returns the session the first request made instead of a second one" })),
 }, { additionalProperties: false });
 
 export const RewindMode = Type.Union([Type.Literal("files_only"), Type.Literal("files_and_chat")]);
@@ -433,6 +434,7 @@ export const ModelInfo = Type.Object({
 	contextWindow: Type.Number(),
 	maxTokens: Type.Number(),
 	vision: Type.Boolean(),
+	agentFamily: Type.Optional(Type.String({ description: "Which agent keeps a chat's memory with this model: \"pi\" for every API model, \"acp:<provider>:<profile>\" per agent CLI profile. A session with messages switches only within its family (else 400 agent_locked; continue with POST /sessions/:id/handoff)" })),
 	imageGeneration: Type.Boolean({ description: "Makes pictures instead of text. It cannot run a chat (409 image_model_not_chat); set it as the image model (GET/PUT /image-model) and agents draw with the generate_image tool" }),
 	icon: Type.Optional(Type.String({ description: "Brand mark chosen for this model in its connection settings" })),
 	defaultThinkingLevel: Type.Optional(Thinking),

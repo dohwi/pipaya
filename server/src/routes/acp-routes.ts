@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
 import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { assertProfileAgentsKept } from "../agent-family.ts";
 import { badRequest, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { errors } from "../schemas.ts";
@@ -14,7 +15,15 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus): void {
+export function registerAcpRoutes(
+	server: FastifyInstance,
+	profiles: AcpProfiles,
+	logins: AcpLogins,
+	bus: EventBus,
+	/** How many sessions keep a CLI conversation under this profile (they bind its agent) */
+	sessionsWithMemory: (profileId: string) => number = () => 0,
+	forgetMemory?: (profileId: string) => void,
+): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
 	const view = () => ({
@@ -43,8 +52,9 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	app.put("/acp/profiles", {
-		schema: { body: AcpProfilesBody, response: { 200: AcpProfilesResult, ...errors(400, 401) } },
+		schema: { body: AcpProfilesBody, response: { 200: AcpProfilesResult, ...errors(400, 401, 409) } },
 		handler: async (req) => {
+			assertProfileAgentsKept(profiles.list(), req.body.profiles, sessionsWithMemory, forgetMemory);
 			profiles.set(req.body.profiles);
 			installMissing();
 			changed();

@@ -28,3 +28,28 @@ export function agentLocked(from: { provider: string; model: string }, to: { pro
 }
 
 const describe = (m: { provider: string; model: string }) => (isAcpProvider(m.provider) ? `the agent CLI profile ${m.model.split("/")[0]}` : "API models");
+
+/**
+ * A profile's agent (Claude Code, Codex, …) is part of its family: sessions bound to the profile keep their memory in
+ * that CLI. Changing the agent of a profile some session already talked to is refused (409): add a new profile instead.
+ */
+export function assertProfileAgentsKept(
+	before: readonly { id: string; agent: string }[],
+	after: readonly { id: string; agent: string }[],
+	sessionsWithMemory: (profileId: string) => number,
+	/** A profile id that comes back after a delete: whose CLI kept those conversations is unknown, so they start fresh */
+	forgetMemory?: (profileId: string) => void,
+): void {
+	for (const p of after) {
+		const was = before.find((b) => b.id === p.id);
+		if (!was) {
+			if (forgetMemory && sessionsWithMemory(p.id) > 0) forgetMemory(p.id);
+			continue;
+		}
+		if (was.agent === p.agent) continue;
+		const n = sessionsWithMemory(p.id);
+		if (n > 0) {
+			throw new HttpError(409, "conflict", `profile ${p.id} runs ${was.agent} for ${n} conversation(s) that keep their memory there; add a new profile for ${p.agent} instead`, { reason: "profile_in_use", profile: p.id });
+		}
+	}
+}
