@@ -26,6 +26,43 @@ describe("PI SDK logins", () => {
 		]);
 	});
 
+	test("enterprise Copilot rows are not used, listed or newly stored", async () => {
+		const db = openDb(":memory:");
+		try {
+			const id = "github-copilot";
+			const store = new SqliteCredentialStore(db);
+			const publicLogin = { type: "oauth" as const, access: "a", refresh: "r", expires: 1 };
+			const enterprise = { ...publicLogin, enterpriseUrl: "example.test" };
+			db.query("INSERT INTO credentials VALUES (?, ?)").run(id, JSON.stringify(enterprise));
+			expect(await store.read(id)).toBeUndefined();
+			expect(await store.list()).toEqual([]);
+			await expect(store.modify(id, async () => enterprise)).rejects.toThrow("not supported");
+			await store.modify(id, async () => publicLogin);
+			expect(await store.read(id)).toEqual(publicLogin);
+		} finally { db.close(); }
+	});
+
+	test("an aborted SDK write cannot commit, whether queued or already computing", async () => {
+		const db = openDb(":memory:");
+		try {
+			const id = "openai";
+			const store = new SqliteCredentialStore(db);
+			const first = Promise.withResolvers<void>();
+			const entered = Promise.withResolvers<void>();
+			const abort = new AbortController();
+			const previous = store.modify(id, async () => { entered.resolve(); await first.promise; return undefined; }, { signal: abort.signal });
+			await entered.promise;
+			const queued = store.modify(id, async () => { throw new Error("must not start"); }, { signal: abort.signal });
+			const logout = store.delete(id);
+			abort.abort(new Error("cancelled"));
+			first.resolve();
+			await expect(previous).rejects.toThrow("cancelled");
+			await expect(queued).rejects.toThrow("cancelled");
+			await logout;
+			expect(await store.read(id)).toBeUndefined();
+		} finally { db.close(); }
+	});
+
 	test("the old step that deleted OAuth logins no longer deletes anything", () => {
 		// a database opened now has run every step: an OAuth login stored afterwards must survive re-running them
 		const db = openDb(":memory:");

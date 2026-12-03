@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { AcpAgentKind } from "./profiles.ts";
 
@@ -36,12 +36,29 @@ const cache = new Map<string, { sig: string; value: AcpAccount | null }>();
 
 /** Reads a JSON file of the profile's folder, or undefined (missing, too big, not JSON). */
 function readJson(path: string): Record<string, unknown> | undefined {
+	let fd: number | undefined;
 	try {
-		if (statSync(path).size > MAX_BYTES) return undefined;
-		const v: unknown = JSON.parse(readFileSync(path, "utf8"));
+		const before = lstatSync(path);
+		if (!before.isFile() || before.size > MAX_BYTES) return undefined;
+		// Refuse leaf symlinks and open nonblocking even if the path is swapped for a FIFO after lstat.
+		fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+		const file = fstatSync(fd);
+		if (!file.isFile() || file.size > MAX_BYTES || before.dev !== file.dev || before.ino !== file.ino) return undefined;
+		const buffer = Buffer.alloc(file.size + 1);
+		let bytes = 0;
+		while (bytes < buffer.length) {
+			const n = readSync(fd, buffer, bytes, buffer.length - bytes, null);
+			if (!n) break;
+			bytes += n;
+		}
+		// A concurrent grow or truncate is retried on the next request, not parsed as a complete file.
+		if (bytes !== file.size) return undefined;
+		const v: unknown = JSON.parse(buffer.toString("utf8", 0, bytes));
 		return isRecord(v) ? v : undefined;
 	} catch {
 		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
 }
 
@@ -49,8 +66,8 @@ function readJson(path: string): Record<string, unknown> | undefined {
 function signature(paths: string[]): string {
 	return paths.map((p) => {
 		try {
-			const s = statSync(p);
-			return `${s.size}:${s.mtimeMs}`;
+			const s = lstatSync(p);
+			return s.isFile() ? `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}` : "";
 		} catch {
 			return "";
 		}

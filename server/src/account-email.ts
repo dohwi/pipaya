@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import type { Credential } from "@earendil-works/pi-ai";
 
 const key = (providerId: string) => `account_email:${providerId}`;
@@ -24,6 +25,7 @@ async function anthropicEmail(access: string): Promise<string | undefined> {
 		const res = await fetch("https://api.anthropic.com/api/oauth/profile", {
 			headers: { authorization: `Bearer ${access}`, "anthropic-beta": "oauth-2025-04-20", accept: "application/json" },
 			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+			redirect: "error",
 		});
 		if (!res.ok) return undefined;
 		const data = (await res.json()) as { account?: { email?: unknown } };
@@ -44,40 +46,55 @@ export async function lookupEmail(providerId: string, credential: Credential | u
 	return undefined;
 }
 
-/** Remembers which email belongs to a provider's sign-in, so the list does not ask the provider every time. */
+const fingerprint = (data: string) => createHash("sha256").update(data).digest("hex");
+
+/** An email belongs only to the exact stored credential that was used to look it up. */
 export class AccountEmails {
-	private tried = new Set<string>();
+	private tried = new Map<string, { revision: string; result: Promise<string | undefined> }>();
 
-	constructor(private db: Database) {}
+	constructor(private db: Database, private lookup = lookupEmail) {}
 
-	get(providerId: string): string | undefined {
-		const row = this.db.query("SELECT data FROM settings WHERE key = $key").get({ key: key(providerId) }) as { data: string } | null;
-		return row ? (JSON.parse(row.data) as string) : undefined;
+	private snapshot(id: string): string | undefined {
+		return (this.db.query("SELECT data FROM credentials WHERE provider_id = ?").get(id) as { data: string } | null)?.data;
 	}
 
-	set(providerId: string, email: string | undefined) {
-		if (email) this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ key: key(providerId), data: JSON.stringify(email) });
-		else this.clear(providerId);
+	private known(id: string, revision: string): string | undefined {
+		const row = this.db.query("SELECT data FROM settings WHERE key = ?").get(key(id)) as { data: string } | null;
+		if (!row) return undefined;
+		try {
+			const value = JSON.parse(row.data);
+			return value?.revision === revision && typeof value.email === "string" ? value.email : undefined;
+		} catch { return undefined; }
 	}
 
-	clear(providerId: string) {
-		this.tried.delete(providerId);
-		this.db.query("DELETE FROM settings WHERE key = $key").run({ key: key(providerId) });
+	clear(id: string) {
+		this.tried.delete(id);
+		this.db.query("DELETE FROM settings WHERE key = ?").run(key(id));
 	}
 
-	/** A fresh sign-in: whatever was remembered belongs to the previous account. */
-	async refresh(providerId: string, credential: Credential | undefined) {
-		this.tried.add(providerId);
-		this.set(providerId, await lookupEmail(providerId, credential));
-	}
-
-	/** A sign-in made before emails were remembered: look once per server run. */
-	async backfill(providerId: string, credential: () => Promise<Credential | undefined>): Promise<string | undefined> {
-		const known = this.get(providerId);
-		if (known || this.tried.has(providerId)) return known;
-		this.tried.add(providerId);
-		const email = await lookupEmail(providerId, await credential());
-		if (email) this.set(providerId, email);
-		return email;
+	/** `expected` is the credential returned by SDK login; don't backfill a replacement on its behalf. */
+	async backfill(id: string, expected?: Credential): Promise<string | undefined> {
+		const raw = this.snapshot(id);
+		if (!raw || (expected && JSON.stringify(expected) !== raw)) return undefined;
+		const credential = JSON.parse(raw) as Credential;
+		if (credential.type !== "oauth") return undefined;
+		const revision = fingerprint(raw);
+		const known = this.known(id, revision);
+		if (known) return known;
+		let pending = this.tried.get(id);
+		if (!pending || pending.revision !== revision) {
+			const result = this.lookup(id, credential).catch(() => undefined).then((email) => {
+				return this.db.transaction(() => {
+					// No await between checking the current credential and writing its email.
+					if (this.tried.get(id) !== pending || this.snapshot(id) !== raw) return undefined;
+					if (email) this.db.query("INSERT INTO settings (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data").run(key(id), JSON.stringify({ email, revision }));
+					return email;
+				})();
+			});
+			pending = { revision, result };
+			this.tried.set(id, pending);
+		}
+		const email = await pending.result;
+		return this.tried.get(id) === pending && this.snapshot(id) === raw ? email : undefined;
 	}
 }

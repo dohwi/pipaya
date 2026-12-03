@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agyAccount, claudeAccount, claudePlan, codexAccount, jwtClaims, readAccount, sameAccount } from "../src/acp/account.ts";
@@ -37,6 +37,24 @@ describe("Claude Code account", () => {
 		expect(claudeAccount(folder({ ".claude.json": { oauthAccount: { emailAddress: "not an email" } } }))).toBeNull();
 		expect(claudeAccount(folder({ ".claude.json": { oauthAccount: null } }))).toBeNull();
 		expect(claudeAccount(join(root, "missing"))).toBeNull();
+	});
+	test("rejects leaf symlinks, FIFOs, directories and over-limit files", () => {
+		const dir = folder({ target: { oauthAccount: { emailAddress: "a@example.com" } } });
+		const state = join(dir, ".claude.json");
+		if (process.platform !== "win32") {
+			symlinkSync(join(dir, "target"), state);
+			expect(readAccount("claude", dir)).toBeNull();
+			rmSync(state);
+			expect(Bun.spawnSync(["mkfifo", state]).exitCode).toBe(0);
+			expect(readAccount("claude", dir)).toBeNull();
+			rmSync(state);
+		}
+		mkdirSync(state);
+		expect(readAccount("claude", dir)).toBeNull();
+		rmSync(state, { recursive: true });
+		writeFileSync(state, "{}");
+		truncateSync(state, 32 * 1024 * 1024 + 1);
+		expect(readAccount("claude", dir)).toBeNull();
 	});
 	test("the older .config.json and a login without a plan", () => {
 		expect(claudeAccount(folder({ ".config.json": { oauthAccount: { emailAddress: "old@example.com" } } }))).toEqual({ email: "old@example.com" });
@@ -114,7 +132,7 @@ describe("helpers", () => {
 	test("default names, and which names follow the account", () => {
 		expect(defaultLabel("claude", 1)).toBe("Claude 1");
 		expect(defaultLabel("agy", 2)).toBe("Antigravity 2");
-		expect(followsAccount({ agent: "claude", label: "Claude 3" })).toBe(true);
+		expect(followsAccount({ agent: "claude", label: "Claude 3" })).toBe(false);
 		expect(followsAccount({ agent: "claude", label: "Work" })).toBe(false);
 		expect(followsAccount({ agent: "codex", label: "Claude 1" })).toBe(false);
 		expect(followsAccount({ agent: "claude", label: "Claude 1", autoLabel: false })).toBe(false);

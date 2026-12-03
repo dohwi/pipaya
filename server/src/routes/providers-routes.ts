@@ -6,6 +6,7 @@ import type { Configuration } from "../configuration.ts";
 import type { SqliteCredentialStore } from "../credential-store.ts";
 import { HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
+import type { HttpAuthContext } from "../http-hooks.ts";
 import { builtinProvider, type ModelRegistry } from "../models.ts";
 import { deviceId, ProviderLogins } from "../provider-login.ts";
 import * as S from "../schemas.ts";
@@ -18,27 +19,28 @@ export interface ProviderRoutesDeps {
 	credentials: SqliteCredentialStore;
 	configuration: Configuration;
 	bus: EventBus;
+	extensionCallerOf: HttpAuthContext["extensionCallerOf"];
 }
 
 /** Provider catalog, interactive login flows, and API key credential routes. */
-export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRoutesDeps): void {
-	const { db, registry, credentials, configuration, bus } = deps;
+export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRoutesDeps): ProviderLogins {
+	const { db, registry, credentials, configuration, bus, extensionCallerOf } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	const accountEmails = new AccountEmails(db);
 	const logins = new ProviderLogins(
 		registry.models,
-		async (id) => {
-			const credential = await credentials.read(id).catch(() => undefined);
-			if (credential) await accountEmails.refresh(id, credential);
-			bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id).catch(() => undefined)) });
+		async (id, credential) => {
+			bus.publish(null, "provider_updated", { id, configured: true });
+			if (credential.type === "oauth") await accountEmails.backfill(id, credential);
 		},
 		{ agentName: "Pipaya", deviceId: () => deviceId(db) },
 	);
 
 	app.get("/providers", {
 		schema: { response: { 200: S.ProviderList, ...S.errors(401) } },
-		handler: async () => {
+		handler: async (req) => {
+			const showAccount = !extensionCallerOf.has(req.raw);
 			const stored = new Map((await credentials.list()).map((c) => [c.providerId, c.type]));
 			const custom = new Set(configuration.list().map((c) => c.id));
 			return {
@@ -50,8 +52,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 						name: p.name ?? p.id,
 						configured: isAcpProvider(p.id) || Boolean(await registry.models.checkAuth(p.id).catch(() => undefined)),
 						storedCredential: isAcpProvider(p.id) ? null : (stored.get(p.id) ?? null),
-						...(!isAcpProvider(p.id) && stored.get(p.id) === "oauth"
-							? await accountEmails.backfill(p.id, () => credentials.read(p.id)).then((email) => (email ? { accountEmail: email } : {}))
+						...(showAccount && !isAcpProvider(p.id) && stored.get(p.id) === "oauth"
+							? await accountEmails.backfill(p.id).then((email) => (email ? { accountEmail: email } : {}))
 							: {}),
 						loginMethods: isAcpProvider(p.id)
 							? []
@@ -66,7 +68,7 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 	});
 
 	app.post("/providers/:id/login", {
-		schema: { params: S.IdParams, body: S.LoginStartBody, response: { 200: S.LoginState, ...S.errors(400, 401, 404) } },
+		schema: { params: S.IdParams, body: S.LoginStartBody, response: { 200: S.LoginState, ...S.errors(400, 401, 404, 409) } },
 		handler: async (req) => logins.start(req.params.id, req.body.type),
 	});
 	app.get("/logins/:id", {
@@ -89,13 +91,15 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			if (RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id) || !registry.models.getProvider(id)) throw notFound("provider");
 			const origin = configuration.providerOrigin(id);
 			if (configuration.list().some((c) => c.id === id) && !origin) throw new HttpError(400, "invalid_request", "provider baseUrl has no valid origin");
-			await credentials.modify(id, async () => ({
-				type: "api_key",
-				key: req.body.key,
-				...(origin ? { origin } : {}),
-			} as import("@earendil-works/pi-ai").Credential));
-			accountEmails.clear(id);
-			bus.publish(null, "provider_updated", { id, configured: true });
+			await logins.whileChanging(id, async () => {
+				await credentials.modify(id, async () => ({
+					type: "api_key",
+					key: req.body.key,
+					...(origin ? { origin } : {}),
+				} as import("@earendil-works/pi-ai").Credential));
+				accountEmails.clear(id);
+				bus.publish(null, "provider_updated", { id, configured: true });
+			});
 			return { ok: true };
 		},
 	});
@@ -104,10 +108,12 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 		handler: async (req) => {
 			const { id } = req.params;
 			if (RESERVED_CREDENTIAL_IDS.has(id)) throw notFound("provider");
-			await credentials.delete(id);
-			accountEmails.clear(id);
-			bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id)) });
+			await logins.whileChanging(id, async () => {
+				await credentials.deleteWithCleanup(id, () => accountEmails.clear(id));
+				bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id).catch(() => undefined)) });
+			});
 			return { ok: true };
 		},
 	});
+	return logins;
 }

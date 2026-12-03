@@ -501,7 +501,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		registry,
 		corsPolicy,
 	});
-	registerProviderRoutes(server, { db, registry, credentials, configuration, bus });
+	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf });
+	teardown.onClose(() => providerLogins.close());
 	registerSessionRoutes(server, {
 		sessions,
 		store,
@@ -529,7 +530,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		},
 	);
 	registerNotificationRoutes(server, notifications, id => store.get(id) !== undefined, (raw) => deviceOf.get(raw) ?? null);
-	registerConfigurationRoutes(server, configuration, bus, opts.home);
+	registerConfigurationRoutes(server, configuration, bus, opts.home, providerLogins);
 	registerLlmRoutes(server, modelRoles, llm, bus);
 	registerCompactionRoutes(server, compactionSettings, bus);
 	const retention = new Retention(
@@ -587,7 +588,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	registerAcpRoutes(server, acpProfiles, acpLogins, bus);
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus, extensionCallerOf);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

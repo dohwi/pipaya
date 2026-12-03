@@ -14,7 +14,7 @@ import { AcpTools, cleanEnv } from "./tools.ts";
 /**
  * Agent profiles: one official agent CLI (Claude Code, Codex, Antigravity) bound to its own config folder.
  *
- * pipaya never reads or stores the CLI's login. The person logs in once with the official CLI inside that folder
+ * pipaya reads only account metadata, and never stores the CLI's credentials. The person logs in once with the official CLI inside that folder
  * (the command is shown in the settings), and every session bound to the profile runs that unmodified CLI over ACP.
  * A session keeps the profile it was started with: nothing here switches accounts automatically.
  */
@@ -35,7 +35,7 @@ export const AcpProfileSchema = Type.Object({
 	agent: Type.Union([Type.Literal("claude"), Type.Literal("codex"), Type.Literal("agy")]),
 	configDir: Type.Optional(Type.String({ maxLength: 1000, description: "Absolute folder holding this profile's login; default <data>/acp-profiles/<id>" })),
 	enabled: Type.Boolean(),
-	autoLabel: Type.Optional(Type.Boolean({ description: "The name follows the signed-in account (its email) until it is renamed; absent = a name like \"Claude 1\" counts as automatic" })),
+	autoLabel: Type.Optional(Type.Boolean({ description: "The name follows the signed-in account (its email) until it is renamed; absent preserves the saved name" })),
 	hiddenModels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 200, description: "CLI model values left out of the model picker (the CLI's own default model always stays)" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
@@ -174,10 +174,14 @@ export function agentEnv(spec: AgentSpec, configDir: string, source: Record<stri
 export function defaultLabel(agent: AcpAgentKind, n: number): string {
 	return `${AGENT_SPECS[agent].name.split(" ")[0]} ${n}`;
 }
-/** The name follows the account: set so, or (a profile saved before this existed) still the default name. */
+/** A legacy name like "Claude 1" may be manual. Only explicit opt-in is safe to rename. */
 export function followsAccount(p: Pick<AcpProfile, "agent" | "label" | "autoLabel">): boolean {
-	if (p.autoLabel !== undefined) return p.autoLabel;
-	return new RegExp(`^${AGENT_SPECS[p.agent].name.split(" ")[0]} \\d+$`).test(p.label);
+	return p.autoLabel === true;
+}
+
+/** Account-derived names belong in the private settings view, not in tool/catalog metadata. */
+function publicLabel(p: Pick<AcpProfile, "id" | "label" | "autoLabel">): string {
+	return p.autoLabel || p.label.includes("@") ? p.id : p.label;
 }
 
 export interface AcpLaunch { command: string; args: string[]; env: Record<string, string> }
@@ -345,7 +349,7 @@ export class AcpProfiles {
 
 	/**
 	 * A profile whose name follows its account takes the account's email as its name once the CLI's files tell it (after a
-	 * login in the app or in a terminal). Saved like a rename, so the picker shows it too.
+	 * login in the app or in a terminal). Stored as the account card’s name; catalog and extension output use the profile id instead.
 	 */
 	syncLabels(): void {
 		const list = this.list();
@@ -390,13 +394,13 @@ export class AcpProfiles {
 		return check;
 	}
 
-	view(p: AcpProfile, login?: string) {
+	view(p: AcpProfile, login?: string, showAccount = true) {
 		const spec = AGENT_SPECS[p.agent];
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
 		const cached = this.status.get(dir);
 		const installError = this.tools.error(p.agent);
-		const account = this.account(p);
+		const account = showAccount ? this.account(p) : null;
 		const sameAccountAs = account
 			? this.list().filter((o) => o.id !== p.id && o.agent === p.agent).filter((o) => {
 				const other = this.account(o);
@@ -404,7 +408,7 @@ export class AcpProfiles {
 			}).map((o) => o.id)
 			: [];
 		return {
-			id: p.id, label: p.label, agent: p.agent, agentName: spec.name, configDir: dir, enabled: p.enabled,
+			id: p.id, label: showAccount ? p.label : publicLabel(p), agent: p.agent, agentName: spec.name, configDir: dir, enabled: p.enabled,
 			autoLabel: followsAccount(p),
 			hiddenModels: p.hiddenModels ?? [],
 			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
@@ -463,7 +467,7 @@ export class AcpProfiles {
 	launch(id: string): AcpLaunch & { profile: AcpProfile } {
 		const p = this.get(id);
 		if (!p) throw badRequest(`agent profile ${id} does not exist`);
-		if (!p.enabled) throw badRequest(`agent profile ${p.label} is switched off`);
+		if (!p.enabled) throw badRequest(`agent profile ${publicLabel(p)} is switched off`);
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
 		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
@@ -504,13 +508,13 @@ export class AcpProfiles {
 }
 
 /** A model of an account: its CLI's default (`<profile>`), or one the CLI offered (`<profile>/<value>`). */
-export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent">, m: { value?: string; name?: string; levels?: ThinkingLevel[] } = {}): Model<typeof ACP_API> {
+export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLabel">, m: { value?: string; name?: string; levels?: ThinkingLevel[] } = {}): Model<typeof ACP_API> {
 	const levels = m.levels ?? [];
 	const map: Partial<Record<ThinkingLevel, string | null>> = {};
 	for (const l of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) map[l] = levels.includes(l) ? l : null;
 	return {
 		id: m.value ? `${p.id}/${m.value}` : p.id,
-		name: m.value ? `${p.label} · ${m.name ?? m.value}` : p.label,
+		name: m.value ? `${publicLabel(p)} · ${m.name ?? m.value}` : publicLabel(p),
 		api: ACP_API, provider: acpProviderId(p.agent), baseUrl: "",
 		reasoning: levels.length > 0, ...(levels.length ? { thinkingLevelMap: map } : {}),
 		input: ["text", "image"], contextWindow: 200_000, maxTokens: 32_000,

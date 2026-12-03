@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import type { AuthEvent, AuthPrompt, AuthType, MutableModels } from "@earendil-works/pi-ai";
+import type { AuthEvent, AuthPrompt, AuthType, Credential, MutableModels } from "@earendil-works/pi-ai";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { parseJson } from "./json-column.ts";
 
@@ -38,15 +38,38 @@ interface Flow extends LoginState {
  */
 export class ProviderLogins {
 	private flows = new Map<string, Flow>();
+	private changing = new Map<string, number>();
 
-	constructor(private models: MutableModels, private onChange: (providerId: string) => void | Promise<void>, private opts: { agentName?: string; deviceId?: () => string } = {}) {}
+	constructor(private models: MutableModels, private onChange: (providerId: string, credential: Credential) => void | Promise<void>, private opts: { agentName?: string; deviceId?: () => string } = {}) {}
+
+	/** Cancel pending login writes and do not start another against the old provider while it is being changed. */
+	async whileChanging<T>(providerId: string, change: () => Promise<T>): Promise<T> {
+		this.changing.set(providerId, (this.changing.get(providerId) ?? 0) + 1);
+		this.cancelProvider(providerId);
+		try {
+			return await change();
+		} finally {
+			const left = (this.changing.get(providerId) ?? 1) - 1;
+			if (left) this.changing.set(providerId, left);
+			else this.changing.delete(providerId);
+		}
+	}
+
+	close() {
+		for (const f of this.flows.values()) if (f.status === "running") this.cancel(f.id);
+	}
+
+	private cancelProvider(providerId: string) {
+		for (const f of this.flows.values()) if (f.providerId === providerId && f.status === "running") this.cancel(f.id);
+	}
 
 	start(providerId: string, type: AuthType): LoginState {
+		if (this.changing.has(providerId)) throw conflict("provider credentials are being changed; try again");
 		const provider = this.models.getProvider(providerId);
 		if (!provider) throw notFound("provider");
 		const auth = type === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login ? provider.auth.apiKey : undefined;
 		if (!auth) throw badRequest(type === "oauth" ? "this provider has no OAuth login" : "this provider has no interactive key setup");
-		for (const f of this.flows.values()) if (f.providerId === providerId && f.status === "running") this.cancel(f.id);
+		this.cancelProvider(providerId);
 
 		const abort = new AbortController();
 		const flow: Flow = {
@@ -58,13 +81,26 @@ export class ProviderLogins {
 
 		const interaction = {
 			signal: abort.signal,
-			notify: (event: AuthEvent) => { flow.events.push(event); if (flow.events.length > 50) flow.events.shift(); },
+			notify: (event: AuthEvent) => {
+				if (flow.status !== "running") return;
+				flow.events.push(event);
+				if (flow.events.length > 50) flow.events.shift();
+			},
 			prompt: (p: AuthPrompt) => new Promise<string>((resolve, reject) => {
-				if (abort.signal.aborted) return reject(new Error("cancelled"));
+				if (abort.signal.aborted || p.signal?.aborted) return reject(new Error("cancelled"));
+				// The SDK uses this answer as a hostname. No enterprise hosts are authorized on this server.
+				if (providerId === "github-copilot" && type === "oauth") {
+					return p.type === "text" && p.message === "GitHub Enterprise URL/domain (blank for github.com)"
+						? resolve("") : reject(new Error("unsupported Copilot login prompt"));
+				}
 				const id = flow.nextPromptId++;
 				const { signal, ...shown } = p;
 				flow.prompt = { id, ...shown } as LoginPrompt;
-				const settle = () => { if (flow.answer?.id === id) { flow.answer = undefined; flow.prompt = null; } };
+				const settle = () => {
+					abort.signal.removeEventListener("abort", onAbort);
+					signal?.removeEventListener("abort", onAbort);
+					if (flow.answer?.id === id) { flow.answer = undefined; flow.prompt = null; }
+				};
 				const onAbort = () => { settle(); reject(new Error("cancelled")); };
 				abort.signal.addEventListener("abort", onAbort, { once: true });
 				signal?.addEventListener("abort", onAbort, { once: true }); // e.g. a manual_code prompt the callback server already answered
@@ -76,20 +112,18 @@ export class ProviderLogins {
 			}),
 		};
 
-		void this.models.login(providerId, type, interaction, { agentName: this.opts.agentName, getDeviceId: this.opts.deviceId })
-			.then(() => { flow.status = "done"; })
+		void Promise.resolve()
+			.then(() => this.models.login(providerId, type, interaction, { agentName: this.opts.agentName, getDeviceId: this.opts.deviceId }))
+			.then((credential) => {
+				if (flow.status !== "running") return;
+				this.finish(flow, "done");
+				return this.onChange(providerId, credential);
+			})
 			.catch((e) => {
 				if (flow.status !== "running") return;
-				flow.status = abort.signal.aborted ? "cancelled" : "error";
-				// The message is shown to the owner who started the login; credentials are never part of it.
-				if (flow.status === "error") flow.error = e instanceof Error ? e.message.slice(0, 500) : "login failed";
-			})
-			.finally(() => {
-				clearTimeout(flow.timer);
-				flow.prompt = null;
-				flow.answer = undefined;
-				setTimeout(() => this.flows.delete(flow.id), FINISHED_KEEP_MS).unref?.();
-				void this.onChange(providerId);
+				// OAuth SDK exceptions can contain an upstream token response. Never expose or log them.
+				flow.error = type === "oauth" ? "subscription sign-in failed; try again" : e instanceof Error ? e.message.slice(0, 500) : "login failed";
+				this.finish(flow, "error");
 			});
 		return this.view(flow);
 	}
@@ -107,11 +141,17 @@ export class ProviderLogins {
 
 	cancel(id: string): LoginState {
 		const flow = this.find(id);
-		if (flow.status === "running") {
-			flow.status = "cancelled";
-			flow.abort.abort();
-		}
+		if (flow.status === "running") this.finish(flow, "cancelled");
 		return this.view(flow);
+	}
+
+	private finish(flow: Flow, status: Exclude<LoginState["status"], "running">) {
+		flow.status = status;
+		if (status !== "done") flow.abort.abort();
+		clearTimeout(flow.timer);
+		flow.prompt = null;
+		flow.answer = undefined;
+		setTimeout(() => this.flows.delete(flow.id), FINISHED_KEEP_MS).unref?.();
 	}
 
 	private find(id: string): Flow {

@@ -24,11 +24,11 @@ let dir: string;
 let ws: string;
 let bin: string;
 
-const api = async (method: any, url: string, payload?: unknown, token = "test-token") => {
+const api = async (method: any, url: string, payload?: unknown, token = "test-token", headers: Record<string, string> = {}) => {
 	const r = await app.server.inject({
 		method,
 		url,
-		headers: { authorization: `Bearer ${token}`, ...(payload !== undefined ? { "content-type": "application/json" } : {}) },
+		headers: { ...headers, authorization: `Bearer ${token}`, ...(payload !== undefined ? { "content-type": "application/json" } : {}) },
 		...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}),
 	});
 	return { status: r.statusCode, json: r.body ? r.json() : undefined };
@@ -560,11 +560,11 @@ describe("each account's models", () => {
 		expect(await ids()).toEqual(["claude1", "claude1/big", "claude1/small"]);
 	});
 
-	test("a signed-in account names its profile while the name is the default one; a name of one's own stays", async () => {
+	test("an opted-in profile takes the account name privately; a legacy or manual name stays", async () => {
 		const profilesDir = join(dir, "acp-profiles");
 		const signIn = (id: string, email: string, org = "org-1") =>
 			writeFileSync(join(profilesDir, id, ".claude.json"), JSON.stringify({ userID: "u", oauthAccount: { emailAddress: email, organizationUuid: org, organizationName: "Acme" } }));
-		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, { id: "claude2", label: "Claude 2", agent: "claude", enabled: true }, { id: "named", label: "Work", agent: "claude", enabled: true }] })).status).toBe(200);
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES.map((p) => p.id === "claude1" ? { ...p, autoLabel: true } : p), { id: "claude2", label: "Claude 2", agent: "claude", enabled: true }, { id: "named", label: "Work", agent: "claude", enabled: true }] })).status).toBe(200);
 		for (const id of ["claude1", "claude2", "named"]) mkdirSync(join(profilesDir, id), { recursive: true });
 		signIn("claude1", "me@example.com");
 		signIn("claude2", "ME@example.com");
@@ -580,8 +580,15 @@ describe("each account's models", () => {
 		expect(byId("claude1").sameAccountAs).toEqual(["claude2"]);
 		expect(byId("claude2").sameAccountAs).toEqual(["claude1"]);
 		expect(byId("named").sameAccountAs).toEqual([]);
-		// the picker shows the new name
-		expect((await api("GET", "/models")).json.models.find((m: any) => m.provider === "acp-claude" && m.id === "claude1").name).toBe("me@example.com");
+		expect(byId("claude2")).toMatchObject({ label: "Claude 2", autoLabel: false });
+		// Account-derived names are private settings data, not catalog metadata.
+		const models = await api("GET", "/models");
+		expect(models.json.models.find((m: any) => m.provider === "acp-claude" && m.id === "claude1").name).toBe("claude1");
+		expect(JSON.stringify(models.json)).not.toContain("me@example.com");
+		const ext = await api("GET", "/acp/profiles", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" });
+		expect(ext.status).toBe(200);
+		expect(ext.json.profiles.find((p: any) => p.id === "claude1")).toMatchObject({ label: "claude1", account: null, sameAccountAs: [] });
+		expect(JSON.stringify(ext.json)).not.toMatch(/example\.com|Acme/);
 		// a rename sticks, even after the account changes
 		const renamed = res.json.profiles.map((p: any) => ({ id: p.id, label: p.id === "claude1" ? "Mine" : p.label, agent: p.agent, enabled: p.enabled, autoLabel: p.id === "claude1" ? false : p.autoLabel }));
 		expect((await api("PUT", "/acp/profiles", { profiles: renamed })).status).toBe(200);

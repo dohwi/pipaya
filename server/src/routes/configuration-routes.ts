@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { ProviderLogins } from "../provider-login.ts";
 import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
 import { IdParams, Ok, Tier, errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
@@ -54,7 +55,7 @@ const CatalogResult = Type.Object({
 });
 
 /** Authenticated configuration API for any client. No assets or frontend build. */
-export function registerConfigurationRoutes(server: FastifyInstance, config: Configuration, bus: EventBus, home: string = homedir()): void {
+export function registerConfigurationRoutes(server: FastifyInstance, config: Configuration, bus: EventBus, home: string = homedir(), logins?: ProviderLogins): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	config.onModelsChanged = (id) => bus.publish(null, "configuration_updated", { scope: "provider", id, action: "saved" });
 	app.get("/configuration", {
@@ -161,7 +162,8 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 	app.put("/configuration/providers/:id", {
 		schema: { params: IdParams, body: CustomProviderBody, response: { 200: CustomProviderPublic, ...errors(400, 401, 409, 502) } },
 		handler: async (req) => {
-			const saved = await config.save(req.params.id, req.body);
+			const save = () => config.save(req.params.id, req.body);
+			const saved = await (logins ? logins.whileChanging(req.params.id, save) : save());
 			bus.publish(null, "configuration_updated", { scope: "provider", id: req.params.id, action: "saved" });
 			return saved;
 		},
@@ -180,7 +182,8 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 	app.delete("/configuration/providers/:id", {
 		schema: { params: IdParams, response: { 200: Ok, ...errors(401, 404, 409) } },
 		handler: async (req) => {
-			await config.delete(req.params.id);
+			const remove = () => config.delete(req.params.id);
+			await (logins ? logins.whileChanging(req.params.id, remove) : remove());
 			bus.publish(null, "configuration_updated", { scope: "provider", id: req.params.id, action: "deleted" });
 			return { ok: true };
 		},

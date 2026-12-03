@@ -64,11 +64,56 @@ describe("ProviderLogins", () => {
 
 	test("a failing flow reports a short message", async () => {
 		const logins = new ProviderLogins(fakeModels(async () => { throw new Error("x".repeat(900)); }), () => {});
-		const { id } = logins.start("p", "oauth");
+		const { id } = logins.start("p", "api_key");
 		await tick();
 		const state = logins.get(id);
 		expect(state.status).toBe("error");
 		expect(state.error!.length).toBe(500);
+	});
+
+	test("OAuth exceptions are not exposed to the client", async () => {
+		const marker = "synthetic provider response";
+		const logins = new ProviderLogins(fakeModels(async () => { throw new Error(marker); }), () => {
+			throw new Error("failed login must not report a change");
+		});
+		const { id } = logins.start("p", "oauth");
+		await tick();
+		expect(logins.get(id)).toMatchObject({ status: "error", error: "subscription sign-in failed; try again" });
+		expect(JSON.stringify(logins.get(id))).not.toContain(marker);
+	});
+
+	test("Copilot answers the SDK's domain prompt locally with the public default", async () => {
+		const answers: string[] = [];
+		const logins = new ProviderLogins(fakeModels(async (i) => {
+			answers.push(await i.prompt({ type: "text", message: "GitHub Enterprise URL/domain (blank for github.com)" }));
+		}, ["github-copilot"]), () => {});
+		const { id } = logins.start("github-copilot", "oauth");
+		await tick();
+		expect(answers).toEqual([""]);
+		expect(logins.get(id)).toMatchObject({ status: "done", prompt: null });
+		expect(() => logins.answer(id, 1, "example.test")).toThrow(/no longer open/);
+	});
+
+	test("a pending replacement cancels the flow and ignores any late completion or events", async () => {
+		const login = Promise.withResolvers<void>();
+		const change = Promise.withResolvers<void>();
+		const finished: string[] = [];
+		const logins = new ProviderLogins(fakeModels(async (i) => {
+			await login.promise;
+			i.notify({ type: "progress", message: "late" });
+		}), (id) => { finished.push(id); });
+		const { id } = logins.start("p", "oauth");
+		await tick();
+		const changing = logins.whileChanging("p", () => change.promise);
+		expect(logins.get(id).status).toBe("cancelled");
+		expect(() => logins.start("p", "oauth")).toThrow(/being changed/);
+		login.resolve();
+		await tick();
+		expect(logins.get(id)).toMatchObject({ status: "cancelled", events: [] });
+		expect(finished).toEqual([]);
+		change.resolve();
+		await changing;
+		expect(logins.start("p", "oauth").status).toBe("running");
 	});
 
 	test("starting a second login for the same provider cancels the first; another provider is left alone", async () => {

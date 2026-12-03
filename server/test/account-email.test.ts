@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
+import { openDb } from "../src/db.ts";
 import { AccountEmails, emailFromJwt, lookupEmail } from "../src/account-email.ts";
 
 const jwt = (claims: object) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
@@ -22,26 +22,53 @@ describe("account email", () => {
 	test("an OAuth credential with a JWT access token yields its email", async () => {
 		expect(await lookupEmail("openai", { type: "oauth", access: jwt({ email: "a@b.com" }), refresh: "r", expires: 0 })).toBe("a@b.com");
 	});
-	test("remembers per provider, replaces on a new sign-in, and forgets on removal", async () => {
-		const db = new Database(":memory:", { strict: true });
-		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL)");
+	test("the persisted email is scoped to its credential and a failed lookup only runs once for that revision", async () => {
+		const db = openDb(":memory:");
+		const save = (access: string) => {
+			const credential = { type: "oauth" as const, access, refresh: "r", expires: 0 };
+			db.query("INSERT OR REPLACE INTO credentials VALUES (?, ?)").run("openai", JSON.stringify(credential));
+			return credential;
+		};
+		const old = save(jwt({ email: "a@b.com" }));
 		const e = new AccountEmails(db);
-		await e.refresh("openai", { type: "oauth", access: jwt({ email: "a@b.com" }), refresh: "r", expires: 0 });
-		expect(e.get("openai")).toBe("a@b.com");
-		await e.refresh("openai", { type: "oauth", access: "opaque", refresh: "r", expires: 0 });
-		expect(e.get("openai")).toBeUndefined();
-		e.set("openai", "c@d.com");
-		e.clear("openai");
-		expect(e.get("openai")).toBeUndefined();
-	});
-	test("a sign-in from before emails were remembered is looked up once", async () => {
-		const db = new Database(":memory:", { strict: true });
-		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL)");
-		const e = new AccountEmails(db);
+		expect(await e.backfill("openai", old)).toBe("a@b.com");
+		expect(await new AccountEmails(db).backfill("openai")).toBe("a@b.com");
+		save("opaque");
+		expect(await e.backfill("openai", old)).toBeUndefined();
 		let calls = 0;
-		const cred = async () => { calls++; return { type: "oauth" as const, access: "opaque", refresh: "r", expires: 0 }; };
-		expect(await e.backfill("openai", cred)).toBeUndefined();
-		expect(await e.backfill("openai", cred)).toBeUndefined();
+		const other = new AccountEmails(db, async () => { calls++; return undefined; });
+		expect(await other.backfill("openai")).toBeUndefined();
+		expect(await other.backfill("openai")).toBeUndefined();
 		expect(calls).toBe(1);
+		db.close();
 	});
+
+	for (const operation of ["delete", "replace", "delete and re-add"] as const) {
+		test(`a late lookup after ${operation} does not return or save the old email`, async () => {
+			const db = openDb(":memory:");
+			const id = "openai";
+			const save = (access: string) => db.query("INSERT OR REPLACE INTO credentials VALUES (?, ?)")
+				.run(id, JSON.stringify({ type: "oauth", access, refresh: "r", expires: 0 }));
+			save("first");
+			const gate = Promise.withResolvers<string>();
+			const e = new AccountEmails(db, async (_id, c) => c?.type === "oauth" && c.access === "first" ? gate.promise : "new@example.com");
+			const late = e.backfill(id);
+			const concurrent = e.backfill(id);
+			if (operation === "replace") {
+				save("second");
+				expect(await e.backfill(id)).toBe("new@example.com");
+			} else {
+				db.query("DELETE FROM credentials WHERE provider_id = ?").run(id);
+				e.clear(id);
+				if (operation === "delete and re-add") save("first");
+			}
+			gate.resolve("stale@example.com");
+			expect(await late).toBeUndefined();
+			expect(await concurrent).toBeUndefined();
+			const saved = JSON.stringify(db.query("SELECT data FROM settings WHERE key = 'account_email:openai'").get());
+			expect(saved).not.toContain("stale@example.com");
+			if (operation === "replace") expect(saved).toContain("new@example.com");
+			db.close();
+		});
+	}
 });
