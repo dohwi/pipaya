@@ -11,7 +11,9 @@
 	import { copyFile, copyImage, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { controlVideoPlayer, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
 	import { errorText } from "../../lib/api";
-	import { onDestroy, untrack } from "svelte";
+	import { onDestroy, tick, untrack } from "svelte";
+	import type { ImageEncoding } from "../../lib/images";
+	import ImageAnnotator from "./ImageAnnotator.svelte";
 	import {
 		MEDIA_ZOOM_MAX,
 		MEDIA_ZOOM_MIN,
@@ -34,6 +36,9 @@
 
 	const set = $derived(app.viewer);
 	const img = $derived(set ? set.images[set.index] : null);
+	let editTarget = $state.raw<ViewerImage | null>(null);
+	const editing = $derived(editTarget !== null && editTarget === img);
+	let editButton = $state<HTMLButtonElement>();
 	const many = $derived((set?.images.length ?? 0) > 1);
 	const isVideo = $derived(img?.kind === "video");
 	const mixed = $derived(!!set?.images.some((m) => m.kind === "video"));
@@ -123,7 +128,25 @@
 		onclose();
 	}
 
+	function beginEdit() {
+		if (!img?.onEdit || isVideo) return;
+		void exitFullscreen();
+		editTarget = img;
+	}
+
+	function endEdit(result?: ImageEncoding) {
+		const target = editTarget;
+		editTarget = null;
+		if (target && target === img && set && result) {
+			if (target.onEdit?.(target.src, result)) {
+				set.images[set.index] = { ...target, src: result.preview, mimeType: result.mimeType };
+			} else notify(t("첨부 이미지가 바뀌어 편집 내용을 적용하지 못했습니다"), false);
+		}
+		void tick().then(() => (editButton ?? lb)?.focus({ preventScroll: true }));
+	}
+
 	function onEscape() {
+		if (editing) return endEdit();
 		// If the browser's own Esc just exited DOM fullscreen, don't let the same keypress also close the viewer
 		if (performance.now() - fsExitedAt < 120) return;
 		// Esc mirrors native fullscreen: exit fullscreen first, then close the viewer on the second Esc
@@ -724,7 +747,7 @@
 
 	function onkey(e: KeyboardEvent) {
 		// over the viewer only: a dialog opened on top of it (none today) would keep its own arrows
-		if (topLayer() !== lb) return;
+		if (editing || topLayer() !== lb) return;
 		// Ctrl/Cmd+C copies the picture (by physical key, so it works on a Korean layout too); a text selection keeps its own copy
 		if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyC") {
 			if (window.getSelection()?.toString()) return;
@@ -798,7 +821,10 @@
 {#if img && set}
 	<!-- Keys (arrows, +/-, Esc) are handled on the window in capture phase (onkey); pointer gestures live on the stage. -->
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div class="lb" class:fs={fullscreen} class:is-video={isVideo} class:chrome-idle={hideChrome} bind:this={lb} role="dialog" aria-modal="true" aria-label={mixed ? t("미디어 보기") : t("이미지 보기")} tabindex="-1" onpointermove={wakeChrome} onpointerdown={onViewerPointerDown} onfocusin={wakeChrome} use:focus use:modalLayer={{ onclose: onEscape, opener }} in:fadeIn|global out:fadeOut|global>
+	<div class="lb" class:fs={fullscreen} class:is-video={isVideo} class:chrome-idle={hideChrome} bind:this={lb} role="dialog" aria-modal="true" aria-label={editing ? t("이미지 편집") : mixed ? t("미디어 보기") : t("이미지 보기")} tabindex="-1" onpointermove={wakeChrome} onpointerdown={onViewerPointerDown} onfocusin={wakeChrome} use:focus use:modalLayer={{ onclose: onEscape, opener }} in:fadeIn|global out:fadeOut|global>
+		{#if editing}
+			<ImageAnnotator src={img.src} mimeType={img.mimeType} oncancel={endEdit} ondone={endEdit} />
+		{:else}
 		<div
 			class="stage"
 			class:pan={scale > 1}
@@ -848,6 +874,9 @@
 			<button class="ctl zstep tap" onclick={() => zoomTo(scale / STEP)} disabled={scale <= MIN} aria-label={t("축소")} title={t("축소") + " (-)"}>−</button>
 			<button class="ctl tap pct mono" class:at-fit={scale <= MIN} onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
 			<button class="ctl zstep tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
+			{#if img.onEdit && !isVideo}
+				<button class="ctl tap" bind:this={editButton} onclick={() => beginEdit()} aria-label={t("이미지 편집")} title={t("이미지 편집")}><Icon name="pencil" /></button>
+			{/if}
 			{#if !isVideo || supportsFileClipboard()}
 				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={(isVideo ? t("파일 복사") : t("이미지 복사")) + " (Ctrl+C)"}>
 					<Icon name="copy" />
@@ -876,6 +905,7 @@
 		{#if many}
 			<button class="nav prev" onclick={() => step(-1)} aria-label={(isVideo || mixed ? t("이전 미디어") : t("이전 이미지"))} title={t("이전") + " (←)"}><Icon name="chevron-down" /></button>
 			<button class="nav next" onclick={() => step(1)} aria-label={(isVideo || mixed ? t("다음 미디어") : t("다음 이미지"))} title={t("다음") + " (→)"}><Icon name="chevron-down" /></button>
+		{/if}
 		{/if}
 	</div>
 {/if}

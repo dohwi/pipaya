@@ -3,17 +3,26 @@
 	import { chipIn, chipOut, reflow } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
 	import type { Attachment } from "../../lib/images";
+	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
 	import ComposerStrip from "./ComposerStrip.svelte";
 	import RemoveBadge from "./RemoveBadge.svelte";
 
 	/** Images attached to the message being written: a tap opens them full-size, the x removes one. */
-	let { attachments, onremove }: { attachments: Attachment[]; onremove: (id: string) => void } = $props();
+	let { attachments, onremove, editImage }: {
+		attachments: Attachment[];
+		onremove: (id: string) => void;
+		editImage: (id: string) => NonNullable<ViewerImage["onEdit"]>;
+	} = $props();
 
-	const open = (id: string) =>
+	function open(id: string) {
 		app.openImage(
-			attachments.map((m) => ({ src: m.preview, mimeType: m.mimeType })),
+			attachments.map(({ id, preview, mimeType }) => ({
+				src: preview, mimeType,
+				onEdit: editImage(id),
+			})),
 			attachments.findIndex((m) => m.id === id),
 		);
+	}
 </script>
 
 <ComposerStrip>

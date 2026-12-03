@@ -9,6 +9,7 @@
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import { tick, untrack } from "svelte";
+	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
 	import { peerMentions } from "../../lib/peers";
 	import { abortable } from "../../lib/abortable";
 	import { DebouncedList } from "../../lib/debounced-list.svelte";
@@ -118,6 +119,7 @@
 
 	// Each conversation has its own input: stash the one being left, restore the one being entered.
 	let draftKey: string | null | undefined;
+	let draftScope: object | null = null;
 	/** Saving to storage waits for a pause in typing; leaving the session, the page or the component saves at once. */
 	const SAVE_DELAY_MS = 300;
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -187,6 +189,7 @@
 		untrack(() => {
 			stash();
 			draftKey = id;
+			draftScope = {};
 			const kept = drafts.get(id ?? "");
 			const d = kept ?? loadDraft(id ?? "");
 			text = d?.text ?? "";
@@ -217,6 +220,7 @@
 		if (pane.focused && !isTouch()) queueMicrotask(() => { if (shouldTakeFocus(document.activeElement)) editor?.focus(); });
 		return () => {
 			cancelled = true;
+			draftScope = null;
 			untrack(stash);
 			clearLiveDraft(id ?? "", domId);
 			unclaim();
@@ -920,6 +924,18 @@
 		});
 	}
 
+	function editImage(id: string): NonNullable<ViewerImage["onEdit"]> {
+		const scope = draftScope;
+		return (source, image) => {
+			// Never update a different draft or an attachment already being sent from this one.
+			if (!scope || scope !== draftScope || pane.id !== draftKey || paneSending) return false;
+			if (!attached.replaceImage(id, source, image)) return false;
+			// Even an edit with the same byte count is no longer a retry of the old payload.
+			retryKey = null;
+			return true;
+		};
+	}
+
 	function removeAttachment(id: string) {
 		const gone = attached.removeImage(id);
 		if (gone !== null) {
@@ -1130,7 +1146,7 @@
 			<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
 		{/if}
 		{#if attached.images.length}
-			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} />
+			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
 		{/if}
 		{#if attached.files.length}
 			<FileStrip files={attached.files} onremove={(id) => attached.removeFile(id)} />

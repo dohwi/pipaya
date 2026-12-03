@@ -363,6 +363,166 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
             expect(composer()).to_have_attribute("data-value", "")
 
+        def b4_annotate_attachment():
+            # Generate a large transparent PNG with the browser (no fixture dependency) and a 1px image.
+            def png(w, h):
+                return base64.b64decode(page.evaluate("""([w,h]) => {
+                    const c = Object.assign(document.createElement('canvas'), {width:w, height:h});
+                    if (w > 1) {
+                        // An opaque noisy center makes the PNG exceed the photo-compression threshold.
+                        const ctx = c.getContext('2d'), patch = ctx.createImageData(w - 40, h - 40);
+                        let rng = 17;
+                        for (let i = 0; i < patch.data.length; i++) {
+                            rng = Math.imul(rng, 1664525) + 1013904223;
+                            patch.data[i] = i % 4 === 3 ? 255 : (rng >>> 24);
+                        }
+                        ctx.putImageData(patch, 20, 20);
+                    }
+                    return c.toDataURL().split(',')[1];
+                }""", [w, h]))
+
+            def upload(images):
+                page.locator('input[type="file"]').set_input_files([
+                    {"name": name, "mimeType": "image/png", "buffer": data} for name, data in images
+                ])
+                for name, _ in images:
+                    expect(thumb(name)).to_be_visible()
+
+            def thumb(name):
+                return page.get_by_role("button", name=f"{name} 크게 보기")
+
+            def src(name):
+                return thumb(name).locator("img").get_attribute("src")
+
+            view = page.get_by_role("dialog", name="이미지 보기")
+            editor = page.get_by_role("dialog", name="이미지 편집")
+            canvas = editor.locator("canvas")
+            done = editor.get_by_role("button", name="완료")
+
+            def edit(name=None):
+                if name:
+                    thumb(name).click()
+                view.get_by_role("button", name="이미지 편집").click()
+                expect(canvas).to_be_visible()
+                expect(done).to_be_enabled()
+
+            def pos(x, y):
+                rect = canvas.bounding_box()
+                return rect["x"] + x * rect["width"], rect["y"] + y * rect["height"]
+
+            def stroke(x1, y1, x2, y2):
+                page.mouse.move(*pos(x1, y1))
+                page.mouse.down()
+                page.mouse.move(*pos(x2, y2), steps=4)
+                page.mouse.up()
+
+            def pixel(x, y):
+                return canvas.evaluate("""(c,[x,y]) => [...c.getContext('2d').getImageData(
+                    Math.floor(x*c.width), Math.floor(y*c.height), 1, 1).data]""", [x, y])
+
+            small, large = png(1, 1), png(2000, 600)
+            assert len(large) > 600_000
+            upload([("one.png", small), ("two.png", large), ("three.png", small)])
+            first, middle, last = (src(name) for name in ("one.png", "two.png", "three.png"))
+            assert middle.startswith("data:image/png;")
+            edit("two.png")
+            expect(canvas).to_have_js_property("width", 1568)
+            expect(canvas).to_have_js_property("height", 470)
+            done.click()
+            expect(view).to_be_visible()
+            assert src("two.png") == middle
+            edit()
+            stroke(.22, .2, .64, .7)
+            assert pixel(.4, .2) == [235, 38, 60, 255], "box should be in image coordinates"
+            page.keyboard.press("Control+z")
+            assert pixel(.4, .2) != [235, 38, 60, 255]
+            page.keyboard.press("Control+Shift+z")
+            assert pixel(.4, .2) == [235, 38, 60, 255]
+            page.keyboard.press("ArrowRight")
+            expect(editor).to_be_visible()
+            done.click()
+            expect(view.locator("img")).not_to_have_attribute("src", middle)
+            edited = view.locator("img").get_attribute("src")
+            assert src("two.png") == edited and src("one.png") == first and src("three.png") == last
+
+            edit()
+            assert pixel(.4, .2) == [235, 38, 60, 255] and pixel(0, 0)[3] == 0
+            editor.get_by_role("button", name="화살표").click()
+            editor.get_by_role("button", name="파랑").click()
+            stroke(.25, .82, .48, .82)
+            assert pixel(.35, .82) == [36, 104, 242, 255]
+            editor.get_by_role("button", name="텍스트", exact=True).click()
+            page.mouse.click(*pos(.15, .3))
+            field = editor.get_by_role("textbox", name="이미지에 넣을 텍스트")
+            expect(field).to_be_focused()
+            field.fill("   ")
+            field.press("Enter")
+            expect(editor.get_by_role("button", name="추가")).to_be_disabled()
+            field.fill("한글")
+            field.dispatch_event("compositionstart")
+            field.dispatch_event("keydown", {"key": "Enter", "code": "Enter", "isComposing": True, "bubbles": True})
+            expect(field).to_have_value("한글")
+            expect(field).to_be_focused()
+            expect(done).to_be_disabled()
+            field.dispatch_event("compositionend")
+            field.press("Enter")
+            expect(field).to_have_value("")
+            done.click()
+            cumulative = view.locator("img").get_attribute("src")
+            assert cumulative not in (edited, middle)
+            page.keyboard.press("Escape")
+            page.reload()
+            expect(thumb("two.png").locator("img")).to_have_attribute("src", cumulative)
+            edit("two.png")
+            assert pixel(.4, .2) == [235, 38, 60, 255] and pixel(.35, .82) == [36, 104, 242, 255] and pixel(0, 0)[3] == 0
+            stroke(.1, .6, .2, .9)
+            page.keyboard.press("Escape")
+            expect(view.locator("img")).to_have_attribute("src", cumulative)
+            page.keyboard.press("Escape")
+
+            edit("one.png")
+            expect(canvas).to_have_js_property("width", 1)
+            editor.get_by_role("button", name="펜").click()
+            # Use real touch input on the 1px attachment (scaled up on screen).
+            cdp = ctx.new_cdp_session(page)
+            x, y = pos(.5, .5)
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            cdp.detach()
+            expect(editor.get_by_role("button", name="실행 취소")).to_be_enabled()
+            done.click()
+            expect(view.locator("img")).not_to_have_attribute("src", first)
+            page.keyboard.press("Escape")
+            first = src("one.png")
+
+            edit("three.png")
+            editor.get_by_role("button", name="펜").click()
+            page.mouse.click(*pos(.5, .5))
+            # Dispatch directly to model another action removing the attachment while the overlay owns focus.
+            page.get_by_role("button", name="three.png 제거").dispatch_event("click")
+            done.click()
+            expect(view.get_by_role("status")).to_contain_text("편집 내용을 적용하지 못했습니다")
+            expect(thumb("three.png")).to_have_count(0)
+            page.keyboard.press("Escape")
+
+            edit("two.png")
+            stroke(.1, .6, .2, .9)
+            send = page.get_by_role("button", name="보내기", exact=True)
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")) as sent:
+                send.dispatch_event("click")
+            assert sent.value.post_data_json["images"] == [
+                {"type": "image", "mimeType": "image/png", "data": url.split(",", 1)[1]} for url in (first, cumulative)
+            ]
+            done.click()
+            expect(view.get_by_role("status")).to_contain_text("편집 내용을 적용하지 못했습니다")
+            expect(thumb("two.png")).to_have_count(0)
+            page.keyboard.press("Escape")
+            sent_images = page.locator('[data-part="message.user"]').last.get_by_role("button", name="이미지 크게 보기")
+            sent_images.nth(1).click()
+            expect(view.get_by_role("button", name="이미지 편집")).to_have_count(0)
+            expect(view.locator("img")).to_have_attribute("src", cumulative)
+            page.keyboard.press("Escape")
+
         def c_stream_auth():
             events = [u for u in requests if re.search(r"/events(\?|$)", u)]
             assert events, "the page never opened /events"
@@ -443,6 +603,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)
             step("b3. attached picture and file survive a reload", b3_attachments_survive_reload)
+            step("b4. annotate, restore and send a draft image", b4_annotate_attachment)
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
             step("e. phone settings: list -> section -> back", e_phone_settings)
