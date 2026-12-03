@@ -269,22 +269,19 @@ describe("agent CLI sessions", () => {
 		expect((await transcript(id)).map((m) => m.role)).toEqual(["user", "assistant"]);
 	});
 
-	test("moving a session to another profile ends the old CLI and starts the new one", async () => {
+	test("a session that has talked keeps its profile: another one is a handoff, and the CLI goes on", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "pid" });
 		await untilIdle(id);
 		const first = Number((await transcript(id)).at(-1).content[0].text);
-		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-codex", model: "codex1" })).status).toBe(200);
+		const refused = await api("PATCH", `/sessions/${id}`, { provider: "acp-codex", model: "codex1" });
+		expect(refused.status).toBe(400);
+		expect(refused.json.error.code).toBe("agent_locked");
 		await api("POST", `/sessions/${id}/messages`, { text: "pid" });
 		await untilIdle(id);
 		const last = (await transcript(id)).at(-1);
-		expect(last).toMatchObject({ provider: "acp-codex", model: "codex1" });
-		expect(Number(last.content[0].text)).not.toBe(first);
-		let alive = true;
-		for (let i = 0; i < 150 && alive; i++) {
-			try { process.kill(first, 0); await Bun.sleep(20); } catch { alive = false; }
-		}
-		expect(alive).toBe(false);
+		expect(last).toMatchObject({ provider: "acp-claude", model: "claude1" });
+		expect(Number(last.content[0].text)).toBe(first);
 	});
 
 	test("a switched-off profile cannot run", async () => {

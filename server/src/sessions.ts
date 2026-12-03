@@ -52,6 +52,8 @@ import { runPromptTemplate } from "./templates.ts";
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { isAcpProvider } from "./acp/profiles.ts";
+import { agentLocked, sameAgentFamily } from "./agent-family.ts";
+import { HANDOFF_MAX_CHARS, handoffNote, HandoffNotes, handoffTranscript, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
 import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
@@ -121,6 +123,8 @@ export class SessionManager {
 	private guidedMcpServers = new Map<string, Set<string>>();
 	/** Per-session background bash jobs; cleaned up on session delete and server shutdown. */
 	private bgBash = new BackgroundBashManager();
+	/** What a session handed off from another agent tells that agent with its first prompt. */
+	private handoffNotes: HandoffNotes;
 
 	setGroupSource(fn: () => GroupRef[]): void {
 		this.groupSource = fn;
@@ -164,6 +168,7 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
+		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
 			store,
 			registry,
@@ -946,6 +951,8 @@ export class SessionManager {
 			if (patch.serviceTier === undefined && (model !== current.model || provider !== current.provider)) clean.serviceTier = this.startingTier(provider, model);
 			if (!this.registry.models.getModel(provider, model)) throw badRequest(`unknown model ${provider}/${model}${this.availableModelsHint()}`);
 			this.assertChatModel(provider, model);
+			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
+			if (this.store.nextSeq(id) > 0 && !sameAgentFamily(current, { provider, model })) throw agentLocked(current, { provider, model });
 		}
 		if (patch.tools !== undefined || patch.systemPrompt !== undefined) {
 			// The prompt and tool declarations are baked into the transcript head; changing them
@@ -1080,6 +1087,7 @@ export class SessionManager {
 		this.bgBash.stopSession(id, { permanent: true });
 		this.dispose(id);
 		this.clearSessionMemory(id, true);
+		this.handoffNotes.clear(id);
 		const spillDir = this.spillDir(id);
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
@@ -1115,6 +1123,41 @@ export class SessionManager {
 		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: atSeq ?? null, messages: copied });
 		this.ext?.notify("session_fork", { sessionId: copy.id, from: id }, copy.id);
 		return this.get(copy.id);
+	}
+
+	/**
+	 * Continue the conversation in another agent family (an API model ↔ an agent CLI profile, or another profile): a new
+	 * session in the same place, whose first message carries a summary of this one (or, without a system model, the end
+	 * of its transcript). The source stays as it is.
+	 */
+	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel }): Promise<SessionRecord> {
+		const src = this.get(id);
+		if (this.rewinding.has(id)) throw conflict("cannot hand off while the session is rewinding");
+		if (this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
+		const { provider, model } = await this.resolveModel(target.provider, target.model);
+		this.assertChatModel(provider, model);
+		if (sameAgentFamily(src, { provider, model })) throw badRequest("the target model runs on the same agent; switch the session's model instead");
+		if (this.store.nextSeq(id) === 0) throw badRequest("the session has no messages yet; switch its model instead");
+		const note = await this.handoffNoteFor(src);
+		if (this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
+		const copy = await this.create(
+			{ title: src.title, cwd: src.cwd, provider, model, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}) },
+			src.id,
+		);
+		this.handoffNotes.set(copy.id, note);
+		if (src.activeDir) this.store.setActiveDir(copy.id, src.activeDir); // the work goes on in the worktree it moved to
+		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: null, messages: 0 });
+		this.ext?.notify("session_fork", { sessionId: copy.id, from: id }, copy.id);
+		return this.get(copy.id);
+	}
+
+	private async handoffNoteFor(src: SessionRecord): Promise<string> {
+		const { summary, messages } = this.store.projection(src.id);
+		const earlier = summary ? `Summary of the earlier conversation:\n${summary}\n\n` : "";
+		const system = this.systemModel?.resolve() ? this.systemModel : undefined;
+		const summarized = await summarizeForHandoff(system && ((s, u, max) => system.complete(s, u, max)), earlier + handoffTranscript(messages, 4 * HANDOFF_MAX_CHARS));
+		if (summarized) return handoffNote(src, summarized, true);
+		return handoffNote(src, (earlier + handoffTranscript(messages, HANDOFF_MAX_CHARS - earlier.length)).slice(-HANDOFF_MAX_CHARS), false);
 	}
 
 	/** List turns in `id` that have recorded workspace file checkpoints. */
@@ -1437,8 +1480,10 @@ export class SessionManager {
 			if (mode === "steer") {
 				input.onAccepted?.();
 				live.agent.steer(message);
-				this.bus.publish(id, "message_queued", { mode, text: input.text });
-				return { accepted: mode };
+				// an agent CLI takes nothing mid-turn: the steer waits for the turn to end, and is reported as what it is
+				const queuedAs = live.acp ? "follow_up" : mode;
+				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
+				return { accepted: queuedAs };
 			}
 			if (live.deferred?.length) {
 				live.deferred.push({
@@ -1468,6 +1513,9 @@ export class SessionManager {
 		if (recallCandidate && input.clientRequestId) {
 			this.recallRequestKey.set(recallCandidate, `${id}\0${input.clientRequestId}`);
 		}
+		// A session handed off from another agent tells it, with its first prompt, where the work stands (once).
+		const handedOver = this.handoffNotes.take(id);
+		if (handedOver) content.unshift({ type: "text", text: `${HINT_OPEN}${handedOver}</pipaya-hint>` });
 		input.onAccepted?.();
 		this.run(id, live, "prompt", origin, async () => {
 			await this.autoCompact(id);
@@ -1552,6 +1600,8 @@ export class SessionManager {
 			return true;
 		};
 		if (deferred) return mode === "follow_up" && held();
+		// an agent CLI keeps steers in its follow-up queue
+		if (live.acp && mode === "steer") mode = "follow_up";
 		const items = agentQueue(live, mode);
 		if (!items) return deferred === undefined && mode === "follow_up" && held();
 		const i = items.findIndex((m) => queuedText(m) === text);
