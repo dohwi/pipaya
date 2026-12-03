@@ -1,9 +1,14 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isLoopback } from "../auth-throttle.ts";
 import type { AcpMcpServer } from "./agent.ts";
 
-export type AcpBridgeEntry = Extract<AcpMcpServer, { type: "http" }>;
+export type AcpBridgeEntry = Extract<AcpMcpServer, { command: string }>;
 
+export const ACP_BRIDGE_PROXY_FLAG = "--acp-bridge-proxy";
 export const ACP_BRIDGE_PATH = "/mcp/session/:id";
 
 /** Use the actual bound port, including when listen({ port: 0 }) chose it. Never use request Host headers. */
@@ -14,32 +19,94 @@ export function acpBridgeBaseUrl(address: AddressInfo | string | null, host: str
 	return `http://${local.includes(":") && !local.startsWith("[") ? `[${local}]` : local}:${bound?.port ?? port}`;
 }
 
+/** Compare the socket peer (not a forwarded header) with the concrete listening address. */
+export function isAcpBridgePeer(remote: string | undefined, address: AddressInfo | string | null): boolean {
+	if (!remote) return false;
+	if (isLoopback(remote)) return true;
+	if (!address || typeof address === "string" || address.address === "::" || address.address === "0.0.0.0") return false;
+	return remote.replace(/^::ffff:/i, "") === address.address.replace(/^::ffff:/i, "");
+}
+
+export const ACP_BRIDGE_CALL_LIMIT = 8;
+export interface AcpBridgeLease {
+	signal: AbortSignal;
+	reserve(count: number): boolean;
+	release(count: number): void;
+}
+
 /** A capability belongs to one instance of a live ACP session, not to its persisted transcript or CLI session id. */
 export class AcpBridge {
-	private readonly live = new Map<string, { bearer: Buffer; lifecycle: AbortController }>();
+	private readonly live = new Map<string, { expected: Buffer; lease: AcpBridgeLease; revoke: () => void }>();
+	private leaseDir?: string;
 
-	constructor(private readonly baseUrl: () => string) {}
+	constructor(private readonly baseUrl: () => string, private readonly leaseRoot: string) {}
 
-	open(id: string): { entry: AcpBridgeEntry; revoke: () => void } {
+	private directory(): string {
+		if (this.leaseDir) return this.leaseDir;
+		mkdirSync(this.leaseRoot, { recursive: true, mode: 0o700 });
+		const dir = lstatSync(this.leaseRoot);
+		if (!dir.isDirectory() || (process.getuid && dir.uid !== process.getuid())) throw new Error("invalid ACP bridge lease directory");
+		if (process.platform !== "win32" && (dir.mode & 0o777) !== 0o700) chmodSync(this.leaseRoot, 0o700);
+		// A crashed process's files cannot authorize again. Don't disturb another running instance.
+		for (const child of readdirSync(this.leaseRoot)) {
+			const owner = /^run-([1-9][0-9]*)-[a-zA-Z0-9]+$/.exec(child);
+			if (!owner) continue;
+			try { process.kill(Number(owner[1]), 0); }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+					try { rmSync(join(this.leaseRoot, child), { recursive: true, force: true }); } catch { /* best-effort crash cleanup */ }
+				}
+			}
+		}
+		return this.leaseDir = mkdtempSync(join(this.leaseRoot, `run-${process.pid}-`));
+	}
+
+	close(): void {
+		for (const live of this.live.values()) live.revoke();
+		if (!this.leaseDir) return;
+		try { rmSync(this.leaseDir, { recursive: true, force: true }); } catch { /* no live credentials remain */ }
+		this.leaseDir = undefined;
+	}
+
+	open(id: string): { entry: AcpBridgeEntry; bearer: string; revoke: () => void } {
 		const url = new URL(ACP_BRIDGE_PATH.replace(":id", encodeURIComponent(id)), this.baseUrl()).href;
-		const value = `Bearer ${randomBytes(32).toString("base64url")}`;
-		const lease = { bearer: Buffer.from(value), lifecycle: new AbortController() };
-		this.live.get(id)?.lifecycle.abort();
-		this.live.set(id, lease);
-		return {
-			entry: { type: "http", name: "pipaya", url, headers: [{ name: "Authorization", value }] },
-			revoke: () => {
-				if (this.live.get(id) === lease) this.live.delete(id);
-				lease.lifecycle.abort();
+		const bearer = randomBytes(32).toString("base64url");
+		const authorization = `Bearer ${bearer}`;
+		const path = join(this.directory(), randomUUID()); // The path is not a credential and may appear in adapter argv.
+		writeFileSync(path, JSON.stringify({ url, authorization }), { mode: 0o600, flag: "wx" });
+		const lifecycle = new AbortController();
+		let inFlight = 0;
+		const lease: AcpBridgeLease = {
+			signal: lifecycle.signal,
+			reserve(count) {
+				if (inFlight + count > ACP_BRIDGE_CALL_LIMIT || lifecycle.signal.aborted) return false;
+				inFlight += count;
+				return true;
 			},
+			release(count) { inFlight -= count; },
+		};
+		this.live.get(id)?.revoke();
+		const revoke = () => {
+			if (this.live.get(id)?.lease === lease) this.live.delete(id);
+			lifecycle.abort();
+			try { rmSync(path, { force: true }); } catch { /* HTTP access is already revoked; do not block session teardown */ }
+		};
+		this.live.set(id, { expected: Buffer.from(authorization), lease, revoke });
+		const script = fileURLToPath(new URL("./bridge-proxy.ts", import.meta.url));
+		const args = script.includes("$bunfs") || script.includes("~BUN")
+			? [ACP_BRIDGE_PROXY_FLAG, path]
+			: ["--no-env-file", script, path];
+		return {
+			entry: { name: "pipaya", command: process.execPath, args, env: [] },
+			bearer, revoke,
 		};
 	}
 
-	authorize(id: string, authorization: string | undefined): AbortSignal | undefined {
-		const lease = this.live.get(id);
-		if (!lease || !authorization) return undefined;
+	authorize(id: string, authorization: string | undefined): AcpBridgeLease | undefined {
+		const live = this.live.get(id);
+		if (!live || !authorization) return undefined;
 		const given = Buffer.from(authorization);
-		return lease.bearer.length === given.length && timingSafeEqual(lease.bearer, given) ? lease.lifecycle.signal : undefined;
+		return live.expected.length === given.length && timingSafeEqual(live.expected, given) ? live.lease : undefined;
 	}
 }
 

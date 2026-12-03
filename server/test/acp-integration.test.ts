@@ -2,10 +2,10 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AcpBridge, acpBridgeBaseUrl } from "../src/acp/bridge.ts";
+import { AcpBridge, acpBridgeBaseUrl, isAcpBridgePeer } from "../src/acp/bridge.ts";
 import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 import { redactSecrets } from "../src/acp/rpc.ts";
 import { uniqueLabels } from "../src/acp/runtime.ts";
@@ -196,18 +196,24 @@ describe("agent CLI sessions", () => {
 			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
 			const lease = opened.mock.results[0]?.value as ReturnType<AcpBridge["open"]> | undefined;
 			if (!lease) throw new Error("the ACP session did not open a bridge lease");
-			const { entry } = lease;
-			const authorization = entry.headers[0]!.value;
+			const { entry, bearer } = lease;
+			const path = entry.args.at(-1)!;
+			const { url, authorization } = JSON.parse(readFileSync(path, "utf8")) as { url: string; authorization: string };
+			expect((statSync(path).mode & 0o777) === 0o600 || process.platform === "win32").toBe(true);
+			expect(entry.env).toEqual([]);
+			expect(JSON.stringify(entry).includes(bearer)).toBe(false);
 			const rpc = (method: string, params?: object) => JSON.stringify({ jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) });
 			const headers = { accept: "application/json, text/event-stream", "content-type": "application/json" };
-			const post = (method: string, params?: object) => fetch(entry.url, { method: "POST", headers: { ...headers, authorization }, body: rpc(method, params) });
-			for (const [url, auth] of [[entry.url, ""], [entry.url, "Bearer test-token"], [entry.url, `Bearer ${"x".repeat(43)}`], [new URL("/mcp/session/another", entry.url).href, authorization]] as const) {
-				expect((await fetch(url, { method: "POST", headers: { ...headers, ...(auth ? { authorization: auth } : {}) }, body: rpc("tools/list") })).status).toBe(401);
+			const post = (method: string, params?: object) => fetch(url, { method: "POST", headers: { ...headers, authorization }, body: rpc(method, params) });
+			const remote = await app.server.inject({ method: "GET", url: new URL(url).pathname, remoteAddress: "192.0.2.19", headers: { authorization, "x-forwarded-for": "127.0.0.1" } });
+			expect(remote.statusCode).toBe(403);
+			for (const [target, auth] of [[url, ""], [url, "Bearer test-token"], [url, `Bearer ${"x".repeat(43)}`], [new URL("/mcp/session/another", url).href, authorization]] as const) {
+				expect((await fetch(target, { method: "POST", headers: { ...headers, ...(auth ? { authorization: auth } : {}) }, body: rpc("tools/list") })).status).toBe(401);
 			}
-			expect((await fetch(entry.url, { headers: { authorization, origin: "https://example.test" } })).status).toBe(403);
-			expect((await fetch(entry.url, { headers: { authorization, [EXTENSION_CALLER_HEADER]: "test-extension" } })).status).toBe(403);
-			for (const method of ["GET", "DELETE"]) expect((await fetch(entry.url, { method, headers: { authorization } })).status).toBe(405);
-			await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: { authorization } } }));
+			expect((await fetch(url, { headers: { authorization, origin: "https://example.test" } })).status).toBe(403);
+			expect((await fetch(url, { headers: { authorization, [EXTENSION_CALLER_HEADER]: "test-extension" } })).status).toBe(403);
+			for (const method of ["GET", "DELETE"]) expect((await fetch(url, { method, headers: { authorization } })).status).toBe(405);
+			await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization } } }));
 			const tools = (await client.listTools()).tools;
 			expect(tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "peer", "schedule"]);
 			expect(tools.find(({ name }) => name === "goal")?.inputSchema).toMatchObject({ type: "object", required: ["action"] });
@@ -218,9 +224,25 @@ describe("agent CLI sessions", () => {
 			expect((await api("PUT", "/image-model", { model: null })).status).toBe(200);
 			const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
 			expect((await call("goal", { action: "get" })).isError).toBe(true); // no active turn
-			await api("POST", `/sessions/${id}/messages`, { text: "echo pipaya credential" });
-			await untilIdle(id);
+			const deltas: string[] = [];
+			const off = app.bus.subscribe(({ type, data }) => {
+				const event = (data as { event?: { type: string; delta: string } }).event;
+				if (type === "message_update" && event?.type === "text_delta") deltas.push(event.delta);
+			}, id);
+			try {
+				await api("POST", `/sessions/${id}/messages`, { text: "echo pipaya credential" });
+				await untilIdle(id);
+			} finally { off(); }
+			expect(deltas.join("") === "Bearer [redacted]").toBe(true);
 			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
+			await api("POST", `/sessions/${id}/messages`, { text: "echo pipaya tool credential" });
+			await untilIdle(id);
+			const messages = await transcript(id);
+			expect(JSON.stringify(messages).includes(bearer)).toBe(false);
+			expect(messages.find((m) => m.stopReason === "toolUse")?.content).toMatchObject([
+				{ arguments: { title: "Bearer [redacted]" } }, { arguments: { nested: ["Bearer [redacted]"], "Bearer [redacted]": true } },
+			]);
+			expect(messages.find((m) => m.role === "toolResult")?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
 			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
 			expect((await call("goal", { action: "get" })).content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
 			expect((await call("goal", { action: "create", objective: "test", tokenBudget: 0 })).isError).toBe(true);
@@ -230,13 +252,20 @@ describe("agent CLI sessions", () => {
 			expect((await api("PUT", "/configuration/tools", { disabled: ["peer"] })).status).toBe(200);
 			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "schedule"]);
 			expect((await call("peer", { action: "list" })).isError).toBe(true);
-			const waiting = call("ask_user", { question: "Should this tool survive closing the session?", allowFreeText: false });
+			const frame = (id: number, name: string, args: object) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+			const sendFrames = (frames: unknown) => fetch(url, { method: "POST", headers: { ...headers, authorization }, body: JSON.stringify(frames) });
+			const question = { question: "Should this tool survive closing the session?", allowFreeText: false };
+			const batch = Array.from({ length: 8 }, (_, i) => frame(i + 1, "ask_user", question));
+			expect((await sendFrames([...batch, frame(9, "ask_user", question)])).status).toBe(429);
+			const waiting = sendFrames(batch).then((response) => response.text());
 			for (let i = 0; i < 100 && !(await api("GET", `/questions?sessionId=${id}`)).json.questions.length; i++) await Bun.sleep(10);
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toHaveLength(1);
+			expect((await sendFrames(frame(9, "goal", { action: "get" }))).status).toBe(429);
 			expect((await api("PATCH", `/sessions/${id}`, { closed: true })).status).toBe(200);
-			expect((await waiting).isError).toBe(true);
+			expect((await waiting).match(/"isError":true/g)).toHaveLength(8);
 			await untilIdle(id);
 			expect((await post("tools/list")).status).toBe(401);
+			expect(existsSync(path)).toBe(false);
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toHaveLength(0);
 		} finally {
 			await client.close();
@@ -498,15 +527,29 @@ describe("helpers", () => {
 test("replacing a bridge lease revokes only the old instance, using the local bound address", () => {
 	const base = acpBridgeBaseUrl({ address: "::", family: "IPv6", port: 1234 }, "0.0.0.0", 0);
 	expect(base).toBe("http://[::1]:1234");
-	const bridge = new AcpBridge(() => base);
+	const root = join(dir, "lease-test");
+	const stale = join(root, "run-2147483647-orphan");
+	mkdirSync(stale, { recursive: true });
+	const bridge = new AcpBridge(() => base, root);
 	const old = bridge.open("one");
-	const oldAuth = old.entry.headers[0]?.value;
-	const signal = bridge.authorize("one", oldAuth);
+	const oldAuth = `Bearer ${old.bearer}`;
+	if (process.platform !== "win32") expect(existsSync(stale)).toBe(false);
+	const signal = bridge.authorize("one", oldAuth)?.signal;
 	const next = bridge.open("one");
 	old.revoke();
 	expect(signal?.aborted).toBe(true);
 	expect(bridge.authorize("one", oldAuth)).toBeUndefined();
-	expect(bridge.authorize("one", next.entry.headers[0]?.value)?.aborted).toBe(false);
+	expect(bridge.authorize("one", `Bearer ${next.bearer}`)?.signal.aborted).toBe(false);
 	next.revoke();
-	expect(bridge.authorize("one", next.entry.headers[0]?.value)).toBeUndefined();
+	expect(bridge.authorize("one", `Bearer ${next.bearer}`)).toBeUndefined();
+	bridge.close();
+});
+
+
+test("bridge peer gate matches loopback and concrete binds only", () => {
+	const ipv4 = { address: "192.0.2.9", family: "IPv4", port: 1234 };
+	const wildcard = { address: "::", family: "IPv6", port: 1234 };
+	for (const peer of ["127.2.3.4", "::1", "::ffff:127.0.0.1"]) expect(isAcpBridgePeer(peer, wildcard)).toBe(true);
+	for (const peer of ["192.0.2.9", "::ffff:192.0.2.9"]) expect(isAcpBridgePeer(peer, ipv4)).toBe(true);
+	for (const peer of ["192.0.2.10", "192.0.2.9", "::", undefined]) expect(isAcpBridgePeer(peer, wildcard)).toBe(false);
 });

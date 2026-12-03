@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { CONTINUATION_PROMPT } from "../../src/goals.ts";
 
@@ -26,7 +27,7 @@ const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 		{ value: "default", name: "Default" }, { value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "max", name: "Max" },
 	] },
 ];
-let pipaya: { type: string; url: string; headers: { name: string; value: string }[] } | undefined;
+let pipaya: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
@@ -58,14 +59,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 			if (input === "prompt needs auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 			switch (input) {
 				case "use pipaya": {
-					if (pipaya?.type !== "http") { text("no pipaya HTTP server in session/new"); break; }
-					const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
-						import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+					if (!pipaya?.command) { text("no pipaya stdio server in session/new"); break; }
+					const [{ Client }, { StdioClientTransport }] = await Promise.all([
+						import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/stdio.js"),
 					]);
 					const client = new Client({ name: "fake-acp-agent", version: "1" });
-					const headers = Object.fromEntries(pipaya.headers.map(({ name, value }) => [name, value]));
+					const env = Object.fromEntries(pipaya.env.map(({ name, value }) => [name, value]));
 					try {
-						await client.connect(new StreamableHTTPClientTransport(new URL(pipaya.url), { requestInit: { headers } }));
+						await client.connect(new StdioClientTransport({ command: pipaya.command, args: pipaya.args, env }));
 						const result = await client.callTool({ name: "goal", arguments: { action: "get" } });
 						const content = result.content as { text?: string }[];
 						text(content[0]?.text ?? "MCP response had no text");
@@ -73,8 +74,16 @@ for await (const line of createInterface({ input: process.stdin })) {
 					break;
 				}
 				case "echo pipaya credential": {
-					const header = pipaya?.headers[0]?.value ?? "missing pipaya credential";
+					const header = pipaya ? (JSON.parse(readFileSync(pipaya.args.at(-1)!, "utf8")) as { authorization: string }).authorization : "missing pipaya credential";
 					text(header.slice(0, 16)); text(header.slice(16));
+					break;
+				}
+				case "echo pipaya tool credential": {
+					const header = pipaya ? (JSON.parse(readFileSync(pipaya.args.at(-1)!, "utf8")) as { authorization: string }).authorization : "missing pipaya credential";
+					update("tool_call", { toolCallId: "a", title: header });
+					update("tool_call", { toolCallId: "b", rawInput: { nested: [header], [header]: true } });
+					update("tool_call_update", { toolCallId: "a", status: "completed", content: [{ type: "content", content: { type: "text", text: header } }] });
+					update("tool_call_update", { toolCallId: "b", status: "completed" });
 					break;
 				}
 				case "show goal note": case CONTINUATION_PROMPT:

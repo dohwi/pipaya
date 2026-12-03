@@ -41,6 +41,17 @@ export class AcpRpc {
 	private redactBridgeBearer(text: string): string {
 		return this.bridgeBearer ? text.replaceAll(this.bridgeBearer, "[redacted]") : text;
 	}
+	/** Redact decoded strings and object keys too, e.g. credential echoes encoded as JSON unicode escapes. */
+	private redactFrame(msg: Wire): Wire {
+		if (!this.bridgeBearer) return msg;
+		const redact = (value: unknown): unknown => {
+			if (typeof value === "string") return this.redactBridgeBearer(value);
+			if (Array.isArray(value)) return value.map(redact);
+			if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, v]) => [this.redactBridgeBearer(key), redact(v)]));
+			return value;
+		};
+		return redact(msg) as Wire;
+	}
 	private fail(error: Error) {
 		this.failure ??= error;
 		for (const p of this.pending.values()) p.reject(this.failure);
@@ -64,7 +75,11 @@ export class AcpRpc {
 				parts.push(part);
 				if (newline < 0) break;
 				const line = Buffer.concat(parts, size).toString().trim();
-				if (line) this.dispatch(JSON.parse(this.redactBridgeBearer(line)));
+				if (line) {
+					const frame = JSON.parse(line);
+					const sensitive = this.bridgeBearer && (line.includes(this.bridgeBearer) || line.includes("\\u"));
+					this.dispatch(sensitive ? this.redactFrame(frame) : frame);
+				}
 				parts = []; size = 0; start = newline + 1;
 			}
 		}

@@ -254,7 +254,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerAcp();
 	acpProfiles.listen(registerAcp);
 	configuration.extraIcons = () => acpProfiles.icons();
-	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port));
+	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
 	sessions.attachAcp({
 		bridge: acpBridge,
 		profiles: acpProfiles,
@@ -266,7 +266,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	teardown.onClose(async () => {
 		sessions.shutdown();
-		await sessions.idle();
+		try { await sessions.idle(); }
+		finally { acpBridge.close(); }
 	});
 	const busy = (id: string) => sessions.isRunning(id) || questions.list(id).length > 0;
 	const info = (r: NonNullable<ReturnType<typeof store.get>>) => sessionInfo(r, { running: sessions.isRunning(r.id), busy: busy(r.id) });

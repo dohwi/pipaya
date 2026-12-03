@@ -2352,7 +2352,7 @@ export class SessionManager {
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			acp = createAcpAgent(this.acp, {
-				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridgeEntry: bridge?.entry,
+				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
 			});
 		} catch (error) {

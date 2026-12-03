@@ -25,12 +25,12 @@ const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
  * session's: switching to another profile is a person's choice (a new model pick), never something pipaya does on its own.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridgeEntry?: AcpBridgeEntry; promptNote?: () => string | null }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: { entry: AcpBridgeEntry; bearer: string }; promptNote?: () => string | null }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
 	const launch = deps.profiles.launch(profileId);
-	const bridge = input.bridgeEntry;
+	const bridge = input.bridge?.entry;
 	const servers = deps.mcpServers();
 	return new AcpAgent({
 		sessionId: input.sessionId,
@@ -41,7 +41,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		messages: input.messages,
 		mcpServers: bridge ? [...servers.filter(({ name }) => name !== bridge.name), bridge] : servers,
 		promptNote: input.promptNote,
-		bridgeBearer: bridge?.headers[0]?.value.slice("Bearer ".length),
+		bridgeBearer: input.bridge?.bearer,
 		...(value ? { modelValue: value } : {}),
 		resumeSessionId: deps.ids.get(input.sessionId, profileId),
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
