@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentFamily, isAcpProvider, isAgentLocked, sameAgentFamily } from "../src/lib/agent-family";
+import { agentFamily, handoffOrSwitch, isAcpProvider, isAgentLocked, isEmptyHandoffSource, sameAgentFamily } from "../src/lib/agent-family";
 
 describe("agent family", () => {
 	test("the server's own name for a model's family wins", () => {
@@ -39,5 +39,39 @@ describe("agent family", () => {
 		expect(isAgentLocked({ code: "invalid_request", message: "agent_locked: no" })).toBe(true);
 		expect(isAgentLocked({ code: "invalid_request", message: "unknown model" })).toBe(false);
 		expect(isAgentLocked(null)).toBe(false);
+	});
+});
+
+describe("continue in another agent", () => {
+	const target = { provider: "acp-x", model: "p1", requestId: "r1" };
+	const fakeApi = (handoff: () => Promise<string>) => {
+		const calls: string[] = [];
+		return {
+			calls,
+			api: {
+				handoffSession: async (id: string, t: object) => { calls.push(`handoff ${id} ${JSON.stringify(t)}`); return handoff(); },
+				patchSession: async (id: string, p: object) => { calls.push(`patch ${id} ${JSON.stringify(p)}`); return "same"; },
+			},
+		};
+	};
+
+	test("a conversation with messages gets a new session", async () => {
+		const { api, calls } = fakeApi(async () => "new");
+		expect(await handoffOrSwitch(api, "s1", target)).toEqual({ kind: "handedOff", session: "new" });
+		expect(calls).toEqual([`handoff s1 ${JSON.stringify(target)}`]);
+	});
+
+	test("an empty one (empty_source) takes the chosen model itself, without the request id", async () => {
+		const { api, calls } = fakeApi(async () => { throw Object.assign(new Error("the session has no messages yet"), { code: "empty_source" }); });
+		expect(await handoffOrSwitch(api, "s1", { ...target, thinkingLevel: "high" })).toEqual({ kind: "switched", session: "same" });
+		expect(calls[1]).toBe(`patch s1 ${JSON.stringify({ provider: "acp-x", model: "p1", thinkingLevel: "high" })}`);
+	});
+
+	test("any other refusal is the caller's to show, and nothing is switched", async () => {
+		const { api, calls } = fakeApi(async () => { throw Object.assign(new Error("working"), { code: "conflict" }); });
+		await expect(handoffOrSwitch(api, "s1", target)).rejects.toThrow("working");
+		expect(calls.length).toBe(1);
+		expect(isEmptyHandoffSource({ code: "invalid_request" })).toBe(false);
+		expect(isEmptyHandoffSource(null)).toBe(false);
 	});
 });

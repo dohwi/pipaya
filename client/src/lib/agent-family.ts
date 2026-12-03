@@ -1,4 +1,4 @@
-import type { ModelInfo } from "./types";
+import type { ModelInfo, ThinkingLevel } from "./types";
 
 /**
  * Which agent keeps a conversation's memory. The server names it on every model (`ModelInfo.agentFamily`): "pi" for
@@ -27,3 +27,30 @@ export const sameAgentFamily = (a: Ref, b: Ref, models: readonly Pick<ModelInfo,
 /** The server refused a model switch because the conversation is bound to its agent (offer a handoff instead). */
 export const isAgentLocked = (e: unknown): boolean =>
 	!!e && typeof e === "object" && ((e as { code?: unknown }).code === "agent_locked" || String((e as { message?: unknown }).message ?? "").startsWith("agent_locked:"));
+
+/**
+ * The server would not hand off a conversation with no messages yet (code `empty_source`): there is nothing to carry
+ * over, and an empty session may switch to any model, so the chosen model is applied to it instead.
+ */
+export const isEmptyHandoffSource = (e: unknown): boolean =>
+	!!e && typeof e === "object" && (e as { code?: unknown }).code === "empty_source";
+
+type Target = { provider: string; model: string; thinkingLevel?: ThinkingLevel; requestId?: string };
+
+/**
+ * "Continue in another agent", as one decision: a conversation with messages gets a new session (`handedOff`); one
+ * the server finds empty (`empty_source`) takes the chosen model itself (`switched`). Any other error is thrown.
+ */
+export async function handoffOrSwitch<S>(
+	api: { handoffSession(id: string, target: Target): Promise<S>; patchSession(id: string, patch: { provider: string; model: string; thinkingLevel?: ThinkingLevel }): Promise<S> },
+	id: string,
+	target: Target,
+): Promise<{ kind: "handedOff" | "switched"; session: S }> {
+	try {
+		return { kind: "handedOff", session: await api.handoffSession(id, target) };
+	} catch (e) {
+		if (!isEmptyHandoffSource(e)) throw e;
+		const { requestId: _drop, ...model } = target;
+		return { kind: "switched", session: await api.patchSession(id, model) };
+	}
+}

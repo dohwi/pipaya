@@ -273,9 +273,13 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		writeFileSync(
 			join(extDir, "index.ts"),
 			`export default (pi: any) => {
-				pi.on("input", async (ev: any) => {
+				pi.on("input", async (ev: any, ctx: any) => {
 					if (typeof ev.text === "string" && ev.text.includes("__SLOW_INPUT__")) {
 						await new Promise((r) => setTimeout(r, 120));
+					}
+					// waits for the session's run to end, however long it takes: busy at start, idle at commit
+					if (typeof ev.text === "string" && ev.text.includes("__UNTIL_IDLE__")) {
+						for (let i = 0; i < 500 && ctx.isRunning(); i++) await new Promise((r) => setTimeout(r, 10));
 					}
 					if (typeof ev.text === "string" && ev.text.includes("__CLOSE_MID_INPUT__")) {
 						await new Promise((r) => setTimeout(r, 40));
@@ -329,10 +333,10 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 
 	test("bug 4b: auto peer delivery starting while busy transitions cleanly to prompt when target goes idle mid-await", async () => {
 		const a = await mk();
-		// Hold A busy for 80ms; auto delivery waits 120ms in preprocess so A is busy at start and idle at commit.
+		// A is busy when the auto delivery starts; its input hook waits for A's run to end, so A is idle at commit.
 		await app.sessions.send(a, { text: "!bash sleep 0.08", mode: "prompt", origin: "user" });
 		expect(app.sessions.isRunning(a)).toBe(true);
-		const res = await app.sessions.send(a, { text: "__SLOW_INPUT__ late-peer-report", mode: "auto", origin: "peer" });
+		const res = await app.sessions.send(a, { text: "__UNTIL_IDLE__ late-peer-report", mode: "auto", origin: "peer" });
 		expect(res.accepted).toBe("prompt");
 		await idle(a);
 		expect(await said(a)).toContain("late-peer-report");

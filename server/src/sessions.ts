@@ -1161,7 +1161,8 @@ export class SessionManager {
 		const { provider, model } = await this.resolveModel(target.provider, target.model);
 		this.assertChatModel(provider, model);
 		if (sameAgentFamily(src, { provider, model })) throw badRequest("the target model runs on the same agent; switch the session's model instead");
-		if (this.store.nextSeq(id) === 0) throw badRequest("the session has no messages yet; switch its model instead");
+		// code empty_source: nothing to carry over, so a client switches the model of this session instead
+		if (this.store.nextSeq(id) === 0) throw new HttpError(400, "empty_source", "the session has no messages yet; switch its model instead");
 		const revision = this.historyRevision(id);
 		const note = await this.handoffNoteFor(src);
 		// The summary took a while: the source must still be there, idle, and say what was summarized.
