@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline";
+import { CONTINUATION_PROMPT } from "../../src/goals.ts";
 
 // `--cli auth login|status`: the Claude adapter's own login, as the real one behaves (a link, then a pasted code).
 if (process.argv.includes("--cli")) {
@@ -76,7 +77,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 					text(header.slice(0, 16)); text(header.slice(16));
 					break;
 				}
-				case "show goal note": text(params.prompt[1]?.text ?? "no goal note"); break;
+				case "show goal note": case CONTINUATION_PROMPT:
+					text(params.prompt.find((part: { text?: string }) => part.text?.startsWith("[Active Session Goal]"))?.text ?? "no goal note");
+					break;
 				case "say hello": text("hel"); text("lo"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;
 				case "use tool": case "interrupt tools":

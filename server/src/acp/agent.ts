@@ -1,5 +1,6 @@
 import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { GOAL_NOTE } from "../session-helpers.ts";
 import { effortFor, readCatalog, type AcpCatalog } from "./catalog.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
@@ -270,7 +271,9 @@ export class AcpAgent {
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc); this.controller!.signal.throwIfAborted();
 			const note = this.opts.promptNote?.();
-			if (note && note !== this.lastPromptNote) prompt.push({ type: "text", text: note });
+			// Automatic continuations must carry the objective even when it has not changed.
+			const goalContinuation = prompt.some((part) => part.type === "text" && part.text === GOAL_NOTE);
+			if (note && (goalContinuation || note !== this.lastPromptNote)) prompt.push({ type: "text", text: note });
 			else if (!note && this.lastPromptNote) prompt.push({ type: "text", text: "The previous session goal is no longer active." });
 			this.lastPromptNote = note;
 			this.accepting = true;

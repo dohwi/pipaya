@@ -11,6 +11,8 @@ import { redactSecrets } from "../src/acp/rpc.ts";
 import { uniqueLabels } from "../src/acp/runtime.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import { CONTINUATION_PROMPT } from "../src/goals.ts";
+import { GOAL_NOTE } from "../src/session-helpers.ts";
 import { echoProviderBody } from "./support/openai-upstream.ts";
 
 /**
@@ -187,7 +189,7 @@ describe("agent CLI sessions", () => {
 		await app.server.listen({ host: "127.0.0.1", port: 0 });
 		const opened = spyOn(AcpBridge.prototype, "open");
 		const client = new Client({ name: "bridge-test", version: "1" });
-		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: "use pipaya" });
 			await untilIdle(id);
@@ -246,16 +248,23 @@ describe("agent CLI sessions", () => {
 		}
 	});
 
-	test("goal context reaches ACP without adding it to the stored user message", async () => {
-		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;
+	test("goal context reaches ACP on user prompts and automatic continuations without being stored as user text", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
 			expect((await api("PUT", `/sessions/${id}/goal`, { objective: "verify the bridge" })).status).toBe(200);
 			await api("POST", `/sessions/${id}/messages`, { text: "show goal note" });
-			await untilIdle(id);
-			const messages = await transcript(id);
+			let messages = await transcript(id);
+			for (let i = 0; i < 100 && messages.length < 4; i++) {
+				await Bun.sleep(20);
+				messages = await transcript(id);
+			}
+			expect(messages.slice(0, 4).map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
 			expect(messages[0].content).toEqual([{ type: "text", text: "show goal note" }]);
-			expect(messages[1].content[0].text).toContain("<goal_objective>verify the bridge</goal_objective>");
-			expect(messages[1].content[0].text).not.toContain("Context compaction runs automatically");
+			expect(messages[2].content).toEqual([{ type: "text", text: CONTINUATION_PROMPT }, { type: "text", text: GOAL_NOTE }]);
+			for (const i of [1, 3]) {
+				expect(messages[i].content[0].text).toContain("<goal_objective>verify the bridge</goal_objective>");
+				expect(messages[i].content[0].text).not.toContain("Context compaction runs automatically");
+			}
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
@@ -303,12 +312,18 @@ describe("agent CLI sessions", () => {
 
 	test("abort stops a hanging agent", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
-		await api("POST", `/sessions/${id}/messages`, { text: "hang" });
-		for (let i = 0; i < 100 && !(await api("GET", `/sessions/${id}/status`)).json.running; i++) await Bun.sleep(10);
-		await Bun.sleep(100);
-		expect((await api("POST", `/sessions/${id}/abort`)).status).toBeLessThan(300);
-		await untilIdle(id);
-		expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		const ready = Promise.withResolvers<void>();
+		const unsubscribe = app.bus.subscribe(({ type, data }) => {
+			if (type === "message_update" && (data as { event?: { delta?: string } }).event?.delta === "waiting") ready.resolve();
+		}, id);
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+			// Wait for the fake CLI to be inside session/prompt, not just for the server's running flag.
+			await ready.promise;
+			expect((await api("POST", `/sessions/${id}/abort`)).status).toBeLessThan(300);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		} finally { unsubscribe(); }
 	});
 
 	test("compaction and scheduled runs are refused", async () => {
