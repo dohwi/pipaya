@@ -5,11 +5,11 @@ import type { ModelInfo } from "./types";
  * every API model (they all read the transcript pipaya stores), "acp:…" per agent CLI profile. Moving a conversation
  * that has messages to another family is a handoff to a new session, never a model switch.
  *
- * An older server names none; then a model of the server's agent CLI provider ("acp", as its `isAcpProvider` checks)
- * is its own family per profile, the part of the model id before "/".
+ * An older server names none; then the same rule as the server's: an agent CLI provider ("acp" from before the split,
+ * "acp-<cli>" now, one per CLI; the names are the server's to know) is its own family per profile, the part of the model id before the first "/" (the CLI's model value
+ * after it may hold "/" too). Profile ids are unique across CLIs, so the provider is not part of the family.
  */
-export const ACP_PROVIDER_ID = "acp";
-export const isAcpProvider = (provider: string | undefined | null): boolean => provider === ACP_PROVIDER_ID;
+export const isAcpProvider = (provider: string | undefined | null): boolean => !!provider && /^acp(-[a-z]+)?$/.test(provider);
 
 type Ref = { provider: string; model: string };
 
@@ -17,7 +17,8 @@ export function agentFamily(ref: Ref, models: readonly Pick<ModelInfo, "provider
 	const known = models.find((m) => m.provider === ref.provider && m.id === ref.model)?.agentFamily;
 	if (known) return known;
 	if (!isAcpProvider(ref.provider)) return "pi";
-	return `acp:${ref.provider}:${ref.model.split("/")[0] ?? ref.model}`;
+	const cut = ref.model.indexOf("/");
+	return `acp:${cut < 0 ? ref.model : ref.model.slice(0, cut)}`;
 }
 
 export const sameAgentFamily = (a: Ref, b: Ref, models: readonly Pick<ModelInfo, "provider" | "id" | "agentFamily">[] = []): boolean =>
