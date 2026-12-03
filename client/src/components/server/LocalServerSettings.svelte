@@ -9,6 +9,7 @@
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
+	import { DEFAULT_LOCAL_PORT } from "../../lib/release-channel";
 
 	/** Desktop app only: let other devices reach the bundled server (this PC only by default). */
 	let available = $state(false);
@@ -70,8 +71,8 @@
 			</SettingRow>
 		</div>
 	{/if}
-	<SettingRow label={t("포트")} for="local-port" hint={t("비워 두면 8788을 쓰고, 사용 중이면 빈 포트를 고릅니다")}>
-		<NumberField id="local-port" width="160px" min={1} max={65535} placeholder="8788" bind:value={port} />
+	<SettingRow label={t("포트")} for="local-port" hint={t("비워 두면 {port}을 쓰고, 사용 중이면 빈 포트를 고릅니다", { port: DEFAULT_LOCAL_PORT })}>
+		<NumberField id="local-port" width="160px" min={1} max={65535} placeholder={String(DEFAULT_LOCAL_PORT)} bind:value={port} />
 	</SettingRow>
 	<div class="actions">
 		<Button size="sm" {busy} disabled={!dirty || badPort} onclick={apply}>{busy ? t("적용 중…") : t("적용")}</Button>
