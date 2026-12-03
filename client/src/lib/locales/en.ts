@@ -1856,7 +1856,7 @@ export const en: Record<string, string> = {
 	"수신 주소": "Listen address",
 	"Tailscale IP를 권장합니다. 0.0.0.0은 같은 네트워크의 모든 기기에 열립니다": "A Tailscale IP is recommended. 0.0.0.0 opens it to every device on the network",
 	"포트": "Port",
-	"비워 두면 8788을 쓰고, 사용 중이면 빈 포트를 고릅니다": "Leave empty to use 8788, or any free port if it is taken",
+	"비워 두면 {port}을 쓰고, 사용 중이면 빈 포트를 고릅니다": "Leave empty to use {port}, or any free port if it is taken",
 	"적용": "Apply",
 	"적용 중…": "Applying…",
 	"적용하면 내장 서버가 다시 시작됩니다. 진행 중인 작업은 중지됩니다": "Applying restarts the built-in server. Running tasks are interrupted",
