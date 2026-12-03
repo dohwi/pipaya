@@ -45,9 +45,6 @@
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
-	const foldSummary = $derived(app.sidebarFoldSummary());
-	const collapseAllHint = $derived(app.prefs.bindings.collapseAllSidebar ? ` (${formatCombo(app.prefs.bindings.collapseAllSidebar)})` : "");
-	const expandAllHint = $derived(app.prefs.bindings.expandAllSidebar ? ` (${formatCombo(app.prefs.bindings.expandAllSidebar)})` : "");
 	/** The drawer's own close button: focus goes back to the header's menu button that opened it */
 	function closeDrawer() {
 		app.sidebar.open = false;
@@ -795,15 +792,6 @@
 		<Wordmark size={16} />
 		<!-- folds the sidebar into the rail; on a phone it closes the drawer instead (it had no visible way out but the scrim) -->
 		<div class="brandactions">
-			{#if foldSummary.hasFoldable}
-				<IconButton
-					icon={foldSummary.anyExpanded ? "chevrons-down-up" : "chevrons-up-down"}
-					label={foldSummary.anyExpanded ? t("모두 접기") : t("모두 펼치기")}
-					title={foldSummary.anyExpanded ? t("모두 접기") + collapseAllHint : t("모두 펼치기") + expandAllHint}
-					class="foldallbtn"
-					onclick={() => (foldSummary.anyExpanded ? app.collapseAllSidebar() : app.expandAllSidebar())}
-				/>
-			{/if}
 			{#if viewport.narrow}
 				<IconButton icon="x" label={t("사이드바 닫기")} title={t("사이드바 닫기") + hint} class="foldbtn" onclick={closeDrawer} />
 			{:else}

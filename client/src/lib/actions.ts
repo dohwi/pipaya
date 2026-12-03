@@ -360,8 +360,11 @@ async function toggleFullscreen() {
   }
 }
 
-/** Fold or unfold the whole sidebar; with the sidebar hidden nothing moves on screen, so say that it happened */
-function foldAllSidebar(collapse: boolean) {
+/**
+ * Fold or unfold the whole sidebar, or one server's card (`serverId`, its header's fold-all button); with the sidebar hidden
+ * nothing moves on screen, so say that it happened
+ */
+export function foldAllSidebar(collapse: boolean, serverId?: string) {
   // focus inside a folder / project body that is about to unmount would fall to <body>: remember the outermost block holding it
   let block: Element | null = null;
   const active = collapse ? document.activeElement : null;
@@ -370,7 +373,7 @@ function foldAllSidebar(collapse: boolean) {
       if (b.querySelector(":scope > .fold")?.contains(active)) block = b;
     }
   }
-  const changed = collapse ? app.collapseAllSidebar() : app.expandAllSidebar();
+  const changed = collapse ? app.collapseAllSidebar(serverId) : app.expandAllSidebar(serverId);
   if (changed && block) {
     const held = block;
     void tick().then(() => {
@@ -379,7 +382,7 @@ function foldAllSidebar(collapse: boolean) {
       const leaving = !at || at === document.body || !at.isConnected || !!held.querySelector(":scope > .fold")?.contains(at);
       if (!leaving) return;
       const head = held.isConnected ? held.querySelector<HTMLElement>(":scope > .proj .projtoggle, :scope > .dir .dirtoggle") : null;
-      const target = head ? (head.matches("button") ? head : (head.querySelector<HTMLElement>("button") ?? head)) : document.querySelector<HTMLElement>("[data-part=sidebar] .foldallbtn");
+      const target = head ? (head.matches("button") ? head : (head.querySelector<HTMLElement>("button") ?? head)) : (held.closest(".srv")?.querySelector<HTMLElement>(".foldall") ?? null);
       target?.focus({ preventScroll: true });
     });
   }
