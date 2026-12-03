@@ -28,6 +28,9 @@ import { AcpProfiles } from "./acp/profiles.ts";
 import { AcpTools } from "./acp/tools.ts";
 import { AcpBridge, acpBridgeBaseUrl } from "./acp/bridge.ts";
 import { registerAcpBridgeRoutes } from "./routes/acp-bridge-routes.ts";
+import { registerAcpTtyRoutes } from "./routes/acp-tty-routes.ts";
+import { AcpTtySessions } from "./acp/tty-sessions.ts";
+import { effortFor } from "./acp/catalog.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
 import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
@@ -137,6 +140,11 @@ export interface BuildOptions {
 	acpBridgeBaseUrl?: string;
 	/** Downloads of the Antigravity CLI (tests stub the release server). */
 	acpFetch?: typeof fetch;
+	/**
+	 * Tests of the ACP runtime (the one CLI subagents use): agent CLI sessions run as chats over ACP, as before the
+	 * terminal sessions. Off in the app, where an agent CLI session runs the CLI's own TUI.
+	 */
+	acpChatSessions?: boolean;
 }
 
 /** The closing text of the latest assistant message: what a person wants to see in a notification. */
@@ -277,9 +285,19 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		onCatalogChange: registerAcp,
 		log: (m) => server.log.warn(m),
 	});
+	const ttys = new AcpTtySessions({
+		db, bus, profiles: acpProfiles, bridge: acpBridge,
+		mcpServers: () => mcp.acpServers(),
+		skills: (cwd, id) => skills.active(cwd, id),
+		home: opts.home,
+		effort: (pid, level) => effortFor(level as Parameters<typeof effortFor>[0], acpProfiles.catalogs.get(pid)?.efforts ?? []),
+		onPrompt: (id, text) => sessions.titleFromTerminal(id, text),
+		log: (m) => server.log.warn(m),
+	});
+	if (!opts.acpChatSessions) sessions.attachTtys(ttys);
 	teardown.onClose(async () => {
 		sessions.shutdown();
-		try { await sessions.idle(); }
+		try { await Promise.all([sessions.idle(), ttys.shutdown()]); }
 		finally { acpBridge.close(); }
 	});
 	const busy = (id: string) => sessions.isRunning(id) || questions.list(id).length > 0;
@@ -660,7 +678,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);
-	registerAcpBridgeRoutes(server, acpBridge, sessions);
+	registerAcpBridgeRoutes(server, acpBridge, sessions, ttys);
 	registerExtensionSettingsRoutes(
 		server,
 		extensionSettings,
@@ -674,6 +692,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
 	await registerWebSocket(server, { bus, sessions, questions }, opts.websocket);
 	registerTerminalRoutes(server, terminals);
+	registerAcpTtyRoutes(server, ttys, store);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).
 	registerRealtimeVoice(server, voice, realtimeTarget, opts.realtimeConnect);
 
