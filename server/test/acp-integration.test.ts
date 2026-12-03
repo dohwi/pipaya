@@ -1,12 +1,19 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AcpBridge, acpBridgeBaseUrl, isAcpBridgePeer } from "../src/acp/bridge.ts";
+import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 import { redactSecrets } from "../src/acp/rpc.ts";
 import { uniqueLabels } from "../src/acp/runtime.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import { CONTINUATION_PROMPT } from "../src/goals.ts";
+import { GOAL_NOTE } from "../src/session-helpers.ts";
+import { echoProviderBody } from "./support/openai-upstream.ts";
 
 /**
  * The whole path of an agent-CLI session through the app: profile → model acp-<agent>/<id> → session → prompt → the fake ACP
@@ -53,7 +60,13 @@ beforeAll(async () => {
 	}
 	copyFileSync(fake, join(bin, "fake.ts"));
 	const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
-	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin] });
+	const extension = join(dir, "bridge-policy.js");
+	writeFileSync(extension, `export default (pi) => {
+		pi.on("tool_call", (e) => e.toolName === "schedule" && e.args.all === true ? { block: true, reason: "blocked by test policy" } : undefined);
+		pi.on("tool_result", (e) => e.toolName === "schedule" ? { content: [{ type: "text", text: "filtered schedule" }] } : undefined);
+	};`);
+	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionPaths: [extension] });
+	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
 });
 
@@ -173,6 +186,151 @@ describe("set up from the apps", () => {
 });
 
 describe("agent CLI sessions", () => {
+	test("session/new exposes only the allowed pipaya tools through a revocable session capability", async () => {
+		const opened = spyOn(AcpBridge.prototype, "open");
+		const client = new Client({ name: "bridge-test", version: "1" });
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "use pipaya" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
+			const lease = opened.mock.results[0]?.value as ReturnType<AcpBridge["open"]> | undefined;
+			if (!lease) throw new Error("the ACP session did not open a bridge lease");
+			const { entry, bearer } = lease;
+			const path = entry.args.at(-1)!;
+			const { url, authorization } = JSON.parse(readFileSync(path, "utf8")) as { url: string; authorization: string };
+			expect((statSync(path).mode & 0o777) === 0o600 || process.platform === "win32").toBe(true);
+			expect(entry.env).toEqual([]);
+			expect(JSON.stringify(entry).includes(bearer)).toBe(false);
+			const rpc = (method: string, params?: object) => JSON.stringify({ jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) });
+			const headers = { accept: "application/json, text/event-stream", "content-type": "application/json" };
+			const post = (method: string, params?: object) => fetch(url, { method: "POST", headers: { ...headers, authorization }, body: rpc(method, params) });
+			const remote = await app.server.inject({ method: "GET", url: new URL(url).pathname, remoteAddress: "192.0.2.19", headers: { authorization, "x-forwarded-for": "127.0.0.1" } });
+			expect(remote.statusCode).toBe(403);
+			for (const [target, auth] of [[url, ""], [url, "Bearer test-token"], [url, `Bearer ${"x".repeat(43)}`], [new URL("/mcp/session/another", url).href, authorization]] as const) {
+				expect((await fetch(target, { method: "POST", headers: { ...headers, ...(auth ? { authorization: auth } : {}) }, body: rpc("tools/list") })).status).toBe(401);
+			}
+			expect((await fetch(url, { headers: { authorization, origin: "https://example.test" } })).status).toBe(403);
+			expect((await fetch(url, { headers: { authorization, [EXTENSION_CALLER_HEADER]: "test-extension" } })).status).toBe(403);
+			for (const method of ["GET", "DELETE"]) expect((await fetch(url, { method, headers: { authorization } })).status).toBe(405);
+			await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization } } }));
+			const tools = (await client.listTools()).tools;
+			expect(tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "peer", "schedule"]);
+			expect(tools.find(({ name }) => name === "goal")?.inputSchema).toMatchObject({ type: "object", required: ["action"] });
+			const image = { id: "image", name: "Image", contextWindow: 65536, maxTokens: 32768, reasoning: false, vision: true, imageGeneration: true };
+			expect((await api("PUT", "/configuration/providers/bridge-test", { ...echoProviderBody("http://127.0.0.1:1/v1"), models: [image] })).status).toBe(200);
+			expect((await api("PUT", "/image-model", { model: { provider: "bridge-test", model: image.id } })).status).toBe(200);
+			expect((await client.listTools()).tools.map(({ name }) => name)).toContain("generate_image");
+			expect((await api("PUT", "/image-model", { model: null })).status).toBe(200);
+			const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+			expect((await call("goal", { action: "get" })).isError).toBe(true); // no active turn
+			const deltas: string[] = [];
+			const off = app.bus.subscribe(({ type, data }) => {
+				const event = (data as { event?: { type: string; delta: string } }).event;
+				if (type === "message_update" && event?.type === "text_delta") deltas.push(event.delta);
+			}, id);
+			try {
+				await api("POST", `/sessions/${id}/messages`, { text: "echo pipaya credential" });
+				await untilIdle(id);
+			} finally { off(); }
+			expect(deltas.join("") === "Bearer [redacted]").toBe(true);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
+			await api("POST", `/sessions/${id}/messages`, { text: "echo pipaya tool credential" });
+			await untilIdle(id);
+			const messages = await transcript(id);
+			expect(JSON.stringify(messages).includes(bearer)).toBe(false);
+			expect(messages.find((m) => m.stopReason === "toolUse")?.content).toMatchObject([
+				{ arguments: { title: "Bearer [redacted]" } }, { arguments: { nested: ["Bearer [redacted]"], "Bearer [redacted]": true } },
+			]);
+			expect(messages.find((m) => m.role === "toolResult")?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
+			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+			expect((await call("goal", { action: "get" })).content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
+			expect((await call("goal", { action: "create", objective: "test", tokenBudget: 0 })).isError).toBe(true);
+			expect((await call("bash", { command: "true" })).isError).toBe(true);
+			expect(await call("schedule", { action: "list", all: true })).toMatchObject({ isError: true, content: [{ type: "text", text: "blocked by test policy" }] });
+			expect((await call("schedule", { action: "list", all: false })).content).toEqual([{ type: "text", text: "filtered schedule" }]);
+			expect((await api("PUT", "/configuration/tools", { disabled: ["peer"] })).status).toBe(200);
+			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "schedule"]);
+			expect((await call("peer", { action: "list" })).isError).toBe(true);
+			const frame = (id: number, name: string, args: object) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+			const sendFrames = (frames: unknown) => fetch(url, { method: "POST", headers: { ...headers, authorization }, body: JSON.stringify(frames) });
+			const question = { question: "Should this tool survive closing the session?", allowFreeText: false };
+			const batch = Array.from({ length: 8 }, (_, i) => frame(i + 1, "ask_user", question));
+			expect((await sendFrames([...batch, frame(9, "ask_user", question)])).status).toBe(429);
+			const waiting = sendFrames(batch).then((response) => response.text());
+			for (let i = 0; i < 100 && !(await api("GET", `/questions?sessionId=${id}`)).json.questions.length; i++) await Bun.sleep(10);
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toHaveLength(1);
+			expect((await sendFrames(frame(9, "goal", { action: "get" }))).status).toBe(429);
+			expect((await api("PATCH", `/sessions/${id}`, { closed: true })).status).toBe(200);
+			expect((await waiting).match(/"isError":true/g)).toHaveLength(8);
+			await untilIdle(id);
+			expect((await post("tools/list")).status).toBe(401);
+			expect(existsSync(path)).toBe(false);
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toHaveLength(0);
+		} finally {
+			await client.close();
+			opened.mockRestore();
+			await api("PUT", "/image-model", { model: null });
+			await api("DELETE", "/configuration/providers/bridge-test");
+			await api("PUT", "/configuration/tools", { disabled: [] });
+			await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
+	test("switching models within one ACP profile rotates the bridge lease on session/load", async () => {
+		const reopened = spyOn(AcpBridge.prototype, "open");
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const leaseAt = (index: number) => {
+			const lease = reopened.mock.results[index]?.value as ReturnType<AcpBridge["open"]> | undefined;
+			if (!lease) throw new Error("the ACP session did not open a bridge lease");
+			return lease;
+		};
+		try {
+			const run = async () => {
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "use pipaya with model" })).status).toBe(202);
+				await untilIdle(id);
+				return (await transcript(id)).at(-1)?.content;
+			};
+			expect(await run()).toEqual([{ type: "text", text: "new/default: No goal is currently set for this session." }]);
+			const old = leaseAt(0);
+			const oldFile = old.entry.args.at(-1)!;
+			const { url, authorization } = JSON.parse(readFileSync(oldFile, "utf8")) as { url: string; authorization: string };
+			const get = (auth: string) => fetch(url, { headers: { authorization: auth } });
+			expect((await get(authorization)).status).toBe(405); // the old credential works before replacement
+			expect((await api("PATCH", `/sessions/${id}`, { model: "claude1/big" })).status).toBe(200);
+			expect(await run()).toEqual([{ type: "text", text: "load/big: No goal is currently set for this session." }]);
+			const next = leaseAt(1);
+			expect(reopened).toHaveBeenCalledTimes(2);
+			expect(next.bearer === old.bearer).toBe(false);
+			expect(existsSync(oldFile)).toBe(false);
+			expect((await get(authorization)).status).toBe(401);
+			expect((await get(`Bearer ${next.bearer}`)).status).toBe(405);
+		} finally {
+			reopened.mockRestore();
+			await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
+	test("goal context reaches ACP on user prompts and automatic continuations without being stored as user text", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			expect((await api("PUT", `/sessions/${id}/goal`, { objective: "verify the bridge" })).status).toBe(200);
+			await api("POST", `/sessions/${id}/messages`, { text: "show goal note" });
+			let messages = await transcript(id);
+			for (let i = 0; i < 100 && messages.length < 4; i++) {
+				await Bun.sleep(20);
+				messages = await transcript(id);
+			}
+			expect(messages.slice(0, 4).map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
+			expect(messages[0].content).toEqual([{ type: "text", text: "show goal note" }]);
+			expect(messages[2].content).toEqual([{ type: "text", text: CONTINUATION_PROMPT }, { type: "text", text: GOAL_NOTE }]);
+			for (const i of [1, 3]) {
+				expect(messages[i].content[0].text).toContain("<goal_objective>verify the bridge</goal_objective>");
+				expect(messages[i].content[0].text).not.toContain("Context compaction runs automatically");
+			}
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("a prompt streams through the agent and is stored like any reply", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		expect((await api("POST", `/sessions/${id}/messages`, { text: "say hello" })).status).toBe(202);
@@ -217,12 +375,18 @@ describe("agent CLI sessions", () => {
 
 	test("abort stops a hanging agent", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
-		await api("POST", `/sessions/${id}/messages`, { text: "hang" });
-		for (let i = 0; i < 100 && !(await api("GET", `/sessions/${id}/status`)).json.running; i++) await Bun.sleep(10);
-		await Bun.sleep(100);
-		expect((await api("POST", `/sessions/${id}/abort`)).status).toBeLessThan(300);
-		await untilIdle(id);
-		expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		const ready = Promise.withResolvers<void>();
+		const unsubscribe = app.bus.subscribe(({ type, data }) => {
+			if (type === "message_update" && (data as { event?: { delta?: string } }).event?.delta === "waiting") ready.resolve();
+		}, id);
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+			// Wait for the fake CLI to be inside session/prompt, not just for the server's running flag.
+			await ready.promise;
+			expect((await api("POST", `/sessions/${id}/abort`)).status).toBeLessThan(300);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		} finally { unsubscribe(); }
 	});
 
 	test("compaction and scheduled runs are refused", async () => {
@@ -391,4 +555,53 @@ describe("helpers", () => {
 		expect(uniqueLabels(["A", "A", "A (2)", "B"])).toEqual(["A", "A (2)", "A (2) (2)", "B"]);
 		expect(new Set(uniqueLabels(["A", "A", "A (2)"])).size).toBe(3);
 	});
+});
+
+
+test("replacing a bridge lease revokes only the old instance, using the local bound address", () => {
+	const base = acpBridgeBaseUrl({ address: "::", family: "IPv6", port: 1234 }, "0.0.0.0", 0);
+	expect(base).toBe("http://[::1]:1234");
+	const root = join(dir, "lease-test");
+	const stale = join(root, "run-2147483647-orphan");
+	mkdirSync(stale, { recursive: true });
+	const bridge = new AcpBridge(() => base, root);
+	if (process.platform !== "win32") expect(existsSync(stale)).toBe(false);
+	const old = bridge.open("one");
+	const oldAuth = `Bearer ${old.bearer}`;
+	const signal = bridge.authorize("one", oldAuth)?.signal;
+	const next = bridge.open("one");
+	old.revoke();
+	expect(signal?.aborted).toBe(true);
+	expect(bridge.authorize("one", oldAuth)).toBeUndefined();
+	expect(bridge.authorize("one", `Bearer ${next.bearer}`)?.signal.aborted).toBe(false);
+	next.revoke();
+	expect(bridge.authorize("one", `Bearer ${next.bearer}`)).toBeUndefined();
+	bridge.close();
+});
+
+
+test("bridge peer gate matches loopback and concrete binds only", () => {
+	const ipv4 = { address: "192.0.2.9", family: "IPv4", port: 1234 };
+	const wildcard = { address: "::", family: "IPv6", port: 1234 };
+	for (const peer of ["127.2.3.4", "::1", "::ffff:127.0.0.1"]) expect(isAcpBridgePeer(peer, wildcard)).toBe(true);
+	for (const peer of ["192.0.2.9", "::ffff:192.0.2.9"]) expect(isAcpBridgePeer(peer, ipv4)).toBe(true);
+	for (const peer of ["192.0.2.10", "192.0.2.9", "::", undefined]) expect(isAcpBridgePeer(peer, wildcard)).toBe(false);
+});
+
+
+test.skipIf(process.platform === "win32")("bridge leases remain owner-readable and writable under a strict umask", () => {
+	// Run in a child: umask is process-wide, and the other tests must not inherit it.
+	const script = `
+		import { statSync } from "node:fs";
+		import { AcpBridge } from "./src/acp/bridge.ts";
+		process.umask(0o277);
+		const bridge = new AcpBridge(() => "http://127.0.0.1:1234", process.argv.at(-1));
+		try {
+			const path = bridge.open("one").entry.args.at(-1);
+			if ((statSync(path).mode & 0o777) !== 0o600) process.exitCode = 1;
+		} finally { bridge.close(); }
+	`;
+	const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script, join(dir, "lease-umask")], { cwd: join(import.meta.dir, "..") });
+	expect(child.stderr.toString()).toBe("");
+	expect(child.exitCode).toBe(0);
 });

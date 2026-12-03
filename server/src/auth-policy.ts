@@ -1,3 +1,4 @@
+import { ACP_BRIDGE_PATH } from "./acp/bridge.ts";
 import { TERMINAL_SOCKET } from "./routes/terminal-routes.ts";
 import { REALTIME_SOCKET } from "./voice-realtime.ts";
 
@@ -42,6 +43,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 export const isExtensionForbiddenRoute = (method: string, path: string): boolean =>
 	isAdminOnlyRoute(method, path) ||
 	path === PUBLIC_PAIRING_PATH ||
+	path === ACP_BRIDGE_PATH ||
 	path === "/x/*" ||
 	path.startsWith("/x/") ||
 	path === "/extensions/settings" ||

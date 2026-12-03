@@ -11,7 +11,7 @@ import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvCo
 import { createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
-import { badRequest, conflict, HttpError, notFound } from "./errors.ts";
+import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
@@ -51,6 +51,7 @@ import { runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider } from "./acp/profiles.ts";
 import { agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
@@ -1013,7 +1014,7 @@ export class SessionManager {
 				if (m && !live.acp && !isAcpProvider(updated.provider)) live.agent.state.model = m;
 			}
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
-			if (clean.systemPrompt !== undefined || clean.tools) this.dispose(id);
+			if (clean.systemPrompt !== undefined || clean.tools || (patch.closed && live.acp && !live.running)) this.dispose(id);
 		}
 		this.bus.publish(id, "session_updated", updated);
 		return updated;
@@ -2038,7 +2039,7 @@ export class SessionManager {
 					...(live.stopCause ? { cause: live.stopCause } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
-				if (this.closing) {
+				if (this.closing || (live.acp && record.closed)) {
 					this.dispose(id);
 					return;
 				}
@@ -2444,11 +2445,22 @@ export class SessionManager {
 
 	/**
 	 * A session run by an official agent CLI over ACP: the CLI owns its tools, context and login; pipaya keeps the
-	 * transcript, the stream to the apps and the questions (tool permissions). No pi tools, compaction or model fallback.
+	 * transcript, app events, permissions and session-scoped MCP tools. No pi loop, compaction or model fallback.
 	 */
 	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
 		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
-		const acp = createAcpAgent(this.acp, { sessionId: record.id, cwd: workDirOf(record), model, messages: this.projectedMessages(record.id) });
+		const history = this.projectedMessages(record.id);
+		const bridge = this.acp.bridge?.open(record.id);
+		let acp: ReturnType<typeof createAcpAgent>;
+		try {
+			acp = createAcpAgent(this.acp, {
+				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
+				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+			});
+		} catch (error) {
+			bridge?.revoke();
+			throw error;
+		}
 		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
 		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
 		const live: Live = {
@@ -2474,6 +2486,7 @@ export class SessionManager {
 		const off = acp.subscribe((event) => this.onAgentEvent(record.id, live, event));
 		// Dropping the live session (delete, close, idle eviction, shutdown, model change) also ends the CLI process.
 		live.unsubscribe = () => {
+			bridge?.revoke();
 			off();
 			const closing = acp.dispose().catch(() => {});
 			this.acpClosing.add(closing);
@@ -2510,6 +2523,48 @@ export class SessionManager {
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
 	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>) {
 		return buildTools(enabledTools(this.toolPlan(names, id)), cwd, [], this.toolContext(id, readTracker, cwd), this.sessionToolDefs(id));
+	}
+
+	private bridgeToolNames(id: string): string[] {
+		const record = this.store.get(id);
+		if (!record || record.closed || !isAcpProvider(record.provider) || !this.live.get(id)?.acp) return [];
+		const image = this.imageModel?.resolve();
+		return enabledTools(this.toolPlan(record.tools, id)).filter((name) => ACP_BRIDGE_TOOLS.has(name) && (name !== IMAGE_TOOL || image));
+	}
+
+	private buildBridgeTools(id: string, names: string[], live: Live) {
+		return buildTools(names, live.toolsDir, [], this.toolContext(id, live.readTracker, live.toolsDir), this.sessionToolDefs(id));
+	}
+
+	bridgeTools(id: string) {
+		const live = this.live.get(id);
+		if (!live?.acp) return [];
+		return this.buildBridgeTools(id, this.bridgeToolNames(id), live).map((tool) => ({
+			name: tool.name, description: ACP_BRIDGE_TOOLS.get(tool.name), inputSchema: tool.parameters,
+		}));
+	}
+
+	async callBridgeTool(id: string, toolCallId: string, name: string, args: unknown, signal: AbortSignal) {
+		const live = this.live.get(id);
+		if (!live?.acp || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		const runSignal = live.acp.runSignal;
+		if (!live.running || !runSignal) throw conflict("Tool calls require an active agent turn");
+		signal = AbortSignal.any([signal, runSignal]);
+		signal.throwIfAborted();
+		const [tool] = this.buildBridgeTools(id, [name], live);
+		if (!tool) throw badRequest("Tool is not available in this session");
+		const params = parse(tool.parameters, args);
+		const toolCall = { id: toolCallId, name };
+		const blocked = await this.extensionToolCall(id, { toolCall, args: params });
+		signal.throwIfAborted();
+		if (blocked) throw badRequest(blocked.reason);
+		if (this.live.get(id) !== live || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
+		const result = await tool.execute(toolCallId, params, signal);
+		signal.throwIfAborted();
+		const transformed = await this.extensionToolResult(id, { toolCall, args: params, result, isError: result.isError ?? false });
+		signal.throwIfAborted();
+		return { ...result, ...transformed };
 	}
 
 	private toolPlan(names: string[], sessionId?: string) {
