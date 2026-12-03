@@ -33,6 +33,15 @@ describe("composer editor-dom", () => {
 		expect(domMatchesParts(root, [])).toBe(true);
 	});
 
+	test("a command with its picked argument is one chip and round-trips raw text", () => {
+		const raw = "/model big-model-2 ";
+		const parts = tokenizeComposer(raw, { ...known, slashCommands: ["model"], slashArgs: ["big-model-2"] });
+		renderEditorDom(root, parts);
+		expect(readEditorText(root)).toBe(raw);
+		const chips = [...root.querySelectorAll<HTMLElement>("[data-token]")];
+		expect(chips.map((c) => [c.className, c.dataset.token, c.textContent])).toEqual([["tok command", "/model big-model-2", "/model big-model-2"]]);
+	});
+
 	test("renders all token kinds with matching classes, icons, and labels, and round-trips raw text", () => {
 		const raw = "#image1 #src/a.ts:12 #LICENSE @미나랑 /skill:orchestrate /prompt:daily";
 		const parts = tokenizeComposer(raw, known);

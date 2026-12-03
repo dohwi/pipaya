@@ -164,6 +164,8 @@ export interface Known {
 	paths: readonly string[];
 	/** Lowercased active slash command names and aliases (`goal`, `rm`): a leading `/name` becomes a chip */
 	slashCommands?: readonly string[];
+	/** Finite argument values of the leading command (`/model` → model ids): a matching first argument becomes a chip too */
+	slashArgs?: readonly string[];
 }
 
 /** A run of composer text: plain, or a token drawn as an inline chip matching TokenText. */
@@ -201,8 +203,13 @@ export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
 		const lm = LEADING_SLASH.exec(text);
 		if (lm && new Set(known.slashCommands.map((c) => c.toLowerCase())).has(lm[3]!.toLowerCase())) {
 			pushText(lm[1]!);
-			out.push({ kind: "command", text: lm[2]!, name: lm[3]!.toLowerCase() });
-			last = lm[0].length;
+			// `/model big-model-2`: a known value that is the whole argument joins the command in one chip
+			// (`/goal clear the bugs` is an objective, so `clear` stays text there).
+			const am = known.slashArgs?.length ? /^([ \t]+)(\S+)(?=\s*$)/.exec(text.slice(lm[0].length)) : null;
+			const withArg = !!am && known.slashArgs!.some((v) => v.toLowerCase() === am[2]!.toLowerCase());
+			const chip = withArg ? lm[2]! + am![0] : lm[2]!;
+			out.push({ kind: "command", text: chip, name: lm[3]!.toLowerCase() });
+			last = lm[1]!.length + chip.length;
 		}
 	}
 	for (const m of text.matchAll(MIRROR_TOKEN)) {

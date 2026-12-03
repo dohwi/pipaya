@@ -30,6 +30,7 @@ DARK = dict(trunk="#7a5b44", leaf="#4a9443", fruit="#f08a24")
 LIGHT = dict(trunk="#5a4130", leaf="#2f6d2d", fruit="#f08a24")
 MONO = "#111111"
 TILE_BG = "#fbf3e2"  # 앱 아이콘 타일 (크림)
+CANARY_BG = "#f9cf3f"  # 카나리 앱 아이콘 타일 (노랑)
 TILE_CROWN_W = 0.86  # 크라운 폭 / 타일 폭
 TILE_TOP = 0.075  # 가운데 잎 끝 위 여백 / 타일
 
@@ -129,17 +130,29 @@ def tile_radius(crown_w=TILE_CROWN_W, top=TILE_TOP):
     return far
 
 
-def _tile(bg, crown_w, top):
+def _tile(bg, crown_w, top, pal=LIGHT):
     tx, ty, k = tile_transform(crown_w, top)
-    rect = f'<rect width="1024" height="1024" fill="{bg}"/>' if bg else ""
-    b = body("ki", LIGHT["trunk"], LIGHT["leaf"], LIGHT["fruit"], TILE_TRUNK)
+    rect = f'<rect id="tile" width="1024" height="1024" fill="{bg}"/>' if bg else ""
+    b = body("ki", pal["trunk"], pal["leaf"], pal["fruit"], TILE_TRUNK)
+    # D2: flat paper faces, a short offset shadow, and subtle monochrome grain.
+    # The shadow uses the complete mark's alpha so leaves and fruits remain joined.
+    filters = ('<defs><filter id="paper-shadow" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">'
+               '<feGaussianBlur in="SourceAlpha" stdDeviation="4"/><feOffset dx="4" dy="7" result="offset"/>'
+               '<feFlood flood-color="#38291f" flood-opacity=".29"/><feComposite in2="offset" operator="in"/>'
+               '<feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+               '<filter id="paper-grain" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">'
+               '<feTurbulence type="fractalNoise" baseFrequency=".67" numOctaves="2" seed="7"/>'
+               '<feColorMatrix type="matrix" values="0 0 0 0 .25  0 0 0 0 .18  0 0 0 0 .12  .12 0 0 0 -.033"/>'
+               '<feComposite in2="SourceAlpha" operator="in"/><feComposite in2="SourceGraphic" operator="over"/>'
+               '</filter></defs>')
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
-            f'{rect}<clipPath id="c"><rect width="1024" height="1024"/></clipPath>'
-            f'<g clip-path="url(#c)"><g transform="translate({num(tx)} {num(ty)}) scale({num(k)})">{b}</g></g></svg>\n')
+            f'{filters}<clipPath id="c"><rect width="1024" height="1024"/></clipPath>'
+            f'<g clip-path="url(#c)"><g filter="url(#paper-grain)">{rect}<g filter="url(#paper-shadow)">'
+            f'<g transform="translate({num(tx)} {num(ty)}) scale({num(k)})">{b}</g></g></g></g></svg>\n')
 
 
-def app_icon(glyph_only=False):
-    return _tile(None if glyph_only else TILE_BG, TILE_CROWN_W, TILE_TOP)
+def app_icon(glyph_only=False, canary=False):
+    return _tile(None if glyph_only else (CANARY_BG if canary else TILE_BG), TILE_CROWN_W, TILE_TOP)
 
 
 # 안드로이드 적응형 아이콘 전경 (108dp 레이어). 런처는 가운데 72dp만 보여 주고 원/스쿼클로 더 깎으므로
@@ -169,6 +182,8 @@ def main():
     (SVG / "app-icon.svg").write_text(app_icon())
     (SVG / "app-icon-glyph.svg").write_text(app_icon(True))
     (SVG / "app-icon-adaptive.svg").write_text(app_icon_adaptive())
+    (SVG / "app-icon-canary.svg").write_text(app_icon(canary=True))
+    (SVG / "app-icon-canary-adaptive.svg").write_text(app_icon_adaptive())
     (SVG / "app-icon-mark.svg").write_text(app_icon_mark())
     x0, y0, x1, y1 = crown_bbox()
     tx, ty, k = tile_transform()
