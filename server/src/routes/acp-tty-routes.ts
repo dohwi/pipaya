@@ -53,7 +53,11 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 	server.get("/sessions/:id/tty/ws", { websocket: true }, async (socket, req) => {
 		const { id } = req.params as { id: string };
 		const q = req.query as { cols?: string; rows?: string };
-		const size = { cols: Number(q.cols) || 120, rows: Number(q.rows) || 32 };
+		const dimension = (value: string | undefined, min: number, max: number, fallback: number) => {
+			const n = Number(value);
+			return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+		};
+		const size = { cols: dimension(q.cols, 2, 1000, 120), rows: dimension(q.rows, 1, 500, 32) };
 		const MAX_BUFFERED = 4 * 1024 * 1024;
 		const closeWith = (code: number, reason: string, msg: object) => {
 			if (socket.readyState !== socket.OPEN) return;

@@ -964,14 +964,14 @@ class AppStore {
   }
 
   /** Puts a waiting message into the CLI's input (`paste`, via the open terminal) or drops it. */
-  async takeCliInbox(id: string, itemId: string, action: "paste" | "dismiss", paste?: (text: string) => void): Promise<void> {
+  async takeCliInbox(id: string, itemId: string, action: "paste" | "dismiss", paste?: (text: string) => boolean): Promise<void> {
     const api = this.api;
     if (!api) return;
     const item = this.cliInbox[id]?.find((x) => x.id === itemId);
     try {
       // the terminal on screen pastes it itself (as a clipboard paste would); the server only drops it then
-      if (action === "paste" && paste && item) paste(item.text);
-      await api.takeCliInbox(id, itemId, action === "paste" && !paste ? "paste" : "dismiss");
+      if (action === "paste" && (!item || !paste?.(item.text))) throw new Error(t("메시지를 넣지 못했습니다"));
+      await api.takeCliInbox(id, itemId, "dismiss");
       this.cliInbox = { ...this.cliInbox, [id]: (this.cliInbox[id] ?? []).filter((x) => x.id !== itemId) };
     } catch (e) {
       this.fail(e, t("메시지를 넣지 못했습니다"));
@@ -2629,10 +2629,10 @@ class AppStore {
    * server refuses, it falls back to the blank new-chat screen. Every call creates a fresh session, even if an
    * empty one is already open.
    */
-  async startChat(): Promise<void> {
-    this.resetNewChatDraft();
+  async startChat(selection?: Draft): Promise<void> {
+    if (!selection) this.resetNewChatDraft();
     const link = this.link;
-    const d = this.draft;
+    const d = selection ?? this.draft;
     if (!link || !d.model) return this.newChat();
     const sid = link.id;
     const cwd = this.workdir === "." ? undefined : this.workdir;
@@ -4028,7 +4028,7 @@ class AppStore {
     if (!s || !this.api) {
       this.updateDraft(patch);
       // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
-      if (!s && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) void this.startChat();
+      if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
     // A conversation with messages is bound to its agent: another family continues in a new session (after a confirm).

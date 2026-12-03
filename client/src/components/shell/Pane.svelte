@@ -192,7 +192,7 @@
 	{#if isCli && id}
 	<div class="body">
 		<SessionToasts {id} />
-		{#key id}<Lazy load={loadTerminal} cliSession={id} {focused} onready={(p: ((text: string) => void) | null) => (cli.paste = p)} />{/key}
+		{#key id}<Lazy load={loadTerminal} cliSession={id} {focused} onready={(p: ((text: string) => boolean) | null) => (cli.paste = p)} />{/key}
 	</div>
 	<CliInbox {id} paste={cli.paste} />
 	{#if !peek}<DropLayer target={id} />{/if}

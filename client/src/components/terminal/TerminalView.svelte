@@ -29,7 +29,7 @@
 		terminal?: TerminalInfo;
 		cliSession?: string;
 		focused: boolean;
-		onready?: (paste: ((text: string) => void) | null) => void;
+		onready?: (paste: ((text: string) => boolean) | null) => void;
 	} = $props();
 	const targetId = $derived(cliSession ?? terminal?.id ?? "");
 	const pty = $derived(terminal ? terminal.pty : true);
@@ -284,9 +284,11 @@
 			void connect();
 		};
 		onready?.((text) => {
-			// xterm frames it as a bracketed paste when the program asked for one, exactly like a paste from the clipboard
-			xt.paste(text);
+			// Don't send an unframed multiline paste to a shell, login screen, or a disconnected socket.
+			if (status !== "open" || ws?.readyState !== WebSocket.OPEN || !xt.modes.bracketedPasteMode) return false;
+			xt.paste(text.replaceAll("\x1b", "\u241b").replace(/[^\P{Cc}\r\n\t]/gu, ""));
 			xt.focus();
+			return true;
 		});
 		const onData = xt.onData((raw) => {
 			// Sticky Ctrl/Alt of the helper bar apply to the next typed character

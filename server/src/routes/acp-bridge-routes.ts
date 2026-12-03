@@ -18,8 +18,11 @@ export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge,
 			if (req.headers.origin !== undefined) throw new HttpError(403, "forbidden", "browser origins are not allowed");
 			const lease = bridge.authorize(req.params.id, req.headers.authorization);
 			if (!lease || lease.signal.aborted) throw new HttpError(401, "unauthorized", "missing or invalid session token");
+			leases.set(req.raw, lease);
 		},
 		handler: async (req, reply) => {
+			const lease = leases.get(req.raw);
+			if (!lease || lease.signal.aborted) throw new HttpError(401, "unauthorized", "missing or invalid session token");
 			const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
 			ttys?.hook(req.params.id, body);
 			return reply.code(204).send();

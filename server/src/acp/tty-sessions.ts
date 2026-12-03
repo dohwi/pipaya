@@ -253,6 +253,7 @@ export class AcpTtySessions {
 	stop(id: string): Promise<unknown> {
 		const live = this.live.get(id);
 		if (!live) return Promise.resolve();
+		live.bridge?.revoke();
 		const done = live.tty.kill();
 		this.closing.add(done);
 		void done.finally(() => this.closing.delete(done));
@@ -343,7 +344,7 @@ export class AcpTtySessions {
 		if (!row) throw notFound("inbox message");
 		if (paste) {
 			const live = this.live.get(id);
-			if (!live?.tty.alive) throw conflict("the agent CLI is not running; open the session first");
+			if (!live?.tty.acceptsPaste) throw conflict("open the CLI input before pasting this message");
 			live.tty.write(bracketedPasteFrame(row.text));
 		}
 		this.deps.db.query("DELETE FROM acp_tty_inbox WHERE id = $id").run({ id: itemId });

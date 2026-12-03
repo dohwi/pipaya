@@ -30,7 +30,7 @@ export interface TtyInfo {
 
 /** Bracketed paste as a terminal sends it: embedded ESC cannot close the frame, line ends are what Enter sends. */
 export function bracketedPaste(text: string): string {
-	return `\x1b[200~${text.replace(/\r?\n/g, "\r").replaceAll("\x1b", "\u241b")}\x1b[201~`;
+	return `\x1b[200~${text.replaceAll("\x1b", "\u241b").replace(/[^\P{Cc}\r\n\t]/gu, "").replace(/\r?\n/g, "\r")}\x1b[201~`;
 }
 
 export class AcpTty {
@@ -96,6 +96,8 @@ export class AcpTty {
 			});
 		});
 	}
+
+	get acceptsPaste(): boolean { return this.alive && this.mirror.modes.bracketedPasteMode; }
 
 	write(data: string): void {
 		if (this.alive) this.proc.terminal?.write(data);

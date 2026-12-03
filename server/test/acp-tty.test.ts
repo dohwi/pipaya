@@ -114,7 +114,7 @@ describe("pty and screen mirror", () => {
 	});
 
 	test("bracketed paste keeps text inert", () => {
-		expect(bracketedPaste("a\nb\x1b[201~c")).toBe("\x1b[200~a\rb\u241b[201~c\x1b[201~");
+		expect(bracketedPaste("a\nb\x1b[201~c\x03\u009b")).toBe("\x1b[200~a\rb\u241b[201~c\x1b[201~");
 	});
 });
 
@@ -230,6 +230,17 @@ describe("messages for a CLI session wait in its inbox", () => {
 		v.sock.close();
 		await api("DELETE", `/sessions/${id}`);
 		await api("DELETE", `/sessions/${chat}`);
+	});
+
+	test("a paste before the terminal opens leaves the message in the inbox", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "keep this for later" });
+			const { items } = (await api("GET", `/sessions/${id}/tty/inbox`)).json;
+			expect(items).toHaveLength(1);
+			expect((await api("POST", `/sessions/${id}/tty/inbox/${items[0].id}`, { action: "paste" })).status).toBe(409);
+			expect((await api("GET", `/sessions/${id}/tty/inbox`)).json.items).toEqual(items);
+		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
 	test("a handoff to a CLI puts the note in the new session's inbox", async () => {

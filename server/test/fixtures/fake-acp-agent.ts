@@ -13,7 +13,7 @@ if (process.argv.includes("--cli") && !process.argv.includes("auth")) {
 	log(`start ${process.pid} ${JSON.stringify(args)} lease=${process.env.PIPAYA_ACP_BRIDGE_LEASE ? "yes" : "no"} claudecode=${process.env.CLAUDECODE ?? ""}`);
 	const settings = args.indexOf("--settings");
 	if (settings >= 0) log(`settings ${read(args[settings + 1]!, "utf8")}`);
-	process.stdout.write(`\x1b[?1049h\x1b[HFAKE TUI ${JSON.stringify(args)}\r\n> `);
+	process.stdout.write(`\x1b[?1049h\x1b[?2004h\x1b[HFAKE TUI ${JSON.stringify(args)}\r\n> `);
 	process.stdin.setRawMode?.(true);
 	let line = "";
 	for await (const chunk of process.stdin) {

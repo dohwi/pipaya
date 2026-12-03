@@ -8,7 +8,7 @@
 	 * the CLI's screen on its own (it may be a login, a trust prompt or a password field): the person pastes one with
 	 * "넣기" (it lands in the CLI's input, not sent) and submits it there with Enter.
 	 */
-	let { id, paste }: { id: string; paste: ((text: string) => void) | null } = $props();
+	let { id, paste }: { id: string; paste: ((text: string) => boolean) | null } = $props();
 
 	const items = $derived(app.cliInbox[id] ?? []);
 	const first = $derived(items[0]);
