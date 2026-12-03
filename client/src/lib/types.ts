@@ -514,18 +514,14 @@ export interface ProviderInfo {
 	name: string;
 	configured: boolean;
 	storedCredential: string | null;
-	/** Email of the signed-in (OAuth) account, when the provider reveals one */
-	accountEmail?: string;
-	/** "api_key": interactive key setup, "oauth": browser/device sign-in */
-	loginMethods?: ("api_key" | "oauth")[];
-	oauthLabel?: string;
+	/** "api_key": the provider has an interactive key setup (several fields); otherwise a plain key. No OAuth. */
+	loginMethods?: "api_key"[];
 	/** Ships with the SDK (false = user-defined endpoint or extension) */
 	builtin?: boolean;
 }
 
 export type LoginEvent =
 	| { type: "info"; message: string; links?: { url: string; label?: string }[] }
-	| { type: "auth_url"; url: string; instructions?: string }
 	| { type: "device_code"; userCode: string; verificationUri: string }
 	| { type: "progress"; message: string };
 export type LoginPrompt = { id: number; message: string; placeholder?: string } & (
@@ -535,7 +531,7 @@ export type LoginPrompt = { id: number; message: string; placeholder?: string } 
 export interface LoginState {
 	id: string;
 	providerId: string;
-	type: "api_key" | "oauth";
+	type: "api_key";
 	status: "running" | "done" | "error" | "cancelled";
 	events: LoginEvent[];
 	prompt: LoginPrompt | null;

@@ -11,9 +11,7 @@
 	import ModalHeader from "../ui/ModalHeader.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { Api, errorText } from "../../lib/api";
-	import { copyText } from "../../lib/clipboard";
 	import { openExternal } from "../../lib/tauri";
-	import Segmented from "../ui/Segmented.svelte";
 	import { paneIn } from "../../lib/motion";
 	import { recentreOn } from "../../lib/dialog";
 	import type { LoginState, ProviderInfo } from "../../lib/types";
@@ -21,9 +19,8 @@
 	import type { LocalPreset } from "../../lib/connection-form";
 
 	/**
-	 * "Add connection": every way to connect a model, in two groups.
-	 *  - OAuth: sign in with an account (the server runs the provider's login; a redirect URL can be pasted back).
-	 *  - API key: cloud services (a key), local runtimes (Ollama …) and any OpenAI-compatible endpoint.
+	 * "Add connection": every way to connect a model with an API key: cloud services (a key, or the provider's own key
+	 * setup), local runtimes (Ollama …) and any OpenAI-compatible endpoint. Subscription (OAuth) logins are not offered.
 	 */
 	let {
 		serverId,
@@ -47,7 +44,6 @@
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const api = () => (server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 
-	let tab = $state<"oauth" | "key">("oauth");
 	let providers = $state<ProviderInfo[]>([]);
 	let query = $state("");
 	let error = $state("");
@@ -61,15 +57,12 @@
 	let keyFor = $state<ProviderInfo | null>(null);
 	let keyValue = $state("");
 	let answer = $state("");
-	let opened = new Set<string>();
-	let launched = $state(false);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let closer: ReturnType<typeof setTimeout> | undefined;
 
 	const builtin = $derived(providers.filter((p) => p.builtin));
 	const match = (name: string) => !query.trim() || name.toLowerCase().includes(query.trim().toLowerCase());
 	const byName = (a: ProviderInfo, b: ProviderInfo) => Number(a.configured) - Number(b.configured) || a.name.localeCompare(b.name, localeTag());
-	const oauthList = $derived(builtin.filter((p) => p.loginMethods?.includes("oauth") && match(p.name)).sort(byName));
 	const keyList = $derived(builtin.filter((p) => match(p.name)).sort(byName));
 	const localList = $derived(locals.filter((l) => match(l.name)));
 	const nameOf = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
@@ -98,14 +91,6 @@
 
 	function apply(next: LoginState) {
 		login = next;
-		for (const e of next.events) {
-			// The sign-in page opens by itself once; the button stays in case a popup blocker stopped it.
-			if (e.type === "auth_url" && !opened.has(e.url)) {
-				opened.add(e.url);
-				launched = true;
-				void openExternal(e.url);
-			}
-		}
 		if (next.status === "running") {
 			stop();
 			timer = setTimeout(poll, 1000);
@@ -128,15 +113,13 @@
 		}
 	}
 
-	async function start(p: ProviderInfo, type: "api_key" | "oauth") {
+	async function start(p: ProviderInfo) {
 		const a = api();
 		if (!a) return;
 		busy = true;
 		answer = "";
-		opened = new Set();
-		launched = false;
 		try {
-			apply(await a.startLogin(p.id, type));
+			apply(await a.startLogin(p.id));
 		} catch (e) {
 			app.toast(t("로그인을 시작하지 못했습니다: {error}", { error: errorText(e) }), "error");
 		} finally {
@@ -179,7 +162,7 @@
 
 	/** A key connection: the provider's own key setup when it has one, else a plain key field. */
 	function pickKey(p: ProviderInfo) {
-		if (p.loginMethods?.includes("api_key")) void start(p, "api_key");
+		if (p.loginMethods?.includes("api_key")) void start(p);
 		else {
 			keyFor = p;
 			keyValue = "";
@@ -210,24 +193,15 @@
 		formHead = null;
 	}
 
-	const running = $derived(login?.status === "running");
 	const inFlow = $derived(!!login || !!keyFor || !!formStart);
 	const title = $derived(formStart ? (formHead?.title ?? t("직접 입력")) : login ? nameOf(login.providerId) : keyFor ? keyFor.name : t("연결 추가"));
 	const sub = $derived(formStart ? formHead?.sub : undefined);
 	const isBusy = $derived(busy || (formStart ? !!formHead?.busy : false));
-	const authUrl = $derived.by(() => {
-		const list = login?.events ?? [];
-		for (let i = list.length - 1; i >= 0; i--) {
-			const e = list[i]!;
-			if (e.type === "auth_url") return e;
-		}
-		return undefined;
-	});
 </script>
 
 <Modal onclose={() => !isBusy && onclose()} onescape={() => (inFlow ? void back() : onclose())} dismissible={!isBusy} label={t("연결 추가")} width="m" maxHeight="720px" layer={3} portal>
-	<!-- the two provider lists, a login, a key and the address form are steps of different heights: centre again on each -->
-	<div class="cm" use:recentreOn={formStart ? "form" : login ? "login" : keyFor ? "key" : tab}>
+	<!-- the provider list, a key setup, a key and the address form are steps of different heights: centre again on each -->
+	<div class="cm" use:recentreOn={formStart ? "form" : login ? "login" : keyFor ? "key" : "list"}>
 		<ModalHeader {title} {sub} divider onback={inFlow ? back : undefined} {onclose} closeDisabled={isBusy} />
 
 		{#if formStart}
@@ -243,27 +217,6 @@
 					{#if login.status === "done"}
 						<div class="done"><Icon name="check" /> <b>{t("연결됨")}</b></div>
 					{:else}
-						{#if login.type === "oauth"}
-							<ol class="steps">
-								<li class:on={!!authUrl} class:ok={!!authUrl && launched}>
-									<b>{t("브라우저에서 로그인")}</b>
-									{#if authUrl}
-										<span>{authUrl.instructions ?? t("로그인 페이지가 열립니다. 열리지 않으면 아래 버튼을 누르세요.")}</span>
-										<div class="row">
-											<Button variant="primary" size="sm" onclick={() => openExternal(authUrl.url)}>{t("로그인 페이지 열기")}</Button>
-											<Button variant="ghost" size="sm" onclick={() => copyText(authUrl.url)}><Icon name="copy" /> {t("주소 복사")}</Button>
-										</div>
-									{:else}
-										<span>{t("로그인 주소를 준비하는 중…")}</span>
-									{/if}
-								</li>
-								<li class:on={running}>
-									<b>{t("로그인 완료")}</b>
-									<span>{t("로그인하면 자동으로 연결됩니다. 안 되면 로그인 후 열린 페이지의 주소 전체(localhost가 열리지 않아도 됩니다)를 아래에 붙여넣으세요.")}</span>
-								</li>
-							</ol>
-						{/if}
-
 						{#each login.events as e}
 							{#if e.type === "device_code"}
 								<div class="device">
@@ -303,27 +256,10 @@
 					<Button variant="primary" type="submit" disabled={busy || !keyValue.trim()}>{t("저장")}</Button>
 				</form>
 			{:else}
-				<Segmented tabs label={t("연결 방식")} value={tab} onchange={(id) => (tab = id)} options={[{ id: "oauth", label: "OAuth" }, { id: "key", label: "API KEY" }]} />
-				<p class="hint lead">{tab === "oauth" ? t("계정으로 로그인해 구독이나 계정에 묶인 모델을 씁니다. 키를 직접 다룰 필요가 없습니다.") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
+				<p class="hint lead">{t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다. 구독 계정은 설정의 에이전트 CLI에서 공식 앱으로 씁니다.")}</p>
 				<div class="search"><Icon name="search" /><input class="field" placeholder={t("검색")} bind:value={query} aria-label={t("검색")} autocomplete="off" spellcheck="false" /></div>
 
-				{#key tab}
-				<div class="tabpane" in:paneIn={{ x: tab === "oauth" ? -18 : 18 }}>
-				{#if tab === "oauth"}
-					<ul class="list">
-						{#each oauthList as p (p.id)}
-							<li>
-								<button class="item" disabled={busy} onclick={() => start(p, "oauth")}>
-									<span class="pname">{p.name}</span>
-									{#if p.configured}<Badge tone="ok" size="sm">{t("사용 가능")}</Badge>{/if}
-									<Icon name="chevron-right" />
-								</button>
-							</li>
-						{:else}
-							<EmptyState as="li" tone="plain" compact>{t("해당하는 서비스가 없습니다")}</EmptyState>
-						{/each}
-					</ul>
-				{:else}
+				<div class="tabpane">
 					<div class="group">{t("서비스")}</div>
 					<ul class="list">
 						{#each keyList as p (p.id)}
@@ -360,9 +296,7 @@
 							</button>
 						</li>
 					</ul>
-				{/if}
 				</div>
-				{/key}
 			{/if}
 		</div>
 		{/if}
@@ -395,12 +329,6 @@
 	.pname { flex: 1; min-width: 0; font-size: var(--fs-sm); }
 	.sub { font-size: var(--fs-xs); color: var(--text-faint); }
 	.flow { display: flex; flex-direction: column; gap: 16px; }
-	.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; counter-reset: s; }
-	.steps li { position: relative; display: flex; flex-direction: column; gap: 8px; padding-left: 32px; counter-increment: s; font-size: var(--fs-sm); color: var(--text-dim); line-height: 1.55; word-break: keep-all; opacity: 0.6; }
-	.steps li.on { opacity: 1; }
-	.steps li::before { content: counter(s); position: absolute; left: 0; top: -1px; width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--bg); color: var(--text); font-size: var(--fs-xs); font-weight: 700; }
-	.steps li.ok::before { content: "✓"; }
-	.steps b { color: var(--text); font-size: var(--fs-md); }
 	.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 	.row .field { flex: 1; min-width: 0; }
 	.row :global(svg) { width: 14px; height: 14px; stroke-width: 2; }

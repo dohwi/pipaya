@@ -445,18 +445,16 @@ export const ProviderInfo = Type.Object({
 	name: Type.String(),
 	configured: Type.Boolean(),
 	storedCredential: Nullable(Type.String({ description: "Credential type kept in SQLite, if any" })),
-	accountEmail: Type.Optional(Type.String({ description: "Email of the signed-in (OAuth) account, when the provider reveals one" })),
-	loginMethods: Type.Array(Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]), { description: "How a client can sign in: \"api_key\" = paste a key (PUT credential), \"oauth\" = browser/device login (POST /providers/:id/login)" }),
-	oauthLabel: Type.Optional(Type.String({ description: "Label of the OAuth option, e.g. \"Sign in with ChatGPT\"" })),
+	loginMethods: Type.Array(Type.Literal("api_key"), { description: "\"api_key\" = the provider has an interactive key setup (POST /providers/:id/login); otherwise paste a key (PUT credential). Subscription/OAuth logins are not supported." }),
 	builtin: Type.Boolean({ description: "Ships with the SDK (false = user-defined endpoint or extension)" }),
 });
 export const ProviderList = Type.Object({ providers: Type.Array(ProviderInfo) });
-export const LoginStartBody = Type.Object({ type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]) }, { additionalProperties: false });
+export const LoginStartBody = Type.Object({ type: Type.Literal("api_key", { description: "Only the interactive API-key setup; subscription/OAuth logins are not supported" }) }, { additionalProperties: false });
 export const LoginAnswerBody = Type.Object({ promptId: Type.Integer(), value: Type.String({ maxLength: 10_000 }) }, { additionalProperties: false });
 export const LoginState = Type.Object({
 	id: Type.String(),
 	providerId: Type.String(),
-	type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]),
+	type: Type.Literal("api_key"),
 	status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("cancelled")]),
 	events: Type.Array(Type.Unknown(), { description: "Announcements so far: {type:\"auth_url\",url} to open, {type:\"device_code\",userCode,verificationUri}, {type:\"info\"|\"progress\",message}" }),
 	prompt: Nullable(Type.Unknown({ description: "Open question: {id,type:\"text\"|\"secret\"|\"manual_code\"|\"select\",message,options?}; answer it via POST /logins/:id/answer" })),

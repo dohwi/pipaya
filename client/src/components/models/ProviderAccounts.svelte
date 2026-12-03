@@ -7,7 +7,7 @@
 	import { Api, errorText } from "../../lib/api";
 	import type { ProviderInfo } from "../../lib/types";
 
-	/** Built-in providers that are signed in (OAuth) or have a stored key. Adding one happens in ConnectModal. */
+	/** Built-in providers that have a stored API key. Adding one happens in ConnectModal. */
 	let { serverId, refresh = 0, onchange }: { serverId: string; refresh?: number; onchange?: () => void } = $props();
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const api = () => (server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
@@ -67,9 +67,9 @@
 		{#each connected as p (p.id)}
 			<li data-provider={p.id}>
 				<div class="meta">
-					<span class="pname">{p.name}{#if p.accountEmail}<span class="email">{p.accountEmail}</span>{/if}</span>
+					<span class="pname">{p.name}</span>
 					<div class="tags">
-						<Badge variant="outline" size="sm" mono>{p.storedCredential === "oauth" ? "OAuth" : "API KEY"}</Badge>
+						<Badge variant="outline" size="sm" mono>API KEY</Badge>
 						{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
 					</div>
 				</div>
@@ -85,7 +85,6 @@
 	li { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 12px; border-radius: var(--radius-sm); background: var(--item-bg, var(--bg)); }
 	.meta { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 	.pname { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; display: flex; flex-direction: column; }
-	.email { font-size: var(--fs-xs); line-height: 16px; font-weight: 400; color: var(--text-dim); overflow-wrap: anywhere; }
 	.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 	li :global(.act) { flex: none; margin-left: auto; white-space: nowrap; }
 	@media (max-width: 640px) {

@@ -31,7 +31,7 @@ export interface SessionRoutesDeps {
 
 /** Workspace, session lifecycle, messaging, compaction, context, and ask_user question routes. */
 export function registerSessionRoutes(server: FastifyInstance, deps: SessionRoutesDeps): void {
-	const { sessions, store, unread, questions, credentials, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit, extensionCallerOf } = deps;
+	const { sessions, store, unread, questions, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit, extensionCallerOf } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/workspace", {
@@ -116,14 +116,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			response: { 200: S.SessionContext, ...S.errors(401, 404) },
 		},
 		handler: async (req) => {
-			// The Claude Code identity line is only added for a subscription (OAuth) sign-in, not an API key.
-			const provider = sessions.get(req.params.id).provider;
-			const credential = await credentials.read(provider).catch(() => undefined);
+			sessions.get(req.params.id);
 			await sessions.refreshChatModels();
-			return sessions.context(req.params.id, {
-				anthropicOAuth: credential?.type === "oauth",
-				includeBreakdown: req.query.breakdown !== "0",
-			});
+			return sessions.context(req.params.id, { includeBreakdown: req.query.breakdown !== "0" });
 		},
 	});
 	app.get("/context", {

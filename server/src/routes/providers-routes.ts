@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import type { FastifyInstance } from "fastify";
-import { AccountEmails } from "../account-email.ts";
 import type { Configuration } from "../configuration.ts";
 import type { SqliteCredentialStore } from "../credential-store.ts";
 import { HttpError, notFound } from "../errors.ts";
@@ -24,12 +23,10 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 	const { db, registry, credentials, configuration, bus } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
-	const accountEmails = new AccountEmails(db);
+	// Interactive API-key setup only (providers that ask for several fields); subscription/OAuth logins are not offered.
 	const logins = new ProviderLogins(
 		registry.models,
 		async (id) => {
-			const credential = await credentials.read(id).catch(() => undefined);
-			if (credential) await accountEmails.refresh(id, credential);
 			bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id).catch(() => undefined)) });
 		},
 		{ agentName: "Pipaya", deviceId: () => deviceId(db) },
@@ -47,11 +44,7 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 						name: p.name ?? p.id,
 						configured: Boolean(await registry.models.checkAuth(p.id).catch(() => undefined)),
 						storedCredential: stored.get(p.id) ?? null,
-						...(stored.get(p.id) === "oauth"
-							? await accountEmails.backfill(p.id, () => credentials.read(p.id)).then((email) => (email ? { accountEmail: email } : {}))
-							: {}),
-						loginMethods: [...(p.auth.apiKey?.login ? ["api_key" as const] : []), ...(p.auth.oauth ? ["oauth" as const] : [])],
-						...(p.auth.oauth ? { oauthLabel: p.auth.oauth.loginLabel ?? p.auth.oauth.name } : {}),
+						loginMethods: p.auth.apiKey?.login ? ["api_key" as const] : [],
 						builtin: !custom.has(p.id) && builtinProvider(p.id) !== undefined,
 					})),
 				),
@@ -88,7 +81,6 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 				key: req.body.key,
 				...(origin ? { origin } : {}),
 			} as import("@earendil-works/pi-ai").Credential));
-			accountEmails.clear(id);
 			bus.publish(null, "provider_updated", { id, configured: true });
 			return { ok: true };
 		},
@@ -99,7 +91,6 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			const { id } = req.params;
 			if (RESERVED_CREDENTIAL_IDS.has(id)) throw notFound("provider");
 			await credentials.delete(id);
-			accountEmails.clear(id);
 			bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id)) });
 			return { ok: true };
 		},

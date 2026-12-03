@@ -19,7 +19,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 1. **Pick the lightest channel that fits.**
    - **Plain files**: `AGENTS.md`, `skills/<name>/SKILL.md`, `subagents/<name>.md`, and `templates/<name>.md` live on disk — read and edit them directly (no token or port needed).
    - **Built-in tools**: use `mcp` for MCP servers, `schedule` for scheduled tasks, and `goal` for session goals.
-   - **Server settings**: use the HTTP API (`references/server-settings.md`) when the user asks you to inspect or update settings directly; prefer the Settings UI whenever secrets (API keys, OAuth logins) are involved.
+   - **Server settings**: use the HTTP API (`references/server-settings.md`) when the user asks you to inspect or update settings directly; prefer the Settings UI whenever secrets (API keys) are involved. Subscription (OAuth) logins are not supported; a subscription is used through its official agent CLI (Settings → Agent → Agent CLI).
 2. **Never print, log, or paste secrets.** Load `~/.pipaya/token` into a shell variable inside the same command (`TOKEN="$(< "${PIPAYA_DATA_DIR:-$HOME/.pipaya}/token")"`). Never `cat` or `echo` tokens or `.env` files. Do not pass real API keys in tool arguments (they are stored in the chat transcript) — ask the user to enter them in Settings.
 3. **Never edit `pipaya.db` directly.** Always go through the built-in tools or HTTP API so validation, hot-reload, and client sync events run.
 4. **Say when changes take effect.** File edits (`AGENTS.md`, skills, subagents, templates) and settings API changes apply immediately or from the next message/turn; only `PIPAYA_*` startup environment variables require a server restart.
