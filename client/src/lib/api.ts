@@ -890,6 +890,9 @@ export class Api {
 	deleteSessions = (ids: string[]) => this.req<{ deleted: string[]; skipped: string[] }>("POST", "/sessions/delete", { ids }, undefined, 60_000);
 	forkSession = (id: string, atSeq?: number, title?: string) =>
 		this.req<Session>("POST", `/sessions/${id}/fork`, { atSeq, title });
+	/** Continue the conversation in another agent family: a new session whose first prompt carries a summary of this one. */
+	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel }) =>
+		this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/handoff`, target, undefined, 120_000);
 	sessionCheckpoints = (id: string) =>
 		this.req<{ turns: CheckpointTurnSummary[] }>("GET", `/sessions/${encodeURIComponent(id)}/checkpoints`);
 	rewindSession = (id: string, body: { turnSeq: number; mode?: RewindMode; dryRun?: boolean; force?: boolean; expectedHistoryRevision?: number }) =>
