@@ -11,7 +11,9 @@
 	import ModalHeader from "../ui/ModalHeader.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { Api, errorText } from "../../lib/api";
+	import { copyText } from "../../lib/clipboard";
 	import { openExternal } from "../../lib/tauri";
+	import Segmented from "../ui/Segmented.svelte";
 	import { paneIn } from "../../lib/motion";
 	import { recentreOn } from "../../lib/dialog";
 	import type { LoginState, ProviderInfo } from "../../lib/types";
@@ -19,11 +21,15 @@
 	import type { LocalPreset } from "../../lib/connection-form";
 
 	/**
-	 * "Add connection": every way to connect a model with an API key: cloud services (a key, or the provider's own key
-	 * setup), local runtimes (Ollama …) and any OpenAI-compatible endpoint. Subscription (OAuth) logins are not offered.
+	 * "Add connection": every way to connect a model, in two groups.
+	 *  - 구독 (subscription): a PI SDK sign-in (the server runs the provider's OAuth login; a redirect URL can be pasted
+	 *    back), or an agent CLI account (its own settings tab: install and sign-in happen there).
+	 *  - API: cloud services (a key), local runtimes (Ollama …) and any OpenAI-compatible endpoint.
 	 */
 	let {
 		serverId,
+		initialTab = "key",
+		startWith,
 		locals,
 		taken,
 		onclose,
@@ -31,6 +37,10 @@
 		onsaved,
 	}: {
 		serverId: string;
+		/** The group shown first (the PI SDK tab opens on subscriptions, the API tab on keys). */
+		initialTab?: "oauth" | "key";
+		/** Opens straight on this provider's subscription sign-in (the PI SDK tab's "로그인" on one row). */
+		startWith?: string;
 		/** Local runtimes the connection form can prefill */
 		locals: { id: string; name: string; baseUrl: string }[];
 		/** Ids that are already connected as custom endpoints */
@@ -44,6 +54,12 @@
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const api = () => (server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 
+	// svelte-ignore state_referenced_locally
+	let tab = $state<"oauth" | "key">(initialTab);
+	/** The agent CLIs the server can run (it names them); null until it answers. */
+	let clis = $state<{ id: string; name: string }[] | null>(null);
+	/** `startWith` runs once: going back from its login shows the list. */
+	let started = false;
 	let providers = $state<ProviderInfo[]>([]);
 	let query = $state("");
 	let error = $state("");
@@ -57,14 +73,18 @@
 	let keyFor = $state<ProviderInfo | null>(null);
 	let keyValue = $state("");
 	let answer = $state("");
+	let opened = new Set<string>();
+	let launched = $state(false);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let closer: ReturnType<typeof setTimeout> | undefined;
 
 	const builtin = $derived(providers.filter((p) => p.builtin));
 	const match = (name: string) => !query.trim() || name.toLowerCase().includes(query.trim().toLowerCase());
 	const byName = (a: ProviderInfo, b: ProviderInfo) => Number(a.configured) - Number(b.configured) || a.name.localeCompare(b.name, localeTag());
-	const keyList = $derived(builtin.filter((p) => match(p.name)).sort(byName));
+	const oauthList = $derived(builtin.filter((p) => p.loginMethods?.includes("oauth") && match(p.name)).sort(byName));
+	const keyList = $derived(builtin.filter((p) => p.apiKey !== false && match(p.name)).sort(byName));
 	const localList = $derived(locals.filter((l) => match(l.name)));
+	const cliList = $derived((clis ?? []).filter((c) => match(c.name)));
 	const nameOf = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 
 	async function load() {
@@ -73,9 +93,15 @@
 		error = "";
 		try {
 			providers = await a.providers();
+			const first = startWith && !login && !started ? providers.find((p) => p.id === startWith && p.loginMethods?.includes("oauth")) : undefined;
+			if (first) {
+				started = true;
+				void start(first, "oauth");
+			}
 		} catch (e) {
 			error = errorText(e);
 		}
+		if (!clis) void a.acpProfiles().then((r) => (clis = r.agents.map((x) => ({ id: x.id, name: x.name })))).catch(() => {});
 	}
 	void load();
 	onDestroy(() => {
@@ -91,6 +117,14 @@
 
 	function apply(next: LoginState) {
 		login = next;
+		for (const e of next.events) {
+			// The sign-in page opens by itself once; the button stays in case a popup blocker stopped it.
+			if (e.type === "auth_url" && !opened.has(e.url)) {
+				opened.add(e.url);
+				launched = true;
+				void openExternal(e.url);
+			}
+		}
 		if (next.status === "running") {
 			stop();
 			timer = setTimeout(poll, 1000);
@@ -113,13 +147,15 @@
 		}
 	}
 
-	async function start(p: ProviderInfo) {
+	async function start(p: ProviderInfo, type: "api_key" | "oauth") {
 		const a = api();
 		if (!a) return;
 		busy = true;
 		answer = "";
+		opened = new Set();
+		launched = false;
 		try {
-			apply(await a.startLogin(p.id));
+			apply(await a.startLogin(p.id, type));
 		} catch (e) {
 			app.toast(t("로그인을 시작하지 못했습니다: {error}", { error: errorText(e) }), "error");
 		} finally {
@@ -162,7 +198,7 @@
 
 	/** A key connection: the provider's own key setup when it has one, else a plain key field. */
 	function pickKey(p: ProviderInfo) {
-		if (p.loginMethods?.includes("api_key")) void start(p);
+		if (p.loginMethods?.includes("api_key")) void start(p, "api_key");
 		else {
 			keyFor = p;
 			keyValue = "";
@@ -185,10 +221,10 @@
 			busy = false;
 		}
 	}
-	/** Subscription accounts run on the official agent CLIs: their own settings page (install and sign-in happen there). */
-	function agentCli() {
+	/** An agent CLI's accounts have their own settings tab (install and sign-in happen there). */
+	function agentCli(agent?: string) {
 		onclose();
-		app.openSettings("acp", serverId);
+		app.openSettings(agent ? `acp:${agent}` : "acp", serverId);
 	}
 	function custom(id?: string) {
 		formStart = { kind: "new", preset: locals.find((l) => l.id === id) };
@@ -198,15 +234,24 @@
 		formHead = null;
 	}
 
+	const running = $derived(login?.status === "running");
 	const inFlow = $derived(!!login || !!keyFor || !!formStart);
 	const title = $derived(formStart ? (formHead?.title ?? t("직접 입력")) : login ? nameOf(login.providerId) : keyFor ? keyFor.name : t("연결 추가"));
 	const sub = $derived(formStart ? formHead?.sub : undefined);
 	const isBusy = $derived(busy || (formStart ? !!formHead?.busy : false));
+	const authUrl = $derived.by(() => {
+		const list = login?.events ?? [];
+		for (let i = list.length - 1; i >= 0; i--) {
+			const e = list[i]!;
+			if (e.type === "auth_url") return e;
+		}
+		return undefined;
+	});
 </script>
 
 <Modal onclose={() => !isBusy && onclose()} onescape={() => (inFlow ? void back() : onclose())} dismissible={!isBusy} label={t("연결 추가")} width="m" maxHeight="720px" layer={3} portal>
-	<!-- the provider list, a key setup, a key and the address form are steps of different heights: centre again on each -->
-	<div class="cm" use:recentreOn={formStart ? "form" : login ? "login" : keyFor ? "key" : "list"}>
+	<!-- the two provider lists, a login, a key and the address form are steps of different heights: centre again on each -->
+	<div class="cm" use:recentreOn={formStart ? "form" : login ? "login" : keyFor ? "key" : tab}>
 		<ModalHeader {title} {sub} divider onback={inFlow ? back : undefined} {onclose} closeDisabled={isBusy} />
 
 		{#if formStart}
@@ -222,6 +267,27 @@
 					{#if login.status === "done"}
 						<div class="done"><Icon name="check" /> <b>{t("연결됨")}</b></div>
 					{:else}
+						{#if login.type === "oauth"}
+							<ol class="steps">
+								<li class:on={!!authUrl} class:ok={!!authUrl && launched}>
+									<b>{t("브라우저에서 로그인")}</b>
+									{#if authUrl}
+										<span>{authUrl.instructions ?? t("로그인 페이지가 열립니다. 열리지 않으면 아래 버튼을 누르세요.")}</span>
+										<div class="row">
+											<Button variant="primary" size="sm" onclick={() => openExternal(authUrl.url)}>{t("로그인 페이지 열기")}</Button>
+											<Button variant="ghost" size="sm" onclick={() => copyText(authUrl.url)}><Icon name="copy" /> {t("주소 복사")}</Button>
+										</div>
+									{:else}
+										<span>{t("로그인 주소를 준비하는 중…")}</span>
+									{/if}
+								</li>
+								<li class:on={running}>
+									<b>{t("로그인 완료")}</b>
+									<span>{t("로그인하면 자동으로 연결됩니다. 안 되면 로그인 후 열린 페이지의 주소 전체(localhost가 열리지 않아도 됩니다)를 아래에 붙여넣으세요.")}</span>
+								</li>
+							</ol>
+						{/if}
+
 						{#each login.events as e}
 							{#if e.type === "device_code"}
 								<div class="device">
@@ -261,20 +327,52 @@
 					<Button variant="primary" type="submit" disabled={busy || !keyValue.trim()}>{t("저장")}</Button>
 				</form>
 			{:else}
-				<p class="hint lead">{t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
+				<Segmented tabs label={t("연결 방식")} value={tab} onchange={(id) => (tab = id)} options={[{ id: "oauth", label: t("구독") }, { id: "key", label: "API" }]} />
+				<p class="hint lead">{tab === "oauth" ? t("구독 계정으로 로그인합니다. PI SDK는 pipaya가 모델을 직접 부르고, 에이전트 CLI는 공식 CLI가 대화를 실행합니다.") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
 				<div class="search"><Icon name="search" /><input class="field" placeholder={t("검색")} bind:value={query} aria-label={t("검색")} autocomplete="off" spellcheck="false" /></div>
 
-				<div class="tabpane">
-					<div class="group">{t("구독 계정")}</div>
+				{#key tab}
+				<div class="tabpane" in:paneIn={{ x: tab === "oauth" ? -18 : 18 }}>
+				{#if tab === "oauth"}
+					<div class="group">PI SDK</div>
 					<ul class="list">
-						<li>
-							<button class="item" onclick={agentCli}>
-								<span class="pname">{t("에이전트 CLI로 로그인")}</span>
-								<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
-								<Icon name="chevron-right" />
-							</button>
-						</li>
+						{#each oauthList as p (p.id)}
+							<li>
+								<button class="item" disabled={busy} onclick={() => start(p, "oauth")}>
+									<span class="pname">{p.name}</span>
+									{#if p.storedCredential === "oauth"}<Badge tone="ok" size="sm">{t("로그인됨")}</Badge>{:else if p.configured}<Badge tone="ok" size="sm">{t("사용 가능")}</Badge>{/if}
+									<Icon name="chevron-right" />
+								</button>
+							</li>
+						{:else}
+							<EmptyState as="li" tone="plain" compact>{t("해당하는 서비스가 없습니다")}</EmptyState>
+						{/each}
 					</ul>
+					<div class="group">{t("에이전트 CLI")}</div>
+					<ul class="list">
+						{#each cliList as c (c.id)}
+							<li>
+								<button class="item" onclick={() => agentCli(c.id)}>
+									<span class="pname">{c.name}</span>
+									<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
+									<Icon name="chevron-right" />
+								</button>
+							</li>
+						{:else}
+							{#if !clis}
+								<li>
+									<button class="item" onclick={() => agentCli()}>
+										<span class="pname">{t("에이전트 CLI로 로그인")}</span>
+										<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
+										<Icon name="chevron-right" />
+									</button>
+								</li>
+							{:else}
+								<EmptyState as="li" tone="plain" compact>{t("해당하는 서비스가 없습니다")}</EmptyState>
+							{/if}
+						{/each}
+					</ul>
+				{:else}
 					<div class="group">{t("서비스")}</div>
 					<ul class="list">
 						{#each keyList as p (p.id)}
@@ -311,7 +409,9 @@
 							</button>
 						</li>
 					</ul>
+				{/if}
 				</div>
+				{/key}
 			{/if}
 		</div>
 		{/if}
@@ -344,6 +444,12 @@
 	.pname { flex: 1; min-width: 0; font-size: var(--fs-sm); }
 	.sub { font-size: var(--fs-xs); color: var(--text-faint); }
 	.flow { display: flex; flex-direction: column; gap: 16px; }
+	.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; counter-reset: s; }
+	.steps li { position: relative; display: flex; flex-direction: column; gap: 8px; padding-left: 32px; counter-increment: s; font-size: var(--fs-sm); color: var(--text-dim); line-height: 1.55; word-break: keep-all; opacity: 0.6; }
+	.steps li.on { opacity: 1; }
+	.steps li::before { content: counter(s); position: absolute; left: 0; top: -1px; width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--bg); color: var(--text); font-size: var(--fs-xs); font-weight: 700; }
+	.steps li.ok::before { content: "✓"; }
+	.steps b { color: var(--text); font-size: var(--fs-md); }
 	.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 	.row .field { flex: 1; min-width: 0; }
 	.row :global(svg) { width: 14px; height: 14px; stroke-width: 2; }

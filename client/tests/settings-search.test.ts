@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { SETTINGS_TABS, matches, queryWords, searchSettings, toolLabel, type ShortcutEntry } from "../src/lib/settings-search";
+import { SETTINGS_TABS, isModelsSub, matches, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, toolLabel, type ShortcutEntry } from "../src/lib/settings-search";
+import { keyAccounts, oauthAccounts } from "../src/lib/pi-sdk";
+import type { ProviderInfo } from "../src/lib/types";
 
 beforeEach(() => setLang("ko"));
 afterAll(() => setLang("en"));
@@ -133,5 +135,44 @@ describe("offline server", () => {
 		expect(hits("자동 삭제").map((h) => h.target.tab)).not.toContain("sessions");
 		expect(hits("quiet peers").map((h) => h.target.tab)).not.toContain("sessions");
 		expect(hits("안전 모드").map((h) => h.target.tab)).toContain("general");
+	});
+});
+
+describe("모델 sub-tabs", () => {
+	test("deep links land on PI SDK, API or one CLI's accounts", () => {
+		expect(resolveSettingsTab("pisdk")).toEqual({ tab: "models", sub: "pisdk" });
+		expect(resolveSettingsTab("api")).toEqual({ tab: "models", sub: "api" });
+		expect(resolveSettingsTab("acp")).toEqual({ tab: "models", sub: "acp" });
+		expect(resolveSettingsTab("acp:codex")).toEqual({ tab: "models", sub: "acp:codex" });
+		expect(resolveSettingsTab("agent")).toEqual({ tab: "models" });
+		expect(resolveSettingsTab("acp:Bad Id")).toEqual({ tab: "general" });
+		expect(isModelsSub("acp:agy")).toBe(true);
+		expect(isModelsSub("acp:")).toBe(false);
+		expect(isModelsSub(undefined)).toBe(false);
+	});
+	test("a CLI tab waits for the server's list, then falls back to API when the CLI is unknown", () => {
+		expect(shownModelsSub("acp:codex", null)).toBe("acp:codex");
+		expect(shownModelsSub("acp:codex", ["claude", "codex", "agy"])).toBe("acp:codex");
+		expect(shownModelsSub("acp:gone", ["claude"])).toBe("api");
+		expect(shownModelsSub("acp", null)).toBe("acp");
+		expect(shownModelsSub("acp", ["claude", "codex"])).toBe("acp:claude");
+		expect(shownModelsSub("acp", [])).toBe("api");
+		expect(shownModelsSub("pisdk", [])).toBe("pisdk");
+	});
+	test("search finds the PI SDK sign-ins and the agent CLI accounts on their own tabs", () => {
+		for (const q of ["oauth", "pi sdk", "구독 로그인"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "pisdk"), q).toBe(true);
+		for (const q of ["agy", "codex", "모델 숨기기"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "acp"), q).toBe(true);
+		expect(find("fallback").find((h) => h.title === "폴백 모델")?.target).toEqual({ tab: "models", sub: "api" });
+	});
+});
+
+describe("PI SDK and API lists", () => {
+	const p = (id: string, extra: Partial<ProviderInfo>): ProviderInfo => ({ id, name: id, configured: true, storedCredential: null, builtin: true, loginMethods: ["oauth"], ...extra });
+	test("subscription sign-ins on PI SDK, keys on API, endpoints on neither", () => {
+		const list = [p("b", { storedCredential: "oauth", accountEmail: "me@x.com" }), p("a", { storedCredential: "oauth" }), p("c", { storedCredential: "api_key" }), p("d", {}), p("e", { loginMethods: ["api_key"] }), p("own", { builtin: false, storedCredential: "api_key" })];
+		const { signedIn, available } = oauthAccounts(list);
+		expect(signedIn.map((x) => x.id)).toEqual(["a", "b"]);
+		expect(available.map((x) => x.id)).toEqual(["c", "d"]);
+		expect(keyAccounts(list).map((x) => x.id)).toEqual(["c"]);
 	});
 });

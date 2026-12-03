@@ -760,6 +760,7 @@ class AppStore {
    * connection); `Settings` maps them to the sections they became, so a stored or linked value still lands somewhere.
    */
   get settingsTab(): SettingsTargetTab { return this.ui.settingsTab; }
+  get settingsSeq(): number { return this.ui.settingsSeq; }
   set settingsTab(v: SettingsTargetTab) { this.ui.settingsTab = v; }
   /** The server whose sections the settings window opens on (`"new"` for the add form), or null for the open server. */
   get settingsServer(): string | "new" | null { return this.ui.settingsServer; }

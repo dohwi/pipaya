@@ -13,6 +13,7 @@
 	import SchedulesPane from "./SchedulesPane.svelte";
 	import GuardPane from "./GuardPane.svelte";
 	import AgentProfilesPane from "./AgentProfilesPane.svelte";
+	import EmptyState from "../ui/EmptyState.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
 	import Extensions from "../extensions/Extensions.svelte";
 	import Backup from "../server/Backup.svelte";
@@ -24,7 +25,8 @@
 	import { Api } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
-	import { SETTINGS_TABS, needsOnlineServer, queryWords, resolveSettingsTab, searchSettings, type Hit, type SettingsTabId } from "../../lib/settings-search";
+	import { SETTINGS_TABS, isModelsSub, needsOnlineServer, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
+	import PiSdkPane from "../models/PiSdkPane.svelte";
 	import { t } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
@@ -38,8 +40,8 @@
 	/** Sub-tabs inside grouped sections ("info": info|devices, "tools": tools|guard, "sessions": sessions|templates|voice). */
 	let infoSub = $state<"info" | "devices">(initial.tab === "info" && initial.sub === "devices" ? "devices" : "info");
 	let toolsSub = $state<"tools" | "guard">(initial.tab === "tools" && initial.sub === "guard" ? "guard" : "tools");
-	/** "모델": "api" (model connections) or one agent CLI's accounts (`acp:<agent>`; the server names the CLIs). */
-	let modelsSub = $state<string>(initial.tab === "models" && initial.sub?.startsWith("acp") ? initial.sub : "api");
+	/** "모델": "pisdk" (subscription sign-ins), "api" (model connections) or one agent CLI's accounts (`acp:<agent>`; the server names the CLIs). */
+	let modelsSub = $state<ModelsSub>(initial.tab === "models" && isModelsSub(initial.sub) ? initial.sub : "api");
 	let sessionsSub = $state<"sessions" | "templates" | "voice">(
 		initial.tab === "sessions" && (initial.sub === "templates" || initial.sub === "voice") ? initial.sub : "sessions",
 	);
@@ -125,11 +127,26 @@
 		const a = new Api({ baseUrl: s.baseUrl, token: s.token });
 		void a.acpProfiles().then((r) => { cliAgents = { server: s.id, list: r.agents.map((x) => ({ id: x.id, name: x.name })) }; }).catch(() => {});
 	});
+	const cliKnown = $derived(Boolean(server && cliAgents?.server === server.id));
 	const cliTabs = $derived(server && cliAgents?.server === server.id ? cliAgents.list : []);
-	/** "acp" alone (the connection dialog's link, an old bookmark) opens the first CLI once the names are in. */
-	const modelSubShown = $derived(
-		modelsSub === "acp" ? (cliTabs[0] ? `acp:${cliTabs[0].id}` : "api") : modelsSub.startsWith("acp:") && !cliTabs.some((a) => `acp:${a.id}` === modelsSub) ? (cliTabs.length ? modelsSub : "api") : modelsSub,
-	);
+	/** A CLI tab asked for before the server named its CLIs waits for them; "acp" alone opens the first one. */
+	const modelSubShown = $derived(shownModelsSub(modelsSub, cliKnown ? cliTabs.map((a) => a.id) : null));
+	/** Asked again while Settings is open (the connection dialog's link to one CLI's accounts). */
+	// svelte-ignore state_referenced_locally
+	let seenSeq = app.settingsSeq;
+	$effect(() => {
+		const seq = app.settingsSeq;
+		if (seq === seenSeq) return;
+		seenSeq = seq;
+		const want = resolveSettingsTab(untrack(() => app.settingsTab));
+		untrack(() => {
+			const target = app.settingsServer;
+			if (target && target !== "new" && app.servers.some((s) => s.id === target)) showServer(target);
+			if (want.tab === "models" && isModelsSub(want.sub)) modelsSub = want.sub;
+			go(want.tab);
+			step = "detail";
+		});
+	});
 	/** The shown server does not answer: its sections are off, only "정보" stays so the address or token can be fixed. */
 	$effect(() => {
 		if (!serverOnline && needsOnlineServer(tab)) { extId = null; tab = "info"; }
@@ -158,7 +175,7 @@
 		} else if (h.target.tab === "tools") {
 			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
 		} else if (h.target.tab === "models") {
-			modelsSub = h.target.sub?.startsWith("acp") ? h.target.sub : "api";
+			modelsSub = isModelsSub(h.target.sub) ? h.target.sub : "api";
 		} else if (h.target.tab === "sessions") {
 			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
 		}
@@ -310,11 +327,15 @@
 						label={t("모델 세부 구역")}
 						value={modelSubShown}
 						onchange={(v) => (modelsSub = v)}
-						options={[{ id: "api", label: "API" }, ...cliTabs.map((a) => ({ id: `acp:${a.id}`, label: `${a.name} CLI` }))]}
+						options={[{ id: "pisdk", label: "PI SDK" }, { id: "api", label: "API" }, ...cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))]}
 					/>
 				</div>
 				{#if modelSubShown.startsWith("acp:")}
 					{#key `${server.id}:${modelSubShown}`}<AgentProfilesPane serverId={server.id} agent={modelSubShown.slice(4)} />{/key}
+				{:else if modelSubShown === "acp"}
+					<EmptyState loading />
+				{:else if modelSubShown === "pisdk"}
+					{#key server.id}<PiSdkPane serverId={server.id} />{/key}
 				{:else}
 					{#key server.id}<ServerForm target={server.id} embedded section="models" />{/key}
 				{/if}
