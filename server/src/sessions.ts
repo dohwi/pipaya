@@ -551,7 +551,7 @@ export class SessionManager {
 		return this.rewinding.has(id);
 	}
 
-	context(id: string, opts: { includeBreakdown?: boolean } = {}): SessionContext {
+	context(id: string, opts: { anthropicOAuth?: boolean; includeBreakdown?: boolean } = {}): SessionContext {
 		const record = this.get(id);
 		const snapshot = this.store.context(id);
 		const base = snapshot ?? previewContext(record, this.skills?.active(record.cwd, id), undefined);
@@ -592,7 +592,7 @@ export class SessionManager {
 			state: snapshot ? "applied" : "preview",
 			capturedAt: snapshot?.capturedAt ?? null,
 			toolSpecs,
-			systemPrompts: this.systemPromptList(record.provider, record.model),
+			systemPrompts: this.systemPromptList(record.provider, record.model, opts.anthropicOAuth),
 			readFiles: aggregateReadFiles(record.cwd, this.store.toolResults(id, "read")),
 			...(cacheStats && cacheStats.turns > 0 ? { cache: { ...cacheStats } } : {}),
 			...(breakdown ? { breakdown } : {}),
@@ -2573,13 +2573,14 @@ export class SessionManager {
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
-	private systemPromptList(provider?: string, modelId?: string): SystemPromptEntry[] {
+	private systemPromptList(provider?: string, modelId?: string, anthropicOAuth?: boolean): SystemPromptEntry[] {
 		const m = provider && modelId ? this.registry.models.getModel(provider, modelId) : undefined;
 		const hooks = (["before_agent_start", "context", "input"] as const).filter((h) => this.ext?.has(h));
 		const sm = this.systemModel?.get();
 		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, {
 			hasExtensions: !!this.ext,
 			extensionHooks: hooks,
+			anthropicOAuth,
 			systemModelPrompts: sm?.prompts,
 			systemModelTasks: sm?.tasks,
 			systemModelActive: this.systemModel ? this.systemModel.resolve() !== null : undefined,

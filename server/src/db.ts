@@ -414,9 +414,9 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	},
 	// Mark sessions dedicated to scheduled tasks so the client can separate them from regular workspace folders.
 	(db) => addColumn(db, "sessions", "scheduled", "INTEGER NOT NULL DEFAULT 0"),
-	// Subscription (OAuth) logins are no longer supported: drop stored ones so nothing refreshes or uses them.
-	`DELETE FROM credentials WHERE json_extract(data, '$.type') IS NOT 'api_key';
-	DELETE FROM settings WHERE key LIKE 'account_email:%';`,
+	// Was: drop stored subscription (OAuth) logins while they were unsupported. Logins are back, so this step is a no-op
+	// kept only to hold the migration numbering stable (databases that already ran it simply lost those logins).
+	() => {},
 	// Sessions driven by an official agent CLI over ACP: the CLI's own session id, so a restart resumes the same conversation.
 	`CREATE TABLE IF NOT EXISTS acp_sessions (
 		session_id     TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,

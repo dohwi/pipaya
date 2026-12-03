@@ -1,3 +1,4 @@
+import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { ACP_BRIDGE_PROXY_FLAG } from "./acp/bridge.ts";
 import { runAcpBridgeProxy } from "./acp/bridge-proxy.ts";
 import { buildApp } from "./app.ts";
@@ -12,6 +13,9 @@ if (process.argv[2] === ACP_BRIDGE_PROXY_FLAG) {
 }
 
 async function startServer() {
+	// pi-ai loads its OAuth flows with a dynamic import, which a compiled single binary (the desktop sidecar) cannot resolve.
+	// Registering them statically embeds the flows; it is harmless when running from source.
+	registerBunOAuthFlows();
 	const cfg = loadConfig();
 	const app = await buildApp(cfg);
 	installCrashGuard(app.server.log);

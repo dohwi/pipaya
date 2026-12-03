@@ -15,7 +15,7 @@ export type LoginPrompt = { id: number } & (
 export interface LoginState {
 	id: string;
 	providerId: string;
-	type: "api_key";
+	type: AuthType;
 	status: "running" | "done" | "error" | "cancelled";
 	/** Everything the flow has announced so far (links to open, device codes, progress), oldest first. */
 	events: AuthEvent[];
@@ -32,7 +32,7 @@ interface Flow extends LoginState {
 }
 
 /**
- * Runs pi-ai's interactive API-key setup (providers that ask for several fields) on the server and
+ * Runs pi-ai's provider login flows (OAuth, or API-key setup with extra prompts) on the server and
  * lets any client drive them over HTTP: the client polls the state, opens links, and answers prompts.
  * One flow per provider; starting another one cancels the previous.
  */
@@ -44,14 +44,13 @@ export class ProviderLogins {
 	start(providerId: string, type: AuthType): LoginState {
 		const provider = this.models.getProvider(providerId);
 		if (!provider) throw notFound("provider");
-		// Subscription (OAuth) logins are not supported: using a plan outside the vendor's own app breaks its terms.
-		if (type !== "api_key") throw badRequest("subscription (OAuth) logins are not supported; use an API key, or an agent CLI profile for a subscription");
-		if (!provider.auth.apiKey?.login) throw badRequest("this provider has no interactive key setup");
+		const auth = type === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login ? provider.auth.apiKey : undefined;
+		if (!auth) throw badRequest(type === "oauth" ? "this provider has no OAuth login" : "this provider has no interactive key setup");
 		for (const f of this.flows.values()) if (f.providerId === providerId && f.status === "running") this.cancel(f.id);
 
 		const abort = new AbortController();
 		const flow: Flow = {
-			id: randomUUID(), providerId, type: "api_key", status: "running", events: [], prompt: null,
+			id: randomUUID(), providerId, type, status: "running", events: [], prompt: null,
 			abort, nextPromptId: 1,
 			timer: setTimeout(() => this.cancel(flow.id), LOGIN_TIMEOUT_MS),
 		};
@@ -77,7 +76,7 @@ export class ProviderLogins {
 			}),
 		};
 
-		void this.models.login(providerId, "api_key", interaction, { agentName: this.opts.agentName, getDeviceId: this.opts.deviceId })
+		void this.models.login(providerId, type, interaction, { agentName: this.opts.agentName, getDeviceId: this.opts.deviceId })
 			.then(() => { flow.status = "done"; })
 			.catch((e) => {
 				if (flow.status !== "running") return;
