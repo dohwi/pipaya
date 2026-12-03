@@ -19,7 +19,7 @@ export async function runAcpBridgeProxy(path: string | undefined): Promise<void>
 
 /** Reads a lease file the server wrote for this user only (0600, not a symlink, small). */
 export function readLease(path: string): { url: string; authorization: string } {
-	const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+	const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 	try {
 		const file = fstatSync(fd);
 		if (!file.isFile() || file.size > 8192 || (process.getuid && file.uid !== process.getuid()) || (process.platform !== "win32" && (file.mode & 0o777) !== 0o600)) {

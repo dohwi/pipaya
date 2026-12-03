@@ -20,7 +20,7 @@ import type { AcpAgentKind } from "./profiles.ts";
 
 export const MANIFEST = ".pipaya-managed.json";
 
-interface Manifest { version: 1; links: string[]; mcpServers: string[] }
+interface Manifest { version: 1; links: string[]; mcpServers: string[]; agyHook?: string }
 
 export interface AgentLayout {
 	/** Where the CLI reads user-level skills (`<dir>/<name>/SKILL.md`). */
@@ -55,6 +55,8 @@ export interface ProvisionInput {
 	skills: Pick<SkillRef, "name" | "baseDir" | "scope">[];
 	/** Antigravity: the stdio command of the `pipaya` MCP server (it reads the session's lease from its environment). */
 	mcp?: { command: string; args: string[] };
+	/** Managed Antigravity hook command; it reads the current terminal lease from the environment. */
+	agyHook?: string;
 }
 
 export interface ProvisionResult {
@@ -62,6 +64,13 @@ export interface ProvisionResult {
 	/** Paths that exist and are not pipaya's: left as they are. */
 	kept: string[];
 	removed: string[];
+}
+
+const AGY_HOOK = "pipaya-conversation-resume";
+const agyHooksPath = (home: string) => join(home, ".gemini", "config", "hooks.json");
+function agyHookBundle(command: string) {
+	const handler = (event: string) => [{ type: "command", command: `${command} ${event}`, timeout: 4 }];
+	return { SessionStart: handler("SessionStart"), PreInvocation: handler("PreInvocation"), Stop: handler("Stop") };
 }
 
 const SKILL_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -122,16 +131,26 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 		if (setMcpServer(layout.mcpConfig, "pipaya", input.mcp, mcpServers.has("pipaya"))) mcpServers.add("pipaya");
 		else out.kept.push(`${layout.mcpConfig}#pipaya`);
 	}
-	writeManifest(input.configDir, { version: 1, links: [...owned].sort(), mcpServers: [...mcpServers].sort() });
+	let agyHook = manifest.agyHook;
+	if (input.agent === "agy" && input.agyHook) {
+		const command = input.agyHook;
+		const file = agyHooksPath(input.configDir);
+		const wrote = updateJsonObject(file, true, (config) => {
+			const existing = config[AGY_HOOK];
+			if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(agyHookBundle(agyHook ?? command))) return false;
+			config[AGY_HOOK] = agyHookBundle(command);
+			return true;
+		});
+		if (wrote) agyHook = command;
+		else out.kept.push(`${file}#${AGY_HOOK}`);
+	}
+	writeManifest(input.configDir, { version: 1, links: [...owned].sort(), mcpServers: [...mcpServers].sort(), agyHook });
 	return out;
 }
 
-/**
- * Adds (or, when pipaya made it, updates) one server in a `{ "mcpServers": { … } }` file. A file that does not parse,
- * or a server of that name the person made, is left untouched (returns false).
- */
-function setMcpServer(file: string, name: string, entry: { command: string; args: string[] }, ours: boolean): boolean {
-	if (!safeDirectory(dirname(file), true)) return false;
+/** Update one managed config entry; malformed files, symlinks, and unchanged configs are left alone. */
+function updateJsonObject(file: string, create: boolean, update: (config: Record<string, unknown>) => boolean): boolean {
+	if (!safeDirectory(dirname(file), create)) return false;
 	let config: Record<string, unknown> = {};
 	if (entryExists(file)) {
 		try {
@@ -140,22 +159,28 @@ function setMcpServer(file: string, name: string, entry: { command: string; args
 			config = parsed as Record<string, unknown>;
 		} catch { return false; }
 	}
-	const servers = config.mcpServers ?? {};
-	if (typeof servers !== "object" || Array.isArray(servers)) return false;
-	const existing = (servers as Record<string, unknown>)[name];
-	if (existing !== undefined && !ours) return false;
-	const next = { command: entry.command, args: entry.args };
-	if (JSON.stringify(existing) === JSON.stringify(next)) return true;
-	config.mcpServers = { ...(servers as Record<string, unknown>), [name]: next };
-	atomicWrite(file, `${JSON.stringify(config, null, 2)}\n`);
+	const before = JSON.stringify(config);
+	if (!update(config)) return false;
+	if (JSON.stringify(config) !== before) atomicWrite(file, `${JSON.stringify(config, null, 2)}\n`);
 	return true;
+}
+
+function setMcpServer(file: string, name: string, entry: { command: string; args: string[] }, ours: boolean): boolean {
+	return updateJsonObject(file, true, (config) => {
+		const servers = config.mcpServers ?? {};
+		if (typeof servers !== "object" || Array.isArray(servers)) return false;
+		const existing = (servers as Record<string, unknown>)[name];
+		if (existing !== undefined && !ours) return false;
+		config.mcpServers = { ...(servers as Record<string, unknown>), [name]: { command: entry.command, args: entry.args } };
+		return true;
+	});
 }
 
 function readManifest(dir: string): Manifest {
 	try {
 		const m = JSON.parse(readRegular(join(dir, MANIFEST))) as Partial<Manifest>;
 		const clean = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is string => typeof x === "string" && !isAbsolute(x) && !x.split(/[\\/]/).includes("..")) : []);
-		return { version: 1, links: clean(m.links), mcpServers: clean(m.mcpServers) };
+		return { version: 1, links: clean(m.links), mcpServers: clean(m.mcpServers), agyHook: typeof m.agyHook === "string" ? m.agyHook : undefined };
 	} catch {
 		return { version: 1, links: [], mcpServers: [] };
 	}
@@ -170,7 +195,7 @@ function writeManifest(dir: string, m: Manifest): void {
 	atomicWrite(file, text);
 }
 
-/** Remove the managed links and only the managed MCP entry without following profile-local symlinks. */
+/** Remove managed config entries and links without following profile-local symlinks. */
 export function unprovisionProfile(agent: AcpAgentKind, configDir: string): void {
 	if (!safeDirectory(configDir, false)) return;
 	const m = readManifest(configDir);
@@ -186,6 +211,16 @@ export function unprovisionProfile(agent: AcpAgentKind, configDir: string): void
 			delete config.mcpServers?.pipaya;
 			atomicWrite(mcpConfig, `${JSON.stringify(config, null, 2)}\n`);
 		} catch { /* the person's file now: leave it */ }
+	}
+	if (agent === "agy" && m.agyHook) {
+		const managed = JSON.stringify(agyHookBundle(m.agyHook));
+		try {
+			updateJsonObject(agyHooksPath(configDir), false, (config) => {
+				if (JSON.stringify(config[AGY_HOOK]) !== managed) return false;
+				delete config[AGY_HOOK];
+				return true;
+			});
+		} catch { /* unavailable or no longer writable */ }
 	}
 	try { if (lstatSync(join(configDir, MANIFEST)).isFile()) unlinkSync(join(configDir, MANIFEST)); } catch { /* gone */ }
 }

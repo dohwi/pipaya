@@ -6,7 +6,7 @@ import { CONTINUATION_PROMPT } from "../../src/goals.ts";
 // `--cli auth login|status`: the Claude adapter's own login, as the real one behaves (a link, then a pasted code).
 // `--cli` without `auth`: the CLI's interactive TUI. Prints its argv and env facts, then echoes stdin (raw bytes, as a PTY
 // gives them) so tests can see pasted text; "exit" on a line ends it. Writes FAKE_TUI_LOG lines for the tests.
-if (process.argv.includes("--cli") && !process.argv.includes("auth")) {
+if (process.env.FAKE_AGY_TUI || (process.argv.includes("--cli") && !process.argv.includes("auth"))) {
 	const { appendFileSync, readFileSync: read } = await import("node:fs");
 	const args = process.argv.slice(2).filter((a) => a !== "--cli");
 	const log = (line: string) => { if (process.env.FAKE_TUI_LOG) appendFileSync(process.env.FAKE_TUI_LOG, `${line}\n`); };
@@ -22,6 +22,14 @@ if (process.argv.includes("--cli") && !process.argv.includes("auth")) {
 		process.stdout.write(s.replace(/\r/g, "\r\n> "));
 		line += s;
 		if (/exit\r/.test(line)) process.exit(7);
+		const hook = process.env.FAKE_AGY_TUI && line.match(/hook ([A-Za-z0-9+/=]+)\r/);
+		if (hook) {
+			line = "";
+			const config = JSON.parse(read(`${process.env.HOME}/.gemini/config/hooks.json`, "utf8"));
+			const command = config["pipaya-conversation-resume"].PreInvocation[0].command;
+			const proc = Bun.spawn(["sh", "-c", command], { stdin: Buffer.from(hook[1]!, "base64"), stdout: "ignore", stderr: "inherit" });
+			if (await proc.exited === 0) process.stdout.write("hook done\r\n");
+		}
 		if (line.length > 4096) line = line.slice(-64);
 	}
 	process.exit(0);

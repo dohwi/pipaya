@@ -19,7 +19,8 @@ import { AcpTty, type TtyClient, type TtyInfo } from "./tty.ts";
  * - One TUI per session while it is open; it starts when a viewer attaches and ends
  *   when the session is closed or deleted, or the server stops (the whole process group).
  * - Resume: the CLI's own conversation id is kept per session and profile. Claude gets an id pipaya picks
- *   (`--session-id`, later `--resume <id>`); Codex can report its own id through its turn hook; Antigravity currently starts a fresh conversation. Nothing guesses (`--continue`, `--last` could open another session's conversation).
+ *   (`--session-id`, later `--resume <id>`); Codex and Antigravity report their ids through native hooks.
+ *   Nothing guesses (`--continue`, `--last` could open another session's conversation).
  * - Messages from other sessions (peer, watcher reports, a handoff note) are never typed into the live screen on their
  *   own: the screen may be a login, a trust or approval prompt or a password field. They wait in the session's inbox,
  *   which the app shows; the person can copy the text and use it at their discretion.
@@ -27,6 +28,7 @@ import { AcpTty, type TtyClient, type TtyInfo } from "./tty.ts";
  */
 
 export const TTY_MAX = 16;
+const AGY_CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INBOX_MAX = 50;
 const INBOX_TEXT_MAX = 64 * 1024;
 
@@ -173,7 +175,9 @@ export class AcpTtySessions {
 			const home = this.deps.home ?? homedir();
 			const proxy = bridge ? { command: bridge.entry.command, args: bridge.entry.args.slice(0, -1) } : undefined;
 			try {
-				provisionProfile({ agent, configDir, home, skills: this.deps.skills(rec.cwd, rec.id), ...(agent === "agy" && proxy ? { mcp: proxy } : {}) });
+				const agy = agent === "agy" && proxy ? { mcp: proxy, agyHook: [...selfCommand("./tty-hook.ts", ACP_TTY_HOOK_FLAG), "agy"].map(shellQuote).join(" ") } : {};
+				const setup = provisionProfile({ agent, configDir, home, skills: this.deps.skills(rec.cwd, rec.id), ...agy });
+				if (agy.agyHook && setup.kept.some((path) => path.endsWith("hooks.json#pipaya-conversation-resume"))) this.deps.log?.(`Antigravity resume hook could not be installed for ${profile.id}; existing hook settings were left unchanged`);
 			} catch (e) { this.deps.log?.(`agent CLI setup of ${profile.id} failed: ${e instanceof Error ? e.message : String(e)}`); }
 			let conversation = this.conversation(rec.id, profile.id);
 			if (!conversation && agent === "claude") {
@@ -286,9 +290,19 @@ export class AcpTtySessions {
 	/* ---------- status from the CLI's own hooks ---------- */
 
 	/** A hook report (authorized by the session's bridge lease). Unknown events are ignored. */
-	hook(id: string, signal: AbortSignal, report: { event?: unknown; conversation?: unknown; notification?: unknown; prompt?: unknown }): void {
+	hook(id: string, signal: AbortSignal, report: { event?: unknown; conversation?: unknown; rootConversation?: unknown; parentConversation?: unknown; notification?: unknown; prompt?: unknown }): void {
 		const live = this.live.get(id);
 		if (!live?.bridge || live.bridge.signal !== signal || signal.aborted) return;
+		if (live.agent === "agy") {
+			const { event, conversation: idFromCli, rootConversation, parentConversation } = report;
+			// agy 1.5.22+ identifies the root explicitly. Child, unknown-origin and subsequent /resume hooks
+			// cannot rebind this terminal to another conversation, even if they share the profile and cwd.
+			if (!live.conversation && (event === "agy:SessionStart" || event === "agy:PreInvocation" || event === "agy:Stop")
+				&& typeof idFromCli === "string" && AGY_CONVERSATION_ID.test(idFromCli) && idFromCli === rootConversation
+				&& (parentConversation === undefined || parentConversation === "" || parentConversation === null)
+				&& this.remember(id, live.profileId, idFromCli)) live.conversation = idFromCli;
+			return;
+		}
 		if (report.event === "UserPromptSubmit" && typeof report.prompt === "string" && report.prompt.trim()) {
 			try { this.deps.onPrompt?.(id, report.prompt.slice(0, 200)); } catch { /* a title is cosmetic */ }
 		}

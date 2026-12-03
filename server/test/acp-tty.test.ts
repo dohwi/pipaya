@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentLayout, MANIFEST, provisionProfile, unprovisionProfile } from "../src/acp/provision.ts";
+import { agyReport } from "../src/acp/tty-hook.ts";
 import { AcpTty, ttyDimension, TTY_COLS, TTY_ROWS } from "../src/acp/tty.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
@@ -19,6 +20,8 @@ let ws: string;
 let home: string;
 let base: string;
 let upstream: EchoUpstream;
+let cfg: Config;
+let bin: string;
 const log = () => (existsSync(join(dir, "tui.log")) ? readFileSync(join(dir, "tui.log"), "utf8") : "");
 
 const api = async (method: string, path: string, body?: unknown) => {
@@ -58,7 +61,7 @@ beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "pipaya-tty-"));
 	ws = join(dir, "ws");
 	home = join(dir, "home");
-	const bin = join(dir, "bin");
+	bin = join(dir, "bin");
 	mkdirSync(ws, { recursive: true });
 	mkdirSync(bin, { recursive: true });
 	mkdirSync(join(home, ".agents", "skills", "demo"), { recursive: true });
@@ -67,20 +70,24 @@ beforeAll(async () => {
 	mkdirSync(join(home, ".agents", "subagents"), { recursive: true });
 	writeFileSync(join(home, ".agents", "subagents", "cli.md"), "---\nname: cli\ndescription: a CLI subagent\nmodel: acp-claude/claude1\ntools: [read]\n---\nBe brief.");
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
-	for (const name of ["claude-agent-acp", "codex-acp"]) {
-		writeFileSync(join(bin, name), `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
+	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
+		writeFileSync(join(bin, name), `#!/bin/sh\n${name === "agy" ? "export FAKE_AGY_TUI=1\n" : ""}exec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
 	process.env.FAKE_TUI_LOG = join(dir, "tui.log");
 	process.env.CLAUDECODE = "1"; // a parent Claude Code session's marker must not reach the CLI
 	upstream = startEchoUpstream();
-	const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
+	cfg = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
+	await startApp();
+	expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }, { id: "codex1", label: "Codex 1", agent: "codex", enabled: true }, { id: "agy1", label: "Agy 1", agent: "agy", enabled: true }] })).status).toBe(200);
+	expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
+});
+
+async function startApp() {
 	app = await buildApp(cfg, { strictResponses: true, home, acpBinDirs: [bin], extensionDirs: [], builtinSkills: false });
 	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	base = `http://127.0.0.1:${(app.server.server.address() as { port: number }).port}`;
-	expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }, { id: "codex1", label: "Codex 1", agent: "codex", enabled: true }] })).status).toBe(200);
-	expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
-});
+}
 
 afterAll(async () => {
 	await app.close();
@@ -436,4 +443,85 @@ describe("agent CLIs as subagents", () => {
 		expect(result.isError).toBe(true);
 		expect(result.content[0].text).toContain("not available for headless delegation");
 	});
+});
+
+
+describe("Antigravity conversation resume", () => {
+	const first = "417cd277-5dda-4a54-8aa1-b61d36278130";
+	const second = "1fb7b4c3-eebc-4aa8-9bac-6fc671f66489";
+	const child = "b1b0eff9-e815-475a-a2a0-01d67b547c2d";
+
+	test("only relays identity fields for supported hooks with root metadata", () => {
+		expect(agyReport({ hookEventName: "Stop", conversationId: first })).toBeUndefined();
+		expect(agyReport({ hookEventName: "Stop", conversationId: child, rootConversationId: first })).toBeUndefined();
+		expect(agyReport({ hookEventName: "Stop", conversationId: child, rootConversationId: child, parentConversationId: first })).toBeUndefined();
+		expect(agyReport({ hookEventName: "PreToolUse", conversationId: first, rootConversationId: first })).toBeUndefined();
+		const payload = { hook_event_name: "PreInvocation", conversation_id: first, root_conversation_id: first, lastUserInput: "do not relay", transcriptPath: "do not read" };
+		expect(JSON.parse(JSON.stringify(agyReport(payload)))).toEqual({ event: "agy:PreInvocation", conversation: first, rootConversation: first });
+	});
+
+	test("keeps user agy hooks, upgrades its own entry, and leaves user edits alone on cleanup", () => {
+		const cfgDir = join(dir, "agy-hooks-config");
+		const file = join(cfgDir, ".gemini", "config", "hooks.json");
+		const user = { myHook: { enabled: false } };
+		mkdirSync(join(cfgDir, ".gemini", "config"), { recursive: true });
+		writeFileSync(file, JSON.stringify(user));
+		const inputs = { agent: "agy" as const, configDir: cfgDir, home, skills: [] };
+		const get = () => JSON.parse(readFileSync(file, "utf8"));
+		provisionProfile({ ...inputs, agyHook: "one" });
+		const bundle = "pipaya-conversation-resume";
+		expect(get()[bundle].SessionStart[0].command).toBe("one SessionStart");
+		provisionProfile({ ...inputs, agyHook: "two" });
+		expect(get()[bundle].Stop[0].command).toBe("two Stop");
+		expect(get().myHook).toEqual(user.myHook);
+		unprovisionProfile("agy", cfgDir);
+		expect(get()).toEqual(user);
+		const edited = { ...user, [bundle]: { enabled: false } };
+		writeFileSync(file, JSON.stringify(edited));
+		expect(provisionProfile({ ...inputs, agyHook: "one" }).kept).toContain(`${file}#${bundle}`);
+		unprovisionProfile("agy", cfgDir);
+		expect(get()).toEqual(edited);
+	});
+
+	test("resumes the exact root after CLI exit and server restart, without mixing two sessions in one profile and cwd", async () => {
+		const create = async () => (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id as string;
+		const [a, b] = await Promise.all([create(), create()]);
+		const open = async (id: string, args: string[]) => {
+			const v = await attach(id);
+			await until(() => v.out.includes(`FAKE TUI ${JSON.stringify(args)}`), "agy argv");
+			return v;
+		};
+		const emit = async (v: Awaited<ReturnType<typeof attach>>, conversationId: string, rootConversationId?: string, parentConversationId?: string) => {
+			const report = JSON.stringify({ hookEventName: "PreInvocation", conversationId, rootConversationId, parentConversationId });
+			const sequence = (v.out.match(/hook done/g) ?? []).length;
+			v.sock.send(JSON.stringify({ type: "input", data: `hook ${Buffer.from(report).toString("base64")}\r` }));
+			await until(() => (v.out.match(/hook done/g) ?? []).length > sequence, "native hook command finished");
+		};
+		const exit = async (v: Awaited<ReturnType<typeof attach>>) => {
+			v.sock.send(JSON.stringify({ type: "input", data: "exit\r" }));
+			await until(() => v.control.some((c) => c.type === "exit"), "agy process exit");
+			v.sock.close();
+		};
+		const av = await open(a, []);
+		const bv = await open(b, []);
+		await emit(av, child, first);
+		await emit(av, child); // unknown root
+		await emit(av, child, child, second); // explicit parent, even if self-declared root
+		await emit(av, first, first);
+		await emit(bv, first, first); // a owns it already
+		await emit(bv, second, second);
+		await emit(av, child, child); // a cannot rebind
+		await exit(av);
+		const av2 = await open(a, ["--conversation", first]);
+		av2.sock.close();
+		bv.sock.close();
+		await app.close();
+		await startApp();
+		const av3 = await open(a, ["--conversation", first]);
+		const bv2 = await open(b, ["--conversation", second]);
+		av3.sock.close();
+		bv2.sock.close();
+		expect((await api("DELETE", `/sessions/${a}`)).status).toBe(204);
+		expect((await api("DELETE", `/sessions/${b}`)).status).toBe(204);
+	}, 25_000);
 });
