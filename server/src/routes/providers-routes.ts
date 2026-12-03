@@ -40,14 +40,15 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			const custom = new Set(configuration.list().map((c) => c.id));
 			return {
 				providers: await Promise.all(
-					// agent CLI profiles have their own settings (Agent CLI) and no credential here
-					registry.models.getProviders().filter((p) => !isAcpProvider(p.id)).map(async (p) => ({
+					// the agent CLIs are listed for their names (the picker groups models by them) but take no key here:
+					// their accounts live in Settings → Models → <CLI>
+					registry.models.getProviders().map(async (p) => ({
 						id: p.id,
 						name: p.name ?? p.id,
-						configured: Boolean(await registry.models.checkAuth(p.id).catch(() => undefined)),
-						storedCredential: stored.get(p.id) ?? null,
-						loginMethods: p.auth.apiKey?.login ? ["api_key" as const] : [],
-						builtin: !custom.has(p.id) && builtinProvider(p.id) !== undefined,
+						configured: isAcpProvider(p.id) || Boolean(await registry.models.checkAuth(p.id).catch(() => undefined)),
+						storedCredential: isAcpProvider(p.id) ? null : (stored.get(p.id) ?? null),
+						loginMethods: !isAcpProvider(p.id) && p.auth.apiKey?.login ? ["api_key" as const] : [],
+						builtin: !isAcpProvider(p.id) && !custom.has(p.id) && builtinProvider(p.id) !== undefined,
 					})),
 				),
 			};
@@ -75,7 +76,7 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 		schema: { params: S.IdParams, body: S.CredentialBody, response: { 200: S.Ok, ...S.errors(400, 401, 404) } },
 		handler: async (req) => {
 			const { id } = req.params;
-			if (RESERVED_CREDENTIAL_IDS.has(id) || !registry.models.getProvider(id)) throw notFound("provider");
+			if (RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id) || !registry.models.getProvider(id)) throw notFound("provider");
 			const origin = configuration.providerOrigin(id);
 			if (configuration.list().some((c) => c.id === id) && !origin) throw new HttpError(400, "invalid_request", "provider baseUrl has no valid origin");
 			await credentials.modify(id, async () => ({

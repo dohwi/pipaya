@@ -5,6 +5,8 @@ import { createAssistantMessageEventStream, createProvider, type AssistantMessag
 import Type, { type Static } from "typebox";
 import { badRequest } from "../errors.ts";
 import { Nullable } from "../schemas.ts";
+import type { ThinkingLevel } from "../shared/thinking.ts";
+import { AcpCatalogs, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
 import { AcpTools, cleanEnv } from "./tools.ts";
 
@@ -16,10 +18,13 @@ import { AcpTools, cleanEnv } from "./tools.ts";
  * A session keeps the profile it was started with: nothing here switches accounts automatically.
  */
 
-export const ACP_PROVIDER_ID = "acp";
 export const ACP_API = "acp";
 export const ACP_AGENT_KINDS = ["claude", "codex", "agy"] as const;
 export type AcpAgentKind = (typeof ACP_AGENT_KINDS)[number];
+/** Each CLI is its own provider (`acp-claude`, `acp-codex`, `acp-agy`), so the picker and settings keep them apart. */
+export const acpProviderId = (agent: AcpAgentKind) => `acp-${agent}`;
+/** Sessions made before the split stored this one provider for every CLI; they are moved to their CLI's own on start. */
+const LEGACY_PROVIDER_ID = "acp";
 
 const PROFILE_ID = "^[a-z0-9][a-z0-9-]{0,30}$";
 
@@ -43,7 +48,14 @@ export const AcpProfileView = Type.Object({
 	agentName: Type.String(),
 	configDir: Type.String(),
 	enabled: Type.Boolean(),
-	model: Type.String({ description: "Model id to pick in a session: acp/<id>" }),
+	provider: Type.String({ description: "The CLI's provider id (acp-claude, acp-codex, acp-agy)" }),
+	model: Type.String({ description: "Model id that runs on the CLI's own default model: <provider>/<id>" }),
+	models: Type.Object({
+		list: Type.Array(Type.Object({ id: Type.String({ description: "Model id to pick: <id>/<value>" }), name: Type.String(), description: Type.Optional(Type.String()) })),
+		efforts: Type.Array(Type.String()),
+		fetchedAt: Nullable(Type.Number()),
+		loading: Type.Boolean(),
+	}, { description: "The models this account's CLI offered when last asked (after a login, or on refresh)" }),
 	binary: Type.Object({ found: Type.Boolean(), command: Type.String(), path: Type.Optional(Type.String()), install: Type.String() }),
 	loginCommand: Type.String({ description: "Run once in a terminal to log this profile in with the official CLI" }),
 	setup: Type.Object({
@@ -57,13 +69,15 @@ export const AcpProfileView = Type.Object({
 export const AcpProfilesResult = Type.Object({
 	profiles: Type.Array(AcpProfileView),
 	/** The agent CLIs a profile can use, with their display names (the apps carry no product names of their own). */
-	agents: Type.Array(Type.Object({ id: Type.String(), name: Type.String() })),
+	agents: Type.Array(Type.Object({ id: Type.String(), name: Type.String(), provider: Type.String(), icon: Type.String() })),
 });
 
-export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name }));
+export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon }));
 
 interface AgentSpec {
 	name: string;
+	/** The provider's name in the model picker. */
+	provider: string;
 	/** The maker mark the apps show next to the profile's model (a brand id the client already knows). */
 	icon: string;
 	/** Executable on PATH, used when the server has not installed the agent itself. */
@@ -81,6 +95,7 @@ const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 	claude: {
 		name: "Claude Code",
+		provider: "Claude Code CLI",
 		icon: "claude",
 		command: "claude-agent-acp",
 		args: () => [],
@@ -90,6 +105,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 	},
 	codex: {
 		name: "Codex",
+		provider: "Codex CLI",
 		icon: "openai",
 		command: "codex-acp",
 		args: () => [],
@@ -99,6 +115,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 	},
 	agy: {
 		name: "Antigravity",
+		provider: "Antigravity CLI",
 		icon: "gemini",
 		command: "agy",
 		// `--app-data-dir` only moves logs and caches: the login stays in ~/.config/antigravity (checked with agy 1.5.22).
@@ -142,7 +159,25 @@ export class AcpProfiles {
 	private status = new Map<string, { at: number; loggedIn: boolean | null }>();
 	private checking = new Map<string, Promise<boolean | null>>();
 
-	constructor(private db: Database, private dataDir: string, private binDirs: string[] = [], readonly tools = new AcpTools(join(dataDir, "acp-tools"))) {}
+	readonly catalogs: AcpCatalogs;
+
+	constructor(private db: Database, private dataDir: string, private binDirs: string[] = [], readonly tools = new AcpTools(join(dataDir, "acp-tools"))) {
+		this.catalogs = new AcpCatalogs(db);
+		this.migrateSessions();
+	}
+
+	/** Sessions from before each CLI had its own provider: `acp/<profile>` becomes `acp-<agent>/<profile>`. */
+	private migrateSessions(): void {
+		const move = this.db.query("UPDATE sessions SET provider = $to WHERE provider = $from AND model = $id");
+		for (const p of this.list()) move.run({ to: acpProviderId(p.agent), from: LEGACY_PROVIDER_ID, id: p.id });
+	}
+
+	private closed = false;
+	/** Shutdown: ends running model reads, and nothing reports after. */
+	async close(): Promise<void> {
+		this.closed = true;
+		await this.catalogs.close();
+	}
 
 	/** Called after the list is saved (re-registers the provider). */
 	listen(fn: () => void): void { this.onChange = fn; }
@@ -182,8 +217,14 @@ export class AcpProfiles {
 			if (other) throw badRequest(`profiles ${other} and ${p.id} use the same folder; each login needs its own`);
 			dirs.set(dir, p.id);
 		}
+		const before = this.list();
 		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data")
 			.run({ data: JSON.stringify(clean) });
+		for (const old of before) {
+			const now = clean.find((p) => p.id === old.id);
+			// another CLI under the same id cannot use the old CLI's models
+			if (!now || now.agent !== old.agent) this.catalogs.delete(old.id);
+		}
 		this.onChange?.();
 		return clean;
 	}
@@ -291,7 +332,9 @@ export class AcpProfiles {
 		const installError = this.tools.error(p.agent);
 		return {
 			id: p.id, label: p.label, agent: p.agent, agentName: spec.name, configDir: dir, enabled: p.enabled,
-			model: `${ACP_PROVIDER_ID}/${p.id}`,
+			provider: acpProviderId(p.agent),
+			model: `${acpProviderId(p.agent)}/${p.id}`,
+			models: this.modelsView(p),
 			binary: { found: Boolean(launch), command: spec.command, ...(launch ? { path: launch.command } : {}), install: spec.install },
 			loginCommand: spec.login(dir),
 			setup: {
@@ -301,6 +344,41 @@ export class AcpProfiles {
 				...(login ? { login } : {}),
 			},
 		};
+	}
+
+	private modelsView(p: AcpProfile) {
+		const c = this.catalogs.get(p.id);
+		return {
+			// the CLI's "default" entry is the account's own model, listed once under its name
+			list: (c?.models ?? []).filter((m) => m.value !== "default").map((m) => ({ id: `${p.id}/${m.value}`, name: m.name, ...(m.description ? { description: m.description } : {}) })),
+			efforts: (c?.efforts ?? []).map((e) => e.value).filter((v) => v !== "default"),
+			fetchedAt: c?.fetchedAt ?? null,
+			loading: this.catalogs.probing(p.id),
+		};
+	}
+
+	/** Asks the profile's CLI what it offers now (in the background); `onDone` hears when the answer is in. */
+	refreshModels(id: string, onDone: () => void = () => {}): boolean {
+		const p = this.get(id);
+		if (!p?.enabled) return false;
+		let launch: AcpLaunch;
+		try { launch = this.launch(id); } catch { return false; }
+		const dir = this.configDir(p);
+		void this.catalogs.probe(p.id, launch, dir).then((c) => {
+			if (this.closed) return; // the server stopped while the CLI answered
+			if (c) this.onChange?.();
+			onDone();
+		});
+		return true;
+	}
+
+	/** The profile and the CLI model value behind a model id `<profile>` or `<profile>/<value>`. */
+	resolveModel(modelId: string): { profile: AcpProfile; value?: string; catalog?: AcpCatalog } {
+		const cut = modelId.indexOf("/");
+		const id = cut < 0 ? modelId : modelId.slice(0, cut);
+		const profile = this.get(id);
+		if (!profile) throw badRequest(`agent profile ${id} does not exist`);
+		return { profile, ...(cut < 0 ? {} : { value: modelId.slice(cut + 1) }), catalog: this.catalogs.get(id) };
 	}
 
 	/** How to start the profile's agent. Creates its folder (the CLIs refuse a missing one). */
@@ -315,35 +393,52 @@ export class AcpProfiles {
 		return { profile: p, ...launch };
 	}
 
-	/** Model icons for `describeModels`: each profile shows its agent's maker mark. */
+	/** Model icons for `describeModels`: each model shows its CLI's maker mark. */
 	icons(): Map<string, string> {
-		return new Map(this.list().map((p) => [`${ACP_PROVIDER_ID}/${p.id}`, AGENT_SPECS[p.agent].icon]));
+		const out = new Map<string, string>();
+		for (const p of this.list()) for (const m of this.models(p)) out.set(`${m.provider}/${m.id}`, AGENT_SPECS[p.agent].icon);
+		return out;
 	}
 
-	/** The `acp` provider: one chat model per enabled profile, so the usual model picker lists them. */
-	provider(): Provider {
-		const models = this.list().filter((p) => p.enabled).map((p) => acpModel(p));
-		return createProvider({
-			id: ACP_PROVIDER_ID,
-			name: "Agent CLIs",
-			models,
+	/** An account's models in the picker: the CLI's own default first, then every model the CLI offered. */
+	private models(p: AcpProfile): Model<typeof ACP_API>[] {
+		const c = this.catalogs.get(p.id);
+		const levels = levelsOf(c?.efforts ?? []);
+		const base = acpModel(p, { levels });
+		return [base, ...(c?.models ?? []).filter((m) => m.value !== "default").map((m) => acpModel(p, { value: m.value, name: m.name, levels }))];
+	}
+
+	/** One provider per CLI (in profile order, so the order in Settings is the order in the picker). */
+	providers(): Provider[] {
+		const enabled = this.list().filter((p) => p.enabled);
+		return ACP_AGENT_KINDS.map((agent) => createProvider({
+			id: acpProviderId(agent),
+			name: AGENT_SPECS[agent].provider,
+			models: enabled.filter((p) => p.agent === agent).flatMap((p) => this.models(p)),
 			api: { stream: refuseStream, streamSimple: refuseStream },
 			auth: { apiKey: { name: "Agent CLI login (per profile)", resolve: async () => ({ auth: { apiKey: "acp" } }) } },
-		});
+		}));
 	}
 }
 
-export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent">): Model<typeof ACP_API> {
+/** A model of an account: its CLI's default (`<profile>`), or one the CLI offered (`<profile>/<value>`). */
+export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent">, m: { value?: string; name?: string; levels?: ThinkingLevel[] } = {}): Model<typeof ACP_API> {
+	const levels = m.levels ?? [];
+	const map: Partial<Record<ThinkingLevel, string | null>> = {};
+	for (const l of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) map[l] = levels.includes(l) ? l : null;
 	return {
-		id: p.id, name: p.label, api: ACP_API, provider: ACP_PROVIDER_ID, baseUrl: "",
-		reasoning: false, input: ["text", "image"], contextWindow: 200_000, maxTokens: 32_000,
+		id: m.value ? `${p.id}/${m.value}` : p.id,
+		name: m.value ? `${p.label} · ${m.name ?? m.value}` : p.label,
+		api: ACP_API, provider: acpProviderId(p.agent), baseUrl: "",
+		reasoning: levels.length > 0, ...(levels.length ? { thinkingLevelMap: map } : {}),
+		input: ["text", "image"], contextWindow: 200_000, maxTokens: 32_000,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		acpAgent: p.agent,
 	} as Model<typeof ACP_API>;
 }
 
 export function isAcpProvider(provider: string | undefined): boolean {
-	return provider === ACP_PROVIDER_ID;
+	return provider === LEGACY_PROVIDER_ID || (!!provider && ACP_AGENT_KINDS.some((a) => provider === acpProviderId(a)));
 }
 
 /** ACP models never go through a model API call; anything that tries (a summary, a title) gets a clear error. */

@@ -19,6 +19,7 @@ import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, isInside } from "./tools.ts";
 import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
+import { isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
 import { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 import Type, { type Static } from "typebox";
@@ -525,7 +526,7 @@ export class Configuration {
 	}
 
 	async save(id: string, input: Static<typeof CustomProviderBody>) {
-		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id)) {
+		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id)) {
 			throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64, not reserved)");
 		}
 		let url: URL;

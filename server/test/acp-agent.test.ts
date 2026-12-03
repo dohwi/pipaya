@@ -8,7 +8,7 @@ const agents: AcpAgent[] = [];
 afterEach(async () => { for (const agent of agents.splice(0)) await agent.dispose(); });
 function setup(opts: Partial<AcpAgentOptions> = {}) {
 	const agent = new AcpAgent({ sessionId: "p1", cwd: import.meta.dir, kind: "agy", launch,
-		model: { api: "acp", provider: "acp", id: "agy1", name: "AGY 1", baseUrl: "", reasoning: false, input: ["text"],
+		model: { api: "acp", provider: "acp-agy", id: "agy1", name: "AGY 1", baseUrl: "", reasoning: false, input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, maxTokens: 1000, contextWindow: 2000 },
 		messages: [], mcpServers: [], askPermission: async () => null, ...opts });
 	agents.push(agent); const events: AgentEvent[] = [];
@@ -21,7 +21,7 @@ test("streams text deltas and emits ordered pi boundaries", async () => {
 	const deltas = events.filter(e => e.type === "message_update").map(e => e.assistantMessageEvent);
 	expect(deltas.map(e => e.type)).toEqual(["start", "text_start", "text_delta", "text_delta", "text_end"]);
 	expect(deltas.filter(e => e.type === "text_delta").map(e => e.delta)).toEqual(["hel", "lo"]);
-	expect(last()).toMatchObject({ role: "assistant", provider: "acp", model: "agy1", api: "acp", stopReason: "stop", content: [{ type: "text", text: "hello" }], usage: { input: 0, totalTokens: 0 } });
+	expect(last()).toMatchObject({ role: "assistant", provider: "acp-agy", model: "agy1", api: "acp", stopReason: "stop", content: [{ type: "text", text: "hello" }], usage: { input: 0, totalTokens: 0 } });
 });
 test("thinking blocks and session context usage", async () => {
 	const { agent, last } = setup(); await agent.prompt("think"); expect(last().content).toEqual([{ type: "thinking", thinking: "thinking" }]);

@@ -1,5 +1,6 @@
 import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { effortFor, readCatalog, type AcpCatalog } from "./catalog.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
 export type AcpAgentKind = "claude" | "codex" | "agy";
@@ -13,7 +14,11 @@ export interface AcpAgentOptions {
 	sessionId: string; cwd: string; kind: AcpAgentKind;
 	launch: { command: string; args: string[]; env: Record<string, string> };
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
+	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
+	modelValue?: string;
 	onSessionId?: (acpSessionId: string) => void;
+	/** What the CLI offered when the session opened (models, efforts). */
+	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">) => void;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
 	log?: (msg: string) => void;
 }
@@ -65,6 +70,9 @@ export class AcpAgent {
 	private previous?: AssistantMessage;
 	private results: ToolResultMessage[] = [];
 	private used = 0;
+	/** The CLI's model/effort options as this session opened, and the values last sent, so a change goes out once. */
+	private options?: Omit<AcpCatalog, "fetchedAt">;
+	private sent: { model?: string; effort?: string } = {};
 
 	constructor(private readonly opts: AcpAgentOptions) {
 		this.state = new State(opts.model, opts.messages); this.id = opts.resumeSessionId;
@@ -197,22 +205,51 @@ export class AcpAgent {
 			const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
 			if (init.protocolVersion !== 1) throw new Error("unsupported ACP protocol version");
 			const params = { cwd: this.opts.cwd, mcpServers: this.opts.mcpServers };
-			let loaded = false;
+			let opened: Wire | undefined;
 			if (this.id && init.agentCapabilities?.loadSession) {
-				try { await rpc.request("session/load", { ...params, sessionId: this.id }); loaded = true; }
+				try { opened = await rpc.request("session/load", { ...params, sessionId: this.id }); }
 				catch (e) { if (!(e instanceof RpcError)) throw e; }
 			}
-			if (!loaded) {
-				const res = await rpc.request("session/new", params);
-				if (typeof res.sessionId !== "string" || !res.sessionId) throw new Error("missing ACP session id");
-				this.id = res.sessionId;
+			if (!opened) {
+				opened = await rpc.request("session/new", params);
+				if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error("missing ACP session id");
+				this.id = opened.sessionId;
 			}
+			this.options = readCatalog(opened);
+			this.sent = {};
+			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options);
 			this.opts.onSessionId?.(this.id!); this.ready = true; return rpc;
 		} catch (e) {
 			await rpc.close();
 			if (isAuthError(e)) throw new Error(notLoggedIn(this.opts.kind));
 			throw e;
 		}
+	}
+	/**
+	 * Asks the CLI for the session's model and reasoning effort by the option ids it gave. Only what changed is sent, and
+	 * a value the CLI no longer offers is an error the person sees (a different model would answer otherwise).
+	 */
+	private async applyChoices(rpc: AcpRpc) {
+		const o = this.options;
+		if (!o) return;
+		const model = this.opts.modelValue;
+		if (model && model !== this.sent.model && o.modelOption) {
+			if (o.models.length && !o.models.some((m) => m.value === model)) throw new Error(`this account no longer offers the model "${model}"; pick another model`);
+			if (o.modelOption === "set_model") await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
+			else this.absorb(await rpc.request("session/set_config_option", { sessionId: this.id, configId: o.modelOption, value: model }));
+			this.sent.model = model;
+		}
+		const effort = effortFor(this.state.thinkingLevel, this.options?.efforts ?? []);
+		if (effort && effort !== this.sent.effort && this.options?.effortOption) {
+			this.absorb(await rpc.request("session/set_config_option", { sessionId: this.id, configId: this.options.effortOption, value: effort }));
+			this.sent.effort = effort;
+		}
+	}
+	/** A model change can change the efforts on offer: the CLI answers with its options again. */
+	private absorb(res: Wire) {
+		if (!Array.isArray(res?.configOptions)) return;
+		const next = readCatalog(res);
+		if (next.efforts.length || next.effortOption) this.options = { ...this.options!, efforts: next.efforts, effortOption: next.effortOption };
 	}
 	private async turn(message: AgentMessage) {
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
@@ -223,6 +260,7 @@ export class AcpAgent {
 				: message.content.map(b => b.type === "image" ? { type: "image", data: b.data, mimeType: b.mimeType } : { type: "text", text: b.text });
 			this.controller!.signal.throwIfAborted();
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
+			await this.applyChoices(rpc); this.controller!.signal.throwIfAborted();
 			this.accepting = true;
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt });
 			reason = stops[res.stopReason] ?? "error";

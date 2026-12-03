@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { effortFor, levelsOf, readCatalog } from "../src/acp/catalog.ts";
 import { AcpProfiles } from "../src/acp/profiles.ts";
 import { AcpTools, cleanEnv } from "../src/acp/tools.ts";
 
@@ -82,7 +83,7 @@ process.stdout.write(spawnSync(sh[0], sh.slice(1)).stdout.toString() + "," + Bun
 describe("AcpProfiles with server-installed CLIs", () => {
 	test("an installed adapter is started on Bun with the profile's folder; a missing one says it is not installed", () => {
 		const db = new Database(":memory:", { strict: true });
-		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL)");
+		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");
 		const data = join(dir, "data");
 		const tools = new AcpTools(join(data, "acp-tools"), { bunPath: "/opt/bun" });
 		const profiles = new AcpProfiles(db, data, [], tools);
@@ -100,5 +101,43 @@ describe("AcpProfiles with server-installed CLIs", () => {
 		expect(launch.env.CLAUDE_CONFIG_DIR).toBe(join(data, "acp-profiles", "c1"));
 		expect(profiles.loginCommand(profiles.get("c1")!).args.slice(-4)).toEqual(["--cli", "auth", "login", "--claudeai"]);
 		expect(profiles.view(profiles.get("c1")!).setup.installed).toBe(true);
+	});
+});
+
+describe("model lists", () => {
+	test("models and efforts are read from configOptions, grouped or not, and from the older models field", () => {
+		const c = readCatalog({ configOptions: [
+			{ id: "model", category: "model", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { group: "g", options: [{ value: "big", name: "Big", description: "d" }, { value: "big", name: "dup" }] }] },
+			{ id: "reasoning_effort", category: "thought_level", type: "select", options: [{ value: "low" }, { value: "high", name: "High" }] },
+			{ id: "mode", category: "mode", type: "select", options: [{ value: "plan" }] },
+		] });
+		expect(c).toEqual({ modelOption: "model", currentModel: "default", models: [{ value: "default", name: "Default" }, { value: "big", name: "Big", description: "d" }], effortOption: "reasoning_effort", efforts: [{ value: "low", name: "low" }, { value: "high", name: "High" }] });
+		const old = readCatalog({ models: { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "One" }, { modelId: "" }, { name: "x" }] } });
+		expect(old).toEqual({ modelOption: "set_model", currentModel: "m1", models: [{ value: "m1", name: "One" }], efforts: [] });
+		expect(readCatalog({})).toEqual({ models: [], efforts: [] });
+		expect(readCatalog(null as never)).toEqual({ models: [], efforts: [] });
+	});
+
+	test("pipaya strengths map to the efforts a CLI offers, and nothing else", () => {
+		const efforts = ["default", "low", "medium", "high", "xhigh", "max"].map((value) => ({ value, name: value }));
+		expect(levelsOf(efforts)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+		expect(effortFor("high", efforts)).toBe("high");
+		expect(effortFor("off", efforts)).toBeUndefined();
+		expect(effortFor("off", [{ value: "none", name: "None" }])).toBe("none");
+		expect(effortFor("minimal", efforts)).toBeUndefined();
+		expect(effortFor(undefined, efforts)).toBeUndefined();
+		expect(levelsOf([])).toEqual([]);
+	});
+
+	test("sessions of the one old acp provider move to their CLI's own", () => {
+		const db = new Database(":memory:", { strict: true });
+		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");
+		db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $d)").run({ d: JSON.stringify([{ id: "c1", label: "C", agent: "claude", enabled: true }, { id: "x1", label: "X", agent: "codex", enabled: true }]) });
+		const rows: [string, string, string][] = [["s1", "acp", "c1"], ["s2", "acp", "x1"], ["s3", "acp", "gone"], ["s4", "openai", "c1"]];
+		for (const [id, p, m] of rows) db.query("INSERT INTO sessions VALUES ($id, $p, $m)").run({ id, p, m });
+		new AcpProfiles(db, join(dir, "mig"), [], new AcpTools(join(dir, "mig", "t")));
+		expect(db.query("SELECT id, provider FROM sessions ORDER BY id").all()).toEqual([
+			{ id: "s1", provider: "acp-claude" }, { id: "s2", provider: "acp-codex" }, { id: "s3", provider: "acp" }, { id: "s4", provider: "openai" },
+		]);
 	});
 });

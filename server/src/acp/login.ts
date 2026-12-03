@@ -58,7 +58,7 @@ export const LOGIN_MARK = ".pipaya-login";
 export class AcpLogins {
 	private flows = new Map<string, Flow>();
 
-	constructor(private onDone: (profileId: string) => void = () => {}) {}
+	constructor(private onDone: (profileId: string, status: AcpLoginState["status"]) => void = () => {}) {}
 
 	start(profileId: string, agent: AcpAgentKind, configDir: string, cmd: AcpLoginCommand): AcpLoginState {
 		for (const f of this.flows.values()) if (f.profileId === profileId && f.status === "running") this.cancel(f.id);
@@ -144,7 +144,7 @@ export class AcpLogins {
 		else forceKillProcess(flow.proc, false);
 		if (flow.proc.exitCode === null) try { flow.proc.kill(); } catch { /* gone */ }
 		setTimeout(() => this.flows.delete(flow.id), FINISHED_KEEP_MS).unref?.();
-		this.onDone(flow.profileId);
+		this.onDone(flow.profileId, status);
 	}
 }
 

@@ -1,0 +1,150 @@
+import type { Database } from "bun:sqlite";
+import type { ThinkingLevel } from "../shared/thinking.ts";
+import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
+
+/**
+ * What an agent CLI offers to run a session on: its models and reasoning efforts, as it reports them over ACP when a
+ * session opens (`configOptions` with category `model` / `thought_level`, or the older `models` field). pipaya keeps the
+ * last answer per profile, so the model picker lists each account's real models; a session then asks the CLI for the
+ * picked model and effort by the option ids the CLI gave (`session/set_config_option`).
+ */
+
+export interface AcpModelOption { value: string; name: string; description?: string }
+export interface AcpCatalog {
+	fetchedAt: number;
+	/** The CLI's own config option that picks the model (`model` for most), or "set_model" for the older field. */
+	modelOption?: string;
+	models: AcpModelOption[];
+	/** The model the CLI starts on when nothing is picked. */
+	currentModel?: string;
+	effortOption?: string;
+	efforts: AcpModelOption[];
+}
+
+/** Reads models and efforts out of a `session/new` (or `session/load`) result. */
+export function readCatalog(res: Wire): Omit<AcpCatalog, "fetchedAt"> {
+	const out: Omit<AcpCatalog, "fetchedAt"> = { models: [], efforts: [] };
+	const options: Wire[] = Array.isArray(res?.configOptions) ? res.configOptions : [];
+	const select = (o: Wire) => o?.type === "select" && typeof o.id === "string" && Array.isArray(o.options);
+	const values = (o: Wire): AcpModelOption[] => flat(o.options)
+		.filter((x: Wire) => typeof x?.value === "string" && x.value)
+		.map((x: Wire) => ({ value: x.value, name: typeof x.name === "string" && x.name ? x.name : x.value, ...(typeof x.description === "string" && x.description ? { description: x.description.slice(0, 300) } : {}) }));
+	const model = options.find((o) => select(o) && (o.category === "model" || o.id === "model"));
+	if (model) {
+		out.modelOption = model.id;
+		out.models = values(model);
+		if (typeof model.currentValue === "string") out.currentModel = model.currentValue;
+	} else if (Array.isArray(res?.models?.availableModels)) {
+		// ACP's older (unstable) shape: `models: { currentModelId, availableModels: [{ modelId, name }] }`, set with session/set_model
+		out.modelOption = "set_model";
+		out.models = res.models.availableModels
+			.filter((m: Wire) => typeof m?.modelId === "string" && m.modelId)
+			.map((m: Wire) => ({ value: m.modelId, name: typeof m.name === "string" && m.name ? m.name : m.modelId, ...(typeof m.description === "string" && m.description ? { description: m.description.slice(0, 300) } : {}) }));
+		if (typeof res.models.currentModelId === "string") out.currentModel = res.models.currentModelId;
+	}
+	const effort = options.find((o) => select(o) && o.category === "thought_level");
+	if (effort) {
+		out.effortOption = effort.id;
+		out.efforts = values(effort);
+	}
+	out.models = dedupe(out.models).slice(0, 100);
+	out.efforts = dedupe(out.efforts).slice(0, 20);
+	return out;
+}
+
+/** Options may come grouped (`{ group, options: [...] }`). */
+function flat(list: Wire[]): Wire[] {
+	return list.flatMap((x) => (Array.isArray(x?.options) ? x.options : [x]));
+}
+function dedupe(list: AcpModelOption[]): AcpModelOption[] {
+	const seen = new Set<string>();
+	return list.filter((x) => (seen.has(x.value) ? false : (seen.add(x.value), true)));
+}
+
+/**
+ * pipaya's reasoning strengths and the CLI's effort values that mean the same. A CLI's own "default" is the model's
+ * default effort: no pipaya level maps to it, so leaving the strength unset keeps the CLI's choice.
+ */
+export function effortFor(level: ThinkingLevel | undefined, efforts: AcpModelOption[]): string | undefined {
+	if (!level || !efforts.length) return undefined;
+	const has = (v: string) => efforts.some((e) => e.value === v);
+	if (level === "off") return has("none") ? "none" : has("minimal") ? "minimal" : undefined;
+	return has(level) ? level : undefined;
+}
+
+/** The strengths a model of this CLI offers, in pipaya's terms (for the picker's strength menu). */
+export function levelsOf(efforts: AcpModelOption[]): ThinkingLevel[] {
+	const levels: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+	return levels.filter((l) => effortFor(l, efforts) !== undefined);
+}
+
+/** One catalog per profile, kept in the settings table so the picker lists models without starting the CLI. */
+export class AcpCatalogs {
+	private probes = new Map<string, Promise<AcpCatalog | null>>();
+	private rpcs = new Set<AcpRpc>();
+	private closed = false;
+
+	/** Ends every running probe (server shutdown); later probes do nothing. */
+	async close(): Promise<void> {
+		this.closed = true;
+		await Promise.all([...this.rpcs].map((r) => r.close()));
+		await Promise.all([...this.probes.values()]);
+	}
+
+	constructor(private db: Database) {}
+
+	get(profileId: string): AcpCatalog | undefined {
+		const row = this.db.query("SELECT data FROM settings WHERE key = $k").get({ k: key(profileId) }) as { data: string } | null;
+		if (!row) return undefined;
+		try {
+			const c = JSON.parse(row.data) as AcpCatalog;
+			return Array.isArray(c?.models) && Array.isArray(c.efforts) ? c : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	set(profileId: string, catalog: Omit<AcpCatalog, "fetchedAt">): AcpCatalog {
+		const full = { ...catalog, fetchedAt: Date.now() };
+		this.db.query("INSERT INTO settings (key, data) VALUES ($k, $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ k: key(profileId), d: JSON.stringify(full) });
+		return full;
+	}
+
+	delete(profileId: string): void {
+		this.db.query("DELETE FROM settings WHERE key = $k").run({ k: key(profileId) });
+	}
+
+	probing(profileId: string): boolean { return this.probes.has(profileId); }
+
+	/**
+	 * Opens a throwaway session in the CLI to read what it offers, then ends the process. One probe per profile at a time;
+	 * a CLI that needs a login first answers "Authentication required" and the old catalog stays.
+	 */
+	probe(profileId: string, launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string): Promise<AcpCatalog | null> {
+		const running = this.probes.get(profileId);
+		if (running) return running;
+		if (this.closed) return Promise.resolve(null);
+		const run = (async () => {
+			const rpc = new AcpRpc(launch, cwd, () => {}, async () => { throw new RpcError(-32601, "Method not found"); });
+			this.rpcs.add(rpc);
+			const timer = setTimeout(() => void rpc.close(), 45_000);
+			try {
+				await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
+				const res = await rpc.request("session/new", { cwd, mcpServers: [] });
+				const read = readCatalog(res);
+				if (typeof res?.sessionId === "string") await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
+				return !this.closed && (read.models.length || read.efforts.length) ? this.set(profileId, read) : null;
+			} catch {
+				return null;
+			} finally {
+				clearTimeout(timer);
+				this.rpcs.delete(rpc);
+				await rpc.close();
+			}
+		})().finally(() => this.probes.delete(profileId));
+		this.probes.set(profileId, run);
+		return run;
+	}
+}
+
+const key = (profileId: string) => `acp_catalog:${profileId}`;

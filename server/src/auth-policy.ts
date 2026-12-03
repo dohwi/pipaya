@@ -30,6 +30,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	// installing an agent CLI and logging a profile in run programs on the server and bind accounts to it
 	path === "/acp/tools/:agent/install" ||
 	path === "/acp/profiles/:id/login" ||
+	path === "/acp/profiles/:id/models" ||
 	path.startsWith("/acp/logins/") ||
 	path === "/server/update";
 

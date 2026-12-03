@@ -15,6 +15,16 @@ if (process.argv.includes("--cli")) {
 }
 const send = (msg: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 let sessionId = "fake-1", hanging: number | undefined;
+// what a real CLI offers when a session opens (category model / thought_level), and what was asked for since
+const config = { model: "default", effort: "default" };
+const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
+	{ id: "model", name: "Model", category: "model", type: "select", currentValue: config.model, options: [
+		{ value: "default", name: "Default (recommended)" }, { value: "big", name: "Big 1", description: "the large one" }, { value: "small", name: "Small 1" },
+	] },
+	{ id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: config.effort, options: [
+		{ value: "default", name: "Default" }, { value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "max", name: "Max" },
+	] },
+];
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
@@ -26,10 +36,17 @@ for await (const line of createInterface({ input: process.stdin })) {
 	}
 	switch (method) {
 		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }); break;
-		case "session/new": send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId } }); break;
+		case "session/new": send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions() } }); break;
+		case "session/close": send({ id, result: {} }); break;
+		case "session/set_config_option": {
+			const opt = configOptions().find((o) => o.id === params.configId);
+			if (!opt || !opt.options.some((o) => o.value === params.value)) { send({ id, error: { code: -32602, message: "Invalid params" } }); break; }
+			config[params.configId as "model" | "effort"] = params.value;
+			send({ id, result: { configOptions: configOptions() } }); break;
+		}
 		case "session/load":
 			if (params.sessionId === "missing") { send({ id, error: { code: -32602, message: "not found" } }); break; }
-			sessionId = params.sessionId; text("replay", "user_message_chunk"); text("replay"); send({ id, result: {} }); break;
+			sessionId = params.sessionId; text("replay", "user_message_chunk"); text("replay"); send({ id, result: { configOptions: configOptions() } }); break;
 		case "session/cancel": if (hanging !== undefined) { done(hanging, "cancelled"); hanging = undefined; } break;
 		case "session/prompt": {
 			const input = params.prompt[0]?.text;
@@ -53,6 +70,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "ignore cancel": text("waiting"); continue;
 				case "hang": hanging = id; text("waiting"); continue;
 				case "pid": text(String(process.pid)); break;
+				case "which model": text(`${config.model}/${config.effort}`); break;
 				case "usage": update("usage_update", { used: 31, size: 100 }); break;
 				case "too large": process.stdout.write("x".repeat(8 * 1024 * 1024 + 1)); continue;
 				default: text(input ?? "");

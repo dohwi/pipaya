@@ -11,6 +11,8 @@ export interface AcpRuntimeDeps {
 	ids: AcpSessionIds;
 	questions: QuestionManager;
 	mcpServers: () => AcpMcpServer[];
+	/** The models a CLI offers changed (re-register the providers so the picker shows them). */
+	onCatalogChange?: () => void;
 	log?: (msg: string) => void;
 }
 
@@ -18,11 +20,13 @@ export interface AcpRuntimeDeps {
 const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
 
 /**
- * Builds the agent for one session. The profile is the model id (`acp/<profile>`), fixed for the session: switching
- * to another profile is a person's choice (a new model pick), never something pipaya does on its own.
+ * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
+ * session's: switching to another profile is a person's choice (a new model pick), never something pipaya does on its own.
  */
 export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[] }): AcpAgent {
-	const profileId = input.model.id;
+	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
+	const { profile, value } = deps.profiles.resolveModel(input.model.id);
+	const profileId = profile.id;
 	const launch = deps.profiles.launch(profileId);
 	return new AcpAgent({
 		sessionId: input.sessionId,
@@ -32,8 +36,15 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		model: input.model,
 		messages: input.messages,
 		mcpServers: deps.mcpServers(),
+		...(value ? { modelValue: value } : {}),
 		resumeSessionId: deps.ids.get(input.sessionId, profileId),
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
+		// what the CLI reports when a session opens is the freshest list: keep it for the picker
+		onCatalog: (c) => {
+			const before = JSON.stringify(deps.profiles.catalogs.get(profileId)?.models ?? []);
+			deps.profiles.catalogs.set(profileId, c);
+			if (JSON.stringify(c.models) !== before) deps.onCatalogChange?.();
+		},
 		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
 		log: deps.log,
 	});

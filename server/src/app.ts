@@ -231,12 +231,22 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
 	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
 	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
-	const acpLogins = new AcpLogins((id) => {
+	const acpLogins = new AcpLogins((id, status) => {
 		acpProfiles.forgetStatus(id);
 		bus.publish(null, "configuration_updated", { scope: "acp" });
+		// a new login can see other models (another plan): read what the account offers now
+		if (status === "done") acpProfiles.refreshModels(id, () => bus.publish(null, "configuration_updated", { scope: "acp" }));
 	});
 	teardown.onClose(() => acpLogins.close());
-	const registerAcp = () => registry.models.setProvider(acpProfiles.provider());
+	teardown.onClose(() => acpProfiles.close());
+	const registerAcp = () => {
+		// a CLI with no account switched on is not a provider at all (nothing to list, nothing to name in the picker)
+		for (const p of acpProfiles.providers()) {
+			if (p.getModels().length) registry.models.setProvider(p);
+			else if (registry.models.getProvider(p.id)) registry.models.deleteProvider(p.id);
+		}
+		bus.publish(null, "configuration_updated", { scope: "acp" });
+	};
 	registerAcp();
 	acpProfiles.listen(registerAcp);
 	configuration.extraIcons = () => acpProfiles.icons();
@@ -245,6 +255,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		ids: new AcpSessionIds(db),
 		questions,
 		mcpServers: () => mcp.acpServers(),
+		onCatalogChange: registerAcp,
 		log: (m) => server.log.warn(m),
 	});
 	teardown.onClose(async () => {

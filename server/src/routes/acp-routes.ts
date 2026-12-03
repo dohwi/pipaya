@@ -34,6 +34,11 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		schema: { response: { 200: AcpProfilesResult, ...errors(401) } },
 		handler: async () => {
 			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
+			// a signed-in account whose models were never read (made before this, or signed in from a terminal): read them once
+			for (const p of profiles.list()) {
+				const v = profiles.view(p);
+				if (p.enabled && v.setup.loggedIn === true && v.models.fetchedAt === null && !v.models.loading) profiles.refreshModels(p.id, changed);
+			}
 			return view();
 		},
 	});
@@ -43,6 +48,15 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			profiles.set(req.body.profiles);
 			installMissing();
 			changed();
+			return view();
+		},
+	});
+	app.post("/acp/profiles/:id/models", {
+		schema: { params: Type.Object({ id: Type.String() }), response: { 200: AcpProfilesResult, ...errors(400, 401, 404) } },
+		handler: async (req) => {
+			const p = profiles.get(req.params.id);
+			if (!p) throw notFound("agent profile");
+			if (!profiles.refreshModels(p.id, changed)) throw badRequest("the profile is off or its CLI is not installed");
 			return view();
 		},
 	});

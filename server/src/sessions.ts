@@ -2347,6 +2347,8 @@ export class SessionManager {
 	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
 		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
 		const acp = createAcpAgent(this.acp, { sessionId: record.id, cwd: workDirOf(record), model, messages: this.projectedMessages(record.id) });
+		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
+		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
 		const live: Live = {
 			agent: acp as unknown as Agent,
 			acp,
