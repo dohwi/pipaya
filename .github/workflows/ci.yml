@@ -7,6 +7,7 @@ on:
     paths:
       - "server/**"
       - "client/**"
+      - "logo/felt/**"
       - "scripts/ui-lint.py"
       - "scripts/e2e-smoke.py"
       - "biome.json"
@@ -64,6 +65,11 @@ jobs:
       - name: Styles follow DESIGN.md
         run: python3 ../scripts/ui-lint.py
       - run: bun run test
+      - name: Verify checked-in app icon exports
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icon-venv"
+          "$RUNNER_TEMP/icon-venv/bin/pip" install Pillow==12.3.0
+          "$RUNNER_TEMP/icon-venv/bin/python" scripts/check-icon-assets.py
       - run: bun run build
       # GHSA-fc5q-39xc-vjpf: picomatch <=4.0.7 ReDoS with no patched release yet. It only reaches build tools
       # (vite, svelte-check) matching our own globs, never the shipped app. Drop the ignore once picomatch ships a fix.

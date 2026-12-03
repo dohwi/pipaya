@@ -29,7 +29,11 @@ const config = {
 		createUpdaterArtifacts: true,
 		...(canary && { icon: base.bundle.icon.map((i: string) => i.replace(/^icons\//, "icons-canary/")) }),
 		...(platform === "macos" && { macOS: { signingIdentity: "-", ...(canary && { bundleVersion: String(run) }) } }),
-		...(canary && platform === "windows" && { externalBin: ["binaries/pipaya-canary-server"], windows: { nsis: { installerHooks: "./installer-hooks.canary.nsh" } } }),
+		...(canary && platform === "windows" && { externalBin: ["binaries/pipaya-canary-server"], windows: { nsis: {
+			installerHooks: "./installer-hooks.canary.nsh",
+			installerIcon: "./icons-canary/installer.ico",
+			uninstallerIcon: "./icons-canary/installer.ico",
+		} } }),
 	},
 };
 if (canary && platform === "windows") {
