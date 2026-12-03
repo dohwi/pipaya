@@ -24,5 +24,6 @@ const once = (text: string, pattern: RegExp, replacement: string, path: string) 
 
 for (const path of ["server/package.json", "client/package.json", "client/src-tauri/tauri.conf.json"])
 	edit(path, (t) => once(t, /("version":\s*")[^"]+(")/, `$1${version}$2`, path));
-edit("client/src-tauri/Cargo.toml", (t) => once(t, /^version = ".*"$/m, `version = "${version}"`, "Cargo.toml"));
-edit("client/src-tauri/Cargo.lock", (t) => once(t, /(name = "pipaya"\nversion = ")[^"]+(")/, `$1${version}$2`, "Cargo.lock"));
+// `\r?`: a Windows checkout (core.autocrlf) has CRLF line ends; the release workflow stamps canary versions there too.
+edit("client/src-tauri/Cargo.toml", (t) => once(t, /^version = "[^"\r\n]*"(?=\r?$)/m, `version = "${version}"`, "Cargo.toml"));
+edit("client/src-tauri/Cargo.lock", (t) => once(t, /(name = "pipaya"\r?\nversion = ")[^"]+(")/, `$1${version}$2`, "Cargo.lock"));
