@@ -12,7 +12,7 @@
 	import { shouldTakeFocus } from "../../lib/focus-guard";
 	import { navChain } from "../../lib/nav-focus";
 	import { applyMods, keySequence, touchLines, type Mods } from "../../lib/terminal-keys";
-	import { appTakesKey, clipboardKey, localEcho, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../../lib/terminal";
+	import { appTakesKey, clipboardKey, cliSessionSocketUrl, localEcho, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../../lib/terminal";
 	import { Api } from "../../lib/api";
 
 	/**
@@ -20,7 +20,20 @@
 	 * the server; this only draws its output and sends keys and the size. Reconnects by itself, and the server replays
 	 * what was on screen.
 	 */
-	let { terminal, focused }: { terminal: TerminalInfo; focused: boolean } = $props();
+	/**
+	 * `terminal`: a server shell. `cliSession`: an agent CLI session's own TUI (its socket starts the CLI when needed and
+	 * a closed CLI shows a restart button instead of being dropped). `onsend` hands the view's input function out, so a
+	 * caller (the inbox bar) can paste into it.
+	 */
+	let { terminal, cliSession, focused, onready }: {
+		terminal?: TerminalInfo;
+		cliSession?: string;
+		focused: boolean;
+		onready?: (paste: ((text: string) => boolean) | null) => void;
+	} = $props();
+	const targetId = $derived(cliSession ?? terminal?.id ?? "");
+	const pty = $derived(terminal ? terminal.pty : true);
+	let startError = $state<string | null>(null);
 
 	let host: HTMLDivElement | undefined = $state();
 	let status = $state<"connecting" | "open" | "offline" | "exited">("connecting");
@@ -34,6 +47,7 @@
 	let sendInput: ((data: string) => void) | undefined;
 	let toggleKeyboard: (() => void) | undefined;
 	let toBottom: (() => void) | undefined;
+	let restart: (() => void) | undefined;
 	const appCursor = () => !!term?.modes.applicationCursorKeysMode;
 
 	function css(name: string, fallback: string) {
@@ -107,7 +121,7 @@
 			if (appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return false;
 			const edit = terminalEditAction(e, {
 				nativeEdit: app.prefs.nativeInputKeys,
-				pty: terminal.pty,
+				pty,
 				alternate: xt.buffer.active.type === "alternate",
 				platform: (serverId ? app.links[serverId] : app.link)?.terminalSupport?.platform,
 			});
@@ -193,7 +207,9 @@
 				return again();
 			}
 			if (disposed) return;
-			const sock = new WebSocket(terminalSocketUrl(conn!.baseUrl, credential, terminal.id));
+			const sock = new WebSocket(cliSession
+				? cliSessionSocketUrl(conn!.baseUrl, credential, cliSession, xt.cols > 2 ? { cols: xt.cols, rows: xt.rows } : undefined)
+				: terminalSocketUrl(conn!.baseUrl, credential, terminal!.id));
 			sock.binaryType = "arraybuffer";
 			ws = sock;
 			// Abort a stuck CONNECTING/pre-hello handshake so high-latency drops do not hang the terminal forever.
@@ -210,7 +226,7 @@
 					xt.write(new Uint8Array(m.data as ArrayBuffer));
 					return;
 				}
-				let msg: { type?: string; code?: number | null; missing?: boolean };
+				let msg: { type?: string; code?: number | null; missing?: boolean; error?: string };
 				try {
 					msg = JSON.parse(m.data);
 				} catch {
@@ -219,6 +235,7 @@
 				if (msg.type === "hello") {
 					clearOpenTimer();
 					status = "open";
+					startError = null;
 					delay = 500;
 					// The server replays the kept output next: start from a clean screen so nothing shows twice.
 					if (!fresh) xt.reset();
@@ -229,7 +246,8 @@
 					clearOpenTimer();
 					status = "exited";
 					exitCode = msg.code ?? null;
-					if (msg.missing) app.dropTerminal(terminal.id, true);
+					startError = msg.error ?? null;
+					if (msg.missing && terminal) app.dropTerminal(terminal.id, true);
 				}
 			};
 			sock.onclose = () => {
@@ -252,10 +270,26 @@
 
 		const input = (data: string) => {
 			if (status !== "open") return;
-			if (!terminal.pty) xt.write(localEcho(data));
+			if (!pty) xt.write(localEcho(data));
 			send({ type: "input", data });
 		};
 		sendInput = input;
+		restart = () => {
+			if (disposed) return;
+			exitCode = null;
+			startError = null;
+			xt.reset();
+			fresh = true;
+			delay = 500;
+			void connect();
+		};
+		onready?.((text) => {
+			// Don't send an unframed multiline paste to a shell, login screen, or a disconnected socket.
+			if (status !== "open" || ws?.readyState !== WebSocket.OPEN || !xt.modes.bracketedPasteMode) return false;
+			xt.paste(text.replaceAll("\x1b", "\u241b").replace(/[^\P{Cc}\r\n\t]/gu, ""));
+			xt.focus();
+			return true;
+		});
 		const onData = xt.onData((raw) => {
 			// Sticky Ctrl/Alt of the helper bar apply to the next typed character
 			const r = applyMods(raw, mods);
@@ -382,7 +416,8 @@
 			host?.removeEventListener("touchmove", tm, opts);
 			host?.removeEventListener("touchend", te, opts);
 			host?.removeEventListener("touchcancel", te, opts);
-			sendInput = toggleKeyboard = toBottom = undefined;
+			sendInput = toggleKeyboard = toBottom = restart = undefined;
+			onready?.(null);
 			onData.dispose();
 			onResize.dispose();
 			ws?.close();
@@ -393,7 +428,7 @@
 	});
 </script>
 
-<div class="term" data-terminal={terminal.id}>
+<div class="term" data-terminal={targetId}>
 	<div class="screen" bind:this={host}></div>
 	{#if showBar && status !== "exited"}
 		<TerminalKeybar
@@ -407,7 +442,12 @@
 	{/if}
 	{#if status === "offline" || status === "connecting"}
 		<div class="note" class:quiet={status === "connecting"}>{status === "offline" ? t("터미널에 다시 연결하는 중…") : t("연결하는 중…")}</div>
-	{:else if status === "exited"}
+	{:else if status === "exited" && cliSession}
+		<div class="note done">
+			<span>{startError ?? (exitCode === null ? t("CLI가 종료되었습니다") : t("CLI가 종료되었습니다 (코드 {code})", { code: exitCode }))}</span>
+			<button onclick={() => restart?.()}>{t("다시 시작")}</button>
+		</div>
+	{:else if status === "exited" && terminal}
 		<div class="note done">
 			<span>{exitCode === null ? t("셸이 종료되었습니다") : t("셸이 종료되었습니다 (코드 {code})", { code: exitCode })}</span>
 			<button onclick={() => app.dropTerminal(terminal.id)}>{t("닫기")}</button>
