@@ -69,6 +69,13 @@
 	const agentName = $derived(agentInfo?.name ?? agent);
 
 	const labelOf = (id: string) => all?.find((x) => x.id === id)?.label ?? id;
+	/** The line under the name: the account (its email only when the name is not already it), then the id. */
+	function accountLine(p: AcpProfile): string {
+		const parts = p.account
+			? [p.label === p.account.email ? "" : p.account.email, p.account.organization ?? ""]
+			: [p.setup.loggedIn === true ? t("로그인됨 · 계정 정보를 읽지 못했습니다") : t("로그인 전")];
+		return parts.filter(Boolean).map((x) => `${x} · `).join("");
+	}
 
 	async function save(next: AcpProfileInput[]): Promise<boolean> {
 		const a = apiOf(serverId);
@@ -267,12 +274,7 @@
 								<Button size="sm" variant="danger" onclick={() => remove(p)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
 							{@const l = loginOf(p)}
-							<p class="meta">
-								{#if p.account}{p.account.email}{#if p.account.organization} · {p.account.organization}{/if}
-								{:else if p.setup.loggedIn === true}{t("로그인됨 · 계정 정보를 읽지 못했습니다")}
-								{:else}{t("로그인 전")}{/if}
-								<span class="mono faint"> · {p.id}</span>
-							</p>
+							<p class="meta">{accountLine(p)}<span class="mono faint">{p.id}</span></p>
 							{#if p.sameAccountAs.length}
 								<Notice tone="warn" size="sm">{t("{names}와(과) 같은 계정으로 로그인되어 있습니다. 사용량 한도를 함께 씁니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
 							{/if}
@@ -317,10 +319,12 @@
 								{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
 								{#if p.setup.loggedIn !== true}
 									<div class="row"><Button size="sm" variant="primary" onclick={() => signIn(p)}>{t("로그인")}</Button></div>
-								{:else}
+								{/if}
+								<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
+								{#if p.setup.loggedIn === true || p.models.list.length}
 									<div class="models">
 										<div class="mhead">
-											<span class="mlabel">{t("모델")}{#if p.models.list.length} <span class="count">{p.models.list.length}</span>{/if}</span>
+											<span class="mlabel">{t("모델")}{#if p.models.list.length}<span class="count">{p.models.list.length}</span>{/if}</span>
 											{#if p.models.loading}
 												<Spinner size={12} tone="muted" label={t("모델 목록을 불러오는 중")} />
 											{:else}
@@ -345,6 +349,8 @@
 											<p class="meta">{t("아직 모델 목록이 없습니다. 새로고침하면 이 계정에서 쓸 수 있는 모델을 불러옵니다.")}</p>
 										{/if}
 									</div>
+								{/if}
+								{#if p.setup.loggedIn === true}
 									<div class="row"><Button size="sm" onclick={() => signIn(p)}>{t("다시 로그인")}</Button></div>
 								{/if}
 							{/if}
@@ -372,11 +378,11 @@
 	.flow .meta { margin: 0; } /* the flex gap spaces the rows; ListItem's own .meta margin would add 4 more */
 	.status { display: flex; align-items: center; gap: 8px; }
 	.models { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
-	.models + .row { margin-top: 8px; }
+	.models + .row, .row + .models { margin-top: 8px; }
 	.models .meta { margin: 0; }
 	.mhead { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 	.mlabel { font-size: var(--fs-xs); line-height: 16px; font-weight: 600; color: var(--text-dim); }
-	.mlabel .count { font-weight: 400; }
+	.mlabel .count { margin-left: 4px; font-weight: 400; } /* the template's space between label and count collapses at the span edge */
 	.faint { color: var(--text-faint); }
 	/* one row per model with its switch on the right, like a connection's model list */
 	.mlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
