@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,10 +39,11 @@ export class AcpBridge {
 	private readonly live = new Map<string, { expected: Buffer; lease: AcpBridgeLease; revoke: () => void }>();
 	private leaseDir?: string;
 
-	constructor(private readonly baseUrl: () => string, private readonly leaseRoot: string) {}
+	constructor(private readonly baseUrl: () => string, private readonly leaseRoot: string) {
+		this.cleanStaleRuns();
+	}
 
-	private directory(): string {
-		if (this.leaseDir) return this.leaseDir;
+	private cleanStaleRuns(): void {
 		mkdirSync(this.leaseRoot, { recursive: true, mode: 0o700 });
 		const dir = lstatSync(this.leaseRoot);
 		if (!dir.isDirectory() || (process.getuid && dir.uid !== process.getuid())) throw new Error("invalid ACP bridge lease directory");
@@ -58,7 +59,13 @@ export class AcpBridge {
 				}
 			}
 		}
-		return this.leaseDir = mkdtempSync(join(this.leaseRoot, `run-${process.pid}-`));
+	}
+
+	private directory(): string {
+		if (this.leaseDir) return this.leaseDir;
+		const path = mkdtempSync(join(this.leaseRoot, `run-${process.pid}-`));
+		if (process.platform !== "win32") chmodSync(path, 0o700);
+		return this.leaseDir = path;
 	}
 
 	close(): void {
@@ -73,7 +80,17 @@ export class AcpBridge {
 		const bearer = randomBytes(32).toString("base64url");
 		const authorization = `Bearer ${bearer}`;
 		const path = join(this.directory(), randomUUID()); // The path is not a credential and may appear in adapter argv.
-		writeFileSync(path, JSON.stringify({ url, authorization }), { mode: 0o600, flag: "wx" });
+		const fd = openSync(path, "wx", 0o600);
+		try {
+			try {
+				// On Windows, lease confidentiality depends on the data folder's ACLs.
+				if (process.platform !== "win32") fchmodSync(fd, 0o600);
+				writeFileSync(fd, JSON.stringify({ url, authorization }));
+			} finally { closeSync(fd); }
+		} catch (error) {
+			try { rmSync(path, { force: true }); } catch { /* a failed lease never authorizes */ }
+			throw error;
+		}
 		const lifecycle = new AbortController();
 		let inFlight = 0;
 		const lease: AcpBridgeLease = {

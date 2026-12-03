@@ -565,9 +565,9 @@ test("replacing a bridge lease revokes only the old instance, using the local bo
 	const stale = join(root, "run-2147483647-orphan");
 	mkdirSync(stale, { recursive: true });
 	const bridge = new AcpBridge(() => base, root);
+	if (process.platform !== "win32") expect(existsSync(stale)).toBe(false);
 	const old = bridge.open("one");
 	const oldAuth = `Bearer ${old.bearer}`;
-	if (process.platform !== "win32") expect(existsSync(stale)).toBe(false);
 	const signal = bridge.authorize("one", oldAuth)?.signal;
 	const next = bridge.open("one");
 	old.revoke();
@@ -586,4 +586,22 @@ test("bridge peer gate matches loopback and concrete binds only", () => {
 	for (const peer of ["127.2.3.4", "::1", "::ffff:127.0.0.1"]) expect(isAcpBridgePeer(peer, wildcard)).toBe(true);
 	for (const peer of ["192.0.2.9", "::ffff:192.0.2.9"]) expect(isAcpBridgePeer(peer, ipv4)).toBe(true);
 	for (const peer of ["192.0.2.10", "192.0.2.9", "::", undefined]) expect(isAcpBridgePeer(peer, wildcard)).toBe(false);
+});
+
+
+test.skipIf(process.platform === "win32")("bridge leases remain owner-readable and writable under a strict umask", () => {
+	// Run in a child: umask is process-wide, and the other tests must not inherit it.
+	const script = `
+		import { statSync } from "node:fs";
+		import { AcpBridge } from "./src/acp/bridge.ts";
+		process.umask(0o277);
+		const bridge = new AcpBridge(() => "http://127.0.0.1:1234", process.argv.at(-1));
+		try {
+			const path = bridge.open("one").entry.args.at(-1);
+			if ((statSync(path).mode & 0o777) !== 0o600) process.exitCode = 1;
+		} finally { bridge.close(); }
+	`;
+	const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script, join(dir, "lease-umask")], { cwd: join(import.meta.dir, "..") });
+	expect(child.stderr.toString()).toBe("");
+	expect(child.exitCode).toBe(0);
 });
