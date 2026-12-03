@@ -552,7 +552,8 @@
 		.nav .tree, .nav button.fold, .nav .cbadge {
 			display: none;
 		}
-		.nav .row.has > button:first-child {
+		.nav .row.has > button:first-child,
+		.nav .row.counted > button:first-child {
 			padding-right: 12px;
 		}
 	}
@@ -581,9 +582,16 @@
 		.nav.phone .row > .cbadge {
 			right: 36px;
 		}
-		.nav.phone .row.has > button:first-child,
-		.nav.phone .row.counted > button:first-child {
+		.nav.phone .row.has > button:first-child {
 			padding-right: 60px;
+		}
+		/* the solo count sits beside the arrow: the button keeps the plain rows' 12px so `.go` stays 20px from the edge */
+		.nav.phone .row.counted > button:first-child {
+			padding-right: 12px;
+		}
+		/* 12 pad + 16 .go + 12 gap + 20 = 60px: clears the count (36..56px) by 4px so long labels truncate cleanly */
+		.nav.phone .row.counted .nt {
+			padding-right: 20px;
 		}
 		.nav .go {
 			margin-left: auto;

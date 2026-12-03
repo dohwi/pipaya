@@ -63,6 +63,9 @@ describe("settings search", () => {
 		for (const q of ["화면 확장 업데이트", "trust update"]) {
 			expect(find(q, false).some((h) => h.title === "화면 확장 업데이트 자동 유지" && h.target.tab === "general"), q).toBe(true);
 		}
+		for (const q of ["마켓플레이스", "marketplace"]) {
+			expect(find(q, true).some((h) => h.title === "확장 마켓플레이스" && h.target.tab === "srvext"), q).toBe(true);
+		}
 		for (const q of ["에이전트 간 대화", "quiet peers"]) {
 			expect(find(q, true).some((h) => h.title === "에이전트 간 대화는 알림 안 함" && h.target.tab === "sessions"), q).toBe(true);
 			expect(find(q, false).some((h) => h.title === "에이전트 간 대화는 알림 안 함"), `${q} no-server`).toBe(false);
