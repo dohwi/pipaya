@@ -332,7 +332,7 @@ export function androidManifest(source: string): string {
 }
 
 if (import.meta.main) {
-	installLauncherIcons(resolve(import.meta.dir, "../src-tauri/icons"), resolve(import.meta.dir, "../src-tauri/gen/android/app/src/main/res"));
+	installLauncherIcons(resolve(import.meta.dir, process.env.VITE_PIPAYA_CHANNEL === "canary" ? "../src-tauri/icons-canary" : "../src-tauri/icons"), resolve(import.meta.dir, "../src-tauri/gen/android/app/src/main/res"));
 	const manifest = resolve(import.meta.dir, "../src-tauri/gen/android/app/src/main/AndroidManifest.xml");
 	writeFileSync(manifest, androidManifest(readFileSync(manifest, "utf8")));
 	const packageName = process.env.VITE_PIPAYA_CHANNEL === "canary" ? "work.pipaya.app.canary" : "work.pipaya.app";
