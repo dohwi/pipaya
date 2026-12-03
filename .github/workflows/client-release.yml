@@ -38,6 +38,28 @@ jobs:
       should_release: ${{ steps.gate.outputs.should_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the channel's branch and base version
+        env:
+          CHANNEL: ${{ inputs.channel || 'stable' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Stable ships from main only; canary from main or the long-lived `canary/*` branches.
+          case "$CHANNEL:$GITHUB_REF" in
+            stable:refs/heads/main | canary:refs/heads/main | canary:refs/heads/canary/*) ;;
+            *) echo "::error::$CHANNEL builds only from main$([ "$CHANNEL" = canary ] && echo ' or canary/*'), not $GITHUB_REF"; exit 1 ;;
+          esac
+          [ "$CHANNEL" = canary ] || exit 0
+          # Installed canaries update only to a higher version: the base must not fall behind stable.
+          base=$(jq -r .version client/src-tauri/tauri.conf.json)
+          # Fail closed: only a missing stable release (first ever) skips the check.
+          if ! body=$(gh release view latest --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>gh-err.txt); then
+            grep -qi 'release not found' gh-err.txt || { cat gh-err.txt >&2; exit 1; }
+            body=
+          fi
+          stable=$(printf '%s\n' "$body" | sed -n 's/^Version: //p' | head -1 | tr -d '\r')
+          if [ -n "$stable" ] && [ "$(printf '%s\n%s\n' "$stable" "$base" | sort -V | head -1)" != "$stable" ]; then
+            echo "::error::canary base $base is behind stable $stable; merge main into this branch first"; exit 1
+          fi
       - name: Check whether this commit bumps the version
         id: gate
         env:
@@ -378,7 +400,7 @@ jobs:
             const version = process.env.VERSION.replace(/^v/, '');
             const tag = process.env.RELEASE_TAG;
             const canary = tag === 'canary';
-            const title = `${canary ? 'Canary' : 'Latest'} client build (v${version})`;
+            const title = `${canary ? 'Canary' : 'Stable'} client build (v${version})`;
             const names = ['pipaya-windows-x64-setup.exe', 'pipaya-windows-x64-setup.exe.sig', 'pipaya-macos-arm64.dmg', 'pipaya-macos-arm64.app.tar.gz', 'pipaya-macos-arm64.app.tar.gz.sig', 'pipaya-android-arm64.apk', 'SHA256SUMS.txt', 'latest.json'].map(n => n.replace(/^pipaya-/, `${process.env.PRODUCT}-`));
             // Validate every payload before touching the existing release.
             const payloads = names.map(name => ({ name, data: fs.readFileSync(`release-assets/${name}`) }));
