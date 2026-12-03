@@ -12,8 +12,9 @@ const found: Record<string, string | undefined> = {
 	"server/package.json": json("server/package.json"),
 	"client/package.json": json("client/package.json"),
 	"client/src-tauri/tauri.conf.json": json("client/src-tauri/tauri.conf.json"),
-	"client/src-tauri/Cargo.toml": /^version = "(.*)"$/m.exec(read("client/src-tauri/Cargo.toml"))?.[1],
-	"client/src-tauri/Cargo.lock": /name = "pipaya"\nversion = "([^"]+)"/.exec(read("client/src-tauri/Cargo.lock"))?.[1],
+	// `\r?`: a Windows checkout (core.autocrlf) has CRLF line ends
+	"client/src-tauri/Cargo.toml": /^version = "([^"\r\n]*)"\r?$/m.exec(read("client/src-tauri/Cargo.toml"))?.[1],
+	"client/src-tauri/Cargo.lock": /name = "pipaya"\r?\nversion = "([^"]+)"/.exec(read("client/src-tauri/Cargo.lock"))?.[1],
 };
 
 const expected = process.argv[2]?.replace(/^v/, "") ?? found["client/src-tauri/tauri.conf.json"];
