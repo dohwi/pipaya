@@ -140,7 +140,7 @@ describe("settings: section, search and the conversation menu", () => {
 		const find = (q: string) => searchSettings(queryWords(q), { hasServer: true, shortcuts: [] }).map((h) => h.target.tab);
 		for (const q of ["예약", "schedule", "반복", "interval", "cron"]) expect(find(q), q).toContain("schedules");
 	});
-	test("a conversation's menu offers 예약 추가… only when the caller can open it, and not for terminals or split tabs", () => {
+	test("a conversation's menu offers 예약 추가 only when the caller can open it, and not for terminals or split tabs", () => {
 		const calls: string[] = [];
 		const act = { renameTab: () => {}, renameGroup: () => {}, groupWith: () => {}, closeSession: () => {}, closeTerminal: () => {}, schedule: (id: string) => calls.push(id) };
 		const chat = rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, act);

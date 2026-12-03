@@ -57,7 +57,7 @@ describe("sessions that moved into a worktree", () => {
 	});
 });
 
-describe("the row menu's 작업 폴더 옮기기…", () => {
+describe("the row menu's 작업 폴더 옮기기", () => {
 	it("is offered for conversations when the sidebar can pick, never for terminals or split tabs", () => {
 		const picked: string[] = [];
 		const act = { renameTab: () => {}, renameGroup: () => {}, groupWith: () => {}, closeSession: () => {}, closeTerminal: () => {}, moveWorkdir: (x: { id: string }) => picked.push(x.id) };
