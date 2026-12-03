@@ -418,7 +418,12 @@ describe("agent CLI sessions", () => {
 	});
 
 	test("agent CLI profiles cannot stand in for a model API", async () => {
-		expect((await api("PUT", "/fallback-model", { model: { provider: "acp-claude", model: "claude1" } })).status).toBe(400);
+		const model = { provider: "acp-claude", model: "claude1" };
+		for (const [url, body] of [["/fallback-model", { model }], ["/system-model", { model }], ["/compaction", { model, auto: true }]] as const) {
+			const rejected = await api("PUT", url, body);
+			expect(rejected.status).toBe(400);
+			expect(JSON.stringify(rejected.json)).toContain("an agent CLI profile cannot");
+		}
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		expect((await api("POST", `/sessions/${id}/btw`, { question: "what?" })).status).toBe(400);
 	});
@@ -561,6 +566,7 @@ describe("each account's models", () => {
 		expect((await create("claude1/big")).status).toBe(400);
 		expect((await api("POST", "/sessions", { cwd: ws, model: "acp-claude/claude1/big" })).status).toBe(400);
 		expect((await configDefault("claude1/big")).status).toBe(400);
+		expect((await api("PUT", "/model-roles", { roles: { test: { provider: "acp-claude", model: "claude1/big" } } })).status).toBe(400);
 		expect((await api("GET", "/configuration")).json.effectiveDefaults).toBeNull();
 		const other = await create("claude1/small");
 		expect(other.status).toBe(201);

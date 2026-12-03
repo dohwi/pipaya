@@ -34,6 +34,7 @@ export class ModelRoles {
 		for (const name of names) {
 			if (!ROLE_NAME.test(name)) throw badRequest(`invalid role name "${name}": use ${ROLE_NAME.source}`);
 			const { provider, model } = roles[name]!;
+			if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`role "${name}": model ${provider}/${model} is hidden from new selections`);
 			if (!this.registry.models.getModel(provider, model)) throw badRequest(`role "${name}": unknown model ${provider}/${model}`);
 		}
 		if (names.length === 0) this.db.query("DELETE FROM settings WHERE key = 'model_roles'").run();

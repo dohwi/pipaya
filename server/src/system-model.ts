@@ -351,6 +351,7 @@ export class SystemModelSettings {
 			refreshEvery: input.refreshEvery ?? prev.refreshEvery,
 			prompts,
 		};
+		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the system model");
 		if (next.model && !this.registry.models.getModel(next.model.provider, next.model.model)) {
 			throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
 		}
@@ -395,7 +396,7 @@ export class SystemModelSettings {
 		const current = this.get();
 		if (!current.tasks[task]) return null;
 		const chosen = current.model;
-		return chosen && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
+		return chosen && !isAcpProvider(chosen.provider) && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
 	}
 }
 
