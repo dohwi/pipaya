@@ -3991,7 +3991,7 @@ class AppStore {
     }
     // A conversation with messages is bound to its agent: another family continues in a new session (after a confirm).
     const to = patch.provider !== undefined || patch.model !== undefined ? { provider: patch.provider ?? s.provider, model: patch.model ?? s.model } : null;
-    if (to && !sameAgentFamily(s, to) && (this.chatOf(s.id)?.items.length ?? 0) > 0) {
+    if (to && !sameAgentFamily(s, to, this.models) && (this.chatOf(s.id)?.items.length ?? 0) > 0) {
       this.askHandoff(s.id, { ...to, ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}) });
       return false;
     }
@@ -4025,7 +4025,7 @@ class AppStore {
     const link = serverId ? this.links[serverId] : null;
     const s = link?.data.sessions.find((x) => x.id === id);
     if (!serverId || !s) return;
-    this.ui.handoff = { serverId, sessionId: id, title: s.title, model };
+    this.ui.handoff = { serverId, sessionId: id, title: s.title, model, requestId: uid() };
   }
 
   closeHandoff(): void {
@@ -4038,11 +4038,11 @@ class AppStore {
     if (!link || !target.model) return false;
     const sid = target.serverId;
     try {
-      const s = await link.api.handoffSession(target.sessionId, target.model);
+      const s = await link.api.handoffSession(target.sessionId, { ...target.model, requestId: target.requestId });
       if (this.links[sid] !== link) return false;
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
       if (this.ui.handoff === target) this.ui.handoff = null;
-      if (this.serverId === sid) await this.openSession(s.id, true);
+      await this.openAnyOn(sid, s.id);
       this.toast(t("새 세션에서 이어갑니다"), "ok", s.id, {
         label: t("원래 대화로"),
         run: () => void this.openAnyOn(sid, target.sessionId),

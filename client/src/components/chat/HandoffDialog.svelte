@@ -15,7 +15,7 @@
 	const target = $derived(app.handoffDialog);
 	const link = $derived(target ? app.links[target.serverId] : null);
 	const source = $derived(target && link ? link.data.sessions.find((s) => s.id === target.sessionId) : undefined);
-	const models = $derived(source && link ? link.models.filter((m) => !m.imageGeneration && !sameAgentFamily(source, { provider: m.provider, model: m.id })) : []);
+	const models = $derived(source && link ? link.models.filter((m) => !m.imageGeneration && !sameAgentFamily(source, { provider: m.provider, model: m.id }, link.models)) : []);
 	const pickedName = $derived(target?.model ? modelDisplayName(link?.models ?? [], target.model.provider, target.model.model) : "");
 	let busy = $state(false);
 

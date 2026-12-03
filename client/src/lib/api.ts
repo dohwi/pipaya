@@ -891,7 +891,7 @@ export class Api {
 	forkSession = (id: string, atSeq?: number, title?: string) =>
 		this.req<Session>("POST", `/sessions/${id}/fork`, { atSeq, title });
 	/** Continue the conversation in another agent family: a new session whose first prompt carries a summary of this one. */
-	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel }) =>
+	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel; requestId?: string }) =>
 		this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/handoff`, target, undefined, 120_000);
 	sessionCheckpoints = (id: string) =>
 		this.req<{ turns: CheckpointTurnSummary[] }>("GET", `/sessions/${encodeURIComponent(id)}/checkpoints`);

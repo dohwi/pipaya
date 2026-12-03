@@ -51,6 +51,8 @@ export interface HandoffTarget {
   title: string;
   /** null while the model is still to be picked (opened from the row menu) */
   model: { provider: string; model: string; thinkingLevel?: ThinkingLevel } | null;
+  /** Sent with the request: a retry or double click gets the session the first one made */
+  requestId: string;
 }
 
 /** Custom folder-picking dialog (e.g. changing a hand-made project's main working folder). */
