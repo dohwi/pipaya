@@ -12,6 +12,7 @@
 	import VoicePane from "./VoicePane.svelte";
 	import SchedulesPane from "./SchedulesPane.svelte";
 	import GuardPane from "./GuardPane.svelte";
+	import AgentProfilesPane from "./AgentProfilesPane.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
 	import Extensions from "../extensions/Extensions.svelte";
 	import Backup from "../server/Backup.svelte";
@@ -22,6 +23,7 @@
 	import Icon from "../ui/Icon.svelte";
 	import Pin from "../ui/Pin.svelte";
 	import { connectionState, orderServers, unreachable } from "../../lib/sidebar-model";
+	import { Api } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
 	import { SETTINGS_TABS, needsOnlineServer, queryWords, resolveSettingsTab, searchSettings, type Hit, type SettingsTabId } from "../../lib/settings-search";
@@ -38,6 +40,8 @@
 	/** Sub-tabs inside grouped sections ("info": info|devices, "tools": tools|guard, "sessions": sessions|templates|voice). */
 	let infoSub = $state<"info" | "devices">(initial.tab === "info" && initial.sub === "devices" ? "devices" : "info");
 	let toolsSub = $state<"tools" | "guard">(initial.tab === "tools" && initial.sub === "guard" ? "guard" : "tools");
+	/** "모델": "api" (model connections) or one agent CLI's accounts (`acp:<agent>`; the server names the CLIs). */
+	let modelsSub = $state<string>(initial.tab === "models" && initial.sub?.startsWith("acp") ? initial.sub : "api");
 	let sessionsSub = $state<"sessions" | "templates" | "voice">(
 		initial.tab === "sessions" && (initial.sub === "templates" || initial.sub === "voice") ? initial.sub : "sessions",
 	);
@@ -114,6 +118,20 @@
 	/** Same order as the sidebar: up, checking, then unreachable (shown only; the saved order is untouched). */
 	const chips = $derived(orderServers(app.servers.map((s) => ({ s, local: s.local, state: connectionState(app.links[s.id]?.net ?? "connecting") }))));
 	const serverOnline = $derived(!server || app.links[server.id]?.net === "online");
+	/** The agent CLIs the server can run (it names them), one "모델" sub-tab each; empty until the server answers. */
+	let cliAgents = $state<{ server: string; list: { id: string; name: string }[] } | null>(null);
+	$effect(() => {
+		const s = server;
+		if (!s || !serverOnline || tab !== "models") return;
+		if (cliAgents?.server === s.id) return;
+		const a = new Api({ baseUrl: s.baseUrl, token: s.token });
+		void a.acpProfiles().then((r) => { cliAgents = { server: s.id, list: r.agents.map((x) => ({ id: x.id, name: x.name })) }; }).catch(() => {});
+	});
+	const cliTabs = $derived(server && cliAgents?.server === server.id ? cliAgents.list : []);
+	/** "acp" alone (the connection dialog's link, an old bookmark) opens the first CLI once the names are in. */
+	const modelSubShown = $derived(
+		modelsSub === "acp" ? (cliTabs[0] ? `acp:${cliTabs[0].id}` : "api") : modelsSub.startsWith("acp:") && !cliTabs.some((a) => `acp:${a.id}` === modelsSub) ? (cliTabs.length ? modelsSub : "api") : modelsSub,
+	);
 	/** The shown server does not answer: its sections are off, only "정보" stays so the address or token can be fixed. */
 	$effect(() => {
 		if (!serverOnline && needsOnlineServer(tab)) { extId = null; tab = "info"; }
@@ -141,6 +159,8 @@
 			infoSub = h.target.sub === "devices" ? "devices" : "info";
 		} else if (h.target.tab === "tools") {
 			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
+		} else if (h.target.tab === "models") {
+			modelsSub = h.target.sub?.startsWith("acp") ? h.target.sub : "api";
 		} else if (h.target.tab === "sessions") {
 			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
 		}
@@ -288,6 +308,22 @@
 					{#key server.id}<VoicePane serverId={server.id} />{/key}
 				{:else}
 					{#key server.id}<ServerForm target={server.id} embedded section="sessions" />{/key}
+				{/if}
+			{:else if tab === "models" && server}
+				<div class="subtabs">
+					<Segmented
+						tabs
+						variant="underline"
+						label={t("모델 세부 구역")}
+						value={modelSubShown}
+						onchange={(v) => (modelsSub = v)}
+						options={[{ id: "api", label: "API" }, ...cliTabs.map((a) => ({ id: `acp:${a.id}`, label: `${a.name} CLI` }))]}
+					/>
+				</div>
+				{#if modelSubShown.startsWith("acp:")}
+					{#key `${server.id}:${modelSubShown}`}<AgentProfilesPane serverId={server.id} agent={modelSubShown.slice(4)} />{/key}
+				{:else}
+					{#key server.id}<ServerForm target={server.id} embedded section="models" />{/key}
 				{/if}
 			{:else if current.server && server}
 				{#key server.id}<ServerForm target={server.id} embedded section={current.id as "models" | "mcp"} only={current.id === "mcp" && extId?.startsWith("mcp:") ? extId.slice(4) : null} onselectmcp={(name) => (extId = name ? `mcp:${name}` : null)} />{/key}

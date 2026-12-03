@@ -16,7 +16,7 @@ export const SETTINGS_TABS = [
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "info", label: msg("서버"), icon: "server", sub: msg("연결 정보 · 버전 · 접속 기기"), server: true, cluster: "server" },
-	{ id: "models", label: msg("모델"), icon: "key", sub: msg("모델 연결 · 기본 모델 · 이미지 모델"), server: true, cluster: "agent" },
+	{ id: "models", label: msg("모델"), icon: "key", sub: msg("API 연결 · 에이전트 CLI 계정 · 기본 모델"), server: true, cluster: "agent" },
 	{ id: "tools", label: msg("에이전트"), icon: "widgets", sub: msg("도구 · 서브에이전트 · 명령 보호"), server: true, cluster: "agent" },
 	{ id: "mcp", label: msg("MCP"), icon: "plug", sub: msg("MCP 서버 연결"), server: true, cluster: "agent" },
 	{ id: "sessions", label: msg("대화"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
@@ -26,7 +26,7 @@ export const SETTINGS_TABS = [
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 /** Legacy / sub-tab ids accepted by `openSettings(...)` and routed into their parent section. */
-export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "templates" | "voice";
+export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "acp" | "templates" | "voice";
 
 export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: string } {
 	switch (raw) {
@@ -34,6 +34,7 @@ export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: str
 		case "devices": return { tab: "info", sub: "devices" };
 		case "agent": return { tab: "models" };
 		case "guard": return { tab: "tools", sub: "guard" };
+		case "acp": return { tab: "models", sub: "acp" };
 		case "templates": return { tab: "sessions", sub: "templates" };
 		case "voice": return { tab: "sessions", sub: "voice" };
 		default:
@@ -75,6 +76,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "tools", label: msg("서브에이전트 위임"), words: "subagent sub-agent delegate helper role 서브에이전트 위임 역할 도우미" }, // i18n-ok: search words in either language; "helper / 도우미" was the old name
 	{ tab: "tools", sub: "guard", label: msg("명령 보호"), words: "guard bash rm find delete mkfs wipefs blkdiscard sgdisk dd tee fork bomb chmod chown chgrp 명령 보호 차단 보안 안전 삭제 디스크 포크 권한" }, // i18n-ok: search words in either language
 	{ tab: "tools", sub: "guard", label: msg("추가 명령 보호"), words: "curl wget sh remote script shutdown reboot poweroff halt systemctl init git push force --force -f 원격 스크립트 종료 재부팅 강제 푸시" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "acp", label: msg("에이전트 CLI 계정"), words: "acp agent cli profile code codex agy login account subscription 에이전트 CLI 프로필 클로드 코덱스 로그인 계정 구독" }, // i18n-ok: search words in either language
 	{ tab: "mcp", label: msg("MCP 서버"), words: "mcp server tool 도구 서버 연결" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("기본 작업 폴더"), words: "folder workdir directory workspace cwd default 기본 폴더 작업 폴더 작업 디렉터리 워크스페이스" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("기본 시스템 프롬프트"), words: "system prompt default base instructions custom override 기본 시스템 프롬프트 지침 수정 커스텀" }, // i18n-ok: search words in either language

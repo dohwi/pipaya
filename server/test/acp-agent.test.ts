@@ -1,0 +1,97 @@
+import { afterEach, expect, test } from "bun:test";
+import type { AgentEvent } from "@earendil-works/pi-agent-core";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { AcpAgent, type AcpAgentOptions } from "../src/acp/agent.ts";
+
+const launch = { command: process.execPath, args: [import.meta.dir + "/fixtures/fake-acp-agent.ts"], env: {} };
+const agents: AcpAgent[] = [];
+afterEach(async () => { for (const agent of agents.splice(0)) await agent.dispose(); });
+function setup(opts: Partial<AcpAgentOptions> = {}) {
+	const agent = new AcpAgent({ sessionId: "p1", cwd: import.meta.dir, kind: "agy", launch,
+		model: { api: "acp", provider: "acp-agy", id: "agy1", name: "AGY 1", baseUrl: "", reasoning: false, input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, maxTokens: 1000, contextWindow: 2000 },
+		messages: [], mcpServers: [], askPermission: async () => null, ...opts });
+	agents.push(agent); const events: AgentEvent[] = [];
+	agent.subscribe(e => { events.push(e); });
+	return { agent, events, last: () => agent.state.messages.at(-1) as AssistantMessage };
+}
+test("streams text deltas and emits ordered pi boundaries", async () => {
+	const { agent, events, last } = setup(); await agent.prompt("say hello");
+	expect(events.map(e => e.type)).toEqual(["agent_start", "turn_start", "message_start", "message_end", "message_start", ...Array(5).fill("message_update"), "message_end", "turn_end", "agent_end"]);
+	const deltas = events.filter(e => e.type === "message_update").map(e => e.assistantMessageEvent);
+	expect(deltas.map(e => e.type)).toEqual(["start", "text_start", "text_delta", "text_delta", "text_end"]);
+	expect(deltas.filter(e => e.type === "text_delta").map(e => e.delta)).toEqual(["hel", "lo"]);
+	expect(last()).toMatchObject({ role: "assistant", provider: "acp-agy", model: "agy1", api: "acp", stopReason: "stop", content: [{ type: "text", text: "hello" }], usage: { input: 0, totalTokens: 0 } });
+});
+test("thinking blocks and session context usage", async () => {
+	const { agent, last } = setup(); await agent.prompt("think"); expect(last().content).toEqual([{ type: "thinking", thinking: "thinking" }]);
+	await agent.prompt("usage"); expect(last().usage.totalTokens).toBe(31);
+});
+test("maps calls, results and subsequent assistant turn", async () => {
+	const { agent, events } = setup(); await agent.prompt("use tool");
+	expect(agent.state.messages[1]).toMatchObject({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "a", name: "read", arguments: { path: "a" } }] });
+	expect(agent.state.messages[2]).toMatchObject({ role: "toolResult", toolName: "read", isError: false, content: [{ type: "text", text: "abc" }] });
+	expect(events.filter(e => e.type.startsWith("tool_")).map(e => e.type)).toEqual(["tool_execution_start", "tool_execution_update", "tool_execution_end"]);
+	expect(events.filter(e => e.type === "turn_end")[0]?.toolResults).toEqual(agent.state.messages.filter(m => m.role === "toolResult")); expect(agent.state.pendingToolCalls.size).toBe(0);
+});
+test("batches adjacent calls and interrupts unfinished tools", async () => {
+	const { agent } = setup(); await agent.prompt("interrupt tools"); expect((agent.state.messages[1] as AssistantMessage).content.length).toBe(2);
+	expect(agent.state.messages.filter(m => m.role === "toolResult" && m.isError)).toHaveLength(2);
+});
+for (const choice of ["yes", null, "invalid", "throws"]) test(`permission answer: ${choice}`, async () => {
+	let requests = 0;
+	const { agent, last } = setup({ askPermission: async (req, signal) => {
+		requests++; expect(req.title).toBe("Run?"); expect(req.toolCallId).toBe("a"); expect(signal.aborted).toBe(false);
+		if (choice === "throws") throw new Error("test"); return choice;
+	} });
+	await agent.prompt("ask permission"); expect(requests).toBe(1); expect(last().content).toEqual([{ type: "text", text: choice === "yes" ? choice : "cancelled" }]);
+});
+test("aborts hanging turn; rejects concurrent prompts", async () => {
+	const { agent, last } = setup(); agent.subscribe(e => { if (e.type === "message_update") agent.abort(); });
+	const pending = agent.prompt("hang"); await expect(agent.prompt("other")).rejects.toThrow("already running");
+	await pending; expect(last().stopReason).toBe("aborted"); expect(agent.state.isStreaming).toBe(false);
+});
+test("dispose while waiting for unanswered permission", async () => {
+	const asked = Promise.withResolvers<void>();
+	const { agent, last } = setup({ askPermission: () => { asked.resolve(); return new Promise(() => {}); } });
+	const pending = agent.prompt("ask permission"); await asked.promise; await agent.dispose(); await pending;
+	expect(last().stopReason).toBe("aborted"); await expect(agent.prompt("other")).rejects.toThrow("disposed");
+});
+test("crash surfaces exit code and stderr, next turn restarts", async () => {
+	const ids: string[] = []; const { agent, last } = setup({ onSessionId: id => ids.push(id) }); await agent.prompt("crash");
+	expect(last()).toMatchObject({ stopReason: "error", errorMessage: "agent process exited (code 3): synthetic crash diagnostic" });
+	await agent.prompt("say hello"); expect(last().stopReason).toBe("stop"); expect(ids).toEqual(["fake-1", "fake-1"]);
+});
+test("not logged in reports the profile-specific action", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_AUTH: "1" } } }); await agent.prompt("need auth");
+	expect(last().stopReason).toBe("error"); expect(last().errorMessage).toContain("agy profile is not logged in");
+	const late = setup(); await late.agent.prompt("prompt needs auth");
+	expect(late.last().stopReason).toBe("error"); expect(late.last().errorMessage).toContain("profile is not logged in");
+});
+test("follow-up and steer run within one agent run", async () => {
+	const { agent, events } = setup(); const pending = agent.prompt("say hello");
+	for (const content of ["second", "third"]) agent.steer({ role: "user", content, timestamp: 0 });
+	await pending; expect(events.filter(e => e.type === "agent_start")).toHaveLength(1);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "second", "third"]);
+});
+for (const id of ["resume", "missing"]) test(`load ${id}: discard replay or fall back to new`, async () => {
+	let saved = ""; const { agent } = setup({ resumeSessionId: id, onSessionId: s => { saved = s; } }); await agent.prompt("");
+	expect(saved).toBe(id === "missing" ? "fake-1" : id); expect(agent.state.messages.length).toBe(2);
+});
+test("unsupported fs methods reply method-not-found", async () => {
+	const { agent, last } = setup(); await agent.prompt("read file"); expect(last().content).toEqual([{ type: "text", text: "-32601" }]);
+});
+test("oversized frame terminates the connection", async () => {
+	const { agent, last } = setup(); await agent.prompt("too large"); expect(last().errorMessage).toContain("oversized frame");
+});
+test("dispose terminates child", async () => {
+	const { agent, last } = setup(); await agent.prompt("pid"); const block = last().content[0];
+	if (block?.type !== "text") throw new Error("missing pid"); const pid = Number(block.text);
+	expect(process.kill(pid, 0)).toBe(true); await agent.dispose(); expect(() => process.kill(pid, 0)).toThrow();
+});
+test("uncooperative prompt is killed after cancellation grace", async () => {
+	const { agent, last } = setup();
+	const off = agent.subscribe(e => { if (e.type === "message_update") agent.abort(); });
+	await agent.prompt("ignore cancel"); expect(last().stopReason).toBe("aborted");
+	off(); await agent.prompt("say hello"); expect(last().stopReason).toBe("stop");
+}, 10000);

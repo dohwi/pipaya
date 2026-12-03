@@ -1,0 +1,209 @@
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AcpAgentKind } from "./profiles.ts";
+import { redactSecrets } from "./rpc.ts";
+
+/**
+ * The official agent CLIs, installed by the server itself into `<data>/acp-tools` so a profile works without anything
+ * set up by hand. Nothing is modified: the npm adapters (`@agentclientprotocol/claude-agent-acp`, `…/codex-acp`) come
+ * from the npm registry with their own CLI binaries, and Antigravity's single binary from Google's release manifest
+ * (checked against its SHA-512, as the official install script does).
+ *
+ * The adapters are JavaScript. They run on the server's own Bun runtime: a plain `bun` when the server runs from source,
+ * the compiled server binary itself (`BUN_BE_BUN=1` makes it act as `bun`) in the desktop app. No Node is needed.
+ */
+
+export const NPM_PACKAGES: Partial<Record<AcpAgentKind, string>> = {
+	claude: "@agentclientprotocol/claude-agent-acp",
+	codex: "@agentclientprotocol/codex-acp",
+};
+
+/** Where Google's own install script (antigravity.google/cli/install.sh) reads the release manifest. */
+const AGY_MANIFEST = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
+
+const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
+
+/**
+ * Preloaded into every JS adapter. `BUN_BE_BUN` makes the compiled server act as `bun` for the adapter, but Bun hands its
+ * own start-up environment to a child that is spawned without an explicit `env`, so deleting the variable alone is not
+ * enough: the spawn functions are wrapped to pass the current environment. Without this, a compiled program the agent
+ * runs (a Bun-built CLI) would turn into `bun` too.
+ */
+const PRELOAD = `delete process.env.BUN_BE_BUN;
+const cp = require("node:child_process");
+const opts = (o) => (o && typeof o === "object" && !Array.isArray(o) ? (o.env ? o : { ...o, env: process.env }) : { env: process.env });
+for (const name of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
+	const orig = cp[name];
+	cp[name] = function (file, args, options, ...rest) {
+		if (!Array.isArray(args)) return orig.call(this, file, [], opts(args), ...[options, ...rest].filter((x) => x !== undefined));
+		return orig.call(this, file, args, opts(options), ...rest);
+	};
+}
+for (const name of ["exec", "execSync"]) {
+	const orig = cp[name];
+	cp[name] = function (cmd, options, ...rest) {
+		if (typeof options === "function") return orig.call(this, cmd, { env: process.env }, options, ...rest);
+		return orig.call(this, cmd, opts(options), ...rest);
+	};
+}
+const bunSpawn = Bun.spawn, bunSpawnSync = Bun.spawnSync;
+const fix = (a, o) => (Array.isArray(a) || typeof a === "string" ? [a, o && o.env ? o : { ...(o || {}), env: process.env }] : [a.env ? a : { ...a, env: process.env }]);
+Bun.spawn = (a, o) => bunSpawn(...fix(a, o));
+Bun.spawnSync = (a, o) => bunSpawnSync(...fix(a, o));
+`;
+
+/** How to run a JavaScript adapter on this server's Bun. */
+export interface JsRunner { command: string; prefix: string[]; env: Record<string, string> }
+
+export class AcpTools {
+	private installs = new Map<AcpAgentKind, Promise<void>>();
+	private errors = new Map<AcpAgentKind, string>();
+	private chain: Promise<unknown> = Promise.resolve();
+
+	constructor(readonly dir: string, private opts: { fetch?: typeof fetch; bunPath?: string } = {}) {}
+
+	private get modules() { return join(this.dir, "node_modules"); }
+
+	/** The adapter script of an npm-installed agent, when it is installed. */
+	script(agent: AcpAgentKind): string | undefined {
+		const pkg = NPM_PACKAGES[agent];
+		if (!pkg) return undefined;
+		const p = join(this.modules, ...pkg.split("/"), "dist", "index.js");
+		return existsSync(p) ? p : undefined;
+	}
+
+	/** The native Codex binary that `@openai/codex` (a dependency of codex-acp) ships for this platform. */
+	codexBinary(): string | undefined {
+		const root = join(this.modules, "@openai");
+		let names: string[];
+		try { names = readdirSync(root).filter((n) => n.startsWith("codex-")); } catch { return undefined; }
+		for (const n of names) {
+			const vendor = join(root, n, "vendor");
+			let triples: string[];
+			try { triples = readdirSync(vendor); } catch { continue; }
+			for (const t of triples) {
+				const p = join(vendor, t, "bin", exe("codex"));
+				if (existsSync(p)) return p;
+			}
+		}
+		return undefined;
+	}
+
+	agyBinary(): string | undefined {
+		const p = join(this.dir, "bin", exe("agy"));
+		return existsSync(p) ? p : undefined;
+	}
+
+	installed(agent: AcpAgentKind): boolean {
+		if (agent === "agy") return !!this.agyBinary();
+		if (agent === "codex") return !!this.script(agent) && !!this.codexBinary();
+		return !!this.script(agent);
+	}
+
+	installing(agent: AcpAgentKind): boolean { return this.installs.has(agent); }
+	error(agent: AcpAgentKind): string | undefined { return this.errors.get(agent); }
+
+	/**
+	 * Runs a JS adapter on this server's Bun. `--no-env-file` keeps a project's `.env` out of the agent (Node would not read
+	 * it either), and the preload drops `BUN_BE_BUN` again inside the adapter (see PRELOAD).
+	 */
+	runner(): JsRunner {
+		const preload = join(this.dir, "pipaya-env.cjs");
+		let current = "";
+		try { current = readFileSync(preload, "utf8"); } catch { /* first run */ }
+		if (current !== PRELOAD) {
+			mkdirSync(this.dir, { recursive: true });
+			writeFileSync(preload, PRELOAD);
+		}
+		return { command: this.opts.bunPath ?? process.execPath, prefix: ["--no-env-file", "--preload", preload], env: { BUN_BE_BUN: "1" } };
+	}
+
+	/** Installs an agent once; concurrent calls share the run, and installs run one at a time (one package.json). */
+	install(agent: AcpAgentKind): Promise<void> {
+		const running = this.installs.get(agent);
+		if (running) return running;
+		this.errors.delete(agent);
+		const run = this.chain.then(() => (agent === "agy" ? this.installAgy() : this.installNpm(agent)));
+		this.chain = run.catch(() => {});
+		const tracked = run.catch((e: unknown) => {
+			this.errors.set(agent, e instanceof Error ? e.message : String(e));
+			throw e;
+		}).finally(() => this.installs.delete(agent));
+		this.installs.set(agent, tracked);
+		tracked.catch(() => {});
+		return tracked;
+	}
+
+	private async installNpm(agent: AcpAgentKind): Promise<void> {
+		const pkg = NPM_PACKAGES[agent];
+		if (!pkg) throw new Error(`no package for ${agent}`);
+		mkdirSync(this.dir, { recursive: true });
+		const manifest = join(this.dir, "package.json");
+		if (!existsSync(manifest)) writeFileSync(manifest, `${JSON.stringify({ name: "pipaya-acp-tools", private: true }, null, 2)}\n`);
+		const r = this.runner();
+		const env = { ...cleanEnv(), ...r.env };
+		const proc = Bun.spawn([r.command, "add", "--no-progress", `${pkg}@latest`], { cwd: this.dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+		const timer = setTimeout(() => proc.kill(), 10 * 60_000);
+		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+		clearTimeout(timer);
+		if (code !== 0 || !this.installed(agent)) {
+			const tail = `${err}\n${out}`.trim().split("\n").filter(Boolean).slice(-3).join(" · ").slice(-400);
+			throw new Error(`installing ${pkg} failed${tail ? `: ${redactSecrets(tail)}` : ""}`);
+		}
+	}
+
+	private async installAgy(): Promise<void> {
+		const platform = agyPlatform();
+		if (!platform) throw new Error(`Antigravity CLI has no build for ${process.platform}/${process.arch}`);
+		const get = this.opts.fetch ?? fetch;
+		const res = await get(`${AGY_MANIFEST}/${platform}.json`);
+		if (!res.ok) throw new Error(`could not read the Antigravity release manifest (HTTP ${res.status})`);
+		const m = (await res.json()) as { url?: unknown; sha512?: unknown };
+		if (typeof m.url !== "string" || !/^https:\/\//.test(m.url) || typeof m.sha512 !== "string") throw new Error("the Antigravity release manifest is malformed");
+		const body = await get(m.url);
+		if (!body.ok) throw new Error(`downloading the Antigravity CLI failed (HTTP ${body.status})`);
+		const bytes = new Uint8Array(await body.arrayBuffer());
+		if (createHash("sha512").update(bytes).digest("hex") !== m.sha512.toLowerCase()) throw new Error("the downloaded Antigravity CLI does not match its checksum");
+		const bin = join(this.dir, "bin");
+		const staging = join(this.dir, "staging");
+		rmSync(staging, { recursive: true, force: true });
+		mkdirSync(staging, { recursive: true });
+		mkdirSync(bin, { recursive: true });
+		try {
+			let file: string;
+			if (/\.tar\.gz(\?|$)/.test(m.url)) {
+				const archive = join(staging, "agy.tar.gz");
+				writeFileSync(archive, bytes);
+				const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staging, "antigravity"], { env: cleanEnv(), stdout: "ignore", stderr: "pipe" });
+				if (tar.exitCode !== 0) throw new Error(`extracting the Antigravity CLI failed: ${tar.stderr.toString().trim().slice(-200)}`);
+				file = join(staging, "antigravity");
+			} else {
+				file = join(staging, exe("agy"));
+				writeFileSync(file, bytes);
+			}
+			chmodSync(file, 0o755);
+			renameSync(file, join(bin, exe("agy")));
+		} finally {
+			rmSync(staging, { recursive: true, force: true });
+		}
+	}
+}
+
+/** The host's environment minus pipaya's own variables (its token, its data folder). */
+export function cleanEnv(source: Record<string, string | undefined> = process.env): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [k, v] of Object.entries(source)) if (v !== undefined && !/^PIPAYA_/i.test(k) && k !== "BUN_BE_BUN") env[k] = v;
+	return env;
+}
+
+/** The release name Google's install script picks for this machine. */
+function agyPlatform(): string | undefined {
+	const arch = process.arch === "x64" ? "amd64" : process.arch === "arm64" ? "arm64" : undefined;
+	if (!arch) return undefined;
+	if (process.platform === "win32") return `windows_${arch}`;
+	if (process.platform === "darwin") return `darwin_${arch}`;
+	if (process.platform !== "linux") return undefined;
+	const musl = existsSync("/lib/libc.musl-x86_64.so.1") || existsSync("/lib/libc.musl-aarch64.so.1");
+	return `linux_${arch}${musl ? "_musl" : ""}`;
+}

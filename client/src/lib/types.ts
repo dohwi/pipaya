@@ -409,6 +409,44 @@ export interface GuardInfo {
 	defaults: GuardSettings;
 }
 
+/** An official agent CLI a session can run on (model `acp/<id>`), with its own login folder. The server names the agents. */
+export interface AcpProfileInput {
+	id: string;
+	label: string;
+	agent: string;
+	configDir?: string;
+	enabled: boolean;
+}
+export interface AcpProfile extends AcpProfileInput {
+	agentName: string;
+	configDir: string;
+	/** The CLI's provider id in the model list (one per CLI). */
+	provider: string;
+	model: string;
+	/** The models this account's CLI offered when last asked; `efforts` are its reasoning strengths. */
+	models: { list: { id: string; name: string; description?: string }[]; efforts: string[]; fetchedAt: number | null; loading: boolean };
+	binary: { found: boolean; command: string; path?: string; install: string };
+	loginCommand: string;
+	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
+	setup: { installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string };
+}
+/** A profile's in-app login: the server runs the official CLI's login and relays its link, code and question. */
+export interface AcpLoginState {
+	id: string;
+	profileId: string;
+	status: "running" | "done" | "error" | "cancelled";
+	url?: string;
+	userCode?: string;
+	needsCode: boolean;
+	output: string[];
+	error?: string;
+}
+export interface AcpProfilesInfo {
+	profiles: AcpProfile[];
+	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
+	agents: { id: string; name: string; provider: string; icon: string }[];
+}
+
 export type TemplateScope = "global" | "project";
 
 export interface TemplateInfo {

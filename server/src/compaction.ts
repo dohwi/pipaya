@@ -1,3 +1,4 @@
+import { isAcpProvider } from "./acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isContextOverflow, type AssistantMessage, type Context } from "@earendil-works/pi-ai";
@@ -180,7 +181,8 @@ export class CompactionSettings {
 	 */
 	resolveModel(session: { provider: string; model: string }): ModelChoiceValue & { custom: boolean } {
 		const chosen = this.get().model;
-		if (chosen && this.registry.models.getModel(chosen.provider, chosen.model)) return { ...chosen, custom: true };
+		// a summary needs a model API: an agent CLI profile is never used for it
+		if (chosen && !isAcpProvider(chosen.provider) && this.registry.models.getModel(chosen.provider, chosen.model)) return { ...chosen, custom: true };
 		return { provider: session.provider, model: session.model, custom: false };
 	}
 }

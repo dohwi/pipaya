@@ -19,6 +19,7 @@ import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, isInside } from "./tools.ts";
 import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
+import { isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
 import { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 import Type, { type Static } from "typebox";
@@ -382,9 +383,15 @@ export class Configuration {
 	/** Remove uploaded icon images that no model uses (recent ones stay). */
 	pruneIcons() { this.images.prune(this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [m.icon] : [])))); }
 
+	/** Icons from models this class does not own (agent CLI profiles), merged under the custom ones. */
+	extraIcons: () => ReadonlyMap<string, string> = () => new Map();
+
 	/** `provider/model` -> chosen icon, for the models that have one. */
 	icons(): Map<string, string> {
-		return new Map(this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [[`${p.id}/${m.id}`, m.icon] as [string, string]] : []))));
+		return new Map([
+			...this.extraIcons(),
+			...this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [[`${p.id}/${m.id}`, m.icon] as [string, string]] : []))),
+		]);
 	}
 
 	private get(id: string): CustomProvider | undefined { return this.list().find((p) => p.id === id); }
@@ -519,7 +526,7 @@ export class Configuration {
 	}
 
 	async save(id: string, input: Static<typeof CustomProviderBody>) {
-		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id)) {
+		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id)) {
 			throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64, not reserved)");
 		}
 		let url: URL;

@@ -417,6 +417,13 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	// Subscription (OAuth) logins are no longer supported: drop stored ones so nothing refreshes or uses them.
 	`DELETE FROM credentials WHERE json_extract(data, '$.type') IS NOT 'api_key';
 	DELETE FROM settings WHERE key LIKE 'account_email:%';`,
+	// Sessions driven by an official agent CLI over ACP: the CLI's own session id, so a restart resumes the same conversation.
+	`CREATE TABLE IF NOT EXISTS acp_sessions (
+		session_id     TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+		profile_id     TEXT NOT NULL,
+		acp_session_id TEXT NOT NULL,
+		updated_at     INTEGER NOT NULL
+	);`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

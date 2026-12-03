@@ -106,6 +106,11 @@ export function buildMcpStdioEnv(
 	return { ...buildChildEnv(source), ...(c.env ?? {}) };
 }
 
+/** An MCP server as the Agent Client Protocol's `session/new` takes it. */
+export type AcpMcpServerShape =
+	| { type: "http"; name: string; url: string; headers: { name: string; value: string }[] }
+	| { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
+
 type Status = "off" | "connecting" | "ready" | "error";
 interface RemoteTool { name: string; tool: string; description: string; schema: Record<string, unknown> }
 export interface McpCatalogEntry {
@@ -447,6 +452,26 @@ export class McpManager {
 		} catch {
 			return [];
 		}
+	}
+
+	/**
+	 * The switched-on servers in the Agent Client Protocol shape, so an agent CLI session gets the same MCP servers as
+	 * pipaya's own sessions. Tool allow/deny filters cannot travel over ACP and are left out; the env/headers go only to
+	 * the local agent process that starts or calls the server, as they do for pipaya's own connections. A stdio server gets
+	 * only its own `env`: the agent process already runs with the host environment (minus PIPAYA_*).
+	 */
+	acpServers(): AcpMcpServerShape[] {
+		const pairs = (r: Record<string, string> | undefined) => Object.entries(r ?? {}).map(([name, value]) => ({ name, value }));
+		const out: AcpMcpServerShape[] = [];
+		for (const c of this.config()) {
+			if (!c.enabled) continue;
+			if (c.transport === "http") {
+				if (c.url) out.push({ type: "http", name: c.name, url: c.url, headers: pairs(c.headers) });
+			} else if (c.command) {
+				out.push({ name: c.name, command: c.command, args: c.args ?? [], env: pairs(c.env) });
+			}
+		}
+		return out;
 	}
 
 	/** Connect everything that is switched on (in the background; failures show up as a server's error). Stdio servers with a valid SQLite tool cache start lazily on first tool call. */
