@@ -37,8 +37,8 @@ cd logo && python3 -m http.server 4747 --bind 0.0.0.0
 - 마크 기하의 기준은 `build_mark.py`. 양쪽 잎을 수평 아래로 늘어뜨려 크라운을 1:1에 가깝게 만들고 열매를 키웠다.
 - 사이드바·레일·빈 화면·QR 등은 `client/src/components/ui/PipayaMark.svelte` (`build_mark.py`와 같은 값). 단색이던 곳은 단색, `color`인 곳은 투톤 그대로.
 - 파비콘(`client/public/favicon*`)과 문서 사이트(별도 저장소 `wiki`의 `public/img/`)는 같은 마크. 파비콘은 컬러(DARK 팔레트, 위키와 동일).
-- 앱 아이콘은 크림 타일(`#fbf3e2`) + 라이트 팔레트 컬러 나무. 크라운이 타일 폭의 86%, 줄기는 타일 아래로 흘러 나간다.
-- 카나리 앱 아이콘은 숯색 타일(`#26221d`) + DARK 팔레트 나무 (`client/src-tauri/icons-canary/`, 안정판 아이콘은 그대로). `release-config.ts`와 `prepare-android.ts`가 카나리일 때 이 세트를 쓴다.
+- 앱 아이콘은 크림 타일(`#fbf3e2`) + 라이트 팔레트 컬러 나무. 크라운이 타일 폭의 86%, 줄기는 타일 아래로 흘러 나간다. 평면 마크에 종이 질감과 짧은 그림자를 더한다.
+- 카나리 앱 아이콘은 노란 타일(`#f9cf3f`) + 안정판과 같은 나무 (`client/src-tauri/icons-canary/`, 안정판 아이콘은 그대로). `release-config.ts`와 `prepare-android.ts`가 카나리일 때 이 세트를 쓴다.
 - 알림 아이콘(안드로이드 상태 표시줄)은 나무 전체 실루엣(`app-icon-mark.svg`).
 
 ### 다시 만들기
@@ -47,7 +47,7 @@ cd logo && python3 -m http.server 4747 --bind 0.0.0.0
 python3 logo/build_mark.py                  # logo/svg/ 의 mark*, favicon, app-icon* SVG
 cd client && bun scripts/render-icons.ts    # SVG -> src-tauri/app-icon*.png, public/favicon*
 python3 scripts/make-icons.py               # OS별 아이콘 세트 (데스크톱·안드로이드·apple-touch)
-bun scripts/render-icons.ts canary && python3 scripts/make-icons.py canary   # 카나리: 숯색 타일 + DARK 팔레트 나무 -> icons-canary/ (Windows 작업표시줄·설치 프로그램·macOS·안드로이드)
+bun scripts/render-icons.ts canary && python3 scripts/make-icons.py canary   # 카나리: 노란 타일 + 라이트 팔레트 나무 -> icons-canary/ (Windows 작업표시줄·설치 프로그램·macOS·안드로이드)
 ```
 
 `PipayaMark.svelte`과 문서 사이트의 `public/img/`(별도 `wiki` 저장소)는 `build_mark.py` 값을 바꿨을 때 직접 맞춘다.
