@@ -27,6 +27,7 @@ import { AcpLogins } from "./acp/login.ts";
 import { AcpProfiles } from "./acp/profiles.ts";
 import { AcpTools } from "./acp/tools.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
+import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
 import { registerImageModelRoutes } from "./routes/image-model-routes.ts";
@@ -249,6 +250,18 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	};
 	registerAcp();
 	acpProfiles.listen(registerAcp);
+	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
+	acpProfiles.guardChanges((before, after) =>
+		assertProfileAgentsKept(
+			before,
+			after,
+			(pid) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid }) as { n: number }).n,
+			(pid) => {
+				const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid }).changes;
+				server.log.warn(`agent profile ${pid} was added again: ${n} conversation(s) under it start a fresh CLI session`);
+			},
+		),
+	);
 	configuration.extraIcons = () => acpProfiles.icons();
 	sessions.attachAcp({
 		profiles: acpProfiles,
@@ -567,17 +580,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	registerAcpRoutes(
-		server,
-		acpProfiles,
-		acpLogins,
-		bus,
-		(profileId) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid: profileId }) as { n: number }).n,
-		(profileId) => {
-			const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid: profileId }).changes;
-			server.log.warn(`agent profile ${profileId} was added again: ${n} conversation(s) under it start a fresh CLI session`);
-		},
-	);
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

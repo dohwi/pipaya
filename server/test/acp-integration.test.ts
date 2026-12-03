@@ -363,9 +363,12 @@ describe("each account's models", () => {
 		const claudeModels = (await api("GET", "/models")).json.models.filter((m: any) => m.provider === "acp-claude");
 		expect(claudeModels[0]).toMatchObject({ id: "claude1", name: "Personal" });
 		expect(claudeModels.at(-1)).toMatchObject({ id: "claude2", name: "Second" });
-		// a profile that moves to another CLI loses the old CLI's models
-		expect((await api("PUT", "/acp/profiles", { profiles: [{ ...reordered[1], agent: "codex" }, reordered[0]] })).status).toBe(200);
-		const moved = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1");
+		// a profile its conversations keep their memory under cannot move to another CLI (they would lose it)
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ ...reordered[1], agent: "codex" }, reordered[0]] })).status).toBe(409);
+		// one nobody talked to can, and loses the old CLI's models
+		(app.sessions as any).acp.profiles.catalogs.set("claude2", { modelOption: "model", models: [{ value: "big", name: "Big" }], efforts: [] });
+		expect((await api("PUT", "/acp/profiles", { profiles: [reordered[1], { ...reordered[2], agent: "codex" }, reordered[0]] })).status).toBe(200);
+		const moved = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude2");
 		expect(moved.models.list).toEqual([]);
 		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
 	});

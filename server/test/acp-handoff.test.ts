@@ -113,9 +113,13 @@ describe("agent family", () => {
 	test("API models are one family, each agent CLI profile its own", () => {
 		expect(agentFamily("echo", "echo-model")).toBe("pi");
 		expect(agentFamily("openai", "gpt/x")).toBe("pi");
-		expect(agentFamily("acp", "claude1")).toBe("acp:acp:claude1");
-		expect(agentFamily("acp", "claude1/sonnet")).toBe("acp:acp:claude1");
-		expect(agentFamily("acp", "codex1")).not.toBe(agentFamily("acp", "claude1"));
+		expect(agentFamily("acp-claude", "claude1")).toBe("acp:claude1");
+		expect(agentFamily("acp-claude", "claude1/sonnet")).toBe("acp:claude1");
+		expect(agentFamily("acp-claude", "claude1/vendor/model")).toBe("acp:claude1");
+		// the legacy provider id and its migrated form are one family
+		expect(agentFamily("acp", "claude1")).toBe(agentFamily("acp-claude", "claude1/opus"));
+		expect(agentFamily("acp-codex", "codex1")).not.toBe(agentFamily("acp-claude", "claude1"));
+		expect(agentFamily("acpx", "a")).toBe("pi");
 	});
 
 	test("the plain transcript keeps text and tool names, skips hidden blocks and tool output, and is capped", () => {
@@ -135,15 +139,15 @@ describe("agent family", () => {
 describe("the session lock", () => {
 	test("an empty session switches freely, also across families", async () => {
 		const id = await session("echo", ECHO_MODEL.id);
-		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "claude1" })).status).toBe(200);
-		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "codex1" })).status).toBe(200);
+		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "claude1" })).status).toBe(200);
+		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-codex", model: "codex1" })).status).toBe(200);
 		expect((await api("PATCH", `/sessions/${id}`, { provider: "echo", model: ECHO_MODEL.id })).status).toBe(200);
 	});
 
 	test("with messages, API models switch among themselves but not to an agent CLI", async () => {
 		const id = await talked("echo", ECHO_MODEL.id, "hi");
 		expect((await api("PATCH", `/sessions/${id}`, { provider: "echo", model: SECOND.id })).status).toBe(200);
-		const refused = await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "claude1" });
+		const refused = await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "claude1" });
 		expect(refused.status).toBe(400);
 		expect(refused.json.error.code).toBe("agent_locked");
 		expect(refused.json.error.message).toStartWith("agent_locked:");
@@ -153,13 +157,34 @@ describe("the session lock", () => {
 		expect((await api("PATCH", `/sessions/${id}`, { thinkingLevel: "low" })).status).toBe(200);
 	});
 
+	test("another model of the same profile is the same family: the CLI resumes the same conversation on it", async () => {
+		// the fake CLI offers "big" and "small"; opening a session reads them into the model list
+		await talked("acp-claude", "claude1", "say hello");
+		const id = await talked("acp-claude", "claude1/big", "which model");
+		expect(textOf((await transcript(id)).at(-1))).toMatch(/^big\//);
+		const { Database } = await import("bun:sqlite");
+		const db = new Database(cfg.dbPath!, { strict: true, readonly: true });
+		const cliId = () => (db.query("SELECT acp_session_id AS a FROM acp_sessions WHERE session_id = $sid").get({ sid: id }) as { a: string }).a;
+		try {
+			const before = cliId();
+			expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "claude1/small" })).status).toBe(200);
+			expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "claude1" })).status).toBe(200);
+			await api("POST", `/sessions/${id}/messages`, { text: "which model" });
+			await untilIdle(id);
+			expect(textOf((await transcript(id)).at(-1))).toMatch(/^default\//);
+			expect(cliId()).toBe(before); // session/load of the same CLI conversation, not a new one
+		} finally {
+			db.close();
+		}
+	});
+
 	test("with messages, an agent CLI session keeps its profile", async () => {
-		const id = await talked("acp", "claude1");
-		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "codex1" })).json.error.code).toBe("agent_locked");
+		const id = await talked("acp-claude", "claude1");
+		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-codex", model: "codex1" })).json.error.code).toBe("agent_locked");
 		expect((await api("PATCH", `/sessions/${id}`, { provider: "echo", model: ECHO_MODEL.id })).json.error.code).toBe("agent_locked");
 		expect((await api("PATCH", `/sessions/${id}`, { model: "echo/echo-model" })).status).toBe(400);
 		// the same profile is the same family
-		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "claude1" })).status).toBe(200);
+		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "claude1" })).status).toBe(200);
 	});
 });
 
@@ -168,10 +193,10 @@ describe("continue in another agent", () => {
 		await setSystemModel(false);
 		const src = await talked("echo", ECHO_MODEL.id, "remember the word pineapple");
 		const before = await transcript(src);
-		const made = await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "claude1" });
+		const made = await api("POST", `/sessions/${src}/handoff`, { provider: "acp-claude", model: "claude1" });
 		expect(made.status).toBe(201);
 		const srcRec = (await api("GET", `/sessions/${src}`)).json;
-		expect(made.json).toMatchObject({ provider: "acp", model: "claude1", cwd: srcRec.cwd, parentId: src, title: srcRec.title });
+		expect(made.json).toMatchObject({ provider: "acp-claude", model: "claude1", cwd: srcRec.cwd, parentId: src, title: srcRec.title });
 		expect(await transcript(src)).toEqual(before); // the source is left as it was
 		const id = made.json.id as string;
 		expect(await transcript(id)).toEqual([]);
@@ -196,7 +221,7 @@ describe("continue in another agent", () => {
 	test("with a system model the note is its summary", async () => {
 		await setSystemModel(true);
 		try {
-			const src = await talked("acp", "codex1", "say hello");
+			const src = await talked("acp-codex", "codex1", "say hello");
 			const asked = upstream.requests.length;
 			const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "echo", model: ECHO_MODEL.id })).json.id as string;
 			expect(upstream.requests.length).toBeGreaterThan(asked);
@@ -211,32 +236,32 @@ describe("continue in another agent", () => {
 	});
 
 	test("refused for the same family, an empty or a running source", async () => {
-		const src = await talked("acp", "claude1");
-		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "claude1" })).status).toBe(400);
+		const src = await talked("acp-claude", "claude1");
+		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp-claude", model: "claude1" })).status).toBe(400);
 		const piSrc = await talked("echo", ECHO_MODEL.id, "hi");
 		expect((await api("POST", `/sessions/${piSrc}/handoff`, { provider: "echo", model: SECOND.id })).status).toBe(400);
 		const empty = await session("echo", ECHO_MODEL.id);
-		expect((await api("POST", `/sessions/${empty}/handoff`, { provider: "acp", model: "claude1" })).status).toBe(400);
-		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "nope" })).status).toBe(400);
-		expect((await api("POST", "/sessions/nope/handoff", { provider: "acp", model: "codex1" })).status).toBe(404);
+		expect((await api("POST", `/sessions/${empty}/handoff`, { provider: "acp-claude", model: "claude1" })).status).toBe(400);
+		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp-claude", model: "nope" })).status).toBe(400);
+		expect((await api("POST", "/sessions/nope/handoff", { provider: "acp-codex", model: "codex1" })).status).toBe(404);
 
 		await api("POST", `/sessions/${src}/messages`, { text: "hang" });
 		await untilRunning(src);
-		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "codex1" })).status).toBe(409);
+		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp-codex", model: "codex1" })).status).toBe(409);
 		await api("POST", `/sessions/${src}/abort`);
 		await untilIdle(src);
 	});
 
 	test("the pending note survives a restart and is dropped with its session", async () => {
 		const src = await talked("echo", ECHO_MODEL.id, "the code name is mango");
-		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "codex1" })).json.id as string;
+		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp-codex", model: "codex1" })).json.id as string;
 		await app.close();
 		await start();
 		await api("POST", `/sessions/${id}/messages`, { text: "next" });
 		await untilIdle(id);
 		expect(textOf((await transcript(id))[0])).toContain("the code name is mango");
 
-		const other = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "claude1" })).json.id as string;
+		const other = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp-claude", model: "claude1" })).json.id as string;
 		expect((await api("DELETE", `/sessions/${other}`)).status).toBeLessThan(300);
 		const { Database } = await import("bun:sqlite");
 		const db = new Database(cfg.dbPath!, { strict: true });
@@ -255,7 +280,7 @@ describe("agent CLI sessions spare API tokens", () => {
 			// switching the system model on gives the earlier API sessions their titles: let that finish first
 			for (let n = -1; n !== upstream.requests.length; ) { n = upstream.requests.length; await Bun.sleep(150); }
 			const asked = upstream.requests.length;
-			const id = await talked("acp", "claude1", "say hello");
+			const id = await talked("acp-claude", "claude1", "say hello");
 			await Bun.sleep(200);
 			expect(upstream.requests.length).toBe(asked);
 			expect((await api("GET", `/sessions/${id}`)).json).toMatchObject({ title: "say hello", purpose: "" });
@@ -265,7 +290,7 @@ describe("agent CLI sessions spare API tokens", () => {
 	});
 
 	test("a steer waits for the turn to end and is reported (and taken back) as a follow-up", async () => {
-		const id = await session("acp", "claude1");
+		const id = await session("acp-claude", "claude1");
 		await api("POST", `/sessions/${id}/messages`, { text: "hang" });
 		await untilRunning(id);
 		const steer = await api("POST", `/sessions/${id}/messages`, { text: "turn left", mode: "steer" });
@@ -289,7 +314,7 @@ describe("review follow-ups", () => {
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: "first" });
 			await untilRunning(id);
-			const refused = await api("PATCH", `/sessions/${id}`, { provider: "acp", model: "claude1" });
+			const refused = await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "claude1" });
 			expect(refused.status).toBe(400);
 			expect(refused.json.error.code).toBe("agent_locked");
 		} finally {
@@ -301,7 +326,7 @@ describe("review follow-ups", () => {
 
 	test("a first prompt stopped before the agent got it keeps the note for the next one", async () => {
 		const src = await talked("echo", ECHO_MODEL.id, "the colour is teal");
-		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "claude1" })).json.id as string;
+		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp-claude", model: "claude1" })).json.id as string;
 		hold();
 		await api("POST", `/sessions/${id}/messages`, { text: "first try" });
 		await untilRunning(id);
@@ -320,7 +345,7 @@ describe("review follow-ups", () => {
 
 	test("a first prompt the agent fails on keeps the note for the next one", async () => {
 		const src = await talked("echo", ECHO_MODEL.id, "the animal is otter");
-		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp", model: "codex1" })).json.id as string;
+		const id = (await api("POST", `/sessions/${src}/handoff`, { provider: "acp-codex", model: "codex1" })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "crash" });
 		await untilIdle(id);
 		expect(textOf((await transcript(id))[0])).toContain("the animal is otter");
@@ -335,7 +360,7 @@ describe("review follow-ups", () => {
 
 	test("the same request id returns the first handoff instead of a second session", async () => {
 		const src = await talked("echo", ECHO_MODEL.id, "once");
-		const body = { provider: "acp", model: "claude1", requestId: "r-1" };
+		const body = { provider: "acp-claude", model: "claude1", requestId: "r-1" };
 		const [a, b] = await Promise.all([api("POST", `/sessions/${src}/handoff`, body), api("POST", `/sessions/${src}/handoff`, body)]);
 		expect(a.status).toBe(201);
 		expect(b.json.id).toBe(a.json.id);
@@ -344,10 +369,13 @@ describe("review follow-ups", () => {
 	});
 
 	test("changing a profile's agent under conversations that remember it is refused; a new profile id is fine", async () => {
-		await talked("acp", "claude1");
+		await talked("acp-claude", "claude1");
 		const refused = await api("PUT", "/acp/profiles", { profiles: [{ ...PROFILES[0], agent: "codex" }, PROFILES[1]] });
 		expect(refused.status).toBe(409);
 		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1").agent).toBe("claude");
+		const moved = await api("PUT", "/acp/profiles", { profiles: [{ ...PROFILES[0], configDir: join(dir, "elsewhere") }, PROFILES[1]] });
+		expect(moved.status).toBe(409);
+		expect(moved.json.error.message).toContain("login");
 		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, { id: "spare", label: "Spare", agent: "codex", enabled: true }] })).status).toBe(200);
 		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, { id: "spare", label: "Spare", agent: "claude", enabled: true }] })).status).toBe(200);
 		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
@@ -357,7 +385,7 @@ describe("review follow-ups", () => {
 		const models = (await api("GET", "/models")).json as any[];
 		const list = Array.isArray(models) ? models : (models as any).models;
 		expect(list.find((m: any) => m.provider === "echo").agentFamily).toBe("pi");
-		expect(list.find((m: any) => m.provider === "acp" && m.id === "claude1").agentFamily).toBe("acp:acp:claude1");
+		expect(list.find((m: any) => m.provider === "acp-claude" && m.id === "claude1").agentFamily).toBe("acp:claude1");
 	});
 
 	test("the summary has a deadline and falls back", async () => {

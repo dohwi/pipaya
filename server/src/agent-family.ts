@@ -3,12 +3,19 @@ import { HttpError } from "./errors.ts";
 
 /**
  * Which agent keeps a session's memory. pi (every API model) reads the transcript pipaya stores, so any API model can
- * take over; an agent CLI over ACP keeps its own conversation per profile, so a session is bound to that profile.
- * The profile is the part of the model id before "/" (`<profile>` or `<profile>/<model>`).
+ * take over; an agent CLI over ACP keeps its own conversation per profile (acp_sessions is keyed by it), so a session is
+ * bound to that profile. Profile ids are unique across CLIs, so the provider is left out: a legacy "acp" session and
+ * its migrated "acp-claude" form are one family, and so are two models of one profile (`claude1/opus`, `claude1/sonnet`).
  */
 export function agentFamily(provider: string, model: string): string {
 	if (!isAcpProvider(provider)) return "pi";
-	return `acp:${provider}:${model.split("/")[0] ?? model}`;
+	return `acp:${acpProfileOf(model)}`;
+}
+
+/** The profile of a model id `<profile>` or `<profile>/<value>` (the value may hold "/" too), as `resolveModel` reads it. */
+export function acpProfileOf(model: string): string {
+	const cut = model.indexOf("/");
+	return cut < 0 ? model : model.slice(0, cut);
 }
 
 export const sameAgentFamily = (a: { provider: string; model: string }, b: { provider: string; model: string }): boolean =>
@@ -30,12 +37,13 @@ export function agentLocked(from: { provider: string; model: string }, to: { pro
 const describe = (m: { provider: string; model: string }) => (isAcpProvider(m.provider) ? `the agent CLI profile ${m.model.split("/")[0]}` : "API models");
 
 /**
- * A profile's agent (Claude Code, Codex, …) is part of its family: sessions bound to the profile keep their memory in
- * that CLI. Changing the agent of a profile some session already talked to is refused (409): add a new profile instead.
+ * A profile's agent (Claude Code, Codex, …) and login folder are part of its family: sessions bound to the profile keep
+ * their memory in that CLI's folder. Changing either for a profile some session already talked to is refused (409):
+ * add a new profile instead.
  */
 export function assertProfileAgentsKept(
-	before: readonly { id: string; agent: string }[],
-	after: readonly { id: string; agent: string }[],
+	before: readonly { id: string; agent: string; dir: string }[],
+	after: readonly { id: string; agent: string; dir: string }[],
 	sessionsWithMemory: (profileId: string) => number,
 	/** A profile id that comes back after a delete: whose CLI kept those conversations is unknown, so they start fresh */
 	forgetMemory?: (profileId: string) => void,
@@ -46,10 +54,11 @@ export function assertProfileAgentsKept(
 			if (forgetMemory && sessionsWithMemory(p.id) > 0) forgetMemory(p.id);
 			continue;
 		}
-		if (was.agent === p.agent) continue;
+		if (was.agent === p.agent && was.dir === p.dir) continue;
 		const n = sessionsWithMemory(p.id);
 		if (n > 0) {
-			throw new HttpError(409, "conflict", `profile ${p.id} runs ${was.agent} for ${n} conversation(s) that keep their memory there; add a new profile for ${p.agent} instead`, { reason: "profile_in_use", profile: p.id });
+			const what = was.agent !== p.agent ? `runs ${was.agent}` : `keeps its login in ${was.dir}`;
+			throw new HttpError(409, "conflict", `profile ${p.id} ${what} for ${n} conversation(s) that keep their memory there; add a new profile instead`, { reason: "profile_in_use", profile: p.id });
 		}
 	}
 }
