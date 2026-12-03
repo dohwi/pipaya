@@ -17,7 +17,7 @@ const found: Record<string, string | undefined> = {
 };
 
 const expected = process.argv[2]?.replace(/^v/, "") ?? found["client/src-tauri/tauri.conf.json"];
-const shape = /^\d+\.\d+\.\d$/; // patch is one digit: 0.4.9 -> 0.5.0, never 0.4.10
+const shape = /^\d+\.\d+\.\d(?:-canary\.(?:0|[1-9]\d*))?$/; // patch is one digit: 0.4.9 -> 0.5.0, never 0.4.10
 let bad = 0;
 for (const [file, version] of Object.entries(found)) {
 	const ok = version === expected;

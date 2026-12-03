@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { APK_NAME, DOWNLOAD_PREFIX, fetchLatestRelease, isNewer, parseRelease, parseVersion } from "../src/lib/update-check";
+import { APK_NAME, DOWNLOAD_PREFIX, RELEASE_API, fetchLatestRelease, isNewer, parseRelease, parseVersion } from "../src/lib/update-check";
 
 const body = "Rolling client build from `main`.\n\nCommit: abc\nVersion: 0.1.12\nBuild: [GitHub Actions](https://example.test)";
 const release = (over: Record<string, unknown> = {}) => ({
@@ -21,6 +21,17 @@ describe("version comparison", () => {
 		expect(isNewer("1.0.0", "0.9.9")).toBe(true);
 		expect(isNewer("0.1.9", "0.1.10")).toBe(false);
 		expect(isNewer("0.1.6", "0.1.6")).toBe(false);
+	});
+	test("orders canary builds and rejects links for the other channel", () => {
+		expect(isNewer("1.2.3-canary.10", "1.2.3-canary.9")).toBe(true);
+		expect(isNewer("1.2.3-canary.10", "1.2.3")).toBe(false);
+		const canary = process.env.VITE_PIPAYA_CHANNEL === "canary";
+		const tag = canary ? "canary" : "latest";
+		expect(RELEASE_API).toEndWith(`/tags/${tag}`);
+		expect(DOWNLOAD_PREFIX).toEndWith(`/download/${tag}/`);
+		expect(APK_NAME).toBe(canary ? "pipaya-canary-android-arm64.apk" : "pipaya-android-arm64.apk");
+		const wrong = DOWNLOAD_PREFIX.replace(`/${tag}/`, canary ? "/latest/" : "/canary/") + APK_NAME;
+		expect(parseRelease({ body: "Version: 1.2.3-canary.10", assets: [{ name: APK_NAME, browser_download_url: wrong }] })).toEqual({ version: "1.2.3-canary.10", apkUrl: null });
 	});
 	test("an unreadable version never counts as an update", () => {
 		expect(isNewer("garbage", "0.1.0")).toBe(false);
@@ -67,7 +78,8 @@ describe("updater configuration", () => {
 	test("update artifacts are produced only by the release workflow, so local builds need no private key", () => {
 		expect(conf.bundle.createUpdaterArtifacts).toBeUndefined();
 		const workflow = readFileSync(new URL("../../.github/workflows/client-release.yml", import.meta.url), "utf8");
-		expect(workflow).toContain('"createUpdaterArtifacts":true');
+		expect(workflow).toContain('bun scripts/release-config.ts windows');
+		expect(readFileSync(new URL('../scripts/release-config.ts', import.meta.url), 'utf8')).toContain('createUpdaterArtifacts: true');
 	});
 	test("the updater is a desktop-only dependency and capability, so Android and iOS builds are unaffected", () => {
 		const cargo = readFileSync(new URL("../src-tauri/Cargo.toml", import.meta.url), "utf8");
@@ -101,7 +113,8 @@ describe("in-app Android update wiring", () => {
 
 	test("the native side takes only this repository's latest-release link, the same one the app checks", () => {
 		const kt = read(`${plugin}/android/src/main/java/PushPlugin.kt`);
-		expect(kt).toContain(`url.startsWith("${DOWNLOAD_PREFIX}")`);
+		expect(kt).toContain('activity.packageName == "work.pipaya.app.canary"');
+		expect(kt).toContain('url == "https://github.com/dohwi/pipaya/releases/download/$tag/$product-android-arm64.apk"');
 	});
 
 	test("the APK is shared through the FileProvider the app already declares, with read access only", () => {

@@ -19,7 +19,7 @@ const bunTarget = (): string | undefined => {
 const root = resolve(import.meta.dir, "..");
 const server = resolve(root, "..", "server");
 const dir = resolve(root, "src-tauri", "binaries");
-const out = resolve(dir, `pipaya-server-${triple}${triple.includes("windows") ? ".exe" : ""}`);
+const out = resolve(dir, `${triple.includes("windows") && Bun.env.VITE_PIPAYA_CHANNEL === "canary" ? "pipaya-canary-server" : "pipaya-server"}-${triple}${triple.includes("windows") ? ".exe" : ""}`);
 mkdirSync(dir, { recursive: true });
 
 if (Bun.env.SKIP_EXISTING_SIDECAR && existsSync(out)) process.exit(0);

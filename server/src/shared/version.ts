@@ -1,15 +1,17 @@
-/**
- * Compares `major.minor.patch` version triples; returns -1 / 0 / 1, or null if either is not a valid triple.
- * Shared across server self-update checks and client protocol compatibility.
- */
+/** Parsed numeric release components. A missing fourth component denotes a stable release. */
+export function parseVersion(value: string | null | undefined): number[] | null {
+	const match = /^(\d+)\.(\d+)\.(\d+)(?:-canary\.(0|[1-9]\d*))?$/.exec(value?.trim() ?? "");
+	if (!match) return null;
+	const parts = match.slice(1).filter(part => part !== undefined).map(Number);
+	return parts.every(Number.isSafeInteger) ? parts : null;
+}
+
 export function compareVersions(a: string | null | undefined, b: string | null | undefined): number | null {
-	const parse = (v: string | null | undefined) => {
-		const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v?.trim() ?? "");
-		return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-	};
-	const x = parse(a);
-	const y = parse(b);
+	const x = parseVersion(a), y = parseVersion(b);
 	if (!x || !y) return null;
-	for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1;
+	for (let i = 0; i < 4; i++) {
+		const left = x[i] ?? Infinity, right = y[i] ?? Infinity;
+		if (left !== right) return left < right ? -1 : 1;
+	}
 	return 0;
 }

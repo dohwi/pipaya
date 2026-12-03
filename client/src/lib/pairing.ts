@@ -7,8 +7,12 @@
  * (server/src/pairing.ts); the phone trades it for the token by calling the server.
  */
 import { normalizeUrl } from "./api";
+import { PRODUCT_NAME } from "./release-channel";
 
-export const PAIRING_SCHEME = "pipaya:";
+/** The scheme this build's links open with (the canary app has its own, so both apps can be installed side by side). */
+export const PAIRING_SCHEME = `${PRODUCT_NAME}:`;
+/** Any build reads a link made by either channel: a code shown by a stable PC still connects a canary phone. */
+const ACCEPTED_SCHEMES = new Set(["pipaya:", "pipaya-canary:"]);
 export const PAIRING_HOST = "connect";
 
 export interface PairingLink {
@@ -31,7 +35,7 @@ export function parsePairingLink(input: string): PairingLink | null {
 	} catch {
 		return null;
 	}
-	if (url.protocol !== PAIRING_SCHEME || url.hostname !== PAIRING_HOST) return null;
+	if (!ACCEPTED_SCHEMES.has(url.protocol) || url.hostname !== PAIRING_HOST) return null;
 	const u = url.searchParams.get("u") ?? "";
 	const code = url.searchParams.get("c") ?? "";
 	if (!u || code.length < 8 || code.length > 128) return null;
