@@ -37,7 +37,7 @@
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
 	import SlashMenu from "./SlashMenu.svelte";
 	import { cdArgOf, cdCompletion, cdHint, cdRowsOf, cdTab } from "../../lib/workdir-path";
-	import { allCommands, argumentSuggestions, commandText, matchCommands, matchFamilyEntries, matchSkills, matchTemplates, parseSlash, SKILL_PREFIX, type SlashCommand } from "../../lib/commands";
+	import { allCommands, argumentSuggestions, argumentValuesOf, commandText, matchCommands, matchFamilyEntries, matchSkills, matchTemplates, parseSlash, SKILL_PREFIX, type SlashCommand } from "../../lib/commands";
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -904,7 +904,8 @@
 		const p = parseSlash(text);
 		return !!p && (!p.cmd.needsChat || Boolean(pane.id));
 	});
-	const parts = $derived(tokenizeComposer(text, { slashCommands: slashCommandNames, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, paths: pickedPaths }));
+	const slashArgValues = $derived(argumentValuesOf(text));
+	const parts = $derived(tokenizeComposer(text, { slashCommands: slashCommandNames, slashArgs: slashArgValues, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, paths: pickedPaths }));
 
 	function insertImageToken(n: number) {
 		const pos = editor?.isFocused() ? editor.getSelection().start : caret;

@@ -458,7 +458,8 @@
 		--hue: var(--mark-img);
 	}
 	.editor :global(.tok.skill),
-	.editor :global(.tok.command) {
+	.editor :global(.tok.command),
+	.editor :global(.tok.arg) {
 		--hue: var(--accent);
 		font-weight: 600;
 	}
