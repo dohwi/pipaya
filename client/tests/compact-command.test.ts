@@ -2,11 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { argumentSuggestions, COMMANDS, commandQuery, commandText, isSkillCall, matchCommands, matchSkills, parseSlash } from "../src/lib/commands";
+import type { argumentSuggestions, matchArguments, COMMANDS, commandQuery, commandText, isSkillCall, matchCommands, matchSkills, parseSlash } from "../src/lib/commands";
 
 let dir: string;
 let commands: {
 	argumentSuggestions: typeof argumentSuggestions;
+	matchArguments: typeof matchArguments;
 	parseSlash: typeof parseSlash;
 	matchSkills: typeof matchSkills;
 	isSkillCall: typeof isSkillCall;
@@ -200,5 +201,35 @@ describe("/skill:name calls", () => {
 		expect(commands.matchSkills(skills, "skill:rel").map((k) => k.name)).toEqual(["release-notes"]);
 		expect(commands.matchSkills(skills, "usage").map((k) => k.name)).toEqual(["pipaya-usage"]);
 		expect(commands.matchSkills(skills, "zzz")).toEqual([]);
+	});
+});
+
+describe("matchArguments", () => {
+	const models = [
+		{ value: "claude-haiku-5.5", desc: "Claude Haiku 5.5" },
+		{ value: "claude-opus-5.5", desc: "Claude Opus 5.5" },
+		{ value: "claude-sonnet-5.5", desc: "Claude Sonnet 5.5" },
+		{ value: "gpt-6.2-sol", desc: "GPT 6.2 Sol" },
+		{ value: "openai/gpt-6.2-astra", desc: "GPT 6.2 Astra" },
+	];
+	const values = (q: string) => commands.matchArguments(models, q).map((o) => o.value);
+
+	test("empty query keeps every option in order", () => {
+		expect(values("")).toEqual(models.map((m) => m.value));
+		expect(values("   ")).toEqual(models.map((m) => m.value));
+	});
+	test("prefix, then substring, then label", () => {
+		expect(values("claude-o")).toEqual(["claude-opus-5.5"]);
+		expect(values("opus")).toEqual(["claude-opus-5.5"]);
+		expect(values("astra")).toEqual(["openai/gpt-6.2-astra"]);
+		expect(values("gpt")).toEqual(["gpt-6.2-sol", "openai/gpt-6.2-astra"]);
+		expect(values("Claude Sonnet")).toEqual(["claude-sonnet-5.5"]);
+		expect(values("sonnet 5.5")).toEqual(["claude-sonnet-5.5"]);
+	});
+	test("exact value wins, case-insensitive", () => {
+		expect(values("CLAUDE-OPUS-5.5")[0]).toBe("claude-opus-5.5");
+	});
+	test("no match is empty", () => {
+		expect(values("zzz")).toEqual([]);
 	});
 });
