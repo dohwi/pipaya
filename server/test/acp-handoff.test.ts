@@ -241,7 +241,9 @@ describe("continue in another agent", () => {
 		const piSrc = await talked("echo", ECHO_MODEL.id, "hi");
 		expect((await api("POST", `/sessions/${piSrc}/handoff`, { provider: "echo", model: SECOND.id })).status).toBe(400);
 		const empty = await session("echo", ECHO_MODEL.id);
-		expect((await api("POST", `/sessions/${empty}/handoff`, { provider: "acp-claude", model: "claude1" })).status).toBe(400);
+		const emptyReply = await api("POST", `/sessions/${empty}/handoff`, { provider: "acp-claude", model: "claude1" });
+		expect(emptyReply.status).toBe(400);
+		expect(emptyReply.json.error.code).toBe("empty_source"); // the client switches the model of the session instead
 		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp-claude", model: "nope" })).status).toBe(400);
 		expect((await api("POST", "/sessions/nope/handoff", { provider: "acp-codex", model: "codex1" })).status).toBe(404);
 

@@ -15,6 +15,7 @@ export const en: Record<string, string> = {
 	"새 세션으로 이어가기": "Continue in a new session",
 	"새 세션에서 이어갑니다": "Continuing in a new session",
 	"새 세션으로 이어가지 못했습니다": "Could not continue in a new session",
+	"모델을 바꿨습니다": "Model changed",
 	/* ---- /btw side question ---- */
 	"응답 스트림을 열 수 없습니다": "Could not open the response stream",
 	"질문이 너무 깁니다 (최대 {max}자)": "Question is too long (max {max} characters)",

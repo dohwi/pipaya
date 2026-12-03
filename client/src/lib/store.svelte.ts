@@ -55,7 +55,7 @@ import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
-import { isAgentLocked, sameAgentFamily } from "./agent-family";
+import { handoffOrSwitch, isAgentLocked, sameAgentFamily } from "./agent-family";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
@@ -4032,16 +4032,27 @@ class AppStore {
     this.ui.handoff = null;
   }
 
-  /** Make the new session (the server writes the summary, which can take a while) and open it. */
+  /**
+   * Make the new session (the server writes the summary, which can take a while) and open it. A conversation the server
+   * finds empty takes the chosen model itself instead (it has nothing to carry over).
+   */
   async handoff(target: HandoffTarget): Promise<boolean> {
     const link = this.links[target.serverId];
     if (!link || !target.model) return false;
     const sid = target.serverId;
     try {
-      const s = await link.api.handoffSession(target.sessionId, { ...target.model, requestId: target.requestId });
+      const done = await handoffOrSwitch(link.api, target.sessionId, { ...target.model, requestId: target.requestId });
       if (this.links[sid] !== link) return false;
-      if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
+      const s = done.session;
+      const list = link.data.sessions;
       if (this.ui.handoff === target) this.ui.handoff = null;
+      if (done.kind === "switched") {
+        const i = list.findIndex((x) => x.id === s.id);
+        if (i >= 0) list[i] = { ...list[i]!, ...s, updatedAt: list[i]!.updatedAt };
+        this.toast(t("모델을 바꿨습니다"), "ok", this.serverId === sid ? s.id : null);
+        return true;
+      }
+      if (!list.some((x) => x.id === s.id)) list.unshift(s);
       await this.openAnyOn(sid, s.id);
       this.toast(t("새 세션에서 이어갑니다"), "ok", s.id, {
         label: t("원래 대화로"),
