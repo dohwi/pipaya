@@ -106,6 +106,62 @@ describe("agent profiles", () => {
 	});
 });
 
+describe("set up from the apps", () => {
+	test("each profile reports whether its CLI is there and whether it is signed in", async () => {
+		const res = await api("GET", "/acp/profiles");
+		expect(res.status).toBe(200);
+		const claude = res.json.profiles.find((p: any) => p.id === "claude1");
+		expect(claude.setup).toMatchObject({ installed: true, installing: false, loggedIn: false });
+	});
+
+	test("an in-app login relays the CLI's link, takes the pasted code and marks the profile signed in", async () => {
+		const start = await api("POST", "/acp/profiles/claude1/login");
+		expect(start.status).toBe(200);
+		expect(start.json).toMatchObject({ profileId: "claude1", status: "running", needsCode: true });
+		let state = start.json;
+		for (let i = 0; i < 100 && !state.url; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
+		expect(state.url).toBe("https://example.com/oauth/authorize?state=fake");
+		// the running login shows on the profile, so a reopened window picks it up
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1").setup.login).toBe(state.id);
+
+		expect((await api("POST", `/acp/logins/${state.id}/answer`, { code: "two\nlines" })).status).toBe(400);
+		expect((await api("POST", `/acp/logins/${state.id}/answer`, { code: "good-code" })).status).toBe(200);
+		for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
+		expect(state.status).toBe("done");
+		expect((await api("POST", `/acp/logins/${state.id}/answer`, { code: "late" })).status).toBe(409);
+		const claude = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1");
+		expect(claude.setup.loggedIn).toBe(true);
+		expect(claude.setup.login).toBeUndefined();
+	});
+
+	test("a wrong code ends the login with the CLI's own message; cancel stops a running one", async () => {
+		const started = await api("POST", "/acp/profiles/off1/login");
+		expect(started.status).toBe(200);
+		let state = started.json;
+		for (let i = 0; i < 100 && !state.url; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
+		await api("POST", `/acp/logins/${state.id}/answer`, { code: "bad-code" });
+		for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
+		expect(state.status).toBe("error");
+		expect(state.error).toContain("wasn't accepted");
+
+		const again = (await api("POST", "/acp/profiles/off1/login")).json;
+		const cancelled = await api("DELETE", `/acp/logins/${again.id}`);
+		expect(cancelled.json.status).toBe("cancelled");
+		expect((await api("GET", "/acp/logins/nope")).status).toBe(404);
+		expect((await api("POST", "/acp/profiles/nope/login")).status).toBe(404);
+	});
+
+	test("install, login and its answers are owner-only and closed to extensions", async () => {
+		const made = await api("POST", "/pairing");
+		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", headers: { "content-type": "application/json" }, payload: { code: made.json.code } });
+		const phone = redeemed.json().token as string;
+		expect((await api("POST", "/acp/profiles/claude1/login", undefined, phone)).status).toBe(403);
+		expect((await api("POST", "/acp/tools/claude/install", undefined, phone)).status).toBe(403);
+		expect((await api("GET", "/acp/logins/x", undefined, phone)).status).toBe(403);
+		expect((await api("POST", "/acp/tools/nope/install")).status).toBe(400);
+	});
+});
+
 describe("agent CLI sessions", () => {
 	test("a prompt streams through the agent and is stored like any reply", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp", model: "claude1" })).json.id as string;

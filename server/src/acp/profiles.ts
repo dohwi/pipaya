@@ -4,6 +4,9 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
 import { badRequest } from "../errors.ts";
+import { Nullable } from "../schemas.ts";
+import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
+import { AcpTools, cleanEnv } from "./tools.ts";
 
 /**
  * Agent profiles: one official agent CLI (Claude Code, Codex, Antigravity) bound to its own config folder.
@@ -43,6 +46,13 @@ export const AcpProfileView = Type.Object({
 	model: Type.String({ description: "Model id to pick in a session: acp/<id>" }),
 	binary: Type.Object({ found: Type.Boolean(), command: Type.String(), path: Type.Optional(Type.String()), install: Type.String() }),
 	loginCommand: Type.String({ description: "Run once in a terminal to log this profile in with the official CLI" }),
+	setup: Type.Object({
+		installed: Type.Boolean({ description: "The agent CLI can be started (installed by the server, or found on PATH)" }),
+		installing: Type.Boolean(),
+		installError: Type.Optional(Type.String()),
+		loggedIn: Nullable(Type.Boolean({ description: "null: not known (the CLI has no status check)" })),
+		login: Type.Optional(Type.String({ description: "Id of a running in-app login" })),
+	}),
 });
 export const AcpProfilesResult = Type.Object({
 	profiles: Type.Array(AcpProfileView),
@@ -56,11 +66,12 @@ interface AgentSpec {
 	name: string;
 	/** The maker mark the apps show next to the profile's model (a brand id the client already knows). */
 	icon: string;
-	/** Executable started for ACP. */
+	/** Executable on PATH, used when the server has not installed the agent itself. */
 	command: string;
 	args: (configDir: string) => string[];
 	/** Environment that points the official CLI at the profile's folder. */
 	env: (configDir: string) => Record<string, string>;
+	/** What to run by hand when the server cannot install it (shown in the settings). */
 	install: string;
 	login: (configDir: string) => string;
 }
@@ -84,7 +95,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		args: () => [],
 		env: (dir) => ({ CODEX_HOME: dir }),
 		install: "npm i -g @agentclientprotocol/codex-acp @openai/codex",
-		login: (dir) => `CODEX_HOME=${q(dir)} codex login`,
+		login: (dir) => `CODEX_HOME=${q(dir)} codex login --device-auth`,
 	},
 	agy: {
 		name: "Antigravity",
@@ -93,20 +104,23 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		// `--app-data-dir` only moves logs and caches: the login stays in ~/.config/antigravity (checked with agy 1.5.22).
 		// A separate HOME is what keeps each profile's login apart on a headless server (file-based secret storage).
 		args: () => ["acp"],
-		env: (dir) => ({ HOME: dir }),
+		env: (dir) => ({ HOME: dir, USERPROFILE: dir }),
 		install: "curl -fsSL https://antigravity.google/cli/install.sh | sh",
-		login: (dir) => `HOME=${q(dir)} agy`,
+		login: (dir) => `HOME=${q(dir)} agy acp --login`,
 	},
 };
 
-/** Looks a command up in `firstDirs`, then on PATH, then in the server's own node_modules/.bin (where the npm adapters can be installed). */
+/** Looks a command up in `firstDirs`, then on PATH, then in the server's own node_modules/.bin. */
 export function findBinary(command: string, firstDirs: string[] = [], env: Record<string, string | undefined> = process.env): string | undefined {
 	const dirs = [...firstDirs, ...(env.PATH ?? "").split(delimiter).filter(Boolean), ...defaultBinDirs()];
+	const names = process.platform === "win32" ? [`${command}.exe`, `${command}.cmd`, command] : [command];
 	for (const d of dirs) {
-		const p = join(d, command);
-		try {
-			if (statSync(p).isFile()) return p;
-		} catch { /* not here */ }
+		for (const n of names) {
+			const p = join(d, n);
+			try {
+				if (statSync(p).isFile()) return p;
+			} catch { /* not here */ }
+		}
 	}
 	return undefined;
 }
@@ -117,19 +131,18 @@ function defaultBinDirs(): string[] {
 
 /** Environment for the agent process: the host's, minus pipaya's own variables, plus the profile's folder. */
 export function agentEnv(spec: AgentSpec, configDir: string, source: Record<string, string | undefined> = process.env): Record<string, string> {
-	const env: Record<string, string> = {};
-	for (const [k, v] of Object.entries(source)) {
-		if (v !== undefined && !/^PIPAYA_/i.test(k)) env[k] = v;
-	}
-	return { ...env, ...spec.env(configDir) };
+	return { ...cleanEnv(source), ...spec.env(configDir) };
 }
 
 export interface AcpLaunch { command: string; args: string[]; env: Record<string, string> }
 
 export class AcpProfiles {
 	private onChange: (() => void) | undefined;
+	/** Login status per profile folder, checked with the CLI's own status command (cached: it starts a process). */
+	private status = new Map<string, { at: number; loggedIn: boolean | null }>();
+	private checking = new Map<string, Promise<boolean | null>>();
 
-	constructor(private db: Database, private dataDir: string, private binDirs: string[] = []) {}
+	constructor(private db: Database, private dataDir: string, private binDirs: string[] = [], readonly tools = new AcpTools(join(dataDir, "acp-tools"))) {}
 
 	/** Called after the list is saved (re-registers the provider). */
 	listen(fn: () => void): void { this.onChange = fn; }
@@ -179,15 +192,114 @@ export class AcpProfiles {
 		return p.configDir ?? join(this.dataDir, "acp-profiles", p.id);
 	}
 
-	view(p: AcpProfile) {
+	/**
+	 * How to start an agent: the copy the server installed itself first (it runs on the server's own Bun), else a CLI found
+	 * on PATH (a test fixture in `binDirs`, or one the person installed).
+	 */
+	private resolve(agent: AcpAgentKind, dir: string): AcpLaunch | undefined {
+		const spec = AGENT_SPECS[agent];
+		const path = findBinary(spec.command, this.binDirs);
+		if (this.binDirs.length && path) return { command: path, args: spec.args(dir), env: agentEnv(spec, dir) };
+		if (agent === "agy") {
+			const own = this.tools.agyBinary() ?? path;
+			return own ? { command: own, args: spec.args(dir), env: agentEnv(spec, dir) } : undefined;
+		}
+		const script = this.tools.script(agent);
+		if (script && this.tools.installed(agent)) {
+			const r = this.tools.runner();
+			const codex = agent === "codex" ? this.tools.codexBinary() : undefined;
+			return { command: r.command, args: [...r.prefix, script, ...spec.args(dir)], env: { ...agentEnv(spec, dir), ...r.env, ...(codex ? { CODEX_PATH: codex } : {}) } };
+		}
+		return path ? { command: path, args: spec.args(dir), env: agentEnv(spec, dir) } : undefined;
+	}
+
+	/** The official CLI's own login command for this profile, run by the server for an in-app login. */
+	loginCommand(p: AcpProfile): AcpLoginCommand {
+		const dir = this.configDir(p);
+		const spec = AGENT_SPECS[p.agent];
+		const launch = this.resolve(p.agent, dir);
+		if (!launch) throw badRequest(`${spec.name} is not installed yet`);
+		switch (p.agent) {
+			// the adapter's `--cli` runs the Claude CLI it ships with, so login and sessions use the same build
+			case "claude": return { ...launch, args: [...launch.args, "--cli", "auth", "login", "--claudeai"] };
+			case "codex": {
+				const codex = this.tools.codexBinary() ?? findBinary("codex", this.binDirs);
+				if (!codex) throw badRequest("the Codex CLI is not installed yet");
+				return { command: codex, args: ["login", "--device-auth"], env: agentEnv(spec, dir) };
+			}
+			case "agy": return { ...launch, args: ["acp", "--login"] };
+		}
+	}
+
+	/** The CLI's own "am I logged in" check; null when it has none (Antigravity: the marker an in-app login leaves). */
+	private statusCommand(p: AcpProfile): AcpLoginCommand | null {
+		const dir = this.configDir(p);
+		const launch = this.resolve(p.agent, dir);
+		if (!launch) return null;
+		if (p.agent === "claude") return { ...launch, args: [...launch.args, "--cli", "auth", "status"] };
+		if (p.agent === "codex") {
+			const codex = this.tools.codexBinary() ?? findBinary("codex", this.binDirs);
+			return codex ? { command: codex, args: ["login", "status"], env: agentEnv(AGENT_SPECS.codex, dir) } : null;
+		}
+		return null;
+	}
+
+	/** Forget a profile's cached status (after a login, or when a session reports it is not logged in). */
+	forgetStatus(id: string): void {
+		const p = this.get(id);
+		if (p) this.status.delete(this.configDir(p));
+	}
+
+	/** Checks every profile's login (cached for a minute), so `views()` can report it. */
+	async refreshStatus(): Promise<void> {
+		await Promise.all(this.list().map((p) => this.loggedIn(p)));
+	}
+
+	private loggedIn(p: AcpProfile): Promise<boolean | null> {
+		const dir = this.configDir(p);
+		const hit = this.status.get(dir);
+		if (hit && Date.now() - hit.at < 60_000) return Promise.resolve(hit.loggedIn);
+		const running = this.checking.get(dir);
+		if (running) return running;
+		const check = (async (): Promise<boolean | null> => {
+			if (!existsSync(dir)) return false;
+			if (p.agent === "agy") return existsSync(join(dir, LOGIN_MARK)) ? true : null;
+			const cmd = this.statusCommand(p);
+			if (!cmd) return null;
+			try {
+				const proc = Bun.spawn([cmd.command, ...cmd.args], { cwd: dir, env: cmd.env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+				const timer = setTimeout(() => proc.kill(), 15_000);
+				const code = await proc.exited;
+				clearTimeout(timer);
+				return code === 0;
+			} catch {
+				return null;
+			}
+		})().then((loggedIn) => {
+			this.status.set(dir, { at: Date.now(), loggedIn });
+			return loggedIn;
+		}).finally(() => this.checking.delete(dir));
+		this.checking.set(dir, check);
+		return check;
+	}
+
+	view(p: AcpProfile, login?: string) {
 		const spec = AGENT_SPECS[p.agent];
 		const dir = this.configDir(p);
-		const path = findBinary(spec.command, this.binDirs);
+		const launch = this.resolve(p.agent, dir);
+		const cached = this.status.get(dir);
+		const installError = this.tools.error(p.agent);
 		return {
 			id: p.id, label: p.label, agent: p.agent, agentName: spec.name, configDir: dir, enabled: p.enabled,
 			model: `${ACP_PROVIDER_ID}/${p.id}`,
-			binary: { found: Boolean(path), command: spec.command, ...(path ? { path } : {}), install: spec.install },
+			binary: { found: Boolean(launch), command: spec.command, ...(launch ? { path: launch.command } : {}), install: spec.install },
 			loginCommand: spec.login(dir),
+			setup: {
+				installed: Boolean(launch), installing: this.tools.installing(p.agent),
+				...(installError ? { installError } : {}),
+				loggedIn: cached ? cached.loggedIn : null,
+				...(login ? { login } : {}),
+			},
 		};
 	}
 
@@ -196,12 +308,11 @@ export class AcpProfiles {
 		const p = this.get(id);
 		if (!p) throw badRequest(`agent profile ${id} does not exist`);
 		if (!p.enabled) throw badRequest(`agent profile ${p.label} is switched off`);
-		const spec = AGENT_SPECS[p.agent];
-		const path = findBinary(spec.command, this.binDirs);
-		if (!path) throw badRequest(`${spec.command} is not installed; install it with: ${spec.install}`);
 		const dir = this.configDir(p);
+		const launch = this.resolve(p.agent, dir);
+		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
 		if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-		return { profile: p, command: path, args: spec.args(dir), env: agentEnv(spec, dir) };
+		return { profile: p, ...launch };
 	}
 
 	/** Model icons for `describeModels`: each profile shows its agent's maker mark. */

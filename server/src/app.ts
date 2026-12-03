@@ -23,7 +23,9 @@ import { registerSystemModelRoutes } from "./routes/system-model-routes.ts";
 import { FallbackModelSettings } from "./fallback-model.ts";
 import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
 import { registerAcpRoutes } from "./routes/acp-routes.ts";
+import { AcpLogins } from "./acp/login.ts";
 import { AcpProfiles } from "./acp/profiles.ts";
+import { AcpTools } from "./acp/tools.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
@@ -128,6 +130,8 @@ export interface BuildOptions {
 	selfUpdate?: Partial<SelfUpdateOptions>;
 	/** Where agent CLIs (claude-agent-acp, codex-acp, agy) are looked up first (tests put a fake agent here); PATH and node_modules/.bin follow. */
 	acpBinDirs?: string[];
+	/** Downloads of the Antigravity CLI (tests stub the release server). */
+	acpFetch?: typeof fetch;
 }
 
 /** The closing text of the latest assistant message: what a person wants to see in a notification. */
@@ -226,7 +230,12 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
 	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
-	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs);
+	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
+	const acpLogins = new AcpLogins((id) => {
+		acpProfiles.forgetStatus(id);
+		bus.publish(null, "configuration_updated", { scope: "acp" });
+	});
+	teardown.onClose(() => acpLogins.close());
 	const registerAcp = () => registry.models.setProvider(acpProfiles.provider());
 	registerAcp();
 	acpProfiles.listen(registerAcp);
@@ -547,7 +556,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	registerAcpRoutes(server, acpProfiles, bus);
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

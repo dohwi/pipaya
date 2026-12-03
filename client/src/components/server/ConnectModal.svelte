@@ -185,6 +185,11 @@
 			busy = false;
 		}
 	}
+	/** Subscription accounts run on the official agent CLIs: their own settings page (install and sign-in happen there). */
+	function agentCli() {
+		onclose();
+		app.openSettings("acp", serverId);
+	}
 	function custom(id?: string) {
 		formStart = { kind: "new", preset: locals.find((l) => l.id === id) };
 	}
@@ -256,10 +261,20 @@
 					<Button variant="primary" type="submit" disabled={busy || !keyValue.trim()}>{t("저장")}</Button>
 				</form>
 			{:else}
-				<p class="hint lead">{t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다. 구독 계정은 설정의 에이전트 CLI에서 공식 앱으로 씁니다.")}</p>
+				<p class="hint lead">{t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
 				<div class="search"><Icon name="search" /><input class="field" placeholder={t("검색")} bind:value={query} aria-label={t("검색")} autocomplete="off" spellcheck="false" /></div>
 
 				<div class="tabpane">
+					<div class="group">{t("구독 계정")}</div>
+					<ul class="list">
+						<li>
+							<button class="item" onclick={agentCli}>
+								<span class="pname">{t("에이전트 CLI로 로그인")}</span>
+								<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
+								<Icon name="chevron-right" />
+							</button>
+						</li>
+					</ul>
 					<div class="group">{t("서비스")}</div>
 					<ul class="list">
 						{#each keyList as p (p.id)}

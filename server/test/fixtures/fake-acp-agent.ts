@@ -1,6 +1,18 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline";
 
+// `--cli auth login|status`: the Claude adapter's own login, as the real one behaves (a link, then a pasted code).
+if (process.argv.includes("--cli")) {
+	const { existsSync, writeFileSync } = await import("node:fs");
+	const file = `${process.env.CLAUDE_CONFIG_DIR}/.fake-login`;
+	if (process.argv.includes("status")) process.exit(existsSync(file) ? 0 : 1);
+	console.log("Opening browser to sign in…\nIf the browser didn't open, visit:\nhttps://example.com/oauth/authorize?state=fake\nPaste code here if prompted > ");
+	for await (const line of createInterface({ input: process.stdin })) {
+		if (line.trim() === "good-code") { writeFileSync(file, "ok"); console.log("Login successful."); process.exit(0); }
+		console.log("Couldn't log in: That code wasn't accepted."); process.exit(1);
+	}
+	process.exit(1);
+}
 const send = (msg: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 let sessionId = "fake-1", hanging: number | undefined;
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
@@ -21,6 +33,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 		case "session/cancel": if (hanging !== undefined) { done(hanging, "cancelled"); hanging = undefined; } break;
 		case "session/prompt": {
 			const input = params.prompt[0]?.text;
+			// some adapters (Claude) open a session without a login and refuse the first prompt instead
+			if (input === "prompt needs auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 			switch (input) {
 				case "say hello": text("hel"); text("lo"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;

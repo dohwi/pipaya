@@ -423,6 +423,19 @@ export interface AcpProfile extends AcpProfileInput {
 	model: string;
 	binary: { found: boolean; command: string; path?: string; install: string };
 	loginCommand: string;
+	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
+	setup: { installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string };
+}
+/** A profile's in-app login: the server runs the official CLI's login and relays its link, code and question. */
+export interface AcpLoginState {
+	id: string;
+	profileId: string;
+	status: "running" | "done" | "error" | "cancelled";
+	url?: string;
+	userCode?: string;
+	needsCode: boolean;
+	output: string[];
+	error?: string;
 }
 export interface AcpProfilesInfo {
 	profiles: AcpProfile[];

@@ -210,7 +210,7 @@ export class AcpAgent {
 			this.opts.onSessionId?.(this.id!); this.ready = true; return rpc;
 		} catch (e) {
 			await rpc.close();
-			if (e instanceof RpcError && e.code === -32000 && /authentication required/i.test(e.message)) throw new Error(`${this.opts.kind} profile is not logged in; run the login command shown in Settings → Agent profiles`);
+			if (isAuthError(e)) throw new Error(notLoggedIn(this.opts.kind));
 			throw e;
 		}
 	}
@@ -227,7 +227,7 @@ export class AcpAgent {
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt });
 			reason = stops[res.stopReason] ?? "error";
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
-		} catch (e) { error = e instanceof Error ? e.message : "ACP request failed"; }
+		} catch (e) { error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed"; }
 		finally { this.accepting = false; }
 		if (this.controller!.signal.aborted) { reason = "aborted"; error = "aborted"; }
 		this.flushCalls();
@@ -277,3 +277,7 @@ export class AcpAgent {
 		this.disposed = true; this.abort(); await this.rpc?.close(); await this.idle; this.listeners.clear();
 	}
 }
+
+/** Some adapters refuse `session/new` without a login, others only the first prompt: both read the same to the person. */
+const isAuthError = (e: unknown) => e instanceof RpcError && (e.code === -32000 || /auth/i.test(e.message)) && /authenticat|log ?in|not logged/i.test(e.message);
+const notLoggedIn = (kind: string) => `${kind} profile is not logged in; log it in under Settings → Agent → Agent CLIs`;

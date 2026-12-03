@@ -10,17 +10,21 @@
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
+	import Spinner from "../ui/Spinner.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { Api, errorText } from "../../lib/api";
 	import { copyText } from "../../lib/clipboard";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
-	import type { AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
+	import { openExternal } from "../../lib/tauri";
+	import type { AcpLoginState, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
+	import { onDestroy } from "svelte";
 
 	/**
 	 * Agent profiles of one server: the official agent CLIs the server knows (it names them) that a session can run on
-	 * instead of pipaya's own loop. Each profile has its own login folder; the person logs in once there with the official
-	 * CLI. A session keeps the profile it was started with: nothing switches accounts on its own.
+	 * instead of pipaya's own loop. The server installs a profile's CLI itself; the person only signs in, here: the server
+	 * runs the CLI's own login and this shows its link and code. Each profile keeps its own login folder, and a session
+	 * keeps the profile it was started with: nothing switches accounts on its own.
 	 */
 	let { serverId }: { serverId: string } = $props();
 
@@ -30,6 +34,11 @@
 	let form = $state<{ agent: string; label: string; id: string; idTouched: boolean } | null>(null);
 	let formError = $state("");
 	let seq = 0;
+	/** The sign-in in progress (one at a time), polled while it runs. */
+	let login = $state<{ server: string; state: AcpLoginState } | null>(null);
+	let code = $state("");
+	let poller: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => clearTimeout(poller));
 
 	const apiOf = (id: string) => {
 		const s = app.servers.find((x) => x.id === id);
@@ -113,6 +122,81 @@
 	const toggle = (p: AcpProfile, on: boolean) => shown && save(shown.map((x) => (x.id === p.id ? { ...inputOf(x), enabled: on } : inputOf(x))));
 	const remove = (p: AcpProfile) => shown && save(shown.filter((x) => x.id !== p.id).map(inputOf));
 
+	/** While a CLI installs, the list is asked again now and then (the server also says when it is done). */
+	const installing = $derived((shown ?? []).some((p) => p.setup.installing));
+	$effect(() => {
+		if (!installing) return;
+		const timer = setInterval(() => app.configTick++, 4000);
+		return () => clearInterval(timer);
+	});
+
+	async function install(p: AcpProfile) {
+		const a = apiOf(serverId);
+		if (!a) return;
+		error = "";
+		try {
+			list = { id: serverId, data: await a.installAcpTool(p.agent) };
+		} catch (e) {
+			error = errorText(e);
+		}
+	}
+
+	function follow(server: string, state: AcpLoginState) {
+		clearTimeout(poller);
+		login = { server, state };
+		if (state.status !== "running") {
+			app.configTick++;
+			if (state.status === "done") app.toast(t("로그인됨"), "ok");
+			return;
+		}
+		poller = setTimeout(async () => {
+			const a = apiOf(server);
+			if (!a || login?.state.id !== state.id) return;
+			try {
+				follow(server, await a.acpLogin(state.id));
+			} catch (e) {
+				login = { server, state: { ...state, status: "error", error: errorText(e) } };
+			}
+		}, 1500);
+	}
+
+	async function signIn(p: AcpProfile) {
+		const a = apiOf(serverId);
+		if (!a) return;
+		error = "";
+		code = "";
+		try {
+			follow(serverId, p.setup.login ? await a.acpLogin(p.setup.login) : await a.startAcpLogin(p.id));
+		} catch (e) {
+			error = errorText(e);
+		}
+	}
+
+	async function sendCode(e: SubmitEvent) {
+		e.preventDefault();
+		const l = login;
+		const a = l && apiOf(l.server);
+		if (!a || !l || !code.trim()) return;
+		try {
+			follow(l.server, await a.answerAcpLogin(l.state.id, code.trim()));
+			code = "";
+		} catch (err) {
+			app.toast(errorText(err), "error");
+		}
+	}
+
+	async function cancelLogin() {
+		const l = login;
+		clearTimeout(poller);
+		login = null;
+		const a = l && apiOf(l.server);
+		if (a && l && l.state.status === "running") await a.cancelAcpLogin(l.state.id).catch(() => {});
+		app.configTick++;
+	}
+
+	/** The login shown under a profile: the one this window started, else nothing. */
+	const loginOf = (p: AcpProfile) => (login && login.server === serverId && login.state.profileId === p.id ? login.state : null);
+
 	async function copy(text: string) {
 		const ok = await copyText(text);
 		app.toast(ok ? t("복사됨") : t("복사하지 못했습니다"), ok ? "ok" : "error");
@@ -121,8 +205,8 @@
 
 <div class="body">
 	<ExtrasIntro
-		what={t("대화를 pipaya 자체 엔진 대신 서버에 설치된 공식 에이전트 CLI로 실행합니다. 각 프로필은 로그인 폴더를 따로 가지며, 모델 선택에서 프로필을 고르면 그 CLI가 작업합니다.")}
-		how={t("프로필을 만든 뒤 터미널에서 로그인 명령을 한 번 실행하세요. 대화는 고른 프로필을 계속 쓰고, 계정이 저절로 바뀌지 않습니다. 예약 작업에는 쓸 수 없습니다.")}
+		what={t("대화를 pipaya 자체 엔진 대신 공식 에이전트 CLI로 실행합니다. 프로필을 추가하면 서버가 CLI를 설치하고, 여기서 로그인하면 모델 선택에 나타납니다.")}
+		how={t("프로필마다 계정이 따로 저장됩니다. 대화는 고른 프로필을 계속 쓰고 계정이 저절로 바뀌지 않습니다. 예약 작업에는 쓸 수 없습니다.")}
 	/>
 	{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
 
@@ -155,17 +239,58 @@
 							{#snippet title()}
 								<span class="name">{p.label}</span>
 								<Badge size="sm" variant="outline">{p.agentName}</Badge>
-								{#if !p.binary.found}<Badge size="sm" tone="warn">{t("설치 필요")}</Badge>{/if}
+								{#if p.setup.installing}<Badge size="sm" tone="info">{t("설치 중")}</Badge>
+								{:else if !p.setup.installed}<Badge size="sm" tone="warn">{t("설치 필요")}</Badge>
+								{:else if p.setup.loggedIn === true}<Badge size="sm" tone="ok">{t("사용 가능")}</Badge>
+								{:else if p.setup.loggedIn === false}<Badge size="sm" tone="warn">{t("로그인 필요")}</Badge>{/if}
 							{/snippet}
 							{#snippet actions()}
 								<Button size="sm" variant="danger" onclick={() => remove(p)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
 							<p class="meta">{p.model}</p>
-							<div class="cmd">
-								<code>{p.binary.found ? p.loginCommand : p.binary.install}</code>
-								<IconButton size="sm" icon="copy" label={p.binary.found ? t("로그인 명령 복사") : t("설치 명령 복사")} onclick={() => copy(p.binary.found ? p.loginCommand : p.binary.install)} />
-							</div>
-							<p class="meta">{p.binary.found ? t("서버 터미널에서 한 번 실행해 이 프로필에 로그인합니다.") : t("서버에 {cmd} 이(가) 없습니다. 위 명령으로 설치하세요.", { cmd: p.binary.command })}</p>
+							{@const l = loginOf(p)}
+							{#if p.setup.installing}
+								<p class="meta status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>
+							{:else if !p.setup.installed}
+								{#if p.setup.installError}<Notice tone="danger" size="sm">{p.setup.installError}</Notice>{/if}
+								<div class="row"><Button size="sm" variant="primary" onclick={() => install(p)}>{t("설치")}</Button></div>
+								<details class="manual">
+									<summary>{t("직접 설치")}</summary>
+									<div class="cmd">
+										<code>{p.binary.install}</code>
+										<IconButton size="sm" icon="copy" label={t("설치 명령 복사")} onclick={() => copy(p.binary.install)} />
+									</div>
+								</details>
+							{:else if l && l.status === "running"}
+								<div class="flow" role="status" aria-live="polite">
+									{#if l.url}
+										<p class="meta">{l.userCode ? t("아래 링크를 열고 코드를 입력하세요.") : t("아래 링크를 열어 로그인하세요.")}</p>
+										<div class="row">
+											<Button size="sm" variant="primary" onclick={() => openExternal(l.url!)}><Icon name="globe" /> {t("로그인 페이지 열기")}</Button>
+											<IconButton size="sm" icon="copy" label={t("링크 복사")} onclick={() => copy(l.url!)} />
+										</div>
+										{#if l.userCode}<code class="device">{l.userCode}</code>{/if}
+										{#if l.needsCode}
+											<form class="row" onsubmit={sendCode}>
+												<input class="field" bind:value={code} placeholder={t("코드 붙여넣기")} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
+												<Button size="sm" variant="primary" type="submit" disabled={!code.trim()}>{t("확인")}</Button>
+											</form>
+										{:else}
+											<p class="meta status"><Spinner size={12} tone="muted" /> {t("로그인을 마치면 자동으로 완료됩니다.")}</p>
+										{/if}
+									{:else}
+										<p class="meta status"><Spinner size={12} tone="muted" /> {t("로그인을 준비하고 있습니다.")}</p>
+									{/if}
+									<div class="row"><Button size="sm" variant="ghost" onclick={cancelLogin}>{t("취소")}</Button></div>
+								</div>
+							{:else}
+								{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
+								{#if p.setup.loggedIn !== true}
+									<div class="row"><Button size="sm" variant="primary" onclick={() => signIn(p)}>{t("로그인")}</Button></div>
+								{:else}
+									<div class="row"><Button size="sm" onclick={() => signIn(p)}>{t("다시 로그인")}</Button></div>
+								{/if}
+							{/if}
 						</ListItem>
 					</li>
 				{:else}
@@ -182,6 +307,18 @@
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.actions { display: flex; justify-content: flex-end; gap: 8px; }
+	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	/* the card's own blocks sit 8 under the model id line */
+	.meta + .row, .meta + .flow, .meta + :global(.notice) { margin-top: 8px; }
+	.flow .meta + .row { margin-top: 0; } /* inside the flow only its gap spaces the rows */
+	.row + .manual { margin-top: 8px; }
+	.row .field { flex: 1; min-width: 0; }
+	.flow { display: flex; flex-direction: column; gap: 8px; }
+	.flow .meta { margin: 0; } /* the flex gap spaces the rows; ListItem's own .meta margin would add 4 more */
+	.status { display: flex; align-items: center; gap: 8px; }
+	.device { align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
+	.manual summary { cursor: pointer; font-size: var(--fs-xs); color: var(--text-dim); }
+	.manual .cmd { margin-top: 8px; }
 	.cmd {
 		display: flex;
 		align-items: center;

@@ -65,6 +65,8 @@ test("crash surfaces exit code and stderr, next turn restarts", async () => {
 test("not logged in reports the profile-specific action", async () => {
 	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_AUTH: "1" } } }); await agent.prompt("need auth");
 	expect(last().stopReason).toBe("error"); expect(last().errorMessage).toContain("agy profile is not logged in");
+	const late = setup(); await late.agent.prompt("prompt needs auth");
+	expect(late.last().stopReason).toBe("error"); expect(late.last().errorMessage).toContain("profile is not logged in");
 });
 test("follow-up and steer run within one agent run", async () => {
 	const { agent, events } = setup(); const pending = agent.prompt("say hello");

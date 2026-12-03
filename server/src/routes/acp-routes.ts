@@ -1,23 +1,79 @@
 import type { FastifyInstance } from "fastify";
-import { acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpProfiles } from "../acp/profiles.ts";
+import Type from "typebox";
+import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
+import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { badRequest, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
-/** Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login folder. */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, bus: EventBus): void {
+/** How long a profile list waits for the CLIs' own login checks before answering with what it knows. */
+const STATUS_WAIT_MS = 4000;
+
+/**
+ * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
+ * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
+ */
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
-	const view = () => ({ profiles: profiles.list().map((p) => profiles.view(p)), agents: acpAgentList() });
+	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
+	const view = () => ({
+		profiles: profiles.list().map((p) => profiles.view(p, logins.active(p.id)?.id)),
+		agents: acpAgentList(),
+	});
+	/** Installs the CLI of every profile that has none yet, in the background; the apps hear when each one ends. */
+	const installMissing = () => {
+		const agents = new Set(profiles.list().filter((p) => p.enabled).map((p) => p.agent));
+		for (const agent of agents) {
+			if (profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
+			void profiles.tools.install(agent).catch(() => {}).finally(changed);
+		}
+	};
+
 	app.get("/acp/profiles", {
 		schema: { response: { 200: AcpProfilesResult, ...errors(401) } },
-		handler: async () => view(),
+		handler: async () => {
+			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
+			return view();
+		},
 	});
 	app.put("/acp/profiles", {
 		schema: { body: AcpProfilesBody, response: { 200: AcpProfilesResult, ...errors(400, 401) } },
 		handler: async (req) => {
 			profiles.set(req.body.profiles);
-			bus.publish(null, "configuration_updated", { scope: "acp" });
+			installMissing();
+			changed();
 			return view();
 		},
+	});
+	app.post("/acp/tools/:agent/install", {
+		schema: { params: Type.Object({ agent: Type.String() }), response: { 200: AcpProfilesResult, ...errors(400, 401) } },
+		handler: async (req) => {
+			const agent = req.params.agent as AcpAgentKind;
+			if (!ACP_AGENT_KINDS.includes(agent)) throw badRequest(`unknown agent ${agent}`);
+			void profiles.tools.install(agent).catch(() => {}).finally(changed);
+			return view();
+		},
+	});
+	app.post("/acp/profiles/:id/login", {
+		schema: { params: Type.Object({ id: Type.String() }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404) } },
+		handler: async (req) => {
+			const p = profiles.get(req.params.id);
+			if (!p) throw notFound("agent profile");
+			return logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p));
+		},
+	});
+	const LoginParams = Type.Object({ id: Type.String() });
+	app.get("/acp/logins/:id", {
+		schema: { params: LoginParams, response: { 200: AcpLoginStateSchema, ...errors(401, 404) } },
+		handler: async (req) => logins.get(req.params.id),
+	});
+	app.post("/acp/logins/:id/answer", {
+		schema: { params: LoginParams, body: Type.Object({ code: Type.String({ minLength: 1, maxLength: 4000 }) }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
+		handler: async (req) => logins.answer(req.params.id, req.body.code),
+	});
+	app.delete("/acp/logins/:id", {
+		schema: { params: LoginParams, response: { 200: AcpLoginStateSchema, ...errors(401, 404) } },
+		handler: async (req) => logins.cancel(req.params.id),
 	});
 }
