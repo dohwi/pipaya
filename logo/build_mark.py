@@ -30,6 +30,7 @@ DARK = dict(trunk="#7a5b44", leaf="#4a9443", fruit="#f08a24")
 LIGHT = dict(trunk="#5a4130", leaf="#2f6d2d", fruit="#f08a24")
 MONO = "#111111"
 TILE_BG = "#fbf3e2"  # 앱 아이콘 타일 (크림)
+CANARY_BG = "#26221d"  # 카나리 앱 아이콘 타일 (짙은 숯색). 나무는 DARK 팔레트
 TILE_CROWN_W = 0.86  # 크라운 폭 / 타일 폭
 TILE_TOP = 0.075  # 가운데 잎 끝 위 여백 / 타일
 
@@ -129,17 +130,17 @@ def tile_radius(crown_w=TILE_CROWN_W, top=TILE_TOP):
     return far
 
 
-def _tile(bg, crown_w, top):
+def _tile(bg, crown_w, top, pal=LIGHT):
     tx, ty, k = tile_transform(crown_w, top)
     rect = f'<rect width="1024" height="1024" fill="{bg}"/>' if bg else ""
-    b = body("ki", LIGHT["trunk"], LIGHT["leaf"], LIGHT["fruit"], TILE_TRUNK)
+    b = body("ki", pal["trunk"], pal["leaf"], pal["fruit"], TILE_TRUNK)
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
             f'{rect}<clipPath id="c"><rect width="1024" height="1024"/></clipPath>'
             f'<g clip-path="url(#c)"><g transform="translate({num(tx)} {num(ty)}) scale({num(k)})">{b}</g></g></svg>\n')
 
 
-def app_icon(glyph_only=False):
-    return _tile(None if glyph_only else TILE_BG, TILE_CROWN_W, TILE_TOP)
+def app_icon(glyph_only=False, canary=False):
+    return _tile(None if glyph_only else (CANARY_BG if canary else TILE_BG), TILE_CROWN_W, TILE_TOP, DARK if canary else LIGHT)
 
 
 # 안드로이드 적응형 아이콘 전경 (108dp 레이어). 런처는 가운데 72dp만 보여 주고 원/스쿼클로 더 깎으므로
@@ -148,8 +149,8 @@ ADAPTIVE_CROWN_W = TILE_CROWN_W * 72 / 108 * 0.92
 ADAPTIVE_TOP = 18 / 108 + TILE_TOP * 72 / 108 + 0.02
 
 
-def app_icon_adaptive():
-    return _tile(None, ADAPTIVE_CROWN_W, ADAPTIVE_TOP)
+def app_icon_adaptive(canary=False):
+    return _tile(None, ADAPTIVE_CROWN_W, ADAPTIVE_TOP, DARK if canary else LIGHT)
 
 
 def app_icon_mark():
@@ -169,6 +170,8 @@ def main():
     (SVG / "app-icon.svg").write_text(app_icon())
     (SVG / "app-icon-glyph.svg").write_text(app_icon(True))
     (SVG / "app-icon-adaptive.svg").write_text(app_icon_adaptive())
+    (SVG / "app-icon-canary.svg").write_text(app_icon(canary=True))
+    (SVG / "app-icon-canary-adaptive.svg").write_text(app_icon_adaptive(canary=True))
     (SVG / "app-icon-mark.svg").write_text(app_icon_mark())
     x0, y0, x1, y1 = crown_bbox()
     tx, ty, k = tile_transform()

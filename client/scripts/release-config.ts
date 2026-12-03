@@ -27,6 +27,7 @@ const config = {
 	}),
 	bundle: platform === "android" ? { android: { versionCode: 100000 + run } } : {
 		createUpdaterArtifacts: true,
+		...(canary && { icon: base.bundle.icon.map((i: string) => i.replace(/^icons\//, "icons-canary/")) }),
 		...(platform === "macos" && { macOS: { signingIdentity: "-", ...(canary && { bundleVersion: String(run) }) } }),
 		...(canary && platform === "windows" && { externalBin: ["binaries/pipaya-canary-server"], windows: { nsis: { installerHooks: "./installer-hooks.canary.nsh" } } }),
 	},
