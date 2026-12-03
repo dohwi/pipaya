@@ -5,6 +5,7 @@ Each OS wants a different shape, so the master is never just resized:
   macOS    squircle on a transparent margin (the Dock draws no mask of its own)        -> icons/icon.icns
   Windows  rounded square, full size, glyph with a small margin; the .ico carries every size  -> icons/icon.ico, PNGs, Square*Logo.png
   Linux    same rounded square                                                          -> icons/icon.png
+  iOS      opaque full-bleed AppIcon PNGs (iOS masks the tile)                         -> icons/ios/
   Android  adaptive icon: flat background colour + transparent glyph (the launcher
            masks it to a circle / squircle / ...), plus legacy rounded and round PNGs   -> icons/android/
 
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -33,7 +35,9 @@ assert MASTER.size == (1024, 1024), MASTER.size
 ADAPTIVE = Image.open(ROOT / f"app-icon{SUFFIX}-adaptive.png").convert("RGBA")  # Android adaptive foreground, transparent
 SILHOUETTE = Image.open(ROOT / "app-icon-mark.png").convert("RGBA")  # whole tree, single colour, transparent
 
-BG = MASTER.getpixel((4, 4))  # flat background colour of the master
+# Use the declared tile colour, without sampling raster grain, for Android's flat background.
+SVG = ROOT.parent.parent / "logo" / "svg" / f"app-icon{SUFFIX}.svg"
+BG = ElementTree.parse(SVG).getroot().find(".//{*}rect[@id='tile']").attrib["fill"]
 SS = 4  # supersampling for smooth mask edges
 # Transparent margin around the tile on macOS (the Dock draws no mask of its own and expects ~10% of air).
 MAC_INSET = 0.098
@@ -127,9 +131,10 @@ def desktop():
     ICONS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        # Windows / Linux: rounded square, full size
-        tauri_icon(shaped(1024, 0.0, "round", 0.2), tmp / "win")
+        # Tauri supplies the Windows slot sizes and opaque full-bleed iOS artwork.
+        tauri_icon(MASTER, tmp / "win")
         windows_icons(tmp)
+        shutil.copytree(tmp / "win" / "ios", ICONS / "ios", dirs_exist_ok=True)
         # macOS: squircle with the standard ~10% transparent margin
         tauri_icon(shaped(1024, MAC_INSET, "squircle"), tmp / "mac")
         shutil.copyfile(tmp / "mac" / "icon.icns", ICONS / "icon.icns")
@@ -141,7 +146,7 @@ def android():
     if CANARY:  # the adaptive icon XML only points at the background colour and foreground mipmap, same as stable
         shutil.copytree(ROOT / "icons" / "android" / "mipmap-anydpi-v26", base / "mipmap-anydpi-v26", dirs_exist_ok=True)
     (base / "values" / "ic_launcher_background.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#%02X%02X%02X</color>\n</resources>' % BG
+        '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#%s</color>\n</resources>' % BG[1:].upper()
     )
     # density -> launcher icon size (dp 48) and adaptive layer size (dp 108)
     for dens, scale in {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}.items():
