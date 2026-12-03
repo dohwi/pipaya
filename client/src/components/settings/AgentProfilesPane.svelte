@@ -3,7 +3,6 @@
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
-	import FormField from "../ui/FormField.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
@@ -17,6 +16,7 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
+	import { nextProfile, planLabel, profileInput as inputOf, withModelShown } from "../../lib/acp-profiles";
 	import type { AcpLoginState, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 	import { onDestroy } from "svelte";
 
@@ -32,10 +32,8 @@
 	let list = $state<{ id: string; data: AcpProfilesInfo } | null>(null);
 	let error = $state("");
 	let busy = $state(false);
-	let form = $state<{ label: string; id: string; idTouched: boolean } | null>(null);
 	/** The account whose name is being edited, and the draft. */
 	let renaming = $state<{ id: string; value: string } | null>(null);
-	let formError = $state("");
 	let seq = 0;
 	/** The sign-in in progress (one at a time), polled while it runs. */
 	let login = $state<{ server: string; state: AcpLoginState } | null>(null);
@@ -70,7 +68,7 @@
 	const agentInfo = $derived(info?.agents.find((a) => a.id === agent));
 	const agentName = $derived(agentInfo?.name ?? agent);
 
-	const inputOf = (p: AcpProfile): AcpProfileInput => ({ id: p.id, label: p.label, agent: p.agent, enabled: p.enabled });
+	const labelOf = (id: string) => all?.find((x) => x.id === id)?.label ?? id;
 
 	async function save(next: AcpProfileInput[]): Promise<boolean> {
 		const a = apiOf(serverId);
@@ -88,32 +86,16 @@
 		}
 	}
 
-	/** The next free id and name: <agent>1 / "<Name> 1", <agent>2 / "<Name> 2", … (ids are unique across every CLI). */
-	function suggest(): { id: string; label: string } {
-		const taken = (all ?? []).map((p) => p.id);
-		let n = 1;
-		while (taken.includes(`${agent}${n}`)) n++;
-		return { id: `${agent}${n}`, label: `${agentName.split(" ")[0]} ${n}` };
-	}
-
-	function add() {
-		form = { ...suggest(), idTouched: false };
-		formError = "";
-	}
-
-	async function submit(e: SubmitEvent) {
-		e.preventDefault();
-		if (!form || !all) return;
-		const id = form.id.trim();
-		if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(id)) {
-			formError = t("ID는 영문 소문자, 숫자, -만 쓸 수 있습니다 (31자까지).");
-			return;
-		}
-		if (all.some((p) => p.id === id)) {
-			formError = t("같은 ID의 계정이 이미 있습니다.");
-			return;
-		}
-		if (await save([...all.map(inputOf), { id, label: form.label.trim() || id, agent, enabled: true }])) form = null;
+	/**
+	 * A new account takes the next free id and a default name; signing in names it after the account (its email). Adding
+	 * one starts its sign-in at once when the CLI is there (the server installs a missing one first).
+	 */
+	async function add() {
+		if (!all) return;
+		const next = nextProfile(agent, agentName, all.map((p) => p.id));
+		if (!(await save([...all.map(inputOf), next]))) return;
+		const made = shown?.find((p) => p.id === next.id);
+		if (made?.setup.installed) void signIn(made);
 	}
 
 	const edit = (p: AcpProfile, change: Partial<AcpProfileInput>) => all && save(all.map((x) => (x.id === p.id ? { ...inputOf(x), ...change } : inputOf(x))));
@@ -126,8 +108,13 @@
 		renaming = null;
 		if (!p || !r) return;
 		const label = r.value.trim();
-		if (label && label !== p.label) await edit(p, { label });
+		// a name of one's own stops following the account; the account's own email as the name keeps following it
+		if (label && label !== p.label) await edit(p, { label, autoLabel: label === p.account?.email });
 	}
+	/** Back to the account's email as the name. */
+	const followAccount = (p: AcpProfile) => edit(p, { label: p.account?.email ?? p.label, autoLabel: true });
+
+	const showModel = (p: AcpProfile, value: string, on: boolean) => edit(p, { hiddenModels: withModelShown(p.hiddenModels, value, on) });
 
 	/**
 	 * Moves an account one place up or down among this CLI's accounts. The saved list holds every CLI's accounts: the
@@ -244,21 +231,7 @@
 	/>
 	{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
 
-	{#if form}
-		<form class="form" onsubmit={submit}>
-			{#if formError}<Notice tone="warn">{formError}</Notice>{/if}
-			<FormField label={t("이름")} hint={t("모델 선택에 이 이름으로 나옵니다. 회사 계정, 개인 계정처럼 구분하기 쉽게 지으세요.")}>
-				<input class="field" bind:value={form.label} maxlength="60" autocomplete="off" required />
-			</FormField>
-			<FormField label="ID" hint={t("로그인 폴더 이름과 모델 ID에 씁니다. 나중에 바꿀 수 없습니다.")}>
-				<input class="field mono" bind:value={form.id} oninput={() => form && (form.idTouched = true)} maxlength="31" autocomplete="off" required />
-			</FormField>
-			<div class="actions">
-				<Button onclick={() => (form = null)} disabled={busy}>{t("취소")}</Button>
-				<Button variant="primary" type="submit" disabled={busy}>{t("추가")}</Button>
-			</div>
-		</form>
-	{:else if !shown && !error}
+	{#if !shown && !error}
 		<EmptyState loading />
 	{:else if shown}
 		<ListGroup title={t("계정")} count={t("{n}개", { n: shown.length })}>
@@ -280,6 +253,7 @@
 									/>
 								{:else}
 									<span class="name">{p.label}</span>
+									{#if planLabel(p.account?.plan)}<Badge size="sm" variant="outline">{planLabel(p.account?.plan)}</Badge>{/if}
 									{#if p.setup.installing}<Badge size="sm" tone="info">{t("설치 중")}</Badge>
 									{:else if !p.setup.installed}<Badge size="sm" tone="warn">{t("설치 필요")}</Badge>
 									{:else if p.setup.loggedIn === true}<Badge size="sm" tone="ok">{t("사용 가능")}</Badge>
@@ -292,8 +266,19 @@
 								<IconButton size="sm" icon="arrow-down" label={t("아래로")} disabled={busy || i === shown.length - 1} onclick={() => move(p, 1)} />
 								<Button size="sm" variant="danger" onclick={() => remove(p)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
-							<p class="meta mono">{p.id}</p>
 							{@const l = loginOf(p)}
+							<p class="meta">
+								{#if p.account}{p.account.email}{#if p.account.organization} · {p.account.organization}{/if}
+								{:else if p.setup.loggedIn === true}{t("로그인됨 · 계정 정보를 읽지 못했습니다")}
+								{:else}{t("로그인 전")}{/if}
+								<span class="mono faint"> · {p.id}</span>
+							</p>
+							{#if p.sameAccountAs.length}
+								<Notice tone="warn" size="sm">{t("{names}와(과) 같은 계정으로 로그인되어 있습니다. 사용량 한도를 함께 씁니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
+							{/if}
+							{#if p.account && !p.autoLabel && p.label !== p.account.email}
+								<div class="row"><Button size="sm" variant="ghost" disabled={busy} onclick={() => followAccount(p)}>{t("계정 이메일을 이름으로 사용")}</Button></div>
+							{/if}
 							{#if p.setup.installing}
 								<p class="meta status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>
 							{:else if !p.setup.installed}
@@ -343,8 +328,15 @@
 											{/if}
 										</div>
 										{#if p.models.list.length}
-											<ul class="chips">
-												{#each p.models.list as m (m.id)}<li title={m.description}>{m.name}</li>{/each}
+											<p class="meta">{t("끈 모델은 모델 선택에 나오지 않습니다. 이 계정의 기본 모델은 늘 나옵니다.")}</p>
+											<ul class="mlist">
+												<li class="mrow"><span class="mname">{t("기본 모델 (CLI가 선택)")}</span><Switch checked disabled label={t("기본 모델 (CLI가 선택)")} onchange={() => {}} /></li>
+												{#each p.models.list as m (m.id)}
+													<li class="mrow" class:off={m.hidden}>
+														<span class="mname" title={m.description}>{m.name}{#if m.description}<span class="mdesc">{m.description}</span>{/if}</span>
+														<Switch checked={!m.hidden} disabled={busy} label={t("{name} 표시", { name: m.name })} onchange={(on) => showModel(p, m.value, on)} />
+													</li>
+												{/each}
 											</ul>
 											{#if p.models.efforts.length}<p class="meta">{t("추론 강도: {list}", { list: p.models.efforts.join(" · ") })}</p>{/if}
 										{:else if p.models.loading}
@@ -370,8 +362,6 @@
 <style>
 	.body { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
-	.actions { display: flex; justify-content: flex-end; gap: 8px; }
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	/* the card's own blocks sit 8 under the model id line */
 	.meta + .row, .meta + .flow, .meta + :global(.notice) { margin-top: 8px; }
@@ -387,8 +377,13 @@
 	.mhead { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 	.mlabel { font-size: var(--fs-xs); line-height: 16px; font-weight: 600; color: var(--text-dim); }
 	.mlabel .count { font-weight: 400; }
-	.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
-	.chips li { padding: 0 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-size: var(--fs-xs); line-height: 24px; white-space: nowrap; }
+	.faint { color: var(--text-faint); }
+	/* one row per model with its switch on the right, like a connection's model list */
+	.mlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+	.mrow { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+	.mrow.off .mname { color: var(--text-faint); }
+	.mname { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--fs-sm); line-height: 20px; }
+	.mdesc { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.mono { font-family: var(--mono); }
 	.device { align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
 	.manual summary { cursor: pointer; font-size: var(--fs-xs); color: var(--text-dim); }
