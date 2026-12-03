@@ -188,12 +188,13 @@ describe("context API and application", () => {
 			expect(specs.find((t) => t.name === "read")!.parameters).toMatchObject({ type: "object" });
 			// The system's own wording is listed too, each entry with when it applies and its text.
 			const prompts = preview.systemPrompts as { id: string; kind: string; when: string; text: string; active: boolean; bytes: number }[];
-			expect(prompts.map((p) => p.id)).toEqual(expect.arrayContaining(["runtime-peer-message", "runtime-compaction-summary", "helper-compaction", "helper-describe", "helper-group-name", "helper-follow-up-suggestions"]));
+			expect(prompts.map((p) => p.id)).toEqual(expect.arrayContaining(["sdk-claude-code", "runtime-peer-message", "runtime-compaction-summary", "helper-compaction", "helper-describe", "helper-group-name", "helper-follow-up-suggestions"]));
 			expect(prompts.every((p) => p.when && p.text && p.bytes === Buffer.byteLength(p.text))).toBe(true);
 			expect(prompts.find((p) => p.id === "helper-compaction")!.text).toContain("You compress the earlier part");
 			expect(prompts.find((p) => p.id === "runtime-peer-message")!.text).toContain("peer");
-			// Subscription logins are not supported, so the subscription-only wording (Claude Code identity, Codex) is gone.
-			expect(prompts.some((p) => p.id === "sdk-claude-code" || p.id === "sdk-codex-default")).toBe(false);
+			// The echo model speaks openai-completions, so the Anthropic / Codex wording is listed but not active.
+			expect(prompts.find((p) => p.id === "sdk-claude-code")!.active).toBe(false);
+			expect(prompts.find((p) => p.id === "sdk-codex-default")!.active).toBe(false);
 			// Before any session exists: the same preview for a new chat in that folder.
 			expect((await api("GET", `/context?cwd=${encodeURIComponent(f.cwd)}`, undefined, false)).status).toBe(401);
 			const fresh = (await api("GET", `/context?cwd=${encodeURIComponent(f.cwd)}`)).json;

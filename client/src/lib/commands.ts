@@ -405,9 +405,42 @@ export function argumentSuggestions(text: string): { cmd: SlashCommand; options:
 	if (parsed.cmd.argumentFree && !all.some((option) => option.value.toLowerCase().startsWith(query))) return null;
 	return {
 		cmd: parsed.cmd,
-		options: all.filter((option) => option.value.toLowerCase().startsWith(query)),
+		// Free-text arguments (`/goal <objective>`) only suggest by prefix, so an objective is never mistaken for an action.
+		options: parsed.cmd.argumentFree ? all.filter((option) => option.value.toLowerCase().startsWith(query)) : matchArguments(all, query),
 		empty: all.length ? msg("일치하는 값이 없습니다") : (parsed.cmd.argumentEmpty ?? msg("선택할 값이 없습니다")),
 	};
+}
+
+const argWords = (s: string) => s.toLowerCase().split(/[\s/_-]+/).filter(Boolean);
+
+/**
+ * Finite argument choices for what is typed so far, best first: exact value, value prefix, value substring, then the
+ * label, then every typed word starting a word of either (`fast` → `acme-fast-2`, `fast 2` → "Acme Fast 2").
+ * Ties keep the command's own order.
+ */
+export function matchArguments<T extends { value: string; desc: string }>(options: readonly T[], query: string): T[] {
+	const q = query.trim().toLowerCase();
+	if (!q) return [...options];
+	const words = argWords(q);
+	const score = (o: T): number => {
+		const v = o.value.toLowerCase();
+		const d = o.desc.toLowerCase();
+		if (v === q) return 0;
+		if (v.startsWith(q)) return 1;
+		if (v.includes(q)) return 2;
+		if (d.startsWith(q)) return 3;
+		if (d.includes(q)) return 4;
+		const hay = argWords(`${v} ${d}`);
+		return words.length > 1 && words.every((w) => hay.some((h) => h.startsWith(w))) ? 5 : 9;
+	};
+	return options.map((o, i) => ({ o, i, s: score(o) })).filter((x) => x.s < 9).sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.o);
+}
+
+/** The finite argument values of the command a draft starts with (`/model …` → model ids), for the composer's argument chip. */
+export function argumentValuesOf(text: string): string[] {
+	if (!/^\s*\/[a-z][a-z0-9-]*[ \t]+\S/i.test(text)) return [];
+	const parsed = parseSlash(text);
+	return parsed?.cmd.argumentOptions ? parsed.cmd.argumentOptions().map((o) => o.value) : [];
 }
 
 /** Skills as menu rows for a query like "ski", "skill:" or "skill:rel"; they come after the commands and never run on pick. */

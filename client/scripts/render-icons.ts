@@ -40,7 +40,7 @@ function ico(pngs: { size: number; data: Buffer }[]): Buffer {
 	return Buffer.concat([head, ...pngs.map((p) => p.data)]);
 }
 
-// Canary channel: charcoal tile + dark-palette tree, only the masters (favicons stay). `bun scripts/render-icons.ts canary`
+// Canary channel: yellow tile + the same tree as stable, only the masters (favicons stay). `bun scripts/render-icons.ts canary`
 if (process.argv[2] === "canary") {
 	writeFileSync(resolve(TAURI, "app-icon-canary.png"), render("app-icon-canary.svg", 1024));
 	writeFileSync(resolve(TAURI, "app-icon-canary-adaptive.png"), render("app-icon-canary-adaptive.svg", 1024));

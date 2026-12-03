@@ -3,12 +3,31 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { ACP_BRIDGE_PATH, isAcpBridgePeer, type AcpBridge, type AcpBridgeLease } from "../acp/bridge.ts";
+import { ACP_BRIDGE_HOOK_PATH, ACP_BRIDGE_PATH, isAcpBridgePeer, type AcpBridge, type AcpBridgeLease } from "../acp/bridge.ts";
+import type { AcpTtySessions } from "../acp/tty-sessions.ts";
 import { HttpError } from "../errors.ts";
 import type { SessionManager } from "../sessions.ts";
 
-export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge, sessions: SessionManager): void {
+export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge, sessions: SessionManager, ttys?: AcpTtySessions): void {
 	const leases = new WeakMap<object, AcpBridgeLease>();
+	// A terminal session's CLI hooks report the turn status here, with the session's own capability (see acp/tty-hook.ts).
+	app.post<{ Params: { id: string } }>(ACP_BRIDGE_HOOK_PATH, {
+		bodyLimit: 16 * 1024,
+		onRequest: async (req) => {
+			if (!isAcpBridgePeer(req.raw.socket.remoteAddress, app.server.address())) throw new HttpError(403, "forbidden", "only local socket peers are allowed");
+			if (req.headers.origin !== undefined) throw new HttpError(403, "forbidden", "browser origins are not allowed");
+			const lease = bridge.authorize(req.params.id, req.headers.authorization);
+			if (!lease || lease.signal.aborted) throw new HttpError(401, "unauthorized", "missing or invalid session token");
+			leases.set(req.raw, lease);
+		},
+		handler: async (req, reply) => {
+			const lease = leases.get(req.raw);
+			if (!lease || lease.signal.aborted) throw new HttpError(401, "unauthorized", "missing or invalid session token");
+			const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+			ttys?.hook(req.params.id, lease.signal, body);
+			return reply.code(204).send();
+		},
+	});
 	app.route<{ Params: { id: string } }>({
 		method: ["POST", "GET", "DELETE"],
 		url: ACP_BRIDGE_PATH,

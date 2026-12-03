@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { ACP_BRIDGE_PATH } from "./acp/bridge.ts";
+import { ACP_BRIDGE_HOOK_PATH, ACP_BRIDGE_PATH } from "./acp/bridge.ts";
 import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER, isAdminOnlyRoute, isExtensionForbiddenRoute, isStreamPath, PUBLIC_PAIRING_PATH } from "./auth-policy.ts";
 import type { AuthThrottle } from "./auth-throttle.ts";
 import type { DeviceTokens } from "./device-tokens.ts";
@@ -112,8 +112,8 @@ export function registerHttpHooks(server: FastifyInstance, deps: HttpHooksDeps):
 			checkExtensionCaller(req.routeOptions.url ?? path);
 			return;
 		}
-		if (req.routeOptions.url === ACP_BRIDGE_PATH) {
-			checkExtensionCaller(ACP_BRIDGE_PATH);
+		if (req.routeOptions.url === ACP_BRIDGE_PATH || req.routeOptions.url === ACP_BRIDGE_HOOK_PATH) {
+			checkExtensionCaller(req.routeOptions.url);
 			return; // the route authenticates its live-session capability before reading the body
 		}
 		// A client that declares a protocol older than the oldest this server serves is told so before anything else, so it can

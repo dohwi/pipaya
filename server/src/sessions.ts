@@ -56,6 +56,7 @@ import { isAcpProvider } from "./acp/profiles.ts";
 import { agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
+import type { AcpTtySessions } from "./acp/tty-sessions.ts";
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
 import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
@@ -286,6 +287,34 @@ export class SessionManager {
 		this.acp = deps;
 	}
 
+	/** The terminals of agent CLI sessions: an `acp-*` session runs the CLI's own TUI, not pipaya's chat. */
+	private ttys?: AcpTtySessions;
+	attachTtys(ttys: AcpTtySessions): void {
+		this.ttys = ttys;
+	}
+
+	/** The first prompt typed in a terminal session names it, as a chat's first message does. */
+	titleFromTerminal(id: string, text: string): void {
+		const rec = this.store.get(id);
+		if (rec && rec.title === "New session") this.update(id, { title: autoTitle(text) }, { automatic: true });
+	}
+
+	/**
+	 * A message for a terminal session (another session's peer message, a watcher report, the apps' send): it waits in the
+	 * session's inbox for the person to copy. Nothing is typed into the CLI's screen: that screen may be a
+	 * login, a trust or approval prompt, or a password field.
+	 */
+	private sendToTty(id: string, record: SessionRecord, input: { text: string; origin?: RunOrigin; onAccepted?: () => void }): { accepted: "follow_up"; deferred: true } {
+		if (!this.ttys) throw badRequest("agent CLI sessions are not available on this server");
+		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		if (input.origin === "schedule") throw badRequest("scheduled tasks cannot run on an agent CLI profile; give the task's session an API model");
+		if (input.origin === "goal") throw badRequest("automatic goal continuation needs a chat session; an agent CLI session works in its terminal");
+		this.ttys.deliver(id, input.text, input.origin ?? "user");
+		input.onAccepted?.();
+		this.bus.publish(id, "message_queued", { mode: "follow_up", text: input.text, deferred: true });
+		return { accepted: "follow_up", deferred: true };
+	}
+
 	private goalOps(selfId: string): ToolContext["goals"] {
 		const g = this.goals;
 		if (!g) return undefined;
@@ -507,6 +536,7 @@ export class SessionManager {
 		const now = Date.now();
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+		this.assertVisibleModel(provider, model);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
@@ -551,7 +581,7 @@ export class SessionManager {
 		return this.rewinding.has(id);
 	}
 
-	context(id: string, opts: { includeBreakdown?: boolean } = {}): SessionContext {
+	context(id: string, opts: { anthropicOAuth?: boolean; includeBreakdown?: boolean } = {}): SessionContext {
 		const record = this.get(id);
 		const snapshot = this.store.context(id);
 		const base = snapshot ?? previewContext(record, this.skills?.active(record.cwd, id), undefined);
@@ -592,7 +622,7 @@ export class SessionManager {
 			state: snapshot ? "applied" : "preview",
 			capturedAt: snapshot?.capturedAt ?? null,
 			toolSpecs,
-			systemPrompts: this.systemPromptList(record.provider, record.model),
+			systemPrompts: this.systemPromptList(record.provider, record.model, opts.anthropicOAuth),
 			readFiles: aggregateReadFiles(record.cwd, this.store.toolResults(id, "read")),
 			...(cacheStats && cacheStats.turns > 0 ? { cache: { ...cacheStats } } : {}),
 			...(breakdown ? { breakdown } : {}),
@@ -639,10 +669,11 @@ export class SessionManager {
 			!live?.running && !live?.compacting && pendingQuestions === 0
 				? this.suggester.get(id, this.store.nextSeq(id) - 1)
 				: [];
+		const tty = this.ttys?.status(id);
 		return {
-			running: live?.running ?? false,
+			running: (live?.running ?? false) || (tty != null && tty !== "idle"),
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
-			pendingQuestions,
+			pendingQuestions: pendingQuestions + (tty === "needs-input" ? 1 : 0),
 			streamingMessage: (live?.running && live.agent.state.streamingMessage) || null,
 			queued: (live?.agent.hasQueuedMessages() ?? false) || !!live?.deferred?.length,
 			queuedMessages: this.queuedOf(id),
@@ -953,6 +984,7 @@ export class SessionManager {
 			// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
 			if (patch.serviceTier === undefined && (model !== current.model || provider !== current.provider)) clean.serviceTier = this.startingTier(provider, model);
 			if (!this.registry.models.getModel(provider, model)) throw badRequest(`unknown model ${provider}/${model}${this.availableModelsHint()}`);
+			if (provider !== current.provider || model !== current.model) this.assertVisibleModel(provider, model);
 			this.assertChatModel(provider, model);
 			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
 			// A first prompt still on its way (before it is stored) counts too.
@@ -1016,6 +1048,11 @@ export class SessionManager {
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
 			if (clean.systemPrompt !== undefined || clean.tools || (patch.closed && live.acp && !live.running)) this.dispose(id);
 		}
+		// A terminal session's CLI ends with the session; another model or strength starts it again (resuming its conversation)
+		if (this.ttys?.has(id) && (patch.closed || updated.model !== current.model || updated.provider !== current.provider
+			|| (clean.thinkingLevel && clean.thinkingLevel !== current.thinkingLevel))) {
+			void this.ttys.stop(id);
+		}
 		this.bus.publish(id, "session_updated", updated);
 		return updated;
 	}
@@ -1055,13 +1092,14 @@ export class SessionManager {
 	}
 
 	isRunning(id: string): boolean {
-		return this.live.get(id)?.running ?? false;
+		return (this.live.get(id)?.running ?? false) || (this.ttys?.isRunning(id) ?? false);
 	}
 
 	/** True when the session has no messages, no saved context, no goal or scheduled tasks, and no active/pending run. */
 	isEmpty(id: string): boolean {
 		this.get(id);
 		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
+		if (this.ttys?.used(id)) return false;
 		if (this.goals?.list(id).length) return false;
 		if (this.scheduler?.list(id).length) return false;
 		const live = this.live.get(id);
@@ -1090,6 +1128,7 @@ export class SessionManager {
 		this.suggester.clear(id, { forgetBackoff: true });
 		this.bgBash.stopSession(id, { permanent: true });
 		this.dispose(id);
+		this.ttys?.forget(id);
 		this.clearSessionMemory(id, true);
 		this.handoffNotes.forget(id);
 		const spillDir = this.spillDir(id);
@@ -1174,7 +1213,9 @@ export class SessionManager {
 			{ title: now.title, cwd: now.cwd, provider, model, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}) },
 			now.id,
 		);
-		this.handoffNotes.set(copy.id, note);
+		// a terminal session gets the note in its inbox: the person pastes it as the first input (nothing types on its own)
+		if (this.ttys && isAcpProvider(provider)) this.ttys.deliver(copy.id, note, "handoff");
+		else this.handoffNotes.set(copy.id, note);
 		if (now.activeDir) this.store.setActiveDir(copy.id, now.activeDir); // the work goes on in the worktree it moved to
 		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: null, messages: 0 });
 		this.ext?.notify("session_fork", { sessionId: copy.id, from: id }, copy.id);
@@ -1361,6 +1402,11 @@ export class SessionManager {
 		},
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
+		if (this.ttys && isAcpProvider(record.provider)) {
+			if (input.command) throw badRequest("the agent CLI manages its own context; /compact is not available here");
+			if (input.images?.length || input.files?.length) throw badRequest("attach files in the agent CLI's own terminal");
+			return this.sendToTty(id, record, input);
+		}
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
 			this.pruneRecentSends();
@@ -1877,6 +1923,11 @@ export class SessionManager {
 		};
 		for (const [sessionId, l] of this.live) if (l.running || l.compacting) row(sessionId).running = true;
 		for (const r of this.questions?.list() ?? []) row(r.sessionId).pendingQuestions++;
+		for (const t of this.ttys?.activity() ?? []) {
+			const r = row(t.sessionId);
+			r.running ||= t.running || t.pendingQuestions > 0;
+			r.pendingQuestions += t.pendingQuestions;
+		}
 		return [...out.values()];
 	}
 
@@ -2528,29 +2579,34 @@ export class SessionManager {
 
 	private bridgeToolNames(id: string): string[] {
 		const record = this.store.get(id);
-		if (!record || record.closed || !isAcpProvider(record.provider) || !this.live.get(id)?.acp) return [];
+		if (!record || record.closed || !isAcpProvider(record.provider) || !(this.live.get(id)?.acp || this.ttys?.has(id))) return [];
 		const image = this.imageModel?.resolve();
 		return enabledTools(this.toolPlan(record.tools, id)).filter((name) => ACP_BRIDGE_TOOLS.has(name) && (name !== IMAGE_TOOL || image));
 	}
 
-	private buildBridgeTools(id: string, names: string[], live: Live) {
-		return buildTools(names, live.toolsDir, [], this.toolContext(id, live.readTracker, live.toolsDir), this.sessionToolDefs(id));
+	private buildBridgeTools(id: string, names: string[], live?: Live) {
+		const dir = live?.toolsDir ?? workDirOf(this.get(id));
+		return buildTools(names, dir, [], this.toolContext(id, live?.readTracker ?? new Map(), dir), this.sessionToolDefs(id));
 	}
 
 	bridgeTools(id: string) {
 		const live = this.live.get(id);
-		if (!live?.acp) return [];
-		return this.buildBridgeTools(id, this.bridgeToolNames(id), live).map((tool) => ({
+		if (!live?.acp && !this.ttys?.has(id)) return [];
+		return this.buildBridgeTools(id, this.bridgeToolNames(id), live?.acp ? live : undefined).map((tool) => ({
 			name: tool.name, description: ACP_BRIDGE_TOOLS.get(tool.name), inputSchema: tool.parameters,
 		}));
 	}
 
 	async callBridgeTool(id: string, toolCallId: string, name: string, args: unknown, signal: AbortSignal) {
-		const live = this.live.get(id);
-		if (!live?.acp || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
-		const runSignal = live.acp.runSignal;
-		if (!live.running || !runSignal) throw conflict("Tool calls require an active agent turn");
-		signal = AbortSignal.any([signal, runSignal]);
+		const chat = this.live.get(id);
+		// a terminal session's tools live as long as its CLI (the lease is revoked when it ends); a chat's only during a turn
+		const live = chat?.acp ? chat : undefined;
+		if ((!live && !this.ttys?.has(id)) || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		if (live) {
+			const runSignal = live.acp!.runSignal;
+			if (!live.running || !runSignal) throw conflict("Tool calls require an active agent turn");
+			signal = AbortSignal.any([signal, runSignal]);
+		}
 		signal.throwIfAborted();
 		const [tool] = this.buildBridgeTools(id, [name], live);
 		if (!tool) throw badRequest("Tool is not available in this session");
@@ -2559,7 +2615,7 @@ export class SessionManager {
 		const blocked = await this.extensionToolCall(id, { toolCall, args: params });
 		signal.throwIfAborted();
 		if (blocked) throw badRequest(blocked.reason);
-		if (this.live.get(id) !== live || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
 		// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
 		const result = await tool.execute(toolCallId, params, signal);
 		signal.throwIfAborted();
@@ -2573,13 +2629,14 @@ export class SessionManager {
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
-	private systemPromptList(provider?: string, modelId?: string): SystemPromptEntry[] {
+	private systemPromptList(provider?: string, modelId?: string, anthropicOAuth?: boolean): SystemPromptEntry[] {
 		const m = provider && modelId ? this.registry.models.getModel(provider, modelId) : undefined;
 		const hooks = (["before_agent_start", "context", "input"] as const).filter((h) => this.ext?.has(h));
 		const sm = this.systemModel?.get();
 		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, {
 			hasExtensions: !!this.ext,
 			extensionHooks: hooks,
+			anthropicOAuth,
 			systemModelPrompts: sm?.prompts,
 			systemModelTasks: sm?.tasks,
 			systemModelActive: this.systemModel ? this.systemModel.resolve() !== null : undefined,
@@ -2743,8 +2800,10 @@ export class SessionManager {
 			}
 		}
 		const model = this.registry.models.getModel(provider, modelId);
-		// an agent CLI cannot be driven as a pi subagent (and an ACP session has no pipaya tools to delegate from)
-		if (!model || isAcpProvider(provider) || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
+		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
+		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
+		if (isAcpProvider(provider)) throw badRequest("CLI models are not available for headless delegation; select a PI SDK or API model");
+		this.assertVisibleModel(provider, modelId);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
@@ -3237,7 +3296,7 @@ export class SessionManager {
 		if (Date.now() - this.chatModelsAt < 5_000) return;
 		try {
 			const all = await this.registry.models.getAvailable();
-			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
+			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.registry.isModelHidden?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
 			this.chatModelsAt = Date.now();
 		} catch { /* keep the last list: the tool text only loses its hint */ }
 	}
@@ -3253,6 +3312,10 @@ export class SessionManager {
 		return this.registry.models.getModel(model.slice(0, i), model.slice(i + 1)) ? { provider: model.slice(0, i), model: model.slice(i + 1) } : { provider, model };
 	}
 
+	private assertVisibleModel(provider: string, model: string): void {
+		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
+	}
+
 	private async resolveModel(provider?: string, model?: string): Promise<{ provider: string; model: string }> {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
@@ -3260,10 +3323,11 @@ export class SessionManager {
 		const m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
 		if (p && m) {
 			if (!this.registry.models.getModel(p, m)) throw badRequest(`unknown model ${p}/${m}${this.availableModelsHint()}`);
+			this.assertVisibleModel(p, m);
 			if (!(await this.registry.models.checkAuth(p))) throw badRequest(`provider ${p} is not configured; set its API key first`);
 			return { provider: p, model: m };
 		}
-		const available = await this.registry.models.getAvailable(p);
+		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.registry.isModelHidden?.(m.provider, m.id));
 		const pick = m ? available.find((x) => x.id === m) : available[0];
 		if (!pick) {
 			throw badRequest("no usable model is registered: add an endpoint and model via PUT /configuration/providers/:id, then save its API key if required");

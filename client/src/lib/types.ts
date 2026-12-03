@@ -416,6 +416,10 @@ export interface AcpProfileInput {
 	agent: string;
 	configDir?: string;
 	enabled: boolean;
+	/** The name follows the signed-in account's email (until renamed). */
+	autoLabel?: boolean;
+	/** CLI model values left out of the model picker (the account's own default always stays). */
+	hiddenModels?: string[];
 }
 export interface AcpProfile extends AcpProfileInput {
 	agentName: string;
@@ -424,7 +428,13 @@ export interface AcpProfile extends AcpProfileInput {
 	provider: string;
 	model: string;
 	/** The models this account's CLI offered when last asked; `efforts` are its reasoning strengths. */
-	models: { list: { id: string; name: string; description?: string }[]; efforts: string[]; fetchedAt: number | null; loading: boolean };
+	models: { list: { id: string; value: string; name: string; description?: string; hidden: boolean }[]; efforts: string[]; fetchedAt: number | null; loading: boolean };
+	autoLabel: boolean;
+	hiddenModels: string[];
+	/** Who the profile's folder is signed in as (read from the CLI's own files); null = not known yet. */
+	account: { email: string; organization?: string; plan?: string } | null;
+	/** Other profiles of the same CLI signed in as this account. */
+	sameAccountAs: string[];
 	binary: { found: boolean; command: string; path?: string; install: string };
 	loginCommand: string;
 	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
@@ -554,14 +564,20 @@ export interface ProviderInfo {
 	name: string;
 	configured: boolean;
 	storedCredential: string | null;
-	/** "api_key": the provider has an interactive key setup (several fields); otherwise a plain key. No OAuth. */
-	loginMethods?: "api_key"[];
+	/** Email of the signed-in (OAuth) account, when the provider reveals one */
+	accountEmail?: string;
+	/** "api_key": interactive key setup, "oauth": browser/device sign-in */
+	loginMethods?: ("api_key" | "oauth")[];
+	oauthLabel?: string;
+	/** Takes an API key (false: a subscription sign-in only) */
+	apiKey?: boolean;
 	/** Ships with the SDK (false = user-defined endpoint or extension) */
 	builtin?: boolean;
 }
 
 export type LoginEvent =
 	| { type: "info"; message: string; links?: { url: string; label?: string }[] }
+	| { type: "auth_url"; url: string; instructions?: string }
 	| { type: "device_code"; userCode: string; verificationUri: string }
 	| { type: "progress"; message: string };
 export type LoginPrompt = { id: number; message: string; placeholder?: string } & (
@@ -571,7 +587,7 @@ export type LoginPrompt = { id: number; message: string; placeholder?: string } 
 export interface LoginState {
 	id: string;
 	providerId: string;
-	type: "api_key";
+	type: "api_key" | "oauth";
 	status: "running" | "done" | "error" | "cancelled";
 	events: LoginEvent[];
 	prompt: LoginPrompt | null;

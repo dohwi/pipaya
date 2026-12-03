@@ -55,7 +55,7 @@ import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
-import { handoffOrSwitch, isAgentLocked, sameAgentFamily } from "./agent-family";
+import { handoffOrSwitch, isAcpProvider, isAgentLocked, sameAgentFamily } from "./agent-family";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
@@ -760,6 +760,7 @@ class AppStore {
    * connection); `Settings` maps them to the sections they became, so a stored or linked value still lands somewhere.
    */
   get settingsTab(): SettingsTargetTab { return this.ui.settingsTab; }
+  get settingsSeq(): number { return this.ui.settingsSeq; }
   set settingsTab(v: SettingsTargetTab) { this.ui.settingsTab = v; }
   /** The server whose sections the settings window opens on (`"new"` for the add form), or null for the open server. */
   get settingsServer(): string | "new" | null { return this.ui.settingsServer; }
@@ -941,6 +942,37 @@ class AppStore {
   session(id: string | null | undefined): Session | undefined {
     // a lookup, not a scan: it runs once per row on every list change
     return id ? this.link?.sessionById.get(id) : undefined;
+  }
+
+  /**
+   * An agent CLI session (an official agent CLI run by the server): it shows the CLI's own terminal instead of a conversation, so
+   * there is no transcript to load and no composer. Messages for it wait in its inbox (`cliInbox`).
+   */
+  isCliSession(id: string | null | undefined): boolean {
+    return isAcpProvider(this.session(id)?.provider);
+  }
+
+  /** Messages waiting for each CLI session (another session's message, a handoff note): the person pastes them. */
+  cliInbox = $state<Record<string, { id: string; text: string; from: string; at: number }[]>>({});
+
+  async loadCliInbox(id: string): Promise<void> {
+    const api = this.api;
+    if (!api || !this.isCliSession(id)) return;
+    try {
+      const r = await api.cliInbox(id);
+      this.cliInbox = { ...this.cliInbox, [id]: r.items };
+    } catch { /* shown again with the next event */ }
+  }
+
+  async dismissCliInbox(id: string, itemId: string): Promise<void> {
+    const api = this.api;
+    if (!api) return;
+    try {
+      await api.dismissCliInbox(id, itemId);
+      this.cliInbox = { ...this.cliInbox, [id]: (this.cliInbox[id] ?? []).filter((x) => x.id !== itemId) };
+    } catch (e) {
+      this.fail(e, t("메시지를 버리지 못했습니다"));
+    }
   }
 
   /** Look up either an open or cached closed session on the given server (defaults to the open server). */
@@ -1698,6 +1730,9 @@ class AppStore {
     }
     if ((e.type === "session_updated" || e.type === "session_created") && !(e.data as Session).closed) {
       this.closedHistory.remove(link.id, (e.data as Session).id);
+    }
+    if (e.type === "tty_inbox" && e.sessionId) {
+      this.cliInbox = { ...this.cliInbox, [e.sessionId]: (e.data as { items: { id: string; text: string; from: string; at: number }[] }).items };
     }
     handleOpenServerEvent(
       {
@@ -2591,10 +2626,10 @@ class AppStore {
    * server refuses, it falls back to the blank new-chat screen. Every call creates a fresh session, even if an
    * empty one is already open.
    */
-  async startChat(): Promise<void> {
-    this.resetNewChatDraft();
+  async startChat(selection?: Draft): Promise<void> {
+    if (!selection) this.resetNewChatDraft();
     const link = this.link;
-    const d = this.draft;
+    const d = selection ?? this.draft;
     if (!link || !d.model) return this.newChat();
     const sid = link.id;
     const cwd = this.workdir === "." ? undefined : this.workdir;
@@ -2751,7 +2786,7 @@ class AppStore {
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
-    if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id))) {
+    if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id) || this.isCliSession(id))) {
       // already open: only make sure its row can be seen (it may sit under a fold the user made since)
       if (reveal) this.revealRow(id);
       this.sidebar.open = false;
@@ -2776,6 +2811,7 @@ class AppStore {
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
     if (isTerminalId(id)) return;
+    if (this.isCliSession(id)) return void this.loadCliInbox(id);
     await this.ensureChat(id, force);
   }
 
@@ -2785,7 +2821,7 @@ class AppStore {
    * cache is trimmed (it was never seen).
    */
   prefetchChat(serverId: string, id: string) {
-    if (serverId !== this.serverId || isTerminalId(id) || this.chats[id] || !this.session(id)) return;
+    if (serverId !== this.serverId || isTerminalId(id) || this.chats[id] || !this.session(id) || this.isCliSession(id)) return;
     void this.ensureChat(id);
   }
 
@@ -2812,6 +2848,7 @@ class AppStore {
     const link = this.link;
     if (!api || !link) return;
     if (this.chats[id] && !fresh) return;
+    if (this.isCliSession(id)) return; // its terminal is the whole session: no transcript
     // Coming back to a conversation already on screen: reload it in place so the old transcript stays visible
     // (no skeleton) until the new one replaces it.
     const shown = this.chats[id];
@@ -3987,6 +4024,8 @@ class AppStore {
     const s = this.session(id);
     if (!s || !this.api) {
       this.updateDraft(patch);
+      // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
+      if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
     // A conversation with messages is bound to its agent: another family continues in a new session (after a confirm).

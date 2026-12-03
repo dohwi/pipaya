@@ -32,6 +32,7 @@
 	import ExtensionSlot from "../extensions/ExtensionSlot.svelte";
 	import Lazy from "../ui/Lazy.svelte";
 	import { isTerminalId, platformName } from "../../lib/terminal";
+	import CliInbox from "../terminal/CliInbox.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { holdPrevious } from "../../lib/hold-previous.svelte";
 
@@ -74,6 +75,8 @@
 	/** A terminal pane: the server's shell instead of a conversation */
 	const term = $derived(app.terminal(id));
 	const isTerm = $derived(isTerminalId(id));
+	/** An agent CLI session: the CLI's own terminal instead of a conversation and the input */
+	const isCli = $derived(!isTerm && app.isCliSession(id));
 	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session) ?? extensions.labelOf(id)) : undefined);
@@ -180,7 +183,14 @@
 		</div>
 	{/if}
 
-	{#if isTerm}
+	{#if isCli && id}
+	<div class="body">
+		<SessionToasts {id} />
+		{#key id}<Lazy load={loadTerminal} cliSession={id} {focused} />{/key}
+	</div>
+	<CliInbox {id} />
+	{#if !peek}<DropLayer target={id} />{/if}
+	{:else if isTerm}
 	<div class="body">
 		<SessionToasts id={id!} />
 		{#if term}

@@ -554,9 +554,8 @@ export class Api {
 		this.req<{ ok: boolean }>("PUT", `/providers/${encodeURIComponent(id)}/credential`, { key });
 	removeCredential = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/providers/${encodeURIComponent(id)}/credential`);
-	/** The provider's interactive API-key setup (subscription/OAuth logins are not supported). */
-	startLogin = (id: string) =>
-		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type: "api_key" });
+	startLogin = (id: string, type: "api_key" | "oauth") =>
+		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type });
 	login = (loginId: string) => this.req<LoginState>("GET", `/logins/${encodeURIComponent(loginId)}`);
 	answerLogin = (loginId: string, promptId: number, value: string) =>
 		this.req<LoginState>("POST", `/logins/${encodeURIComponent(loginId)}/answer`, { promptId, value });
@@ -826,6 +825,10 @@ export class Api {
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
 	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
+	/** Messages waiting for an agent CLI session (the person pastes them into its terminal). */
+	cliInbox = (id: string) => this.req<{ items: { id: string; text: string; from: string; at: number }[]; running: boolean }>("GET", `/sessions/${encodeURIComponent(id)}/tty/inbox`);
+	dismissCliInbox = (id: string, item: string) =>
+		this.req<{ ok: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/tty/inbox/${encodeURIComponent(item)}`, { action: "dismiss" });
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
 		this.req<SessionContext>(
 			"GET",

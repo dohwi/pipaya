@@ -44,7 +44,7 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 | `PUT` | `/configuration/providers/:id` | `{ name, baseUrl, api, authRequired, models: [{ id, name?, contextWindow, maxTokens, reasoning, vision, imageGeneration?, imageApi?, icon?, disabled?, fromUpstream?, thinkingLevels?, catalogId?, defaultThinkingLevel?, defaultServiceTier?, serviceTiers? }] }` |
 | `POST` | `/configuration/providers/:id/refresh` | Refresh upstream model list for a custom provider |
 | `DELETE` | `/configuration/providers/:id` | Delete an unreferenced custom provider |
-| `DELETE` | `/providers/:id/credential` | Remove a stored provider credential (for adding API keys, direct the user to **Settings → Providers**; subscription/OAuth logins are not supported) |
+| `DELETE` | `/providers/:id/credential` | Remove a stored provider credential (for adding keys or OAuth logins, direct the user to **Settings → Models** (PI SDK for subscription sign-ins, API for keys)) |
 
 ## Compaction, execution guard, and retention
 

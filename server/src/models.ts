@@ -1,5 +1,5 @@
-import { createModels, getSupportedThinkingLevels, type Api, type CredentialStore, type Model, type MutableModels, type Provider, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { builtinProviders as sdkProviders } from "@earendil-works/pi-ai/providers/all";
+import { getSupportedThinkingLevels, type Api, type CredentialStore, type Model, type MutableModels, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { builtinModels, builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 import type { ServiceTier } from "./openrouter-catalog.ts";
@@ -96,6 +96,8 @@ export async function checkAdvertisedTier(lookup: ModelRegistry["serviceTiers"],
 export interface ModelRegistry {
 	models: MutableModels;
 	serviceTiers?: (id: string) => Promise<ServiceTier[]>;
+	/** Excluded from new model selections, but still registered for an existing session. */
+	isModelHidden?: (provider: string, id: string) => boolean;
 	/** Whether this model makes pictures (image generation) instead of writing text. */
 	isImageModel?: (provider: string, id: string) => boolean;
 	/** Persisted defaults take priority over startup environment defaults. */
@@ -124,20 +126,9 @@ export function modelDefaultTier(m: Model<Api> | undefined): ServiceTier | undef
 	return takesServiceTier(m) ? (m as Model<Api> & { defaultServiceTier?: ServiceTier }).defaultServiceTier : undefined;
 }
 
-/**
- * pi-ai's built-in providers with their API-key auth only. Subscription logins (OAuth: Claude Pro/Max, ChatGPT/Codex,
- * Copilot …) are not offered: using a subscription outside the vendor's own app breaks its terms. A provider that has
- * nothing but OAuth (e.g. `openai-codex`) is left out. Agent CLIs over ACP are the supported way to use a subscription.
- */
-export function builtinProviders(): Provider[] {
-	return sdkProviders().flatMap((p) => (p.auth.apiKey ? [{ ...p, auth: { apiKey: p.auth.apiKey } }] : []));
-}
-
-/** Starts with every built-in provider (OpenAI, Anthropic, Google, OpenRouter …, API keys only); Configuration adds the user's own endpoints on top. */
+/** Starts with every pi-ai built-in provider (OpenAI, Anthropic, Google, OpenRouter, Copilot …); Configuration adds the user's own endpoints on top. */
 export function createModelRegistry(credentials: CredentialStore): ModelRegistry {
-	const models = createModels({ credentials });
-	for (const p of builtinProviders()) models.setProvider(p);
-	return { models };
+	return { models: builtinModels({ credentials }) };
 }
 
 /** A fresh copy of the built-in provider with this id, if there is one (a custom endpoint may have replaced it). */
@@ -177,7 +168,7 @@ export interface ModelInfo {
 
 export async function describeModels(reg: ModelRegistry, provider?: string, unavailable: (provider: string, id: string) => boolean = () => false, icons: ReadonlyMap<string, string> = new Map()): Promise<ModelInfo[]> {
 	const available = new Set((await reg.models.getAvailable(provider)).map((m) => `${m.provider}/${m.id}`));
-	return reg.models.getModels(provider).map((m: Model<Api>) => ({
+	return reg.models.getModels(provider).filter((m) => !reg.isModelHidden?.(m.provider, m.id)).map((m: Model<Api>) => ({
 		provider: m.provider,
 		id: m.id,
 		name: m.name,

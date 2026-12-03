@@ -67,7 +67,7 @@ const setSystemModel = (on: boolean) =>
 	});
 
 async function start() {
-	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionDirs: [join(dir, "ext")] });
+	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionDirs: [join(dir, "ext")], acpChatSessions: true });
 }
 /** The first prompt of a session waits in `before_agent_start` while the file `<dir>/hold` exists. */
 const hold = () => writeFileSync(join(dir, "hold"), "");

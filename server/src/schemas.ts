@@ -453,16 +453,19 @@ export const ProviderInfo = Type.Object({
 	name: Type.String(),
 	configured: Type.Boolean(),
 	storedCredential: Nullable(Type.String({ description: "Credential type kept in SQLite, if any" })),
-	loginMethods: Type.Array(Type.Literal("api_key"), { description: "\"api_key\" = the provider has an interactive key setup (POST /providers/:id/login); otherwise paste a key (PUT credential). Subscription/OAuth logins are not supported." }),
+	accountEmail: Type.Optional(Type.String({ description: "Email of the signed-in (OAuth) account, when the provider reveals one" })),
+	loginMethods: Type.Array(Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]), { description: "How a client can sign in: \"api_key\" = paste a key (PUT credential), \"oauth\" = browser/device login (POST /providers/:id/login)" }),
+	oauthLabel: Type.Optional(Type.String({ description: "Label of the OAuth option, e.g. \"Sign in with ChatGPT\"" })),
+	apiKey: Type.Optional(Type.Boolean({ description: "Takes an API key (false: a subscription sign-in only, e.g. openai-codex)" })),
 	builtin: Type.Boolean({ description: "Ships with the SDK (false = user-defined endpoint or extension)" }),
 });
 export const ProviderList = Type.Object({ providers: Type.Array(ProviderInfo) });
-export const LoginStartBody = Type.Object({ type: Type.Literal("api_key", { description: "Only the interactive API-key setup; subscription/OAuth logins are not supported" }) }, { additionalProperties: false });
+export const LoginStartBody = Type.Object({ type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]) }, { additionalProperties: false });
 export const LoginAnswerBody = Type.Object({ promptId: Type.Integer(), value: Type.String({ maxLength: 10_000 }) }, { additionalProperties: false });
 export const LoginState = Type.Object({
 	id: Type.String(),
 	providerId: Type.String(),
-	type: Type.Literal("api_key"),
+	type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]),
 	status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("cancelled")]),
 	events: Type.Array(Type.Unknown(), { description: "Announcements so far: {type:\"auth_url\",url} to open, {type:\"device_code\",userCode,verificationUri}, {type:\"info\"|\"progress\",message}" }),
 	prompt: Nullable(Type.Unknown({ description: "Open question: {id,type:\"text\"|\"secret\"|\"manual_code\"|\"select\",message,options?}; answer it via POST /logins/:id/answer" })),
@@ -622,6 +625,9 @@ export const EVENTS: EventDef[] = [
 	{ type: "group_created", persisted: true, description: "A session group was created (sessionId is null)", data: Type.Object({ id: Type.String(), name: Type.String(), layout: Type.Unknown(), createdAt: Type.Integer(), updatedAt: Type.Integer() }) },
 	{ type: "group_updated", persisted: true, description: "A group was renamed, re-laid-out, or lost a session (sessionId is null)", data: Type.Object({ id: Type.String(), name: Type.String(), layout: Type.Unknown(), createdAt: Type.Integer(), updatedAt: Type.Integer() }) },
 	{ type: "group_deleted", persisted: true, description: "A group was deleted, or emptied (sessionId is null)", data: Type.Object({ id: Type.String() }) },
+	{ type: "tty_started", persisted: false, description: "An agent CLI session's terminal started its CLI (attach to /sessions/:id/tty/ws)", data: Type.Object({ info: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) }) },
+	{ type: "tty_exited", persisted: false, description: "An agent CLI session's CLI ended; attaching again starts it (resuming its conversation)", data: Type.Object({ code: Nullable(Type.Integer()) }) },
+	{ type: "tty_inbox", persisted: false, description: "Messages waiting for an agent CLI session changed: the person pastes them into the CLI (POST /sessions/:id/tty/inbox/:item)", data: Type.Object({ items: Type.Array(Type.Object({ id: Type.String(), text: Type.String(), from: Type.String(), at: Type.Integer() })) }) },
 	{ type: "terminal_created", persisted: false, description: "A terminal was opened on the server (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
 	{ type: "terminal_updated", persisted: false, description: "A terminal was renamed (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
 	{ type: "terminal_closed", persisted: false, description: "A terminal's shell exited or was closed (sessionId is null)", data: Type.Object({ id: Type.String(), exitCode: Type.Union([Type.Integer(), Type.Null()]) }) },

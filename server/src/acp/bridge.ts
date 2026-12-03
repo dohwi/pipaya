@@ -10,6 +10,15 @@ export type AcpBridgeEntry = Extract<AcpMcpServer, { command: string }>;
 
 export const ACP_BRIDGE_PROXY_FLAG = "--acp-bridge-proxy";
 export const ACP_BRIDGE_PATH = "/mcp/session/:id";
+/** Where a CLI's own status hooks (a terminal session) report, with the same per-session capability as the MCP bridge. */
+export const ACP_BRIDGE_HOOK_PATH = "/mcp/session/:id/hook";
+export const ACP_TTY_HOOK_FLAG = "--acp-tty-hook";
+
+/** How to run one of the server's own helper modes (`bun script` from source, the compiled binary with a flag). */
+export function selfCommand(module: string, flag: string): string[] {
+	const script = fileURLToPath(new URL(module, import.meta.url));
+	return script.includes("$bunfs") || script.includes("~BUN") ? [process.execPath, flag] : [process.execPath, "--no-env-file", script];
+}
 
 /** Use the actual bound port, including when listen({ port: 0 }) chose it. Never use request Host headers. */
 export function acpBridgeBaseUrl(address: AddressInfo | string | null, host: string, port: number): string {
@@ -25,6 +34,19 @@ export function isAcpBridgePeer(remote: string | undefined, address: AddressInfo
 	if (isLoopback(remote)) return true;
 	if (!address || typeof address === "string" || address.address === "::" || address.address === "0.0.0.0") return false;
 	return remote.replace(/^::ffff:/i, "") === address.address.replace(/^::ffff:/i, "");
+}
+
+export interface AcpBridgeOpen {
+	entry: AcpBridgeEntry;
+	bearer: string;
+	revoke: () => void;
+	/** The private file holding the URL and authorization (its path is not a credential). */
+	leasePath: string;
+	/** Writes a 0600 file that is removed with the lease, for config that carries the authorization. */
+	privateFile: (content: string, suffix?: string) => string;
+	url: string;
+	/** Aborted when the lease is revoked. */
+	signal: AbortSignal;
 }
 
 export const ACP_BRIDGE_CALL_LIMIT = 8;
@@ -75,7 +97,7 @@ export class AcpBridge {
 		this.leaseDir = undefined;
 	}
 
-	open(id: string): { entry: AcpBridgeEntry; bearer: string; revoke: () => void } {
+	open(id: string): AcpBridgeOpen {
 		const url = new URL(ACP_BRIDGE_PATH.replace(":id", encodeURIComponent(id)), this.baseUrl()).href;
 		const bearer = randomBytes(32).toString("base64url");
 		const authorization = `Bearer ${bearer}`;
@@ -103,19 +125,30 @@ export class AcpBridge {
 			release(count) { inFlight -= count; },
 		};
 		this.live.get(id)?.revoke();
+		const extra: string[] = [];
 		const revoke = () => {
 			if (this.live.get(id)?.lease === lease) this.live.delete(id);
 			lifecycle.abort();
-			try { rmSync(path, { force: true }); } catch { /* HTTP access is already revoked; do not block session teardown */ }
+			for (const p of [path, ...extra]) {
+				try { rmSync(p, { force: true }); } catch { /* HTTP access is already revoked; do not block session teardown */ }
+			}
+		};
+		/** A private (0600) file that lives as long as the lease: config that may carry secrets stays out of argv. */
+		const privateFile = (content: string, suffix = ".json") => {
+			const p = join(this.directory(), `${randomUUID()}${suffix}`);
+			const fd = openSync(p, "wx", 0o600);
+			try {
+				if (process.platform !== "win32") fchmodSync(fd, 0o600);
+				writeFileSync(fd, content);
+			} finally { closeSync(fd); }
+			extra.push(p);
+			return p;
 		};
 		this.live.set(id, { expected: Buffer.from(authorization), lease, revoke });
-		const script = fileURLToPath(new URL("./bridge-proxy.ts", import.meta.url));
-		const args = script.includes("$bunfs") || script.includes("~BUN")
-			? [ACP_BRIDGE_PROXY_FLAG, path]
-			: ["--no-env-file", script, path];
+		const [command, ...prefix] = selfCommand("./bridge-proxy.ts", ACP_BRIDGE_PROXY_FLAG);
 		return {
-			entry: { name: "pipaya", command: process.execPath, args, env: [] },
-			bearer, revoke,
+			entry: { name: "pipaya", command: command!, args: [...prefix, path], env: [] },
+			bearer, revoke, leasePath: path, privateFile, url, signal: lifecycle.signal,
 		};
 	}
 

@@ -1,0 +1,527 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agentLayout, MANIFEST, provisionProfile, unprovisionProfile } from "../src/acp/provision.ts";
+import { agyReport } from "../src/acp/tty-hook.ts";
+import { AcpTty, ttyDimension, TTY_COLS, TTY_ROWS } from "../src/acp/tty.ts";
+import { buildApp, type App } from "../src/app.ts";
+import type { Config } from "../src/config.ts";
+import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
+
+/**
+ * Agent CLI sessions as terminals: the CLI's own TUI in a PTY (a fake CLI that echoes what it gets), attached over the
+ * session's tty socket; messages for it wait in an inbox, separate from keyboard input; its hooks report the turn status;
+ * pipaya's skills and instructions are linked into each profile's folder; and headless `delegate` refuses CLI models without enforceable restrictions.
+ */
+let app: App;
+let dir: string;
+let ws: string;
+let home: string;
+let base: string;
+let upstream: EchoUpstream;
+let cfg: Config;
+let bin: string;
+const log = () => (existsSync(join(dir, "tui.log")) ? readFileSync(join(dir, "tui.log"), "utf8") : "");
+
+const api = async (method: string, path: string, body?: unknown) => {
+	const res = await fetch(base + path, { method, headers: { authorization: "Bearer test-token", ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+	const text = await res.text();
+	return { status: res.status, json: text ? JSON.parse(text) : undefined };
+};
+async function until<T>(fn: () => T | Promise<T>, what: string, ms = 8000): Promise<NonNullable<T>> {
+	const end = Date.now() + ms;
+	for (;;) {
+		const v = await fn();
+		if (v) return v as NonNullable<T>;
+		if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+		await Bun.sleep(25);
+	}
+}
+
+/** The argv a fake CLI logged on its start line (`start <pid> <json> lease=… claudecode=…`). */
+const startArgs = (line: string) => JSON.parse(line.slice(line.indexOf("["), line.lastIndexOf(" lease="))) as string[];
+
+/** A viewer on the session's tty socket: collects output (text) and control messages. */
+async function attach(id: string) {
+	const ticket = (await api("POST", "/stream-tickets")).json.ticket as string;
+	const sock = new WebSocket(`${base.replace("http", "ws")}/sessions/${id}/tty/ws?ticket=${encodeURIComponent(ticket)}&cols=100&rows=30`);
+	sock.binaryType = "arraybuffer";
+	const v = { sock, out: "", control: [] as any[], closed: false };
+	sock.onmessage = (m) => {
+		if (typeof m.data === "string") v.control.push(JSON.parse(m.data));
+		else v.out += new TextDecoder().decode(new Uint8Array(m.data as ArrayBuffer));
+	};
+	sock.onclose = () => { v.closed = true; };
+	await until(() => v.control.some((c) => c.type === "hello") || v.closed, "hello");
+	return v;
+}
+
+beforeAll(async () => {
+	dir = mkdtempSync(join(tmpdir(), "pipaya-tty-"));
+	ws = join(dir, "ws");
+	home = join(dir, "home");
+	bin = join(dir, "bin");
+	mkdirSync(ws, { recursive: true });
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(join(home, ".agents", "skills", "demo"), { recursive: true });
+	writeFileSync(join(home, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: a demo skill\n---\nbody");
+	writeFileSync(join(home, ".agents", "AGENTS.md"), "# global rules\n");
+	mkdirSync(join(home, ".agents", "subagents"), { recursive: true });
+	writeFileSync(join(home, ".agents", "subagents", "cli.md"), "---\nname: cli\ndescription: a CLI subagent\nmodel: acp-claude/claude1\ntools: [read]\n---\nBe brief.");
+	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
+	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
+		writeFileSync(join(bin, name), `#!/bin/sh\n${name === "agy" ? "export FAKE_AGY_TUI=1\n" : ""}exec bun ${JSON.stringify(fake)} "$@"\n`);
+		chmodSync(join(bin, name), 0o755);
+	}
+	process.env.FAKE_TUI_LOG = join(dir, "tui.log");
+	process.env.CLAUDECODE = "1"; // a parent Claude Code session's marker must not reach the CLI
+	upstream = startEchoUpstream();
+	cfg = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
+	await startApp();
+	expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }, { id: "codex1", label: "Codex 1", agent: "codex", enabled: true }, { id: "agy1", label: "Agy 1", agent: "agy", enabled: true }] })).status).toBe(200);
+	expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
+});
+
+async function startApp() {
+	app = await buildApp(cfg, { strictResponses: true, home, acpBinDirs: [bin], extensionDirs: [], builtinSkills: false });
+	await app.server.listen({ host: "127.0.0.1", port: 0 });
+	base = `http://127.0.0.1:${(app.server.server.address() as { port: number }).port}`;
+}
+
+afterAll(async () => {
+	await app.close();
+	upstream.stop();
+	delete process.env.FAKE_TUI_LOG;
+	delete process.env.CLAUDECODE;
+	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("pty and screen mirror", () => {
+	test("a viewer that attaches late gets the screen as drawn, then new output; kill ends the process group", async () => {
+		const tty = new AcpTty("t1", "t", { command: "sh", args: ["-c", "printf 'hello\\033[?1049h\\033[Halt'; sleep 30 & cat"], env: { PATH: process.env.PATH ?? "", TERM: "xterm-256color" }, cwd: dir });
+		let first = "";
+		const f = await tty.attach({ output: (d) => { first += new TextDecoder().decode(d); }, exit() {} });
+		first = new TextDecoder().decode(f.snapshot) + first;
+		await until(() => first.includes("alt"), "output");
+		let late = "";
+		const a = await tty.attach({ output: (d) => { late += new TextDecoder().decode(d); }, exit() {} });
+		const snap = new TextDecoder().decode(a.snapshot);
+		expect(snap).toContain("\x1b[?1049h"); // still on the alternate screen
+		expect(snap).toContain("alt");
+		tty.write("ping\r");
+		await until(() => late.includes("ping"), "echo");
+		a.detach();
+		const pid = tty.info.pid;
+		await tty.kill();
+		expect(tty.alive).toBe(false);
+		// the background sleep of the same group is gone too
+		const left = Bun.spawnSync(["pgrep", "-g", String(pid)]).stdout.toString().trim();
+		expect(left).toBe("");
+	});
+
+	test("initial screen dimensions fall back for out-of-range or noninteger input", () => {
+		for (const n of [NaN, Infinity, -1, 0, 2.5, 100_000]) {
+			expect(ttyDimension(n, TTY_COLS, 120)).toBe(120);
+			expect(ttyDimension(n, TTY_ROWS, 32)).toBe(32);
+		}
+		expect(ttyDimension(80, TTY_COLS, 120)).toBe(80);
+	});
+});
+
+describe("agent CLI sessions run the CLI's own TUI", () => {
+	test("attaching starts the TUI with the session's model, its own conversation id and pipaya's MCP server and hooks", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const v = await attach(id);
+		expect(v.control[0]).toMatchObject({ type: "hello", terminal: { id, pty: true } });
+		await until(() => v.out.includes("FAKE TUI"), "the TUI's first screen");
+		const start = await until(() => log().split("\n").find((l) => l.startsWith("start ")), "start line");
+		const args = JSON.parse(start.split(" ")[2]!) as string[];
+		expect(args[args.indexOf("--session-id") + 1]).toMatch(/^[0-9a-f-]{36}$/);
+		const mcp = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"));
+		expect(Object.keys(mcp.mcpServers)).toContain("pipaya");
+		expect(args).not.toContain("--strict-mcp-config");
+		expect(start).toContain("lease=yes");
+		expect(start).toContain("claudecode="); // stripped: empty
+		expect(start.endsWith("claudecode=")).toBe(true);
+		const settings = JSON.parse(log().split("\n").find((l) => l.startsWith("settings "))!.slice(9));
+		expect(Object.keys(settings.hooks).sort()).toEqual(["Notification", "SessionEnd", "Stop", "StopFailure", "UserPromptSubmit"]);
+		// typing reaches the CLI
+		v.sock.send(JSON.stringify({ type: "input", data: "hi there\r" }));
+		await until(() => log().includes("hi there"), "typed input");
+		// a second viewer gets the screen and sees the same CLI (one process per session)
+		const w = await attach(id);
+		expect(w.out).toContain("FAKE TUI");
+		expect(log().split("\n").filter((l) => l.startsWith("start ")).length).toBe(1);
+		w.sock.close();
+		v.sock.close();
+		// the session counts as used: closing it as an "empty new chat" keeps it
+		expect((await api("PATCH", `/sessions/${id}?deleteIfEmpty=1`, { closed: true })).status).toBe(200);
+		expect((await api("GET", `/sessions/${id}`)).status).toBe(200);
+		await until(async () => !(await api("GET", `/sessions/${id}/tty/inbox`)).json.running, "the CLI to end on close");
+	});
+
+	test("after a restart of the CLI the same conversation is resumed by its id", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const v = await attach(id);
+		await until(() => v.out.includes("FAKE TUI"), "first screen");
+		const first = log().trim().split("\n").filter((l) => l.startsWith("start ")).at(-1)!;
+		const conv = JSON.parse(first.split(" ")[2]!)[JSON.parse(first.split(" ")[2]!).indexOf("--session-id") + 1];
+		const liveBridge = (app.sessions as any).ttys.live.get(id).bridge;
+		const postHook = (conversation: string) => fetch(`${liveBridge.url}/hook`, {
+			method: "POST", headers: { authorization: `Bearer ${liveBridge.bearer}`, "content-type": "application/json" },
+			body: JSON.stringify({ event: "Stop", conversation }),
+		});
+		expect((await postHook(conv)).status).toBe(204);
+		expect((await postHook("other-conversation")).status).toBe(204); // cannot rebind the server-assigned id
+		v.sock.send(JSON.stringify({ type: "input", data: "exit\r" }));
+		await until(() => v.control.some((c) => c.type === "exit"), "exit message");
+		expect(v.control.find((c) => c.type === "exit").code).toBe(7);
+		const again = await attach(id);
+		await until(() => again.out.includes("FAKE TUI"), "restarted screen");
+		const second = log().trim().split("\n").filter((l) => l.startsWith("start ")).at(-1)!;
+		const args = JSON.parse(second.split(" ")[2]!) as string[];
+		expect(args[args.indexOf("--resume") + 1]).toBe(conv);
+		expect(args).not.toContain("--continue");
+		again.sock.close();
+		await api("DELETE", `/sessions/${id}`);
+	});
+
+	test("an invalid client frame cannot write to the PTY", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "screen");
+			v.sock.send("null");
+			v.sock.send(JSON.stringify({ type: "input", data: "still-connected" }));
+			await until(() => log().includes("still-connected"), "valid input");
+			v.sock.send(new TextEncoder().encode("binary-input"));
+			await until(() => v.closed, "socket close");
+			expect(log()).not.toContain("binary-input");
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("deleting the session ends the CLI", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const v = await attach(id);
+		const pid = v.control[0].terminal.pid as number;
+		expect(() => process.kill(pid, 0)).not.toThrow();
+		expect((await api("DELETE", `/sessions/${id}`)).status).toBeLessThan(300);
+		await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "the CLI to end");
+	});
+
+	test("codex gets its model, effort, paste-burst switch and the pipaya server as -c overrides", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id as string;
+		const v = await attach(id);
+		await until(() => v.out.includes("FAKE TUI"), "codex screen");
+		const start = log().trim().split("\n").filter((l) => l.startsWith("start ")).at(-1)!;
+		const args = startArgs(start);
+		expect(args).toContain("disable_paste_burst=true");
+		expect(args.some((a) => a.startsWith("mcp_servers.pipaya.command="))).toBe(true);
+		expect(args.some((a) => a.startsWith("notify=["))).toBe(true);
+		expect(args).not.toContain("resume"); // no conversation known yet: a fresh one, never --last
+		v.sock.close();
+		await api("DELETE", `/sessions/${id}`);
+	});
+});
+
+describe("messages for a CLI session wait in its inbox", () => {
+	test("send and peer delivery never type into the screen; only dismissal is accepted", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const v = await attach(id);
+		await until(() => v.out.includes("FAKE TUI"), "screen");
+		const sent = await api("POST", `/sessions/${id}/messages`, { text: "do the thing\nline two" });
+		expect(sent.status).toBe(202);
+		expect(sent.json).toMatchObject({ accepted: "follow_up", deferred: true });
+		await Bun.sleep(150);
+		expect(log()).not.toContain("do the thing");
+		const inbox = (await api("GET", `/sessions/${id}/tty/inbox`)).json;
+		expect(inbox.items).toHaveLength(1);
+		expect(inbox.items[0]).toMatchObject({ text: "do the thing\nline two", from: "user" });
+		expect((await api("POST", `/sessions/${id}/tty/inbox/${inbox.items[0].id}`, { action: "paste" })).status).toBe(400);
+		expect(log()).not.toContain("do the thing");
+		expect((await api("GET", `/sessions/${id}/tty/inbox`)).json.items).toHaveLength(1);
+		expect((await api("POST", `/sessions/${id}/tty/inbox/${inbox.items[0].id}`, { action: "dismiss" })).json.ok).toBe(true);
+		// scheduled and goal runs are refused, compaction too
+		expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
+		// a peer message from a chat session lands in the inbox, marked as from a peer
+		const chat = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
+		const name = (await api("GET", `/sessions/${id}`)).json.name as string;
+		await api("POST", `/sessions/${chat}/messages`, { text: `!peer ${JSON.stringify({ action: "send", to: name, message: "from a peer" })}` });
+		await until(async () => (await api("GET", `/sessions/${id}/tty/inbox`)).json.items.length === 1, "peer message in the inbox");
+		const item = (await api("GET", `/sessions/${id}/tty/inbox`)).json.items[0];
+		expect(item.from).toBe("peer");
+		expect(item.text).toContain("from a peer");
+		expect(log()).not.toContain("from a peer");
+		expect((await api("POST", `/sessions/${id}/tty/inbox/${item.id}`, { action: "dismiss" })).json.ok).toBe(true);
+		v.sock.close();
+		await api("DELETE", `/sessions/${id}`);
+		await api("DELETE", `/sessions/${chat}`);
+	});
+
+	test("a paste before the terminal opens leaves the message in the inbox", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "keep this for later" });
+			const { items } = (await api("GET", `/sessions/${id}/tty/inbox`)).json;
+			expect(items).toHaveLength(1);
+			expect((await api("POST", `/sessions/${id}/tty/inbox/${items[0].id}`, { action: "paste" })).status).toBe(400);
+			expect((await api("GET", `/sessions/${id}/tty/inbox`)).json.items).toEqual(items);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("a handoff to a CLI puts the note in the new session's inbox", async () => {
+		const src = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
+		await api("POST", `/sessions/${src}/messages`, { text: "remember kiwi" });
+		await until(async () => !(await api("GET", `/sessions/${src}/status`)).json.running, "echo reply");
+		const made = await api("POST", `/sessions/${src}/handoff`, { provider: "acp-claude", model: "claude1" });
+		expect(made.status).toBe(201);
+		const items = (await api("GET", `/sessions/${made.json.id}/tty/inbox`)).json.items;
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({ from: "handoff" });
+		expect(items[0].text).toContain("remember kiwi");
+	});
+
+	test("the inbox and terminal socket refuse chat sessions", async () => {
+		const chat = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
+		expect((await api("GET", `/sessions/${chat}/tty/inbox`)).status).toBe(400);
+		const v = await attach(chat);
+		expect(v.control[0]).toMatchObject({ type: "exit", missing: true });
+	});
+});
+
+describe("status from the CLI's hooks", () => {
+	test("hooks posted with the session's lease turn into run and question events; a wrong token is refused", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const v = await attach(id);
+		await until(() => v.out.includes("FAKE TUI"), "screen");
+		const start = log().trim().split("\n").filter((l) => l.startsWith("start ")).at(-1)!;
+		const args = startArgs(start);
+		const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+		const command = settings.hooks.Stop[0].hooks[0].command as string;
+		const leasePath = command.split(" ").at(-1)!;
+		const events: string[] = [];
+		const off = app.bus.subscribe((e) => { if (["run_started", "run_finished", "question_requested", "question_resolved"].includes(e.type)) events.push(e.type); }, id);
+		// run the very hook command Claude would run, with its JSON on stdin
+		const hook = async (input: object) => {
+			const p = Bun.spawn(["sh", "-c", command], { stdin: new Blob([JSON.stringify(input)]), env: { ...process.env } });
+			expect(await p.exited).toBe(0);
+		};
+		try {
+			await hook({ hook_event_name: "UserPromptSubmit", session_id: "s-1", prompt: "fix the login bug" });
+			await until(async () => (await api("GET", `/sessions/${id}/status`)).json.running, "running");
+			expect((await api("GET", `/sessions/${id}`)).json.title).toBe("fix the login bug");
+			await hook({ hook_event_name: "Notification", notification_type: "idle_prompt" });
+			await until(() => events.includes("question_requested"), "waiting for input");
+			expect((await api("GET", "/activity")).json.sessions.find((s: any) => s.sessionId === id)).toMatchObject({ pendingQuestions: 1 });
+			await hook({ hook_event_name: "Stop", session_id: "s-1" });
+			await until(() => events.includes("run_finished"), "finished");
+			expect(events).toEqual(["run_started", "question_requested", "question_resolved", "run_finished"]);
+		} finally { off(); }
+		const { url } = JSON.parse(readFileSync(leasePath, "utf8"));
+		expect((await fetch(`${url}/hook`, { method: "POST", headers: { authorization: "Bearer nope", "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+		v.sock.close();
+		await api("DELETE", `/sessions/${id}`);
+		await until(() => !existsSync(leasePath), "the lease to go with the CLI");
+	});
+});
+
+describe("skills and instructions in each profile's folder", () => {
+	const skill = (root: string, name: string) => {
+		mkdirSync(join(root, name), { recursive: true });
+		writeFileSync(join(root, name, "SKILL.md"), `---\nname: ${name}\ndescription: x\n---\n`);
+		return { name, baseDir: join(root, name), scope: "global" as const };
+	};
+
+	test("links skills and AGENTS.md, is idempotent, never clobbers the person's files, and cleans up only its own", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-prov-"));
+		try {
+			const h = join(root, "home");
+			mkdirSync(join(h, ".agents"), { recursive: true });
+			writeFileSync(join(h, ".agents", "AGENTS.md"), "rules");
+			const cfg = join(root, "claude");
+			const a = skill(join(root, "skills"), "alpha");
+			const b = skill(join(root, "skills"), "beta");
+			// the person's own skill named beta: left alone
+			mkdirSync(join(cfg, "skills", "beta"), { recursive: true });
+			writeFileSync(join(cfg, "skills", "beta", "SKILL.md"), "mine");
+			const first = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [a, b, { name: "proj", baseDir: join(root, "skills", "alpha"), scope: "project" }] });
+			expect(readlinkSync(join(cfg, "skills", "alpha"))).toBe(a.baseDir);
+			expect(readlinkSync(join(cfg, "CLAUDE.md"))).toBe(join(h, ".agents", "AGENTS.md"));
+			expect(lstatSync(join(cfg, "skills", "beta")).isSymbolicLink()).toBe(false);
+			expect(readFileSync(join(cfg, "skills", "beta", "SKILL.md"), "utf8")).toBe("mine");
+			expect(first.kept).toContain(join(cfg, "skills", "beta"));
+			expect(existsSync(join(cfg, "skills", "proj"))).toBe(false); // project skills stay with the project
+			const again = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [a, b] });
+			expect(again.linked).toEqual([]);
+			// alpha switched off: its link goes; a link the person repointed is theirs now
+			rmSync(join(cfg, "CLAUDE.md"));
+			writeFileSync(join(cfg, "CLAUDE.md"), "my own memory");
+			const off = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [] });
+			expect(off.removed).toEqual([join(cfg, "skills", "alpha")]);
+			expect(readFileSync(join(cfg, "CLAUDE.md"), "utf8")).toBe("my own memory");
+			const manifest = JSON.parse(readFileSync(join(cfg, MANIFEST), "utf8"));
+			expect(manifest.links).toEqual([]);
+			// a symlink the person made where pipaya would link is theirs too
+			symlinkSync(b.baseDir, join(cfg, "skills", "gamma"));
+			const g = skill(join(root, "skills"), "gamma");
+			expect(provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [g] }).kept).toContain(join(cfg, "skills", "gamma"));
+			unprovisionProfile("claude", cfg);
+			expect(readlinkSync(join(cfg, "skills", "gamma"))).toBe(b.baseDir);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("codex skips skills it reads from ~/.agents/skills itself; agy gets GEMINI.md, its skills folder and a pipaya MCP entry", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-prov-"));
+		try {
+			const h = join(root, "home");
+			const own = skill(join(h, ".agents", "skills"), "native");
+			const other = skill(join(root, "builtin"), "shipped");
+			const codex = join(root, "codex");
+			provisionProfile({ agent: "codex", configDir: codex, home: h, skills: [own, other] });
+			expect(existsSync(join(codex, "skills", "native"))).toBe(false);
+			expect(readlinkSync(join(codex, "skills", "shipped"))).toBe(other.baseDir);
+			const agy = join(root, "agy");
+			const layout = agentLayout("agy", agy);
+			mkdirSync(join(agy, ".gemini", "config"), { recursive: true });
+			writeFileSync(layout.mcpConfig!, JSON.stringify({ mcpServers: { mine: { command: "x" } } }));
+			provisionProfile({ agent: "agy", configDir: agy, home: h, skills: [other], mcp: { command: "/bin/pipaya", args: ["--acp-bridge-proxy"] } });
+			expect(readlinkSync(join(layout.skillsDir, "shipped"))).toBe(other.baseDir);
+			const mcp = JSON.parse(readFileSync(layout.mcpConfig!, "utf8"));
+			expect(mcp.mcpServers).toEqual({ mine: { command: "x" }, pipaya: { command: "/bin/pipaya", args: ["--acp-bridge-proxy"] } });
+			// a `pipaya` server the person made is not replaced
+			const agy2 = join(root, "agy2");
+			mkdirSync(join(agy2, ".gemini", "config"), { recursive: true });
+			writeFileSync(agentLayout("agy", agy2).mcpConfig!, JSON.stringify({ mcpServers: { pipaya: { command: "theirs" } } }));
+			provisionProfile({ agent: "agy", configDir: agy2, home: h, skills: [], mcp: { command: "/bin/pipaya", args: [] } });
+			expect(JSON.parse(readFileSync(agentLayout("agy", agy2).mcpConfig!, "utf8")).mcpServers.pipaya.command).toBe("theirs");
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("leaves profile-local directory and config symlinks untouched", () => {
+		const cfg = join(dir, "symlink-profile");
+		const external = join(dir, "symlink-profile-external");
+		mkdirSync(join(cfg, ".gemini"), { recursive: true });
+		mkdirSync(external);
+		const target = join(external, "mcp_config.json");
+		writeFileSync(target, '{"mcpServers":{}}');
+		const link = join(cfg, ".gemini", "config");
+		symlinkSync(external, link, "dir");
+		const input = { agent: "agy" as const, configDir: cfg, home, skills: [], mcp: { command: "test", args: [] } };
+		expect(provisionProfile(input).kept).toContain(`${join(link, "mcp_config.json")}#pipaya`);
+		unprovisionProfile("agy", cfg);
+		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
+		unlinkSync(link);
+		mkdirSync(link);
+		const leaf = join(link, "mcp_config.json");
+		symlinkSync(target, leaf);
+		expect(provisionProfile(input).kept).toContain(`${leaf}#pipaya`);
+		unprovisionProfile("agy", cfg);
+		expect(readlinkSync(leaf)).toBe(target);
+		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
+	});
+
+	test("starting a CLI session links the person's skills into its profile", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const v = await attach(id);
+		await until(() => v.out.includes("FAKE TUI"), "screen");
+		const cfg = join(dir, "acp-profiles", "claude1");
+		expect(readlinkSync(join(cfg, "skills", "demo"))).toBe(join(home, ".agents", "skills", "demo"));
+		expect(readlinkSync(join(cfg, "CLAUDE.md"))).toBe(join(home, ".agents", "AGENTS.md"));
+		v.sock.close();
+		await api("DELETE", `/sessions/${id}`);
+	});
+});
+
+describe("agent CLIs as subagents", () => {
+	test("delegate rejects CLI models that cannot enforce role restrictions", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: `!delegate ${JSON.stringify({ role: "cli", task: "say hello" })}` });
+		await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "delegate to finish", 15000);
+		const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages.map((m: any) => m.message);
+		const result = msgs.findLast((m: any) => m.role === "toolResult" && m.toolName === "delegate");
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain("not available for headless delegation");
+	});
+});
+
+
+describe("Antigravity conversation resume", () => {
+	const first = "417cd277-5dda-4a54-8aa1-b61d36278130";
+	const second = "1fb7b4c3-eebc-4aa8-9bac-6fc671f66489";
+	const child = "b1b0eff9-e815-475a-a2a0-01d67b547c2d";
+
+	test("only relays identity fields for supported hooks with root metadata", () => {
+		expect(agyReport({ hookEventName: "Stop", conversationId: first })).toBeUndefined();
+		expect(agyReport({ hookEventName: "Stop", conversationId: child, rootConversationId: first })).toBeUndefined();
+		expect(agyReport({ hookEventName: "Stop", conversationId: child, rootConversationId: child, parentConversationId: first })).toBeUndefined();
+		expect(agyReport({ hookEventName: "PreToolUse", conversationId: first, rootConversationId: first })).toBeUndefined();
+		const payload = { hook_event_name: "PreInvocation", conversation_id: first, root_conversation_id: first, lastUserInput: "do not relay", transcriptPath: "do not read" };
+		expect(JSON.parse(JSON.stringify(agyReport(payload)))).toEqual({ event: "agy:PreInvocation", conversation: first, rootConversation: first });
+	});
+
+	test("keeps user agy hooks, upgrades its own entry, and leaves user edits alone on cleanup", () => {
+		const cfgDir = join(dir, "agy-hooks-config");
+		const file = join(cfgDir, ".gemini", "config", "hooks.json");
+		const user = { myHook: { enabled: false } };
+		mkdirSync(join(cfgDir, ".gemini", "config"), { recursive: true });
+		writeFileSync(file, JSON.stringify(user));
+		const inputs = { agent: "agy" as const, configDir: cfgDir, home, skills: [] };
+		const get = () => JSON.parse(readFileSync(file, "utf8"));
+		provisionProfile({ ...inputs, agyHook: "one" });
+		const bundle = "pipaya-conversation-resume";
+		expect(get()[bundle].SessionStart[0].command).toBe("one SessionStart");
+		provisionProfile({ ...inputs, agyHook: "two" });
+		expect(get()[bundle].Stop[0].command).toBe("two Stop");
+		expect(get().myHook).toEqual(user.myHook);
+		unprovisionProfile("agy", cfgDir);
+		expect(get()).toEqual(user);
+		const edited = { ...user, [bundle]: { enabled: false } };
+		writeFileSync(file, JSON.stringify(edited));
+		expect(provisionProfile({ ...inputs, agyHook: "one" }).kept).toContain(`${file}#${bundle}`);
+		unprovisionProfile("agy", cfgDir);
+		expect(get()).toEqual(edited);
+	});
+
+	test("resumes the exact root after CLI exit and server restart, without mixing two sessions in one profile and cwd", async () => {
+		const create = async () => (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id as string;
+		const [a, b] = await Promise.all([create(), create()]);
+		const open = async (id: string, args: string[]) => {
+			const v = await attach(id);
+			await until(() => v.out.includes(`FAKE TUI ${JSON.stringify(args)}`), "agy argv");
+			return v;
+		};
+		const emit = async (v: Awaited<ReturnType<typeof attach>>, conversationId: string, rootConversationId?: string, parentConversationId?: string) => {
+			const report = JSON.stringify({ hookEventName: "PreInvocation", conversationId, rootConversationId, parentConversationId });
+			const sequence = (v.out.match(/hook done/g) ?? []).length;
+			v.sock.send(JSON.stringify({ type: "input", data: `hook ${Buffer.from(report).toString("base64")}\r` }));
+			await until(() => (v.out.match(/hook done/g) ?? []).length > sequence, "native hook command finished");
+		};
+		const exit = async (v: Awaited<ReturnType<typeof attach>>) => {
+			v.sock.send(JSON.stringify({ type: "input", data: "exit\r" }));
+			await until(() => v.control.some((c) => c.type === "exit"), "agy process exit");
+			v.sock.close();
+		};
+		const av = await open(a, []);
+		const bv = await open(b, []);
+		await emit(av, child, first);
+		await emit(av, child); // unknown root
+		await emit(av, child, child, second); // explicit parent, even if self-declared root
+		await emit(av, first, first);
+		await emit(bv, first, first); // a owns it already
+		await emit(bv, second, second);
+		await emit(av, child, child); // a cannot rebind
+		await exit(av);
+		const av2 = await open(a, ["--conversation", first]);
+		av2.sock.close();
+		bv.sock.close();
+		await app.close();
+		await startApp();
+		const av3 = await open(a, ["--conversation", first]);
+		const bv2 = await open(b, ["--conversation", second]);
+		av3.sock.close();
+		bv2.sock.close();
+		expect((await api("DELETE", `/sessions/${a}`)).status).toBe(204);
+		expect((await api("DELETE", `/sessions/${b}`)).status).toBe(204);
+	}, 25_000);
+});

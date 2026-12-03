@@ -22,10 +22,11 @@ export interface PromptModel {
  * entry); nothing is invented: an entry exists only where the code that sends it was read.
  */
 export function systemPromptEntries(
-	_model: PromptModel | null, // kept for callers: no entry depends on the model since subscription logins were dropped
+	model: PromptModel | null,
 	opts: {
 		hasExtensions: boolean;
 		extensionHooks: string[];
+		anthropicOAuth?: boolean;
 		systemModelPrompts?: SystemModelPrompts;
 		systemModelTasks?: SystemModelTasks;
 		systemModelActive?: boolean;
@@ -33,6 +34,8 @@ export function systemPromptEntries(
 		compactionPrompt?: CompactionPrompt;
 	},
 ): SystemPromptEntry[] {
+	const anthropic = model?.api === "anthropic-messages";
+	const codex = model?.api === "openai-codex-responses";
 	const summarySystem = compactionSummarySystemPrompt(opts.compactionPrompt);
 	const tasks = opts.systemModelTasks;
 	const describeWant = tasks
@@ -58,6 +61,24 @@ export function systemPromptEntries(
 	const groupNameSystem = groupNameSystemPrompt(opts.systemModelPrompts);
 	const followUpSystem = followUpSystemPrompt(opts.systemModelPrompts);
 	return [
+		{
+			id: "sdk-claude-code",
+			delivery: "request" as const,
+			kind: "sdk" as const,
+			title: "Claude Code identity",
+			when: "pi SDK, Anthropic Messages API: put first in the system prompt, only when the login is an Anthropic subscription token (OAuth, `sk-ant-oat…`); the session prompt follows it as a second block",
+			text: "You are Claude Code, Anthropic's official CLI for Claude.",
+			active: anthropic && opts.anthropicOAuth !== false,
+		},
+		{
+			id: "sdk-codex-default",
+			delivery: "request" as const,
+			kind: "sdk" as const,
+			title: "Codex fallback instructions",
+			when: "pi SDK, OpenAI Codex Responses API: used as `instructions` only when the session prompt is empty",
+			text: "You are a helpful assistant.",
+			active: codex,
+		},
 		{
 			id: "sdk-tool-changes",
 			delivery: "event" as const,

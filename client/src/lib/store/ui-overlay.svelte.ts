@@ -111,6 +111,8 @@ export class UiOverlayState {
   settingsServer = $state<string | "new" | null>(null);
   settingsDirect = false;
   settingsFocus = $state<SettingsFocus | null>(null);
+  /** Counts `openSettings` calls, so an open settings window follows a second request for the same place. */
+  settingsSeq = $state(0);
 
   skillsDialog = $state<{ cwd: string; sessionId: string | null; skill?: string } | null>(null);
   mcpDialog = $state(false);
@@ -195,6 +197,7 @@ export class UiOverlayState {
     this.settingsDirect = tab !== undefined;
     this.settingsTab = tab ?? "general";
     this.settingsServer = server;
+    this.settingsSeq++;
     this.settingsOpen = true;
   }
 
