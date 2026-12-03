@@ -102,7 +102,7 @@ const TAG_PATTERN = /^[A-Za-z0-9._-]+$/;
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
 /** How much of the release branch's history is fetched to find the release commit on it, before fetching all of it. */
 const ANCESTRY_DEPTHS = [64, 512];
-const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-canary\.(?:0|[1-9]\d*))?$/;
 
 import { compareVersions } from "./shared/version.ts";
 export { compareVersions };
@@ -342,7 +342,8 @@ export class SelfUpdater {
 		if (!read.ok) return none("fetch_failed", { ref, current, latest });
 		const latestVersion = read.version;
 		const cmp = compareVersions(latestVersion, this.runningVersion);
-		const available = cmp !== null && cmp > 0;
+		// CI stamps canary versions only in build artifacts; two tagged source commits may have the same version.
+		const available = cmp !== null && (cmp > 0 || (cmp === 0 && tag === "canary"));
 		this.cached = { managed: true, ref, current, latest, currentVersion: this.runningVersion, latestVersion, available, checkedAt };
 		return this.withLive(this.cached);
 	}

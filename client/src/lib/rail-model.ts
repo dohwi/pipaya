@@ -1,6 +1,7 @@
 import { URGENCY, type Activity } from "./activity";
 import { dirPaneCount, tabPanes, type DirBlock } from "./nav";
-import { branchLabel, isMainCheckout, isManualRoot, type RepoMap } from "./projects";
+import { branchLabel, gitDisplayRoot, isManualRoot, projectHomeDir, type RepoMap } from "./projects";
+export { gitDisplayRoot, projectHomeDir };
 import { leafName, shortName, unreachable, type ServerState } from "./sidebar-model";
 
 /** The collapsed rail's pure decisions (labels, initials, activity, active states), kept out of Rail.svelte so they can be tested. */
@@ -35,13 +36,6 @@ export function memberLabel(path: string, home: string | undefined, o: { git: bo
 	return label(leafName(path, home));
 }
 
-/** A symlinked main checkout keeps the path the user sees (its first folder) rather than the canonical root. */
-export function gitDisplayRoot(root: string, dirs: readonly DirBlock[], repos: RepoMap): string {
-	const first = dirs[0];
-	const info = first ? repos[first.path] : null;
-	return first && info?.main && first.path === info.top ? first.path : root;
-}
-
 /** A project's label: a git one by its (custom or short) repository name and folder initial, a manual one by its own name. */
 export function projectLabel(o: { root: string; dirs: readonly DirBlock[]; repos: RepoMap; home: string | undefined; customName?: string; manualName?: string }): RailLabel {
 	if (isManualRoot(o.root)) {
@@ -51,21 +45,6 @@ export function projectLabel(o: { root: string; dirs: readonly DirBlock[]; repos
 	const shown = gitDisplayRoot(o.root, o.dirs, o.repos);
 	const custom = o.customName?.trim();
 	return custom ? label(custom) : label(shortName(shown, o.home), leafName(shown, o.home));
-}
-
-/**
- * Where a project's "new chat / terminal" starts, as in the sidebar: a hand-made project's first explicit folder; a git
- * one's visible main checkout, else (bare repository) the first folder's working tree, else the repository root.
- */
-export function projectHomeDir(o: { root: string; dirs: readonly DirBlock[]; repos: RepoMap; manualDirs: readonly string[]; serverRoot?: string }): string {
-	const { root, dirs, repos } = o;
-	if (isManualRoot(root)) return dirs.find((d) => o.manualDirs.includes(d.path))?.path ?? o.manualDirs[0] ?? dirs[0]?.path ?? o.serverRoot ?? ".";
-	const display = gitDisplayRoot(root, dirs, repos);
-	const main = dirs.find((d) => isMainCheckout(d.path, root, repos))?.path;
-	if (main) return main;
-	const hasMeta = dirs.some((d) => repos[d.path]?.bare !== undefined || repos[d.path]?.main !== undefined);
-	const bare = dirs.some((d) => repos[d.path]?.bare) || (!hasMeta && (display.endsWith(".git") || display.endsWith("/.bare")));
-	return bare && dirs[0] ? (repos[dirs[0].path]?.top ?? dirs[0].path) : display;
 }
 
 type States = Readonly<Record<string, Activity>>;
@@ -101,6 +80,9 @@ export function projectShown(v: RailView, serverId: string, root: string, dirs: 
 
 /** One of the project's folders is the open one. */
 export const projectCur = (v: RailView, dirs: readonly DirBlock[]): boolean => !v.graphOpen && v.current && dirs.some((d) => d.path === v.activeDirPath);
+
+/** In the collapsed rail, only the currently focused project expands to show its folders; every other project stays folded. */
+export const projectExpandedInRail = (v: RailView, dirs: readonly DirBlock[]): boolean => projectCur(v, dirs);
 
 /** A standalone folder is the open one. */
 export const dirActive = (v: RailView, path: string): boolean => !v.graphOpen && v.current && v.activeDirPath === path;

@@ -106,7 +106,6 @@
 		const p = providerInfo;
 		if (!p) return null;
 		if (!p.configured) return t("연결 안 됨");
-		if (p.storedCredential === "oauth") return "OAuth";
 		if (p.storedCredential) return t("API 키");
 		return t("연결됨");
 	});
@@ -121,7 +120,7 @@
 		const pi = sLink.providers.find((p) => p.id === pid);
 		if (!pi) return STATE_TEXT[st]();
 		if (!pi.configured) return t("연결 안 됨");
-		return pi.storedCredential === "oauth" ? (pi.accountEmail ?? "OAuth") : pi.storedCredential ? t("API 키") : t("연결됨");
+		return pi.storedCredential ? t("API 키") : t("연결됨");
 	};
 
 	const modelInfo = $derived.by(() => {
@@ -315,7 +314,6 @@
 					{/if}
 					<!-- a connection the owner added says it with its key line above -->
 					{#if signIn && !custom}<dt>{t("인증")}</dt><dd class:bad={!providerInfo?.configured}>{signIn}</dd>{/if}
-					{#if providerInfo?.accountEmail}<dt>{t("계정")}</dt><dd><span class="mono">{providerInfo.accountEmail}</span></dd>{/if}
 					{#if link?.loaded}<dt>{t("모델")}</dt><dd>{t("모델 {n}개", { n: providerModels.length })}<span class="faint">{" · "}{t("대화에서 쓰는 모델 {n}개", { n: card.children.length })}</span></dd>{/if}
 					<dt>{t("대화")}</dt>
 					<dd>{t("대화 {n}개", { n: card.count })}</dd>

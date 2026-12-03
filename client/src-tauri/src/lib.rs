@@ -61,6 +61,9 @@ mod local_server {
     use std::time::{Duration, Instant};
     use tauri::Manager;
 
+    /// Bundle identifier of canary builds (`client/scripts/release-config.ts`).
+    const CANARY_ID: &str = "work.pipaya.app.canary";
+
     /// Locks even after a panic elsewhere poisoned the mutex: what it guards (a child handle, an address) is still valid,
     /// and stopping the server on exit must not fail because of an earlier panic.
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -86,7 +89,7 @@ mod local_server {
     pub struct Bind {
         /// Empty means loopback only.
         host: String,
-        /// 0 means "8788 if free, else any".
+        /// 0 means "the channel's default port (8788, canary 8789) if free, else any".
         port: u16,
     }
 
@@ -140,7 +143,12 @@ mod local_server {
         }
     }
 
-    fn pick_port(host: &str, saved: &Bind) -> Result<u16, String> {
+    /// Canary installs next to stable: its own default port keeps both saved addresses stable.
+    fn default_port(app: &tauri::AppHandle) -> u16 {
+        if app.config().identifier == CANARY_ID { 8789 } else { 8788 }
+    }
+
+    fn pick_port(host: &str, saved: &Bind, default: u16) -> Result<u16, String> {
         // An explicit port (setting, else `PIPAYA_APP_PORT`) is tried first; otherwise prefer a
         // stable port so the saved address keeps working across launches. Every accepted host must
         // actually be bindable on a local interface of this machine (never a remote IP).
@@ -149,7 +157,7 @@ mod local_server {
             .or_else(|| std::env::var("PIPAYA_APP_PORT").ok().and_then(|p| p.trim().parse::<u16>().ok()));
         let mut candidates = Vec::new();
         candidates.extend(forced);
-        candidates.extend([8788u16, 0]);
+        candidates.extend([default, 0]);
         for p in candidates {
             if let Ok(l) = TcpListener::bind((host, p)) {
                 if let Ok(a) = l.local_addr() {
@@ -173,7 +181,13 @@ mod local_server {
             return Ok(i);
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let name = if cfg!(windows) { "pipaya-server.exe" } else { "pipaya-server" };
+        let name = if cfg!(windows) && app.config().identifier == CANARY_ID {
+            "pipaya-canary-server.exe"
+        } else if cfg!(windows) {
+            "pipaya-server.exe"
+        } else {
+            "pipaya-server"
+        };
         let bin = exe.parent().ok_or("no exe dir")?.join(name);
         if !bin.exists() {
             return Err(format!("bundled server not found: {}", bin.display()));
@@ -189,7 +203,7 @@ mod local_server {
         let saved = read_bind(app);
         let host = bind_host(&saved);
         let reach = connect_host(&host);
-        let port = pick_port(&host, &saved)?;
+        let port = pick_port(&host, &saved, default_port(app))?;
         let mut cmd = Command::new(&bin);
         cmd.env("PIPAYA_HOST", &host)
             .env("PIPAYA_PORT", port.to_string())

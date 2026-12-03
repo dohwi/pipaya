@@ -20,9 +20,9 @@ import { ServerLink, type NetState as LinkNet } from "./server-link.svelte";
 import { applyLinkEvent, applyLiveEvent } from "./server-link-model";
 import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
-import { sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
+import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, projectBlocks, projectKey, type SidebarBlock } from "./projects";
-import { dirKey } from "./sidebar-model";
+import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
@@ -55,7 +55,7 @@ import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
-import { UiOverlayState, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
+import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
@@ -209,6 +209,9 @@ class AppStore {
   /** Open the directory picker */
   get dirPicker(): boolean { return this.ui.dirPicker; }
   set dirPicker(v: boolean) { this.ui.dirPicker = v; }
+  /** Custom directory picker modal target */
+  get customDirPicker(): DirPickerSpec | null { return this.ui.customDirPicker; }
+  set customDirPicker(v: DirPickerSpec | null) { this.ui.customDirPicker = v; }
   /** Images open in the full-screen viewer (null = closed) */
   get viewer(): ViewerState | null { return this.ui.viewer; }
   set viewer(v: ViewerState | null) { this.ui.viewer = v; }
@@ -722,6 +725,8 @@ class AppStore {
   /** The session the scheduled-tasks page opens a new-task form for (set by a conversation's menu, taken by the page). */
   get scheduleFor(): string | null { return this.ui.scheduleFor; }
   set scheduleFor(v: string | null) { this.ui.scheduleFor = v; }
+  get scheduleCreate(): string | null { return this.ui.scheduleCreate; }
+  set scheduleCreate(v: string | null) { this.ui.scheduleCreate = v; }
   /** The task the scheduled-tasks page opens in its edit form (set by a row above the input, taken by the page). */
   get scheduleEdit(): string | null { return this.ui.scheduleEdit; }
   set scheduleEdit(v: string | null) { this.ui.scheduleEdit = v; }
@@ -774,6 +779,11 @@ class AppStore {
   /** Opens the scheduled-tasks page with a new-task form for this conversation. */
   openScheduleFor(sessionId: string) {
     this.ui.openScheduleFor(sessionId);
+  }
+  openScheduleNew(serverId?: string | null) {
+    const target = serverId ?? this.serverId;
+    if (!target) return;
+    this.ui.openScheduleNew(target, target !== this.serverId);
   }
   /** Opens the scheduled-tasks page with this task in the edit form. */
   openScheduleEdit(id: string) {
@@ -2029,15 +2039,43 @@ class AppStore {
     return out;
   });
 
+  /** What the sidebar's fold-all buttons act on: each server's reachability and blocks (including the scheduled section). */
+  sidebarFoldServers(): SidebarFoldServer[] {
+    return this.servers.map((s) => {
+      const link = this.links[s.id];
+      const base = this.blocksByServer[s.id] ?? [];
+      const sched = this.scheduledDirByServer[s.id];
+      return {
+        serverId: s.id,
+        reachable: !!link && !unreachable(connectionState(link.net)),
+        blocks: sched ? [...base, { kind: "dir" as const, dir: sched }] : base,
+      };
+    });
+  }
+
+  sidebarFoldSummary() {
+    return sidebarFoldSummary(this.sidebarFoldServers(), this.sidebar);
+  }
+
+  collapseAllSidebar(): boolean {
+    return this.sidebar.collapseAll(collectSidebarFoldTargets(this.sidebarFoldServers()));
+  }
+
+  expandAllSidebar(): boolean {
+    return this.sidebar.expandAll(collectSidebarFoldTargets(this.sidebarFoldServers()));
+  }
+
   /**
    * Rows per top-level entry of a server's list as drawn now (its header, then the rows open under it), so a cold start's
    * skeleton has the height the list will have. Folders start folded, so most entries are a single row.
    */
   private sidebarShape(serverId: string): number[] {
     const rows = (d: DirBlock, inProject: boolean) => 1 + (this.sidebar.isDirFolded(dirKey(serverId, d.path), inProject) ? 0 : d.tabs.length);
-    return (this.blocksByServer[serverId] ?? []).map((b) =>
+    const base = (this.blocksByServer[serverId] ?? []).map((b) =>
       b.kind === "dir" ? rows(b.dir, false) : 1 + (this.sidebar.folded.includes(projectKey(serverId, b.root)) ? 0 : b.dirs.reduce((k, d) => k + rows(d, true), 0)),
     );
+    const sched = this.scheduledDirByServer[serverId];
+    return sched ? [...base, rows(sched, false)] : base;
   }
 
   /** Folder `path` of a server lists no tabs under its row: folded by hand, or never opened (outside a project they start folded). */
@@ -2053,13 +2091,40 @@ class AppStore {
     return out;
   });
 
+  /** Dedicated scheduled-task sessions per server, kept outside regular working-directory folders (null when none). */
+  scheduledDirByServer: Record<string, DirBlock | null> = $derived.by(() => {
+    const out: Record<string, DirBlock | null> = {};
+    for (const server of this.servers) {
+      const link = this.links[server.id];
+      const d = link?.data;
+      if (!d) continue;
+      const id = server.id;
+      out[id] = scheduledDir(d.sessions, {
+        tabOrder: this.sidebar.tabOrder[id],
+        pinnedTabs: this.sidebar.pinnedTabs[id],
+      });
+    }
+    return out;
+  });
+
+  /** The open server's dedicated scheduled-sessions block, if any. */
+  get scheduledDir(): DirBlock | null {
+    return (this.serverId && this.scheduledDirByServer[this.serverId]) || null;
+  }
+
   /** The open server's working directories and their tabs, in sidebar order. */
   get dirs(): DirBlock[] {
     return (this.serverId && this.dirsByServer[this.serverId]) || NO_DIRS;
   }
 
-  /** The tab the focused pane is in, and its directory. */
-  activeTab: { dir: DirBlock; tab: Tab } | null = $derived.by(() => tabOf(this.dirs, this.activeId));
+  /** Regular working directories plus the dedicated scheduled-sessions block (if any), for tab lookup and ordering. */
+  get allDirs(): DirBlock[] {
+    const s = this.scheduledDir;
+    return s ? [...this.dirs, s] : this.dirs;
+  }
+
+  /** The tab the focused pane is in, and its directory (regular folder or dedicated scheduled block). */
+  activeTab: { dir: DirBlock; tab: Tab } | null = $derived.by(() => tabOf(this.allDirs, this.activeId));
 
   /** The folder whose tabs the strip shows: the open tab's, else the folder a new chat would start in. */
   get tabDir(): DirBlock | null {
@@ -2121,6 +2186,7 @@ class AppStore {
     const own = this.projectDirs(serverId, root);
     const first = own?.find((d) => d.tabs.length);
     if (!own || !first) return;
+    if (this.graphOpen) this.graphOpen = false;
     this.tabProject = { serverId, root };
     if (serverId === this.serverId && this.activeTab && own.some((d) => d.path === this.activeTab!.dir.path)) return;
     this.showDir(serverId, first.path);
@@ -2138,8 +2204,9 @@ class AppStore {
    */
   showDir(serverId: string, path: string) {
     const ov = serverId === this.serverId ? null : this.links[serverId]?.data;
-    const dirs = ov ? (this.dirsByServer[serverId] ?? []) : this.dirs;
-    const dir = dirs.find((d) => d.path === path);
+    const dir = isScheduledDir(path)
+      ? (this.scheduledDirByServer[serverId] ?? null)
+      : (ov ? (this.dirsByServer[serverId] ?? []) : this.dirs).find((d) => d.path === path);
     if (!dir) return;
     const last = dir.tabs.find((x) => x.id === this.lastTabIn[`${serverId}\u0000${path}`]);
     const tab = last ?? dir.tabs[0];
@@ -2694,7 +2761,7 @@ class AppStore {
     write(this.activeKey, id);
     const g = this.groupOf(id);
     if (g) this.lastPane[g.id] = id;
-    const at = this.serverId ? tabOf(this.dirs, id) : null;
+    const at = this.serverId ? tabOf(this.allDirs, id) : null;
     if (at && this.serverId) this.lastTabIn[`${this.serverId}\u0000${at.dir.path}`] = at.tab.id;
     // a tab outside the project shown in the strip: back to one folder's tabs
     const p = this.tabProject;
@@ -3263,6 +3330,64 @@ class AppStore {
     }
   }
 
+  /** Servers confirmed not to support `Session.scheduled` (older servers that omit the field or refuse it with 400). */
+  private scheduledUnsupported = $state<Record<string, boolean>>({});
+
+  /** Whether server `serverId` supports dedicated scheduled sessions (optimistic until proven unsupported). */
+  scheduledSupported(serverId: string | null | undefined): boolean {
+    if (!serverId || !this.schedules.supported(serverId) || this.scheduledUnsupported[serverId]) return false;
+    const sessions = this.links[serverId]?.data.sessions;
+    if (sessions && sessions.length > 0 && sessions.every((s) => typeof s.scheduled !== "boolean")) return false;
+    return true;
+  }
+
+  /** Record that a server does not support `Session.scheduled` so UI entry points stay hidden for it. */
+  markScheduledUnsupported(serverId: string) {
+    this.scheduledUnsupported = { ...this.scheduledUnsupported, [serverId]: true };
+  }
+
+  /**
+   * Move a conversation between its regular working-directory folder and the dedicated scheduled-sessions section.
+   * Keeps the session active (closed=false) so scheduled tasks keep firing while staying out of workspace folders.
+   */
+  async setSessionScheduled(id: string, scheduled: boolean, undo = true, serverId?: string | null): Promise<boolean> {
+    const link = this.linkOf(serverId);
+    const s = link?.sessionById.get(id);
+    if (!link || !s) return false;
+    const sid = link.id;
+    if (Boolean(s.scheduled) === scheduled) return true;
+    try {
+      const updated = await link.api.patchSession(id, { scheduled });
+      if (this.links[sid] !== link) return false;
+      if (typeof updated.scheduled !== "boolean") {
+        this.markScheduledUnsupported(sid);
+        this.toast(t("서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다"), "info");
+        return false;
+      }
+      const i = link.data.sessions.findIndex((x) => x.id === id);
+      if (i >= 0) link.data.sessions[i] = updated;
+      if (sid === this.serverId && id === this.activeId) this.tabProject = null;
+      this.toast(
+        scheduled
+          ? t("‘{title}’ 대화를 예약 목록으로 옮겼습니다", { title: sessionTitle(s.title) })
+          : t("‘{title}’ 대화를 작업 폴더로 옮겼습니다", { title: sessionTitle(s.title) }),
+        "ok",
+        null,
+        undo ? { label: t("되돌리기"), run: () => void this.setSessionScheduled(id, !scheduled, false, sid) } : undefined,
+      );
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 400) {
+        this.markScheduledUnsupported(sid);
+        this.toast(t("서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다"), "info");
+        return false;
+      }
+      this.probeIfNetwork(link, e);
+      this.fail(e, t("대화 위치를 바꾸지 못했습니다"), this.serverId === sid ? id : null);
+      return false;
+    }
+  }
+
   async rename(id: string, title: string, serverId?: string | null) {
     title = title.trim();
     const link = this.linkOf(serverId);
@@ -3414,6 +3539,7 @@ class AppStore {
    */
   async dropSession(id: string, target: string, zone: Zone, focus = true): Promise<void> {
     if (!this.api || id === target) return;
+    if (this.session(id)?.scheduled || this.session(target)?.scheduled) return;
     const g = this.groupOf(target);
     if (g) {
       if (!this.guardGroupLimit(g, id)) return;
@@ -3434,6 +3560,10 @@ class AppStore {
     const api = this.api;
     const from = this.session(target) ?? this.terminal(target);
     if (!api || !from) return null;
+    if ("scheduled" in from && from.scheduled) {
+      this.toast(t("예약 전용 대화는 분할 그룹으로 묶을 수 없습니다"), "info");
+      return null;
+    }
     const g = this.groupOf(target);
     if (!this.guardGroupLimit(g)) return null;
     const base = this.session(target);
@@ -3512,6 +3642,7 @@ class AppStore {
    */
   async groupWith(id: string, other: string): Promise<void> {
     if (!this.api || id === other) return;
+    if (this.session(id)?.scheduled || this.session(other)?.scheduled) return;
     const g = this.groupOf(other);
     if (g) {
       if (layoutHas(g.layout, id)) return;
@@ -3659,6 +3790,7 @@ class AppStore {
   async addToGroup(id: string, groupId: string): Promise<void> {
     const link = this.link;
     if (!link) return;
+    if (link.sessionById.get(id)?.scheduled) return;
     const sid = link.id;
     const g = link.data.groups.find((x) => x.id === groupId);
     if (!g || layoutHas(g.layout, id)) return;

@@ -1,6 +1,9 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { asWorkdir, connectionState, dirKey, edgeOf, groupKey, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, parentPath, rowMenuEntries, shortName, targetId, unreachable, type RowActions, type ServerState } from "../src/lib/sidebar-model";
+import { collectSidebarFoldTargets, sidebarFoldSummary, type SidebarFoldServer } from "../src/lib/sidebar-model";
+import { projectKey, type SidebarBlock } from "../src/lib/projects";
+import type { DirBlock } from "../src/lib/nav";
+import { asWorkdir, connectionState, dirKey, edgeOf, groupKey, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, parentPath, projectMenuEntries, rowMenuEntries, shortName, targetId, unreachable, type RowActions, type ServerState } from "../src/lib/sidebar-model";
 
 beforeEach(() => setLang("ko"));
 afterAll(() => setLang("en"));
@@ -261,5 +264,87 @@ describe("background server row menu", () => {
 		expect(entries.map((e) => e.icon)).toEqual(["pencil", "pin", "fork", "x"]);
 		entries.forEach((e) => e.run());
 		expect(calls).toEqual(["rename:s1", "pin:s1", "move:s1", "close:s1"]);
+	});
+});
+
+describe("manual project workdir menu entries", () => {
+	const base = { chat: () => {}, terminal: () => {}, toggle: () => {} };
+	test("headMenuEntries includes setProjectWorkdir only when supplied", () => {
+		expect(headMenuEntries(undefined, false, base).some((e) => e.icon === "folder")).toBe(false);
+		let ran = false;
+		const entries = headMenuEntries(undefined, false, { ...base, setProjectWorkdir: () => { ran = true; } });
+		const entry = entries.find((e) => e.icon === "folder")!;
+		expect(entry).toBeTruthy();
+		entry.run();
+		expect(ran).toBe(true);
+	});
+	test("projectMenuEntries includes setWorkdir with workdirHint tooltip when supplied", () => {
+		expect(projectMenuEntries(undefined, false, base).some((e) => e.icon === "folder")).toBe(false);
+		let ran = false;
+		const entries = projectMenuEntries(undefined, false, { ...base, setWorkdir: () => { ran = true; }, workdirHint: "~/work/b" });
+		const entry = entries.find((e) => e.icon === "folder")!;
+		expect(entry).toBeTruthy();
+		expect(entry.title).toContain("~/work/b");
+		entry.run();
+		expect(ran).toBe(true);
+	});
+});
+
+describe("project context menu", () => {
+	test("includes fold/unfold when toggle is supplied and omits it in the collapsed rail", () => {
+		const calls: string[] = [];
+		const base = { chat: () => calls.push("chat"), terminal: () => calls.push("term") };
+		const full = projectMenuEntries(undefined, false, { ...base, toggle: () => calls.push("toggle") });
+		expect(full.map((e) => e.icon)).toEqual(["chat", "terminal", "chevron-right"]);
+		const rail = projectMenuEntries(undefined, false, base);
+		expect(rail.map((e) => e.icon)).toEqual(["chat", "terminal"]);
+	});
+});
+
+describe("sidebar fold all", () => {
+	const sess = (id: string) => ({ kind: "session", id, session: { id } }) as never;
+	const grpTab = (id: string) => ({ kind: "group", id, group: { id }, members: [] }) as never;
+	const dir = (path: string, tabs: unknown[] = [sess("x")]): DirBlock => ({ path, tabs: tabs as never });
+	const srv = (serverId: string, blocks: SidebarBlock[], reachable = true): SidebarFoldServer => ({ serverId, reachable, blocks });
+	const none = { folded: [], openDirs: [] };
+
+	test("collects every foldable node of reachable servers and skips empty folders and unreachable servers", () => {
+		const t = collectSidebarFoldTargets([
+			srv("a", [
+				{ kind: "dir", dir: dir("/one", [sess("1"), grpTab("g1")]) },
+				{ kind: "dir", dir: dir("/empty", []) },
+				{ kind: "project", root: "/r", dirs: [dir("/r/a", [grpTab("g2")]), dir("/r/b", [])] },
+			]),
+			srv("down", [{ kind: "dir", dir: dir("/x") }], false),
+			srv("empty", []),
+		]);
+		expect(t.servers).toEqual(["a", "empty"]);
+		expect(t.standaloneDirs).toEqual([dirKey("a", "/one")]);
+		expect(t.projects).toEqual([projectKey("a", "/r")]);
+		expect(t.projectDirs).toEqual([dirKey("a", "/r/a")]);
+		expect(t.groups).toEqual([groupKey("g1"), groupKey("g2")]);
+		expect(collectSidebarFoldTargets([])).toEqual({ servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [] });
+	});
+
+	test("summary: nothing foldable for no, unreachable or empty-folder servers", () => {
+		expect(sidebarFoldSummary([], none)).toEqual({ hasFoldable: false, anyExpanded: false });
+		expect(sidebarFoldSummary([srv("a", [{ kind: "dir", dir: dir("/e", []) }]), srv("d", [{ kind: "dir", dir: dir("/x") }], false)], { ...none, openDirs: [dirKey("d", "/x")] })).toEqual({ hasFoldable: false, anyExpanded: false });
+	});
+
+	test("summary: folders start folded, open ones count as expanded", () => {
+		const s = [srv("a", [{ kind: "dir", dir: dir("/one") }])];
+		expect(sidebarFoldSummary(s, none)).toEqual({ hasFoldable: true, anyExpanded: false });
+		expect(sidebarFoldSummary(s, { ...none, openDirs: [dirKey("a", "/one")] })).toEqual({ hasFoldable: true, anyExpanded: true });
+	});
+
+	test("summary: a project is expanded unless folded", () => {
+		const s = [srv("a", [{ kind: "project", root: "/r", dirs: [dir("/r/a")] }])];
+		expect(sidebarFoldSummary(s, none)).toEqual({ hasFoldable: true, anyExpanded: true });
+		expect(sidebarFoldSummary(s, { ...none, folded: [projectKey("a", "/r")] })).toEqual({ hasFoldable: true, anyExpanded: false });
+	});
+
+	test("summary: a folded server hides its open project and folder", () => {
+		const s = [srv("a", [{ kind: "project", root: "/r", dirs: [dir("/r/a")] }, { kind: "dir", dir: dir("/one") }])];
+		expect(sidebarFoldSummary(s, { folded: ["a"], openDirs: [dirKey("a", "/one")] })).toEqual({ hasFoldable: true, anyExpanded: false });
 	});
 });

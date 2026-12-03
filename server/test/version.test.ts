@@ -11,7 +11,13 @@ const TOKEN = "version-test-token-0123456789";
 const auth = { authorization: `Bearer ${TOKEN}` };
 const OLD = "a".repeat(40);
 const NEW = "b".repeat(40);
-const NEXT_VERSION = "99.0.0";
+const NEXT_VERSION = "99.0.0-canary.10";
+
+test("canary ordering uses numeric run numbers and puts stable first at the same base", () => {
+	expect(compareVersions("1.2.3-canary.10", "1.2.3-canary.9")).toBe(1);
+	expect(compareVersions("1.2.3-canary.10", "1.2.3")).toBe(-1);
+	expect(compareVersions("1.2.3-canary.", "1.2.3")).toBeNull();
+});
 /** Tip of the release branch in the fake remote, ahead of the release commit. */
 const TIP = "c".repeat(40);
 
@@ -339,6 +345,17 @@ describe("SelfUpdater", () => {
 		const { dir, u } = make({ env: { PIPAYA_SELF_UPDATE: "1" }, run, version: "0.4.9", install: async () => true, restart: () => {} });
 		expect(await u.apply()).toEqual({ from: OLD, to: NEW, fromVersion: "0.4.9", toVersion: "0.5.0", pending: false, runningSessions: 0 });
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("a canary source install follows a moved tag even at the same base version", async () => {
+		const run: Run = async (cmd, cwd, timeout) => {
+			if (cmd.at(-1) === "refs/tags/canary") return { code: 0, out: `${NEW}\trefs/tags/canary` };
+			if (cmd[1] === "show") return { code: 0, out: JSON.stringify({ version: "1.2.3" }) };
+			return fine(cmd, cwd, timeout);
+		};
+		const { dir, u } = make({ env: { PIPAYA_SELF_UPDATE: "1", PIPAYA_RELEASE_TAG: "canary" }, run, version: "1.2.3" });
+		try { expect(await u.status()).toMatchObject({ available: true, current: OLD, latest: NEW }); }
+		finally { rmSync(dir, { recursive: true, force: true }); }
 	});
 
 	test("a fork can follow its own release tag and launchd label", async () => {

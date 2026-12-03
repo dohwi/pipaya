@@ -6,6 +6,7 @@
 import { copyFile, fileCopyMessage, supportsFileClipboard, type FileCopyResult } from "./clipboard";
 import { t } from "./i18n";
 import { ICON_PATHS } from "./icons";
+import { buzz, HOLD_MS } from "./press-menu";
 import { saveFile } from "./save-file";
 import { clock, speedLabel } from "./video-view";
 
@@ -72,6 +73,9 @@ function label(el: HTMLElement, text: string) {
 	el.title = text;
 }
 
+/** Finger drift (px) that turns a long press into a scroll or swipe. */
+const HOLD_SLOP = 10;
+
 const disposers = new WeakMap<HTMLElement, () => void>();
 
 /** The audio as a message shows it: a hidden <audio> under the page's own row of controls. */
@@ -126,9 +130,42 @@ export function audioPlayer(src: string, opts?: AudioPlayerOptions): HTMLDivElem
 	speed.type = "button";
 	speed.className = "wd-audio-btn wd-audio-speed tap";
 	speed.addEventListener("click", () => (audio.playbackRate = nextAudioSpeed(audio.playbackRate)));
-	const mute = button("wd-audio-mute", "volume", () => (audio.muted = !audio.muted));
+	// ── volume: last audible level, mute button, and the vertical slider popup above it
+	let lastVolume = 1;
+	const silent = () => audio.muted || audio.volume === 0;
+	const toggleMute = () => {
+		if (silent()) {
+			if (audio.volume === 0) audio.volume = lastVolume > 0 ? lastVolume : 1;
+			audio.muted = false;
+		} else {
+			lastVolume = audio.volume;
+			audio.muted = true;
+		}
+	};
+	let suppressClickUntil = 0;
+	const mute = button("wd-audio-mute", "volume", () => {
+		// the click that ends a long press is not a tap
+		if (Date.now() < suppressClickUntil) return;
+		toggleMute();
+		paintVolume();
+		sync();
+	});
+	const volBox = document.createElement("div");
+	volBox.className = "wd-audio-volbox";
+	const volPop = document.createElement("div");
+	volPop.className = "wd-audio-volpop";
+	const vol = document.createElement("input");
+	vol.type = "range";
+	vol.className = "wd-audio-seek wd-audio-vol";
+	vol.min = "0";
+	vol.max = "1";
+	vol.step = "0.05";
+	vol.setAttribute("aria-orientation", "vertical");
+	label(vol, t("볼륨"));
+	volPop.append(vol);
+	volBox.append(mute, volPop);
 
-	const bar: HTMLElement[] = [play, time, seek, speed, mute];
+	const bar: HTMLElement[] = [play, time, seek, speed, volBox];
 
 	let copyBtn: HTMLButtonElement | null = null;
 	let copying = false;
@@ -206,13 +243,21 @@ export function audioPlayer(src: string, opts?: AudioPlayerOptions): HTMLDivElem
 		seek.style.setProperty("--p", `${Number(seek.value) / 10}%`);
 		time.textContent = `${clock(cur)} / ${clock(known ? d : 0)}`;
 	};
+	function paintVolume() {
+		const v = audio.volume;
+		if (!audio.muted && v > 0) lastVolume = v;
+		const level = audio.muted || !Number.isFinite(v) ? 0 : Math.min(1, Math.max(0, v));
+		vol.value = String(level);
+		vol.style.setProperty("--p", `${level * 100}%`);
+		vol.setAttribute("aria-valuetext", `${Math.round(level * 100)}%`);
+	}
 	const sync = () => {
 		const playing = !audio.paused && !audio.ended;
 		setGlyph(play, playing ? "pause" : "play");
 		label(play, playing ? t("일시정지") : t("재생"));
-		const silent = audio.muted || audio.volume === 0;
-		setGlyph(mute, silent ? "muted" : "volume");
-		label(mute, audio.muted ? t("소리 켜기") : t("음소거"));
+		setGlyph(mute, silent() ? "muted" : "volume");
+		paintVolume();
+		label(mute, silent() ? t("소리 켜기") : t("음소거"));
 		speed.textContent = speedLabel(audio.playbackRate);
 		label(speed, t("재생 속도"));
 		wrap.classList.toggle("playing", playing);
@@ -244,6 +289,91 @@ export function audioPlayer(src: string, opts?: AudioPlayerOptions): HTMLDivElem
 		paint();
 	});
 
+	vol.addEventListener("input", () => {
+		const raw = Number(vol.value);
+		if (!Number.isFinite(raw)) return;
+		const next = Math.min(1, Math.max(0, raw));
+		if (next === 0) {
+			audio.volume = 0;
+			audio.muted = true;
+		} else {
+			audio.volume = next;
+			lastVolume = next;
+			audio.muted = false;
+		}
+		paintVolume();
+		sync();
+	});
+
+	// dragging the slider keeps the popup up even when the pointer leaves it
+	const endVolDrag = () => {
+		volBox.classList.remove("dragging");
+		window.removeEventListener("pointerup", endVolDrag);
+		window.removeEventListener("pointercancel", endVolDrag);
+	};
+	vol.addEventListener("pointerdown", () => {
+		volBox.classList.add("dragging");
+		window.addEventListener("pointerup", endVolDrag);
+		window.addEventListener("pointercancel", endVolDrag);
+	});
+
+	// an open popup (long press) closes on an outside press or Escape
+	const outside = (e: Event) => {
+		if (!volBox.contains(e.target as Node | null)) closeVol();
+	};
+	const onEsc = (e: KeyboardEvent) => {
+		if (e.key !== "Escape" && e.code !== "Escape") return;
+		closeVol();
+		mute.focus();
+	};
+	function closeVol() {
+		volBox.classList.remove("open");
+		window.removeEventListener("pointerdown", outside, true);
+		window.removeEventListener("keydown", onEsc);
+	}
+	function openVol() {
+		if (volBox.classList.contains("open")) return;
+		volBox.classList.add("open");
+		window.addEventListener("pointerdown", outside, true);
+		window.addEventListener("keydown", onEsc);
+	}
+
+	// long press on touch / pen: buzz, open the popup, and swallow the click that follows the lift
+	let hold: { id: number; x: number; y: number; timer: ReturnType<typeof setTimeout>; held: boolean } | null = null;
+	let touchLast = false;
+	const endHold = () => {
+		if (hold) clearTimeout(hold.timer);
+		hold = null;
+		window.removeEventListener("pointermove", holdMove);
+		window.removeEventListener("pointerup", holdUp);
+		window.removeEventListener("pointercancel", holdUp);
+	};
+	function holdMove(e: PointerEvent) {
+		if (hold && e.pointerId === hold.id && !hold.held && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_SLOP) endHold();
+	}
+	function holdUp(e: PointerEvent) {
+		if (!hold || e.pointerId !== hold.id) return;
+		if (hold.held) suppressClickUntil = Date.now() + 500;
+		endHold();
+	}
+	mute.addEventListener("pointerdown", (e) => {
+		touchLast = e.pointerType === "touch" || e.pointerType === "pen";
+		if (disposed || !touchLast || !e.isPrimary || hold) return;
+		const h = { id: e.pointerId, x: e.clientX, y: e.clientY, held: false, timer: setTimeout(() => {
+			if (disposed || hold !== h) return;
+			h.held = true;
+			buzz();
+			openVol();
+		}, HOLD_MS) };
+		hold = h;
+		window.addEventListener("pointermove", holdMove);
+		window.addEventListener("pointerup", holdUp);
+		window.addEventListener("pointercancel", holdUp);
+	});
+	mute.addEventListener("contextmenu", (e) => {
+		if (touchLast) e.preventDefault();
+	});
+
 	wrap.addEventListener("keydown", (e) => {
 		if (disposed || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
 		const target = e.target as HTMLElement | null;
@@ -264,7 +394,11 @@ export function audioPlayer(src: string, opts?: AudioPlayerOptions): HTMLDivElem
 			seekBy(is("ArrowLeft") ? -5 : 5);
 		} else if (is("KeyM")) {
 			e.preventDefault();
-			if (!e.repeat) audio.muted = !audio.muted;
+			if (!e.repeat) {
+				toggleMute();
+				paintVolume();
+				sync();
+			}
 		}
 	});
 
@@ -273,6 +407,9 @@ export function audioPlayer(src: string, opts?: AudioPlayerOptions): HTMLDivElem
 		dragging = false;
 		window.removeEventListener("pointerup", drop);
 		window.removeEventListener("pointercancel", drop);
+		endHold();
+		endVolDrag();
+		closeVol();
 		clearTimeout(copyTimer);
 		clearTimeout(downloadTimer);
 		try {

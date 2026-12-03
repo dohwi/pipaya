@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { EventBus } from "../events.ts";
 import { errors } from "../schemas.ts";
-import { DEFAULT_SYSTEM_MODEL, SystemModelBody, SystemModelResult, type SystemModelSettings } from "../system-model.ts";
+import { DEFAULT_SYSTEM_MODEL, renderSystemModelPrompts, SystemModelBody, SystemModelResult, type SystemModelSettings } from "../system-model.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
 /** The light model that runs background jobs (session title, role, @name, group name, follow-up suggestions; null = off). */
@@ -13,7 +13,14 @@ export function registerSystemModelRoutes(
 	onFollowUpChange: (enabled: boolean) => void = () => {},
 ): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
-	const view = () => ({ settings: settings.get(), defaults: DEFAULT_SYSTEM_MODEL() });
+	const view = () => {
+		const cur = settings.get();
+		return {
+			settings: cur,
+			defaults: DEFAULT_SYSTEM_MODEL(),
+			renderedPrompts: renderSystemModelPrompts(cur.tasks, cur.prompts),
+		};
+	};
 	app.get("/system-model", {
 		schema: { response: { 200: SystemModelResult, ...errors(401) } },
 		handler: async () => view(),

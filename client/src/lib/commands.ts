@@ -53,7 +53,7 @@ function sessionRows(list: Session[], opts: { current?: string; showClosed?: boo
 		title: sessionTitle(s.title),
 		sub: dirLabel(s.cwd),
 		when: s.updatedAt,
-		tag: opts.showClosed && s.closed ? t("닫힘") : undefined,
+		tag: opts.showClosed && s.closed ? t("닫힘") : s.scheduled ? t("예약 전용") : undefined,
 		current: s.id === opts.current,
 		dim: s.closed,
 	}));

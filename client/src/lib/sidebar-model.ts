@@ -1,4 +1,5 @@
 import { nameSegs, tilde } from "./format";
+import { projectKey, type SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
 
@@ -78,7 +79,7 @@ export const newKey = (key: string) => `new${SEP}${key}`;
 import { t } from "./i18n";
 
 /** The icons a row's menu uses (a subset of the app's icon names, so no component import is needed here). */
-export type MenuIcon = "clock" | "columns" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork";
+export type MenuIcon = "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork";
 
 /** One entry of a row's "more" menu. */
 export interface MenuEntry {
@@ -92,7 +93,7 @@ export interface MenuEntry {
 }
 
 /** What a row's menu can act on: a conversation, a terminal, or a split tab (group). */
-export type RowTarget = { kind: "session"; x: { id: string; title: string } } | { kind: "terminal"; x: { id: string; title: string } } | { kind: "group"; g: { id: string; name: string } };
+export type RowTarget = { kind: "session"; x: { id: string; title: string; scheduled?: boolean } } | { kind: "terminal"; x: { id: string; title: string } } | { kind: "group"; g: { id: string; name: string } };
 
 /** What the menu entries do; the sidebar supplies these, so the entries themselves are plain data. */
 export interface RowActions {
@@ -115,6 +116,8 @@ export interface RowActions {
 	isPinned?(id: string): boolean;
 	/** Open the scheduled-tasks page with a new task for this conversation (offered for conversations only, not terminals or split tabs) */
 	schedule?(id: string): void;
+	/** Move a standalone conversation between its working directory and the dedicated scheduled-sessions list (conversations only, not split members) */
+	toggleScheduled?(id: string, scheduled: boolean): void;
 	/** Pick another working tree of the conversation's repository to move it to (conversations only) */
 	moveWorkdir?(x: { id: string; title: string }): void;
 }
@@ -152,13 +155,23 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 			? { icon: "x", label: t("터미널 닫기"), title: t("셸을 종료합니다"), run: () => act.closeTerminal(x.id) }
 			: { icon: "x", label: t("닫기"), title: t("닫기 (/resume 으로 다시 열기)"), run: () => act.closeSession(x.id) };
 	const leave = act.leaveGroup;
+	const scheduled = target.kind === "session" && Boolean(target.x.scheduled);
+	const toggleSched: MenuEntry[] =
+		target.kind === "session" && !member && act.toggleScheduled
+			? [
+					scheduled
+						? { icon: "folder", label: t("작업 폴더로 이동"), title: t("원래 작업 폴더로 되돌립니다"), run: () => act.toggleScheduled!(x.id, false) }
+						: { icon: "clock", label: t("예약 목록으로 이동"), title: t("작업 폴더와 따로 예약 목록에 둡니다"), run: () => act.toggleScheduled!(x.id, true) },
+				]
+			: [];
 	// most used first, grouping in the middle, and the way out (close) last
 	return [
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
-		...(act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
+		...(!scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가…"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
+		...toggleSched,
 		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기…"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
@@ -197,6 +210,8 @@ export interface HeadActions extends NewActions {
 	rename?(): void;
 	/** Put the folder in a project with other folders (a picker) */
 	joinProject?(): void;
+	/** Make this folder the main working folder of its hand-made project */
+	setProjectWorkdir?(): void;
 	/** Take the folder out of the project it is listed in */
 	leaveProject?(): void;
 }
@@ -210,6 +225,7 @@ export function headMenuEntries(os: string | undefined, folded: boolean, act: He
 		...(pin ? [{ icon: "pin", label: act.pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: act.pinned ? 0 : 35, /* pinning drives the pin in at the same slant as a pinned folder's icon; unpinning stands it upright */ run: pin } satisfies MenuEntry] : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: t("경로 대신 보일 이름을 붙입니다"), run: act.rename } satisfies MenuEntry] : []),
 		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기…"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
+		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
 		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
 		...(copy ? [{ icon: "copy", label: t("경로 복사"), title: "", run: copy } satisfies MenuEntry] : []),
 		folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle },
@@ -218,9 +234,14 @@ export function headMenuEntries(os: string | undefined, folded: boolean, act: He
 
 /** What a project header's context menu does. */
 export interface ProjectActions extends NewActions {
-	toggle(): void;
+	/** Fold or unfold the project (omitted in the collapsed rail, which expands only the focused project). */
+	toggle?(): void;
 	/** Rename the project (hand-made projects keep it in their entry, git projects in `projectNames`) */
 	rename?(): void;
+	/** Change the main working folder of a hand-made project */
+	setWorkdir?(): void;
+	/** Formatted current main working folder shown as tooltip for `setWorkdir` */
+	workdirHint?: string;
 	/** Undo a hand-made project, its folders going back to the automatic grouping */
 	dissolve?(): void;
 	copyPath?(): void;
@@ -235,10 +256,78 @@ export function projectMenuEntries(os: string | undefined, folded: boolean, act:
 	return [
 		...newMenuEntries(os, act),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: act.rename } satisfies MenuEntry] : []),
+		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경…"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
 		...(act.openAll ? [{ icon: "chevron-down", label: t("폴더 모두 펼치기"), title: t("이 프로젝트의 폴더마다 탭을 펼칩니다"), run: act.openAll } satisfies MenuEntry] : []),
 		...(act.foldAll ? [{ icon: "chevron-right", label: t("폴더 모두 접기"), title: t("이 프로젝트의 폴더를 한 줄씩으로 접습니다"), run: act.foldAll } satisfies MenuEntry] : []),
-		folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle },
+		...(act.toggle ? [folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } satisfies MenuEntry : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle } satisfies MenuEntry] : []),
 	];
+}
+
+/** What the fold-all buttons read of one server: its id, whether its list can be read, and its blocks. */
+export interface SidebarFoldServer {
+	serverId: string;
+	reachable: boolean;
+	blocks: readonly SidebarBlock[];
+}
+
+/** The fold keys that "collapse all / expand all" act on, by kind (they live in different lists of the sidebar state). */
+export interface SidebarFoldTargets {
+	servers: string[];
+	projects: string[];
+	standaloneDirs: string[];
+	projectDirs: string[];
+	groups: string[];
+}
+
+/** Every foldable node of the reachable servers; a folder with no tabs has nothing to fold. */
+export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[]): SidebarFoldTargets {
+	const out: SidebarFoldTargets = { servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [] };
+	for (const s of servers) {
+		if (!s.reachable) continue;
+		out.servers.push(s.serverId);
+		for (const block of s.blocks) {
+			if (block.kind === "dir") {
+				if (block.dir.tabs.length === 0) continue;
+				out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
+				for (const tab of block.dir.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+			} else {
+				out.projects.push(projectKey(s.serverId, block.root));
+				for (const d of block.dirs) {
+					if (d.tabs.length === 0) continue;
+					out.projectDirs.push(dirKey(s.serverId, d.path));
+					for (const tab of d.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+				}
+			}
+		}
+	}
+	return out;
+}
+
+/** Whether there is anything to fold, and whether any of it is open now (decides the button's icon and action). */
+export function sidebarFoldSummary(
+	servers: readonly SidebarFoldServer[],
+	state: { folded: readonly string[]; openDirs: readonly string[] },
+): { hasFoldable: boolean; anyExpanded: boolean } {
+	let hasFoldable = false;
+	let anyExpanded = false;
+	for (const s of servers) {
+		if (!s.reachable) continue;
+		if (state.folded.includes(s.serverId)) {
+			hasFoldable = true;
+			continue;
+		}
+		for (const block of s.blocks) {
+			if (block.kind === "dir") {
+				if (block.dir.tabs.length === 0) continue;
+				hasFoldable = true;
+				if (state.openDirs.includes(dirKey(s.serverId, block.dir.path))) anyExpanded = true;
+			} else {
+				hasFoldable = true;
+				if (!state.folded.includes(projectKey(s.serverId, block.root))) anyExpanded = true;
+			}
+		}
+	}
+	return { hasFoldable, anyExpanded };
 }

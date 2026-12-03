@@ -117,7 +117,7 @@
 		flex: none;
 		display: flex;
 		align-items: center;
-		max-width: 220px;
+		max-width: var(--tab-max, 220px);
 	}
 	.gchip {
 		position: relative;
@@ -128,7 +128,7 @@
 		gap: 4px;
 		height: 22px;
 		max-width: 100%; /* .gitem caps it at a tab's width */
-		--handle-max: 128px; /* keeps long @names inside the 220px chip with room for the title */
+		--handle-max: clamp(44px, calc(var(--tab-max, 220px) - 72px), 128px); /* keeps long @names inside the chip with room for the title (16+16+56+12+12 = 112px at the 128px floor) */
 		padding: 0 8px;
 		border-radius: var(--radius-xs);
 		color: var(--text-dim);

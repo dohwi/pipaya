@@ -8,6 +8,7 @@ import Type, { type Static } from "typebox";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { DEFAULT_LIMITS } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
+import { MAX_SKILL_NAME, type ResolvedSkill, SKILL_NAME } from "./skills.ts";
 import { buildChildEnv, type ToolDef } from "./tools.ts";
 
 /** Shown instead of a stored secret (env value, header value); sending it back keeps the stored one. */
@@ -31,6 +32,10 @@ const MAX_ERROR_CHARS = 1000;
 const MAX_SEARCH_SUMMARY_CHARS = 120;
 const DEFAULT_SEARCH_LIMIT = 20;
 const DEFAULT_BROWSE_LIMIT = 50;
+export const MAX_MCP_SKILLS = 8;
+export const MCP_GUIDE_MAX_SKILL_CHARS = 12_000;
+export const MCP_GUIDE_MAX_TOTAL_CHARS = 24_000;
+export const MCP_NONDEFERRED_INLINE_MAX_CHARS = 6_000;
 
 const Strings = Type.Record(Type.String({ minLength: 1, maxLength: 200 }), Type.String({ maxLength: 4000 }), { maxProperties: 50 });
 const PatchStrings = Type.Record(
@@ -39,6 +44,7 @@ const PatchStrings = Type.Record(
 	{ maxProperties: 50 },
 );
 const ToolFilterList = Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 200 });
+const SkillNameList = Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME }), { maxItems: MAX_MCP_SKILLS });
 
 export const McpServerBody = Type.Object({
 	name: Type.String({ minLength: 1, maxLength: 32, description: "Letters, digits, - and _. Part of every tool name (mcp_<name>_<tool>)" }),
@@ -52,6 +58,7 @@ export const McpServerBody = Type.Object({
 	headers: Type.Optional(Strings),
 	allowTools: Type.Optional(ToolFilterList),
 	denyTools: Type.Optional(ToolFilterList),
+	skills: Type.Optional(SkillNameList),
 }, { additionalProperties: false });
 export type McpServerConfig = Static<typeof McpServerBody>;
 
@@ -66,6 +73,7 @@ export const McpServerPatchBody = Type.Object({
 	headers: Type.Optional(Type.Union([PatchStrings, Type.Null()])),
 	allowTools: Type.Optional(Type.Union([ToolFilterList, Type.Null()])),
 	denyTools: Type.Optional(Type.Union([ToolFilterList, Type.Null()])),
+	skills: Type.Optional(Type.Union([SkillNameList, Type.Null()])),
 }, { additionalProperties: false });
 export type McpServerPatch = Static<typeof McpServerPatchBody>;
 
@@ -111,6 +119,12 @@ export interface McpCatalogEntry {
 export interface McpSearchSessionHooks {
 	getLoaded(): ReadonlySet<string>;
 	load(names: readonly string[]): { loaded: string[]; alreadyLoaded: string[] };
+	/** Server names whose attached guide skills were already delivered in the active (post-compaction) context window. */
+	getGuidedServers?(): ReadonlySet<string>;
+	/** Records server names whose attached guide skills were just delivered in full. */
+	markGuidedServers?(servers: readonly string[]): void;
+	/** Resolves attached skill names for the session's cwd and overrides. */
+	resolveSkills?(names: readonly string[]): ResolvedSkill[];
 }
 export interface McpSearchResult {
 	entries: McpCatalogEntry[];
@@ -156,6 +170,83 @@ function oneLineSummary(text: string): string {
 	const line = text.replace(/\r?\n[\s\S]*/, "").trim();
 	if (line.length <= MAX_SEARCH_SUMMARY_CHARS) return line;
 	return `${line.slice(0, MAX_SEARCH_SUMMARY_CHARS - 1)}…`;
+}
+
+const xmlEscapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Neutralizes closing wrapper tags so skill markdown cannot prematurely break out of `<mcp_skill>` / `<mcp_guides>`. */
+const neutralizeMcpGuideTags = (s: string) => s.replace(/<\/(mcp_skill|mcp_guides)\b/gi, "&lt;/$1");
+
+function normalizeSkills(serverName: string, raw: readonly string[] | undefined): string[] | undefined {
+	if (!raw?.length) return undefined;
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const entry of raw) {
+		const trimmed = entry.trim();
+		if (!trimmed) continue;
+		if (!SKILL_NAME.test(trimmed) || trimmed.length > MAX_SKILL_NAME) {
+			throw badRequest(`${serverName}: invalid skill name "${trimmed}" (use lowercase letters, digits and hyphens)`);
+		}
+		if (seen.has(trimmed)) continue;
+		seen.add(trimmed);
+		out.push(trimmed);
+	}
+	if (out.length > MAX_MCP_SKILLS) throw badRequest(`${serverName}: at most ${MAX_MCP_SKILLS} skills may be attached`);
+	return out.length ? out : undefined;
+}
+
+/** Config fingerprint excluding metadata-only fields (`skills`) so editing attached skills never drops a live MCP connection. */
+function connectionConfigKey(c: McpServerConfig | undefined): string {
+	if (!c) return "";
+	const { skills: _skills, ...conn } = c;
+	return JSON.stringify(conn);
+}
+
+/**
+ * Formats attached MCP guide skills for the system prompt when sessions are in non-deferred mode (<= 15 tools).
+ * Uses compact file-path pointers when the `read` tool is available, or bounded inline bodies otherwise.
+ */
+export function formatMcpGuidesPrompt(
+	entries: readonly { server: string; skills: readonly ResolvedSkill[] }[],
+	opts: { hasReadTool: boolean },
+): string {
+	const active = entries
+		.map((e) => ({ server: e.server, skills: e.skills.filter((s) => s.status === "ok" && s.path) }))
+		.filter((e) => e.skills.length > 0);
+	if (!active.length) return "";
+	if (opts.hasReadTool) {
+		const lines = [
+			"MCP server guides: before calling a server's tools for the first time, read its attached guide skill(s) first (resolve relative paths against each file's directory).",
+			"<mcp_guides>",
+		];
+		for (const { server, skills } of active) {
+			for (const s of skills) {
+				lines.push(`- ${server}: ${s.name} (${s.path})`);
+			}
+		}
+		lines.push("</mcp_guides>");
+		return lines.join("\n");
+	}
+	const blocks: string[] = [
+		"MCP server guides: follow these attached guides when using the corresponding MCP server tools.",
+		"<mcp_guides>",
+	];
+	let remaining = MCP_NONDEFERRED_INLINE_MAX_CHARS;
+	for (const { server, skills } of active) {
+		for (const s of skills) {
+			if (remaining <= 0) {
+				blocks.push(`- ${server}: ${s.name} (omitted: inline guide budget reached)`);
+				continue;
+			}
+			const raw = neutralizeMcpGuideTags((s.body ?? "").trim());
+			const cut = raw.length > remaining;
+			const body = cut ? `${raw.slice(0, remaining)}\n[cut: guide exceeded inline budget]` : raw;
+			remaining -= Math.min(raw.length, remaining);
+			blocks.push(`<mcp_skill server="${xmlEscapeAttr(server)}" name="${xmlEscapeAttr(s.name)}">\n${body}\n</mcp_skill>`);
+		}
+	}
+	blocks.push("</mcp_guides>");
+	return blocks.join("\n");
 }
 interface Conn {
 	status: Status;
@@ -475,6 +566,9 @@ export class McpManager {
 				if (!rec) continue;
 				c[key] = Object.fromEntries(Object.entries(rec).map(([k, v]) => [k, v === MASK ? (before?.[key]?.[k] ?? "") : v]));
 			}
+			const skills = normalizeSkills(c.name, c.skills);
+			if (skills) c.skills = skills;
+			else delete c.skills;
 			return c;
 		});
 		this.db.query("INSERT INTO settings (key, data) VALUES ($k, $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ k: SETTING_KEY, d: JSON.stringify(next) });
@@ -521,6 +615,8 @@ export class McpManager {
 		else if (patch.allowTools !== undefined) merged.allowTools = patch.allowTools;
 		if (patch.denyTools === null) delete merged.denyTools;
 		else if (patch.denyTools !== undefined) merged.denyTools = patch.denyTools;
+		if (patch.skills === null) delete merged.skills;
+		else if (patch.skills !== undefined) merged.skills = patch.skills;
 		const next = cfg.slice();
 		next[idx] = merged;
 		return this.set(next);
@@ -580,9 +676,12 @@ export class McpManager {
 		const names = new Set(cfg.map((c) => c.name));
 		for (const name of [...this.conns.keys()]) if (!names.has(name)) this.drop(name);
 		for (const c of cfg) {
-			const unchanged = !old || JSON.stringify(old.get(c.name)) === JSON.stringify(c);
+			const unchanged = !old || connectionConfigKey(old.get(c.name)) === connectionConfigKey(c);
 			const forced = force === "" || force === c.name;
-			if (this.conns.has(c.name) && unchanged && !forced) continue;
+			if (this.conns.has(c.name) && unchanged && !forced) {
+				this.conns.get(c.name)!.config = c;
+				continue;
+			}
 			this.drop(c.name);
 			if (!c.enabled) continue;
 			if (useCache && !forced && c.transport === "stdio") {
@@ -888,16 +987,37 @@ export class McpManager {
 		};
 	}
 
+	/** Attached guide skill names for a single MCP server (case-insensitive lookup). */
+	serverSkills(server: string): string[] {
+		const lower = server.trim().toLowerCase();
+		if (!lower) return [];
+		const hit = this.config().find((c) => c.name.toLowerCase() === lower);
+		return hit?.skills?.length ? [...hit.skills] : [];
+	}
+
+	/** Enabled MCP servers that have one or more attached guide skills, in deterministic config order (independent of transient connection status). */
+	enabledServerSkills(): { server: string; skills: string[] }[] {
+		const out: { server: string; skills: string[] }[] = [];
+		for (const c of this.config()) {
+			if (!c.enabled || !c.skills?.length) continue;
+			out.push({ server: c.name, skills: [...c.skills] });
+		}
+		return out;
+	}
+
 	/** Lightweight meta-tool for searching and loading deferred MCP tools into a single session. */
 	searchToolDef(hooks: McpSearchSessionHooks): ToolDef {
 		const initialCatalog = this.resolveCatalog();
 		const initialServers = summarizeCatalogServers(initialCatalog);
-		const serverSummary = initialServers.map((s) => `${s.name} (${s.count})`).join(", ");
+		const serverSummary = initialServers
+			.map((s) => (this.serverSkills(s.name).length ? `${s.name} (${s.count}, guide)` : `${s.name} (${s.count})`))
+			.join(", ");
 		const description = [
 			`Search and load deferred MCP tools into this session (${initialCatalog.length} active tools across ${initialServers.length} server(s): ${serverSummary}).`,
 			"Full JSON schemas for MCP tools are not loaded upfront to keep context small.",
 			"- Pass `query` (keyword) and/or `server` to find matching tools. Omit both to browse a compact summary of available MCP tools.",
 			"- Pass `load` (exact `mcp_<server>_<tool>` names) and/or `loadServer` (server name) to attach their full schemas to this session; loaded tools become callable starting on the next step.",
+			"- Servers marked `guide` have attached usage guide skill(s) that are automatically returned when you load their tools (call `loadServer` again anytime to re-read a guide).",
 			"You can search and load in one call or separately. Loaded tools stay available for the rest of this session.",
 		].join("\n");
 
@@ -913,6 +1033,7 @@ export class McpManager {
 					const params = (rawParams ?? {}) as Static<typeof McpSearchParams>;
 					const catalog = this.resolveCatalog();
 					const byLowerName = new Map(catalog.map((e) => [e.name.toLowerCase(), e.name]));
+					const toolToServer = new Map(catalog.map((e) => [e.name, e.server]));
 					const serverListText = summarizeCatalogServers(catalog).map((s) => `${s.name} (${s.count})`).join(", ") || "none";
 
 					const hasLoadIntent = params.load !== undefined || params.loadServer !== undefined;
@@ -920,6 +1041,7 @@ export class McpManager {
 
 					const toLoad = new Set<string>();
 					const notFoundSet = new Set<string>();
+					let explicitServer: string | undefined;
 					if (Array.isArray(params.load)) {
 						for (const raw of params.load) {
 							if (typeof raw !== "string") {
@@ -939,6 +1061,7 @@ export class McpManager {
 						if (serverTools.length === 0) {
 							notFoundSet.add(`server:${target || "(empty)"}`);
 						} else {
+							explicitServer = serverTools[0]!.server;
 							for (const e of serverTools) toLoad.add(e.name);
 						}
 					}
@@ -949,6 +1072,7 @@ export class McpManager {
 					const notFound = [...notFoundSet];
 
 					const sections: string[] = [];
+					const guidedServers: string[] = [];
 					let matchedCount: number | undefined;
 
 					if (hasLoadIntent) {
@@ -970,6 +1094,75 @@ export class McpManager {
 							);
 						}
 						sections.push(loadLines.join("\n"));
+
+						if (hooks.resolveSkills && (loaded.length > 0 || alreadyLoaded.length > 0)) {
+							const touchedServers: string[] = [];
+							const seenTouched = new Set<string>();
+							const pushServer = (srv: string | undefined) => {
+								if (!srv || seenTouched.has(srv)) return;
+								seenTouched.add(srv);
+								touchedServers.push(srv);
+							};
+							if (explicitServer) pushServer(explicitServer);
+							for (const tool of loaded) pushServer(toolToServer.get(tool));
+							for (const tool of alreadyLoaded) pushServer(toolToServer.get(tool));
+
+							const alreadyGuided = hooks.getGuidedServers?.() ?? new Set<string>();
+							const guideBlocks: string[] = [];
+							let remainingBudget = MCP_GUIDE_MAX_TOTAL_CHARS;
+
+							for (const server of touchedServers) {
+								const attached = this.serverSkills(server);
+								if (!attached.length) continue;
+								const deliverFull = server === explicitServer || !alreadyGuided.has(server);
+								const resolved = hooks.resolveSkills(attached);
+
+								if (!deliverFull) {
+									const okRefs = resolved
+										.filter((r) => r.status === "ok" && r.path)
+										.map((r) => `${r.name} (${r.path})`);
+									if (okRefs.length) {
+										guideBlocks.push(
+											`Usage guide for "${server}" was already provided earlier in this session: ${okRefs.join(", ")}. Call \`mcp_search(loadServer: "${server}")\` to re-display it.`,
+										);
+									}
+									continue;
+								}
+
+								let deliveredOk = false;
+								for (const skill of resolved) {
+									if (skill.status === "missing") {
+										guideBlocks.push(`Note: attached guide skill "${skill.name}" for MCP server "${server}" was not found.`);
+										continue;
+									}
+									if (skill.status === "disabled") {
+										guideBlocks.push(`Note: attached guide skill "${skill.name}" for MCP server "${server}" is currently disabled.`);
+										continue;
+									}
+									const raw = neutralizeMcpGuideTags((skill.body ?? "").trim());
+									const limit = Math.min(MCP_GUIDE_MAX_SKILL_CHARS, Math.max(0, remainingBudget));
+									if (limit <= 0) {
+										guideBlocks.push(
+											`Note: attached guide skill "${skill.name}" for MCP server "${server}" exceeded the inline guide budget; read it directly from ${skill.path}.`,
+										);
+										continue;
+									}
+									const cut = raw.length > limit;
+									const body = cut ? `${raw.slice(0, limit)}\n[cut: read the rest from ${skill.path}]` : raw;
+									remainingBudget -= Math.min(raw.length, limit);
+									deliveredOk = true;
+									guideBlocks.push(
+										`<mcp_skill server="${xmlEscapeAttr(server)}" name="${xmlEscapeAttr(skill.name)}" path="${xmlEscapeAttr(skill.path ?? "")}">\n` +
+										`Follow this usage guide when using MCP server "${server}" tools (resolve relative paths against ${skill.baseDir ?? ""}).\n\n` +
+										`${body}\n</mcp_skill>`,
+									);
+								}
+								if (deliveredOk) guidedServers.push(server);
+							}
+
+							if (guidedServers.length) hooks.markGuidedServers?.(guidedServers);
+							if (guideBlocks.length) sections.push(guideBlocks.join("\n\n"));
+						}
 					}
 
 					if (hasSearchIntent) {
@@ -999,7 +1192,9 @@ export class McpManager {
 									list.push(entry);
 								}
 								for (const [server, list] of grouped) {
-									lines.push(`\n[${server}]`);
+									const attached = this.serverSkills(server);
+									const guideTag = attached.length ? ` (guide: ${attached.join(", ")})` : "";
+									lines.push(`\n[${server}]${guideTag}`);
 									for (const e of list) {
 										const mark = currentlyLoaded.has(e.name) ? " [loaded]" : "";
 										lines.push(`- ${e.name}: ${oneLineSummary(e.description)}${mark}`);
@@ -1009,6 +1204,13 @@ export class McpManager {
 								for (const e of res.entries) {
 									const mark = currentlyLoaded.has(e.name) ? " [loaded]" : "";
 									lines.push(`- ${e.name} [${e.server}]: ${oneLineSummary(e.description)}${mark}`);
+								}
+								if (params.server?.trim() && !hasLoadIntent) {
+									const canonical = res.entries[0]?.server;
+									const attached = canonical ? this.serverSkills(canonical) : [];
+									if (attached.length) {
+										lines.push(`\nNote: server "${canonical}" has attached usage guide skill(s) (${attached.join(", ")}); loading its tools will include the guide.`);
+									}
 								}
 							}
 							if (res.totalMatched > res.entries.length) {
@@ -1024,6 +1226,7 @@ export class McpManager {
 							loaded,
 							alreadyLoaded,
 							notFound,
+							...(guidedServers.length ? { guided: guidedServers } : {}),
 							...(matchedCount !== undefined ? { matched: matchedCount } : {}),
 							totalTools: catalog.length,
 						},

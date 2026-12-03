@@ -3,6 +3,7 @@
 	import { t } from "../../lib/i18n";
 	import { liveNext } from "../../lib/minute-clock.svelte";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
+	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
 	import IconButton from "../ui/IconButton.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
@@ -16,7 +17,8 @@
 	import { copyText } from "../../lib/clipboard";
 	import { dissolveProject, isManualRoot, manualRoot, projectKey, type RepoMap, type SidebarBlock } from "../../lib/projects";
 	import { leaveToStandalone } from "../../lib/dir-drop";
-	import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectHomeDir, projectLabel, projectShown, railServerVisible, type RailView } from "../../lib/rail-model";
+	import { pickProjectWorkdir, setManualProjectWorkdir } from "../../lib/project-workdir-picker";
+	import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectExpandedInRail, projectHomeDir, projectLabel, projectShown, railServerVisible, type RailView } from "../../lib/rail-model";
 	import type { Server } from "../../lib/store.svelte";
 	import { ACTIVITY_LABEL, activityOf, type Activity } from "../../lib/activity";
 	import { asWorkdir, connectionState, dirKey, newMenuEntries, orderServers, projectMenuEntries, type MenuEntry } from "../../lib/sidebar-model";
@@ -45,6 +47,7 @@
 		server: Server;
 		current: boolean;
 		blocks: Block[];
+		scheduled: DirBlock | null;
 		/** activity of this server's sessions, by id */
 		state: Record<string, Activity>;
 	}
@@ -61,11 +64,12 @@
 			}),
 		).flatMap(({ server, state: conn }) => {
 			const blocks = app.blocksByServer[server.id] ?? [];
-			if (!railServerVisible(conn, blocks.length)) return [];
+			const scheduled = app.scheduledDirByServer[server.id] ?? null;
+			if (!railServerVisible(conn, blocks.length + (scheduled ? 1 : 0))) return [];
 			const ov = app.links[server.id]?.data;
 			const state: Record<string, Activity> = {};
 			if (ov) for (const x of ov.sessions ?? []) state[x.id] = activityOf(ov, x.id);
-			return [{ server, current: server.id === app.serverId, blocks, state }];
+			return [{ server, current: server.id === app.serverId, blocks, scheduled, state }];
 		}),
 	);
 	const multi = $derived(sections.length > 1);
@@ -78,6 +82,37 @@
 		stripCount: app.stripDirs.length,
 		tabProject: app.tabProject,
 	});
+	let agentsEl = $state<HTMLUListElement | undefined>(undefined);
+	$effect(() => {
+		// Track active selection so keyboard stepping keeps the focused tile (and its expanded project) visible in the rail.
+		void view.activeDirPath;
+		void view.tabProject;
+		void view.graphOpen;
+		void app.serverId;
+		if (!app.sidebar.collapsed || !agentsEl) return;
+		const host = agentsEl;
+		void tick().then(() => host.querySelector<HTMLElement>(".agent.active")?.scrollIntoView({ block: "nearest" }));
+	});
+	/** Open a dir tile: pointer clicks blur the tile so the opened pane takes focus; keyboard activation keeps focus in the rail. */
+	function activateDir(e: MouseEvent, serverId: string, path: string, hasTabs: boolean) {
+		if (!hasTabs) return;
+		if (e.detail > 0 && e.currentTarget instanceof HTMLElement) e.currentTarget.blur();
+		app.openDir(serverId, path);
+	}
+	/** Opening a folded project replaces its tile with an expanded group: blur on pointer click, keep keyboard focus on the active tile when walking the rail. */
+	function activateProject(e: MouseEvent, serverId: string, root: string, total: number) {
+		if (!total) return;
+		const keyboard = e.detail === 0;
+		if (!keyboard && e.currentTarget instanceof HTMLElement) e.currentTarget.blur();
+		app.openProject(serverId, root);
+		if (keyboard) {
+			void tick().then(() => {
+				if (agentsEl && !agentsEl.contains(document.activeElement)) {
+					agentsEl.querySelector<HTMLElement>(".agent.active")?.focus({ preventScroll: true });
+				}
+			});
+		}
+	}
 	const viewOf = (sec: Section): RailView => ({ ...view, current: sec.current });
 	const tone = (st: Activity) => (st === "working" ? "info" : st === "asking" ? "warn" : st === "done" ? "ok" : "danger");
 	const copy = (text: string) => void copyText(text).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error"));
@@ -97,12 +132,36 @@
 		const sid = sec.server.id;
 		const pinned = app.sidebar.isPinned(sid, d.path);
 		const proj = projectOf(sec, d.path);
+		const manualProj = proj && isManualRoot(proj.root) ? proj : null;
+		const manualId = manualProj ? manualProj.root.slice("manual:".length) : null;
+		const entry = manualProj ? manualEntry(sec, manualProj.root) : undefined;
+		const manualHome =
+			manualProj && entry
+				? projectHomeDir({
+						root: manualProj.root,
+						dirs: manualProj.dirs,
+						repos: repos(sec),
+						manualDirs: entry.dirs,
+						manualWorkdir: entry.workdir,
+						serverRoot: root,
+					})
+				: null;
 		const items: MenuEntry[] = [
 			...newMenuEntries(os(sec), {
 				chat: () => app.openIn(sid, { workdir }),
 				terminal: () => app.openIn(sid, { workdir, terminal: true }),
 			}),
 			{ icon: "pin", label: pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: pinned ? 0 : 35, run: () => app.sidebar.togglePinned(sid, d.path) },
+			...(manualId && manualHome !== d.path
+				? [
+						{
+							icon: "folder",
+							label: t("기본 작업 폴더로 지정"),
+							title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"),
+							run: () => setManualProjectWorkdir(sid, manualId, d.path),
+						} satisfies MenuEntry,
+					]
+				: []),
 			...(proj
 				? [
 						{
@@ -122,20 +181,29 @@
 		openContextMenu(pt, `rail:${dirKey(sid, d.path)}`, items);
 		return closeContextMenu;
 	}
-	/** Right click / long press on a project tile: the sidebar's project menu (new chat / terminal in its home folder, copy path, undo, fold). */
+	/** Right click / long press on a project tile: new chat / terminal in its home folder, copy path, undo (the rail auto-expands only the focused project, so no fold toggle). */
 	function projectMenu(pt: Point, sec: Section, b: Extract<Block, { kind: "project" }>) {
 		const sid = sec.server.id;
 		const manual = isManualRoot(b.root);
 		const key = projectKey(sid, b.root);
-		const folded = app.sidebar.folded.includes(key);
-		const dir = projectHomeDir({ root: b.root, dirs: b.dirs, repos: repos(sec), manualDirs: manualEntry(sec, b.root)?.dirs ?? [], serverRoot: app.links[sid]?.workspace?.root });
+		const entry = manual ? manualEntry(sec, b.root) : undefined;
+		const dir = projectHomeDir({
+			root: b.root,
+			dirs: b.dirs,
+			repos: repos(sec),
+			manualDirs: entry?.dirs ?? [],
+			manualWorkdir: entry?.workdir,
+			serverRoot: app.links[sid]?.workspace?.root,
+		});
 		const workdir = asWorkdir(dir, app.links[sid]?.workspace?.root);
-		const items = projectMenuEntries(os(sec), folded, {
+		const copyTarget = manual ? (dir && dir !== "." ? dir : null) : b.root;
+		const items = projectMenuEntries(os(sec), false, {
 			chat: () => app.openIn(sid, { workdir }),
 			terminal: () => app.openIn(sid, { workdir, terminal: true }),
-			toggle: () => app.sidebar.toggleFolded(key),
+			setWorkdir: manual ? () => pickProjectWorkdir(sid, b.root.slice("manual:".length), b.dirs) : undefined,
+			workdirHint: manual && dir && dir !== "." ? tilde(dir, home(sec)) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(sid, dissolveProject(app.sidebar.overrides(sid), b.root.slice("manual:".length))) : undefined,
-			copyPath: manual ? undefined : () => copy(b.root),
+			copyPath: copyTarget ? () => copy(copyTarget) : undefined,
 		});
 		openContextMenu(pt, `rail:${key}`, items);
 		return closeContextMenu;
@@ -156,7 +224,7 @@
 		class="agent dir"
 		class:member
 		class:active={cur}
-		onclick={() => (d.tabs.length ? app.openDir(sec.server.id, d.path) : undefined)}
+		onclick={(e) => activateDir(e, sec.server.id, d.path, d.tabs.length > 0)}
 		use:pressMenu={(pt) => dirMenu(pt, sec, d)}
 		title={dirTitle(sec, d.path, lbl.name, st)}
 		aria-label="{lbl.name}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
@@ -170,27 +238,27 @@
 {/snippet}
 
 {#snippet projectTiles(sec: Section, b: Extract<Block, { kind: "project" }>)}
-	{@const key = projectKey(sec.server.id, b.root)}
-	{@const folded = app.sidebar.folded.includes(key)}
+	{@const sv = viewOf(sec)}
+	{@const cur = projectCur(sv, b.dirs)}
+	{@const folded = !projectExpandedInRail(sv, b.dirs)}
 	{@const manual = isManualRoot(b.root) || !!b.manual}
 	{@const lbl = projectLabel({ root: b.root, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
 	{@const total = dirsTotal(b.dirs)}
 	{@const st = dirsState(b.dirs, sec.state)}
 	{@const pcount = dirsCount(b.dirs, sec.state)}
-	{@const cur = projectCur(viewOf(sec), b.dirs)}
-	{@const shown = projectShown(viewOf(sec), sec.server.id, b.root, b.dirs)}
-	{@const act = () => (total ? app.openProject(sec.server.id, b.root) : app.sidebar.toggleFolded(key))}
+	{@const shown = projectShown(sv, sec.server.id, b.root, b.dirs)}
 	{@const shownPath = manual ? "" : tilde(gitDisplayRoot(b.root, b.dirs, repos(sec)), home(sec))}
 	{@const ptitle = `${lbl.name}${shownPath && shownPath !== lbl.name ? ` · ${shownPath}` : ""}${total ? ` · ${t("탭 모두 보기")}` : ""}${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
 	{#if folded}
 		<button
 			class="agent proj folded"
 			class:active={cur}
-			onclick={act}
+			onclick={(e) => activateProject(e, sec.server.id, b.root, total)}
 			use:pressMenu={(pt) => projectMenu(pt, sec, b)}
 			title={ptitle}
 			aria-label="{lbl.name}, {t('프로젝트 · 폴더 {n}개', { n: b.dirs.length })}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
 			aria-current={cur ? "true" : undefined}
+			aria-disabled={total ? undefined : "true"}
 		>
 			<span class="ini">{lbl.initial}</span>
 			<span class="badge" aria-hidden="true"><Icon name="repo" /></span>
@@ -201,11 +269,12 @@
 			<button
 				class="agent proj-head"
 				class:active={shown}
-				onclick={act}
+				onclick={(e) => activateProject(e, sec.server.id, b.root, total)}
 				use:pressMenu={(pt) => projectMenu(pt, sec, b)}
 				title={ptitle}
 				aria-label="{lbl.name}, {t('프로젝트 · 폴더 {n}개', { n: b.dirs.length })}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
 				aria-current={shown ? "true" : undefined}
+				aria-disabled={total ? undefined : "true"}
 			>
 				<Icon name="repo" />
 				<span>{lbl.initial}</span>
@@ -225,9 +294,11 @@
 	</div>
 
 	<ul
-	class="agents"
-	use:slidingIndicator={{ selector: ".agent.active", radius: "var(--radius-sm)", variant: "ring" }}
->
+		class="agents"
+		bind:this={agentsEl}
+		use:rovingKeys={{ item: 'button.agent:not([aria-disabled="true"])', axis: "y" }}
+		use:slidingIndicator={{ selector: ".agent.active", radius: "var(--radius-sm)", variant: "ring" }}
+	>
 		{#each sections as sec, si (sec.server.id)}
 			{#if si > 0}<li class="sep srv" role="separator" title={app.serverLabel(sec.server)}></li>{/if}
 			{#each sec.blocks as b (b.kind === "dir" ? `d${b.dir.path}` : `p${b.root}`)}
@@ -239,6 +310,25 @@
 					{/if}
 				</li>
 			{/each}
+			{#if sec.scheduled}
+				{@const d = sec.scheduled}
+				{@const st = dirsState([d], sec.state)}
+				{@const cnt = dirsCount([d], sec.state)}
+				{@const cur = dirActive(viewOf(sec), d.path)}
+				<li>
+					<button
+						class="agent dir sched"
+						class:active={cur}
+						onclick={(e) => activateDir(e, sec.server.id, d.path, d.tabs.length > 0)}
+						title={`${t("예약 전용 대화")} (${d.tabs.length})${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
+						aria-label="{t('예약 전용 대화')}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
+						aria-current={cur ? "true" : undefined}
+					>
+						<span class="sico"><Icon name="clock" /></span>
+						{#if cnt > 0}<Pin count={cnt} tone={tone(st)} pulse={st === "working"} />{/if}
+					</button>
+				</li>
+			{/if}
 		{/each}
 	</ul>
 
@@ -348,12 +438,22 @@
 		font-weight: 700;
 		line-height: 1;
 	}
+	.sico {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.sico :global(svg) {
+		width: 18px;
+		height: 18px;
+		stroke-width: 1.9;
+	}
 	.agent.dir.active {
 		color: var(--text);
 	}
 	@media (hover: hover) {
 		.agent.dir:not([aria-disabled="true"]):hover,
-		.agent.proj.folded:hover,
+		.agent.proj.folded:not([aria-disabled="true"]):hover,
 		.agent.proj-head:hover {
 			color: var(--text);
 		}
@@ -459,10 +559,12 @@
 	.agent.dir.member .ini {
 		font-size: var(--fs-lg);
 	}
-	.agent.dir[aria-disabled="true"] {
+	.agent.dir[aria-disabled="true"],
+	.agent.proj.folded[aria-disabled="true"] {
 		cursor: default;
 	}
-	.agent.dir[aria-disabled="true"]:not(.active) {
+	.agent.dir[aria-disabled="true"]:not(.active),
+	.agent.proj.folded[aria-disabled="true"]:not(.active) {
 		color: var(--disabled-fg);
 		background: color-mix(in srgb, var(--bg-hover) 28%, transparent);
 	}

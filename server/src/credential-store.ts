@@ -1,6 +1,9 @@
 import type { Database } from "bun:sqlite";
 import type { Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
 
+/** Only API keys are kept: a subscription (OAuth) login is not supported, so such a row reads as absent and is never written. */
+const usable = (c: Credential | undefined): Credential | undefined => (c?.type === "api_key" ? c : undefined);
+
 /** pi-ai CredentialStore backed by SQLite so API keys survive restarts. */
 export class SqliteCredentialStore implements CredentialStore {
 	private chains = new Map<string, Promise<unknown>>();
@@ -21,12 +24,15 @@ export class SqliteCredentialStore implements CredentialStore {
 		const row = this.db.query("SELECT data FROM credentials WHERE provider_id = $id").get({ id: providerId }) as {
 			data: string;
 		} | null;
-		return row ? (JSON.parse(row.data) as Credential) : undefined;
+		return row ? usable(JSON.parse(row.data) as Credential) : undefined;
 	}
 
 	async list(): Promise<readonly CredentialInfo[]> {
 		const rows = this.db.query("SELECT provider_id, data FROM credentials").all() as { provider_id: string; data: string }[];
-		return rows.map((r) => ({ providerId: r.provider_id, type: (JSON.parse(r.data) as Credential).type }));
+		return rows.flatMap((r) => {
+			const c = usable(JSON.parse(r.data) as Credential);
+			return c ? [{ providerId: r.provider_id, type: c.type }] : [];
+		});
 	}
 
 	modify(
@@ -35,6 +41,7 @@ export class SqliteCredentialStore implements CredentialStore {
 	): Promise<Credential | undefined> {
 		return this.enqueue(providerId, async () => {
 			const updated = await fn(await this.read(providerId));
+			if (updated && updated.type !== "api_key") throw new Error("only API keys can be stored; subscription logins are not supported");
 			if (updated) {
 				this.db
 					.query("INSERT INTO credentials (provider_id, data) VALUES ($id, $data) ON CONFLICT(provider_id) DO UPDATE SET data = $data")

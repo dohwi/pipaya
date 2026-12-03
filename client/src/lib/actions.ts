@@ -7,9 +7,15 @@ import { findChat, runCommand } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
 import { paneToward, panesOf, type Edge } from "./layout";
 import { connectionState, orderServers, unreachable } from "./sidebar-model";
-import { attentionTarget, stepRowTarget, stepWorkspaceTarget, type StepTarget } from "./step-session";
+import { attentionTarget, stepRailTarget, stepRowTarget, stepWorkspaceTarget, type StepTarget } from "./step-session";
 import { stepFrom, tabPanes } from "./nav";
 import { appTakesKey } from "./terminal";
+import {
+  isAltNavImeBypass,
+  isNavAction,
+  isNavShortcutEvent,
+  navChain,
+} from "./nav-focus";
 import {
   BackTrail,
   browserNavKeyDirection,
@@ -97,12 +103,15 @@ function stepBands() {
   return orderServers(
     app.servers.map((s) => {
       const link = app.links[s.id];
+      const regularDirs = app.dirsByServer[s.id] ?? [];
+      const regularBlocks = app.blocksByServer[s.id] ?? [];
+      const sched = app.scheduledDirByServer[s.id] ?? null;
       return {
         id: s.id,
         local: s.local,
         state: link ? connectionState(link.net) : ("checking" as const),
-        dirs: app.dirsByServer[s.id] ?? [],
-        blocks: app.blocksByServer[s.id] ?? [],
+        dirs: sched ? [...regularDirs, sched] : regularDirs,
+        blocks: sched ? [...regularBlocks, { kind: "dir" as const, dir: sched }] : regularBlocks,
       };
     }),
   ).map((b) => ({ id: b.id, dirs: b.dirs, blocks: b.blocks, hidden: unreachable(b.state) }));
@@ -122,29 +131,49 @@ function focusPane(id: string) {
 function goTo(to: StepTarget | null, none: string) {
   if (!to) return void app.toast(none, "info");
   if (to.project !== undefined) {
-    if (to.server === app.serverId && app.tabProject?.serverId === to.server && app.tabProject.root === to.project && app.activeTab) {
+    if (to.server === app.serverId && app.tabProject?.serverId === to.server && app.tabProject.root === to.project && app.activeTab && !app.graphOpen) {
       return void app.toast(none, "info");
     }
     if (to.server === app.serverId) app.zoomId = null;
     return app.openProject(to.server, to.project);
   }
   if (to.dir !== undefined) {
-    if (to.server === app.serverId && app.activeTab?.dir.path === to.dir) return void app.toast(none, "info");
+    if (to.clearProject) {
+      if (to.server === app.serverId && app.activeTab?.dir.path === to.dir && !app.tabProject && !app.graphOpen) return void app.toast(none, "info");
+      if (to.server === app.serverId) app.zoomId = null;
+      return app.openDir(to.server, to.dir);
+    }
+    if (to.server === app.serverId && app.activeTab?.dir.path === to.dir && !app.graphOpen) return void app.toast(none, "info");
     if (to.server === app.serverId) app.zoomId = null;
     return app.showDir(to.server, to.dir);
   }
   if (to.server !== app.serverId) app.openIn(to.server, { session: to.id });
-  else if (to.id !== app.activeId) focusPane(to.id);
+  else if (to.id !== app.activeId || app.graphOpen) focusPane(to.id);
 }
 
-/** Previous / next row of the sidebar, across servers: a tab (a pane of a split tab), or a folded folder's row. */
+function stepCurrent() {
+  return {
+    server: app.serverId,
+    id: app.activeId,
+    dir: app.activeTab?.dir.path ?? app.workdirAbs,
+    tabProject: app.tabProject,
+  };
+}
+
+/** Previous / next row of the sidebar, across servers: a tab (a pane of a split tab), or a folded folder's row. When collapsed on desktop, walks the rail's visible tiles. */
 function stepRow(step: 1 | -1) {
-  goTo(stepRowTarget(stepBands(), app.sidebar.folded, (server, path) => app.dirFolded(server, path), { server: app.serverId, id: app.activeId }, step), t("이동할 다른 줄이 없습니다"));
+  if (app.sidebar.collapsed && !viewport.narrow) {
+    return goTo(stepRailTarget(stepBands(), stepCurrent(), step), t("이동할 다른 작업 폴더가 없습니다"));
+  }
+  goTo(stepRowTarget(stepBands(), app.sidebar.folded, (server, path) => app.dirFolded(server, path), stepCurrent(), step), t("이동할 다른 줄이 없습니다"));
 }
 
-/** Previous / next workspace (a folder row in the sidebar: a plain folder or a worktree in a project), across servers. */
+/** Previous / next workspace (a folder row in the sidebar: a plain folder or a worktree in a project), across servers. When collapsed on desktop, walks the rail's visible tiles. */
 function stepWorkspace(step: 1 | -1) {
-  goTo(stepWorkspaceTarget(stepBands(), app.sidebar.folded, { server: app.serverId, id: app.activeId }, step), t("이동할 다른 작업 폴더가 없습니다"));
+  if (app.sidebar.collapsed && !viewport.narrow) {
+    return goTo(stepRailTarget(stepBands(), stepCurrent(), step), t("이동할 다른 작업 폴더가 없습니다"));
+  }
+  goTo(stepWorkspaceTarget(stepBands(), app.sidebar.folded, stepCurrent(), step), t("이동할 다른 작업 폴더가 없습니다"));
 }
 
 /**
@@ -331,7 +360,36 @@ async function toggleFullscreen() {
   }
 }
 
+/** Fold or unfold the whole sidebar; with the sidebar hidden nothing moves on screen, so say that it happened */
+function foldAllSidebar(collapse: boolean) {
+  // focus inside a folder / project body that is about to unmount would fall to <body>: remember the outermost block holding it
+  let block: Element | null = null;
+  const active = collapse ? document.activeElement : null;
+  if (active?.closest("[data-part=sidebar]")) {
+    for (let b = active.closest(".projblock, .dirblock"); b; b = b.parentElement?.closest(".projblock, .dirblock") ?? null) {
+      if (b.querySelector(":scope > .fold")?.contains(active)) block = b;
+    }
+  }
+  const changed = collapse ? app.collapseAllSidebar() : app.expandAllSidebar();
+  if (changed && block) {
+    const held = block;
+    void tick().then(() => {
+      const at = document.activeElement;
+      // outro transitions (`collapseOut`) keep `.fold` connected until the animation ends, so move focus out while it is still inside
+      const leaving = !at || at === document.body || !at.isConnected || !!held.querySelector(":scope > .fold")?.contains(at);
+      if (!leaving) return;
+      const head = held.isConnected ? held.querySelector<HTMLElement>(":scope > .proj .projtoggle, :scope > .dir .dirtoggle") : null;
+      const target = head ? (head.matches("button") ? head : (head.querySelector<HTMLElement>("button") ?? head)) : document.querySelector<HTMLElement>("[data-part=sidebar] .foldallbtn");
+      target?.focus({ preventScroll: true });
+    });
+  }
+  const hidden = viewport.narrow ? !app.sidebar.open : app.sidebar.collapsed;
+  if (changed && hidden) app.toast(collapse ? t("사이드바 항목을 모두 접었습니다") : t("사이드바 항목을 모두 펼쳤습니다"));
+}
+
 const RUN: Record<ActionId, () => void | Promise<void>> = {
+  collapseAllSidebar: () => foldAllSidebar(true),
+  expandAllSidebar: () => foldAllSidebar(false),
   toggleSidebar: () => {
     // Below the desktop breakpoint the sidebar is a drawer, not a collapsible rail
     if (viewport.narrow) {
@@ -442,7 +500,9 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   fullscreen: toggleFullscreen,
 };
 
-export function runAction(id: ActionId) {
+export function runAction(id: ActionId, fromKey = false) {
+  if (fromKey && isNavAction(id)) navChain.mark();
+  else navChain.clear();
   void RUN[id]();
 }
 
@@ -471,6 +531,7 @@ let pressed: Element | null = null;
 
 export function notePress(e: PointerEvent) {
   if (mouseNavDirection(e.button)) return;
+  navChain.clear();
   pressed = e.target instanceof Element ? e.target : null;
 }
 
@@ -478,6 +539,11 @@ export function notePress(e: PointerEvent) {
 export function cancelChord() {
   disarmPrefixAction();
   chord.prefix = null;
+}
+
+/** Keep the waiting shortcut open but stop its auto-run timer (the user is browsing the options strip). */
+export function holdChord() {
+  disarmPrefixAction();
 }
 
 /**
@@ -499,7 +565,7 @@ function armPrefixAction(id: ActionId) {
     if (!chord.prefix) return;
     chord.prefix = null;
     clearHeldKeys();
-    if (!app.prefs.recordingKey && !topLayer()) runAction(id);
+    if (!app.prefs.recordingKey && !topLayer()) runAction(id, true);
   }, PREFIX_WAIT_MS);
 }
 
@@ -517,12 +583,27 @@ export function onShortcutCapture(e: KeyboardEvent) {
     e.stopPropagation();
     if (!e.repeat && !app.prefs.recordingKey) {
       cancelChord();
+      navChain.mark();
       handleNavGesture(browserNav);
     }
     return;
   }
   const prefix = chord.prefix;
-  if (!prefix || topLayer() || app.prefs.recordingKey || e.isComposing) return;
+  if (!prefix) {
+    // Any non-modifier key that is not a bound navigation shortcut ends nav-chaining before target handlers run,
+    // so typing or native text editing in the newly focused composer/terminal works immediately.
+    if (
+      navChain.active &&
+      !topLayer() &&
+      !app.prefs.recordingKey &&
+      !MODIFIER_CODE.test(e.code) &&
+      !isNavShortcutEvent(e, app.prefs.bindings, { typing: typingTarget(e), terminal: inTerminal(e) })
+    ) {
+      navChain.clear();
+    }
+    return;
+  }
+  if (topLayer() || app.prefs.recordingKey || e.isComposing) return;
   if (MODIFIER_CODE.test(e.code)) return;
   e.preventDefault();
   e.stopPropagation();
@@ -530,11 +611,15 @@ export function onShortcutCapture(e: KeyboardEvent) {
   disarmPrefixAction();
   chord.prefix = null;
   clearHeldKeys();
-  if (e.key === "Escape") return;
+  if (e.key === "Escape") {
+    navChain.clear();
+    return;
+  }
   fired = true;
   if (e.key === "Enter") {
     const id = actionFor(buildCombo(prefix, prefix.keys), app.prefs.bindings);
-    if (id) runAction(id);
+    if (id) runAction(id, true);
+    else navChain.clear();
     return;
   }
   const step = nextChord(prefix, e, app.prefs.bindings);
@@ -542,7 +627,8 @@ export function onShortcutCapture(e: KeyboardEvent) {
     chord.prefix = step.prefix;
     const own = actionFor(buildCombo(step.prefix, step.prefix.keys), app.prefs.bindings);
     if (own) armPrefixAction(own);
-  } else if (step.kind === "run") runAction(step.id);
+  } else if (step.kind === "run") runAction(step.id, true);
+  else navChain.clear();
 }
 
 /** Window-level key handler: runs the action bound to the keys held right now. */
@@ -550,14 +636,15 @@ export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
-  // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app.
+  // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
+  // plus bound navigation shortcuts while chaining right after landing on a terminal.
   const fromTerminal = inTerminal(e);
-  if (fromTerminal && !appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys)) return;
+  if (fromTerminal && !appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return;
   // Esc stops the agent even while an IME composition is open (Korean/Japanese input leaves isComposing set). A
   // shortcut the app took from a terminal wins over the IME too: a half-composed Korean syllable must not eat it. So does
-  // a Ctrl/⌘ combo anywhere: the last Korean syllable typed stays "composing" until the next key, so every shortcut
-  // pressed right after typing (Mod+J, Mod+Shift+]) needed a second press.
-  if (e.isComposing && e.key !== "Escape" && !fromTerminal && !(e.ctrlKey || e.metaKey)) return;
+  // a Ctrl/⌘ combo anywhere (and non-printable Alt+Arrow/Bracket/Home/End/F-key combos): the last Korean syllable typed
+  // stays "composing" until the next key, so shortcuts pressed right after typing needed a second press.
+  if (e.isComposing && e.key !== "Escape" && !fromTerminal && !(e.ctrlKey || e.metaKey) && !isAltNavImeBypass(e)) return;
   if (MODIFIER_CODE.test(e.code)) return;
   // AltGr arrives as Ctrl+Alt on Windows and Linux: on a German layout AltGr+ß types "\", which must not run Ctrl+Alt+-.
   // Where text is typed, a key with AltGr down is a character, not a shortcut.
@@ -630,13 +717,14 @@ export function onShortcut(e: KeyboardEvent) {
   if (e.repeat || fired) return;
   const mods = { mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey };
   const target = e.target as HTMLElement | null;
-  const yieldsToInput = (combo: string) =>
+  const yieldsToInput = (combo: string, id?: ActionId) =>
     // Shift+Tab outside the composer moves focus backwards, as everywhere else.
     tabComboYieldsFocus(combo, target) ||
     // Keys without Ctrl/Alt are normal typing in a text field: leave them alone there.
     (isBareCombo(combo) && typingTarget(e)) ||
-    // Standard OS text-editing shortcuts (e.g. ⌘←/→ line jump) stay native inside focused text inputs when enabled.
-    (!fromTerminal && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys }));
+    // Standard OS text-editing shortcuts (e.g. ⌘←/→ line jump) stay native inside focused text inputs when enabled,
+    // except while chaining a navigation shortcut right after a session switch before the user clicks or types.
+    (!fromTerminal && !(navChain.active && isNavAction(id)) && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys }));
   // Keys held together are one shortcut (J+K+L). Fall back to this key alone so a shortcut still works while
   // another plain key happens to be down.
   for (const keys of [[...held], [key]]) {
@@ -660,7 +748,7 @@ export function onShortcut(e: KeyboardEvent) {
       }
     }
     if (!id && !starts) continue;
-    if (yieldsToInput(combo)) return;
+    if (yieldsToInput(combo, id)) return;
     e.preventDefault();
     if (starts) {
       const prefix = { ...mods, keys };
@@ -671,7 +759,7 @@ export function onShortcut(e: KeyboardEvent) {
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)
       if (id === "voiceInput") {
         if (voice.ready || voice.busy) voiceKeyPress.down();
-      } else runAction(id!);
+      } else runAction(id!, true);
     }
     return;
   }
@@ -680,6 +768,7 @@ export function onShortcut(e: KeyboardEvent) {
   if (!isMac && !fromTerminal && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
     e.preventDefault();
     fired = true;
+    navChain.mark();
     handleNavGesture(e.code === "ArrowLeft" ? "back" : "forward");
   }
 }
@@ -729,6 +818,7 @@ export function clearHeldKeys() {
 export function resetKeyboard() {
   clearHeldKeys();
   cancelChord();
+  navChain.clear();
   resetMouseNav();
   endExtensionHold("blur");
   // The keyup of a held voice recording will not arrive either: stop it rather than leave the microphone open.

@@ -30,66 +30,204 @@ export class MediaUrls {
 }
 
 const DEFAULT_MAX_CACHED = 240;
+const DEFAULT_MAX_RETIRED = 24;
+
+export type MediaLoadResult =
+	| Blob
+	| { status: "not_modified"; etag?: string | null }
+	| { status: "ok"; blob: Blob; etag?: string | null };
+
+export type MediaLoader = (signal: AbortSignal, etag: string | null) => Promise<MediaLoadResult>;
+
+interface CachedMedia {
+	url: string;
+	etag: string | null;
+	/** Invalidation revision of the request that installed this entry, preventing older in-flight responses from clobbering newer ones. */
+	rev: number;
+	/** Epoch ms when this entry was last confirmed fresh (0 = explicitly invalidated, must revalidate). */
+	checkedAt: number;
+}
 
 interface InflightMedia {
 	promise: Promise<string>;
 	ctl: AbortController;
+	/** Invalidation generation for this key when the fetch started; mismatch means a caller needing fresh data must not join it. */
+	startRev: number;
 	/** Active abortable callers waiting on this fetch. When it reaches 0 and `pinned` is false, the fetch is aborted. */
 	waiters: number;
 	/** True when an unscoped caller (no signal, or prefetch) also requested this key. */
 	pinned: boolean;
 }
 
+function keySessionId(key: string): string | null {
+	const first = key.indexOf("\0");
+	if (first < 0) return null;
+	const second = key.indexOf("\0", first + 1);
+	if (second < 0) return null;
+	return key.slice(first + 1, second);
+}
+
 /**
- * App-wide LRU cache of `blob:` object URLs so switching tabs, remounting Markdown after a stream settles, or
- * revisiting a session never re-downloads images that were already fetched.
+ * App-wide LRU cache of `blob:` object URLs with ETag revalidation so switching tabs, remounting Markdown after a
+ * stream settles, or revisiting a session stays flicker-free while overwriting a file at the same path always surfaces
+ * the new bytes instead of sticking on a stale preview.
  */
 export class SharedMediaCache {
-	private readonly resolved = new Map<string, string>();
+	private readonly resolved = new Map<string, CachedMedia>();
 	private readonly inflight = new Map<string, InflightMedia>();
+	private readonly listeners = new Map<string, Set<(url: string) => void>>();
+	private readonly sessionInvalidationListeners = new Map<string, Set<() => void>>();
+	/** Superseded `blob:` URLs kept briefly so active views/saves finish cleanly before revocation. */
+	private readonly retired: string[] = [];
+	/** Per-session invalidation revision so invalidating session B never marks session A's in-flight fetches stale. */
+	private readonly sessionRev = new Map<string, number>();
+	/** Global invalidation revision bumped by predicate-based `invalidate()`. */
+	private globalRev = 0;
+	private disposeRev = 0;
+	private readonly maxRetired: number;
 
-	constructor(private readonly maxEntries = DEFAULT_MAX_CACHED) {}
-
-	/** Synchronously return an already-resolved `blob:` URL and bump its recency, or null. */
-	peek(key: string): string | null {
-		const url = this.resolved.get(key);
-		if (!url) return null;
-		this.resolved.delete(key);
-		this.resolved.set(key, url);
-		return url;
+	constructor(
+		private readonly maxEntries = DEFAULT_MAX_CACHED,
+		private readonly now: () => number = Date.now,
+	) {
+		this.maxRetired = Math.max(1, Math.min(DEFAULT_MAX_RETIRED, maxEntries));
 	}
 
-	get(key: string, load: (signal: AbortSignal) => Promise<Blob>, signal?: AbortSignal): Promise<string> {
-		const hit = this.peek(key);
-		if (hit) return Promise.resolve(hit);
+	private revOf(key: string): number {
+		const sid = keySessionId(key);
+		return this.globalRev + (sid ? (this.sessionRev.get(sid) ?? 0) : 0);
+	}
+
+	/** Synchronously return an already-resolved `blob:` URL (even if marked stale for background refresh) and bump LRU. */
+	peek(key: string): string | null {
+		const entry = this.resolved.get(key);
+		if (!entry) return null;
+		this.touch(key, entry);
+		return entry.url;
+	}
+
+	/** Subscribe to replacement `blob:` URLs whenever `key` is updated to new bytes on disk. */
+	subscribe(key: string, listener: (url: string) => void): () => void {
+		let set = this.listeners.get(key);
+		if (!set) {
+			set = new Set();
+			this.listeners.set(key, set);
+		}
+		set.add(listener);
+		return () => {
+			const cur = this.listeners.get(key);
+			if (!cur) return;
+			cur.delete(listener);
+			if (cur.size === 0) this.listeners.delete(key);
+		};
+	}
+
+	/**
+	 * Return a fresh cached URL immediately, or fetch/revalidate if absent or invalidated.
+	 * Unlike `revalidate`, an un-invalidated cache entry is returned without issuing a network request.
+	 */
+	get(key: string, load: MediaLoader, signal?: AbortSignal): Promise<string> {
+		const entry = this.resolved.get(key);
+		if (entry && entry.checkedAt > 0) {
+			this.touch(key, entry);
+			return Promise.resolve(entry.url);
+		}
+		return this.revalidate(key, load, signal, { minIntervalMs: 0 });
+	}
+
+	/**
+	 * Revalidate `key` against the server using its stored ETag.
+	 * - Within `minIntervalMs` of the last confirmed check (and not invalidated), returns the cached URL with no request.
+	 * - On `not_modified` (304), keeps the existing `blob:` URL untouched (zero flicker, zero re-decode).
+	 * - On `ok` (200) or raw `Blob`, installs a new `blob:` URL, retires the previous one, and notifies subscribers.
+	 */
+	revalidate(
+		key: string,
+		load: MediaLoader,
+		signal?: AbortSignal,
+		opts?: { minIntervalMs?: number },
+	): Promise<string> {
+		const minIntervalMs = opts?.minIntervalMs ?? 0;
+		const existing = this.resolved.get(key);
+		if (existing && existing.checkedAt > 0 && minIntervalMs > 0 && this.now() - existing.checkedAt < minIntervalMs) {
+			this.touch(key, existing);
+			return Promise.resolve(existing.url);
+		}
 		if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+
 		let entry = this.inflight.get(key);
+		const curRev = this.revOf(key);
+		if (entry && minIntervalMs === 0 && entry.startRev !== curRev) {
+			// An invalidation occurred after the in-flight request started; don't return potentially stale bytes.
+			if (!entry.pinned && entry.waiters === 0) entry.ctl.abort();
+			this.inflight.delete(key);
+			entry = undefined;
+		}
 		if (!entry) {
 			const ctl = new AbortController();
-			const promise = Promise.resolve()
-				.then(() => {
+			const startRev = curRev;
+			const startDisposeRev = this.disposeRev;
+			const baseUrl = existing?.url ?? null;
+			const sentEtag = existing?.etag ?? null;
+
+			const runLoad = async (): Promise<string> => {
+				ctl.signal.throwIfAborted();
+				let result = await load(ctl.signal, sentEtag);
+				ctl.signal.throwIfAborted();
+				if (this.disposeRev !== startDisposeRev) throw new DOMException("Aborted", "AbortError");
+
+				if (!(result instanceof Blob) && result.status === "not_modified") {
+					const cur = this.resolved.get(key);
+					if (cur && baseUrl && cur.url === baseUrl) {
+						cur.checkedAt = this.revOf(key) === startRev ? this.now() : 0;
+						if (result.etag !== undefined && result.etag !== null) cur.etag = result.etag;
+						this.touch(key, cur);
+						return cur.url;
+					}
+					// The entry was evicted while the 304 was in flight; refetch unconditionally without If-None-Match.
+					result = await load(ctl.signal, null);
 					ctl.signal.throwIfAborted();
-					return load(ctl.signal);
-				})
-				.then(
-					(blob) => {
-						this.inflight.delete(key);
-						ctl.signal.throwIfAborted();
-						const url = URL.createObjectURL(blob);
-						this.resolved.set(key, url);
-						this.trim();
-						return url;
-					},
-					(err: unknown) => {
-						this.inflight.delete(key);
-						throw err;
-					},
-				);
+					if (this.disposeRev !== startDisposeRev) throw new DOMException("Aborted", "AbortError");
+					if (!(result instanceof Blob) && result.status === "not_modified") {
+						throw new Error("Media revalidation returned 304 with no cached entry");
+					}
+				}
+
+				const blob = result instanceof Blob ? result : result.blob;
+				const nextEtag = result instanceof Blob ? null : (result.etag ?? null);
+				const prev = this.resolved.get(key);
+				// Never let a stale pre-invalidation response overwrite an entry installed by a newer revision.
+				if (prev && prev.rev > startRev) {
+					return prev.url;
+				}
+				const checkedAt = this.revOf(key) === startRev ? this.now() : 0;
+				// If a 200 came back with the exact same non-null ETag as the cached entry, keep the existing blob URL to avoid flicker.
+				if (prev && nextEtag && prev.etag === nextEtag) {
+					prev.rev = Math.max(prev.rev, startRev);
+					prev.checkedAt = checkedAt;
+					this.touch(key, prev);
+					return prev.url;
+				}
+				const url = URL.createObjectURL(blob);
+				this.resolved.delete(key);
+				this.resolved.set(key, { url, etag: nextEtag, rev: startRev, checkedAt });
+				if (prev && prev.url !== url) this.retire(prev.url);
+				this.trim();
+				if (!prev || prev.url !== url) this.notify(key, url);
+				return url;
+			};
+
+			const promise = Promise.resolve()
+				.then(runLoad)
+				.finally(() => {
+					if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
+				});
 			// Prevent unhandled rejection if all waiters aborted and detached before the fetch rejects.
 			promise.catch(() => {});
-			entry = { promise, ctl, waiters: 0, pinned: false };
+			entry = { promise, ctl, startRev, waiters: 0, pinned: false };
 			this.inflight.set(key, entry);
 		}
+
 		if (!signal) {
 			entry.pinned = true;
 			return entry.promise;
@@ -123,27 +261,131 @@ export class SharedMediaCache {
 		});
 	}
 
-	/** Start fetching into the cache without throwing if it fails (used while a message is still streaming). */
-	prefetch(key: string, load: (signal: AbortSignal) => Promise<Blob>): void {
-		if (this.resolved.has(key) || this.inflight.has(key)) return;
-		void this.get(key, load).catch(() => {});
+	/** Start fetching or revalidating into the cache without throwing if it fails (used while a message streams). */
+	prefetch(key: string, load: MediaLoader, opts?: { minIntervalMs?: number }): void {
+		if (this.inflight.has(key)) return;
+		const existing = this.resolved.get(key);
+		if (existing && existing.checkedAt > 0) {
+			const minIntervalMs = opts?.minIntervalMs;
+			if (minIntervalMs === undefined || (minIntervalMs > 0 && this.now() - existing.checkedAt < minIntervalMs)) return;
+		}
+		void this.revalidate(key, load, undefined, { minIntervalMs: opts?.minIntervalMs ?? 0 }).catch(() => {});
+	}
+
+	/**
+	 * Mark matching entries stale so the next `get`, `revalidate`, or `prefetch` checks the server immediately, while
+	 * keeping existing `blob:` URLs visible until replacement bytes arrive.
+	 */
+	invalidate(predicate: (key: string) => boolean): void {
+		this.globalRev += 1;
+		for (const [key, entry] of this.resolved) {
+			if (predicate(key)) entry.checkedAt = 0;
+		}
+	}
+
+	/** Subscribe to session-level invalidations (e.g. `workspace_changed` / `run_finished`) to refresh visible previews. */
+	onSessionInvalidate(sessionId: string, listener: () => void): () => void {
+		let set = this.sessionInvalidationListeners.get(sessionId);
+		if (!set) {
+			set = new Set();
+			this.sessionInvalidationListeners.set(sessionId, set);
+		}
+		set.add(listener);
+		return () => {
+			const cur = this.sessionInvalidationListeners.get(sessionId);
+			if (!cur) return;
+			cur.delete(listener);
+			if (cur.size === 0) this.sessionInvalidationListeners.delete(sessionId);
+		};
+	}
+
+	/** Mark all cached entries belonging to `sessionId` stale (keys shaped `${base}\0${sessionId}\0...`). */
+	invalidateSession(sessionId: string): void {
+		if (!sessionId) return;
+		this.sessionRev.set(sessionId, (this.sessionRev.get(sessionId) ?? 0) + 1);
+		for (const [key, entry] of this.resolved) {
+			if (keySessionId(key) === sessionId) entry.checkedAt = 0;
+		}
+		const set = this.sessionInvalidationListeners.get(sessionId);
+		if (!set?.size) return;
+		for (const listener of [...set]) {
+			try {
+				listener();
+			} catch {
+				/* isolate subscriber errors */
+			}
+		}
+	}
+
+	/** Drop and revoke every cached entry belonging to a deleted session. */
+	evictSession(sessionId: string): void {
+		if (!sessionId) return;
+		this.sessionRev.delete(sessionId);
+		for (const [key, entry] of [...this.inflight]) {
+			if (keySessionId(key) === sessionId) {
+				entry.ctl.abort();
+				this.inflight.delete(key);
+			}
+		}
+		for (const [key, entry] of [...this.resolved]) {
+			if (keySessionId(key) === sessionId) {
+				this.resolved.delete(key);
+				URL.revokeObjectURL(entry.url);
+			}
+		}
+		for (const key of [...this.listeners.keys()]) {
+			if (keySessionId(key) === sessionId) this.listeners.delete(key);
+		}
+		this.sessionInvalidationListeners.delete(sessionId);
+	}
+
+	private touch(key: string, entry: CachedMedia): void {
+		this.resolved.delete(key);
+		this.resolved.set(key, entry);
+	}
+
+	private notify(key: string, url: string): void {
+		const set = this.listeners.get(key);
+		if (!set?.size) return;
+		for (const listener of [...set]) {
+			try {
+				listener(url);
+			} catch {
+				/* isolate subscriber errors */
+			}
+		}
+	}
+
+	private retire(url: string): void {
+		this.retired.push(url);
+		while (this.retired.length > this.maxRetired) {
+			const old = this.retired.shift();
+			if (old) URL.revokeObjectURL(old);
+		}
 	}
 
 	private trim(): void {
 		while (this.resolved.size > this.maxEntries) {
 			const oldest = this.resolved.keys().next().value;
 			if (oldest === undefined) break;
-			const url = this.resolved.get(oldest)!;
+			const entry = this.resolved.get(oldest)!;
 			this.resolved.delete(oldest);
-			URL.revokeObjectURL(url);
+			URL.revokeObjectURL(entry.url);
 		}
 	}
 
 	dispose(): void {
+		this.disposeRev += 1;
+		this.globalRev += 1;
+		this.sessionRev.clear();
 		for (const entry of this.inflight.values()) entry.ctl.abort();
-		for (const url of this.resolved.values()) URL.revokeObjectURL(url);
+		for (const entry of this.resolved.values()) URL.revokeObjectURL(entry.url);
+		for (const url of this.retired) URL.revokeObjectURL(url);
 		this.resolved.clear();
 		this.inflight.clear();
+		this.listeners.clear();
+		this.sessionInvalidationListeners.clear();
+		this.retired.length = 0;
 	}
 }
 

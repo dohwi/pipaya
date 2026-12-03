@@ -218,7 +218,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => mcp.close());
 	// Seed once from an older copy's saved settings when the built-in setting is not yet in SQLite.
 	const guard = new GuardSettings(db, join(cfg.dataDir, "extensions", "guard", "settings.json"));
-	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel);
+	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
 	teardown.onClose(async () => {
 		sessions.shutdown();
@@ -314,7 +314,13 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// A group pane shows a session or a terminal; terminal ids carry their own prefix so the two never clash.
 	// generate_image can be switched off like an extension tool, while an image model makes it exist at all.
 	configuration.setSwitchableSource(() => [...TOGGLEABLE_TOOLS, ...extensions.switchableTools(), ...(imageModel.resolve() ? [IMAGE_TOOL] : [])]);
-	const groups = new GroupManager(db, bus, (id) => (isTerminalId(id) ? terminals.has(id) : store.get(id) !== undefined), () => store.allNames());
+	const groups = new GroupManager(
+		db,
+		bus,
+		(id) => (isTerminalId(id) ? terminals.has(id) : store.get(id) !== undefined),
+		() => store.allNames(),
+		(id) => !isTerminalId(id) && Boolean(store.get(id)?.scheduled),
+	);
 	groups.evictWhere(isTerminalId);
 	sessions.setGroupSource(() => groups.list().map((g) => ({ name: g.name, sessionIds: panesOf(g.layout).filter((id) => !isTerminalId(id)) })));
 	sessions.setGroupOps(peerGroupOps(groups));
@@ -329,7 +335,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	if (corsPolicy.allowsAll) server.log.warn("PIPAYA_CORS_ORIGINS=* lets every web page call this server from a browser that holds a token; list exact origins instead");
 	// Every request carries a bearer token, so a browser client asks first (OPTIONS) for each new URL: a whole extra round
 	// trip on a slow link. `maxAge` lets it reuse the answer (Chromium caps it at 2h).
-	await server.register(cors, { origin: (origin, cb) => cb(null, !origin || corsPolicy.allows(origin)), methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"], maxAge: CORS_MAX_AGE_S });
+	await server.register(cors, { origin: (origin, cb) => cb(null, !origin || corsPolicy.allows(origin)), methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"], exposedHeaders: ["etag"], maxAge: CORS_MAX_AGE_S });
 	registerCompression(server);
 
 	const deviceTokens = new DeviceTokens(db, Date.now, cfg.deviceTokenIdleDays);

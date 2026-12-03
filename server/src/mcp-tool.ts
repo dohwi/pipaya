@@ -1,6 +1,7 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type Static, type TSchema } from "typebox";
-import type { McpInfo, McpServerConfig, McpServerPatch } from "./mcp.ts";
+import { MAX_MCP_SKILLS, type McpInfo, type McpServerConfig, type McpServerPatch } from "./mcp.ts";
+import { MAX_SKILL_NAME } from "./skills.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -48,6 +49,7 @@ function formatServer(s: McpServerView): string {
 	if (headerKeys.length) flags.push(`header keys: ${headerKeys.join(", ")}`);
 	if (s.allowTools !== undefined) flags.push(`allowTools: ${s.allowTools.length ? s.allowTools.join(", ") : "(none)"}`);
 	if (s.denyTools?.length) flags.push(`denyTools: ${s.denyTools.join(", ")}`);
+	if (s.skills?.length) flags.push(`skills: ${s.skills.join(", ")}`);
 
 	const lines = [`- ${s.name} [${s.status}] · ${endpoint}${flags.length ? ` (${flags.join("; ")})` : ""}`];
 	if (s.status === "ready") {
@@ -86,8 +88,9 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 const DESCRIPTION = [
 	"Manage MCP servers configured on this pipaya server (same list as Settings → MCP servers). Pick `action`; only add, change, or remove servers when the user asks to configure them.",
 	"list: show all configured MCP servers, their connection status, env/header key names (values are never returned), and exposed `mcp_<server>_<tool>` names.",
-	"add (name, transport: stdio|http, command/args/env/inheritEnv or url/headers, enabled?, allowTools?, denyTools?): register a new server (enabled defaults to true) and wait briefly for its connection.",
-	"update (name, ...fields): change one server without touching others; env/headers merge keys (set a key to null to delete it; omitted keys keep stored secrets); allowTools/denyTools accept null to clear.",
+	"add (name, transport: stdio|http, command/args/env/inheritEnv or url/headers, enabled?, allowTools?, denyTools?, skills?): register a new server (enabled defaults to true) and wait briefly for its connection.",
+	"update (name, ...fields): change one server without touching others; env/headers merge keys (set a key to null to delete it; omitted keys keep stored secrets); allowTools/denyTools/skills accept null to clear.",
+	"skills: attach usage-guide skill names (e.g. `['mcp-browser-guide']`, including manual-only skills) so agents automatically receive the guide whenever they load or use that MCP server.",
 	"enable / disable (name): turn a server on or off. remove (name): delete a server. reload (name?): reconnect one server or all.",
 	"For API keys or tokens, prefer having the user enter secrets in Settings → MCP servers (or add placeholders) so secrets are not stored in chat history.",
 ].join("\n");
@@ -98,6 +101,7 @@ const PatchRecordSchema = Type.Record(
 	{ maxProperties: 50 },
 );
 const ToolListSchema = Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 200 });
+const SkillListSchema = Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME }), { maxItems: MAX_MCP_SKILLS });
 
 export const mcpTool: ToolDef = {
 	name: MCP_TOOL,
@@ -120,6 +124,7 @@ export const mcpTool: ToolDef = {
 				headers: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()], { description: "http: request headers (update merges keys; null value removes a key; null clears all)" })),
 				allowTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Only expose these tool names (null clears the allowlist in update)" })),
 				denyTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Hide these tool names (null clears the denylist in update)" })),
+				skills: Type.Optional(Type.Union([SkillListSchema, Type.Null()], { description: "Attach guide skill names (delivered automatically when loading/using this MCP server; null clears in update)" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p, signal) {
@@ -155,6 +160,7 @@ export const mcpTool: ToolDef = {
 							...(cleanRecord(p.headers) ? { headers: cleanRecord(p.headers) } : {}),
 							...(Array.isArray(p.allowTools) ? { allowTools: p.allowTools } : {}),
 							...(Array.isArray(p.denyTools) ? { denyTools: p.denyTools } : {}),
+							...(Array.isArray(p.skills) ? { skills: p.skills } : {}),
 						};
 						let info = ops.add(cfg);
 						if (enabled) info = await ops.waitFor(name, WAIT_TIMEOUT_MS, signal);
@@ -174,6 +180,7 @@ export const mcpTool: ToolDef = {
 							...(p.headers !== undefined ? { headers: p.headers } : {}),
 							...(p.allowTools !== undefined ? { allowTools: p.allowTools } : {}),
 							...(p.denyTools !== undefined ? { denyTools: p.denyTools } : {}),
+							...(p.skills !== undefined ? { skills: p.skills } : {}),
 						};
 						let info = ops.patch(name, patch);
 						const target = info.servers.find((s) => s.name.toLowerCase() === name.toLowerCase());

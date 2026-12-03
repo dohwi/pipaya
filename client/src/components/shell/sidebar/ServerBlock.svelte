@@ -9,6 +9,7 @@
 	import Icon from "../../ui/Icon.svelte";
 	import DirBlockView from "./DirBlock.svelte";
 	import ProjectBlock from "./ProjectBlock.svelte";
+	import ScheduledBlock from "./ScheduledBlock.svelte";
 	import ListButton from "./ListButton.svelte";
 	import NewButton from "./NewButton.svelte";
 	import { skeletonGate } from "../../../lib/skeleton-gate.svelte";
@@ -25,7 +26,7 @@
 	const off = $derived(unreachable(n.state));
 	const sfold = $derived(off || sb.isFolded(n.server.id));
 	/** The most urgent state among the server's conversations: tints the count while folded */
-	const sstate = $derived(sfold ? mostUrgent(n.dirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))) : "idle");
+	const sstate = $derived(sfold ? mostUrgent([...n.dirs, ...(n.scheduled ? [n.scheduled] : [])].flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))) : "idle");
 	const srvMark = $derived(sb.marks.blockMark(`server:${n.server.id}`));
 	/** The bones stay a moment once they were seen, so a list that lands just after they appeared does not flash them */
 	const sk = skeletonGate(() => !n.loaded);
@@ -65,7 +66,7 @@
 					{/each}
 				</div>
 			{:else if n.total === 0}
-				{#if n.dirs.length === 0}
+				{#if n.dirs.length === 0 && !n.scheduled}
 					<div class="nosess">{t("활성 대화 없음")}</div>
 				{/if}
 			{/if}
@@ -78,6 +79,9 @@
 						<ProjectBlock {n} root={b.root} dirs={b.dirs} />
 					{/if}
 				{/each}
+				{#if n.scheduled}
+					<ScheduledBlock {n} d={n.scheduled} />
+				{/if}
 			{/if}
 		</div>
 		{/if}

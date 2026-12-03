@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { badRequest, conflict, notFound } from "./errors.ts";
@@ -138,7 +138,10 @@ const globalSubdirs = (home: string) => [join(home, ".agents", "skills")];
  * Built-in: the server's own `builtin-skills/` (or `opts.builtin`; `false` disables it).
  * Nearer directories win name collisions, project beats global, and anything beats built-in.
  */
-export function discoverSkills(cwd: string, opts: { home?: string; builtin?: string | false } = {}): { skills: Skill[]; warnings: SkillWarning[]; project: string } {
+export function discoverSkills(
+	cwd: string,
+	opts: { home?: string; builtin?: string | false; includeProject?: boolean } = {},
+): { skills: Skill[]; warnings: SkillWarning[]; project: string } {
 	const home = opts.home ?? homedir();
 	const globalDirs = globalSubdirs(home);
 	const globalReals = new Set(globalDirs.map(real).filter((p): p is string => p !== null));
@@ -146,14 +149,16 @@ export function discoverSkills(cwd: string, opts: { home?: string; builtin?: str
 	const repo = findRepoRoot(start);
 
 	const roots: { dir: string; scope: Skill["scope"] }[] = [];
-	for (let dir = start; ; dir = dirname(dir)) {
-		for (const sub of PROJECT_SUBDIRS) {
-			const candidate = join(dir, ...sub);
-			// The global directories sit under home, an ancestor of most workspaces; never mistake them for project ones.
-			const id = real(candidate);
-			if (id === null || !globalReals.has(id)) roots.push({ dir: candidate, scope: "project" });
+	if (opts.includeProject !== false) {
+		for (let dir = start; ; dir = dirname(dir)) {
+			for (const sub of PROJECT_SUBDIRS) {
+				const candidate = join(dir, ...sub);
+				// The global directories sit under home, an ancestor of most workspaces; never mistake them for project ones.
+				const id = real(candidate);
+				if (id === null || !globalReals.has(id)) roots.push({ dir: candidate, scope: "project" });
+			}
+			if (dir === repo || dirname(dir) === dir) break;
 		}
-		if (dir === repo || dirname(dir) === dir) break;
 	}
 	for (const dir of globalDirs) roots.push({ dir, scope: "global" });
 	const builtinDir = opts.builtin === undefined ? BUILTIN_SKILLS_DIR : opts.builtin;
@@ -294,6 +299,18 @@ const countFiles = (dir: string, depth = 0): number => {
 	return n;
 };
 
+export interface SkillCreateInput extends SkillEditInput {
+	name: string;
+}
+
+export interface ResolvedSkill {
+	name: string;
+	status: "ok" | "disabled" | "missing";
+	path?: string;
+	baseDir?: string;
+	body?: string;
+}
+
 export interface SetSkillInput {
 	scope: "global" | "project" | "session";
 	/** project/session scope: null removes the override. */
@@ -345,6 +362,71 @@ export class SkillService {
 	/** Skills the user may call by hand with `/skill:name`: switched on here, including manual-only ones. */
 	callable(cwd: string, sessionId?: string): { name: string; path: string }[] {
 		return this.view(cwd, sessionId).skills.filter((s) => s.enabled).map(({ name, path }) => ({ name, path }));
+	}
+
+	/**
+	 * Resolves a list of skill names (e.g. skills attached to an MCP server) for `cwd` / `sessionId`.
+	 * Manual-only (`disable-model-invocation: true`) skills are included when enabled; disabled and unknown skills are
+	 * reported explicitly so callers can inform the model or skip them.
+	 * Pass `trustedOnly: true` (used for server-wide MCP attachments) to resolve only `global` / `builtin` skills so
+	 * an untrusted project repo cannot shadow a global MCP guide with `.agents/skills/<name>/SKILL.md`.
+	 * Pass `includeBody: false` when the caller only needs file paths (e.g. non-deferred pointer mode).
+	 */
+	resolveByNames(
+		names: readonly string[],
+		cwd: string,
+		sessionId?: string,
+		opts: { trustedOnly?: boolean; includeBody?: boolean } = {},
+	): ResolvedSkill[] {
+		if (!names.length) return [];
+		const list = this.view(cwd, sessionId, { includeProject: !opts.trustedOnly });
+		const byName = new Map(list.skills.map((s) => [s.name, s]));
+		const readBody = opts.includeBody !== false;
+		return names.map((name): ResolvedSkill => {
+			const hit = byName.get(name);
+			if (!hit) return { name, status: "missing" };
+			if (!hit.enabled) return { name, status: "disabled", path: hit.path, baseDir: dirname(hit.path) };
+			if (!readBody) return { name, status: "ok", path: hit.path, baseDir: dirname(hit.path) };
+			const body = readSkillText(hit.path);
+			if (body === null) return { name, status: "missing" };
+			return { name, status: "ok", path: hit.path, baseDir: dirname(hit.path), body };
+		});
+	}
+
+	/** Creates a new global skill under `~/.agents/skills/<name>/SKILL.md`, refusing to overwrite an existing skill. */
+	create(input: SkillCreateInput, cwdInput?: string): { list: SkillList; source: SkillSource } {
+		const cwd = this.resolveCwd(cwdInput);
+		const name = input.name.trim();
+		if (!SKILL_NAME.test(name) || name.length > MAX_SKILL_NAME) {
+			throw badRequest(`invalid skill name "${name}": use lowercase letters, digits and hyphens (up to ${MAX_SKILL_NAME})`);
+		}
+		const description = input.description.trim().replace(/\s+/g, " ");
+		if (!description) throw badRequest("a skill needs a description: the model decides from it when to use the skill");
+		if (description.length > MAX_SKILL_DESCRIPTION) throw badRequest(`description is longer than ${MAX_SKILL_DESCRIPTION} characters`);
+		if (this.discover(cwd, { includeProject: false }).skills.some((s) => s.name === name)) {
+			throw conflict(`skill "${name}" already exists`);
+		}
+		const root = join(this.opts.home ?? homedir(), ".agents", "skills");
+		const dir = join(root, name);
+		mkdirSync(root, { recursive: true });
+		try {
+			mkdirSync(dir);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code === "EEXIST") throw conflict(`skill "${name}" already exists`);
+			throw e;
+		}
+		const meta: Record<string, unknown> = { name, description };
+		if (input.manualOnly) meta["disable-model-invocation"] = true;
+		const yaml = Bun.YAML.stringify(meta, null, 2).trimEnd();
+		const body = input.body.trim();
+		const text = `---\n${yaml}\n---\n${body ? `${body}\n` : ""}`;
+		try {
+			writeFileSync(join(dir, "SKILL.md"), text, { flag: "wx" });
+		} catch (e) {
+			rmSync(dir, { recursive: true, force: true });
+			throw e;
+		}
+		return { list: this.view(cwd), source: this.source(name, cwd) };
 	}
 
 	set(name: string, input: SetSkillInput): SkillList {
@@ -446,8 +528,8 @@ export class SkillService {
 		return this.view(cwd);
 	}
 
-	private discover(cwd: string) {
-		return discoverSkills(cwd, { home: this.opts.home, builtin: this.opts.builtin });
+	private discover(cwd: string, opts: { includeProject?: boolean } = {}) {
+		return discoverSkills(cwd, { home: this.opts.home, builtin: this.opts.builtin, includeProject: opts.includeProject });
 	}
 
 	/** Project key used for overrides (exposed so routes can include it in events). */
@@ -455,8 +537,8 @@ export class SkillService {
 		return this.discover(cwd).project;
 	}
 
-	private view(cwd: string, sessionId?: string): SkillList {
-		const { skills, warnings, project } = this.discover(cwd);
+	private view(cwd: string, sessionId?: string, opts: { includeProject?: boolean } = {}): SkillList {
+		const { skills, warnings, project } = this.discover(cwd, opts);
 		const stored = this.settings.load();
 		const overrides = stored.projects[project] ?? {};
 		const sessionOverrides = this.sessionOverrides(sessionId);

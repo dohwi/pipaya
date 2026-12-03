@@ -1,4 +1,5 @@
 import type { ChatState } from "../chat.svelte";
+import { sharedMedia } from "../media-urls";
 import { workspaceViewer } from "../workspace-viewer.svelte";
 import { appEventsOf, serverEventOf } from "../extensions/event-forward";
 import { extensions } from "../extensions/host.svelte";
@@ -87,6 +88,13 @@ export interface OpenEventContext {
 export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): void {
   const sid = e.sessionId;
   workspaceViewer.onEvent(e);
+  if (sid) {
+    if (e.type === "workspace_changed" || e.type === "run_finished" || e.type === "session_rewound") {
+      sharedMedia.invalidateSession(sid);
+    } else if (e.type === "session_deleted") {
+      sharedMedia.evictSession(sid);
+    }
+  }
   for (const ev of appEventsOf(e)) extensions.emit(ev);
   const fromServer = serverEventOf(e);
   if (fromServer) {

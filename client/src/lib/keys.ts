@@ -10,6 +10,8 @@ import { msg } from "./i18n";
 
 export type ActionId =
   | "toggleSidebar"
+  | "collapseAllSidebar"
+  | "expandAllSidebar"
   | "toggleFiles"
   | "toggleDock"
   | "renameTab"
@@ -95,6 +97,18 @@ const BASE: Omit<ActionDef, "group">[] = [
     label: msg("사이드바 접기 / 펼치기"),
     hint: msg("좁은 화면에서는 사이드바 서랍을 열고 닫습니다"),
     default: "Mod+B+B",
+  },
+  {
+    id: "collapseAllSidebar",
+    label: msg("사이드바 모두 접기"),
+    hint: msg("사이드바의 프로젝트, 폴더, 분할 탭을 모두 접습니다"),
+    default: "Mod+B+BracketLeft",
+  },
+  {
+    id: "expandAllSidebar",
+    label: msg("사이드바 모두 펼치기"),
+    hint: msg("사이드바의 서버, 프로젝트, 폴더, 분할 탭을 모두 펼칩니다"),
+    default: "Mod+B+BracketRight",
   },
   {
     id: "toggleFiles",

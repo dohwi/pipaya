@@ -44,6 +44,7 @@ export interface CreateSessionInput {
 	serviceTier?: import("./openrouter-catalog.ts").ServiceTier | null;
 	systemPrompt?: string;
 	tools?: string[];
+	scheduled?: boolean;
 }
 
 export interface SessionStatus {
@@ -153,6 +154,6 @@ export const MAX_RUN_TURNS = Number(process.env.PIPAYA_MAX_RUN_TURNS) > 0 ? Numb
 /** The same tool call (same name + arguments) this many turns in a row counts as a stuck loop. */
 export const MAX_REPEATED_CALLS = 6;
 
-export const promptKey = (skills: SkillRef[], instructions: { path: string; content: string }[]) =>
-	JSON.stringify([skills.map((k) => [k.name, k.description, k.path]), instructions.map((i) => [i.path, i.content])]);
+export const promptKey = (skills: SkillRef[], instructions: { path: string; content: string }[], mcpGuides = "") =>
+	JSON.stringify([skills.map((k) => [k.name, k.description, k.path]), instructions.map((i) => [i.path, i.content]), mcpGuides]);
 

@@ -70,6 +70,15 @@ describe("Android launcher icons", () => {
 		expect(read(join(res, "values/ic_launcher_background.xml"), "utf8")).toContain("ic_launcher_background");
 		expect(existsSync(join(res, "values/colors.xml"))).toBe(true); // unrelated template files are kept
 	});
+	test("the canary icon set has the same layout as stable but different artwork", () => {
+		const canary = join(import.meta.dir, "../src-tauri/icons-canary");
+		const stable = join(import.meta.dir, "../src-tauri/icons");
+		for (const f of ["icon.ico", "icon.icns", "32x32.png", "128x128.png", "128x128@2x.png", "android/mipmap-anydpi-v26/ic_launcher.xml", "android/mipmap-xxxhdpi/ic_launcher.png", "android/mipmap-xxxhdpi/ic_launcher_foreground.png"]) {
+			expect(existsSync(join(canary, f))).toBe(true);
+		}
+		expect(read(join(canary, "icon.ico")).equals(read(join(stable, "icon.ico")))).toBe(false);
+		expect(read(join(canary, "android/values/ic_launcher_background.xml"), "utf8")).not.toBe(read(join(stable, "android/values/ic_launcher_background.xml"), "utf8"));
+	});
 	test("fails instead of shipping the default logo when the icons are missing", () => {
 		expect(() => installLauncherIcons(mkdtempSync(join(tmpdir(), "none-")), generated())).toThrow("Launcher icons missing");
 	});

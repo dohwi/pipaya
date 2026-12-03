@@ -43,6 +43,17 @@ export interface RewindDialogTarget {
   userText: string;
 }
 
+/** Custom folder-picking dialog (e.g. changing a hand-made project's main working folder). */
+export interface DirPickerSpec {
+  serverId: string;
+  title?: string;
+  initialPath?: string;
+  confirmLabel?: string;
+  resetLabel?: string;
+  onpick: (path: string) => void;
+  onreset?: () => void;
+}
+
 export class UiOverlayState {
   /** Add-server / edit-server dialog: `null` = closed, `"new"` = add, otherwise the id being edited. */
   serverForm = $state<string | "new" | null>(null);
@@ -56,6 +67,8 @@ export class UiOverlayState {
   sessionsFilter = $state<{ cwd?: string } | null>(null);
   /** Open the directory picker. */
   dirPicker = $state(false);
+  /** Custom folder picker opened for a specific server/callback (`null` = closed). */
+  customDirPicker = $state.raw<DirPickerSpec | null>(null);
   /** Images open in the full-screen viewer (null = closed). */
   viewer = $state<ViewerState | null>(null);
   /** Picker overlay opened by a slash command. */
@@ -90,6 +103,7 @@ export class UiOverlayState {
   goalDialog = $state<string | null>(null);
   schedulesDialog = $state(false);
   scheduleFor = $state<string | null>(null);
+  scheduleCreate = $state<string | null>(null);
   scheduleEdit = $state<string | null>(null);
   subagentsDialog = $state<{ cwd: string } | null>(null);
   commandsDialog = $state<{ cwd: string } | null>(null);
@@ -149,6 +163,7 @@ export class UiOverlayState {
     this.templatesDialog = null;
     this.goalDialog = null;
     this.dirPicker = false;
+    this.customDirPicker = null;
     this.serverForm = null;
     this.rewindDialog = null;
     this.viewer = null;
@@ -172,6 +187,12 @@ export class UiOverlayState {
   openScheduleFor(sessionId: string) {
     this.scheduleFor = sessionId;
     this.openSettings("schedules");
+  }
+
+  openScheduleNew(targetServerId: string, openInSettings = false) {
+    this.scheduleCreate = targetServerId;
+    if (openInSettings) this.openSettings("schedules", targetServerId);
+    else this.schedulesDialog = true;
   }
 
   openScheduleEdit(id: string) {

@@ -63,6 +63,9 @@ describe("settings search", () => {
 		for (const q of ["화면 확장 업데이트", "trust update"]) {
 			expect(find(q, false).some((h) => h.title === "화면 확장 업데이트 자동 유지" && h.target.tab === "general"), q).toBe(true);
 		}
+		for (const q of ["마켓플레이스", "marketplace"]) {
+			expect(find(q, true).some((h) => h.title === "확장 마켓플레이스" && h.target.tab === "srvext"), q).toBe(true);
+		}
 		for (const q of ["에이전트 간 대화", "quiet peers"]) {
 			expect(find(q, true).some((h) => h.title === "에이전트 간 대화는 알림 안 함" && h.target.tab === "sessions"), q).toBe(true);
 			expect(find(q, false).some((h) => h.title === "에이전트 간 대화는 알림 안 함"), `${q} no-server`).toBe(false);
@@ -81,6 +84,8 @@ describe("settings search", () => {
 			expect(find(q).some((h) => h.target.tab === "tools" && h.target.sub === "guard"), q).toBe(true);
 		for (const q of ["프롬프트 템플릿", "template", "/prompt:"])
 			expect(find(q).some((h) => h.target.tab === "sessions" && h.target.sub === "templates"), q).toBe(true);
+		for (const q of ["기본 시스템 프롬프트", "system prompt"])
+			expect(find(q).some((h) => h.title === "기본 시스템 프롬프트" && h.target.tab === "sessions" && !h.target.sub), q).toBe(true);
 		for (const q of ["접속 기기", "qr", "phone", "페어링"])
 			expect(find(q).some((h) => h.target.tab === "info" && h.target.sub === "devices"), q).toBe(true);
 	});

@@ -20,7 +20,7 @@
 	import { Api, ApiError, errorText } from "../../lib/api";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import { t } from "../../lib/i18n";
-	import { fullTime, shortDate } from "../../lib/format";
+	import { fullTime, shortDate, tilde } from "../../lib/format";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import {
 		DEFAULT_HISTORY_DAYS,
@@ -55,9 +55,16 @@
 		const s = app.servers.find((x) => x.id === serverId);
 		return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
 	});
+	const link = $derived(app.links[serverId]);
 	/** Active conversations of this server (a closed one cannot get a new task; its old tasks show as "닫힌 대화"). */
-	const sessions = $derived<Session[]>(app.links[serverId]?.data.sessions ?? []);
+	const sessions = $derived<Session[]>(link?.data.sessions ?? []);
 	const sessionOf = (id: string) => sessions.find((x) => x.id === id);
+	const serverRoot = $derived(link?.workspace?.root);
+	const serverHome = $derived(link?.workspace?.home);
+	const dedicatedSupported = $derived(app.scheduledSupported(serverId));
+
+	/** Sentinel option in the conversation picker: creates a fresh `scheduled: true` session on save. */
+	const NEW_SCHEDULED = "__new_scheduled__";
 
 	let list = $state<Schedule[] | null>(null);
 	let historyDays = $state(DEFAULT_HISTORY_DAYS);
@@ -157,6 +164,8 @@
 		/** The task being edited; null = a new one */
 		original: Schedule | null;
 		sessionId: string;
+		/** Working directory for a newly created dedicated scheduled session ("" = server default) */
+		cwd: string;
 		title: string;
 		prompt: string;
 		kind: "once" | "interval";
@@ -175,8 +184,12 @@
 	let formNote = $state("");
 
 	function add(sessionId?: string) {
-		const first = sessionId && sessionOf(sessionId) ? sessionId : (app.activeId && sessionOf(app.activeId) ? app.activeId : (sessions[0]?.id ?? ""));
-		form = { original: null, sessionId: first, title: "", prompt: "", kind: "interval", at: "", amount: "1", unit: "hour", revive: false };
+		const fallback = dedicatedSupported
+			? NEW_SCHEDULED
+			: (app.activeId && sessionOf(app.activeId) ? app.activeId : (sessions[0]?.id ?? ""));
+		const target = sessionId && sessionOf(sessionId) ? sessionId : fallback;
+		const defaultCwd = serverId === app.serverId && app.workdir && app.workdir !== "." ? app.workdir : "";
+		form = { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: "1", unit: "hour", revive: false };
 		formError = "";
 		formNote = "";
 	}
@@ -185,6 +198,7 @@
 		form = {
 			original: s,
 			sessionId: s.sessionId,
+			cwd: "",
 			title: s.title ?? "",
 			prompt: s.prompt,
 			kind: s.kind,
@@ -207,6 +221,13 @@
 		untrack(() => add(id));
 	});
 
+	// The dedicated scheduled section's "+" button opens this page directly on the new-task form (matching server only).
+	$effect(() => {
+		if (app.scheduleCreate !== serverId || !api) return;
+		app.scheduleCreate = null;
+		untrack(() => add());
+	});
+
 	// A task's row above the input opens this page with that task in the edit form (a used-up or past one-time task
 	// asks for a new time, as "다시 예약" does). Waits for the list; a task that is gone by then just shows the list.
 	$effect(() => {
@@ -224,7 +245,8 @@
 		const prompt = f.prompt;
 		if (!prompt.trim()) return void (formError = t("프롬프트를 입력하세요."));
 		if (prompt.length > MAX_PROMPT) return void (formError = t("프롬프트는 {n}자까지 쓸 수 있습니다.", { n: MAX_PROMPT }));
-		if (!f.original && !sessionOf(f.sessionId)) return void (formError = t("대화를 고르세요."));
+		const creatingDedicated = !f.original && f.sessionId === NEW_SCHEDULED;
+		if (!f.original && !creatingDedicated && !sessionOf(f.sessionId)) return void (formError = t("대화를 고르세요."));
 		const title = f.title.trim() || null;
 		let runAt: number | null = null;
 		let every: number | null = null;
@@ -239,18 +261,50 @@
 			every = everyMs({ amount, unit: f.unit });
 		}
 		const o = f.original;
-		const ok = await act((a) =>
-			o
-				? a.patchSchedule(o.id, {
-						title,
-						prompt,
-						// Only what changed is sent: an interval is re-timed from now when its length is sent, a one-time task must be in the future.
-						...(f.kind === "once" && (f.revive || runAt !== o.runAt) ? { runAt } : {}),
-						...(f.kind === "interval" && every !== o.everyMs ? { everyMs: every } : {}),
-						...(f.revive ? { enabled: true } : {}),
-					})
-				: a.createSchedule({ sessionId: f.sessionId, title, prompt, kind: f.kind, ...(f.kind === "once" ? { runAt } : { everyMs: every }) }),
-		);
+		const ok = await act(async (a) => {
+			if (o) {
+				return a.patchSchedule(o.id, {
+					title,
+					prompt,
+					// Only what changed is sent: an interval is re-timed from now when its length is sent, a one-time task must be in the future.
+					...(f.kind === "once" && (f.revive || runAt !== o.runAt) ? { runAt } : {}),
+					...(f.kind === "interval" && every !== o.everyMs ? { everyMs: every } : {}),
+					...(f.revive ? { enabled: true } : {}),
+				});
+			}
+			let targetId = f.sessionId;
+			let createdId: string | null = null;
+			if (creatingDedicated) {
+				const fallbackTitle = prompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || t("예약 전용 대화");
+				const cwd = f.cwd.trim();
+				const created = await a.createSession({
+					title: title ?? fallbackTitle,
+					...(cwd ? { cwd } : {}),
+					scheduled: true,
+				});
+				if (typeof created.scheduled !== "boolean") {
+					app.markScheduledUnsupported(serverId);
+					app.toast(t("서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다"), "info");
+				}
+				targetId = created.id;
+				createdId = created.id;
+				const l = app.links[serverId];
+				if (l && !l.data.sessions.some((x) => x.id === created.id)) l.data.sessions.unshift(created);
+			}
+			try {
+				return await a.createSchedule({
+					sessionId: targetId,
+					title,
+					prompt,
+					kind: f.kind,
+					...(f.kind === "once" ? { runAt } : { everyMs: every }),
+				});
+			} catch (err) {
+				// Avoid leaving behind an empty dedicated session if creating the schedule itself failed.
+				if (createdId) await a.deleteSession(createdId).catch(() => {});
+				throw err;
+			}
+		});
 		if (ok) form = null;
 		else {
 			formError = error;
@@ -306,15 +360,25 @@
 
 	const sessionLabel = (id: string) => {
 		const s = sessionOf(id);
-		return s ? `${s.title}${s.name ? ` · @${s.name}` : ""}` : t("닫힌 대화");
+		if (!s) return t("닫힌 대화");
+		return `${s.title}${s.name ? ` · @${s.name}` : ""}${s.scheduled ? ` · ${t("예약 전용")}` : ""}`;
 	};
+	function openTarget(sessionId: string) {
+		app.schedulesDialog = false;
+		app.settingsOpen = false;
+		if (serverId === app.serverId) void app.openSession(sessionId);
+		else void app.openIn(serverId, { session: sessionId });
+	}
 	/** The time field of a task being scheduled again: it is the one thing to fill in, often below the fold. */
 	const focusWhen = (node: HTMLElement, on: boolean) => {
 		if (!on) return;
 		node.scrollIntoView({ block: "center" });
 		node.focus({ preventScroll: true });
 	};
-	const sessionOptions = $derived(sessions.map((s) => ({ value: s.id, label: sessionLabel(s.id) })));
+	const sessionOptions = $derived([
+		...(!form?.original && dedicatedSupported ? [{ value: NEW_SCHEDULED, label: t("새 예약 전용 대화 만들기") }] : []),
+		...sessions.map((s) => ({ value: s.id, label: sessionLabel(s.id) })),
+	]);
 	const unitOptions = $derived([
 		{ id: "minute" as const, label: t("분") },
 		{ id: "hour" as const, label: t("시간") },
@@ -327,7 +391,7 @@
 <div class="body" aria-busy={loading} use:recentreOn={form !== null}>
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}
 	<ExtrasIntro
-		what={t("정해진 때나 일정한 간격으로 기존 대화에 프롬프트를 자동으로 보냅니다.")}
+		what={t("정해진 때나 일정한 간격으로 대화에 프롬프트를 자동으로 보냅니다. 새 예약 전용 대화로 만들면 일반 작업 폴더 목록과 섞이지 않습니다.")}
 		how={historyDays > 0
 			? t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지고 {days}일 뒤 지워집니다.", { days: historyDays })
 			: t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지며 자동으로 지워지지 않습니다.")}
@@ -339,6 +403,11 @@
 			<FormField label={t("대화")} group>
 				<Select label={t("대화")} value={form.sessionId} options={sessionOptions} disabled={!!form.original} placeholder={t("대화를 고르세요")} onchange={(id) => { if (form) form.sessionId = id; }} />
 			</FormField>
+			{#if !form.original && form.sessionId === NEW_SCHEDULED}
+				<FormField label={t("작업 폴더 (선택)")} hint={t("비워 두면 서버 기본 폴더에서 시작합니다. 예약 전용 대화는 사이드바의 예약 목록에 따로 표시됩니다.")}>
+					<input class="field mono" bind:value={form.cwd} placeholder={serverRoot ? tilde(serverRoot, serverHome) : t("서버 기본 폴더")} autocomplete="off" />
+				</FormField>
+			{/if}
 			<FormField label={t("이름 (선택)")}>
 				<input class="field" bind:value={form.title} maxlength={MAX_TITLE} placeholder={t("예: 아침 점검")} autocomplete="off" />
 			</FormField>
@@ -389,7 +458,13 @@
 								<Button size="sm" variant="danger" onclick={() => removeOne(s)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
 							<p class="desc">{s.prompt}</p>
-							<p class="meta">{sessionLabel(s.sessionId)}</p>
+							{#if sessionOf(s.sessionId)}
+								<p class="meta">
+									<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>
+								</p>
+							{:else}
+								<p class="meta">{t("닫힌 대화")}</p>
+							{/if}
 							<p class="meta">
 								{#if s.enabled && s.nextRunAt}<span title={fullTime(s.nextRunAt)}>{t("다음 실행 {when}", { when: liveNext(s.nextRunAt) })}</span>
 								{:else}{t("꺼져 있음")}{/if}
@@ -405,7 +480,7 @@
 		</ListGroup>
 		{#if full}
 			<p class="hint">{t("예약 작업은 {n}개까지 만들 수 있습니다.", { n: MAX_TASKS })}</p>
-		{:else if sessions.length === 0}
+		{:else if !dedicatedSupported && sessions.length === 0}
 			<p class="hint">{t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
 		{:else}
 			<Button variant="dashed" onclick={() => add()}><Icon name="plus" /> {t("예약 추가")}</Button>
@@ -443,7 +518,13 @@
 										<Button size="sm" variant="danger" onclick={() => removeOne(s)} disabled={busy}>{t("삭제")}</Button>
 									{/snippet}
 									<p class="desc">{s.prompt}</p>
-									<p class="meta">{sessionLabel(s.sessionId)}</p>
+									{#if sessionOf(s.sessionId)}
+										<p class="meta">
+											<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>
+										</p>
+									{:else}
+										<p class="meta">{t("닫힌 대화")}</p>
+									{/if}
 									<p class="meta">
 										{#if historyDays > 0}
 											{#if s.lastRunAt}<span title={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) }) : t("{when} 실행 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) })}</span>
@@ -497,4 +578,23 @@
 	.actions { display: flex; justify-content: flex-end; gap: 8px; }
 	/* the prompt can be long: ListItem clamps .desc to three lines, and a prompt keeps its own line breaks */
 	.list :global(.desc) { white-space: pre-line; }
+	.sess-link {
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		line-height: 20px;
+		text-align: left;
+		cursor: pointer;
+		text-decoration: underline;
+		text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+		text-underline-offset: 2px;
+	}
+	@media (hover: hover) {
+		.sess-link:hover {
+			color: var(--text);
+			text-decoration-color: currentColor;
+		}
+	}
 </style>

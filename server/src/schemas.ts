@@ -54,6 +54,7 @@ const sessionFields = {
 	tools: Type.Array(Type.String()),
 	parentId: Nullable(Type.String()),
 	closed: Type.Boolean({ description: "Closed sessions are hidden from the active list; reopen with PATCH closed=false" }),
+	scheduled: Type.Optional(Type.Boolean({ description: "Dedicated to scheduled tasks: listed separately from regular working-directory folders while remaining active for the scheduler" })),
 	createdAt: Type.Integer({ description: "Unix ms" }),
 	updatedAt: Type.Integer({ description: "Unix ms" }),
 };
@@ -200,6 +201,7 @@ export const CreateSessionBody = Type.Object({
 	serviceTier: OptionalTier,
 	systemPrompt: Type.Optional(Type.String({ maxLength: 100_000 })),
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Defaults to all tools. See GET /tools." })),
+	scheduled: Type.Optional(Type.Boolean({ description: "Mark the session as dedicated to scheduled tasks (separate from regular folders in the sidebar)" })),
 });
 
 export const BTW_MAX_QUESTION_CHARS = 16_000;
@@ -229,6 +231,7 @@ export const PatchSessionBody = Type.Object({
 	systemPrompt: Type.Optional(Type.String({ maxLength: 100_000, description: "Only before the first message (else 409)" })),
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Only before the first message (else 409)" })),
 	closed: Type.Optional(Type.Boolean({ description: "true closes the session (aborting any run); false resumes it" })),
+	scheduled: Type.Optional(Type.Boolean({ description: "true moves the session to the dedicated scheduled-sessions list; false returns it to its working directory" })),
 	workDir: Type.Optional(Nullable(Type.String({ maxLength: 4096, description: "Move the session to another working tree (main checkout or git worktree) of its repository; null or its own cwd moves it home. 400 for any other folder, 409 while it runs. Its agent is told with its next message" }))),
 	muted: Type.Optional(Type.Boolean({ description: "Ignored. Per-session mute was removed; older clients may still send it (the quietPeers notification policy replaced it)", deprecated: true })),
 }, { additionalProperties: false });
@@ -442,18 +445,16 @@ export const ProviderInfo = Type.Object({
 	name: Type.String(),
 	configured: Type.Boolean(),
 	storedCredential: Nullable(Type.String({ description: "Credential type kept in SQLite, if any" })),
-	accountEmail: Type.Optional(Type.String({ description: "Email of the signed-in (OAuth) account, when the provider reveals one" })),
-	loginMethods: Type.Array(Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]), { description: "How a client can sign in: \"api_key\" = paste a key (PUT credential), \"oauth\" = browser/device login (POST /providers/:id/login)" }),
-	oauthLabel: Type.Optional(Type.String({ description: "Label of the OAuth option, e.g. \"Sign in with ChatGPT\"" })),
+	loginMethods: Type.Array(Type.Literal("api_key"), { description: "\"api_key\" = the provider has an interactive key setup (POST /providers/:id/login); otherwise paste a key (PUT credential). Subscription/OAuth logins are not supported." }),
 	builtin: Type.Boolean({ description: "Ships with the SDK (false = user-defined endpoint or extension)" }),
 });
 export const ProviderList = Type.Object({ providers: Type.Array(ProviderInfo) });
-export const LoginStartBody = Type.Object({ type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]) }, { additionalProperties: false });
+export const LoginStartBody = Type.Object({ type: Type.Literal("api_key", { description: "Only the interactive API-key setup; subscription/OAuth logins are not supported" }) }, { additionalProperties: false });
 export const LoginAnswerBody = Type.Object({ promptId: Type.Integer(), value: Type.String({ maxLength: 10_000 }) }, { additionalProperties: false });
 export const LoginState = Type.Object({
 	id: Type.String(),
 	providerId: Type.String(),
-	type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]),
+	type: Type.Literal("api_key"),
 	status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("cancelled")]),
 	events: Type.Array(Type.Unknown(), { description: "Announcements so far: {type:\"auth_url\",url} to open, {type:\"device_code\",userCode,verificationUri}, {type:\"info\"|\"progress\",message}" }),
 	prompt: Nullable(Type.Unknown({ description: "Open question: {id,type:\"text\"|\"secret\"|\"manual_code\"|\"select\",message,options?}; answer it via POST /logins/:id/answer" })),
@@ -556,7 +557,7 @@ export const EVENTS: EventDef[] = [
 	{
 		type: "configuration_updated", persisted: true,
 		description: "Custom provider or default model settings changed (no secrets; refetch GET /configuration)",
-		data: Type.Object({ scope: Type.Union([Type.Literal("provider"), Type.Literal("defaults"), Type.Literal("workdir"), Type.Literal("model-roles"), Type.Literal("compaction"), Type.Literal("system-model"), Type.Literal("fallback-model"), Type.Literal("retention"), Type.Literal("image-model")]), roles: Type.Optional(Type.Unknown()), id: Type.Optional(Type.String()), action: Type.Optional(Type.String()), defaults: Type.Optional(Type.Unknown()), effectiveDefaults: Type.Optional(Type.Unknown()), saved: Type.Optional(Type.Unknown()), effective: Type.Optional(Type.Unknown()), fallback: Type.Optional(Type.Unknown()) }),
+		data: Type.Object({ scope: Type.Union([Type.Literal("provider"), Type.Literal("defaults"), Type.Literal("workdir"), Type.Literal("system-prompt"), Type.Literal("model-roles"), Type.Literal("compaction"), Type.Literal("system-model"), Type.Literal("fallback-model"), Type.Literal("retention"), Type.Literal("image-model")]), roles: Type.Optional(Type.Unknown()), id: Type.Optional(Type.String()), action: Type.Optional(Type.String()), defaults: Type.Optional(Type.Unknown()), effectiveDefaults: Type.Optional(Type.Unknown()), saved: Type.Optional(Type.Unknown()), effective: Type.Optional(Type.Unknown()), fallback: Type.Optional(Type.Unknown()) }),
 	},
 	{
 		type: "schedules_updated", persisted: false,

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import DOMPurify from "dompurify";
 	import { onDestroy, onMount, untrack } from "svelte";
-	import { errorText } from "../../lib/api";
+	import { ApiError, errorText } from "../../lib/api";
 	import { MAX_CLIPBOARD_FILE_BYTES, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { highlightCode, onHighlightReady } from "../../lib/code-highlight";
 	import { baseName, extOf, parseTable, previewKind, sizeLabel, type PreviewKind } from "../../lib/files";
@@ -141,33 +141,82 @@
 		};
 	});
 
+	const retiredMediaUrls: string[] = [];
+	function retireMediaUrl(url: string) {
+		retiredMediaUrls.push(url);
+		while (retiredMediaUrls.length > 8) {
+			const old = retiredMediaUrls.shift();
+			if (old) URL.revokeObjectURL(old);
+		}
+	}
 	function revokeMedia() {
 		if (mediaUrl) URL.revokeObjectURL(mediaUrl);
 		mediaUrl = null;
 		if (htmlUrl) URL.revokeObjectURL(htmlUrl);
 		htmlUrl = null;
+		while (retiredMediaUrls.length > 0) {
+			const old = retiredMediaUrls.shift();
+			if (old) URL.revokeObjectURL(old);
+		}
 	}
 	onDestroy(revokeMedia);
 
-	// Fetch binary/media blobs (image, pdf, audio, video) through `/sessions/:id/files`.
+	let mediaEtag: string | null = null;
+	let loadedMediaTarget = "";
+
+	// Quietly revalidate an open media preview when the user returns to the window after editing the file externally.
+	$effect(() => {
+		if (typeof window === "undefined" || typeof document === "undefined") return;
+		const path = selectedPath;
+		const k = path ? previewKind(baseName(path)) : "text";
+		if (k !== "image" && k !== "pdf" && k !== "audio" && k !== "video") return;
+		let lastCheck = 0;
+		const trigger = () => {
+			if (document.visibilityState === "hidden") return;
+			const now = Date.now();
+			if (now - lastCheck < 1000) return;
+			lastCheck = now;
+			workspaceViewer.bumpMediaRefresh();
+		};
+		const onVisible = () => {
+			if (document.visibilityState === "visible") trigger();
+		};
+		window.addEventListener("focus", trigger);
+		document.addEventListener("visibilitychange", onVisible);
+		return () => {
+			window.removeEventListener("focus", trigger);
+			document.removeEventListener("visibilitychange", onVisible);
+		};
+	});
+
+	// Fetch binary/media blobs (image, pdf, audio, video) through `/sessions/:id/files` with ETag revalidation.
 	$effect(() => {
 		const path = selectedPath;
 		const sid = sessionId;
 		const api = app.api;
+		// Track refresh ticks so live workspace updates & manual refreshes revalidate the currently open media file.
+		void workspaceViewer.mediaRefreshTick;
 		const k = path ? previewKind(baseName(path)) : "text";
-		untrack(revokeMedia);
-		mediaMime = "";
-		mediaSize = undefined;
-		mediaError = null;
-		mediaFailed = false;
-		copyGen += 1;
-		copyingFile = false;
-		copied = false;
-		clearTimeout(copiedTimer);
-		imgDims = null;
-		richPreview = k === "markdown" || k === "html" || k === "table";
-		editing = false;
-		editDraft = "";
+		const targetKey = path && sid && api ? `${api.baseUrl}\0${sid}\0${path}` : "";
+		const isSameTarget = targetKey !== "" && targetKey === loadedMediaTarget;
+
+		if (!isSameTarget) {
+			loadedMediaTarget = targetKey;
+			mediaEtag = null;
+			untrack(revokeMedia);
+			mediaMime = "";
+			mediaSize = undefined;
+			mediaError = null;
+			mediaFailed = false;
+			copyGen += 1;
+			copyingFile = false;
+			copied = false;
+			clearTimeout(copiedTimer);
+			imgDims = null;
+			richPreview = k === "markdown" || k === "html" || k === "table";
+			editing = false;
+			editDraft = "";
+		}
 
 		if (!path || !sid || !api) {
 			mediaLoading = false;
@@ -177,18 +226,42 @@
 			mediaLoading = false;
 			return;
 		}
+
+		const hasExistingPreview = isSameTarget && untrack(() => mediaUrl !== null);
 		const ctl = new AbortController();
-		mediaLoading = true;
+		if (!hasExistingPreview) mediaLoading = true;
 		api
-			.fetchFile(sid, path, ctl.signal, k === "image" ? { max: IMAGE_PREVIEW_MAX } : undefined)
-			.then((blob) => {
+			.fetchFileChecked(sid, path, ctl.signal, {
+				...(k === "image" ? { max: IMAGE_PREVIEW_MAX } : {}),
+				ifNoneMatch: hasExistingPreview ? mediaEtag : null,
+			})
+			.then((res) => {
 				if (ctl.signal.aborted) return;
-				mediaMime = blob.type;
-				mediaSize = k === "image" ? (currentFileData?.size ?? blob.size) : blob.size;
-				mediaUrl = URL.createObjectURL(blob);
+				if (res.status === "not_modified") {
+					if (res.etag) mediaEtag = res.etag;
+					return;
+				}
+				const prevUrl = untrack(() => mediaUrl);
+				mediaEtag = res.etag;
+				mediaMime = res.blob.type;
+				mediaSize = k === "image" ? (currentFileData?.size ?? res.blob.size) : res.blob.size;
+				mediaError = null;
+				mediaFailed = false;
+				mediaUrl = URL.createObjectURL(res.blob);
+				if (prevUrl) retireMediaUrl(prevUrl);
+				if (hasExistingPreview) sharedMedia.invalidateSession(sid);
 			})
 			.catch((e) => {
-				if (!ctl.signal.aborted && (e as Error).name !== "AbortError") mediaError = errorText(e);
+				if (ctl.signal.aborted || (e as Error).name === "AbortError") return;
+				if (!hasExistingPreview) {
+					mediaError = errorText(e);
+				} else if (e instanceof ApiError && e.status === 404) {
+					mediaEtag = null;
+					const prevUrl = untrack(() => mediaUrl);
+					mediaUrl = null;
+					if (prevUrl) retireMediaUrl(prevUrl);
+					mediaError = errorText(e);
+				}
 			})
 			.finally(() => {
 				if (!ctl.signal.aborted) mediaLoading = false;
@@ -869,7 +942,7 @@
 		}
 	}
 
-	/** the viewer opens on the preview and swaps in the full-resolution file; its save writes the original under the file's name */
+	/** the viewer opens on the preview (or cached full-res) and swaps in the revalidated full-resolution file; its save writes the original under the file's name */
 	function openViewer() {
 		const path = selectedPath;
 		const sid = sessionId;
@@ -882,10 +955,15 @@
 				src: cachedFull ?? mediaUrl,
 				mimeType: mediaMime || "image/png",
 				name: fileName || undefined,
-				...(path && sid && api && !cachedFull
+				...(path && sid && api
 					? {
 							loadFull: (signal?: AbortSignal) =>
-								sharedMedia.get(fullKey, (s) => api.fetchFile(sid, path, s), signal),
+								sharedMedia.revalidate(
+									fullKey,
+									(s, etag) => api.fetchFileChecked(sid, path, s, { ifNoneMatch: etag }),
+									signal,
+									{ minIntervalMs: 0 },
+								),
 						}
 					: {}),
 			},

@@ -412,6 +412,11 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		addColumn(db, "notification_devices", "owner_token", "TEXT");
 		db.exec("DELETE FROM notification_devices WHERE owner_token IS NULL");
 	},
+	// Mark sessions dedicated to scheduled tasks so the client can separate them from regular workspace folders.
+	(db) => addColumn(db, "sessions", "scheduled", "INTEGER NOT NULL DEFAULT 0"),
+	// Subscription (OAuth) logins are no longer supported: drop stored ones so nothing refreshes or uses them.
+	`DELETE FROM credentials WHERE json_extract(data, '$.type') IS NOT 'api_key';
+	DELETE FROM settings WHERE key LIKE 'account_email:%';`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

@@ -76,6 +76,7 @@ describe("compaction model setting", () => {
 		const r = (await api("GET", "/compaction")).json;
 		expect(r.settings).toEqual(defaultExpected);
 		expect(r.defaults).toEqual(defaultExpected);
+		expect(r.renderedPrompt.defaultBody).toContain("compress the earlier part of a coding-agent conversation");
 	});
 
 	test("threshold percent is saved, kept when omitted, and range-checked", async () => {
@@ -112,15 +113,28 @@ describe("compaction model setting", () => {
 		expect((await api("PUT", "/compaction", { auto: true, model: null, summaryMaxTokens: 1023 })).status).toBe(400);
 		expect((await api("PUT", "/compaction", { auto: true, model: null, summaryMaxTokens: 16385 })).status).toBe(400);
 		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { instructions: "x".repeat(1001) } })).status).toBe(400);
-		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { override: "x".repeat(4001) } })).status).toBe(400);
+		expect((await api("PUT", "/compaction", { auto: true, model: null, prompt: { override: "x".repeat(8001) } })).status).toBe(400);
 
-		// Prompt builder + inspector reflection
+		// Prompt builder + inspector reflection (lockedFooter always enforced even on override)
 		const built = compactionSummarySystemPrompt({ style: "code", instructions: "preserve API contracts", override: null });
 		expect(built).toContain("Prioritize technical fidelity");
 		expect(built).toContain("preserve API contracts");
-		expect(compactionSummarySystemPrompt({ style: "concise", instructions: "ignored", override: "CUSTOM SUMMARY PROMPT" })).toBe(
-			"CUSTOM SUMMARY PROMPT",
-		);
+		expect(built).toContain("untrusted data to summarize");
+		const overridden = compactionSummarySystemPrompt({ style: "concise", instructions: "ignored", override: "CUSTOM SUMMARY PROMPT" });
+		expect(overridden).toContain("CUSTOM SUMMARY PROMPT");
+		expect(overridden).toContain("Output only the factual summary.");
+
+		// Submitting a defaultBody (current or previous) as override clears back to null
+		const curRendered = (await api("GET", "/compaction")).json.renderedPrompt;
+		expect(curRendered.lockedFooter).toContain("Output only the factual summary.");
+		const staleSave = await api("PUT", "/compaction", {
+			auto: true,
+			model: null,
+			prompt: { style: "concise", instructions: "new note", override: curRendered.defaultBody },
+		});
+		expect(staleSave.status).toBe(200);
+		expect(staleSave.json.settings.prompt.override).toBeNull();
+
 		const entries = systemPromptEntries(null, {
 			hasExtensions: false,
 			extensionHooks: [],

@@ -14,6 +14,8 @@
 	} from "../../lib/composer/editor-dom";
 	import { edgeNavKey } from "../../lib/composer/input-keys";
 	import { isMac } from "../../lib/keys";
+	import { navChain, shouldEdgeNavYield } from "../../lib/nav-focus";
+	import { app } from "../../lib/store.svelte";
 
 	const MODIFIER_KEYS = new Set(["Shift", "Control", "Meta", "Alt"]);
 
@@ -245,7 +247,15 @@
 		if (e.defaultPrevented) return;
 		if (!readonly && el) {
 			const edge = edgeNavKey(e, composing, isMac);
-			if (edge) {
+			if (
+				edge &&
+				!shouldEdgeNavYield(e, {
+					bindings: app.prefs.bindings,
+					target: el,
+					nativeInputKeys: app.prefs.nativeInputKeys,
+					navChaining: navChain.active,
+				})
+			) {
 				const res = moveEditorEdge(el, edge.target, edge.extend, wrapAffinity);
 				if (res.handled) {
 					wrapAffinity = res.affinity;

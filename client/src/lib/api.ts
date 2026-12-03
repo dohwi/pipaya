@@ -1,13 +1,14 @@
 import { EVENT_TYPES } from "@shared/events";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
 import type { DelegateRun } from "./graph";
-import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo,
+import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo, SystemPromptInfo,
 	AgentMessage,
 	CheckpointTurnSummary,
 	Question,
 	ActivityInfo,
 	ConfigurationInfo,
 	ToolsInfo,
+	SkillCreateResult,
 	SkillSource,
 	SubagentInput,
 	SubagentList,
@@ -177,6 +178,7 @@ export interface CreateSessionInput {
 	serviceTier?: ServiceTier | null;
 	systemPrompt?: string;
 	tools?: string[];
+	scheduled?: boolean;
 }
 
 export interface PatchSessionInput {
@@ -186,6 +188,7 @@ export interface PatchSessionInput {
 	thinkingLevel?: ThinkingLevel;
 	serviceTier?: ServiceTier | null;
 	closed?: boolean;
+	scheduled?: boolean;
 	/** Move the session to another working tree (main checkout or worktree) of its repository; null: back to its own folder */
 	workDir?: string | null;
 }
@@ -308,6 +311,10 @@ export async function consumeBtwSse(
 		reader.releaseLock();
 	}
 }
+
+export type CheckedFileResult =
+	| { status: "not_modified"; etag: string | null }
+	| { status: "ok"; blob: Blob; etag: string | null };
 
 export class Api {
 	constructor(
@@ -543,8 +550,9 @@ export class Api {
 		this.req<{ ok: boolean }>("PUT", `/providers/${encodeURIComponent(id)}/credential`, { key });
 	removeCredential = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/providers/${encodeURIComponent(id)}/credential`);
-	startLogin = (id: string, type: "api_key" | "oauth") =>
-		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type });
+	/** The provider's interactive API-key setup (subscription/OAuth logins are not supported). */
+	startLogin = (id: string) =>
+		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type: "api_key" });
 	login = (loginId: string) => this.req<LoginState>("GET", `/logins/${encodeURIComponent(loginId)}`);
 	answerLogin = (loginId: string, promptId: number, value: string) =>
 		this.req<LoginState>("POST", `/logins/${encodeURIComponent(loginId)}/answer`, { promptId, value });
@@ -762,6 +770,8 @@ export class Api {
 	repos = (paths: string[], signal?: AbortSignal) => this.req<{ repos: Record<string, RepoInfo | null> }>("POST", "/fs/repos", { paths }, signal);
 	makeDir = (parent: string, name: string) => this.req<{ path: string }>("POST", "/fs/dirs", { parent, name });
 	testModel = (sel: ModelSelection) => this.req<ConnectionResult>("POST", "/configuration/test", sel, undefined, 60_000);
+	systemPrompt = () => this.req<SystemPromptInfo>("GET", "/configuration/system-prompt");
+	setSystemPrompt = (prompt: string | null) => this.req<SystemPromptInfo>("PUT", "/configuration/system-prompt", { prompt });
 
 	compactionSettings = () => this.req<CompactionSettingsInfo>("GET", "/compaction");
 	setCompactionSettings = (settings: CompactionSettings) => this.req<CompactionSettingsInfo>("PUT", "/compaction", settings);
@@ -833,6 +843,8 @@ export class Api {
 		this.req<SkillList>("PUT", `/skills/${encodeURIComponent(name)}`, body);
 	skillSource = (name: string, cwd?: string, signal?: AbortSignal) =>
 		this.req<SkillSource>("GET", `/skills/${encodeURIComponent(name)}/source${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);
+	createSkill = (body: { name: string; description: string; manualOnly: boolean; body: string; cwd?: string }) =>
+		this.req<SkillCreateResult>("POST", "/skills", body);
 	saveSkill = (name: string, body: { description: string; manualOnly: boolean; body: string; cwd?: string }) => this.req<SkillList>("PUT", `/skills/${encodeURIComponent(name)}/source`, body);
 	deleteSkill = (name: string, cwd?: string) => this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
@@ -928,18 +940,40 @@ export class Api {
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");
 	/** A file of the session's working directory (an upload, or something the agent wrote), as bytes. */
 	async fetchFile(id: string, path: string, signal?: AbortSignal, opts?: { max?: number; timeoutMs?: number }): Promise<Blob> {
+		const res = await this.fetchFileChecked(id, path, signal, opts);
+		if (res.status === "not_modified") {
+			throw new ApiError(304, "not_modified", "Not Modified");
+		}
+		return res.blob;
+	}
+	/**
+	 * Fetch a session file with conditional ETag revalidation.
+	 * With `ifNoneMatch`, bypasses the browser HTTP cache (`no-store`) so a 304 reaches the caller directly without
+	 * rebuilding a Blob; without it, uses `no-cache` so browsers always revalidate before returning cached bytes.
+	 */
+	async fetchFileChecked(
+		id: string,
+		path: string,
+		signal?: AbortSignal,
+		opts?: { max?: number; timeoutMs?: number; ifNoneMatch?: string | null },
+	): Promise<CheckedFileResult> {
 		const params = new URLSearchParams({ path });
 		if (opts?.max !== undefined) params.set("max", String(opts.max));
 		const deadline = this.defaultTimeout(opts?.timeoutMs ?? 60_000);
+		const ifNoneMatch = opts?.ifNoneMatch?.trim() || null;
 		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/files?${params}`, {
 			signal: this.signalFor(this.combineSignals(signal, deadline)),
-			headers: this.authHeaders(),
+			headers: this.authHeaders(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : undefined),
+			cache: ifNoneMatch ? "no-store" : "no-cache",
 		});
+		if (res.status === 304) {
+			return { status: "not_modified", etag: res.headers.get("etag") ?? ifNoneMatch };
+		}
 		if (!res.ok) {
 			const json = await res.json().catch(() => undefined);
 			throw this.toApiError(res, json);
 		}
-		return res.blob();
+		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag") };
 	}
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>

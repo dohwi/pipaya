@@ -1,6 +1,7 @@
 import type { app as AppStore } from "../store.svelte";
 import { SIDEBAR_W } from "../sidebar.svelte";
 import { viewport } from "../viewport.svelte";
+import { isScheduledDir, workDir } from "../nav";
 import { LocalizedError, t } from "../i18n";
 
 /**
@@ -46,10 +47,11 @@ export function workspaceAdapter(app: typeof AppStore, builtIn: { names(): strin
     state() {
       const dir = folder();
       const active = app.activeTab?.tab.id ?? null;
+      const folderPath = dir && !isScheduledDir(dir.path) ? dir.path : (app.current ? workDir(app.current) : app.workdirAbs);
       return {
         narrow: viewport.narrow,
         sidebar: { open: app.sidebar.open, collapsed: app.sidebar.collapsed, width: app.sidebar.shownWidth(), minWidth: SIDEBAR_W.min, maxWidth: SIDEBAR_W.max },
-        folder: dir?.path ?? app.workdirAbs,
+        folder: folderPath,
         tabs: (dir?.tabs ?? []).map((x) => ({
           id: x.id, kind: x.kind, active: x.id === active,
           title: x.kind === "group" ? x.group.name : x.kind === "session" ? x.session.title : x.terminal.title,

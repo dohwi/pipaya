@@ -45,7 +45,20 @@ export interface CompactionSettings {
 	/** Summary prompt style, extra instructions, and optional full override (absent on older servers) */
 	prompt?: CompactionPrompt;
 }
-export interface CompactionSettingsInfo { settings: CompactionSettings; defaults: CompactionSettings }
+export interface RenderedCompactionPrompt {
+	defaultBody: string;
+	lockedFooter?: string;
+}
+export interface CompactionSettingsInfo {
+	settings: CompactionSettings;
+	defaults: CompactionSettings;
+	renderedPrompt?: RenderedCompactionPrompt;
+}
+export interface SystemPromptInfo {
+	saved: string | null;
+	effective: string;
+	fallback: string;
+}
 export interface RetentionSettings {
 	/** Delete sessions not used for `days` days */
 	enabled: boolean;
@@ -105,7 +118,21 @@ export interface SystemModelSettings {
 	/** Per-task prompt styles, custom instructions, and overrides (may be absent on older servers) */
 	prompts?: SystemModelPrompts;
 }
-export interface SystemModelSettingsInfo { settings: SystemModelSettings; defaults: SystemModelSettings }
+export interface RenderedPrompt {
+	defaultBody: string;
+	lockedFooter: string;
+}
+export interface SystemModelRenderedPrompts {
+	describe: RenderedPrompt;
+	refresh: RenderedPrompt;
+	groupName: RenderedPrompt;
+	followUpSuggestions: RenderedPrompt;
+}
+export interface SystemModelSettingsInfo {
+	settings: SystemModelSettings;
+	defaults: SystemModelSettings;
+	renderedPrompts?: SystemModelRenderedPrompts;
+}
 export interface FallbackModelSettings {
 	/** Automatic fallback model used after repeated zero-output upstream failures; null = off */
 	model: ModelChoice | null;
@@ -136,6 +163,8 @@ export interface Session {
 	parentId: string | null;
 	/** Closed sessions are hidden from the active list; reopen with PATCH closed=false */
 	closed: boolean;
+	/** Dedicated to scheduled tasks: separated from regular working-directory folders while remaining active for the scheduler. */
+	scheduled?: boolean;
 	/** Unix ms */
 	createdAt: number;
 	/** Unix ms */
@@ -269,6 +298,11 @@ export interface SkillInfo {
 	sessionOverride: boolean | null;
 }
 
+export interface SkillCreateResult {
+	list: SkillList;
+	source: SkillSource;
+}
+
 export interface McpServer {
 	name: string;
 	enabled: boolean;
@@ -281,6 +315,7 @@ export interface McpServer {
 	headers?: Record<string, string>;
 	allowTools?: string[];
 	denyTools?: string[];
+	skills?: string[];
 }
 
 export interface McpServerInfo extends McpServer {
@@ -479,18 +514,14 @@ export interface ProviderInfo {
 	name: string;
 	configured: boolean;
 	storedCredential: string | null;
-	/** Email of the signed-in (OAuth) account, when the provider reveals one */
-	accountEmail?: string;
-	/** "api_key": interactive key setup, "oauth": browser/device sign-in */
-	loginMethods?: ("api_key" | "oauth")[];
-	oauthLabel?: string;
+	/** "api_key": the provider has an interactive key setup (several fields); otherwise a plain key. No OAuth. */
+	loginMethods?: "api_key"[];
 	/** Ships with the SDK (false = user-defined endpoint or extension) */
 	builtin?: boolean;
 }
 
 export type LoginEvent =
 	| { type: "info"; message: string; links?: { url: string; label?: string }[] }
-	| { type: "auth_url"; url: string; instructions?: string }
 	| { type: "device_code"; userCode: string; verificationUri: string }
 	| { type: "progress"; message: string };
 export type LoginPrompt = { id: number; message: string; placeholder?: string } & (
@@ -500,7 +531,7 @@ export type LoginPrompt = { id: number; message: string; placeholder?: string } 
 export interface LoginState {
 	id: string;
 	providerId: string;
-	type: "api_key" | "oauth";
+	type: "api_key";
 	status: "running" | "done" | "error" | "cancelled";
 	events: LoginEvent[];
 	prompt: LoginPrompt | null;
