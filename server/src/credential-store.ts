@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
-import type { Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
+import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
 
-/** Only API keys are kept: a subscription (OAuth) login is not supported, so such a row reads as absent and is never written. */
-const usable = (c: Credential | undefined): Credential | undefined => (c?.type === "api_key" ? c : undefined);
+/** Public Copilot only: the SDK uses persisted enterpriseUrl as an outbound refresh destination. */
+const unsupportedCredential = (id: string, c: Credential) =>
+	id === "github-copilot" && c.type === "oauth" && c.enterpriseUrl !== undefined && c.enterpriseUrl !== "";
 
 /** pi-ai CredentialStore backed by SQLite so API keys survive restarts. */
 export class SqliteCredentialStore implements CredentialStore {
@@ -24,25 +25,32 @@ export class SqliteCredentialStore implements CredentialStore {
 		const row = this.db.query("SELECT data FROM credentials WHERE provider_id = $id").get({ id: providerId }) as {
 			data: string;
 		} | null;
-		return row ? usable(JSON.parse(row.data) as Credential) : undefined;
+		const credential = row ? (JSON.parse(row.data) as Credential) : undefined;
+		return credential && !unsupportedCredential(providerId, credential) ? credential : undefined;
 	}
 
 	async list(): Promise<readonly CredentialInfo[]> {
 		const rows = this.db.query("SELECT provider_id, data FROM credentials").all() as { provider_id: string; data: string }[];
 		return rows.flatMap((r) => {
-			const c = usable(JSON.parse(r.data) as Credential);
-			return c ? [{ providerId: r.provider_id, type: c.type }] : [];
+			const c = JSON.parse(r.data) as Credential;
+			return unsupportedCredential(r.provider_id, c) ? [] : [{ providerId: r.provider_id, type: c.type }];
 		});
 	}
 
 	modify(
 		providerId: string,
 		fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+		{ signal }: AuthOperationOptions = {},
 	): Promise<Credential | undefined> {
 		return this.enqueue(providerId, async () => {
-			const updated = await fn(await this.read(providerId));
-			if (updated && updated.type !== "api_key") throw new Error("only API keys can be stored; subscription logins are not supported");
+			signal?.throwIfAborted();
+			const current = await this.read(providerId);
+			signal?.throwIfAborted();
+			const updated = await fn(current);
+			// SDK login may have queued the write before logout or a replacement cancelled it.
+			signal?.throwIfAborted();
 			if (updated) {
+				if (unsupportedCredential(providerId, updated)) throw new Error("GitHub Enterprise sign-in is not supported");
 				this.db
 					.query("INSERT INTO credentials (provider_id, data) VALUES ($id, $data) ON CONFLICT(provider_id) DO UPDATE SET data = $data")
 					.run({ id: providerId, data: JSON.stringify(updated) });

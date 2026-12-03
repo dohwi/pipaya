@@ -5,9 +5,10 @@
 	import Badge from "../ui/Badge.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { Api, errorText } from "../../lib/api";
+	import { keyAccounts } from "../../lib/pi-sdk";
 	import type { ProviderInfo } from "../../lib/types";
 
-	/** Built-in providers that have a stored API key. Adding one happens in ConnectModal. */
+	/** Built-in providers with a stored API key (subscription sign-ins are listed on the PI SDK tab). Adding one happens in ConnectModal. */
 	let { serverId, refresh = 0, onchange }: { serverId: string; refresh?: number; onchange?: () => void } = $props();
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const api = () => (server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
@@ -17,7 +18,7 @@
 	let busy = $state(false);
 	let seq = 0;
 
-	const connected = $derived(providers.filter((p) => p.builtin && p.storedCredential).sort((a, b) => a.name.localeCompare(b.name, localeTag())));
+	const connected = $derived(keyAccounts(providers).sort((a, b) => a.name.localeCompare(b.name, localeTag())));
 
 	async function load() {
 		const a = api();
@@ -84,7 +85,7 @@
 	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
 	li { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 12px; border-radius: var(--radius-sm); background: var(--item-bg, var(--bg)); }
 	.meta { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-	.pname { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; display: flex; flex-direction: column; }
+	.pname { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; }
 	.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 	li :global(.act) { flex: none; margin-left: auto; white-space: nowrap; }
 	@media (max-width: 640px) {

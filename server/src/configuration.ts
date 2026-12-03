@@ -458,7 +458,7 @@ export class Configuration {
 			? { provider: this.cfg.defaultProvider, model: this.cfg.defaultModel } : null);
 		if (!selection) return null;
 		const model = this.registry.models.getModel(selection.provider, selection.model);
-		if (!model) return null;
+		if (!model || this.registry.isModelHidden?.(selection.provider, selection.model)) return null;
 		const own = modelDefaultTier(model);
 		return selection.serviceTier === undefined && own ? { ...selection, serviceTier: own } : selection;
 	}
@@ -567,9 +567,7 @@ export class Configuration {
 		const runtime = this.buildProvider(p); // build before writing so invalid configs never persist
 		await this.ensureCustomPin(id, previousOrigin);
 		// Changing a provider's origin (or shadowing a built-in provider with a different origin) must never forward the old API key to the new host.
-		if (previousOrigin !== url.origin && (await this.credentials.read(id)) !== undefined) {
-			await this.credentials.deleteIf(id, (c) => c?.type !== "api_key" || (c as { origin?: string }).origin !== url.origin);
-		}
+		await this.credentials.deleteIf(id, (c) => c?.type === "oauth" || (previousOrigin !== url.origin && c?.type === "api_key" && (c as { origin?: string }).origin !== url.origin));
 		this.db.query("INSERT INTO custom_providers (id, data) VALUES ($id, $data) ON CONFLICT(id) DO UPDATE SET data = $data")
 			.run({ id, data: JSON.stringify(p) });
 		this.registry.models.setProvider(runtime);
@@ -695,6 +693,7 @@ export class Configuration {
 
 	async setDefaults(selection: DefaultModelSelection | null) {
 		if (selection && !this.registry.models.getModel(selection.provider, selection.model)) throw badRequest("unknown provider/model");
+		if (selection && this.registry.isModelHidden?.(selection.provider, selection.model)) throw badRequest("model is hidden from new selections");
 		if (selection && this.registry.isImageModel?.(selection.provider, selection.model)) throw badRequest("an image model cannot be the chat default; set it as the image model instead");
 		if (selection?.serviceTier) await checkServiceTier(this.registry, selection.provider, selection.model, selection.serviceTier);
 		if (selection) this.db.query("INSERT INTO settings (key, data) VALUES ('default_model', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(selection) });

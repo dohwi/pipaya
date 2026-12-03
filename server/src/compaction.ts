@@ -168,6 +168,7 @@ export class CompactionSettings {
 			summaryMaxTokens: input.summaryMaxTokens ?? prev.summaryMaxTokens,
 			prompt: nextPrompt,
 		};
+		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the compaction model");
 		if (next.model && !this.registry.models.getModel(next.model.provider, next.model.model)) {
 			throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
 		}

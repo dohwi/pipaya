@@ -1,0 +1,151 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agyAccount, claudeAccount, claudePlan, codexAccount, jwtClaims, readAccount, sameAccount } from "../src/acp/account.ts";
+import { agentEnv, AGENT_SPECS, defaultLabel, followsAccount } from "../src/acp/profiles.ts";
+
+const root = mkdtempSync(join(tmpdir(), "pipaya-acp-account-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+let n = 0;
+const folder = (files: Record<string, unknown>) => {
+	const dir = join(root, String(n++));
+	for (const [name, body] of Object.entries(files)) {
+		mkdirSync(join(dir, name, ".."), { recursive: true });
+		writeFileSync(join(dir, name), typeof body === "string" ? body : JSON.stringify(body));
+	}
+	return dir;
+};
+/** An unsigned JWT with these claims (the reader never checks a signature). */
+const jwt = (claims: object) => `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+const SECRET = "sk-secret-token-value";
+
+describe("Claude Code account", () => {
+	test("email, organisation and plan come from .claude.json and .credentials.json; no token is returned", () => {
+		const dir = folder({
+			".claude.json": { userID: "u", oauthAccount: { emailAddress: "me@example.com", organizationUuid: "org-1", organizationName: "Acme", accountUuid: "a" } },
+			".credentials.json": { claudeAiOauth: { accessToken: SECRET, refreshToken: SECRET, subscriptionType: "max", rateLimitTier: "default_claude_max_20x" } },
+		});
+		const a = claudeAccount(dir);
+		expect(a).toEqual({ email: "me@example.com", organization: "Acme", organizationId: "org-1", plan: "max_20x" });
+		expect(JSON.stringify(a)).not.toContain(SECRET);
+	});
+	test("a folder before login, a damaged file, or no email is no account", () => {
+		expect(claudeAccount(folder({ ".claude.json": { userID: "u", firstStartTime: "x" } }))).toBeNull();
+		expect(claudeAccount(folder({ ".claude.json": "{not json" }))).toBeNull();
+		expect(claudeAccount(folder({ ".claude.json": { oauthAccount: { emailAddress: "" } } }))).toBeNull();
+		expect(claudeAccount(folder({ ".claude.json": { oauthAccount: { emailAddress: "not an email" } } }))).toBeNull();
+		expect(claudeAccount(folder({ ".claude.json": { oauthAccount: null } }))).toBeNull();
+		expect(claudeAccount(join(root, "missing"))).toBeNull();
+	});
+	test("rejects leaf symlinks, FIFOs, directories and over-limit files", () => {
+		const dir = folder({ target: { oauthAccount: { emailAddress: "a@example.com" } } });
+		const state = join(dir, ".claude.json");
+		if (process.platform !== "win32") {
+			symlinkSync(join(dir, "target"), state);
+			expect(readAccount("claude", dir)).toBeNull();
+			rmSync(state);
+			expect(Bun.spawnSync(["mkfifo", state]).exitCode).toBe(0);
+			expect(readAccount("claude", dir)).toBeNull();
+			rmSync(state);
+		}
+		mkdirSync(state);
+		expect(readAccount("claude", dir)).toBeNull();
+		rmSync(state, { recursive: true });
+		writeFileSync(state, "{}");
+		truncateSync(state, 32 * 1024 * 1024 + 1);
+		expect(readAccount("claude", dir)).toBeNull();
+	});
+	test("the older .config.json and a login without a plan", () => {
+		expect(claudeAccount(folder({ ".config.json": { oauthAccount: { emailAddress: "old@example.com" } } }))).toEqual({ email: "old@example.com" });
+	});
+	test("plan: the tier only refines Max", () => {
+		expect(claudePlan("max", "default_claude_max_5x")).toBe("max_5x");
+		expect(claudePlan("Pro", "default_claude_max_20x")).toBe("pro");
+		expect(claudePlan("", "default_claude_max_20x")).toBeUndefined();
+		expect(claudePlan(undefined, undefined)).toBeUndefined();
+		expect(claudePlan("team", 0)).toBe("team");
+	});
+});
+
+describe("Codex account", () => {
+	test("email and plan from the id_token claims; tokens are not returned", () => {
+		const dir = folder({ "auth.json": { OPENAI_API_KEY: null, tokens: { id_token: jwt({ email: "dev@example.com", "https://api.openai.com/auth": { chatgpt_plan_type: "Plus" } }), access_token: SECRET, refresh_token: SECRET, account_id: "acc" } } });
+		const a = codexAccount(dir);
+		expect(a).toEqual({ email: "dev@example.com", plan: "plus" });
+		expect(JSON.stringify(a)).not.toContain(SECRET);
+	});
+	test("the profile claim's email when the top one is missing", () => {
+		const dir = folder({ "auth.json": { tokens: { id_token: jwt({ "https://api.openai.com/profile": { email: "p@example.com" } }) } } });
+		expect(codexAccount(dir)).toEqual({ email: "p@example.com" });
+	});
+	test("an API-key login, a broken token or no email is no account", () => {
+		expect(codexAccount(folder({ "auth.json": { OPENAI_API_KEY: SECRET } }))).toBeNull();
+		expect(codexAccount(folder({ "auth.json": { tokens: { id_token: "a.b" } } }))).toBeNull();
+		expect(codexAccount(folder({ "auth.json": { tokens: { id_token: "a.!!!.c" } } }))).toBeNull();
+		expect(codexAccount(folder({ "auth.json": { tokens: { id_token: jwt({ sub: "x" }) } } }))).toBeNull();
+		expect(codexAccount(folder({ "auth.json": "[]" }))).toBeNull();
+	});
+});
+
+describe("Antigravity account", () => {
+	const token = (claims: object, shape: "current" | "legacy" = "current") =>
+		shape === "current"
+			? { auth_method: "oauth", token: { access_token: SECRET, refresh_token: SECRET, expiry: "0001-01-01T00:00:00Z" }, id_token: jwt(claims) }
+			: { access_token: SECRET, id_token: jwt(claims) };
+	test("a verified Google email from the file-stored login, current and older shapes", () => {
+		const claims = { iss: "https://accounts.google.com", sub: "1", email: "g@example.com", email_verified: true };
+		const a = folder({ ".gemini/antigravity-cli/antigravity-oauth-token": token(claims) });
+		expect(agyAccount([join(a, ".gemini")])).toEqual({ email: "g@example.com" });
+		const b = folder({ ".gemini/antigravity-cli/antigravity-oauth-token": token({ ...claims, iss: "accounts.google.com" }, "legacy") });
+		expect(readAccount("agy", b, [join(b, ".gemini")])).toEqual({ email: "g@example.com" });
+		expect(JSON.stringify(agyAccount([join(a, ".gemini")]))).not.toContain(SECRET);
+	});
+	test("unverified, another issuer, a keyring login (no file) or a refreshed token without id_token is unknown", () => {
+		const claims = { iss: "https://accounts.google.com", sub: "1", email: "g@example.com" };
+		expect(agyAccount([join(folder({ ".gemini/antigravity-cli/antigravity-oauth-token": token(claims) }), ".gemini")])).toBeNull();
+		expect(agyAccount([join(folder({ ".gemini/antigravity-cli/antigravity-oauth-token": token({ ...claims, email_verified: true, iss: "https://evil.example" }) }), ".gemini")])).toBeNull();
+		expect(agyAccount([join(folder({}), ".gemini")])).toBeNull();
+		expect(agyAccount([join(folder({ ".gemini/antigravity-cli/antigravity-oauth-token": { token: { access_token: SECRET } } }), ".gemini")])).toBeNull();
+		expect(agyAccount([])).toBeNull();
+	});
+});
+
+describe("helpers", () => {
+	test("jwtClaims reads the middle part only", () => {
+		expect(jwtClaims(jwt({ a: 1 }))).toEqual({ a: 1 });
+		expect(jwtClaims(42)).toBeUndefined();
+		expect(jwtClaims("x".repeat(70_000))).toBeUndefined();
+	});
+	test("same account: email in any case, and the same organisation when both name one", () => {
+		expect(sameAccount({ email: "A@x.com" }, { email: "a@x.com" })).toBe(true);
+		expect(sameAccount({ email: "a@x.com", organizationId: "1" }, { email: "a@x.com" })).toBe(true);
+		expect(sameAccount({ email: "a@x.com", organizationId: "1" }, { email: "a@x.com", organizationId: "2" })).toBe(false);
+		expect(sameAccount({ email: "a@x.com" }, { email: "b@x.com" })).toBe(false);
+	});
+	test("a cached read follows a file that changes", () => {
+		const dir = folder({ ".claude.json": { oauthAccount: { emailAddress: "first@example.com" } } });
+		expect(readAccount("claude", dir)?.email).toBe("first@example.com");
+		writeFileSync(join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "second-longer@example.com" } }));
+		expect(readAccount("claude", dir)?.email).toBe("second-longer@example.com");
+	});
+	test("default names, and which names follow the account", () => {
+		expect(defaultLabel("claude", 1)).toBe("Claude 1");
+		expect(defaultLabel("agy", 2)).toBe("Antigravity 2");
+		expect(followsAccount({ agent: "claude", label: "Claude 3" })).toBe(false);
+		expect(followsAccount({ agent: "claude", label: "Work" })).toBe(false);
+		expect(followsAccount({ agent: "codex", label: "Claude 1" })).toBe(false);
+		expect(followsAccount({ agent: "claude", label: "Claude 1", autoLabel: false })).toBe(false);
+		expect(followsAccount({ agent: "claude", label: "me@example.com", autoLabel: true })).toBe(true);
+	});
+	test("Antigravity runs in its own HOME with file-stored login, without Google keys of the server", () => {
+		const env = agentEnv(AGENT_SPECS.agy, "/p/agy1", { PATH: "/bin", GEMINI_API_KEY: "k", google_api_key: "k", GEMINI_HOME: "/x", HOME: "/home/me" });
+		expect(env).toMatchObject({ PATH: "/bin", HOME: "/p/agy1", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" });
+		expect(env.SSH_CONNECTION).toBeTruthy();
+		expect(env.GEMINI_API_KEY).toBeUndefined();
+		expect(env.google_api_key).toBeUndefined();
+		expect(env.GEMINI_HOME).toBeUndefined();
+		// other CLIs keep what they get
+		expect(agentEnv(AGENT_SPECS.claude, "/p/c", { GEMINI_API_KEY: "k" }).GEMINI_API_KEY).toBe("k");
+	});
+});

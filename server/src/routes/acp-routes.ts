@@ -4,6 +4,7 @@ import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
 import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { badRequest, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
+import type { HttpAuthContext } from "../http-hooks.ts";
 import { errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
@@ -14,11 +15,11 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, extensionCallerOf: HttpAuthContext["extensionCallerOf"]): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
-	const view = () => ({
-		profiles: profiles.list().map((p) => profiles.view(p, logins.active(p.id)?.id)),
+	const view = (showAccount = true) => ({
+		profiles: profiles.list().map((p) => profiles.view(p, logins.active(p.id)?.id, showAccount)),
 		agents: acpAgentList(),
 	});
 	/** Installs the CLI of every profile that has none yet, in the background; the apps hear when each one ends. */
@@ -32,14 +33,15 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 
 	app.get("/acp/profiles", {
 		schema: { response: { 200: AcpProfilesResult, ...errors(401) } },
-		handler: async () => {
+		handler: async (req) => {
+			const showAccount = !extensionCallerOf.has(req.raw);
 			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
 			// a signed-in account whose models were never read (made before this, or signed in from a terminal): read them once
 			for (const p of profiles.list()) {
-				const v = profiles.view(p);
+				const v = profiles.view(p, undefined, false);
 				if (p.enabled && v.setup.loggedIn === true && v.models.fetchedAt === null && !v.models.loading) profiles.refreshModels(p.id, changed);
 			}
-			return view();
+			return view(showAccount);
 		},
 	});
 	app.put("/acp/profiles", {
