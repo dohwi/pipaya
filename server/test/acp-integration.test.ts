@@ -537,6 +537,66 @@ describe("each account's models", () => {
 		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
 	});
 
+	test("hidden models leave the picker; the account's own model always stays; a bad list is cleaned", async () => {
+		const deps = (app.sessions as any).acp;
+		deps.profiles.catalogs.set("claude1", { modelOption: "model", models: [{ value: "default", name: "Default" }, { value: "big", name: "Big 1" }, { value: "small", name: "Small 1" }], efforts: [] });
+		const hide = (hiddenModels: string[]) => api("PUT", "/acp/profiles", { profiles: PROFILES.map((p) => (p.id === "claude1" ? { ...p, hiddenModels } : p)) });
+		expect((await hide([""])).status).toBe(400);
+		const put = await hide(["big", " big ", "default", " "]);
+		expect(put.status).toBe(200);
+		const claude = put.json.profiles.find((p: any) => p.id === "claude1");
+		expect(claude.hiddenModels).toEqual(["big"]);
+		expect(claude.models.list.map((m: any) => [m.value, m.hidden])).toEqual([["big", true], ["small", false]]);
+		const ids = async () => (await api("GET", "/models")).json.models.filter((m: any) => m.provider === "acp-claude").map((m: any) => m.id);
+		expect(await ids()).toEqual(["claude1", "claude1/small"]);
+		// a hidden model is not offered to a new session either
+		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1/big" })).status).toBe(400);
+		// every model hidden: the account's own default is still there
+		expect((await hide(["big", "small"])).status).toBe(200);
+		expect(await ids()).toEqual(["claude1"]);
+		// a value the CLI no longer offers is kept (it comes back hidden if the CLI offers it again)
+		expect((await hide(["gone"])).json.profiles.find((p: any) => p.id === "claude1").hiddenModels).toEqual(["gone"]);
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+		expect(await ids()).toEqual(["claude1", "claude1/big", "claude1/small"]);
+	});
+
+	test("a signed-in account names its profile while the name is the default one; a name of one's own stays", async () => {
+		const profilesDir = join(dir, "acp-profiles");
+		const signIn = (id: string, email: string, org = "org-1") =>
+			writeFileSync(join(profilesDir, id, ".claude.json"), JSON.stringify({ userID: "u", oauthAccount: { emailAddress: email, organizationUuid: org, organizationName: "Acme" } }));
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, { id: "claude2", label: "Claude 2", agent: "claude", enabled: true }, { id: "named", label: "Work", agent: "claude", enabled: true }] })).status).toBe(200);
+		for (const id of ["claude1", "claude2", "named"]) mkdirSync(join(profilesDir, id), { recursive: true });
+		signIn("claude1", "me@example.com");
+		signIn("claude2", "ME@example.com");
+		signIn("named", "work@example.com");
+		writeFileSync(join(profilesDir, "claude1", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-secret", subscriptionType: "max", rateLimitTier: "default_claude_max_5x" } }));
+		(app.sessions as any).acp.profiles.forgetStatus("claude1");
+		const res = await api("GET", "/acp/profiles");
+		expect(JSON.stringify(res.json)).not.toContain("sk-ant-oat-secret");
+		const byId = (id: string) => res.json.profiles.find((p: any) => p.id === id);
+		expect(byId("claude1")).toMatchObject({ label: "me@example.com", autoLabel: true, account: { email: "me@example.com", organization: "Acme", plan: "max_5x" } });
+		expect(byId("named")).toMatchObject({ label: "Work", autoLabel: false, account: { email: "work@example.com" } });
+		// two profiles on one account are pointed out
+		expect(byId("claude1").sameAccountAs).toEqual(["claude2"]);
+		expect(byId("claude2").sameAccountAs).toEqual(["claude1"]);
+		expect(byId("named").sameAccountAs).toEqual([]);
+		// the picker shows the new name
+		expect((await api("GET", "/models")).json.models.find((m: any) => m.provider === "acp-claude" && m.id === "claude1").name).toBe("me@example.com");
+		// a rename sticks, even after the account changes
+		const renamed = res.json.profiles.map((p: any) => ({ id: p.id, label: p.id === "claude1" ? "Mine" : p.label, agent: p.agent, enabled: p.enabled, autoLabel: p.id === "claude1" ? false : p.autoLabel }));
+		expect((await api("PUT", "/acp/profiles", { profiles: renamed })).status).toBe(200);
+		signIn("claude1", "other@example.com");
+		(app.sessions as any).acp.profiles.forgetStatus("claude1");
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1").label).toBe("Mine");
+		// back to following: the current account
+		expect((await api("PUT", "/acp/profiles", { profiles: renamed.map((p: any) => (p.id === "claude1" ? { ...p, autoLabel: true } : p)) })).status).toBe(200);
+		(app.sessions as any).acp.profiles.forgetStatus("claude1");
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1").label).toBe("other@example.com");
+		for (const id of ["claude1", "claude2", "named"]) rmSync(join(profilesDir, id, ".claude.json"), { force: true });
+		rmSync(join(profilesDir, "claude1", ".credentials.json"), { force: true });
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+	});
+
 	test("refreshing models is owner-only", async () => {
 		const made = await api("POST", "/pairing");
 		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", headers: { "content-type": "application/json" }, payload: { code: made.json.code } });

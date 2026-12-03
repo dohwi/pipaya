@@ -6,6 +6,7 @@ import Type, { type Static } from "typebox";
 import { badRequest } from "../errors.ts";
 import { Nullable } from "../schemas.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
+import { AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
 import { AcpCatalogs, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
 import { AcpTools, cleanEnv } from "./tools.ts";
@@ -34,6 +35,8 @@ export const AcpProfileSchema = Type.Object({
 	agent: Type.Union([Type.Literal("claude"), Type.Literal("codex"), Type.Literal("agy")]),
 	configDir: Type.Optional(Type.String({ maxLength: 1000, description: "Absolute folder holding this profile's login; default <data>/acp-profiles/<id>" })),
 	enabled: Type.Boolean(),
+	autoLabel: Type.Optional(Type.Boolean({ description: "The name follows the signed-in account (its email) until it is renamed; absent = a name like \"Claude 1\" counts as automatic" })),
+	hiddenModels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 200, description: "CLI model values left out of the model picker (the CLI's own default model always stays)" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
 
@@ -48,10 +51,18 @@ export const AcpProfileView = Type.Object({
 	agentName: Type.String(),
 	configDir: Type.String(),
 	enabled: Type.Boolean(),
+	autoLabel: Type.Boolean({ description: "The name follows the signed-in account" }),
+	hiddenModels: Type.Array(Type.String()),
+	account: Nullable(Type.Object({
+		email: Type.String(),
+		organization: Type.Optional(Type.String()),
+		plan: Type.Optional(Type.String({ description: "The plan the CLI wrote last (max_20x, pro, plus …)" })),
+	}, { description: "Who the profile's folder is signed in as, read from the CLI's own files (never its tokens); null = not known" })),
+	sameAccountAs: Type.Array(Type.String(), { description: "Other profiles of the same CLI signed in as this account" }),
 	provider: Type.String({ description: "The CLI's provider id (acp-claude, acp-codex, acp-agy)" }),
 	model: Type.String({ description: "Model id that runs on the CLI's own default model: <provider>/<id>" }),
 	models: Type.Object({
-		list: Type.Array(Type.Object({ id: Type.String({ description: "Model id to pick: <id>/<value>" }), name: Type.String(), description: Type.Optional(Type.String()) })),
+		list: Type.Array(Type.Object({ id: Type.String({ description: "Model id to pick: <id>/<value>" }), value: Type.String({ description: "The CLI's own model value" }), name: Type.String(), description: Type.Optional(Type.String()), hidden: Type.Boolean({ description: "Left out of the model picker (hiddenModels)" }) })),
 		efforts: Type.Array(Type.String()),
 		fetchedAt: Nullable(Type.Number()),
 		loading: Type.Boolean(),
@@ -85,6 +96,8 @@ interface AgentSpec {
 	args: (configDir: string) => string[];
 	/** Environment that points the official CLI at the profile's folder. */
 	env: (configDir: string) => Record<string, string>;
+	/** Inherited variables that would sign the CLI in as someone else (an API key in the server's environment). */
+	scrub?: string[];
 	/** What to run by hand when the server cannot install it (shown in the settings). */
 	install: string;
 	login: (configDir: string) => string;
@@ -118,10 +131,14 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		provider: "Antigravity CLI",
 		icon: "gemini",
 		command: "agy",
-		// `--app-data-dir` only moves logs and caches: the login stays in ~/.config/antigravity (checked with agy 1.5.22).
-		// A separate HOME is what keeps each profile's login apart on a headless server (file-based secret storage).
+		// `--app-data-dir` only moves logs and caches, `GEMINI_HOME` moves nothing and `--gemini-dir` exists on `agy acp`
+		// only (checked with agy 1.5.23): a separate HOME is what keeps each profile's data apart, for ACP and the TUI.
+		// Where a desktop keyring answers (a Secret Service on the session bus), agy keeps every Google login in one shared
+		// keyring entry; over SSH it keeps it in a file under HOME instead (Orca, T3 Code). The SSH marker and the file-
+		// storage switch keep each profile's login in `<dir>/.gemini/antigravity-cli/antigravity-oauth-token`.
 		args: () => ["acp"],
-		env: (dir) => ({ HOME: dir, USERPROFILE: dir }),
+		env: (dir) => ({ HOME: dir, USERPROFILE: dir, SSH_CONNECTION: process.env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_ACP_FORCE_FILE_STORAGE: "1" }),
+		scrub: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GEMINI_HOME", "GEMINI_DIR"],
 		install: "curl -fsSL https://antigravity.google/cli/install.sh | sh",
 		login: (dir) => `HOME=${q(dir)} agy acp --login`,
 	},
@@ -148,7 +165,19 @@ function defaultBinDirs(): string[] {
 
 /** Environment for the agent process: the host's, minus pipaya's own variables, plus the profile's folder. */
 export function agentEnv(spec: AgentSpec, configDir: string, source: Record<string, string | undefined> = process.env): Record<string, string> {
-	return { ...cleanEnv(source), ...spec.env(configDir) };
+	const env = cleanEnv(source);
+	for (const k of Object.keys(env)) if (spec.scrub?.includes(k.toUpperCase())) delete env[k];
+	return { ...env, ...spec.env(configDir) };
+}
+
+/** The name an account gets before anyone names it: "<first word of the CLI's name> <n>" ("Claude 1", "Codex 2"). */
+export function defaultLabel(agent: AcpAgentKind, n: number): string {
+	return `${AGENT_SPECS[agent].name.split(" ")[0]} ${n}`;
+}
+/** The name follows the account: set so, or (a profile saved before this existed) still the default name. */
+export function followsAccount(p: Pick<AcpProfile, "agent" | "label" | "autoLabel">): boolean {
+	if (p.autoLabel !== undefined) return p.autoLabel;
+	return new RegExp(`^${AGENT_SPECS[p.agent].name.split(" ")[0]} \\d+$`).test(p.label);
 }
 
 export interface AcpLaunch { command: string; args: string[]; env: Record<string, string> }
@@ -211,7 +240,12 @@ export class AcpProfiles {
 			if (!label) throw badRequest("a profile needs a name");
 			const configDir = p.configDir?.trim();
 			if (configDir && !isAbsolute(configDir)) throw badRequest(`configDir of ${p.id} must be an absolute path`);
-			return { id: p.id, label, agent: p.agent, ...(configDir ? { configDir: resolve(configDir) } : {}), enabled: p.enabled };
+			const hidden = [...new Set((p.hiddenModels ?? []).map((v) => v.trim()).filter((v) => v && v !== "default"))];
+			return {
+				id: p.id, label, agent: p.agent, ...(configDir ? { configDir: resolve(configDir) } : {}), enabled: p.enabled,
+				...(p.autoLabel !== undefined ? { autoLabel: p.autoLabel } : {}),
+				...(hidden.length ? { hiddenModels: hidden } : {}),
+			};
 		});
 		const dirs = new Map<string, string>();
 		for (const p of clean) {
@@ -292,12 +326,40 @@ export class AcpProfiles {
 	/** Forget a profile's cached status (after a login, or when a session reports it is not logged in). */
 	forgetStatus(id: string): void {
 		const p = this.get(id);
-		if (p) this.status.delete(this.configDir(p));
+		if (!p) return;
+		this.status.delete(this.configDir(p));
+		this.syncLabels();
 	}
 
-	/** Checks every profile's login (cached for a minute), so `views()` can report it. */
+	/** Checks every profile's login (cached for a minute), so `views()` can report it; names follow their accounts. */
 	async refreshStatus(): Promise<void> {
 		await Promise.all(this.list().map((p) => this.loggedIn(p)));
+		this.syncLabels();
+	}
+
+	/** Who a profile's folder is signed in as (identity fields only, never a token). */
+	account(p: AcpProfile): AcpAccount | null {
+		const dir = this.configDir(p);
+		return readAccount(p.agent, dir, [join(dir, ".gemini")]);
+	}
+
+	/**
+	 * A profile whose name follows its account takes the account's email as its name once the CLI's files tell it (after a
+	 * login in the app or in a terminal). Saved like a rename, so the picker shows it too.
+	 */
+	syncLabels(): void {
+		const list = this.list();
+		let changed = false;
+		const next = list.map((p) => {
+			if (!followsAccount(p)) return p;
+			const email = this.account(p)?.email.slice(0, 60);
+			if (!email || email === p.label) return p;
+			changed = true;
+			return { ...p, label: email, autoLabel: true };
+		});
+		if (!changed) return;
+		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(next) });
+		this.onChange?.();
 	}
 
 	private loggedIn(p: AcpProfile): Promise<boolean | null> {
@@ -308,7 +370,7 @@ export class AcpProfiles {
 		if (running) return running;
 		const check = (async (): Promise<boolean | null> => {
 			if (!existsSync(dir)) return false;
-			if (p.agent === "agy") return existsSync(join(dir, LOGIN_MARK)) ? true : null;
+			if (p.agent === "agy") return existsSync(join(dir, ".gemini", AGY_TOKEN_FILE)) || existsSync(join(dir, LOGIN_MARK)) ? true : null;
 			const cmd = this.statusCommand(p);
 			if (!cmd) return null;
 			try {
@@ -334,8 +396,19 @@ export class AcpProfiles {
 		const launch = this.resolve(p.agent, dir);
 		const cached = this.status.get(dir);
 		const installError = this.tools.error(p.agent);
+		const account = this.account(p);
+		const sameAccountAs = account
+			? this.list().filter((o) => o.id !== p.id && o.agent === p.agent).filter((o) => {
+				const other = this.account(o);
+				return other !== null && sameAccount(account, other);
+			}).map((o) => o.id)
+			: [];
 		return {
 			id: p.id, label: p.label, agent: p.agent, agentName: spec.name, configDir: dir, enabled: p.enabled,
+			autoLabel: followsAccount(p),
+			hiddenModels: p.hiddenModels ?? [],
+			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
+			sameAccountAs,
 			provider: acpProviderId(p.agent),
 			model: `${acpProviderId(p.agent)}/${p.id}`,
 			models: this.modelsView(p),
@@ -352,9 +425,10 @@ export class AcpProfiles {
 
 	private modelsView(p: AcpProfile) {
 		const c = this.catalogs.get(p.id);
+		const hidden = new Set(p.hiddenModels ?? []);
 		return {
 			// the CLI's "default" entry is the account's own model, listed once under its name
-			list: (c?.models ?? []).filter((m) => m.value !== "default").map((m) => ({ id: `${p.id}/${m.value}`, name: m.name, ...(m.description ? { description: m.description } : {}) })),
+			list: (c?.models ?? []).filter((m) => m.value !== "default").map((m) => ({ id: `${p.id}/${m.value}`, value: m.value, name: m.name, ...(m.description ? { description: m.description } : {}), hidden: hidden.has(m.value) })),
 			efforts: (c?.efforts ?? []).map((e) => e.value).filter((v) => v !== "default"),
 			fetchedAt: c?.fetchedAt ?? null,
 			loading: this.catalogs.probing(p.id),
@@ -404,12 +478,16 @@ export class AcpProfiles {
 		return out;
 	}
 
-	/** An account's models in the picker: the CLI's own default first, then every model the CLI offered. */
+	/**
+	 * An account's models in the picker: the CLI's own default first (always: an account keeps at least one model), then
+	 * every model the CLI offered that the person did not hide.
+	 */
 	private models(p: AcpProfile): Model<typeof ACP_API>[] {
 		const c = this.catalogs.get(p.id);
 		const levels = levelsOf(c?.efforts ?? []);
 		const base = acpModel(p, { levels });
-		return [base, ...(c?.models ?? []).filter((m) => m.value !== "default").map((m) => acpModel(p, { value: m.value, name: m.name, levels }))];
+		const hidden = new Set(p.hiddenModels ?? []);
+		return [base, ...(c?.models ?? []).filter((m) => m.value !== "default" && !hidden.has(m.value)).map((m) => acpModel(p, { value: m.value, name: m.name, levels }))];
 	}
 
 	/** One provider per CLI (in profile order, so the order in Settings is the order in the picker). */
