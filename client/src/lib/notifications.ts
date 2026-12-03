@@ -2,6 +2,7 @@ import { usefulHostname } from "./device-name";
 import { Api } from "./api";
 import { uid } from "./format";
 import { isTauri } from "./tauri";
+import { BRAND_ASSETS } from "./release-channel";
 import { notificationRules } from "./notification-rules";
 import type { NotificationSpec, NotificationStatus, NotificationTestResult } from "./notification-contract";
 import { getLang, LocalizedError, t } from "./i18n";
@@ -282,7 +283,7 @@ export class NotificationClient {
         // window focus also hijacked plain app switches (Cmd+Tab, Dock) and moved away from the session being worked on.
         plugin.sendNotification({ title, body: payload.body, icon: "ic_stat_pipaya", extra: { sessionId: payload.sessionId ?? "", notificationId: payload.id }, autoCancel: true });
       } else {
-        const notification = new Notification(title, { body: payload.body, tag: payload.sessionId ?? payload.id });
+        const notification = new Notification(title, { body: payload.body, tag: payload.sessionId ?? payload.id, icon: `${BRAND_ASSETS}/notification.png` });
         notification.onclick = () => { window.focus(); if (payload.sessionId) this.openSession(payload.sessionId); notification.close(); };
       }
     } catch (e) { this.pendingTest?.({ ok: false, detail: e instanceof Error ? e.message : String(e) }); return; }

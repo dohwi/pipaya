@@ -77,12 +77,12 @@ describe("Android launcher icons", () => {
 			expect(existsSync(join(canary, f))).toBe(true);
 		}
 		expect(read(join(canary, "icon.ico")).equals(read(join(stable, "icon.ico")))).toBe(false);
-		for (const [dir, color] of [[stable, "#FBF3E2"], [canary, "#F9CF3F"]]) {
-			expect(read(join(dir, "android/values/ic_launcher_background.xml"), "utf8")).toContain(color);
+		for (const dir of [stable, canary]) {
+			expect(read(join(dir, "android/values/ic_launcher_background.xml"), "utf8")).toContain("#FBF3E2");
 			expect(existsSync(join(dir, "ios/AppIcon-512@2x.png"))).toBe(true);
 		}
 		const foreground = "android/mipmap-xxxhdpi/ic_launcher_foreground.png";
-		expect(read(join(canary, foreground)).equals(read(join(stable, foreground)))).toBe(true);
+		expect(read(join(canary, foreground)).equals(read(join(stable, foreground)))).toBe(false);
 	});
 	test("fails instead of shipping the default logo when the icons are missing", () => {
 		expect(() => installLauncherIcons(mkdtempSync(join(tmpdir(), "none-")), generated())).toThrow("Launcher icons missing");

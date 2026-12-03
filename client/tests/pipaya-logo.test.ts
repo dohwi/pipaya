@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { BRAND, luminance, markMarkup, parseColor, wordmarkMarkup } from "../src/lib/pipaya-logo";
+import { BRAND_ASSETS } from "../src/lib/release-channel";
 import { WORDMARK_PATH, WORDMARK_W } from "../src/lib/wordmark-path";
 import { LOGO_PARTS, parsePackage, STYLE_PARTS, UI_PARTS } from "../src/lib/extensions/schema";
 
@@ -23,9 +24,15 @@ describe("the pipaya logo is closed to themes", () => {
 			expect(m).not.toContain("color:inherit");
 		}
 	});
-	test("brand colours: two-tone per backdrop, one ink for the solid mark and the wordmark", () => {
-		const two = markMarkup({ size: 26, tone: "color", dark: true });
-		for (const c of [BRAND.dark.trunk, BRAND.dark.leaf, BRAND.dark.fruit]) expect(two).toContain(`fill="${c}"`);
+	test("color artwork follows the release channel; solid ink still follows the backdrop", () => {
+		const color = markMarkup({ size: 26, tone: "color", dark: true });
+		expect(color).toContain(`<img alt="pipaya" src="${BRAND_ASSETS}/mark.png"`);
+		expect(color).toBe(markMarkup({ size: 26, tone: "color", dark: false }));
+		for (const channel of ["stable", "canary"]) {
+			const png = readFileSync(`public/brand/${channel}/mark.png`);
+			expect(png.readUInt32BE(16)).toBe(120);
+			expect(png.readUInt32BE(20)).toBe(120);
+		}
 		expect(markMarkup({ size: 26, tone: "solid", dark: false })).toContain(`fill="${BRAND.light.ink}"`);
 		expect(wordmarkMarkup({ size: 16, dark: true })).toContain(`fill="${BRAND.dark.ink}"`);
 		expect(markMarkup({ size: 72, tone: "watermark", dark: false })).toContain(`fill="${BRAND.light.watermark}"`);

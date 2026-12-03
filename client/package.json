@@ -19,7 +19,6 @@
     "build:android": "tauri android build --apk --target aarch64"
   },
   "devDependencies": {
-    "@resvg/resvg-js": "^2.6.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tauri-apps/cli": "^2.13.0",
     "@tsconfig/svelte": "^5.0.9",

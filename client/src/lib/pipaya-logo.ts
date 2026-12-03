@@ -1,7 +1,7 @@
 /**
  * The pipaya logo (the papaya-tree mark and the "pipaya" wordmark), drawn so that no extension can change it.
  *
- * Each logo is a host element with a CLOSED shadow root holding plain SVG with literal colours and sizes:
+ * Each logo is a host element with a CLOSED shadow root holding an app-owned image or SVG with literal sizes:
  *  - no selector outside reaches into it (extension styles, a component's `:global()` CSS, `document.querySelector`);
  *  - its own `:host` rule resets every property with `!important`, and an important declaration of the shadow tree
  *    beats any important one outside it, so a rule that does match the host (`.brandrow > *`) cannot hide, move,
@@ -13,11 +13,12 @@
  * The elements around a brand logo are guarded too: extension rules never match the logo or its frame, and an element
  * that holds one cannot be hidden, faded or transformed (extensions/style.ts).
  *
- * Tones of the mark: `color` two-tone; `solid` and the wordmark in the brand ink; `watermark` the faint mark of the empty
+ * Tones of the mark: `color` channel artwork; `solid` and the wordmark in the brand ink; `watermark` the faint mark of the empty
  * screens. `current` takes the colour of where it sits, like an icon (the agent badge paints it in its state colour):
  * it is not the logo there but a model's icon or a status glyph, so it follows the page like every other icon.
  */
 import { WORDMARK_PATH, WORDMARK_W } from "./wordmark-path";
+import { BRAND_ASSETS } from "./release-channel";
 
 const TRUNK = "M51 62H77L86 106H42Z";
 const LEAF = "M0 0C-13 -12 -13 -30 0 -46C13 -30 13 -12 0 0Z";
@@ -52,23 +53,26 @@ const px = (n: number) => `${Math.round(n * 100) / 100}px`;
 function hostRule(display: string, w: number, h: number, extra = ""): string {
 	return `:host{all:initial!important;display:${display}!important;flex:none!important;box-sizing:content-box!important;` +
 		`width:${px(w)}!important;height:${px(h)}!important;visibility:inherit!important;pointer-events:inherit!important;${extra}}` +
-		`svg{display:block;width:100%;height:100%;overflow:visible}`;
+		`svg,img{display:block;width:100%;height:100%;overflow:visible}`;
 }
 
 export interface MarkOptions { size: number; tone: MarkTone; dark: boolean }
 
 /** Shadow-root markup of the mark. `dark`: the backdrop is dark. */
 export function markMarkup({ size, tone, dark }: MarkOptions): string {
+	if (tone === "color") {
+		return `<style>${hostRule("block", size, size)}</style>` +
+			`<img alt="pipaya" src="${BRAND_ASSETS}/mark.png" draggable="false">`;
+	}
 	const c = BRAND[dark ? "dark" : "light"];
-	const one = tone === "current" ? "currentColor" : tone === "solid" ? c.ink : tone === "watermark" ? c.watermark : null;
-	const [trunk, leaf, fruit] = one ? [one, one, one] : [c.trunk, c.leaf, c.fruit];
+	const one = tone === "current" ? "currentColor" : tone === "solid" ? c.ink : c.watermark;
 	const fronds = FRONDS.map(([a, k]) => `<path d="${LEAF}" transform="translate(64 62) rotate(${a}) scale(${LEAF_K} ${Math.round(LEAF_K * k * 1000) / 1000})"/>`).join("");
 	const holes = FRUITS.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${KNOCK}" fill="#000"/>`).join("");
-	const fruits = FRUITS.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${R}" fill="${fruit}"/>`).join("");
+	const fruits = FRUITS.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${R}" fill="${one}"/>`).join("");
 	return `<style>${hostRule("block", size, size, tone === "current" ? "color:inherit!important;" : "")}</style>` +
 		`<svg viewBox="${MARK_VIEWBOX}" role="img" aria-label="pipaya">` +
 		`<defs><mask id="k" maskUnits="userSpaceOnUse" x="-64" y="-64" width="256" height="256"><rect x="-64" y="-64" width="256" height="256" fill="#fff"/>${holes}</mask></defs>` +
-		`<g mask="url(#k)"><path d="${TRUNK}" fill="${trunk}"/><g fill="${leaf}"><ellipse cx="64" cy="58" rx="6.5" ry="8.5"/>${fronds}</g></g>${fruits}</svg>`;
+		`<g mask="url(#k)"><path d="${TRUNK}" fill="${one}"/><g fill="${one}"><ellipse cx="64" cy="58" rx="6.5" ry="8.5"/>${fronds}</g></g>${fruits}</svg>`;
 }
 
 export interface WordmarkOptions { size: number; dark: boolean }
