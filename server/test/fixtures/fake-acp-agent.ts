@@ -25,6 +25,7 @@ const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 		{ value: "default", name: "Default" }, { value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "max", name: "Max" },
 	] },
 ];
+let pipaya: { type: string; url: string; headers: { name: string; value: string }[] } | undefined;
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
@@ -36,7 +37,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 	}
 	switch (method) {
 		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }); break;
-		case "session/new": send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions() } }); break;
+		case "session/new":
+			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
+			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions() } }); break;
 		case "session/close": send({ id, result: {} }); break;
 		case "session/set_config_option": {
 			const opt = configOptions().find((o) => o.id === params.configId);
@@ -53,6 +56,27 @@ for await (const line of createInterface({ input: process.stdin })) {
 			// some adapters (Claude) open a session without a login and refuse the first prompt instead
 			if (input === "prompt needs auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 			switch (input) {
+				case "use pipaya": {
+					if (pipaya?.type !== "http") { text("no pipaya HTTP server in session/new"); break; }
+					const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+						import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+					]);
+					const client = new Client({ name: "fake-acp-agent", version: "1" });
+					const headers = Object.fromEntries(pipaya.headers.map(({ name, value }) => [name, value]));
+					try {
+						await client.connect(new StreamableHTTPClientTransport(new URL(pipaya.url), { requestInit: { headers } }));
+						const result = await client.callTool({ name: "goal", arguments: { action: "get" } });
+						const content = result.content as { text?: string }[];
+						text(content[0]?.text ?? "MCP response had no text");
+					} finally { await client.close(); }
+					break;
+				}
+				case "echo pipaya credential": {
+					const header = pipaya?.headers[0]?.value ?? "missing pipaya credential";
+					text(header.slice(0, 16)); text(header.slice(16));
+					break;
+				}
+				case "show goal note": text(params.prompt[1]?.text ?? "no goal note"); break;
 				case "say hello": text("hel"); text("lo"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;
 				case "use tool": case "interrupt tools":

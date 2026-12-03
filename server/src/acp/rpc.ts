@@ -21,7 +21,7 @@ export class AcpRpc {
 
 	constructor(launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string,
 		private readonly notifyHandler: (method: string, params: Wire) => void,
-		private readonly requestHandler: (method: string, params: Wire) => Promise<Wire>) {
+		private readonly requestHandler: (method: string, params: Wire) => Promise<Wire>, private readonly bridgeBearer?: string) {
 		this.child = Bun.spawn([launch.command, ...launch.args], {
 			cwd, env: launch.env, detached: this.grouped, stdin: "pipe", stdout: "pipe", stderr: "pipe",
 		});
@@ -34,9 +34,12 @@ export class AcpRpc {
 			if (this.grouped && isProcessGroupAlive(this.child.pid)) void this.close();
 			else this.groupGone = true;
 			await Promise.race([drain, Bun.sleep(250)]);
-			const tail = redactSecrets(this.tail.toString().trim()).slice(-600);
+			const tail = redactSecrets(this.redactBridgeBearer(this.tail.toString().trim())).slice(-600);
 			this.fail(new Error(`agent process exited (code ${code})${tail ? `: ${tail}` : ""}`));
 		});
+	}
+	private redactBridgeBearer(text: string): string {
+		return this.bridgeBearer ? text.replaceAll(this.bridgeBearer, "[redacted]") : text;
 	}
 	private fail(error: Error) {
 		this.failure ??= error;
@@ -61,7 +64,7 @@ export class AcpRpc {
 				parts.push(part);
 				if (newline < 0) break;
 				const line = Buffer.concat(parts, size).toString().trim();
-				if (line) this.dispatch(JSON.parse(line));
+				if (line) this.dispatch(JSON.parse(this.redactBridgeBearer(line)));
 				parts = []; size = 0; start = newline + 1;
 			}
 		}

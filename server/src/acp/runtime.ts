@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { QuestionManager } from "../questions.ts";
 import { AcpAgent, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
+import type { AcpBridge, AcpBridgeEntry } from "./bridge.ts";
 import type { AcpProfiles } from "./profiles.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
 
@@ -13,6 +14,7 @@ export interface AcpRuntimeDeps {
 	mcpServers: () => AcpMcpServer[];
 	/** The models a CLI offers changed (re-register the providers so the picker shows them). */
 	onCatalogChange?: () => void;
+	bridge?: AcpBridge;
 	log?: (msg: string) => void;
 }
 
@@ -23,11 +25,13 @@ const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
  * session's: switching to another profile is a person's choice (a new model pick), never something pipaya does on its own.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[] }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridgeEntry?: AcpBridgeEntry; promptNote?: () => string | null }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
 	const launch = deps.profiles.launch(profileId);
+	const bridge = input.bridgeEntry;
+	const servers = deps.mcpServers();
 	return new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
@@ -35,7 +39,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		launch: { command: launch.command, args: launch.args, env: launch.env },
 		model: input.model,
 		messages: input.messages,
-		mcpServers: deps.mcpServers(),
+		mcpServers: bridge ? [...servers.filter(({ name }) => name !== bridge.name), bridge] : servers,
+		promptNote: input.promptNote,
+		bridgeBearer: bridge?.headers[0]?.value.slice("Bearer ".length),
 		...(value ? { modelValue: value } : {}),
 		resumeSessionId: deps.ids.get(input.sessionId, profileId),
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),

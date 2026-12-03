@@ -16,6 +16,8 @@ export interface AcpAgentOptions {
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
+	promptNote?: () => string | null;
+	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
 	/** What the CLI offered when the session opened (models, efforts). */
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">) => void;
@@ -52,6 +54,7 @@ export class AcpAgent {
 	private rpc?: AcpRpc;
 	private id?: string;
 	private ready = false;
+	private lastPromptNote?: string | null;
 	private accepting = false;
 	private disposed = false;
 	private controller?: AbortController;
@@ -106,6 +109,10 @@ export class AcpAgent {
 		if (!this.block) return;
 		const partial = this.state.streamingMessage!, contentIndex = partial.content.length - 1;
 		const b = partial.content[contentIndex]!;
+		// The RPC boundary removes intact echoes; redact again before persisting text split across ACP chunks.
+		const bearer = this.opts.bridgeBearer;
+		if (b.type === "text" && bearer) b.text = b.text.replaceAll(bearer, "[redacted]");
+		if (b.type === "thinking" && bearer) b.thinking = b.thinking.replaceAll(bearer, "[redacted]");
 		if (b.type !== "toolCall") this.update({ type: `${b.type}_end`, partial, contentIndex, content: b.type === "text" ? b.text : b.thinking });
 		this.block = undefined;
 	}
@@ -199,7 +206,8 @@ export class AcpAgent {
 	private async connect() {
 		if (this.ready && this.rpc && !this.rpc.dead) return this.rpc;
 		this.ready = false;
-		const rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p));
+		this.lastPromptNote = undefined;
+		const rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer);
 		this.rpc = rpc;
 		try {
 			const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
@@ -261,6 +269,10 @@ export class AcpAgent {
 			this.controller!.signal.throwIfAborted();
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc); this.controller!.signal.throwIfAborted();
+			const note = this.opts.promptNote?.();
+			if (note && note !== this.lastPromptNote) prompt.push({ type: "text", text: note });
+			else if (!note && this.lastPromptNote) prompt.push({ type: "text", text: "The previous session goal is no longer active." });
+			this.lastPromptNote = note;
 			this.accepting = true;
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt });
 			reason = stops[res.stopReason] ?? "error";
@@ -297,6 +309,7 @@ export class AcpAgent {
 		});
 		return this.idle;
 	}
+	get runSignal(): AbortSignal | undefined { return this.controller?.signal; }
 	abort() {
 		if (!this.controller || this.controller.signal.aborted) return;
 		this.controller.abort(); this.clearAllQueues();
