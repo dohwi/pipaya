@@ -3,6 +3,7 @@
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
+	import FormField from "../ui/FormField.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -18,7 +19,7 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
-	import { nextProfile, planLabel, profileInput as inputOf, withModelShown } from "../../lib/acp-profiles";
+	import { cleanProfileId, nextProfile, planLabel, profileIdProblem, profileInput as inputOf, withModelShown } from "../../lib/acp-profiles";
 	import type { AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 	import { untrack } from "svelte";
 
@@ -36,6 +37,8 @@
 	let busy = $state(false);
 	/** The account whose name is being edited, and the draft. */
 	let renaming = $state<{ id: string; value: string } | null>(null);
+	/** The account whose id is being edited, and the draft. */
+	let editingId = $state<{ id: string; value: string } | null>(null);
 	let seq = 0;
 	let watches = $state.raw<AcpLoginWatches | null>(null);
 	let loginViews = $state<Record<string, LoginView>>({});
@@ -141,6 +144,36 @@
 		// a name of one's own stops following the account; the account's own email as the name keeps following it
 		if (label && label !== p.label) await edit(p, { label, autoLabel: label === p.account?.email });
 	}
+	const idDraft = $derived(editingId ? cleanProfileId(editingId.value) : "");
+	const idProblem = $derived(editingId ? profileIdProblem(idDraft, editingId.id, (all ?? []).map((p) => p.id)) : null);
+	const idHint = $derived(
+		idProblem === "format" ? t("영문 소문자, 숫자, -만 쓸 수 있습니다 (31자까지, -로 시작 불가).")
+		: idProblem === "taken" ? t("이미 쓰고 있는 ID입니다.")
+		: t("모델 ID와 로그인 폴더 이름에 쓰입니다. 바꾸면 이 계정의 대화와 설정이 새 ID로 옮겨지고, 진행 중인 CLI는 종료됩니다."),
+	);
+
+	/** A new id: the server moves the account's conversations, login folder and settings along; this device's own prefs follow. */
+	async function commitId() {
+		const e = editingId;
+		const p = e && all?.find((x) => x.id === e.id);
+		if (!e || !p || idProblem || busy) return;
+		if (idDraft === p.id) { editingId = null; return; }
+		const a = apiOf(serverId);
+		if (!a) return;
+		busy = true;
+		error = "";
+		try {
+			list = { id: serverId, data: await a.renameAcpProfile(p.id, idDraft) };
+			app.profileRenamed(serverId, p.provider, p.id, idDraft);
+			editingId = null;
+			app.configTick++;
+		} catch (err) {
+			error = errorText(err);
+		} finally {
+			busy = false;
+		}
+	}
+
 	/** Back to the account's email as the name. */
 	const followAccount = (p: AcpProfile) => edit(p, { label: p.account?.email ?? p.label, autoLabel: true });
 
@@ -190,6 +223,11 @@
 		} catch (e) {
 			error = errorText(e);
 		}
+	}
+
+	function focusSelect(node: HTMLInputElement) {
+		node.focus();
+		node.select();
 	}
 
 	async function copy(text: string) {
@@ -245,6 +283,30 @@
 							{@const request = loginViews[p.id]}
 							{@const l = request?.state}
 							<p class="meta">{accountLine(p)}<span class="mono faint">{p.id}</span></p>
+							{#if editingId?.id !== p.id}
+								<div class="row"><Button size="sm" variant="ghost" disabled={busy || !!loginViews[p.id]} onclick={() => (editingId = { id: p.id, value: p.id })}>{t("ID 바꾸기")}</Button></div>
+							{:else}
+								<form class="idform" class:bad={idProblem === "format" || idProblem === "taken"} onsubmit={(e) => { e.preventDefault(); void commitId(); }}>
+									<FormField label={t("ID")} hint={idHint}>
+										<input
+											class="field mono"
+											value={editingId.value}
+											oninput={(e) => editingId && (editingId.value = e.currentTarget.value)}
+											onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); editingId = null; } }}
+											maxlength={31}
+											autocomplete="off"
+											autocapitalize="off"
+											spellcheck="false"
+											aria-invalid={idProblem === "format" || idProblem === "taken"}
+											use:focusSelect
+										/>
+									</FormField>
+									<div class="row">
+										<Button size="sm" variant="primary" type="submit" disabled={busy || !!idProblem}>{t("저장")}</Button>
+										<Button size="sm" variant="ghost" disabled={busy} onclick={() => (editingId = null)}>{t("취소")}</Button>
+									</div>
+								</form>
+							{/if}
 							{#if p.accountAlias && !request?.pending && l?.status !== "running"}
 								<p class="meta">{t("표시용 별칭 (인증 주체 아님)")}: <span class="mono">{p.accountAlias}</span></p>
 							{/if}
@@ -348,9 +410,13 @@
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	/* the card's own blocks sit 8 under the model id line */
 	.meta + .row, .meta + .flow, .meta + :global(.notice) { margin-top: 8px; }
-	.flow .meta + .row { margin-top: 0; } /* inside the flow only its gap spaces the rows */
+	.flow .meta + .row, .flow .row + .row { margin-top: 0; } /* inside the flow only its gap spaces the rows */
 	.row + .manual { margin-top: 8px; }
 	.row .field { flex: 1; min-width: 0; }
+	.idform { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+	.idform.bad :global(.hint) { color: var(--danger); }
+	/* the id row or form sits between the id line and the sign-in or model blocks */
+	.row + .row, .idform + .row, .idform + .models, .row + :global(.notice), .idform + :global(.notice) { margin-top: 8px; }
 	.flow { display: flex; flex-direction: column; gap: 8px; }
 	.flow .meta { margin: 0; } /* the flex gap spaces the rows; ListItem's own .meta margin would add 4 more */
 	.status { display: flex; align-items: center; gap: 8px; }
