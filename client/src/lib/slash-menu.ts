@@ -45,9 +45,13 @@ export function matchCliCommands(commands: AcpState["commands"], query: string, 
 
 /** Only whole-message, advertised CLI commands bypass pipaya's normal prompt rewriting. */
 export function isCliCommandMessage(commands: AcpState["commands"], text: string): boolean {
-	const command = /^\/([^\s]+)/.exec(text.trimStart())?.[1];
+	const command = /^\/([^\s]+)/.exec(text)?.[1];
 	return command !== undefined && commands.some((entry) => entry.name === command);
 }
+
+/** Do not let normal send trimming promote indented plain text to a CLI command. */
+export const preserveCliIndentation = (commands: AcpState["commands"], text: string): boolean =>
+	/^\s/.test(text) && isCliCommandMessage(commands, text.trimStart());
 
 export const SKILL_PREFIX = "skill:";
 export const PROMPT_PREFIX = "prompt:";
