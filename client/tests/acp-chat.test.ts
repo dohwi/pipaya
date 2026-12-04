@@ -92,3 +92,35 @@ describe("ACP chat state", () => {
 		expect(JSON.parse(JSON.stringify(chat.tools[toolCallId]?.details))).toEqual(details);
 	});
 });
+
+test("the newest ACP status read wins across catch-up and context refresh", async () => {
+	const resolvers: ((value: ReturnType<typeof snapshot>) => void)[] = [];
+	const chat = setup(() => new Promise((resolve) => { resolvers.push(resolve); }));
+	const initial = chat.load();
+	resolvers.shift()!(snapshot(live));
+	await initial;
+	const slow = chat.catchUp();
+	const newer = chat.refreshContext();
+	const finishSlow = resolvers.shift()!;
+	resolvers.shift()!(snapshot());
+	await newer;
+	finishSlow(snapshot(live));
+	await slow;
+	expect(chat.acp).toBeUndefined();
+});
+
+test("eviction invalidates in-flight loads and context refreshes without publishing status", async () => {
+	const resolvers: ((value: ReturnType<typeof snapshot>) => void)[] = [];
+	const published: string[] = [];
+	const chat = new ChatState("evicted", {
+		getSession: () => new Promise((resolve) => { resolvers.push(resolve); }), tailMessages: async () => [], questions: async () => [],
+	} as unknown as Api, (_chat, kind) => { published.push(kind); });
+	const load = chat.load();
+	const refresh = chat.refreshContext();
+	chat.dispose();
+	for (const finish of resolvers) finish(snapshot(live));
+	await Promise.all([load, refresh]);
+	expect(published).toEqual([]);
+	expect(chat.acp).toBeUndefined();
+	expect(chat.ready).toBe(false);
+});
