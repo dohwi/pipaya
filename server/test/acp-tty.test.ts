@@ -58,7 +58,9 @@ async function attach(id: string) {
 	return v;
 }
 
+const oldCliWorker = process.env.PIPAYA_CLI_DELEGATE;
 beforeAll(async () => {
+	process.env.PIPAYA_CLI_DELEGATE = "unmanaged-claude";
 	dir = mkdtempSync(join(tmpdir(), "pipaya-tty-"));
 	ws = join(dir, "ws");
 	home = join(dir, "home");
@@ -92,6 +94,7 @@ async function startApp() {
 }
 
 afterAll(async () => {
+	if (oldCliWorker === undefined) delete process.env.PIPAYA_CLI_DELEGATE; else process.env.PIPAYA_CLI_DELEGATE = oldCliWorker;
 	await app.close();
 	upstream.stop();
 	delete process.env.FAKE_TUI_LOG;
@@ -575,14 +578,53 @@ describe("skills and instructions in each profile's folder", () => {
 });
 
 describe("agent CLIs as subagents", () => {
-	test("delegate rejects CLI models that cannot enforce role restrictions", async () => {
+	async function delegate(task: string, role = "cli") {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
-		await api("POST", `/sessions/${id}/messages`, { text: `!delegate ${JSON.stringify({ role: "cli", task: "say hello" })}` });
+		await api("POST", `/sessions/${id}/messages`, { text: `!delegate ${JSON.stringify({ role, task })}` });
 		await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "delegate to finish", 15000);
 		const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages.map((m: any) => m.message);
-		const result = msgs.findLast((m: any) => m.role === "toolResult" && m.toolName === "delegate");
-		expect(result.isError).toBe(true);
-		expect(result.content[0].text).toContain("not available for headless delegation");
+		return msgs.findLast((m: any) => m.role === "toolResult" && m.toolName === "delegate");
+	}
+	test("a CLI worker requires operator opt-in", async () => {
+		delete process.env.PIPAYA_CLI_DELEGATE;
+		try { expect((await delegate("say hello")).content[0].text).toContain("not available for headless delegation"); }
+		finally { process.env.PIPAYA_CLI_DELEGATE = "unmanaged-claude"; }
+	});
+	test("a restricted CLI worker uses its role's pipaya read tool, not the CLI's native tools", async () => {
+		mkdirSync(join(dir,"acp-profiles","claude1"), {recursive:true});
+		writeFileSync(join(dir,"acp-profiles","claude1",".fake-login"),"ok");
+		writeFileSync(join(ws, "sample.txt"), "worker-test-sentinel");
+		const r = await delegate("inspect sample.txt");
+		expect(r.isError).toBe(false);
+		expect(r.content[0].text).toContain("verified fixture");
+		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
+	});
+	test("abort releases the delegate even if a child keeps stdout open after its CLI exits", async () => {
+		if (process.platform === "win32") return;
+		const id = (await api("POST", "/sessions", {cwd:ws, provider:"echo", model:ECHO_MODEL.id})).json.id as string;
+		const marker = join(dir,"acp-profiles","claude1","orphan.pid");
+		await api("POST",`/sessions/${id}/messages`,{text: `!delegate ${JSON.stringify({role:"cli", task:"orphan-test"})}`});
+		await until(() => existsSync(marker), "child was started");
+		try {
+			await api("POST", `/sessions/${id}/abort`);
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "cancelled delegate");
+		} finally { try { process.kill(Number(readFileSync(marker,"utf8")), "SIGKILL"); } catch {} }
+	});
+	test("a signed-out CLI profile cannot run a worker", async () => {
+		const path = join(dir,"acp-profiles","claude1",".fake-login"); rmSync(path,{force:true});
+		try { expect((await delegate("inspect sample.txt")).content[0].text).toContain("not signed in"); }
+		finally { writeFileSync(path,"ok"); }
+	});
+	test("a forbidden CLI proposal is not dispatched", async () => {
+		const r = await delegate("forbidden-proposal");
+		expect(r.isError).toBe(true);
+		expect(r.content[0].text).toContain("unavailable role tool");
+	});
+	test("a CLI without enforceable restrictions is refused", async () => {
+		writeFileSync(join(home, ".agents", "subagents", "restricted.md"), "---\nmodel: acp-agy/agy1\n---\nBe brief");
+		const r = await delegate("say hello", "restricted");
+		expect(r.isError).toBe(true);
+		expect(r.content[0].text).toContain("not available for headless delegation");
 	});
 });
 

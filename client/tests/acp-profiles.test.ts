@@ -20,9 +20,10 @@ describe("model visibility", () => {
 		expect(withModelShown([], "big", true)).toEqual([]);
 	});
 	test("a save carries the hidden list and the naming choice, not what the server worked out", () => {
-		const p = { id: "c", label: "me@x.com", agent: "claude", enabled: true, autoLabel: true, hiddenModels: ["big"], account: { email: "me@x.com" }, sameAccountAs: [] } as unknown as AcpProfile;
-		expect(profileInput(p)).toEqual({ id: "c", label: "me@x.com", agent: "claude", enabled: true, autoLabel: true, hiddenModels: ["big"] });
+		const p = { id: "c", label: "me@x.com", agent: "claude", configDir: "/custom/c", configDirOverride: "/custom/c", enabled: true, autoLabel: true, hiddenModels: ["big"], publicLabel: "c", accountAlias: "claude-me", account: { email: "me@x.com" }, sameAccountAs: [] } as unknown as AcpProfile;
+		expect(profileInput(p)).toEqual({ id: "c", label: "me@x.com", agent: "claude", configDir: "/custom/c", enabled: true, autoLabel: true, hiddenModels: ["big"] });
 		expect(profileInput({ ...p, hiddenModels: [] })).not.toHaveProperty("hiddenModels");
+		expect(profileInput({ ...p, configDirOverride: undefined })).not.toHaveProperty("configDir");
 	});
 });
 

@@ -6,6 +6,7 @@ import type { SettingsFocus } from "../settings-focus";
 import type { SettingsSectionAlias, SettingsTabId } from "../settings-search";
 import type { PaletteSpec } from "../store-model";
 import type { ThinkingLevel } from "../types";
+import type { ImageEncoding } from "../images";
 
 /** What a video player carries from one surface to another (inline <-> viewer) so playback continues seamlessly. */
 export interface VideoPlaybackState {
@@ -22,6 +23,8 @@ export interface ViewerImage {
   /** File name offered when saving (otherwise `image-N.ext`). */
   name?: string;
   loadFull?: (signal?: AbortSignal) => Promise<string>;
+  /** A draft attachment can accept a replacement if its source is still current. */
+  onEdit?: (source: string, image: ImageEncoding) => boolean;
   /** `"video"` slides play in the viewer's own player (default `"image"`). */
   kind?: "image" | "video";
   /** Video: snapshot the inline player's state and pause it. */

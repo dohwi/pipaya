@@ -150,6 +150,7 @@
 			...newMenuEntries(os(sec), {
 				chat: () => app.openIn(sid, { workdir }),
 				terminal: () => app.openIn(sid, { workdir, terminal: true }),
+				launch: app.launchActions(sid, workdir),
 			}),
 			{ icon: "pin", label: pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: pinned ? 0 : 35, run: () => app.sidebar.togglePinned(sid, d.path) },
 			...(manualId && manualHome !== d.path
@@ -200,6 +201,7 @@
 		const items = projectMenuEntries(os(sec), false, {
 			chat: () => app.openIn(sid, { workdir }),
 			terminal: () => app.openIn(sid, { workdir, terminal: true }),
+			launch: app.launchActions(sid, workdir),
 			setWorkdir: manual ? () => pickProjectWorkdir(sid, b.root.slice("manual:".length), b.dirs) : undefined,
 			workdirHint: manual && dir && dir !== "." ? tilde(dir, home(sec)) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(sid, dissolveProject(app.sidebar.overrides(sid), b.root.slice("manual:".length))) : undefined,

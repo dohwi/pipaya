@@ -119,7 +119,7 @@
 		else if (wd.kind === "move" && targetChat) void chooseWorkdir({ id: targetChat.id, title: sessionTitle(targetChat.title) });
 	}
 	function titleMenu(pt: Point) {
-		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택…"), move: t("작업 폴더 옮기기…") });
+		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택"), move: t("작업 폴더 옮기기") });
 		if (!target && !wdLabel) return;
 		const items: { icon: "pencil" | "folder" | "fork"; label: string; title: string; run: () => void }[] = [];
 		if (target) {

@@ -423,8 +423,14 @@ export interface AcpProfileInput {
 	hiddenModels?: string[];
 }
 export interface AcpProfile extends AcpProfileInput {
+	/** Safe menu/catalog name. Older servers omit it; use `id`, not the private `label`. */
+	publicLabel?: string;
+	/** Owner-only alias from an unverified CLI account hint. Never use as an identifier or public label. */
+	accountAlias?: string;
 	agentName: string;
 	configDir: string;
+	/** Explicit override only; `configDir` above is the effective path. */
+	configDirOverride?: string;
 	/** The CLI's provider id in the model list (one per CLI). */
 	provider: string;
 	model: string;
@@ -449,6 +455,8 @@ export interface AcpLoginState {
 	url?: string;
 	userCode?: string;
 	needsCode: boolean;
+	/** Remaining time for the current challenge (older servers omit this). */
+	expiresInMs?: number;
 	output: string[];
 	error?: string;
 }
@@ -568,6 +576,7 @@ export interface ModelInfo {
 	configured: boolean;
 	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
 	agentFamily?: string;
+	cliDelegate?: boolean;
 	/** false = the connection's own model list no longer has it. */
 	available: boolean;
 }

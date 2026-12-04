@@ -617,7 +617,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerFallbackModelRoutes(server, fallbackModel, bus);
 	registerAcpRoutes(server, acpProfiles, acpLogins, bus, acpSettings, (previous) => {
 		if (!opts.acpChatSessions) sessions.acpSessionModeChanged(previous === "terminal");
-	}, extensionCallerOf);
+	}, { extensionCallerOf, deviceOf });
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

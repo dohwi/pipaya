@@ -1,6 +1,8 @@
 <script lang="ts" module>
 	import type { IconName } from "./Icon.svelte";
 	export interface RowMenuItem {
+		key?: string;
+		group?: { id: string; label: string };
 		icon: IconName;
 		label: string;
 		/** Tooltip; "" for none */
@@ -9,9 +11,11 @@
 		tilt?: number;
 		run: () => void;
 	}
+	type MenuItems = RowMenuItem[] | (() => RowMenuItem[]);
 </script>
 
 <script lang="ts">
+	import { tick } from "svelte";
 	import Icon from "./Icon.svelte";
 	import { portal } from "../../lib/dialog";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
@@ -26,7 +30,29 @@
 	let { open = $bindable(null) }: { open?: string | null } = $props();
 
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
-	let shown = $state<{ id: string; items: RowMenuItem[]; top: number; left: number; sticky: boolean } | null>(null);
+	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean } | null>(null);
+	const items = $derived(typeof shown?.items === "function" ? shown.items() : shown?.items ?? []);
+	const groups = $derived.by(() => {
+		const out: { group?: RowMenuItem["group"]; items: RowMenuItem[] }[] = [];
+		for (const item of items) {
+			const last = out.at(-1);
+			if (last && last.group?.id === item.group?.id) last.items.push(item);
+			else out.push({ group: item.group, items: [item] });
+		}
+		return out;
+	});
+	const position = $derived.by(() => {
+		if (!shown) return null;
+		const r = shown.rect;
+		const width = groups.some((g) => g.group) ? 224 : WIDTH;
+		const needed = groups.reduce((h, g) => h + (g.group ? GROUP : 0) + g.items.length * (shown?.touch ? 44 : ROW), 10);
+		const h = Math.min(needed, window.innerHeight - 16);
+		return {
+			width,
+			left: r.right + GAP + width <= window.innerWidth - 8 ? r.right + GAP : Math.max(8, r.left - GAP - width),
+			top: Math.max(8, Math.min(r.top - 4, window.innerHeight - h - 8)),
+		};
+	});
 	let el = $state<HTMLElement | null>(null);
 	let anchor: HTMLElement | null = null;
 	let anchorOrigin: { top: number; left: number } | null = null;
@@ -34,7 +60,8 @@
 
 	const WIDTH = 196;
 	const GAP = 6;
-	const ROW = 36;
+	const ROW = 38;
+	const GROUP = 33;
 	const LEAVE_MS = 160;
 
 	function clearLeave() {
@@ -49,27 +76,27 @@
 	}
 
 	/** Beside the rectangle `r` (a button, or the point a right click / long press landed on). */
-	function place(r: { left: number; right: number; top: number }, id: string, items: RowMenuItem[], sticky = false, trigger: HTMLElement | null = null) {
+	function place(rect: { left: number; right: number; top: number }, id: string, entries: MenuItems, sticky = false, trigger: HTMLElement | null = null, touch = false) {
 		clearLeave();
-		const h = items.length * ROW + 10;
-		// to the right; flips to the left when the screen edge is too close
-		const left = r.right + GAP + WIDTH <= window.innerWidth - 8 ? r.right + GAP : Math.max(8, r.left - GAP - WIDTH);
-		const top = Math.max(8, Math.min(r.top - 4, window.innerHeight - h - 8));
 		anchor = trigger;
-		anchorOrigin = trigger ? { top: r.top, left: r.left } : null;
-		shown = { id, items, top, left, sticky };
+		anchorOrigin = trigger ? { top: rect.top, left: rect.left } : null;
+		shown = { id, items: entries, rect, sticky, touch };
 		open = id;
 	}
-	const show = (btn: HTMLElement, id: string, items: RowMenuItem[], sticky = false) =>
-		place(btn.getBoundingClientRect(), id, items, sticky, sticky ? null : btn);
+	const show = (btn: HTMLElement, id: string, entries: MenuItems, sticky = false, touch = false) =>
+		place(btn.getBoundingClientRect(), id, entries, sticky, btn, touch);
+	function focusFirst() {
+		queueMicrotask(() => el?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+	}
+
 	/**
 	 * A context menu: right click or long press at `pt`. `key`: opened from the keyboard (the menu key / Shift+F10), so
 	 * focus moves into it.
 	 */
 	export function openAt(pt: { x: number; y: number; key?: boolean }, id: string, items: RowMenuItem[]) {
 		if (!items.length) return;
-		place({ left: pt.x - GAP, right: pt.x - GAP, top: pt.y + 4 }, id, items, true);
-		if (pt.key) queueMicrotask(() => el?.querySelector<HTMLElement>("button")?.focus());
+		place({ left: pt.x - GAP, right: pt.x - GAP, top: pt.y + 4 }, id, items, true, pt.key && document.activeElement instanceof HTMLElement ? document.activeElement : null);
+		if (pt.key) focusFirst();
 	}
 	export function close() {
 		clearLeave();
@@ -79,23 +106,30 @@
 		open = null;
 	}
 	/** Mouse: hovering the button is enough. Touch has no hover, so it falls through to the click. */
-	export function hover(e: PointerEvent, id: string, items: RowMenuItem[]) {
+	export function hover(e: PointerEvent, id: string, items: MenuItems) {
 		if (e.pointerType === "mouse" && !(shown?.sticky && shown.id === id)) show(e.currentTarget as HTMLElement, id, items);
 	}
 	export function leave(e: PointerEvent) {
 		if (!shown || e.pointerType !== "mouse" || shown.sticky) return;
 		scheduleLeave();
 	}
-	export function click(e: MouseEvent, id: string, items: RowMenuItem[]) {
-		const isMouse = (e as PointerEvent).pointerType === "mouse" && e.detail > 0;
+	export function click(e: MouseEvent, id: string, items: MenuItems) {
+		const pointer = (e as PointerEvent).pointerType;
+		const isMouse = pointer === "mouse" && e.detail > 0;
+		const keyboard = e.detail === 0;
 		if (shown?.id === id) {
-			// a mouse click lands on a menu that hover already opened: keep it; touch / keyboard toggles
-			if (isMouse) return;
+			// The launch menu stays open once clicked, so its taller list can scroll and be browsed.
+			if (typeof items === "function" && !shown.sticky) {
+				clearLeave();
+				shown.sticky = true;
+				if (keyboard) focusFirst();
+				return;
+			}
+			if (isMouse && typeof items !== "function") return;
 			return close();
 		}
-		show(e.currentTarget as HTMLElement, id, items, !isMouse);
-		// keyboard (Enter/Space has no pointer): move into the menu
-		if (e.detail === 0) queueMicrotask(() => el?.querySelector<HTMLElement>("button")?.focus());
+		show(e.currentTarget as HTMLElement, id, items, !isMouse || typeof items === "function", pointer === "touch");
+		if (keyboard) focusFirst();
 	}
 
 	/**
@@ -166,12 +200,31 @@
 
 	$effect(() => () => clearLeave());
 
+	$effect.pre(() => {
+		// If a live catalog removes the focused option, keep keyboard focus in the open menu.
+		const current = shown;
+		if (!current || typeof current.items !== "function" || !items.length) return;
+		const focus = document.activeElement;
+		if (!focus || !el?.contains(focus)) return;
+		void tick().then(() => {
+			if (shown === current && !focus.isConnected && document.activeElement === document.body) focusFirst();
+		});
+	});
+
 	function pick(run: () => void) {
+		const trigger = anchor;
+		if (el?.contains(document.activeElement)) trigger?.focus();
 		close();
 		run();
 	}
 	/** Up/Down/Home/End move between the items (WAI-ARIA menu); moving does not run an item, Enter does. */
 	function keys(e: KeyboardEvent) {
+		if (e.key === "Tab") {
+			const trigger = anchor;
+			close();
+			trigger?.focus();
+			return;
+		}
 		const items = [...(el?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
 		if (!items.length) return;
 		const at = items.indexOf(document.activeElement as HTMLElement);
@@ -193,28 +246,47 @@
 	}
 </script>
 
-<svelte:window onpointerdown={outside} onkeydown={(e) => { if (e.key === "Escape" && shown) { e.preventDefault(); e.stopPropagation(); close(); } }} />
+<svelte:window onpointerdown={outside} onresize={close} onkeydown={(e) => {
+	if (e.key !== "Escape" || !shown || e.defaultPrevented) return;
+	e.preventDefault();
+	e.stopPropagation();
+	const trigger = anchor;
+	if (el?.contains(document.activeElement)) trigger?.focus();
+	close();
+}} />
 
-{#if shown}
+{#snippet menuItem(it: RowMenuItem)}
+	<button class="mi wide" role="menuitem" tabindex="-1" title={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onclick={() => pick(it.run)}><Icon name={it.icon} /><span>{it.label}</span></button>
+{/snippet}
+
+{#if shown && position}
 	<!-- The menu container only routes keys to its items (arrows, Esc); the items are the interactive elements. -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
 		use:portal
 		bind:this={el}
 		class="sbmenu"
+		class:touch={shown.touch}
 		in:surfaceIn={{ y: -4 }}
 		out:surfaceOut={{ y: -4 }}
 		role="menu"
 		tabindex="-1"
-		style:top="{shown.top}px"
-		style:left="{shown.left}px"
-		style:width="{WIDTH}px"
+		style:top="{position.top}px"
+		style:left="{position.left}px"
+		style:width="{position.width}px"
 		onpointerenter={(e) => { if (shown && !shown.sticky && e.pointerType === "mouse") clearLeave(); }}
 		onpointerleave={leave}
 		onkeydown={keys}
 	>
-		{#each shown.items as it (it.label)}
-			<button class="mi wide" role="menuitem" title={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onclick={() => pick(it.run)}><Icon name={it.icon} /><span>{it.label}</span></button>
+		{#each groups as g, i (g.group ? `group:${g.group.id}` : `actions:${i}`)}
+			{#if g.group}
+				<div class="menu-group" role="group" aria-label={g.group.label}>
+					<div class="group-label" aria-hidden="true" title={g.group.label}>{g.group.label}</div>
+					{#each g.items as it (it.key ?? it.label)}{@render menuItem(it)}{/each}
+				</div>
+			{:else}
+				{#each g.items as it (it.key ?? it.label)}{@render menuItem(it)}{/each}
+			{/if}
 		{/each}
 	</div>
 {/if}
@@ -227,15 +299,35 @@
 		flex-direction: column;
 		gap: 4px;
 		padding: 4px;
+		max-height: calc(var(--dvh) - 16px);
+		overflow-y: auto;
+		overscroll-behavior: contain;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
 		background: var(--bg-elev);
 		box-shadow: var(--shadow-overlay);
 	}
+	.menu-group {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		border-top: 1px solid var(--border);
+	}
+	.group-label {
+		padding: 4px 8px 0;
+		color: var(--text-dim);
+		font-size: var(--fs-xs);
+		font-weight: 600;
+		line-height: 20px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.mi {
 		display: flex;
 		align-items: center;
 		gap: 8px;
+		flex: none;
 		height: 34px;
 		padding: 0 8px;
 		border-radius: var(--radius-sm);
@@ -245,6 +337,7 @@
 		color: var(--text);
 		white-space: nowrap;
 	}
+	.touch .mi { height: 40px; }
 	.mi:focus-visible {
 		background: var(--bg-hover);
 		outline: 2px solid var(--accent);

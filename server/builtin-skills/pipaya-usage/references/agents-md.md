@@ -40,7 +40,7 @@ Follows the [Agent Skills](https://agentskills.io/specification) layout: `<name>
 |---|---|
 | Global | `~/.agents/skills/` of the server's user |
 | Project | `.pi/skills/` and `.agents/skills/` from the working directory up to the git root (up to `/` without a repo) |
-| Built-in | `server/builtin-skills/` (shipped with the server; on by default; currently `pipaya-client-extensions`, `pipaya-server-extensions`, `pipaya-usage`) |
+| Built-in | `server/builtin-skills/` (shipped with the server; on by default; currently `pipaya-peer`, `pipaya-client-extensions`, `pipaya-server-extensions`, `pipaya-usage`) |
 
 - Name clash: nearer folder > project > global > built-in. Shadowing a built-in with the same name gives no warning.
 - Unreadable skills are skipped and listed in `GET /skills` `warnings` (also shown on top of the skills window).

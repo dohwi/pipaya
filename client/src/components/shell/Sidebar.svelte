@@ -46,9 +46,6 @@
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
-	const foldSummary = $derived(app.sidebarFoldSummary());
-	const collapseAllHint = $derived(app.prefs.bindings.collapseAllSidebar ? ` (${formatCombo(app.prefs.bindings.collapseAllSidebar)})` : "");
-	const expandAllHint = $derived(app.prefs.bindings.expandAllSidebar ? ` (${formatCombo(app.prefs.bindings.expandAllSidebar)})` : "");
 	/** The drawer's own close button: focus goes back to the header's menu button that opened it */
 	function closeDrawer() {
 		app.sidebar.open = false;
@@ -518,14 +515,15 @@
 		newMenuEntries(platformName(n.platform), {
 			chat: () => app.openIn(n.server.id, { workdir: path }),
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
+			launch: app.launchActions(n.server.id, path),
 		});
 	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.hover(e, newKey(key), newItems(n, path));
+		rowMenu?.hover(e, newKey(key), () => newItems(n, path));
 	};
 	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.click(e, newKey(key), newItems(n, path));
+		rowMenu?.click(e, newKey(key), () => newItems(n, path));
 	};
 	/** The workdir value `openIn` expects: "." for the server default, else the absolute path */
 
@@ -611,6 +609,7 @@
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
+			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => (dir ? app.sidebar.toggleDir(key, inProject) : app.sidebar.toggleFolded(key)),
 			togglePin: path === null ? undefined : () => app.sidebar.togglePinned(n.server.id, path),
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
@@ -697,6 +696,7 @@
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
+			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
 			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,
@@ -798,15 +798,6 @@
 		<Wordmark size={16} />
 		<!-- folds the sidebar into the rail; on a phone it closes the drawer instead (it had no visible way out but the scrim) -->
 		<div class="brandactions">
-			{#if foldSummary.hasFoldable}
-				<IconButton
-					icon={foldSummary.anyExpanded ? "chevrons-down-up" : "chevrons-up-down"}
-					label={foldSummary.anyExpanded ? t("모두 접기") : t("모두 펼치기")}
-					title={foldSummary.anyExpanded ? t("모두 접기") + collapseAllHint : t("모두 펼치기") + expandAllHint}
-					class="foldallbtn"
-					onclick={() => (foldSummary.anyExpanded ? app.collapseAllSidebar() : app.expandAllSidebar())}
-				/>
-			{/if}
 			{#if viewport.narrow}
 				<IconButton icon="x" label={t("사이드바 닫기")} title={t("사이드바 닫기") + hint} class="foldbtn" onclick={closeDrawer} />
 			{:else}

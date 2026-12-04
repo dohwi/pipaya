@@ -52,7 +52,7 @@
 	let models = $state<{ id: string; list: ModelInfo[] } | null>(null);
 	$effect(() => {
 		const id = serverId;
-		apiOf(id)?.models().then((list) => (models = { id, list: list.filter((m) => !m.imageGeneration && !isAcpProvider(m.provider)) })).catch(() => {});
+		apiOf(id)?.models().then((list) => (models = { id, list: list.filter((m) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true)) })).catch(() => {});
 	});
 	const modelList = $derived(models && models.id === serverId ? models.list : []);
 

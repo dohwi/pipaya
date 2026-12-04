@@ -27,8 +27,8 @@ export const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_ENTRIES = 50;
 
 /** A short fingerprint of what is attached: saving is skipped while it does not change. */
-export const attachmentsSignature = (images: readonly { id: string }[], files: readonly { id: string }[]): string =>
-	[...images.map((x) => x.id), "|", ...files.map((x) => x.id)].join(",");
+export const attachmentsSignature = (images: readonly Pick<Attachment, "id" | "editVersion">[], files: readonly { id: string }[]): string =>
+	[...images.map((x) => x.editVersion ? `${x.id}:${x.editVersion}` : x.id), "|", ...files.map((x) => x.id)].join(",");
 
 export function toStored(images: readonly Attachment[], files: readonly FileDraft[], at: number): StoredAttachments {
 	return {

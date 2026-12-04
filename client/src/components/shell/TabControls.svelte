@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { isScheduledDir } from "../../lib/nav";
 	import { app } from "../../lib/store.svelte";
@@ -25,11 +26,20 @@
 
 	let menu: ReturnType<typeof RowMenu> | undefined = $state();
 	let menuId = $state<string | null>(null);
-	const newItems = (): RowMenuItem[] =>
-		newMenuEntries(platformName(app.terminalSupport?.platform), {
-			chat: () => void (app.serverId && app.openIn(app.serverId, { workdir })),
-			terminal: () => void (app.serverId && app.openIn(app.serverId, { workdir, terminal: true })),
+	$effect(() => {
+		// A sticky menu belongs to the + it opened from, not to a different folder or server selected via a shortcut.
+		const sid = app.serverId;
+		if (sid && app.links[sid] && workdir !== undefined) untrack(() => menu?.close());
+	});
+	const newItems = (): (() => RowMenuItem[]) => {
+		const sid = app.serverId;
+		const cwd = workdir;
+		return () => newMenuEntries(platformName(sid ? app.links[sid]?.terminalSupport?.platform : undefined), {
+			chat: () => void (sid && app.openIn(sid, { workdir: cwd })),
+			terminal: () => void (sid && app.openIn(sid, { workdir: cwd, terminal: true })),
+			launch: sid ? app.launchActions(sid, cwd) : undefined,
 		});
+	};
 </script>
 
 <div class="ctl {place}" data-part="tab-controls">
@@ -45,11 +55,13 @@
 			<button
 				class="add tap"
 				class:on={menuId === "new"}
+				data-menu-button
 				onpointerenter={(e) => menu?.hover(e, "new", newItems())}
 				onpointerleave={(e) => menu?.leave(e)}
 				onclick={(e) => menu?.click(e, "new", newItems())}
 				aria-label={t("새 대화 또는 터미널")}
 				aria-haspopup="menu"
+				aria-expanded={menuId === "new"}
 				title={t("이 폴더에서 새 대화 또는 터미널")}><Icon name="plus" /></button
 			>
 		{/if}

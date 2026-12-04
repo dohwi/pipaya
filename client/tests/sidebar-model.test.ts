@@ -162,7 +162,7 @@ describe("row menu", () => {
 			},
 		);
 		expect(entries.map((e) => e.icon)).toEqual(["pencil", "group-open", "unlink"]);
-		expect(entries[1]!.label).toBe("자동 정렬…");
+		expect(entries[1]!.label).toBe("자동 정렬");
 		expect(entries[1]!.title).toBe("창 개수에 맞는 레이아웃을 골라 정렬합니다 · Ctrl+B+Space");
 		entries[1]!.run();
 		expect(calls).toEqual(["arrange g1"]);

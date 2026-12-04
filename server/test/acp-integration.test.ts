@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpBridge, acpBridgeBaseUrl, isAcpBridgePeer } from "../src/acp/bridge.ts";
@@ -121,6 +121,13 @@ describe("agent profiles", () => {
 			{ id: "a", label: "A", agent: "claude", configDir: join(dir, "same"), enabled: true },
 			{ id: "b", label: "B", agent: "codex", configDir: join(dir, "same"), enabled: true },
 		] })).status).toBe(400);
+		const original = join(dir, "original"), alias = join(dir, "alias");
+		mkdirSync(original);
+		symlinkSync(original, alias, "junction");
+		expect((await api("PUT", "/acp/profiles", { profiles: [
+			{ id: "a", label: "A", agent: "claude", configDir: original, enabled: false },
+			{ id: "b", label: "B", agent: "codex", configDir: alias, enabled: false },
+		] })).status).toBe(400);
 		// a refused save leaves the list as it was
 		expect((await api("GET", "/acp/profiles")).json.profiles.map((p: any) => p.id)).toEqual(["claude1", "codex1", "off1"]);
 	});
@@ -162,18 +169,24 @@ describe("set up from the apps", () => {
 		expect(state.url).toBe("https://example.com/oauth/authorize?state=fake");
 		// the running login shows on the profile, so a reopened window picks it up
 		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1").setup.login).toBe(state.id);
+		const duplicate = await api("POST", "/acp/profiles/claude1/login");
+		expect(duplicate.json.id).toBe(state.id);
+		const ext = await api("GET", "/acp/profiles", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" });
+		expect(ext.json.profiles.find((p: any) => p.id === "claude1").setup.login).toBeUndefined();
 
 		expect((await api("POST", `/acp/logins/${state.id}/answer`, { code: "two\nlines" })).status).toBe(400);
-		expect((await api("POST", `/acp/logins/${state.id}/answer`, { code: "good-code" })).status).toBe(200);
+		const results = await Promise.all(["good-code", "good-code"].map((code) => api("POST", `/acp/logins/${state.id}/answer`, { code })));
+		expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
 		for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
 		expect(state.status).toBe("done");
+		expect(state.url).toBeUndefined();
 		expect((await api("POST", `/acp/logins/${state.id}/answer`, { code: "late" })).status).toBe(409);
 		const claude = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1");
 		expect(claude.setup.loggedIn).toBe(true);
 		expect(claude.setup.login).toBeUndefined();
 	});
 
-	test("a wrong code ends the login with the CLI's own message; cancel stops a running one", async () => {
+	test("a wrong code ends the login without relaying raw CLI output; cancel stops a running one", async () => {
 		const started = await api("POST", "/acp/profiles/off1/login");
 		expect(started.status).toBe(200);
 		let state = started.json;
@@ -181,13 +194,95 @@ describe("set up from the apps", () => {
 		await api("POST", `/acp/logins/${state.id}/answer`, { code: "bad-code" });
 		for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
 		expect(state.status).toBe("error");
-		expect(state.error).toContain("wasn't accepted");
+		expect(state.error).toContain("did not complete");
+		expect(state.output).toEqual([]);
 
 		const again = (await api("POST", "/acp/profiles/off1/login")).json;
 		const cancelled = await api("DELETE", `/acp/logins/${again.id}`);
 		expect(cancelled.json.status).toBe("cancelled");
 		expect((await api("GET", "/acp/logins/nope")).status).toBe(404);
 		expect((await api("POST", "/acp/profiles/nope/login")).status).toBe(404);
+	});
+
+	test("removing/recreating a profile invalidates its pending login without affecting another profile", async () => {
+		const a = (await api("POST", "/acp/profiles/off1/login")).json;
+		const b = (await api("POST", "/acp/profiles/claude1/login")).json;
+		try {
+			expect((await api("PUT", "/acp/profiles", { profiles: PROFILES.filter((p) => p.id !== "off1") })).status).toBe(200);
+			expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+			expect((await api("GET", `/acp/logins/${a.id}`)).status).toBe(404);
+			expect((await api("POST", `/acp/logins/${a.id}/answer`, { code: "good-code" })).status).toBe(404);
+			expect((await api("GET", `/acp/logins/${b.id}`)).json.status).toBe("running");
+			let c = await api("POST", "/acp/profiles/off1/login");
+			// A retired process still owns its physical folder until it has exited.
+			for (let i = 0; c.status === 409 && i < 50; i++) {
+				await Bun.sleep(10);
+				c = await api("POST", "/acp/profiles/off1/login");
+			}
+			expect(c.status).toBe(200);
+			expect(c.json.id).not.toBe(a.id);
+			await api("DELETE", `/acp/logins/${c.json.id}`);
+		} finally { await api("DELETE", `/acp/logins/${b.id}`); }
+	});
+
+	test("a successful Antigravity login shows an owner-only display alias and keeps profile routing unchanged", async () => {
+		const profiles = [...PROFILES, ...["agy-1", "agy-2"].map((id) => ({ id, label: "Same name", agent: "agy", enabled: id === "agy-1" }))];
+		const accountScript = join(bin, "agy-login.ts");
+		const cli = join(bin, "agy");
+		let originalSession: string | undefined;
+		writeFileSync(accountScript, `
+			import { mkdirSync, writeFileSync } from "node:fs";
+			import { basename } from "node:path";
+			if (process.argv.join(" ").endsWith("acp --login")) {
+				const domain = basename(process.cwd()) === "agy-1" ? "first.test" : "second.test";
+				const claims = Buffer.from(JSON.stringify({ iss: "https://accounts.google.com", email_verified: true, email: "DohwiHappy+tag@" + domain })).toString("base64url");
+				mkdirSync(".gemini/antigravity-cli", { recursive: true });
+				writeFileSync(".gemini/antigravity-cli/antigravity-oauth-token", JSON.stringify({ id_token: "fixture." + claims + ".fixture" }));
+			} else await import(${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))});
+		`);
+		writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(accountScript)} "$@"\n`, { mode: 0o755 });
+		const list = async () => (await api("GET", "/acp/profiles")).json.profiles.filter((p: { agent: string }) => p.agent === "agy");
+		try {
+			expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
+			expect((await list()).map((p: { accountAlias?: string }) => p.accountAlias)).toEqual([undefined, undefined]);
+			const session = await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy-1" });
+			expect(session.status).toBe(201);
+			originalSession = session.json.id;
+			for (const id of ["agy-1", "agy-2"]) {
+				const start = await api("POST", `/acp/profiles/${id}/login`);
+				expect(start.status).toBe(200);
+				let login = start.json;
+				for (let i = 0; i < 200 && login.status === "running"; i++) {
+					await Bun.sleep(10);
+					login = (await api("GET", `/acp/logins/${login.id}`)).json;
+				}
+				expect(login.status).toBe("done");
+				expect(login.accountAlias).toBeUndefined();
+			}
+			for (const [index, profile] of (await list()).entries()) {
+				const id = `agy-${index + 1}`;
+				expect(profile).toMatchObject({ id, accountAlias: "agy-dohwihappy", publicLabel: "Same name", model: `acp-agy/${id}`, configDir: join(dir, "acp-profiles", id) });
+			}
+			const catalog = await api("GET", "/models");
+			expect(catalog.json.models.find((m: { provider: string; id: string }) => m.provider === "acp-agy" && m.id === "agy-1")).toMatchObject({ name: "Same name" });
+			expect((await api("GET", `/sessions/${originalSession}`)).json).toMatchObject({ provider: "acp-agy", model: "agy-1" });
+			for (const response of [
+				await api("GET", "/acp/profiles", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" }), catalog,
+			]) {
+				expect(response.status).toBe(200);
+				expect(JSON.stringify(response.json)).not.toMatch(/dohwihappy|first\.test|second\.test/i);
+			}
+			const pair = await api("POST", "/pairing");
+			const device = (await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } })).json().token;
+			const paired = await api("GET", "/acp/profiles", undefined, device);
+			expect(paired.status).toBe(200);
+			expect(JSON.stringify(paired.json)).not.toMatch(/dohwihappy|first\.test|second\.test/i);
+			expect((await api("POST", "/acp/profiles/agy-dohwihappy/login")).status).toBe(404);
+		} finally {
+			if (originalSession) await api("DELETE", `/sessions/${originalSession}`);
+			await api("PUT", "/acp/profiles", { profiles: PROFILES });
+			rmSync(cli, { force: true });
+		}
 	});
 
 	test("install, login and its answers are owner-only and closed to extensions", async () => {
@@ -715,8 +810,8 @@ describe("each account's models", () => {
 		const res = await api("GET", "/acp/profiles");
 		expect(JSON.stringify(res.json)).not.toContain("sk-ant-oat-secret");
 		const byId = (id: string) => res.json.profiles.find((p: any) => p.id === id);
-		expect(byId("claude1")).toMatchObject({ label: "me@example.com", autoLabel: true, account: { email: "me@example.com", organization: "Acme", plan: "max_5x" } });
-		expect(byId("named")).toMatchObject({ label: "Work", autoLabel: false, account: { email: "work@example.com" } });
+		expect(byId("claude1")).toMatchObject({ label: "me@example.com", publicLabel: "claude1", autoLabel: true, account: { email: "me@example.com", organization: "Acme", plan: "max_5x" } });
+		expect(byId("named")).toMatchObject({ label: "Work", publicLabel: "Work", autoLabel: false, account: { email: "work@example.com" } });
 		// two profiles on one account are pointed out
 		expect(byId("claude1").sameAccountAs).toEqual(["claude2"]);
 		expect(byId("claude2").sameAccountAs).toEqual(["claude1"]);
@@ -730,6 +825,11 @@ describe("each account's models", () => {
 		expect(ext.status).toBe(200);
 		expect(ext.json.profiles.find((p: any) => p.id === "claude1")).toMatchObject({ label: "claude1", account: null, sameAccountAs: [] });
 		expect(JSON.stringify(ext.json)).not.toMatch(/example\.com|Acme/);
+		const pair = await api("POST", "/pairing");
+		const paired = await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } });
+		const device = await api("GET", "/acp/profiles", undefined, paired.json().token);
+		expect(device.status).toBe(200);
+		expect(JSON.stringify(device.json)).not.toMatch(/example\.com|Acme/);
 		// a rename sticks, even after the account changes
 		const renamed = res.json.profiles.map((p: any) => ({ id: p.id, label: p.id === "claude1" ? "Mine" : p.label, agent: p.agent, enabled: p.enabled, autoLabel: p.id === "claude1" ? false : p.autoLabel }));
 		expect((await api("PUT", "/acp/profiles", { profiles: renamed })).status).toBe(200);

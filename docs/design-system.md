@@ -159,6 +159,7 @@ Columns are **centres**, measured from the sidebar's left edge. Neighbouring col
 | folder icon | 48 | folder icon; the group chevron |
 | tab icon | 68 | session logo, terminal, group icons |
 | pane icon | 88 | members of a split tab (one step in, past the tree line) |
+| fold all | 216 | a server header's "collapse / expand all" (its projects, folders and split tabs; hidden while folded) |
 | list button | 236 | the conversation-list button of a server or folder |
 | action | 256 | `+`, `⋯`, restore ↺ |
 

@@ -12,13 +12,14 @@
 	import Spinner from "../ui/Spinner.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { Api, errorText } from "../../lib/api";
+	import { AcpLoginWatches, type LoginView } from "../../lib/acp-login";
 	import { copyText } from "../../lib/clipboard";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
 	import { nextProfile, planLabel, profileInput as inputOf, withModelShown } from "../../lib/acp-profiles";
-	import type { AcpLoginState, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
-	import { onDestroy } from "svelte";
+	import type { AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
+	import { untrack } from "svelte";
 
 	/**
 	 * The accounts of one official agent CLI on a server (the server names the CLIs: the app carries no product names).
@@ -35,11 +36,9 @@
 	/** The account whose name is being edited, and the draft. */
 	let renaming = $state<{ id: string; value: string } | null>(null);
 	let seq = 0;
-	/** The sign-in in progress (one at a time), polled while it runs. */
-	let login = $state<{ server: string; state: AcpLoginState } | null>(null);
-	let code = $state("");
-	let poller: ReturnType<typeof setTimeout> | undefined;
-	onDestroy(() => clearTimeout(poller));
+	let watches = $state.raw<AcpLoginWatches | null>(null);
+	let loginViews = $state<Record<string, LoginView>>({});
+	let codes = $state<Record<string, string>>({});
 
 	const apiOf = (id: string) => {
 		const s = app.servers.find((x) => x.id === id);
@@ -59,6 +58,7 @@
 			.catch((e) => {
 				if (mine === seq) error = errorText(e);
 			});
+		return () => { seq++; };
 	});
 
 	const info = $derived(list && list.id === serverId ? list.data : null);
@@ -67,6 +67,28 @@
 	const shown = $derived(all ? all.filter((p) => p.agent === agent) : null);
 	const agentInfo = $derived(info?.agents.find((a) => a.id === agent));
 	const agentName = $derived(agentInfo?.name ?? agent);
+
+	$effect(() => {
+		const api = apiOf(serverId);
+		loginViews = {};
+		codes = {};
+		if (!api) { watches = null; return; }
+		const mounted = new AcpLoginWatches(api, (id, view) => {
+			if (view) loginViews[id] = view;
+			else delete loginViews[id];
+			if (!view?.state?.needsCode) delete codes[id];
+		}, (state) => {
+			app.configTick++;
+			if (state.status === "done") app.toast(t("로그인됨"), "ok");
+		}, (err) => { error = errorText(err); });
+		watches = mounted;
+		return () => mounted.close();
+	});
+	$effect(() => {
+		const controller = watches;
+		const profiles = shown;
+		if (profiles) untrack(() => controller?.sync(profiles));
+	});
 
 	const labelOf = (id: string) => all?.find((x) => x.id === id)?.label ?? id;
 	/** The line under the name: the account (its email only when the name is not already it), then the id. */
@@ -102,7 +124,7 @@
 		const next = nextProfile(agent, agentName, all.map((p) => p.id));
 		if (!(await save([...all.map(inputOf), next]))) return;
 		const made = shown?.find((p) => p.id === next.id);
-		if (made?.setup.installed) void signIn(made);
+		if (made?.setup.installed) void watches?.start(made.id);
 	}
 
 	const edit = (p: AcpProfile, change: Partial<AcpProfileInput>) => all && save(all.map((x) => (x.id === p.id ? { ...inputOf(x), ...change } : inputOf(x))));
@@ -169,67 +191,13 @@
 		}
 	}
 
-	function follow(server: string, state: AcpLoginState) {
-		clearTimeout(poller);
-		login = { server, state };
-		if (state.status !== "running") {
-			app.configTick++;
-			if (state.status === "done") app.toast(t("로그인됨"), "ok");
-			return;
-		}
-		poller = setTimeout(async () => {
-			const a = apiOf(server);
-			if (!a || login?.state.id !== state.id) return;
-			try {
-				follow(server, await a.acpLogin(state.id));
-			} catch (e) {
-				login = { server, state: { ...state, status: "error", error: errorText(e) } };
-			}
-		}, 1500);
-	}
-
-	async function signIn(p: AcpProfile) {
-		const a = apiOf(serverId);
-		if (!a) return;
-		error = "";
-		code = "";
-		try {
-			follow(serverId, p.setup.login ? await a.acpLogin(p.setup.login) : await a.startAcpLogin(p.id));
-		} catch (e) {
-			error = errorText(e);
-		}
-	}
-
-	async function sendCode(e: SubmitEvent) {
-		e.preventDefault();
-		const l = login;
-		const a = l && apiOf(l.server);
-		if (!a || !l || !code.trim()) return;
-		try {
-			follow(l.server, await a.answerAcpLogin(l.state.id, code.trim()));
-			code = "";
-		} catch (err) {
-			app.toast(errorText(err), "error");
-		}
-	}
-
-	async function cancelLogin() {
-		const l = login;
-		clearTimeout(poller);
-		login = null;
-		const a = l && apiOf(l.server);
-		if (a && l && l.state.status === "running") await a.cancelAcpLogin(l.state.id).catch(() => {});
-		app.configTick++;
-	}
-
-	/** The login shown under a profile: the one this window started, else nothing. */
-	const loginOf = (p: AcpProfile) => (login && login.server === serverId && login.state.profileId === p.id ? login.state : null);
-
 	async function copy(text: string) {
 		const ok = await copyText(text);
 		app.toast(ok ? t("복사됨") : t("복사하지 못했습니다"), ok ? "ok" : "error");
 	}
 </script>
+
+<svelte:document onvisibilitychange={() => { if (document.visibilityState === "visible") watches?.refresh(); }} />
 
 <div class="body">
 	<ExtrasIntro
@@ -273,10 +241,14 @@
 								<IconButton size="sm" icon="arrow-down" label={t("아래로")} disabled={busy || i === shown.length - 1} onclick={() => move(p, 1)} />
 								<Button size="sm" variant="danger" onclick={() => remove(p)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
-							{@const l = loginOf(p)}
+							{@const request = loginViews[p.id]}
+							{@const l = request?.state}
 							<p class="meta">{accountLine(p)}<span class="mono faint">{p.id}</span></p>
+							{#if p.accountAlias && !request?.pending && l?.status !== "running"}
+								<p class="meta">{t("표시용 별칭 (인증 주체 아님)")}: <span class="mono">{p.accountAlias}</span></p>
+							{/if}
 							{#if p.sameAccountAs.length}
-								<Notice tone="warn" size="sm">{t("{names}와(과) 같은 계정으로 로그인되어 있습니다. 사용량 한도를 함께 씁니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
+								<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
 							{/if}
 							{#if p.account && !p.autoLabel && p.label !== p.account.email}
 								<div class="row"><Button size="sm" variant="ghost" disabled={busy} onclick={() => followAccount(p)}>{t("계정 이메일을 이름으로 사용")}</Button></div>
@@ -293,9 +265,9 @@
 										<IconButton size="sm" icon="copy" label={t("설치 명령 복사")} onclick={() => copy(p.binary.install)} />
 									</div>
 								</details>
-							{:else if l && l.status === "running"}
+							{:else if l?.status === "running" || request?.pending}
 								<div class="flow" role="status" aria-live="polite">
-									{#if l.url}
+									{#if l?.url}
 										<p class="meta">{l.userCode ? t("아래 링크를 열고 코드를 입력하세요.") : t("아래 링크를 열어 로그인하세요.")}</p>
 										<div class="row">
 											<Button size="sm" variant="primary" onclick={() => openExternal(l.url!)}><Icon name="globe" /> {t("로그인 페이지 열기")}</Button>
@@ -303,9 +275,9 @@
 										</div>
 										{#if l.userCode}<code class="device">{l.userCode}</code>{/if}
 										{#if l.needsCode}
-											<form class="row" onsubmit={sendCode}>
-												<input class="field" bind:value={code} placeholder={t("코드 붙여넣기")} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
-												<Button size="sm" variant="primary" type="submit" disabled={!code.trim()}>{t("확인")}</Button>
+											<form class="row" onsubmit={(e) => { e.preventDefault(); void watches?.answer(p.id, codes[p.id] ?? ""); }}>
+												<input class="field" bind:value={codes[p.id]} placeholder={t("코드 붙여넣기")} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
+												<Button size="sm" variant="primary" type="submit" disabled={request?.pending || !codes[p.id]?.trim()}>{t("확인")}</Button>
 											</form>
 										{:else}
 											<p class="meta status"><Spinner size={12} tone="muted" /> {t("로그인을 마치면 자동으로 완료됩니다.")}</p>
@@ -313,12 +285,12 @@
 									{:else}
 										<p class="meta status"><Spinner size={12} tone="muted" /> {t("로그인을 준비하고 있습니다.")}</p>
 									{/if}
-									<div class="row"><Button size="sm" variant="ghost" onclick={cancelLogin}>{t("취소")}</Button></div>
+									{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
 								</div>
 							{:else}
 								{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
 								{#if p.setup.loggedIn !== true}
-									<div class="row"><Button size="sm" variant="primary" onclick={() => signIn(p)}>{t("로그인")}</Button></div>
+									<div class="row"><Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button></div>
 								{/if}
 								<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
 								{#if p.setup.loggedIn === true || p.models.list.length}
@@ -351,7 +323,7 @@
 									</div>
 								{/if}
 								{#if p.setup.loggedIn === true}
-									<div class="row"><Button size="sm" onclick={() => signIn(p)}>{t("다시 로그인")}</Button></div>
+									<div class="row"><Button size="sm" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button></div>
 								{/if}
 							{/if}
 						</ListItem>

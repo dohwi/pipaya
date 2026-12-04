@@ -6,7 +6,7 @@ import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, Li
 /** What a CLI learns about where it runs, from the MCP server's own instructions (the CLIs pass them to the model). */
 export const PIPAYA_MCP_INSTRUCTIONS = "You run inside pipaya, an app that hosts several agent sessions side by side. These `pipaya` tools reach it: "
 	+ "`peer` messages or manages other sessions (@names), `delegate` hands a self-contained task to a one-off subagent, `schedule` and `goal` "
-	+ "manage scheduled prompts and the session goal, `ask_user` asks the person in the pipaya app.";
+	+ "manage scheduled prompts and the session goal, `ask_user` asks the person in the pipaya app. For a handoff, use the pipaya-peer skill if available: list the recipient, send a bounded task, and verify the reply. Never seek credentials for a missing tool.";
 
 /** Where a terminal session's CLI finds the lease file when its MCP config is shared by all its sessions (Antigravity). Not a credential. */
 export const LEASE_ENV = "PIPAYA_ACP_BRIDGE_LEASE";

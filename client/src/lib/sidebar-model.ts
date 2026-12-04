@@ -1,4 +1,5 @@
 import { nameSegs, tilde } from "./format";
+import { launchKey, type LaunchChoice, type LaunchRef } from "./session-launch";
 import { projectKey, type SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
@@ -89,6 +90,8 @@ export interface MenuEntry {
 	title: string;
 	/** Degrees to turn the icon (see RowMenuItem) */
 	tilt?: number;
+	key?: string;
+	group?: { id: string; label: string };
 	run: () => void;
 }
 
@@ -147,7 +150,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		return [
 			...pinEntry(g.id, act),
 			{ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => act.renameGroup(g) },
-			...(act.arrangeGroup ? [{ icon: "group-open", label: t("자동 정렬…"), title: arrangeTitle, run: () => act.arrangeGroup!(g.id) } satisfies MenuEntry] : []),
+			...(act.arrangeGroup ? [{ icon: "group-open", label: t("자동 정렬"), title: arrangeTitle, run: () => act.arrangeGroup!(g.id) } satisfies MenuEntry] : []),
 			...(act.dissolveGroup ? [{ icon: "unlink", label: t("그룹 해제"), title: t("그룹 해제 (대화는 그대로 남습니다)"), run: () => act.dissolveGroup!(g.id) } satisfies MenuEntry] : []),
 		];
 	}
@@ -172,9 +175,9 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
 		...(!scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가…"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
-		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기…"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.handoff ? [{ icon: "bot", label: t("다른 에이전트로 이어가기…"), title: t("이 대화를 요약해서 다른 에이전트의 새 세션으로 이어갑니다"), run: () => act.handoff!(x) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
@@ -185,10 +188,12 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 export interface NewActions {
 	chat(): void;
 	terminal(): void;
+	launch?: { choices: readonly LaunchChoice[]; pick(ref: LaunchRef): void };
 }
 
 /** The "+" menu: a new conversation, and a new terminal named for the server's OS when it says what it runs. */
 export function newMenuEntries(os: string | undefined, act: NewActions): MenuEntry[] {
+	const launch = act.launch;
 	return [
 		{ icon: "chat", label: t("새 대화"), title: "", run: act.chat },
 		{
@@ -197,6 +202,12 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			title: t("서버의 셸을 이 폴더에서 엽니다 (Windows는 PowerShell)"),
 			run: act.terminal,
 		},
+		...(launch?.choices.map((c): MenuEntry => ({
+			key: launchKey(c.ref), group: c.group,
+			icon: c.cli ? "terminal" : "chat", label: c.label,
+			title: `${c.group.label} · ${c.label}`,
+			run: () => launch.pick(c.ref),
+		})) ?? []),
 	];
 }
 
@@ -227,7 +238,7 @@ export function headMenuEntries(os: string | undefined, folded: boolean, act: He
 		...newMenuEntries(os, act),
 		...(pin ? [{ icon: "pin", label: act.pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: act.pinned ? 0 : 35, /* pinning drives the pin in at the same slant as a pinned folder's icon; unpinning stands it upright */ run: pin } satisfies MenuEntry] : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: t("경로 대신 보일 이름을 붙입니다"), run: act.rename } satisfies MenuEntry] : []),
-		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기…"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
+		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
 		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
 		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
 		...(copy ? [{ icon: "copy", label: t("경로 복사"), title: "", run: copy } satisfies MenuEntry] : []),
@@ -259,7 +270,7 @@ export function projectMenuEntries(os: string | undefined, folded: boolean, act:
 	return [
 		...newMenuEntries(os, act),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: act.rename } satisfies MenuEntry] : []),
-		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경…"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
+		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
 		...(act.openAll ? [{ icon: "chevron-down", label: t("폴더 모두 펼치기"), title: t("이 프로젝트의 폴더마다 탭을 펼칩니다"), run: act.openAll } satisfies MenuEntry] : []),

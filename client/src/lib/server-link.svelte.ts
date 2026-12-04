@@ -8,6 +8,7 @@ import { settingsProblems, type SettingsProblem } from "./settings-problems";
 import { emptyLinkData, type LinkData } from "./server-link-model";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
+import { launchChoices, type LaunchProfile } from "./session-launch";
 import type { TerminalInfo, TerminalSupport } from "./terminal";
 import type {
 	CompactionSettings, CustomProvider, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
@@ -111,6 +112,40 @@ export class ServerLink {
 	/** Models indexed by `provider\0id` so badges and the graph view do not scan the catalog per session. */
 	modelByKey: Map<string, ModelInfo> = $derived(new Map(this.models.map((m) => [`${m.provider}\u0000${m.id}`, m] as const)));
 	providers = $state<ProviderInfo[]>([]);
+	private launchProfiles = $state<LaunchProfile[]>([]);
+	private launchProfilesRequest: Promise<void> | undefined;
+	launchChoices = $derived(launchChoices(this.models, this.providers, this.launchProfiles));
+
+	/** Only keep the display name, id and launch status; never cache the account or login metadata here. */
+	refreshLaunchProfiles(replace = false): Promise<void> {
+		if (this.launchProfilesRequest && !replace) return this.launchProfilesRequest;
+		if (!this.models.some((m) => m.api === "acp") && !replace) return Promise.resolve();
+		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
+			if (this.launchProfilesRequest !== req || this.stopped) return;
+			this.launchProfiles = profiles.map(({ id, publicLabel, provider, agentName, enabled, setup }: LaunchProfile) => ({
+				id, publicLabel, provider, agentName, enabled, setup: { installed: setup.installed, loggedIn: setup.loggedIn },
+			}));
+		}).catch(() => {
+			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];
+		}).finally(() => {
+			if (this.launchProfilesRequest === req) this.launchProfilesRequest = undefined;
+		});
+		return this.launchProfilesRequest = req;
+	}
+
+	get loadingLaunchProfiles(): boolean { return !!this.launchProfilesRequest; }
+
+	/** Follow refreshes superseded by ACP changes, without letting an event storm block launching indefinitely. */
+	async waitForLaunchProfiles(): Promise<void> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 6_000); });
+		try {
+			while (this.launchProfilesRequest && !this.stopped) {
+				if (!(await Promise.race([this.launchProfilesRequest.then(() => true), deadline]))) break;
+			}
+		} finally { clearTimeout(timer); }
+	}
+
 	/** Providers indexed by id for O(1) name and endpoint lookups. */
 	providerById: Map<string, ProviderInfo> = $derived(new Map(this.providers.map((p) => [p.id, p] as const)));
 	tools = $state<ToolInfo[]>([]);

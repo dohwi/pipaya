@@ -51,6 +51,8 @@ import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { ACP_AGENT_KINDS, acpProviderId, isAcpProvider } from "./acp/profiles.ts";
 import { agentLocked, sameAgentFamily } from "./agent-family.ts";
@@ -2888,7 +2890,8 @@ export class SessionManager {
 		const model = this.registry.models.getModel(provider, modelId);
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
-		if (isAcpProvider(provider)) throw badRequest("CLI models are not available for headless delegation; select a PI SDK or API model");
+		const cli = isAcpProvider(provider);
+		if (cli && (!this.acp || provider !== "acp-claude" || !cliDelegateEnabled())) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
 		this.assertVisibleModel(provider, modelId);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
@@ -2911,7 +2914,7 @@ export class SessionManager {
 		let startedAt = 0, stopping = false;
 		const agent = new Agent({
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
@@ -2964,14 +2967,14 @@ export class SessionManager {
 						continueRun: () => agent.continue(),
 					});
 					const fallbackSettings = this.fallbackModel;
-					if (!stopping && !retrySignal.aborted && fallbackSettings) {
+					if (!cli && !stopping && !retrySignal.aborted && fallbackSettings) {
 						await recoverWithFallback({
 							getLastMessage: () => agent.state.messages[agent.state.messages.length - 1],
 							resolveFallback: async () => {
 								const active = agent.state.model;
 								const fb = fallbackSettings.resolve({ provider: active.provider, model: active.id });
 								const fbModel = fb && this.registry.models.getModel(fb.provider, fb.model);
-								if (!fb || !fbModel || !(await this.registry.models.checkAuth(fb.provider))) return null;
+								if (!fb || !fbModel || isAcpProvider(fb.provider) || !(await this.registry.models.checkAuth(fb.provider))) return null;
 								return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 							},
 							sleep: async (delayMs) => {

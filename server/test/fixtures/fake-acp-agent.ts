@@ -3,6 +3,22 @@ import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { CONTINUATION_PROMPT } from "../../src/goals.ts";
 
+// Restricted model-only subprocess: proposals are interpreted (not executed) by pipaya.
+if (process.argv.includes("--print")) {
+	const args = process.argv;
+	if (!["--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence"].every(k => args.includes(k)) || args[args.indexOf("--tools") + 1] !== "" || args[args.indexOf("--max-turns")+1] !== "1" || process.env.PIPAYA_ACP_BRIDGE_LEASE) process.exit(1);
+	const { transcript } = JSON.parse(await Bun.stdin.text());
+	const text = JSON.stringify(transcript);
+	if (text.includes("orphan-test")) {
+		const { writeFileSync } = await import("node:fs");
+		const orphan = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"], {stdout:"inherit", stderr:"ignore", stdin:"ignore"});
+		writeFileSync(`${process.env.CLAUDE_CONFIG_DIR}/orphan.pid`, String(orphan.pid));
+		process.exit(0);
+	}
+	const reply = text.includes("forbidden-proposal") ? { tool: "bash", arguments: {} } : !text.includes('"role":"toolResult"') ? { tool: "read", arguments: { path: "sample.txt" } } : { answer: text.includes("worker-test-sentinel") ? "verified fixture" : "fixture missing" };
+	console.log(JSON.stringify({ result: JSON.stringify(reply), usage: { input_tokens: 8, output_tokens: 4 } }));
+	process.exit(0);
+}
 // `--cli auth login|status`: the Claude adapter's own login, as the real one behaves (a link, then a pasted code).
 // `--cli` without `auth`: the CLI's interactive TUI. Prints its argv and env facts, then echoes stdin (raw bytes, as a PTY
 // gives them) so tests can see pasted text; "exit" on a line ends it. Writes FAKE_TUI_LOG lines for the tests.
