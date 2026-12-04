@@ -3,9 +3,9 @@ import Type from "typebox";
 import { isAcpProvider } from "../acp/profiles.ts";
 import { ttyDimension, TTY_COLS, TTY_ROWS } from "../acp/tty.ts";
 import type { AcpTtySessions } from "../acp/tty-sessions.ts";
-import { HttpError, notFound } from "../errors.ts";
+import { conflict, HttpError } from "../errors.ts";
 import { IdParams, errors } from "../schemas.ts";
-import type { SessionStore } from "../store.ts";
+import type { SessionManager } from "../sessions.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import { workDirOf } from "../work-tree.ts";
 
@@ -23,17 +23,17 @@ const InboxItem = Type.Object({ id: Type.String(), text: Type.String(), from: Ty
  *                    text   { type: "exit", code }        the CLI ended; the socket closes after it (attach again to restart)
  * client -> server   text   { type: "input", data } | { type: "resize", cols, rows }
  */
-export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessions, store: SessionStore): void {
+export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessions, sessions: SessionManager): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	const ttySession = (id: string) => {
-		const rec = store.get(id);
-		if (!rec) throw notFound("session");
+		const rec = sessions.get(id);
 		if (!isAcpProvider(rec.provider)) throw new HttpError(400, "not_a_cli_session", "this session is a chat, not an agent CLI session");
+		if (rec.runtime !== "acp-tty") throw conflict("this session is not in terminal mode");
 		return rec;
 	};
 
 	app.get("/sessions/:id/tty/inbox", {
-		schema: { params: IdParams, response: { 200: Type.Object({ items: Type.Array(InboxItem), running: Type.Boolean() }), ...errors(400, 401, 404) } },
+		schema: { params: IdParams, response: { 200: Type.Object({ items: Type.Array(InboxItem), running: Type.Boolean() }), ...errors(400, 401, 404, 409) } },
 		handler: async (req) => {
 			ttySession(req.params.id);
 			return { items: ttys.inbox(req.params.id), running: ttys.has(req.params.id) };
@@ -51,7 +51,7 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 		},
 	});
 
-	server.get("/sessions/:id/tty/ws", { websocket: true }, async (socket, req) => {
+	server.get("/sessions/:id/tty/ws", { websocket: true, preValidation: async (req) => { ttySession((req.params as { id: string }).id); } }, async (socket, req) => {
 		const { id } = req.params as { id: string };
 		const q = req.query as { cols?: string; rows?: string };
 		const size = { cols: ttyDimension(Number(q.cols), TTY_COLS, 120), rows: ttyDimension(Number(q.rows), TTY_ROWS, 32) };
@@ -92,9 +92,8 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 		socket.on("close", cleanup);
 		socket.on("error", cleanup);
 
-		const rec = store.get(id);
-		if (!rec || !isAcpProvider(rec.provider)) return closeWith(4404, "session not found", { type: "exit", code: null, missing: true });
 		try {
+			const rec = sessions.prepareTty(id);
 			const attached = await ttys.attach({ id: rec.id, cwd: workDirOf(rec), provider: rec.provider, model: rec.model, thinkingLevel: rec.thinkingLevel, closed: rec.closed }, {
 				output: sendBinary,
 				exit: (code) => closeWith(1000, "exited", { type: "exit", code }),

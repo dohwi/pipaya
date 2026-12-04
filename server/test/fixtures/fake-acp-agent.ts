@@ -48,17 +48,23 @@ if (process.argv.includes("--cli")) {
 const send = (msg: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 let sessionId = "fake-1", hanging: number | undefined;
 // what a real CLI offers when a session opens (category model / thought_level), and what was asked for since
-const config = { model: "default", effort: "default" };
+const config = { model: "default", effort: "default", mode: "normal" };
+const modeList = [{ id: "normal", name: "Normal" }, { id: "review", name: "Review", description: "Review only" }];
+const modes = () => ({ availableModes: modeList, currentModeId: config.mode });
+let reducedEfforts = false;
 const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
+	...(process.env.FAKE_ACP_CONFIG_MODE ? [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: config.mode,
+		options: [{ group: "main", options: modeList.map(m => ({ ...m, value: m.id })) }] }] : []),
 	{ id: "model", name: "Model", category: "model", type: "select", currentValue: config.model, options: [
 		{ value: "default", name: "Default (recommended)" }, { value: "big", name: "Big 1", description: "the large one" }, { value: "small", name: "Small 1" },
 	] },
 	{ id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: config.effort, options: [
-		{ value: "default", name: "Default" }, { value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "max", name: "Max" },
+		{ value: "default", name: "Default" }, { value: "low", name: "Low" }, { value: "high", name: "High" }, ...(reducedEfforts ? [] : [{ value: "max", name: "Max" }]),
 	] },
 ];
 let openedBy: "new" | "load" | undefined;
 let pipaya: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
+let serverNames: string[] = [];
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
@@ -69,23 +75,33 @@ for await (const line of createInterface({ input: process.stdin })) {
 		done(hanging); hanging = undefined; continue;
 	}
 	switch (method) {
-		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }); break;
+		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, ...(process.env.FAKE_ACP_NO_HTTP ? { mcpCapabilities: { http: false } } : {}) } } }); break;
 		case "session/new":
 			openedBy = "new";
+			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
 			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
-			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions() } }); break;
+			if (process.env.FAKE_ACP_EARLY_COMMANDS) update("available_commands_update", { availableCommands: [{ name: "early", description: "Before open" }] });
+			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions(), modes: modes() } }); break;
+		case "session/set_mode":
+			if (process.env.FAKE_ACP_CONFIG_MODE) { send({ id, error: { code: -32601, message: "Unsupported" } }); break; }
+			config.mode = params.modeId;
+			update("current_mode_update", { currentModeId: config.mode });
+			send({ id, result: {} }); break;
 		case "session/close": send({ id, result: {} }); break;
 		case "session/set_config_option": {
 			const opt = configOptions().find((o) => o.id === params.configId);
-			if (!opt || !opt.options.some((o) => o.value === params.value)) { send({ id, error: { code: -32602, message: "Invalid params" } }); break; }
-			config[params.configId as "model" | "effort"] = params.value;
+			if (!opt || !opt.options.some((o) => "value" in o ? o.value === params.value : o.options.some(x => x.value === params.value))) { send({ id, error: { code: -32602, message: "Invalid params" } }); break; }
+			config[params.configId as keyof typeof config] = params.value;
 			send({ id, result: { configOptions: configOptions() } }); break;
 		}
 		case "session/load":
 			if (params.sessionId === "missing") { send({ id, error: { code: -32602, message: "not found" } }); break; }
 			openedBy = "load";
+			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
 			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
-			sessionId = params.sessionId; text("replay", "user_message_chunk"); text("replay"); send({ id, result: { configOptions: configOptions() } }); break;
+			sessionId = params.sessionId; text("replay", "user_message_chunk"); text("replay");
+			update("plan", { entries: [{ content: "replayed plan", status: "pending" }] });
+			send({ id, result: { configOptions: configOptions(), modes: modes() } }); break;
 		case "session/cancel": if (hanging !== undefined) { done(hanging, "cancelled"); hanging = undefined; } break;
 		case "session/prompt": {
 			const input = params.prompt[0]?.text;
@@ -112,8 +128,37 @@ for await (const line of createInterface({ input: process.stdin })) {
 					text(header.slice(0, 16)); text(header.slice(16));
 					break;
 				}
+				case "show MCP names": text(serverNames.join(",")); break;
+				case "which mode": text(config.mode); break;
+				case "publish CLI state": {
+					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }] });
+					update("current_mode_update", { currentModeId: "review" });
+					update("plan", { entries: [{ content: "Check config", status: "in_progress", priority: "high" }] });
+					update("usage_update", { used: 0, size: 100 });
+					reducedEfforts = true;
+					update("config_option_update", { configOptions: configOptions() });
+					break;
+				}
+				case "map tool updates": {
+					update("tool_call", { toolCallId: "patch", kind: "read", title: "Investigating", rawInput: { path: "first" } });
+					update("tool_call_update", { toolCallId: "patch", kind: "edit", title: "Patch", rawInput: { path: "second" }, locations: [{ path: "second", line: 0 }], status: "in_progress", content: [
+						{ type: "diff", path: "second", oldText: null, newText: "after" },
+						{ type: "diff", path: "second", oldText: "x", newText: "y" },
+						{ type: "content", content: { type: "image", data: "YQ==", mimeType: "image/png" } },
+						{ type: "content", content: { type: "resource_link", name: "Trace", uri: "https://example.test/trace" } },
+					] });
+					update("tool_call_update", { toolCallId: "patch", status: "completed" });
+					update("tool_call", { toolCallId: "execute", kind: "execute", title: "Run", rawInput: { args: ["echo", "hi"] }, status: "completed" });
+					update("agent_message_chunk", { content: { type: "image", data: "YQ==", mimeType: "image/png" } });
+					update("agent_message_chunk", { content: { type: "resource_link", name: "Log", uri: "https://example.test/log" } });
+					break;
+				}
 				case "echo pipaya tool credential": {
 					const header = pipaya ? (JSON.parse(readFileSync(pipaya.args.at(-1)!, "utf8")) as { authorization: string }).authorization : "missing pipaya credential";
+					update("plan", { entries: [{ content: header, status: "pending", priority: header }] });
+					update("available_commands_update", { availableCommands: [{ name: "leak", description: header, input: { hint: header } }] });
+					update("current_mode_update", { currentModeId: header });
+					update("config_option_update", { configOptions: [...configOptions(), { id: "mode", type: "select", category: "mode", currentValue: "safe", options: [{ name: header, value: "safe", description: header }] }] });
 					update("tool_call", { toolCallId: "a", title: header });
 					update("tool_call", { toolCallId: "b", rawInput: { nested: [header], [header]: true } });
 					update("tool_call_update", { toolCallId: "a", status: "completed", content: [{ type: "content", content: { type: "text", text: header } }] });

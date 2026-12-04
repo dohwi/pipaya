@@ -79,6 +79,7 @@ beforeAll(async () => {
 	upstream = startEchoUpstream();
 	cfg = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 	await startApp();
+	expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" })).status).toBe(200);
 	expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }, { id: "codex1", label: "Codex 1", agent: "codex", enabled: true }, { id: "agy1", label: "Agy 1", agent: "agy", enabled: true }] })).status).toBe(200);
 	expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
 });
@@ -285,9 +286,48 @@ describe("messages for a CLI session wait in its inbox", () => {
 	test("the inbox and terminal socket refuse chat sessions", async () => {
 		const chat = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
 		expect((await api("GET", `/sessions/${chat}/tty/inbox`)).status).toBe(400);
-		const v = await attach(chat);
-		expect(v.control[0]).toMatchObject({ type: "exit", missing: true });
+		expect((await api("GET", `/sessions/${chat}/tty/ws`)).status).toBe(400);
 	});
+});
+
+test("mode setting is live; open terminals stay terminals until exit, and chat provisions the profile", async () => {
+	const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" });
+	const id = created.json.id as string, path = `/sessions/${id}`;
+	const v = await attach(id);
+	const skillDir = join(home, ".agents", "skills", "chat-demo");
+	const views: string[] = [];
+	const off = app.bus.subscribe(e => { if (e.type === "session_updated") views.push((e.data as { runtime: string }).runtime); }, id);
+	try {
+		await until(() => v.out.includes("FAKE TUI"), "TUI ready", 2000);
+		expect(created.json.runtime).toBe("acp-tty");
+		expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).status).toBe(400);
+		expect((await api("PUT", "/acp/settings", { sessionMode: "chat" })).json.sessionMode).toBe("chat");
+		expect((await api("GET", path)).json.runtime).toBe("acp-tty");
+		expect((await api("POST", path + "/messages", { text: "inbox only" })).json.deferred).toBe(true);
+		v.sock.send(JSON.stringify({ type: "input", data: "exit\r" }));
+		await until(() => v.closed, "TUI exit", 2000);
+		expect(views).toContain("acp");
+		expect((await api("GET", path)).json.runtime).toBe("acp");
+		expect((await api("GET", path + "/tty/inbox")).status).toBe(409);
+		expect((await api("GET", path + "/tty/ws")).status).toBe(409);
+		expect((await api("GET", "/sessions?limit=200")).json.sessions.find((s: { id: string }) => s.id === id)?.runtime).toBe("acp");
+		mkdirSync(skillDir, { recursive: true });
+		writeFileSync(join(skillDir, "SKILL.md"), "---\nname: chat-demo\ndescription: A chat skill\n---\nChat skill body");
+		expect((await api("POST", path + "/messages", { text: "say hello" })).json).toEqual({ accepted: "prompt" });
+		await until(async () => (await api("GET", path + "/status")).json.acp, "headless ACP session", 2000);
+		await until(async () => !(await api("GET", path + "/status")).json.running, "headless prompt to end");
+		expect(readlinkSync(join(dir, "acp-profiles", "claude1", "skills", "chat-demo"))).toBe(skillDir);
+		expect((await api("GET", path + "/messages")).json.messages.at(-1).message.content).toEqual([{ type: "text", text: "hello" }]);
+		const peer = await app.sessions.send(id, { text: "from a peer", origin: "peer" });
+		expect(peer.accepted).toBe("prompt");
+		await until(async () => !(await api("GET", path + "/status")).json.running, "peer prompt to end");
+	} finally {
+		off();
+		v.sock.close();
+		await api("DELETE", path);
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+		rmSync(skillDir, { recursive: true, force: true });
+	}
 });
 
 describe("status from the CLI's hooks", () => {

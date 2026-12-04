@@ -52,7 +52,7 @@ import { runPromptTemplate } from "./templates.ts";
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
-import { isAcpProvider } from "./acp/profiles.ts";
+import { ACP_AGENT_KINDS, acpProviderId, isAcpProvider } from "./acp/profiles.ts";
 import { agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
@@ -289,8 +289,46 @@ export class SessionManager {
 
 	/** The terminals of agent CLI sessions: an `acp-*` session runs the CLI's own TUI, not pipaya's chat. */
 	private ttys?: AcpTtySessions;
-	attachTtys(ttys: AcpTtySessions): void {
+	private terminalPreferred = () => false;
+	attachTtys(ttys: AcpTtySessions, terminalPreferred: () => boolean): void {
 		this.ttys = ttys;
+		this.terminalPreferred = terminalPreferred;
+	}
+
+	private ttyMode(record: SessionRecord, preferred = this.terminalPreferred()): boolean {
+		if (!isAcpProvider(record.provider)) return false;
+		if (this.ttys?.isOpen(record.id)) return true;
+		// A settings edit never takes over a chat while its current send/turn is underway.
+		return !this.live.get(record.id)?.running && !this.activeSends.has(record.id) && preferred;
+	}
+
+	acpSessionModeChanged(previousTerminal: boolean): void {
+		const terminal = this.terminalPreferred();
+		for (const record of this.store.sessionsForProviders(["acp", ...ACP_AGENT_KINDS.map(acpProviderId)])) {
+			if (this.ttyMode(record, previousTerminal) === this.ttyMode(record, terminal)) continue;
+			this.publishRuntime(record);
+		}
+	}
+
+	ttyExited(id: string): void {
+		const record = this.store.get(id);
+		if (record && isAcpProvider(record.provider) && !this.ttyMode(record)) this.publishRuntime(record);
+	}
+
+	private publishRuntime(record: SessionRecord): void {
+		if (this.ttyMode(record) && this.live.get(record.id)?.acp) this.dispose(record.id);
+		this.bus.publish(record.id, "session_updated", this.view(record));
+	}
+
+	view(record: SessionRecord): SessionRecord {
+		return isAcpProvider(record.provider) ? { ...record, runtime: this.ttyMode(record) ? "acp-tty" : "acp" } : record;
+	}
+
+	prepareTty(id: string): SessionRecord {
+		const record = this.get(id);
+		if (record.runtime !== "acp-tty") throw conflict("this session is not in terminal mode");
+		if (!record.closed) this.dispose(id); // release the former chat CLI and lease before the TUI starts
+		return record;
 	}
 
 	/** The first prompt typed in a terminal session names it, as a chat's first message does. */
@@ -556,15 +594,16 @@ export class SessionManager {
 			updatedAt: now,
 		};
 		this.store.create(record);
-		this.bus.publish(id, "session_created", record);
+		const view = this.view(record);
+		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
-		return record;
+		return view;
 	}
 
 	get(id: string): SessionRecord {
 		const s = this.store.get(id);
 		if (!s) throw notFound("session");
-		return s;
+		return this.view(s);
 	}
 
 	/** AGENTS.md files are re-read from disk on every use, like skills: edits apply from the next run. */
@@ -661,8 +700,16 @@ export class SessionManager {
 		};
 	}
 
+	async setAcpMode(id: string, modeId: string): Promise<void> {
+		const record = this.get(id);
+		if (record.runtime !== "acp") throw badRequest("this is not an ACP chat session");
+		const acp = this.live.get(id)?.acp;
+		if (record.closed || !acp) throw conflict("the agent CLI is not open yet");
+		await acp.setMode(modeId);
+	}
+
 	status(id: string): SessionStatus {
-		this.get(id);
+		const record = this.get(id);
 		const live = this.live.get(id);
 		const pendingQuestions = this.questions?.list(id).length ?? 0;
 		const followUpSuggestions =
@@ -670,7 +717,9 @@ export class SessionManager {
 				? this.suggester.get(id, this.store.nextSeq(id) - 1)
 				: [];
 		const tty = this.ttys?.status(id);
+		const acp = record.runtime === "acp" && !record.closed ? live?.acp?.acpState : undefined;
 		return {
+			...(acp ? { acp } : {}),
 			running: (live?.running ?? false) || (tty != null && tty !== "idle"),
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
 			pendingQuestions: pendingQuestions + (tty === "needs-input" ? 1 : 0),
@@ -1022,6 +1071,8 @@ export class SessionManager {
 		}
 
 		const live = this.live.get(id);
+		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
+		if (live?.acp && (patch.closed || modelChanged)) live.revokeAcpBridge?.();
 		if (patch.closed) {
 			this.peers.onClosed(id);
 			this.activeBtw.get(id)?.abort();
@@ -1046,15 +1097,16 @@ export class SessionManager {
 				if (m && !live.acp && !isAcpProvider(updated.provider)) live.agent.state.model = m;
 			}
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
-			if (clean.systemPrompt !== undefined || clean.tools || (patch.closed && live.acp && !live.running)) this.dispose(id);
+			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
 		// A terminal session's CLI ends with the session; another model or strength starts it again (resuming its conversation)
 		if (this.ttys?.has(id) && (patch.closed || updated.model !== current.model || updated.provider !== current.provider
 			|| (clean.thinkingLevel && clean.thinkingLevel !== current.thinkingLevel))) {
 			void this.ttys.stop(id);
 		}
-		this.bus.publish(id, "session_updated", updated);
-		return updated;
+		const view = this.view(updated);
+		this.bus.publish(id, "session_updated", view);
+		return view;
 	}
 
 	/**
@@ -1214,7 +1266,7 @@ export class SessionManager {
 			now.id,
 		);
 		// a terminal session gets the note in its inbox: the person pastes it as the first input (nothing types on its own)
-		if (this.ttys && isAcpProvider(provider)) this.ttys.deliver(copy.id, note, "handoff");
+		if (this.ttyMode(copy)) this.ttys?.deliver(copy.id, note, "handoff");
 		else this.handoffNotes.set(copy.id, note);
 		if (now.activeDir) this.store.setActiveDir(copy.id, now.activeDir); // the work goes on in the worktree it moved to
 		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: null, messages: 0 });
@@ -1402,7 +1454,7 @@ export class SessionManager {
 		},
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
-		if (this.ttys && isAcpProvider(record.provider)) {
+		if (this.ttyMode(record)) {
 			if (input.command) throw badRequest("the agent CLI manages its own context; /compact is not available here");
 			if (input.images?.length || input.files?.length) throw badRequest("attach files in the agent CLI's own terminal");
 			return this.sendToTty(id, record, input);
@@ -1457,8 +1509,11 @@ export class SessionManager {
 			return await this.sendInnerBody(id, record, input);
 		} finally {
 			const n = (this.activeSends.get(id) ?? 1) - 1;
-			if (n <= 0) this.activeSends.delete(id);
-			else this.activeSends.set(id, n);
+			if (n <= 0) {
+				this.activeSends.delete(id);
+				const fresh = this.store.get(id);
+				if (fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
+			} else this.activeSends.set(id, n);
 		}
 	}
 
@@ -1490,7 +1545,9 @@ export class SessionManager {
 			return { accepted: requestedMode, deferred: true };
 		}
 		const rawText = input.text;
-		const pre = await this.preprocess(id, input.text, preMode, workDirOf(record));
+		const command = /^\/([^\s]+)/.exec(rawText)?.[1];
+		const cliCommand = command && !command.startsWith("skill:") && this.live.get(id)?.acp?.acpState?.commands.some(c => c.name === command);
+		const pre = await this.preprocess(id, rawText, preMode, workDirOf(record), Boolean(cliCommand));
 		if (pre.handled) return { accepted: preMode };
 		input = { ...input, text: pre.text };
 		const extraParts = pre.parts;
@@ -1646,7 +1703,7 @@ export class SessionManager {
 	}
 
 	/** `input` hooks, built-in `/prompt:` templates and `/command` handling. A swallowed message is never sent to the model. */
-	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string }> {
+	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string, cliCommand = false): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string }> {
 		let current = text;
 		let handled = false;
 		const parts: { type: "text"; text: string }[] = [];
@@ -1664,6 +1721,7 @@ export class SessionManager {
 		}
 		const withNote = () => (note ? [...parts, { type: "text" as const, text: noteBlock(note, typed) }] : parts);
 		if (handled) return { handled, text: current, parts, title };
+		if (cliCommand) return { handled: false, text: current, parts: withNote(), title };
 		const tpl = runPromptTemplate(current, cwd, this.home);
 		if (tpl) return { handled: false, text: tpl.prompt, parts: [...parts, { type: "text" as const, text: noteBlock(tpl.note, typed) }], title: title ?? tpl.title };
 		const cmd = this.ext ? await this.ext.runCommand(id, current) : undefined;
@@ -2091,7 +2149,7 @@ export class SessionManager {
 					...(live.stopCause ? { cause: live.stopCause } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
-				if (this.closing || (live.acp && record.closed)) {
+				if (this.closing || (live.acp && (record.closed || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
 					this.dispose(id);
 					return;
 				}
@@ -2133,6 +2191,8 @@ export class SessionManager {
 				if (this.closing) this.dispose(id);
 			} finally {
 				live.recallCandidate = undefined;
+				const fresh = live.acp && this.live.get(id) === live ? this.store.get(id) : null;
+				if (!this.closing && fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
 				releaseCutLoose();
 			}
 		})();
@@ -2401,6 +2461,7 @@ export class SessionManager {
 	}
 
 	private ensureLive(record: SessionRecord): Live {
+		if (this.ttyMode(record)) throw conflict("this session is in terminal mode");
 		// a worktree removed since the last run sends the session home before its tools are built
 		if (isGone(record.activeDir) && !this.live.get(record.id)?.running) { this.workdirOps.homeIfGone(record.id); record = this.store.get(record.id) ?? record; }
 		let existing = this.live.get(record.id);
@@ -2508,6 +2569,14 @@ export class SessionManager {
 			acp = createAcpAgent(this.acp, {
 				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
+				onToolCallChanged: (message) => {
+					const saved = this.acpToolMessages.get(message);
+					if (!saved) return;
+					const { seq, eventId } = saved;
+					this.store.replaceMessage(record.id, seq, message);
+					this.bus.replaceMessageEnd(eventId, { seq, message });
+				},
 			});
 		} catch (error) {
 			bridge?.revoke();
@@ -2518,6 +2587,7 @@ export class SessionManager {
 		const live: Live = {
 			agent: acp as unknown as Agent,
 			acp,
+			revokeAcpBridge: bridge?.revoke,
 			nextSeq: this.store.nextSeq(record.id),
 			currentTurnSeq: this.store.lastUserSeq(record.id),
 			running: false,
@@ -2603,8 +2673,8 @@ export class SessionManager {
 		const live = chat?.acp ? chat : undefined;
 		if ((!live && !this.ttys?.has(id)) || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
 		if (live) {
-			const runSignal = live.acp!.runSignal;
-			if (!live.running || !runSignal) throw conflict("Tool calls require an active agent turn");
+			const runSignal = live.acp!.turnSignal;
+			if (!live.running || !runSignal || runSignal.aborted) throw conflict("Tool calls require an active agent turn");
 			signal = AbortSignal.any([signal, runSignal]);
 		}
 		signal.throwIfAborted();
@@ -3089,6 +3159,8 @@ export class SessionManager {
 		return out;
 	}
 
+	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId: number }>();
+
 	private onAgentEvent(sessionId: string, live: Live, event: AgentEvent): void {
 		this.forwardToExtensions(sessionId, event);
 		const pub = (type: string, data: unknown, opts: { ephemeral?: boolean; persistData?: unknown } = {}) =>
@@ -3103,7 +3175,7 @@ export class SessionManager {
 				pub(event.type, event);
 				return;
 			case "tool_execution_update":
-				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, partialResult: event.partialResult }, { ephemeral: true });
+				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
@@ -3180,7 +3252,8 @@ export class SessionManager {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}
 				}
-				pub("message_end", { seq, message: stripToolMessageImages(event.message) });
+				const published = pub("message_end", { seq, message: stripToolMessageImages(event.message) });
+				if (live.acp && event.message.role === "assistant" && event.message.stopReason === "toolUse") this.acpToolMessages.set(event.message, { seq, eventId: published.id });
 				this.ext?.notify("message_end", { sessionId, message: event.message, seq }, sessionId);
 				return;
 			}

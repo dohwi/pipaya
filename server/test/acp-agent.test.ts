@@ -95,3 +95,42 @@ test("uncooperative prompt is killed after cancellation grace", async () => {
 	await agent.prompt("ignore cancel"); expect(last().stopReason).toBe("aborted");
 	off(); await agent.prompt("say hello"); expect(last().stopReason).toBe("stop");
 }, 10000);
+
+test("ignores load replay and publishes modes, commands, plans, usage and refreshed effort", async () => {
+	const catalogs: unknown[] = [];
+	const { agent } = setup({ resumeSessionId: "resume", onCatalog: c => catalogs.push(c) });
+	await agent.prompt("which mode");
+	expect(agent.acpState).toMatchObject({ currentMode: "normal", modes: [{ id: "normal" }, { id: "review" }], plan: [] });
+	await agent.prompt("publish CLI state");
+	expect(agent.acpState).toMatchObject({ currentMode: "review", commands: [{ name: "cli-echo", description: "Echo with the CLI", hint: "what to echo" }], plan: [{ content: "Check config", status: "in_progress", priority: "high" }], context: { used: 0, size: 100 } });
+	expect(catalogs.at(-1)).toMatchObject({ efforts: [{ value: "default" }, { value: "low" }, { value: "high" }] });
+	await agent.setMode("normal");
+	expect(agent.acpState?.currentMode).toBe("normal");
+});
+
+test("uses the config option when the CLI offers mode as a category", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_CONFIG_MODE: "1" } } });
+	await agent.prompt("which mode");
+	await agent.setMode("review");
+	expect(agent.acpState?.currentMode).toBe("review");
+	await agent.prompt("which mode");
+	expect(last().content).toEqual([{ type: "text", text: "review" }]);
+});
+
+test("filters explicitly unsupported HTTP MCP servers on new and load", async () => {
+	for (const resumeSessionId of [undefined, "resume"]) {
+		const logs: string[] = [];
+		const { agent, last } = setup({ resumeSessionId, launch: { ...launch, env: { FAKE_ACP_NO_HTTP: "1" } },
+			mcpServers: [{ name: "http-server", type: "http", url: "https://example.test/mcp", headers: [] }, { name: "stdio-server", command: "example", args: [], env: [] }], log: m => logs.push(m) });
+		await agent.prompt("show MCP names");
+		expect(last().content).toEqual([{ type: "text", text: "stdio-server" }]);
+		expect(logs).toEqual(["ACP agent does not support HTTP MCP; skipped http-server"]);
+	}
+});
+
+
+test("keeps commands advertised before session/new returns", async () => {
+	const { agent } = setup({ launch: { ...launch, env: { FAKE_ACP_EARLY_COMMANDS: "1" } } });
+	await agent.prompt("say hello");
+	expect(agent.acpState?.commands).toEqual([{ name: "early", description: "Before open" }]);
+});

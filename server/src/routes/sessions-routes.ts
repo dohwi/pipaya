@@ -11,7 +11,7 @@ import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { SessionStore } from "../store.ts";
-import { stripToolMessageImages } from "../tool-images.ts";
+import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { UnreadTracker } from "../unread.ts";
 
@@ -72,7 +72,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			const limit = req.query.limit ?? 50;
 			const list = store.list({ limit: limit + 1, before: req.query.before, beforeId: req.query.beforeId, closed: req.query.closed });
 			const cursor = list.length > limit ? list[limit - 1] : null;
-			return { sessions: list.slice(0, limit), nextBefore: cursor?.updatedAt ?? null, nextBeforeId: cursor?.id ?? null };
+			return { sessions: list.slice(0, limit).map((record) => sessions.view(record)), nextBefore: cursor?.updatedAt ?? null, nextBeforeId: cursor?.id ?? null };
 		},
 	});
 	app.post("/sessions/delete", {
@@ -178,6 +178,13 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req, reply) => {
 			sessions.delete(req.params.id);
 			return reply.status(204).send();
+		},
+	});
+	app.post("/sessions/:id/acp/mode", {
+		schema: { params: S.IdParams, body: Type.Object({ modeId: Type.String({ minLength: 1 }) }), response: { 200: Type.Object({ ok: Type.Literal(true) }), ...S.errors(400, 401, 404, 409) } },
+		handler: async (req) => {
+			await sessions.setAcpMode(req.params.id, req.body.modeId);
+			return { ok: true as const };
 		},
 	});
 	app.get("/sessions/:id/status", {
@@ -327,7 +334,12 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.get(req.params.id);
 			const { after, limit, tail, before, turn, omitToolImages } = req.query;
 			const rows = store.messages(req.params.id, tail ? { after, tail, before, wholeTurn: turn === true } : { after, limit: limit ?? 1000 });
-			return { messages: omitToolImages ? rows.map((r) => ({ ...r, message: stripToolMessageImages(r.message) })) : rows };
+			return { messages: omitToolImages ? rows.map((r) => {
+				const msg = r.message;
+				// ACP can return in-memory images without a corresponding workspace file.
+				const acp = msg.role === "toolResult" && msg.details && typeof msg.details === "object" && "acp" in msg.details;
+				return { ...r, message: acp ? stripOversizedToolResultImages(msg) : stripToolMessageImages(msg) };
+			}) : rows };
 		},
 	});
 	app.get("/questions", {

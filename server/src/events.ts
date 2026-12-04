@@ -71,6 +71,11 @@ export class EventBus {
 		return event;
 	}
 
+	/** A CLI revised the args of a tool after its assistant message ended. Live clients get tool_execution_update. */
+	replaceMessageEnd(id: number, data: unknown): void {
+		this.db.query("UPDATE events SET data = ? WHERE id = ? AND type = 'message_end'").run(JSON.stringify(data), id);
+	}
+
 	/** Subscribe to live events. Pass `sessionId` to receive only that session's events. */
 	subscribe(fn: Listener, sessionId?: string): () => void {
 		const entry = { fn, sessionId };

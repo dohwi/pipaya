@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { homedir } from "node:os";
 import { badRequest, conflict, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import type { SkillRef } from "../skills.ts";
@@ -8,7 +7,7 @@ import type { AcpMcpServer } from "./agent.ts";
 import { ACP_TTY_HOOK_FLAG, selfCommand, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
 import { LEASE_ENV } from "./bridge-proxy.ts";
 import type { AcpAgentKind, AcpProfiles } from "./profiles.ts";
-import { provisionProfile } from "./provision.ts";
+import { provisionSessionProfile } from "./provision.ts";
 import { AcpTty, type TtyClient, type TtyInfo } from "./tty.ts";
 
 /**
@@ -57,6 +56,7 @@ export interface TtyDeps {
 	effort?: (profileId: string, level: string | undefined) => string | undefined;
 	/** The person submitted a prompt in the CLI (from its hooks): the start of it, for the session's title. */
 	onPrompt?: (sessionId: string, text: string) => void;
+	onExit?: (sessionId: string) => void;
 	log?: (msg: string) => void;
 }
 
@@ -105,6 +105,7 @@ export class AcpTtySessions {
 		)`);
 	}
 
+	isOpen(id: string): boolean { return this.starting.has(id) || this.live.has(id); }
 	has(id: string): boolean { return this.live.has(id); }
 	info(id: string): TtyInfo | undefined { return this.live.get(id)?.tty.info; }
 	isRunning(id: string): boolean { return this.live.get(id)?.status === "running"; }
@@ -172,13 +173,9 @@ export class AcpTtySessions {
 		const configDir = this.deps.profiles.configDir(profile);
 		const bridge = this.deps.bridge?.open(rec.id);
 		try {
-			const home = this.deps.home ?? homedir();
-			const proxy = bridge ? { command: bridge.entry.command, args: bridge.entry.args.slice(0, -1) } : undefined;
-			try {
-				const agy = agent === "agy" && proxy ? { mcp: proxy, agyHook: [...selfCommand("./tty-hook.ts", ACP_TTY_HOOK_FLAG), "agy"].map(shellQuote).join(" ") } : {};
-				const setup = provisionProfile({ agent, configDir, home, skills: this.deps.skills(rec.cwd, rec.id), ...agy });
-				if (agy.agyHook && setup.kept.some((path) => path.endsWith("hooks.json#pipaya-conversation-resume"))) this.deps.log?.(`Antigravity resume hook could not be installed for ${profile.id}; existing hook settings were left unchanged`);
-			} catch (e) { this.deps.log?.(`agent CLI setup of ${profile.id} failed: ${e instanceof Error ? e.message : String(e)}`); }
+			const agyHook = agent === "agy" && bridge ? [...selfCommand("./tty-hook.ts", ACP_TTY_HOOK_FLAG), "agy"].map(shellQuote).join(" ") : undefined;
+			provisionSessionProfile({ agent, profileId: profile.id, configDir, bridge, agyHook,
+				home: this.deps.home, skills: this.deps.skills(rec.cwd, rec.id), log: this.deps.log });
 			let conversation = this.conversation(rec.id, profile.id);
 			if (!conversation && agent === "claude") {
 				conversation = randomUUID();
@@ -261,6 +258,7 @@ export class AcpTtySessions {
 		this.live.delete(id);
 		this.setStatus(id, live, "idle");
 		this.deps.bus.publish(id, "tty_exited", { code }, { ephemeral: true });
+		this.deps.onExit?.(id);
 	}
 
 	async attach(rec: TtySessionRecord, client: TtyClient, size?: { cols: number; rows: number }): Promise<{ info: TtyInfo; snapshot: Uint8Array; detach(): void; write(data: string): void; resize(cols: number, rows: number): void }> {
@@ -304,7 +302,7 @@ export class AcpTtySessions {
 			return;
 		}
 		if (report.event === "UserPromptSubmit" && typeof report.prompt === "string" && report.prompt.trim()) {
-			try { this.deps.onPrompt?.(id, report.prompt.slice(0, 200)); } catch { /* a title is cosmetic */ }
+			try { this.deps.onPrompt?.(id, report.prompt.replaceAll(live.bridge.bearer, "[redacted]").slice(0, 200)); } catch { /* a title is cosmetic */ }
 		}
 		const e = report.event;
 		const c = report.conversation;
