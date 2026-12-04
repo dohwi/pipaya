@@ -1,4 +1,4 @@
-import { isAcpProvider } from "./agent-family";
+import { isAcpProvider, sameAgentFamily } from "./agent-family";
 import type { ModelInfo } from "./types";
 
 /** The launch menu chooses connections; this menu chooses concrete models. Keep full IDs for dispatch/stars. */
@@ -18,4 +18,17 @@ export function chatModelOptions(models: readonly ModelInfo[], providerName: (id
 		const duplicate = [...accounts].some(([id, other]) => id.startsWith(`${model.provider}\0`) && id !== groupId && other === label);
 		return [{ model, name, group: `${provider} · ${duplicate ? `${label} (${profile})` : label}`, groupId }];
 	});
+}
+
+/** A CLI owns the conversation in one login profile. Filter before searching/starring;
+ * drafts without a persisted session and ordinary API chats keep the full picker. */
+export function composerModelScope(models: readonly ModelInfo[], source?: { provider: string; model: string } | null) {
+	const chat = models.filter(m => !m.imageGeneration);
+	const scoped = !!source && isAcpProvider(source.provider);
+	const sameAccount = (m: ModelInfo) => !!source && m.provider === source.provider && sameAgentFamily(source, { provider: m.provider, model: m.id }, models);
+	return {
+		scoped,
+		models: scoped ? chat.filter(sameAccount) : chat,
+		canHandoff: scoped && chat.some(m => m.configured && m.available !== false && !sameAccount(m) && !sameAgentFamily(source, { provider: m.provider, model: m.id }, models)),
+	};
 }

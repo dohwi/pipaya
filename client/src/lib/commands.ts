@@ -1,4 +1,5 @@
-import { isAcpChat } from "./agent-family";
+import { composerModelScope } from "./chat-model-options";
+import { isAcpChat, isAcpProvider } from "./agent-family";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
 import { btw } from "./btw.svelte";
@@ -98,6 +99,7 @@ export async function findChat() {
 }
 
 /** Session targeted by slash commands: the chat peek modal when open, otherwise `activeId`. */
+const commandModels = (id: string | null) => composerModelScope(app.models, id ? app.session(id) : null).models.filter(m => m.configured && m.available !== false && (!isAcpProvider(m.provider) || m.id.includes("/")));
 const focusedId = (): string | null => app.focusedSessionId ?? app.activeId;
 
 /** Parent/child forks as an indented tree, across active and closed sessions. */
@@ -197,7 +199,7 @@ const DEFINITIONS: SlashCommand[] = [
 		args: "[model]",
 		desc: msg("모델 선택"),
 		argumentOptions: () => {
-			const usable = app.models.filter((m) => m.configured && m.available !== false && !m.imageGeneration);
+			const usable = commandModels(focusedId());
 			const cur = app.effectiveModelOf(focusedId());
 			return usable.map((m) => ({
 				value: usable.some((o) => o !== m && o.id === m.id) ? `${m.provider}/${m.id}` : m.id,
@@ -210,7 +212,7 @@ const DEFINITIONS: SlashCommand[] = [
 			const id = focusedId();
 			const q = a.trim().toLowerCase();
 			if (!q) return void app.modelPickerTick++;
-			const usable = app.models.filter((m) => m.configured && m.available !== false && !m.imageGeneration);
+			const usable = commandModels(id);
 			const hit =
 				usable.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
 				usable.filter((m) => m.id.toLowerCase() === q || m.name.toLowerCase() === q)[0];
