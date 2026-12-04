@@ -32,6 +32,8 @@ describe("live model list", () => {
 			models: [model("alpha", { fromUpstream: true }), model("beta", { fromUpstream: true }), model("manual")],
 		});
 		expect(put.status).toBe(200);
+		const endpoint = { provider: "live", model: "beta" };
+		expect((await api("PUT", "/configuration/endpoint-default", endpoint)).body).toEqual({ endpointDefaults: [endpoint] });
 		const state = async () => Object.fromEntries((await api("GET", "/models?provider=live")).body.models.map((m: any) => [m.id, m.available]));
 		const wait = () => new Promise((r) => setTimeout(r, 150));
 
@@ -39,9 +41,16 @@ describe("live model list", () => {
 		await api("GET", "/models?provider=live"); // triggers the background refresh
 		await wait();
 		expect(await state()).toEqual({ alpha: true, beta: false, gamma: true, manual: true });
-		const cfgModels = (await api("GET", "/configuration")).body.providers[0].models;
+		const { endpointDefaults, providers } = (await api("GET", "/configuration")).body;
+		expect(endpointDefaults).toEqual([]);
+		expect((await api("PUT", "/configuration/endpoint-default", endpoint)).status).toBe(400);
+		const cfgModels = providers[0].models;
 		expect(cfgModels.find((m: any) => m.id === "beta").unavailable).toBe(true);
 		expect(cfgModels.find((m: any) => m.id === "gamma").fromUpstream).toBe(true);
+		await app.close();
+		app = await buildApp(cfg, { strictResponses: true });
+		expect((await api("GET", "/configuration")).body.endpointDefaults).toEqual([]);
+		expect((await api("PUT", "/configuration/endpoint-default", { ...endpoint, model: null })).status).toBe(200);
 	});
 
 	test("the refresh endpoint reads the list now, flags models the upstream lacks and reports failures", async () => {

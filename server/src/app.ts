@@ -264,6 +264,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	};
 	registerAcp();
 	configuration.extraIcons = () => acpProfiles.icons();
+	configuration.canLaunchProfile = (provider, profile) => acpProfiles.canLaunch(provider, profile);
 	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
 	const acpSettings = new AcpSessionSettings(db);
 	sessions.attachAcp({
