@@ -1,3 +1,4 @@
+import { isAcpChat } from "./agent-family";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
 import { btw } from "./btw.svelte";
@@ -25,6 +26,8 @@ export interface SlashCommand {
 	desc: string;
 	/** Needs an open conversation. */
 	needsChat?: boolean;
+	/** A composer row that explains why the command cannot run here. */
+	disabledReason?: string;
 	/** Finite argument choices, evaluated against the current model/settings. */
 	argumentOptions?: () => CommandArgument[];
 	argumentEmpty?: string;
@@ -352,6 +355,9 @@ const DEFINITIONS: SlashCommand[] = [
 
 // Stable default order: conversations → settings → execution → history → utilities.
 const DEFAULT_ORDER = ["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "retry", "stop", "cancel", "copy", "btw", "delete"];
+const ACP_UNSUPPORTED = new Set(["compact", "retry", "btw"]);
+export const isUnavailableInAcpChat = (cmd: Pick<SlashCommand, "name">): boolean => ACP_UNSUPPORTED.has(cmd.name);
+
 export const COMMANDS: SlashCommand[] = DEFAULT_ORDER.map((name) => DEFINITIONS.find((c) => c.name === name)!);
 
 /** Run a built-in command by name, as a shortcut would: with its "needs an open chat" rule applied. */
@@ -359,6 +365,9 @@ export function runCommand(name: string, arg = ""): void | Promise<void> {
 	const cmd = COMMANDS.find((c) => c.name === name);
 	if (!cmd) return;
 	if (cmd.needsChat && !focusedId()) return void app.toast(t("열려 있는 대화가 없습니다"), "error");
+	if (isUnavailableInAcpChat(cmd) && isAcpChat(app.session(focusedId()))) {
+		return void app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", focusedId());
+	}
 	return cmd.run(arg);
 }
 

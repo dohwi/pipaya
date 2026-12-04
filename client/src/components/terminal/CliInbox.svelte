@@ -13,6 +13,8 @@
 		copyState = { id: item.id, ok };
 	}
 
+	$effect(() => { void app.loadCliInbox(id); });
+
 	const items = $derived(app.cliInbox[id] ?? []);
 	const first = $derived(items[0]);
 	const fromLabel = (from: string) => (from === "handoff" ? t("이어받은 대화") : from === "peer" ? t("다른 세션") : t("보낸 메시지"));

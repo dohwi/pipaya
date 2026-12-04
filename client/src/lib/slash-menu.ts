@@ -1,4 +1,5 @@
 import { msg } from "./i18n";
+import type { AcpState } from "./types";
 
 /** One row of the recommendation menu above the composer. `group` draws a heading wherever it changes. */
 export interface MenuRow {
@@ -7,6 +8,7 @@ export interface MenuRow {
 	args?: string;
 	desc: string;
 	current?: boolean;
+	disabledReason?: string;
 	/** Optional short status label on the right (e.g. "선택됨" for an already-picked skill). */
 	badge?: string;
 	/** Name drawn in the accent colour (skills and extension commands). */
@@ -23,10 +25,29 @@ export interface MenuRow {
 
 /** A built-in command, a skill (`/skill:name`), a prompt template (`/prompt:name`) or a command found by a server extension (`/prefix:name`). */
 export type SlashEntry =
-	| { command: { name: string; aliases?: readonly string[]; args?: string; desc: string } }
+	| { command: { name: string; aliases?: readonly string[]; args?: string; desc: string; disabledReason?: string } }
 	| { skill: { name: string; description: string } }
+	| { cli: AcpState["commands"][number] }
 	| { template: { name: string; description: string } }
 	| { family: { prefix: string; label: string; name: string; description: string; args?: string } };
+
+/** Server-advertised commands are inserted as text, never executed by the menu. */
+export function matchCliCommands(commands: AcpState["commands"], query: string, reserved: readonly string[]): { cli: AcpState["commands"][number] }[] {
+	const taken = new Set(reserved.map((name) => name.toLowerCase()));
+	const q = query.toLowerCase();
+	return commands.flatMap((cli) => {
+		const name = cli.name.toLowerCase();
+		if (!name || !name.includes(q) || taken.has(name)) return [];
+		taken.add(name);
+		return [{ cli }];
+	});
+}
+
+/** Only whole-message, advertised CLI commands bypass pipaya's normal prompt rewriting. */
+export function isCliCommandMessage(commands: AcpState["commands"], text: string): boolean {
+	const command = /^\/([^\s]+)/.exec(text.trimStart())?.[1];
+	return command !== undefined && commands.some((entry) => entry.name === command);
+}
 
 export const SKILL_PREFIX = "skill:";
 export const PROMPT_PREFIX = "prompt:";
@@ -41,6 +62,7 @@ export const PROMPT_PREFIX = "prompt:";
 export function slashPinKey(entry: SlashEntry): string {
 	if ("skill" in entry) return entry.skill.name;
 	if ("command" in entry) return `/${entry.command.name}`;
+	if ("cli" in entry) return `cli:${entry.cli.name}`;
 	if ("template" in entry) return `${PROMPT_PREFIX}${entry.template.name}`;
 	return `ext:${entry.family.prefix}:${entry.family.name}`;
 }
@@ -94,7 +116,7 @@ const buildFavOrder = (favs: readonly string[]): Map<string, number> => {
 export function orderSlashEntries<E extends SlashEntry>(entries: readonly E[], favs: readonly string[] = [], picked?: ReadonlySet<string>, query = ""): E[] {
 	const favOrder = buildFavOrder(favs);
 	const isPickedSkill = (e: E) => "skill" in e && !!picked?.has(e.skill.name);
-	const isPinnedTop = (e: E) => favOrder.has(slashPinKey(e)) && !isPickedSkill(e);
+	const isPinnedTop = (e: E) => !("cli" in e) && favOrder.has(slashPinKey(e)) && !isPickedSkill(e);
 	const q = query.trim().toLowerCase();
 
 	const pinned = entries
@@ -156,6 +178,7 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 				pinKey,
 			};
 		}
+		if ("cli" in it) return { id: pinKey, text: slash(it.cli.name), args: it.cli.hint, desc: it.cli.description, group: msg("CLI 명령") };
 		if ("family" in it) {
 			const f = it.family;
 			return {
@@ -173,7 +196,8 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 			id: it.command.name,
 			text: slash(it.command.name),
 			args: it.command.args,
-			desc: it.command.desc,
+			desc: it.command.disabledReason ?? it.command.desc,
+			disabledReason: it.command.disabledReason,
 			group: starred ? favGroup : msg("명령"),
 			pinned: starred,
 			pinKey,
@@ -185,7 +209,7 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 	const favIndices: number[] = [];
 	for (let i = 0; i < ordered.length; i++) {
 		const it = ordered[i]!;
-		if (favOrder.has(slashPinKey(it)) && !("skill" in it && selectedSkills?.has(it.skill.name))) favIndices.push(i);
+		if (!("cli" in it) && favOrder.has(slashPinKey(it)) && !("skill" in it && selectedSkills?.has(it.skill.name))) favIndices.push(i);
 	}
 	const inSavedOrder = favIndices.every((rowIdx, pos) => pos === 0 || favOrder.get(rows[favIndices[pos - 1]!]!.pinKey!)! < favOrder.get(rows[rowIdx]!.pinKey!)!);
 	if (favIndices.length >= 2 && inSavedOrder) {

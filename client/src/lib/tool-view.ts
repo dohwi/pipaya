@@ -1,3 +1,14 @@
+/** ACP details are sent for native as well as fallback tools. Invalid or missing locations are ignored. */
+export function acpToolLocations(details: Record<string, unknown> | undefined): { path: string; line?: number }[] {
+	const acp = details?.acp as { locations?: unknown } | undefined;
+	if (!Array.isArray(acp?.locations)) return [];
+	return acp.locations.flatMap((location) => {
+		if (!location || typeof location.path !== "string" || !location.path) return [];
+		const line = location.line;
+		return [{ path: location.path, ...(Number.isSafeInteger(line) && line > 0 ? { line } : {}) }];
+	});
+}
+
 export interface GrepHit {
 	line: number | null;
 	text: string;

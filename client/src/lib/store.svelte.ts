@@ -55,7 +55,7 @@ import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
-import { handoffOrSwitch, isAcpProvider, isAgentLocked, sameAgentFamily } from "./agent-family";
+import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, isCliSession, sameAgentFamily } from "./agent-family";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
@@ -780,6 +780,7 @@ class AppStore {
   }
   /** Opens the scheduled-tasks page with a new-task form for this conversation. */
   openScheduleFor(sessionId: string) {
+    if (!canScheduleSession(this.session(sessionId))) return;
     this.ui.openScheduleFor(sessionId);
   }
   openScheduleNew(serverId?: string | null) {
@@ -945,11 +946,10 @@ class AppStore {
   }
 
   /**
-   * An agent CLI session (an official agent CLI run by the server): it shows the CLI's own terminal instead of a conversation, so
-   * there is no transcript to load and no composer. Messages for it wait in its inbox (`cliInbox`).
+   * An agent CLI in TTY mode has no transcript or composer. Messages for it wait in its inbox (`cliInbox`).
    */
   isCliSession(id: string | null | undefined): boolean {
-    return isAcpProvider(this.session(id)?.provider);
+    return isCliSession(this.session(id));
   }
 
   /** Messages waiting for each CLI session (another session's message, a handoff note): the person pastes them. */
@@ -960,6 +960,7 @@ class AppStore {
     if (!api || !this.isCliSession(id)) return;
     try {
       const r = await api.cliInbox(id);
+      if (this.api !== api || !this.isCliSession(id)) return;
       this.cliInbox = { ...this.cliInbox, [id]: r.items };
     } catch { /* shown again with the next event */ }
   }
@@ -2811,7 +2812,7 @@ class AppStore {
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
     if (isTerminalId(id)) return;
-    if (this.isCliSession(id)) return void this.loadCliInbox(id);
+    if (this.isCliSession(id)) return; // the mounted terminal loads its inbox
     await this.ensureChat(id, force);
   }
 
@@ -2888,7 +2889,7 @@ class AppStore {
       .slice(0, KEEP_CHATS);
     const kept = new Set([...keep, ...spare]);
     for (const id of this.chatUsed.keys()) if (!kept.has(id)) this.chatUsed.delete(id);
-    const stale = Object.keys(this.chats).filter((id) => !kept.has(id));
+    const stale = Object.keys(this.chats).filter((id) => !kept.has(id) || this.isCliSession(id));
     // A cached transcript coming back on screen shows at once; while the event stream stayed online it only needs a
     // lightweight catchUp() (status/context/usage) instead of reloading up to 5000 messages on every tab switch.
     for (const id of ids) {
@@ -3261,6 +3262,7 @@ class AppStore {
   }
 
   async compact(customInstructions?: string, id = this.activeId): Promise<boolean> {
+    if (isAcpChat(this.session(id))) return false;
     const chat = this.chatOf(id);
     const api = this.api;
     if (!chat || !api || this.net !== "online") {
@@ -3305,6 +3307,7 @@ class AppStore {
   }
 
   async retry(id = this.activeId) {
+    if (isAcpChat(this.session(id))) return;
     const link = this.link;
     const chat = this.chatOf(id);
     if (!link || !chat || chat.compacting || chat.running || chat.retrying || this.isSending(chat.id)) return;
@@ -3394,6 +3397,10 @@ class AppStore {
     if (!link || !s) return false;
     const sid = link.id;
     if (Boolean(s.scheduled) === scheduled) return true;
+    if (scheduled && !canScheduleSession(s)) {
+      this.toast(t("CLI 대화는 예약할 수 없습니다"), "info", sid === this.serverId ? id : null);
+      return false;
+    }
     try {
       const updated = await link.api.patchSession(id, { scheduled });
       if (this.links[sid] !== link) return false;
@@ -3931,6 +3938,7 @@ class AppStore {
 
   /** Open the file-checkpoint rewind dialog for user turn `turnSeq`. */
   openRewind(sessionId: string, turnSeq: number, userText: string): void {
+    if (isAcpChat(this.session(sessionId))) return;
     const serverId = this.serverId;
     if (!serverId) return;
     this.ui.rewindDialog = { serverId, sessionId, turnSeq, userText };

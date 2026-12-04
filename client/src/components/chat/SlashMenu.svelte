@@ -3,6 +3,7 @@
 	import { verticalFade } from "../../lib/edge-fade";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
+	import type { MenuRow } from "../../lib/slash-menu";
 	import { ACTIVITY_TONE, type Activity } from "../../lib/activity";
 	let {
 		items,
@@ -16,7 +17,7 @@
 		listId,
 		optionId,
 	}: {
-		items: { id: string; text: string; args?: string; desc: string; current?: boolean; badge?: string; accent?: boolean; group?: string; state?: Activity; pinned?: boolean; pinKey?: string; canMoveUp?: boolean; canMoveDown?: boolean }[];
+		items: (MenuRow & { state?: Activity })[];
 		index: number;
 		label?: string;
 		empty?: string;
@@ -47,7 +48,7 @@
 		<!-- The row is a div so the pick button and the star button are siblings (no button inside a button). -->
 		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
-			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => onpick(i)}>
+			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} title={item.disabledReason ? t(item.disabledReason) : undefined} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
 				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}
@@ -102,6 +103,7 @@
 </div>
 
 <style>
+	.cmd[aria-disabled="true"] { color: var(--text-faint); cursor: default; }
 	.menu {
 		position: absolute;
 		left: 0;
