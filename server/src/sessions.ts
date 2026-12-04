@@ -1551,7 +1551,7 @@ export class SessionManager {
 			return { accepted: requestedMode, deferred: true };
 		}
 		const rawText = input.text;
-		const command = /^\/([^\s]+)/.exec(rawText.trimStart())?.[1];
+		const command = /^\/([^\s]+)/.exec(rawText)?.[1];
 		const cwd = workDirOf(record);
 		const cliCommand = command && !command.startsWith("skill:")
 			&& this.live.get(id)?.acp?.acpState?.commands.some(c => c.name === command)

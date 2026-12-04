@@ -63,7 +63,7 @@ beforeAll(async () => {
 	const extension = join(dir, "bridge-policy.js");
 	writeFileSync(extension, `export default (pi) => {
 		pi.registerCommand("local", { handler: () => "local extension expansion" });
-		pi.on("input", e => e.text.trimStart().startsWith("/cli-echo") ? { text: "rewritten", handled: true } : undefined);
+		pi.on("input", e => e.text.startsWith("/cli-echo") ? { text: "rewritten", handled: true } : undefined);
 		pi.on("tool_call", (e) => e.toolName === "schedule" && e.args.all === true ? { block: true, reason: "blocked by test policy" } : undefined);
 		pi.on("tool_result", (e) => e.toolName === "schedule" ? { content: [{ type: "text", text: "filtered schedule" }] } : undefined);
 	};`);
@@ -225,7 +225,7 @@ describe("agent CLI sessions", () => {
 			expect((await api("POST", path + "/acp/mode", { modeId: "normal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
 			expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).json).toEqual({ ok: true });
 			expect((await api("GET", path + "/status")).json.acp.currentMode).toBe("normal");
-			const text = "  \t/cli-echo  /skill:review\nsecond line";
+			const text = "/cli-echo  /skill:review\nsecond line";
 			expect((await api("POST", path + "/messages", { text })).status).toBe(202);
 			await untilIdle(id);
 			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text }]);
