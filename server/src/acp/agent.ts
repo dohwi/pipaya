@@ -75,7 +75,7 @@ export class AcpAgent {
 	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage }>();
 	private liveState?: AcpState;
 	private modeOption?: string;
-	private openingCommands?: Wire;
+	private openingState?: Map<string, Wire>;
 	get acpState() { return this.ready && this.rpc && !this.rpc.dead ? this.liveState : undefined; }
 	private turnController?: AbortController;
 	get turnSignal() { return this.turnController?.signal; }
@@ -213,8 +213,9 @@ export class AcpAgent {
 	private onUpdate(method: string, params: Wire) {
 		if (method !== "session/update") return;
 		if (!this.ready) {
-			// A new session can advertise its slash commands before returning its session ID. Do not replay load updates.
-			if (this.openingCommands && params.update?.sessionUpdate === "available_commands_update") this.openingCommands = params;
+			// Keep only the newest command/mode updates on open; transcript and plan replay are ignored.
+			const kind = params.update?.sessionUpdate;
+			if (kind === "available_commands_update" || kind === "current_mode_update") this.openingState?.set(kind, params);
 			return;
 		}
 		if (params.sessionId !== this.id) return;
@@ -311,11 +312,12 @@ export class AcpAgent {
 			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
 			if (this.id && init.agentCapabilities?.loadSession) {
+				this.openingState = new Map();
 				try { opened = await rpc.request("session/load", { ...params, sessionId: this.id }); }
 				catch (e) { if (!(e instanceof RpcError)) throw e; }
 			}
 			if (!opened) {
-				this.openingCommands = {};
+				this.openingState = new Map();
 				opened = await rpc.request("session/new", params);
 				if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error("missing ACP session id");
 				this.id = opened.sessionId;
@@ -325,13 +327,13 @@ export class AcpAgent {
 			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options);
 			this.opts.onSessionId?.(this.id!); this.ready = true;
 			this.patchState(this.modesFrom(opened));
-			if (this.openingCommands) this.onUpdate("session/update", this.openingCommands);
+			for (const update of this.openingState?.values() ?? []) this.onUpdate("session/update", update);
 			return rpc;
 		} catch (e) {
 			await rpc.close();
 			if (isAuthError(e)) throw new Error(notLoggedIn(this.opts.kind));
 			throw e;
-		} finally { this.openingCommands = undefined; }
+		} finally { this.openingState = undefined; }
 	}
 	/**
 	 * Asks the CLI for the session's model and reasoning effort by the option ids it gave. Only what changed is sent, and
@@ -364,6 +366,11 @@ export class AcpAgent {
 		this.opts.onCatalog?.(this.options);
 		if (this.modeOption || res.configOptions.some((o: Wire) => o?.category === "mode")) this.patchState(this.modesFrom(res));
 	}
+	private closeTurn(): void {
+		this.accepting = false;
+		this.turnController?.abort();
+		this.turnController = undefined;
+	}
 	private async turn(message: AgentMessage) {
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
 		let reason: StopReason = "error", error: string | undefined;
@@ -382,15 +389,11 @@ export class AcpAgent {
 			this.lastPromptNote = note;
 			this.accepting = true;
 			this.turnController = new AbortController();
-			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt });
+			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			reason = stops[res.stopReason] ?? "error";
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
 		} catch (e) { error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed"; }
-		finally {
-			this.accepting = false;
-			this.turnController?.abort();
-			this.turnController = undefined;
-		}
+		finally { this.closeTurn(); }
 		if (this.controller!.signal.aborted) { reason = "aborted"; error = "aborted"; }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {

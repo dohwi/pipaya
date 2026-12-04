@@ -35,7 +35,9 @@ export function mapTool(id: string, u: Wire) {
 			const [first, ...rest] = diffs;
 			const texts = (d: Wire) => ({ oldText: str(d.oldText) ?? "", newText: str(d.newText) ?? "" });
 			name = first ? "edit" : "write";
-			args = first ? { path: first.path, ...texts(first), ...(rest.length ? { edits: rest.map(texts) } : {}) } : { path: path ?? "" }; break;
+			const multiFile = first && rest.some(d => d.path !== first.path);
+			args = multiFile ? { edits: diffs.map(d => ({ path: d.path, ...texts(d) })) }
+				: first ? { path: first.path, ...texts(first), ...(rest.length ? { edits: rest.map(texts) } : {}) } : { path: path ?? "" }; break;
 		}
 		case "delete": case "move": name = "edit"; args = { path: path ?? "" }; break;
 		case "search": name = "grep"; args = { pattern: str(raw.pattern) ?? str(raw.query) ?? title, ...(path !== undefined ? { path } : {}) }; break;
