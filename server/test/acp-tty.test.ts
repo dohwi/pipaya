@@ -458,6 +458,22 @@ describe("agent CLIs as subagents", () => {
 		expect(r.content[0].text).toContain("verified fixture");
 		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
 	});
+	test("abort releases the delegate even if a child keeps stdout open after its CLI exits", async () => {
+		if (process.platform === "win32") return;
+		const id = (await api("POST", "/sessions", {cwd:ws, provider:"echo", model:ECHO_MODEL.id})).json.id as string;
+		const marker = join(dir,"acp-profiles","claude1","orphan.pid");
+		await api("POST",`/sessions/${id}/messages`,{text: `!delegate ${JSON.stringify({role:"cli", task:"orphan-test"})}`});
+		await until(() => existsSync(marker), "child was started");
+		try {
+			await api("POST", `/sessions/${id}/abort`);
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "cancelled delegate");
+		} finally { try { process.kill(Number(readFileSync(marker,"utf8")), "SIGKILL"); } catch {} }
+	});
+	test("a signed-out CLI profile cannot run a worker", async () => {
+		const path = join(dir,"acp-profiles","claude1",".fake-login"); rmSync(path,{force:true});
+		try { expect((await delegate("inspect sample.txt")).content[0].text).toContain("not signed in"); }
+		finally { writeFileSync(path,"ok"); }
+	});
 	test("a forbidden CLI proposal is not dispatched", async () => {
 		const r = await delegate("forbidden-proposal");
 		expect(r.isError).toBe(true);

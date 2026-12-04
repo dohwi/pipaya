@@ -9,6 +9,12 @@ if (process.argv.includes("--print")) {
 	if (!["--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence"].every(k => args.includes(k)) || args[args.indexOf("--tools") + 1] !== "" || args[args.indexOf("--max-turns")+1] !== "1" || process.env.PIPAYA_ACP_BRIDGE_LEASE) process.exit(1);
 	const { transcript } = JSON.parse(await Bun.stdin.text());
 	const text = JSON.stringify(transcript);
+	if (text.includes("orphan-test")) {
+		const { writeFileSync } = await import("node:fs");
+		const orphan = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"], {stdout:"inherit", stderr:"ignore", stdin:"ignore"});
+		writeFileSync(`${process.env.CLAUDE_CONFIG_DIR}/orphan.pid`, String(orphan.pid));
+		process.exit(0);
+	}
 	const reply = text.includes("forbidden-proposal") ? { tool: "bash", arguments: {} } : !text.includes('"role":"toolResult"') ? { tool: "read", arguments: { path: "sample.txt" } } : { answer: text.includes("worker-test-sentinel") ? "verified fixture" : "fixture missing" };
 	console.log(JSON.stringify({ result: JSON.stringify(reply), usage: { input_tokens: 8, output_tokens: 4 } }));
 	process.exit(0);
