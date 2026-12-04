@@ -66,7 +66,14 @@ export function markMarkup({ size, tone, dark }: MarkOptions): string {
 			`<img alt="pipaya" src="${BRAND_ASSETS}/mark.png" draggable="false">`;
 	}
 	const c = BRAND[dark ? "dark" : "light"];
-	const one = tone === "current" ? "currentColor" : tone === "solid" ? c.ink : c.watermark;
+	if (tone === "watermark") {
+		// The colour mark fades in over the watermark on the empty screens, so the watermark is the very same artwork's
+		// silhouette (its alpha as a mask), not the hand-fitted SVG below, whose outline differs by a few pixels.
+		const mask = `url("${BRAND_ASSETS}/mark.png") center/contain no-repeat`;
+		return `<style>${hostRule("block", size, size)}div{width:100%;height:100%;background:${c.watermark};` +
+			`-webkit-mask:${mask};mask:${mask}}</style><div role="img" aria-label="pipaya"></div>`;
+	}
+	const one = tone === "current" ? "currentColor" : c.ink;
 	const fronds = FRONDS.map(([a, k]) => `<path d="${LEAF}" transform="translate(64 62) rotate(${a}) scale(${LEAF_K} ${Math.round(LEAF_K * k * 1000) / 1000})"/>`).join("");
 	const fruits = FRUITS.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${R}" fill="${one}"/>`).join("");
 	return `<style>${hostRule("block", size, size, tone === "current" ? "color:inherit!important;" : "")}</style>` +
