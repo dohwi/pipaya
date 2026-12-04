@@ -29,6 +29,7 @@
 		MAX_TASKS,
 		MAX_TITLE,
 		cadence,
+		canAddSchedule,
 		everyMs,
 		everyProblem,
 		isUsedUp,
@@ -482,8 +483,8 @@
 		</ListGroup>
 		{#if full}
 			<p class="hint">{t("예약 작업은 {n}개까지 만들 수 있습니다.", { n: MAX_TASKS })}</p>
-		{:else if !dedicatedSupported && sessions.length === 0}
-			<p class="hint">{t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
+		{:else if !canAddSchedule(dedicatedSupported, eligible.length)}
+			<p class="hint">{sessions.length ? t("CLI 대화는 예약할 수 없습니다") : t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
 		{:else}
 			<Button variant="dashed" onclick={() => add()}><Icon name="plus" /> {t("예약 추가")}</Button>
 		{/if}
