@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { AcpBridge, acpBridgeBaseUrl, isAcpBridgePeer } from "../src/acp/bridge.ts";
 import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 import { redactSecrets } from "../src/acp/rpc.ts";
-import { uniqueLabels } from "../src/acp/runtime.ts";
+import { askPermission, uniqueLabels } from "../src/acp/runtime.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { CONTINUATION_PROMPT } from "../src/goals.ts";
@@ -902,6 +902,22 @@ describe("helpers", () => {
 	test("permission options with the same name stay distinct", () => {
 		expect(uniqueLabels(["A", "A", "A (2)", "B"])).toEqual(["A", "A (2)", "A (2) (2)", "B"]);
 		expect(new Set(uniqueLabels(["A", "A", "A (2)"])).size).toBe(3);
+	});
+
+	test("an answer that turns off every later approval is never the recommended one and says so", async () => {
+		let asked: any;
+		const questions = { ask: async (req: unknown) => { asked = req; return { status: "answered", answer: "Yes, manually approve edits" }; } } as any;
+		const picked = await askPermission(questions, "s1", { toolCallId: "p", title: "Ready to code?", options: [
+			{ optionId: "exit-plan-bypass", kind: "allow_always", name: "Yes, and bypass permissions" },
+			{ optionId: "exit-plan-default", kind: "allow_once", name: "Yes, manually approve edits" },
+			{ optionId: "no", kind: "reject_once", name: "No, keep planning" },
+		] }, new AbortController().signal);
+		expect(picked).toBe("exit-plan-default");
+		expect(asked.recommended).toBe("Yes, manually approve edits");
+		expect(asked.descriptions).toEqual(["Turns off every later approval for this session", "", ""]);
+		await askPermission(questions, "s1", { toolCallId: "a", title: "Run?", options: [{ optionId: "y", kind: "allow_once", name: "Allow" }] }, new AbortController().signal);
+		expect(asked.descriptions).toBeUndefined();
+		expect(asked.recommended).toBe("Allow");
 	});
 });
 

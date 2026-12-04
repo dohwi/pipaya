@@ -25,6 +25,8 @@ export interface AcpRuntimeDeps {
 
 /** "Allow once" is what a person picks by default when they just want the work to go on. */
 const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
+/** An answer that also drops every later approval (Claude's plan exit "Yes, and bypass permissions"): never the recommended one, and labelled. */
+const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-_ ]?access|dangerously/i.test(`${o.optionId} ${o.name}`);
 
 /**
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
@@ -74,13 +76,15 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 export async function askPermission(questions: QuestionManager, sessionId: string, req: AcpPermissionRequest, signal: AbortSignal): Promise<string | null> {
 	if (!req.options.length) return null;
 	const labels = uniqueLabels(req.options.map((o) => o.name || o.kind || o.optionId));
-	const recommended = req.options.findIndex((o) => RECOMMENDED_KINDS.includes(o.kind));
+	const recommended = req.options.findIndex((o) => RECOMMENDED_KINDS.includes(o.kind) && !dropsApprovals(o));
+	const warn = req.options.map((o) => dropsApprovals(o) ? "Turns off every later approval for this session" : "");
 	const outcome = await questions.ask({
 		sessionId,
 		toolCallId: `acp-permission-${req.toolCallId}`,
 		question: req.title ? `Allow: ${req.title}?` : "Allow this action?",
 		options: labels,
 		...(recommended >= 0 ? { recommended: labels[recommended] } : {}),
+		...(warn.some(Boolean) ? { descriptions: warn } : {}),
 		allowFreeText: false,
 	}, signal);
 	if (outcome.status !== "answered") return null;

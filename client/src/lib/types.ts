@@ -504,7 +504,7 @@ export interface CompactionResult {
 }
 
 export interface AcpState {
-	modes: { id: string; name: string; description?: string }[];
+	modes: { id: string; name: string; description?: string; elevated?: boolean }[];
 	currentMode: string | null;
 	commands: { name: string; description: string; hint?: string }[];
 	plan: { content: string; status: "pending" | "in_progress" | "completed"; priority?: string }[];

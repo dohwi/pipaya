@@ -118,6 +118,37 @@ test("uses the config option when the CLI offers mode as a category", async () =
 	expect(last().content).toEqual([{ type: "text", text: "review" }]);
 });
 
+test("offers Codex's separate plan switch in the same mode list and flags modes that drop approvals", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_CONFIG_MODE: "1", FAKE_ACP_COLLAB: "1" } } });
+	await agent.prompt("which collaboration");
+	expect(agent.acpState?.modes.map(m => m.id)).toEqual(["normal", "review", "agent-full-access", "pipaya-collab:plan"]);
+	expect(agent.acpState?.modes.find(m => m.id === "agent-full-access")?.elevated).toBe(true);
+	expect(agent.acpState?.modes.find(m => m.id === "normal")?.elevated).toBeUndefined();
+	expect(agent.acpState?.modes.at(-1)).toEqual({ id: "pipaya-collab:plan", name: "Plan", description: "Plan before making changes" });
+	await agent.setMode("pipaya-collab:plan");
+	expect(agent.acpState?.currentMode).toBe("pipaya-collab:plan");
+	await agent.prompt("which collaboration");
+	expect(last().content).toEqual([{ type: "text", text: "normal/plan" }]);
+	// picking the permission mode it already had leaves plan only
+	await agent.setMode("normal");
+	expect(agent.acpState?.currentMode).toBe("normal");
+	await agent.prompt("which collaboration");
+	expect(last().content).toEqual([{ type: "text", text: "normal/default" }]);
+	// from plan to another permission mode: both change
+	await agent.setMode("pipaya-collab:plan");
+	await agent.setMode("review");
+	await agent.prompt("which collaboration");
+	expect(last().content).toEqual([{ type: "text", text: "review/default" }]);
+	expect(agent.acpState?.currentMode).toBe("review");
+	await expect(agent.setMode("pipaya-collab:bogus")).rejects.toThrow("unknown ACP mode");
+});
+
+test("a CLI without a plan switch gets no prefixed modes", async () => {
+	const { agent } = setup({ launch: { ...launch, env: { FAKE_ACP_CONFIG_MODE: "1" } } });
+	await agent.prompt("say hello");
+	expect(agent.acpState?.modes.some(m => m.id.startsWith("pipaya-collab:"))).toBe(false);
+});
+
 test("filters explicitly unsupported HTTP MCP servers on new and load", async () => {
 	for (const resumeSessionId of [undefined, "resume"]) {
 		const logs: string[] = [];
