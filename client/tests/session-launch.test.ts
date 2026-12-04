@@ -70,8 +70,8 @@ describe("account-named models", () => {
 			model(cli.provider, "agy-2", { api: "acp", name: "agy-2" }), model(cli.provider, "agy-2/fast", { api: "acp", name: "agy-2 · Fast" }), model(cli.provider, "gone", { api: "acp" })];
 		const out = accountNamedModels(list, [{ ...account("agy-1", "agy-1"), label: "me@x.test" }, { ...account("agy-2", "agy-2"), label: "me@x.test" }]);
 		expect(out.map((m) => [m.id, m.name, m.account])).toEqual([
-			["x", "x", undefined], ["agy-1", "me@x.test", "Antigravity - me@x.test"], ["agy-1/fast", "me@x.test · Fast", "Antigravity - me@x.test"],
-			["agy-2", "me@x.test (2)", "Antigravity - me@x.test (2)"], ["agy-2/fast", "me@x.test (2) · Fast", "Antigravity - me@x.test (2)"], ["gone", "gone", undefined],
+			["x", "x", undefined], ["agy-1", "me@x.test", "Antigravity - me@x.test"], ["agy-1/fast", "Fast", "Antigravity - me@x.test"],
+			["agy-2", "me@x.test (2)", "Antigravity - me@x.test (2)"], ["agy-2/fast", "Fast", "Antigravity - me@x.test (2)"], ["gone", "gone", undefined],
 		]);
 		expect(accountNamedModels(list, [])).toBe(list);
 	});
