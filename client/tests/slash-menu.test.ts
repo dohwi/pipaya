@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fileRows, folderRows, isCliCommandMessage, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, slashPinKey, slashRows, slashScopeOf, starredFirst } from "../src/lib/slash-menu";
+import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, slashPinKey, slashRows, slashScopeOf, starredFirst } from "../src/lib/slash-menu";
 
 describe("pinned slash entries", () => {
 	const sk = (name: string) => ({ skill: { name, description: name } });
@@ -341,7 +341,11 @@ test("CLI commands have their own unpinned group and defer to built-ins and alia
 	]);
 	expect(rows[0]?.id).toBe("model");
 	expect(matchCliCommands(commands, "review_", [])).toEqual([{ cli: commands[2]! }]);
-	expect(isCliCommandMessage(commands, " /review_changes main\nwith notes")).toBe(true);
+	expect(isCliCommandMessage(commands, "/review_changes main\nwith notes")).toBe(true);
+	expect(isCliCommandMessage(commands, " /review_changes main\nwith notes")).toBe(false);
 	expect(isCliCommandMessage(commands, "/review_changes_extra")).toBe(false);
 	expect(isCliCommandMessage(commands, "run /review_changes")).toBe(false);
+	expect(preserveCliIndentation(commands, " \n/review_changes main")).toBe(true);
+	expect(preserveCliIndentation(commands, "/review_changes main")).toBe(false);
+	expect(preserveCliIndentation(commands, " /unadvertised")).toBe(false);
 });

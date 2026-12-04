@@ -17,7 +17,7 @@
 	import { Ime } from "../../lib/composer/ime";
 	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
-	import { fileRows, folderRows, isCliCommandMessage, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
+	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
 	import { baseName, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
@@ -381,7 +381,7 @@
 			...skillMatches.map((skill) => ({ skill })),
 			...templateMatches.map((template) => ({ template })),
 			...familyMatches.map((family) => ({ family })),
-			...(acp && slashToken?.atStart ? matchCliCommands(acp.commands, slashToken.query, commandNames) : []),
+			...(acp && slashToken?.start === 0 ? matchCliCommands(acp.commands, slashToken.query, commandNames) : []),
 		];
 		return orderSlashEntries(entries, app.favSkills, inlineSkills, slashQuery ?? "").map((e) => ("command" in e ? e.command : e) as SlashItem);
 	});
@@ -694,7 +694,8 @@
 		return {
 			key: pane.id,
 			sentText: raw,
-			verbatim: cliCommand,
+			// Do not turn indented plain text into a CLI command through ordinary send trimming.
+			verbatim: cliCommand || (!!acp && !replyCopy && preserveCliIndentation(acp.commands, filtered.text)),
 			body: (replyCopy ? makeQuote(replyCopy.text, replyCopy.who) : "") + filtered.text,
 			reply: replyCopy,
 			replyBody: replyCopy ? filtered.text : undefined,
