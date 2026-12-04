@@ -335,13 +335,15 @@ export class AcpProfiles {
 		return null;
 	}
 
+	private statusKey(agent: AcpAgentKind, dir: string): string { return `${agent}:${dir}`; }
+
 	/** Forget a profile's cached status (after a login, or when a session reports it is not logged in). */
 	forgetStatus(id: string): void {
 		const p = this.get(id);
 		if (!p) return;
-		const dir = this.configDir(p);
-		this.status.delete(dir);
-		this.checking.delete(dir);
+		const key = this.statusKey(p.agent, this.configDir(p));
+		this.status.delete(key);
+		this.checking.delete(key);
 		this.syncLabels();
 	}
 
@@ -378,9 +380,10 @@ export class AcpProfiles {
 
 	private loggedIn(p: AcpProfile): Promise<boolean | null> {
 		const dir = this.configDir(p);
-		const hit = this.status.get(dir);
+		const key = this.statusKey(p.agent, dir);
+		const hit = this.status.get(key);
 		if (hit && Date.now() - hit.at < 60_000) return Promise.resolve(hit.loggedIn);
-		const running = this.checking.get(dir);
+		const running = this.checking.get(key);
 		if (running) return running;
 		const check = (async (): Promise<boolean | null> => {
 			if (!existsSync(dir)) return false;
@@ -398,10 +401,10 @@ export class AcpProfiles {
 			}
 		})().then((loggedIn) => {
 			// A login may have completed since this status command started.
-			if (this.checking.get(dir) === check) this.status.set(dir, { at: Date.now(), loggedIn });
+			if (this.checking.get(key) === check) this.status.set(key, { at: Date.now(), loggedIn });
 			return loggedIn;
-		}).finally(() => { if (this.checking.get(dir) === check) this.checking.delete(dir); });
-		this.checking.set(dir, check);
+		}).finally(() => { if (this.checking.get(key) === check) this.checking.delete(key); });
+		this.checking.set(key, check);
 		return check;
 	}
 
@@ -409,7 +412,7 @@ export class AcpProfiles {
 		const spec = AGENT_SPECS[p.agent];
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
-		const cached = this.status.get(dir);
+		const cached = this.status.get(this.statusKey(p.agent, dir));
 		const installError = this.tools.error(p.agent);
 		const account = showAccount ? this.account(p) : null;
 		// The server's success marker gates display only; neither it nor the CLI account hint authenticates a user.
@@ -474,7 +477,7 @@ export class AcpProfiles {
 		const p = this.get(id);
 		if (!p?.enabled || acpProviderId(p.agent) !== provider) return false;
 		const dir = this.configDir(p);
-		return Boolean(this.resolve(p.agent, dir)) && this.status.get(dir)?.loggedIn !== false;
+		return Boolean(this.resolve(p.agent, dir)) && this.status.get(this.statusKey(p.agent, dir))?.loggedIn !== false;
 	}
 
 	/** The profile and the CLI model value behind a model id `<profile>` or `<profile>/<value>`. */

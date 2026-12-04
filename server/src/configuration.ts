@@ -633,11 +633,17 @@ export class Configuration {
 		await this.ensureCustomPin(id, previousOrigin);
 		// Changing a provider's origin (or shadowing a built-in provider with a different origin) must never forward the old API key to the new host.
 		await this.credentials.deleteIf(id, (c) => c?.type === "oauth" || (previousOrigin !== url.origin && c?.type === "api_key" && (c as { origin?: string }).origin !== url.origin));
+		const previous = this.get(id);
+		const missing = this.missing.get(id);
 		this.db.query("INSERT INTO custom_providers (id, data) VALUES ($id, $data) ON CONFLICT(id) DO UPDATE SET data = $data")
 			.run({ id, data: JSON.stringify(p) });
 		this.registry.models.setProvider(runtime);
+		this.publishedRefresh.set(id, ++this.nextRefresh);
 		this.pruneIcons();
-		if (previousOrigin !== url.origin) this.setMissing(id, new Set());
+		if (missing) {
+			const sameListing = previous?.baseUrl === p.baseUrl && previous.api === p.api;
+			this.setMissing(id, new Set(sameListing ? p.models.filter((m) => m.fromUpstream && missing.has(m.id)).map((m) => m.id) : []));
+		}
 		this.checkedAt.delete(id);
 		return this.describe(p);
 	}
@@ -658,6 +664,8 @@ export class Configuration {
 	/** Models last known to be missing upstream. Preserve that knowledge until a successful refresh. */
 	private missing = new Map<string, Set<string>>();
 	private checkedAt = new Map<string, number>();
+	private publishedRefresh = new Map<string, number>();
+	private nextRefresh = 0;
 	private refreshing: Promise<void> | null = null;
 	/** Called after a background refresh changed a connection's models, so clients reload. */
 	onModelsChanged?: (providerId: string) => void;
@@ -700,6 +708,7 @@ export class Configuration {
 			return false;
 		}
 		this.checkedAt.set(id, Date.now());
+		const revision = ++this.nextRefresh;
 		const c = (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
 		const apiKey = this.credentialMatchesOrigin(c, httpOriginOf(p.baseUrl)) ? c.key : undefined;
 		if (p.authRequired && !apiKey) {
@@ -711,9 +720,10 @@ export class Configuration {
 			if (strict) throw e;
 			return false;
 		}
-		if (!this.open) return false;
-		const current = this.get(id); // the connection may have been edited while waiting
-		if (!current || current.baseUrl !== p.baseUrl || current.api !== p.api) return false;
+		if (!this.open || revision < (this.publishedRefresh.get(id) ?? 0)) return false;
+		const current = this.get(id);
+		if (!current) return false;
+		this.publishedRefresh.set(id, revision);
 		const ids = new Set(listed.map((m) => m.id));
 		const have = new Set(current.models.map((m) => m.id));
 		const gone = new Set(current.models.filter((m) => m.fromUpstream && !ids.has(m.id)).map((m) => m.id));
@@ -763,6 +773,7 @@ export class Configuration {
 		this.pruneIcons();
 		this.setMissing(id, new Set());
 		this.checkedAt.delete(id);
+		this.publishedRefresh.delete(id);
 		this.registry.models.deleteProvider(id);
 		const builtin = builtinProvider(id); // a custom endpoint may have shadowed a built-in provider: bring it back
 		if (builtin) this.registry.models.setProvider(builtin);
