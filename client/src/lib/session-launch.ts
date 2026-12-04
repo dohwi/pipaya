@@ -55,7 +55,7 @@ export const accountName = (p: Pick<LaunchProfile, "id" | "label" | "publicLabel
 
 /**
  * The catalog with agent CLI accounts named by their account: the account's own model is "<account>", each other
- * model "<account> · <model>", and `account` holds the picker's group ("<CLI> - me@x.com"). Two accounts with
+ * model just "<model>" (the account shows in its group, never in front of the name), and `account` holds the picker's group ("<CLI> - me@x.com"). Two accounts with
  * one name get " (2)", " (3)" in list order. Model ids stay as they are (they route the session).
  */
 export function accountNamedModels(models: ModelInfo[], profiles: readonly LaunchProfile[]): ModelInfo[] {
@@ -81,7 +81,7 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 		if (cut < 0) return { ...m, name, account };
 		const prefix = `${old.get(`${m.provider}\0${id}`)} · `;
 		const own = (m.name.startsWith(prefix) ? m.name.slice(prefix.length) : m.name) || m.id.slice(cut + 1);
-		return { ...m, name: `${name} · ${own}`, account };
+		return { ...m, name: own, account };
 	});
 }
 
