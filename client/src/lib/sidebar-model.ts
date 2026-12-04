@@ -1,4 +1,5 @@
 import { nameSegs, tilde } from "./format";
+import { launchKey, type LaunchChoice, type LaunchRef } from "./session-launch";
 import { projectKey, type SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
@@ -89,6 +90,8 @@ export interface MenuEntry {
 	title: string;
 	/** Degrees to turn the icon (see RowMenuItem) */
 	tilt?: number;
+	key?: string;
+	group?: { id: string; label: string };
 	run: () => void;
 }
 
@@ -185,10 +188,12 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 export interface NewActions {
 	chat(): void;
 	terminal(): void;
+	launch?: { choices: readonly LaunchChoice[]; pick(ref: LaunchRef): void };
 }
 
 /** The "+" menu: a new conversation, and a new terminal named for the server's OS when it says what it runs. */
 export function newMenuEntries(os: string | undefined, act: NewActions): MenuEntry[] {
+	const launch = act.launch;
 	return [
 		{ icon: "chat", label: t("새 대화"), title: "", run: act.chat },
 		{
@@ -197,6 +202,12 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			title: t("서버의 셸을 이 폴더에서 엽니다 (Windows는 PowerShell)"),
 			run: act.terminal,
 		},
+		...(launch?.choices.map((c): MenuEntry => ({
+			key: launchKey(c.ref), group: c.group,
+			icon: c.cli ? "terminal" : "chat", label: c.label,
+			title: `${c.group.label} · ${c.label}`,
+			run: () => launch.pick(c.ref),
+		})) ?? []),
 	];
 }
 
