@@ -42,14 +42,26 @@ describe("launch choices", () => {
 		expect(launchChoices(models, providers, [older]).at(-1)?.label).toBe("agy-1");
 	});
 
-	test("duplicate display names are distinct menu actions", () => {
-		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, [...profiles, account("agy-2", "Personal profile")]);
-		const picks: string[] = [];
-		const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.model) } });
-		const accounts = entries.filter((item) => item.label === "Personal profile");
-		expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
-		accounts.forEach((item) => item.run());
-		expect(picks).toEqual(["agy-1", "agy-2"]);
+	test("duplicate public labels or owner aliases remain distinct menu actions", () => {
+		for (const alias of [undefined, "agy-personal"]) {
+			const pairedProfiles = [account("agy-1", "Personal profile", { accountAlias: alias }), account("agy-2", "Personal profile", { accountAlias: alias })];
+			const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles);
+			const picks: string[] = [];
+			const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.model) } });
+			const accounts = entries.filter((item) => item.group?.id === cli.provider);
+			expect(accounts.map((item) => item.label)).toEqual([`agy-1 · ${alias ?? "Personal profile"}`, `agy-2 · ${alias ?? "Personal profile"}`]);
+			expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
+			accounts.forEach((item) => item.run());
+			expect(picks).toEqual(["agy-1", "agy-2"]);
+		}
+	});
+
+	test("a custom label matching a decorated label does not reintroduce ambiguity", () => {
+		const accounts = [account("agy-1", "Personal"), account("agy-2", "Personal"), account("agy-3", "agy-1 · Personal")];
+		const listed = [...models, ...["agy-2", "agy-3"].map((id) => model(cli.provider, id, { api: "acp" }))];
+		expect(launchChoices(listed, providers, accounts).filter((x) => x.cli).map((x) => x.label)).toEqual([
+			"agy-1 · Personal", "agy-2 · Personal", "agy-3 · agy-1 · Personal",
+		]);
 	});
 });
 
