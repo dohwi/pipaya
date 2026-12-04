@@ -555,6 +555,7 @@ export interface ModelInfo {
 	configured: boolean;
 	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
 	agentFamily?: string;
+	cliDelegate?: boolean;
 	/** false = the connection's own model list no longer has it. */
 	available: boolean;
 }

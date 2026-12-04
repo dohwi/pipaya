@@ -3,6 +3,7 @@ import { builtinModels, builtinProviders } from "@earendil-works/pi-ai/providers
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 import type { ServiceTier } from "./openrouter-catalog.ts";
+import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
 
@@ -164,6 +165,7 @@ export interface ModelInfo {
 	available: boolean;
 	/** Which agent keeps a chat's memory with this model ("pi" for every API model, "acp:…" per agent CLI profile) */
 	agentFamily: string;
+	cliDelegate?: boolean;
 }
 
 export async function describeModels(reg: ModelRegistry, provider?: string, unavailable: (provider: string, id: string) => boolean = () => false, icons: ReadonlyMap<string, string> = new Map()): Promise<ModelInfo[]> {
@@ -189,5 +191,6 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		configured: available.has(`${m.provider}/${m.id}`),
 		available: !unavailable(m.provider, m.id),
 		agentFamily: agentFamily(m.provider, m.id),
+		...(m.provider === "acp-claude" && cliDelegateEnabled() ? { cliDelegate: true } : {}),
 	}));
 }
