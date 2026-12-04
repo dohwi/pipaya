@@ -290,6 +290,37 @@ describe("messages for a CLI session wait in its inbox", () => {
 	});
 });
 
+test("settings update publishes runtime changes only for the affected CLI sessions", async () => {
+	const make = async (provider: string, model: string) => {
+		const res = await api("POST", "/sessions", { cwd: ws, provider, model });
+		expect(res.status).toBe(201);
+		return res.json.id as string;
+	};
+	const ids = [await make("acp-claude", "claude1"), await make("acp-codex", "codex1")];
+	const seen: { id: string; runtime?: string }[] = [];
+	const off = app.bus.subscribe(e => {
+		if (e.type === "session_updated") {
+			const { id, runtime } = e.data as { id: string; runtime?: string };
+			seen.push({ id, runtime });
+		}
+	});
+	try {
+		for (const [mode, runtime] of [["chat", "acp"], ["terminal", "acp-tty"]] as const) {
+			seen.length = 0;
+			expect((await api("PUT", "/acp/settings", { sessionMode: mode })).status).toBe(200);
+			expect(seen).toEqual(expect.arrayContaining(ids.map(id => ({ id, runtime }))));
+			expect(seen.every(row => row.runtime === runtime)).toBe(true);
+			seen.length = 0;
+			await api("PUT", "/acp/settings", { sessionMode: mode });
+			expect(seen).toEqual([]);
+		}
+	} finally {
+		off();
+		for (const id of ids) await api("DELETE", `/sessions/${id}`);
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+	}
+});
+
 test("mode setting is live; open terminals stay terminals until exit, and chat provisions the profile", async () => {
 	const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" });
 	const id = created.json.id as string, path = `/sessions/${id}`;
@@ -303,6 +334,7 @@ test("mode setting is live; open terminals stay terminals until exit, and chat p
 		expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).status).toBe(400);
 		expect((await api("PUT", "/acp/settings", { sessionMode: "chat" })).json.sessionMode).toBe("chat");
 		expect((await api("GET", path)).json.runtime).toBe("acp-tty");
+		expect(views).toEqual([]);
 		expect((await api("POST", path + "/messages", { text: "inbox only" })).json.deferred).toBe(true);
 		v.sock.send(JSON.stringify({ type: "input", data: "exit\r" }));
 		await until(() => v.closed, "TUI exit", 2000);
