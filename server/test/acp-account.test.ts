@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agyAccount, claudeAccount, claudePlan, codexAccount, jwtClaims, readAccount, sameAccount } from "../src/acp/account.ts";
-import { agentEnv, AGENT_SPECS, defaultLabel, followsAccount } from "../src/acp/profiles.ts";
+import { accountDisplayAlias, agyAccount, claudeAccount, claudePlan, codexAccount, jwtClaims, readAccount, sameAccount } from "../src/acp/account.ts";
+import { agentEnv, AGENT_SPECS, AcpProfiles, defaultLabel, followsAccount } from "../src/acp/profiles.ts";
 
 const root = mkdtempSync(join(tmpdir(), "pipaya-acp-account-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -19,6 +20,53 @@ const folder = (files: Record<string, unknown>) => {
 /** An unsigned JWT with these claims (the reader never checks a signature). */
 const jwt = (claims: object) => `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
 const SECRET = "sk-secret-token-value";
+
+describe("display-only account aliases", () => {
+	test("uses a sanitized ASCII local part, not the domain or plus-address tag", () => {
+		expect(accountDisplayAlias("agy", "DohwiHappy+private@example.test")).toBe("agy-dohwihappy");
+		expect(accountDisplayAlias("codex", "..EXAMPLE__User-@example.test")).toBe("codex-example-user");
+		expect(accountDisplayAlias("agy", "DohwiHappy@other.test")).toBe("agy-dohwihappy");
+	});
+	test("omits ambiguous, missing or oversized aliases instead of inventing one", () => {
+		for (const hint of ["", "not an email", "..@example.test", "테스트@example.test", "a\u202eb@example.test", `${"a".repeat(49)}@example.test`]) {
+			expect(accountDisplayAlias("agy", hint)).toBeUndefined();
+		}
+	});
+});
+
+test("an in-flight negative check cannot cache stale status after login succeeds", async () => {
+	const dir = folder({});
+	const bin = join(dir, "bin");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "claude-agent-acp"), `#!/bin/sh
+if test -f signed-in; then exit 0; fi
+touch checking
+while ! test -f release-check; do sleep 0.01; done
+exit 1
+`, { mode: 0o755 });
+	const db = new Database(":memory:", { strict: true });
+	db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (provider TEXT, model TEXT);");
+	const profiles = new AcpProfiles(db, dir, [bin]);
+	const [profile] = profiles.set([{ id: "race", label: "Race", agent: "claude", enabled: true }]);
+	const configDir = profiles.configDir(profile!);
+	mkdirSync(configDir, { recursive: true });
+	const before = profiles.refreshStatus();
+	try {
+		for (let i = 0; i < 100 && !existsSync(join(configDir, "checking")); i++) await Bun.sleep(10);
+		expect(existsSync(join(configDir, "checking"))).toBe(true);
+		writeFileSync(join(configDir, "signed-in"), "");
+		profiles.forgetStatus("race");
+		writeFileSync(join(configDir, "release-check"), "");
+		await before;
+		await profiles.refreshStatus();
+		expect(profiles.view(profile!).setup.loggedIn).toBe(true);
+	} finally {
+		writeFileSync(join(configDir, "release-check"), "");
+		await before;
+		await profiles.close();
+		db.close();
+	}
+});
 
 describe("Claude Code account", () => {
 	test("email, organisation and plan come from .claude.json and .credentials.json; no token is returned", () => {

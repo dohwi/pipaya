@@ -209,6 +209,66 @@ describe("set up from the apps", () => {
 		} finally { await api("DELETE", `/acp/logins/${b.id}`); }
 	});
 
+	test("a successful Antigravity login shows an owner-only display alias and keeps profile routing unchanged", async () => {
+		const profiles = [...PROFILES, ...["agy-1", "agy-2"].map((id) => ({ id, label: "Same name", agent: "agy", enabled: id === "agy-1" }))];
+		const accountScript = join(bin, "agy-login.ts");
+		const cli = join(bin, "agy");
+		let originalSession: string | undefined;
+		writeFileSync(accountScript, `
+			import { mkdirSync, writeFileSync } from "node:fs";
+			import { basename } from "node:path";
+			if (process.argv.join(" ").endsWith("acp --login")) {
+				const domain = basename(process.cwd()) === "agy-1" ? "first.test" : "second.test";
+				const claims = Buffer.from(JSON.stringify({ iss: "https://accounts.google.com", email_verified: true, email: "DohwiHappy+tag@" + domain })).toString("base64url");
+				mkdirSync(".gemini/antigravity-cli", { recursive: true });
+				writeFileSync(".gemini/antigravity-cli/antigravity-oauth-token", JSON.stringify({ id_token: "fixture." + claims + ".fixture" }));
+			} else await import(${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))});
+		`);
+		writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(accountScript)} "$@"\n`, { mode: 0o755 });
+		const list = async () => (await api("GET", "/acp/profiles")).json.profiles.filter((p: { agent: string }) => p.agent === "agy");
+		try {
+			expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
+			expect((await list()).map((p: { accountAlias?: string }) => p.accountAlias)).toEqual([undefined, undefined]);
+			const session = await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy-1" });
+			expect(session.status).toBe(201);
+			originalSession = session.json.id;
+			for (const id of ["agy-1", "agy-2"]) {
+				const start = await api("POST", `/acp/profiles/${id}/login`);
+				expect(start.status).toBe(200);
+				let login = start.json;
+				for (let i = 0; i < 200 && login.status === "running"; i++) {
+					await Bun.sleep(10);
+					login = (await api("GET", `/acp/logins/${login.id}`)).json;
+				}
+				expect(login.status).toBe("done");
+				expect(login.accountAlias).toBeUndefined();
+			}
+			for (const [index, profile] of (await list()).entries()) {
+				const id = `agy-${index + 1}`;
+				expect(profile).toMatchObject({ id, accountAlias: "agy-dohwihappy", publicLabel: "Same name", model: `acp-agy/${id}`, configDir: join(dir, "acp-profiles", id) });
+			}
+			const catalog = await api("GET", "/models");
+			expect(catalog.json.models.find((m: { provider: string; id: string }) => m.provider === "acp-agy" && m.id === "agy-1")).toMatchObject({ name: "Same name" });
+			expect((await api("GET", `/sessions/${originalSession}`)).json).toMatchObject({ provider: "acp-agy", model: "agy-1" });
+			for (const response of [
+				await api("GET", "/acp/profiles", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" }), catalog,
+			]) {
+				expect(response.status).toBe(200);
+				expect(JSON.stringify(response.json)).not.toMatch(/dohwihappy|first\.test|second\.test/i);
+			}
+			const pair = await api("POST", "/pairing");
+			const device = (await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } })).json().token;
+			const paired = await api("GET", "/acp/profiles", undefined, device);
+			expect(paired.status).toBe(200);
+			expect(JSON.stringify(paired.json)).not.toMatch(/dohwihappy|first\.test|second\.test/i);
+			expect((await api("POST", "/acp/profiles/agy-dohwihappy/login")).status).toBe(404);
+		} finally {
+			if (originalSession) await api("DELETE", `/sessions/${originalSession}`);
+			await api("PUT", "/acp/profiles", { profiles: PROFILES });
+			rmSync(cli, { force: true });
+		}
+	});
+
 	test("install, login and its answers are owner-only and closed to extensions", async () => {
 		const made = await api("POST", "/pairing");
 		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", headers: { "content-type": "application/json" }, payload: { code: made.json.code } });

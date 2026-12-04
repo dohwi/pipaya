@@ -424,6 +424,8 @@ export interface AcpProfileInput {
 export interface AcpProfile extends AcpProfileInput {
 	/** Safe menu/catalog name. Older servers omit it; use `id`, not the private `label`. */
 	publicLabel?: string;
+	/** Owner-only alias from an unverified CLI account hint. Never use as an identifier or public label. */
+	accountAlias?: string;
 	agentName: string;
 	configDir: string;
 	/** Explicit override only; `configDir` above is the effective path. */

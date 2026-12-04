@@ -244,6 +244,9 @@
 							{@const request = loginViews[p.id]}
 							{@const l = request?.state}
 							<p class="meta">{accountLine(p)}<span class="mono faint">{p.id}</span></p>
+							{#if p.accountAlias && !request?.pending && l?.status !== "running"}
+								<p class="meta">{t("표시용 별칭 (인증 주체 아님)")}: <span class="mono">{p.accountAlias}</span></p>
+							{/if}
 							{#if p.sameAccountAs.length}
 								<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
 							{/if}

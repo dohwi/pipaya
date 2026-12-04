@@ -6,7 +6,7 @@ import Type, { type Static } from "typebox";
 import { badRequest } from "../errors.ts";
 import { Nullable } from "../schemas.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
-import { AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
+import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
 import { AcpCatalogs, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
 import { AcpTools, cleanEnv } from "./tools.ts";
@@ -48,6 +48,7 @@ export const AcpProfileView = Type.Object({
 	id: Type.String(),
 	label: Type.String(),
 	publicLabel: Type.String({ description: "Display name for menus and catalogs; not a profile identifier" }),
+	accountAlias: Type.Optional(Type.String({ description: "Owner-only display alias from unverified CLI account metadata after in-app sign-in; not unique or an identifier" })),
 	agent: Type.String(),
 	agentName: Type.String(),
 	configDir: Type.String(),
@@ -338,7 +339,9 @@ export class AcpProfiles {
 	forgetStatus(id: string): void {
 		const p = this.get(id);
 		if (!p) return;
-		this.status.delete(this.configDir(p));
+		const dir = this.configDir(p);
+		this.status.delete(dir);
+		this.checking.delete(dir);
 		this.syncLabels();
 	}
 
@@ -394,9 +397,10 @@ export class AcpProfiles {
 				return null;
 			}
 		})().then((loggedIn) => {
-			this.status.set(dir, { at: Date.now(), loggedIn });
+			// A login may have completed since this status command started.
+			if (this.checking.get(dir) === check) this.status.set(dir, { at: Date.now(), loggedIn });
 			return loggedIn;
-		}).finally(() => this.checking.delete(dir));
+		}).finally(() => { if (this.checking.get(dir) === check) this.checking.delete(dir); });
 		this.checking.set(dir, check);
 		return check;
 	}
@@ -408,6 +412,9 @@ export class AcpProfiles {
 		const cached = this.status.get(dir);
 		const installError = this.tools.error(p.agent);
 		const account = showAccount ? this.account(p) : null;
+		// The server's success marker gates display only; neither it nor the CLI account hint authenticates a user.
+		const accountAlias = account && !login && cached?.loggedIn !== false && existsSync(join(dir, LOGIN_MARK))
+			? accountDisplayAlias(p.agent, account.email) : undefined;
 		const sameAccountAs = account
 			? this.list().filter((o) => o.id !== p.id && o.agent === p.agent).filter((o) => {
 				const other = this.account(o);
@@ -416,6 +423,7 @@ export class AcpProfiles {
 			: [];
 		return {
 			id: p.id, label: showAccount ? p.label : publicLabel(p), publicLabel: publicLabel(p), agent: p.agent, agentName: spec.name, configDir: dir, ...(showAccount && p.configDir ? { configDirOverride: p.configDir } : {}), enabled: p.enabled,
+			...(accountAlias ? { accountAlias } : {}),
 			autoLabel: followsAccount(p),
 			hiddenModels: p.hiddenModels ?? [],
 			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
