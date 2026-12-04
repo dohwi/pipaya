@@ -459,9 +459,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             editor.get_by_role("button", name="파랑").click()
             stroke(.25, .82, .48, .82)
             assert pixel(.35, .82) == [36, 104, 242, 255]
-            # Move the arrow, undo the move; select it and delete it, undo the delete.
-            editor.get_by_role("button", name="이동", exact=True).click()
+            # A drawn arrow hands back the select tool with the arrow picked: drag it, undo the move; delete it, undo the delete.
+            tools = editor.get_by_role("group", name="그리기 도구")
+            expect(tools.get_by_role("button", name="선택", exact=True)).to_have_attribute("aria-pressed", "true")
             remove = editor.get_by_role("button", name="선택한 표시 삭제")
+            expect(remove).to_be_enabled()
+            page.mouse.click(*pos(.9, .3))
             expect(remove).to_be_disabled()
             stroke(.35, .82, .35, .62)
             assert pixel(.35, .62) == [36, 104, 242, 255] and pixel(.35, .82) != [36, 104, 242, 255]
@@ -472,6 +475,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.keyboard.press("Delete")
             assert pixel(.35, .82) != [36, 104, 242, 255]
             page.keyboard.press("Control+z")
+            assert pixel(.35, .82) == [36, 104, 242, 255]
+            # Zoom in and out again: marks keep their image coordinates.
+            editor.get_by_role("button", name="확대").click()
+            expect(editor.get_by_role("button", name="맞춤")).to_have_text("140%")
+            page.keyboard.press("0")
+            expect(editor.get_by_role("button", name="맞춤")).to_have_text("100%")
             assert pixel(.35, .82) == [36, 104, 242, 255]
             editor.get_by_role("button", name="텍스트", exact=True).click()
             page.mouse.click(*pos(.15, .3))
@@ -498,6 +507,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             edit("two.png")
             assert pixel(.4, .2) == [235, 38, 60, 255] and pixel(.35, .82) == [36, 104, 242, 255] and pixel(0, 0)[3] == 0
             stroke(.1, .6, .2, .9)
+            # The first Esc lets go of the box just drawn (and picked), the second leaves without keeping it.
+            page.keyboard.press("Escape")
+            expect(editor).to_be_visible()
             page.keyboard.press("Escape")
             expect(view.locator("img")).to_have_attribute("src", cumulative)
             page.keyboard.press("Escape")

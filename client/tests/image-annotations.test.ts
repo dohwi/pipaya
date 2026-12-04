@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { encodeAnnotatedImage, hasInk, hitMark, imagePoint, markBounds, moveMark, paintAnnotations, type Annotation } from "../src/lib/image-annotations";
+import { encodeAnnotatedImage, hasInk, hitHandle, hitMark, markHandles, reshapeMark, imagePoint, markBounds, moveMark, paintAnnotations, type Annotation } from "../src/lib/image-annotations";
 
 const from = { x: 6, y: 8 };
 const ink = { color: "red", width: 4 };
@@ -97,5 +97,32 @@ describe("image annotations", () => {
 		paintAnnotations(ctx, {} as HTMLImageElement, [], undefined, { rect: { x: 10, y: 10, width: 20, height: 10 }, scale: 2 });
 		expect(calls.filter(([name]) => name === "strokeRect")).toEqual([["strokeRect", 2, 2, 36, 26], ["strokeRect", 2, 2, 36, 26]]);
 		expect(calls.map(([name]) => name)).toEqual(["clearRect", "drawImage", "save", "setLineDash", "strokeRect", "strokeRect", "restore"]);
+	});
+
+	test("reshapes a box by any corner and an arrow by either end, keeping the opposite one put", () => {
+		const box: Annotation = { ...ink, kind: "box", from: { x: 10, y: 10 }, to: { x: 50, y: 40 } };
+		expect(markHandles(box)).toEqual([{ x: 10, y: 10 }, { x: 50, y: 10 }, { x: 50, y: 40 }, { x: 10, y: 40 }]);
+		expect(reshapeMark(box, 0, { x: 0, y: 5 })).toMatchObject({ from: { x: 0, y: 5 }, to: { x: 50, y: 40 } });
+		expect(reshapeMark(box, 1, { x: 70, y: 0 })).toMatchObject({ from: { x: 10, y: 0 }, to: { x: 70, y: 40 } });
+		expect(reshapeMark(box, 2, { x: 60, y: 60 })).toMatchObject({ from: { x: 10, y: 10 }, to: { x: 60, y: 60 } });
+		expect(reshapeMark(box, 3, { x: 0, y: 90 })).toMatchObject({ from: { x: 0, y: 10 }, to: { x: 50, y: 90 } });
+		// dragged across the opposite corner: a flipped box still paints and hits
+		expect(hasInk(reshapeMark(box, 2, { x: 0, y: 0 }))).toBe(true);
+		expect(reshapeMark(box, 9, { x: 0, y: 0 })).toBe(box);
+		const arrow: Annotation = { ...ink, kind: "arrow", from: { x: 0, y: 0 }, to: { x: 30, y: 0 } };
+		expect(reshapeMark(arrow, 1, { x: 30, y: 30 })).toMatchObject({ from: { x: 0, y: 0 }, to: { x: 30, y: 30 } });
+		expect(reshapeMark(arrow, 0, { x: 5, y: 5 })).toMatchObject({ from: { x: 5, y: 5 }, to: { x: 30, y: 0 } });
+	});
+
+	test("finds the nearest handle within reach, and none on pens or text", () => {
+		const box: Annotation = { ...ink, kind: "box", from: { x: 0, y: 0 }, to: { x: 10, y: 10 } };
+		expect(hitHandle(box, { x: 9, y: 1 }, 3)).toBe(1);
+		expect(hitHandle(box, { x: 5, y: 5 }, 3)).toBeUndefined();
+		// two corners in reach of a tiny box: the closer wins
+		const tiny: Annotation = { ...ink, kind: "box", from: { x: 0, y: 0 }, to: { x: 2, y: 2 } };
+		expect(hitHandle(tiny, { x: 1.8, y: 1.9 }, 5)).toBe(2);
+		expect(hitHandle(tiny, { x: 0, y: 0 }, 0)).toBe(0);
+		expect(markHandles({ ...ink, kind: "pen", points: [{ x: 0, y: 0 }] })).toEqual([]);
+		expect(hitHandle({ ...ink, kind: "text", at: { x: 0, y: 0 }, text: "a" }, { x: 0, y: 0 }, 5)).toBeUndefined();
 	});
 });
