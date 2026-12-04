@@ -2,6 +2,9 @@ import type { ImageEncoding } from "./images";
 
 export interface ImagePoint { x: number; y: number }
 interface Size { width: number; height: number }
+export interface Rect { x: number; y: number; width: number; height: number }
+/** Width of `text` set at `size` px in the annotation font (a canvas `measureText` in the app, a stub in tests). */
+export type Measure = (text: string, size: number) => number;
 interface Ink { color: string; width: number }
 export type Annotation = Ink & (
 	| { kind: "box" | "arrow"; from: ImagePoint; to: ImagePoint }
@@ -25,13 +28,113 @@ export function hasInk(mark: Annotation): boolean {
 	return mark.kind === "box" ? dx !== 0 && dy !== 0 : dx !== 0 || dy !== 0;
 }
 
+export const textFont = (size: number) => `600 ${size}px system-ui, sans-serif`;
+
+/** Where a text mark is painted: its box is pulled back inside the image, so the hit area and the outline match the ink. */
+export function textBox(mark: Extract<Annotation, { kind: "text" }>, image: Size, measure: Measure): Rect {
+	const size = Math.min(image.height, mark.width);
+	const width = Math.min(image.width, measure(mark.text, size));
+	return { x: Math.max(0, Math.min(mark.at.x, image.width - width)), y: Math.max(0, Math.min(mark.at.y, image.height - size)), width, height: size };
+}
+
+/** The ink's bounding box, stroke width included. */
+export function markBounds(mark: Annotation, image: Size, measure: Measure): Rect {
+	if (mark.kind === "text") return textBox(mark, image, measure);
+	const points = mark.kind === "pen" ? mark.points : [mark.from, mark.to];
+	const xs = points.map((p) => p.x);
+	const ys = points.map((p) => p.y);
+	const pad = mark.width / 2;
+	const x = Math.min(...xs) - pad;
+	const y = Math.min(...ys) - pad;
+	return { x, y, width: Math.max(...xs) + pad - x, height: Math.max(...ys) + pad - y };
+}
+
+function segmentDistance(p: ImagePoint, a: ImagePoint, b: ImagePoint): number {
+	const dx = b.x - a.x;
+	const dy = b.y - a.y;
+	const length = dx * dx + dy * dy;
+	const t = length ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length)) : 0;
+	return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+}
+
+function inside(p: ImagePoint, r: Rect, slack = 0): boolean {
+	return p.x >= r.x - slack && p.x <= r.x + r.width + slack && p.y >= r.y - slack && p.y <= r.y + r.height + slack;
+}
+
+/**
+ * The topmost mark under `point` (`tolerance` in image px, for a finger). Lines are hit on their ink; when nothing is,
+ * the inside of a box counts too, so a box can be picked up without aiming at its edge while marks inside it stay reachable.
+ */
+export function hitMark(marks: readonly Annotation[], point: ImagePoint, tolerance: number, image: Size, measure: Measure): number | undefined {
+	for (let i = marks.length - 1; i >= 0; i--) {
+		const mark = marks[i]!;
+		if (!hasInk(mark)) continue;
+		const reach = tolerance + (mark.kind === "text" ? 0 : mark.width / 2);
+		if (mark.kind === "text") {
+			if (inside(point, textBox(mark, image, measure), reach)) return i;
+		} else if (mark.kind === "arrow") {
+			if (segmentDistance(point, mark.from, mark.to) <= reach) return i;
+		} else if (mark.kind === "pen") {
+			const pts = mark.points;
+			for (let k = 0; k < pts.length; k++) if (segmentDistance(point, pts[k]!, pts[k + 1] ?? pts[k]!) <= reach) return i;
+		} else {
+			const { from: a, to: b } = mark;
+			const corners = [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }];
+			if (corners.some((c, k) => segmentDistance(point, c, corners[(k + 1) % 4]!) <= reach)) return i;
+		}
+	}
+	for (let i = marks.length - 1; i >= 0; i--) {
+		const mark = marks[i]!;
+		if (mark.kind === "box" && hasInk(mark) && inside(point, markBounds(mark, image, measure))) return i;
+	}
+	return undefined;
+}
+
+/** Shift `mark` by (dx, dy), clamped so its ink stays on the image (a mark already wider than the image stays put on that axis). */
+export function moveMark(mark: Annotation, dx: number, dy: number, image: Size, measure: Measure): Annotation {
+	const box = markBounds(mark, image, measure);
+	const clamp = (d: number, start: number, length: number, limit: number) =>
+		length >= limit ? 0 : Math.max(-start, Math.min(limit - start - length, d));
+	const x = clamp(dx, box.x, box.width, image.width);
+	const y = clamp(dy, box.y, box.height, image.height);
+	if (!x && !y) return mark;
+	const shift = (p: ImagePoint) => ({ x: p.x + x, y: p.y + y });
+	if (mark.kind === "text") return { ...mark, at: shift(box) };
+	if (mark.kind === "pen") return { ...mark, points: mark.points.map(shift) };
+	return { ...mark, from: shift(mark.from), to: shift(mark.to) };
+}
+
 /** Preview and export use the same renderer, in image pixels. CSS (including the checkerboard) isn't baked in. */
-export function paintAnnotations(ctx: CanvasRenderingContext2D, image: HTMLImageElement, marks: readonly Annotation[], active?: Annotation): void {
+export function paintAnnotations(
+	ctx: CanvasRenderingContext2D,
+	image: HTMLImageElement,
+	marks: readonly Annotation[],
+	active?: Annotation,
+	/** preview only: the selected mark's outline, with how many image px one CSS px is */
+	selection?: { rect: Rect; scale: number },
+): void {
 	const { width, height } = ctx.canvas;
 	ctx.clearRect(0, 0, width, height);
 	ctx.drawImage(image, 0, 0, width, height);
 	for (const mark of marks) paintMark(ctx, mark);
 	if (active) paintMark(ctx, active);
+	if (selection) paintSelection(ctx, selection.rect, selection.scale);
+}
+
+function paintSelection(ctx: CanvasRenderingContext2D, rect: Rect, scale: number): void {
+	const gap = 4 * scale;
+	const r = { x: rect.x - gap, y: rect.y - gap, w: rect.width + gap * 2, h: rect.height + gap * 2 };
+	ctx.save();
+	ctx.lineWidth = 2 * scale;
+	ctx.lineCap = "butt";
+	// Two dash phases (dark, then light) keep the outline readable on any image.
+	ctx.setLineDash([6 * scale, 6 * scale]);
+	ctx.strokeStyle = "#17171b";
+	ctx.strokeRect(r.x, r.y, r.w, r.h);
+	ctx.lineDashOffset = 6 * scale;
+	ctx.strokeStyle = "#ffffff";
+	ctx.strokeRect(r.x, r.y, r.w, r.h);
+	ctx.restore();
 }
 
 function paintMark(ctx: CanvasRenderingContext2D, mark: Annotation): void {
@@ -42,11 +145,11 @@ function paintMark(ctx: CanvasRenderingContext2D, mark: Annotation): void {
 	if (mark.kind === "text") {
 		const { width, height } = ctx.canvas;
 		const size = Math.min(height, mark.width);
-		ctx.font = `600 ${size}px system-ui, sans-serif`;
+		ctx.font = textFont(size);
 		ctx.textBaseline = "top";
 		ctx.textAlign = "left";
-		const textWidth = Math.min(width, ctx.measureText(mark.text).width);
-		ctx.fillText(mark.text, Math.min(mark.at.x, width - textWidth), Math.min(mark.at.y, height - size), width);
+		const box = textBox(mark, { width, height }, (text) => ctx.measureText(text).width);
+		ctx.fillText(mark.text, box.x, box.y, width);
 	} else if (mark.kind === "box") {
 		ctx.strokeRect(mark.from.x, mark.from.y, mark.to.x - mark.from.x, mark.to.y - mark.from.y);
 	} else if (mark.kind === "pen") {
