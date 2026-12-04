@@ -33,27 +33,23 @@ describe("launch choices", () => {
 		expect(launchChoices(onlyCli, providers, [account("agy-1", " ")])[0]?.label).toBe("agy-1");
 	});
 
-	test("prefers the owner alias, then public label, then profile id; ignores private names", () => {
-		const privateLabel = { label: "owner@example.test" };
-		const named = account("agy-1", "Custom profile", { accountAlias: "agy-personal" });
-		expect(launchChoices(models, providers, [named]).at(-1)?.label).toBe("agy-personal");
-		expect(launchChoices(models, providers, [{ ...named, accountAlias: undefined }]).at(-1)?.label).toBe("Custom profile");
-		const older = { ...named, ...privateLabel, publicLabel: undefined, accountAlias: undefined };
-		expect(launchChoices(models, providers, [older]).at(-1)?.label).toBe("agy-1");
+	test("only uses the public label or profile id, even when private names are present", () => {
+		const privateNames = { label: "owner@example.test", accountAlias: "agy-personal" };
+		const named = { ...account("agy-1", "Custom profile"), ...privateNames };
+		expect(launchChoices(models, providers, [named]).at(-1)?.label).toBe("Custom profile");
+		expect(launchChoices(models, providers, [{ ...named, publicLabel: undefined }]).at(-1)?.label).toBe("agy-1");
 	});
 
-	test("duplicate public labels or owner aliases remain distinct menu actions", () => {
-		for (const alias of [undefined, "agy-personal"]) {
-			const pairedProfiles = [account("agy-1", "Personal profile", { accountAlias: alias }), account("agy-2", "Personal profile", { accountAlias: alias })];
-			const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles);
-			const picks: string[] = [];
-			const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.model) } });
-			const accounts = entries.filter((item) => item.group?.id === cli.provider);
-			expect(accounts.map((item) => item.label)).toEqual([`agy-1 · ${alias ?? "Personal profile"}`, `agy-2 · ${alias ?? "Personal profile"}`]);
-			expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
-			accounts.forEach((item) => item.run());
-			expect(picks).toEqual(["agy-1", "agy-2"]);
-		}
+	test("duplicate public labels remain distinct menu actions", () => {
+		const pairedProfiles = [account("agy-1", "Personal profile"), account("agy-2", "Personal profile")];
+		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles);
+		const picks: string[] = [];
+		const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.model) } });
+		const accounts = entries.filter((item) => item.group?.id === cli.provider);
+		expect(accounts.map((item) => item.label)).toEqual(["agy-1 · Personal profile", "agy-2 · Personal profile"]);
+		expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
+		accounts.forEach((item) => item.run());
+		expect(picks).toEqual(["agy-1", "agy-2"]);
 	});
 
 	test("a custom label matching a decorated label does not reintroduce ambiguity", () => {
