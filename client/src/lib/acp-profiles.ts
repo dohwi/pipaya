@@ -5,6 +5,7 @@ export const profileInput = (p: AcpProfile): AcpProfileInput => ({
 	id: p.id,
 	label: p.label,
 	agent: p.agent,
+	...(p.configDirOverride ? { configDir: p.configDirOverride } : {}),
 	enabled: p.enabled,
 	autoLabel: p.autoLabel,
 	...(p.hiddenModels.length ? { hiddenModels: p.hiddenModels } : {}),

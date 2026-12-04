@@ -2661,7 +2661,7 @@ export const en: Record<string, string> = {
 	"에이전트 CLI 계정": "Agent CLI accounts",
 	"PI SDK · API · 에이전트 CLI 계정 · 기본 모델": "PI SDK · API · agent CLI accounts · default model",
 	"PI SDK 로그인": "PI SDK sign-in",
-	"{names}와(과) 같은 계정으로 로그인되어 있습니다. 사용량 한도를 함께 씁니다.": "Signed in to the same account as {names}. They share its usage limits.",
+	"같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.": "The CLI reports the same account details as {names}. If they are the same account, they share usage limits.",
 	"{name} 표시": "Show {name}",
 	"계정 이메일을 이름으로 사용": "Use the account email as the name",
 	"계정 정보를 알려 주지 않는 서비스입니다": "This service does not share account details",

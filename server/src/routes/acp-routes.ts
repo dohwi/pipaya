@@ -15,11 +15,11 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, extensionCallerOf: HttpAuthContext["extensionCallerOf"]): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
 	const view = (showAccount = true) => ({
-		profiles: profiles.list().map((p) => profiles.view(p, logins.active(p.id)?.id, showAccount)),
+		profiles: profiles.list().map((p) => profiles.view(p, showAccount ? logins.active(p.id)?.id : undefined, showAccount)),
 		agents: acpAgentList(),
 	});
 	/** Installs the CLI of every profile that has none yet, in the background; the apps hear when each one ends. */
@@ -33,8 +33,9 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 
 	app.get("/acp/profiles", {
 		schema: { response: { 200: AcpProfilesResult, ...errors(401) } },
-		handler: async (req) => {
-			const showAccount = !extensionCallerOf.has(req.raw);
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			const showAccount = !extensionCallerOf.has(req.raw) && !deviceOf.has(req.raw);
 			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
 			// a signed-in account whose models were never read (made before this, or signed in from a terminal): read them once
 			for (const p of profiles.list()) {
@@ -47,7 +48,12 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 	app.put("/acp/profiles", {
 		schema: { body: AcpProfilesBody, response: { 200: AcpProfilesResult, ...errors(400, 401, 409) } },
 		handler: async (req) => {
-			profiles.set(req.body.profiles);
+			const before = profiles.list();
+			const after = new Map(profiles.set(req.body.profiles).map((p) => [p.id, p]));
+			for (const old of before) {
+				const p = after.get(old.id);
+				if (!p || p.agent !== old.agent || profiles.configDir(p) !== profiles.configDir(old)) logins.invalidate(old.id);
+			}
 			installMissing();
 			changed();
 			return view();
@@ -72,21 +78,32 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	app.post("/acp/profiles/:id/login", {
-		schema: { params: Type.Object({ id: Type.String() }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404) } },
-		handler: async (req) => {
+		schema: { params: Type.Object({ id: Type.String() }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
-			return logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p));
+			const active = logins.active(p.id);
+			if (active) return active;
+			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p));
+			changed(); // A pane reopened while the start request was in flight can discover it on the next list refresh.
+			return state;
 		},
 	});
 	const LoginParams = Type.Object({ id: Type.String() });
 	app.get("/acp/logins/:id", {
 		schema: { params: LoginParams, response: { 200: AcpLoginStateSchema, ...errors(401, 404) } },
-		handler: async (req) => logins.get(req.params.id),
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			return logins.get(req.params.id);
+		},
 	});
 	app.post("/acp/logins/:id/answer", {
 		schema: { params: LoginParams, body: Type.Object({ code: Type.String({ minLength: 1, maxLength: 4000 }) }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
-		handler: async (req) => logins.answer(req.params.id, req.body.code),
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			return logins.answer(req.params.id, req.body.code);
+		},
 	});
 	app.delete("/acp/logins/:id", {
 		schema: { params: LoginParams, response: { 200: AcpLoginStateSchema, ...errors(401, 404) } },
