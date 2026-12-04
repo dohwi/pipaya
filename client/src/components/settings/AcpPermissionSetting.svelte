@@ -1,4 +1,5 @@
 <script lang="ts">
+	import FormField from "../ui/FormField.svelte";
 	import Select from "../ui/Select.svelte";
 	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 	import { acpModeText, displayedAcpMode, requestAcpMode, type PendingAcpMode } from "../../lib/acp-mode";
@@ -11,7 +12,7 @@
 	 * The agent CLI's own permission modes (sent by the CLI when the session opens): how much it asks before it edits or
 	 * runs things. A mode that drops every approval asks for confirmation first.
 	 */
-	let { id, acp }: { id: string; acp: AcpState } = $props();
+	let { serverId, id, title, acp }: { serverId: string; id: string; title: string; acp: AcpState } = $props();
 	let busy = $state(false);
 	let pending = $state.raw<PendingAcpMode | null>(null);
 	let forbidden = $state.raw<Api | null>(null);
@@ -23,7 +24,6 @@
 		const text = texts.get(mode.id)!;
 		return { value: mode.id, label: mode.elevated ? `${text.name} ⚠` : text.name, hint: text.description || undefined };
 	}));
-	const current = $derived(texts.get(value)?.name ?? "");
 
 	function pick(modeId: string) {
 		const mode = acp.modes.find((m) => m.id === modeId);
@@ -34,7 +34,7 @@
 	async function change(modeId: string) {
 		const api = app.api;
 		const sessionId = id;
-		if (!api || busy || denied || modeId === value) return;
+		if (!api || busy || denied || app.net !== "online" || serverId !== app.serverId || id !== app.activeId || modeId === value || !acp.modes.some(m => m.id === modeId)) return;
 		busy = true;
 		pending = { modeId, snapshot: acp };
 		try {
@@ -52,9 +52,11 @@
 	}
 </script>
 
-<div class="mode" title={denied ? t("CLI 모드는 관리자만 바꿀 수 있습니다") : t("CLI 권한 모드: {mode}", { mode: current })}>
-	<Select {options} {value} label={t("CLI 권한 모드")} placeholder={t("CLI 모드")} size="sm" disabled={busy || denied || app.net !== "online"} onchange={pick} />
-</div>
+<section class="set-group">
+	<FormField group label={t("CLI 권한 모드")} hint={denied ? t("CLI 모드는 관리자만 바꿀 수 있습니다") : t("현재 대화({title})에만 적용됩니다.", { title })}>
+		<Select {options} {value} label={t("CLI 권한 모드")} placeholder={t("CLI 모드")} size="sm" disabled={busy || denied || app.net !== "online"} onchange={pick} />
+	</FormField>
+</section>
 
 {#if confirming}
 	{@const mode = confirming}
@@ -71,10 +73,3 @@
 		]}
 	/>
 {/if}
-
-<style>
-	.mode {
-		flex: 0 1 136px;
-		min-width: 0;
-	}
-</style>

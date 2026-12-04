@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { isAcpChat } from "../../lib/agent-family";
+	import AcpPermissionSetting from "../settings/AcpPermissionSetting.svelte";
 	import SessionLaunchSetting from "../settings/SessionLaunchSetting.svelte";
 	import Button from "../ui/Button.svelte";
 	import FormField from "../ui/FormField.svelte";
@@ -89,6 +91,8 @@
 	let wd = $state<WorkdirInfo | null>(null);
 	let wdError = $state("");
 	const isOpen = $derived(!!editing && editing.id === app.serverId);
+	const focused = $derived(isOpen ? app.session(app.activeId) : undefined);
+	const focusedAcp = $derived(isAcpChat(focused) ? app.chat?.acp : undefined);
 	const serverOnline = $derived(!!editing && app.links[editing.id]?.net === "online");
 	// the open server's value is kept current by the app; any other server is asked directly
 	const shownWd = $derived(isOpen ? (app.workdirInfo ?? wd) : wd);
@@ -249,6 +253,9 @@
 		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>{#key editing.id}<DevicesPanel serverId={editing.id} />{/key}</div>
 	{:else if editing && tab === "sessions"}
 		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
+			{#if focused && focusedAcp?.modes.length}
+				{#key focused.id}<AcpPermissionSetting serverId={editing.id} id={focused.id} title={focused.title || focused.name} acp={focusedAcp} />{/key}
+			{/if}
 			{#key editing.id}<SessionLaunchSetting serverId={editing.id} />{/key}
 			<section class="set-group wd-group">
 				<div class="section-label">{t("기본 작업 폴더")}</div>
