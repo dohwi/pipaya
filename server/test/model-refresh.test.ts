@@ -10,6 +10,7 @@ let dir: string;
 let upstream: ReturnType<typeof Bun.serve>;
 let cfg: Config;
 let listed: string[] = ["alpha", "beta"];
+let handleRace: (() => Response | Promise<Response>) | undefined;
 const api = async (method: any, url: string, payload?: unknown) => {
 	const r = await app.server.inject({ method, url, headers: { authorization: "Bearer test-token" }, ...(payload === undefined ? {} : { payload: payload as any }) });
 	return { status: r.statusCode, body: r.json() };
@@ -18,7 +19,7 @@ const model = (id: string, extra = {}) => ({ id, contextWindow: 8192, maxTokens:
 
 beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "pipaya-refresh-"));
-	upstream = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => Response.json({ data: listed.map((id) => ({ id })) }) });
+	upstream = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: (req) => new URL(req.url).pathname === "/race/models" && handleRace ? handleRace() : Response.json({ data: listed.map((id) => ({ id })) }) });
 	cfg = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: join(dir, "workspace"), logLevel: "silent" };
 	app = await buildApp(cfg, { strictResponses: true });
 });
@@ -72,6 +73,35 @@ describe("live model list", () => {
 		expect((await api("POST", "/configuration/providers/dead/refresh")).status).toBe(400);
 		await api("PUT", "/configuration/providers/keyed", { name: "Keyed", baseUrl, api: "openai-completions", authRequired: true, models: [] });
 		expect((await api("POST", "/configuration/providers/keyed/refresh")).status).toBe(400);
+	});
+
+	test("an older listing cannot overwrite a newer completed refresh", async () => {
+		const baseUrl = `http://127.0.0.1:${upstream.port}/race`;
+		const endpoint = { provider: "race", model: "racing" };
+		const { promise: requested, resolve: sawRequest } = Promise.withResolvers<void>();
+		const { promise: blocked, resolve: finishFirst } = Promise.withResolvers<Response>();
+		const available = () => Response.json({ data: [{ id: endpoint.model }] });
+		handleRace = () => {
+			handleRace = available;
+			sawRequest();
+			return blocked;
+		};
+		const path = `/configuration/providers/${endpoint.provider}`;
+		expect((await api("PUT", path, { name: "Race", baseUrl, api: "openai-completions", authRequired: false, models: [model(endpoint.model, { fromUpstream: true })] })).status).toBe(200);
+		const first = api("POST", `${path}/refresh`);
+		try {
+			await requested;
+			expect((await api("POST", `${path}/refresh`)).status).toBe(200);
+			finishFirst(Response.json({ data: [{ id: "older-model" }] }));
+			expect((await first).status).toBe(200);
+			expect((await api("PUT", "/configuration/endpoint-default", endpoint)).status).toBe(200);
+		} finally {
+			finishFirst(available());
+			await first;
+			await api("PUT", "/configuration/endpoint-default", { ...endpoint, model: null });
+			await api("DELETE", path);
+			handleRace = undefined;
+		}
 	});
 
 	test("a restarted server reads every connection's model list on its own", async () => {
