@@ -181,9 +181,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 	});
 	app.post("/sessions/:id/acp/mode", {
-		schema: { params: S.IdParams, body: Type.Object({ modeId: Type.String({ minLength: 1 }) }), response: { 200: Type.Object({ ok: Type.Literal(true) }), ...S.errors(400, 401, 404, 409) } },
+		schema: { params: S.IdParams, body: Type.Object({ modeId: Type.String({ minLength: 1 }) }), response: { 200: Type.Object({ ok: Type.Literal(true) }), ...S.errors(400, 401, 403, 404, 409) } },
 		handler: async (req) => {
 			await sessions.setAcpMode(req.params.id, req.body.modeId);
+			req.log.info({ modeId: req.body.modeId }, "ACP mode changed");
 			return { ok: true as const };
 		},
 	});

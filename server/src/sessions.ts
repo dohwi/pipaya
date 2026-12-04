@@ -47,7 +47,7 @@ import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
 import type { GuardSettings } from "./guard.ts";
-import { runPromptTemplate } from "./templates.ts";
+import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
@@ -83,7 +83,7 @@ export class SessionManager {
 	/** Runs that have not yet published run_finished. Tracked apart from `live`, which shutdown and delete empty first. */
 	private pendingRuns = new Set<Promise<void>>();
 	/** Accepted sends keyed by `sessionId\0clientRequestId` so retries after a lost ACK do not duplicate prompts. */
-	private recentSends = new Map<string, { accepted: PromptMode; at: number }>();
+	private recentSends = new Map<string, { accepted: PromptMode; deferred?: boolean; at: number }>();
 	private inflightSends = new Map<string, Promise<{ accepted: PromptMode }>>();
 	/** Request keys recalled while their send() promise was still settling (prevents late caching in recentSends). */
 	private recalledRequestKeys = new Set<string>();
@@ -324,11 +324,14 @@ export class SessionManager {
 		return isAcpProvider(record.provider) ? { ...record, runtime: this.ttyMode(record) ? "acp-tty" : "acp" } : record;
 	}
 
-	prepareTty(id: string): SessionRecord {
+	async prepareTty(id: string): Promise<void> {
 		const record = this.get(id);
 		if (record.runtime !== "acp-tty") throw conflict("this session is not in terminal mode");
-		if (!record.closed) this.dispose(id); // release the former chat CLI and lease before the TUI starts
-		return record;
+		if (record.closed) throw conflict("session is closed");
+		this.dispose(id);
+		while (this.acpClosingById.has(id)) await this.acpClosingById.get(id);
+		const fresh = this.get(id);
+		if (fresh.closed || fresh.runtime !== "acp-tty" || this.closing) throw conflict("the session can no longer open a terminal");
 	}
 
 	/** The first prompt typed in a terminal session names it, as a chat's first message does. */
@@ -1072,7 +1075,10 @@ export class SessionManager {
 
 		const live = this.live.get(id);
 		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
-		if (live?.acp && (patch.closed || modelChanged)) live.revokeAcpBridge?.();
+		if (live?.acp && (patch.closed || modelChanged)) {
+			live.retireAcp = true;
+			live.revokeAcpBridge?.();
+		}
 		if (patch.closed) {
 			this.peers.onClosed(id);
 			this.activeBtw.get(id)?.abort();
@@ -1454,24 +1460,24 @@ export class SessionManager {
 		},
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
-		if (this.ttyMode(record)) {
-			if (input.command) throw badRequest("the agent CLI manages its own context; /compact is not available here");
-			if (input.images?.length || input.files?.length) throw badRequest("attach files in the agent CLI's own terminal");
-			return this.sendToTty(id, record, input);
-		}
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
 			this.pruneRecentSends();
 			const cached = this.recentSends.get(key);
-			if (cached) return { accepted: cached.accepted };
+			if (cached) return { accepted: cached.accepted, ...(cached.deferred === undefined ? {} : { deferred: cached.deferred }) };
 			const inflight = this.inflightSends.get(key);
 			if (inflight) return inflight;
 		}
-		const task = this.sendInner(id, record, input);
+		let task: ReturnType<SessionManager["send"]>;
+		if (this.ttyMode(record)) {
+			if (input.command) throw badRequest("the agent CLI manages its own context; /compact is not available here");
+			if (input.images?.length || input.files?.length) throw badRequest("attach files in the agent CLI's own terminal");
+			task = Promise.resolve(this.sendToTty(id, record, input));
+		} else task = this.sendInner(id, record, input);
 		if (!key) return task;
 		const tracked = task.then((res) => {
 			if (!this.recalledRequestKeys.delete(key)) {
-				this.recentSends.set(key, { accepted: res.accepted, at: Date.now() });
+				this.recentSends.set(key, { ...res, at: Date.now() });
 				this.pruneRecentSends();
 			}
 			return res;
@@ -1546,8 +1552,12 @@ export class SessionManager {
 		}
 		const rawText = input.text;
 		const command = /^\/([^\s]+)/.exec(rawText)?.[1];
-		const cliCommand = command && !command.startsWith("skill:") && this.live.get(id)?.acp?.acpState?.commands.some(c => c.name === command);
-		const pre = await this.preprocess(id, rawText, preMode, workDirOf(record), Boolean(cliCommand));
+		const cwd = workDirOf(record);
+		const cliCommand = command && !command.startsWith("skill:")
+			&& this.live.get(id)?.acp?.acpState?.commands.some(c => c.name === command)
+			&& !this.ext?.ownsCommand(command)
+			&& !(command.startsWith("prompt:") && discoverTemplates(cwd, { home: this.home }).templates.some(t => !t.overridden && t.name === command.slice(7)));
+		const pre = await this.preprocess(id, rawText, preMode, cwd, Boolean(cliCommand));
 		if (pre.handled) return { accepted: preMode };
 		input = { ...input, text: pre.text };
 		const extraParts = pre.parts;
@@ -1576,7 +1586,7 @@ export class SessionManager {
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
 		if (input.origin !== "goal") this.goals?.cancelPending(id);
-		if (this.skills) {
+		if (this.skills && !cliCommand) {
 			const callable = this.skills.callable(fresh.cwd, id);
 			for (const name of mentionedSkills(input.text, callable.map((s) => s.name))) {
 				const skill = callable.find((s) => s.name === name)!;
@@ -1710,7 +1720,9 @@ export class SessionManager {
 		let title: string | undefined;
 		let note: MessageNote | undefined;
 		const typed = text.trim();
-		if (this.ext) {
+		// Extensions still observe CLI input, but do not transform or consume a passthrough command.
+		if (this.ext && cliCommand) this.ext.notify("input", { sessionId: id, text, mode }, id);
+		if (this.ext && !cliCommand) {
 			await this.ext.emit("input", { sessionId: id, text: current, mode }, id, (r) => {
 				if (typeof r.text === "string") current = r.text;
 				if (Array.isArray(r.parts)) for (const p of r.parts) if (p?.type === "text" && typeof p.text === "string") parts.push({ type: "text", text: p.text });
@@ -1864,6 +1876,8 @@ export class SessionManager {
 			this.dropQueued(id, live);
 			this.dispose(id);
 			live.cutLoose?.();
+			const fresh = live.acp && !this.closing ? this.store.get(id) : null;
+			if (fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
 			if (effectiveCause === "shutdown") {
 				const rec = this.store.get(id);
 				if (rec) this.finalizeErrorTurn(id, rec, live, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR);
@@ -2000,11 +2014,11 @@ export class SessionManager {
 		}
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
-		await Promise.all([...this.acpClosing]);
+		await Promise.all([...this.acpClosingById.values()]);
 	}
 
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
-	private acpClosing = new Set<Promise<void>>();
+	private acpClosingById = new Map<string, Promise<void>>();
 
 	// ── Internals ───────────────────────────────────────────────────────────
 
@@ -2149,7 +2163,7 @@ export class SessionManager {
 					...(live.stopCause ? { cause: live.stopCause } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
-				if (this.closing || (live.acp && (record.closed || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
+				if (this.closing || (live.acp && (live.retireAcp || record.closed || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
 					this.dispose(id);
 					return;
 				}
@@ -2191,7 +2205,7 @@ export class SessionManager {
 				if (this.closing) this.dispose(id);
 			} finally {
 				live.recallCandidate = undefined;
-				const fresh = live.acp && this.live.get(id) === live ? this.store.get(id) : null;
+				const fresh = live.acp && !live.forceStopped && (!this.live.has(id) || this.live.get(id) === live) ? this.store.get(id) : null;
 				if (!this.closing && fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
 				releaseCutLoose();
 			}
@@ -2468,7 +2482,7 @@ export class SessionManager {
 		// An idle session that moves between pi and an agent CLI, to another agent profile, or to another folder gets a fresh
 		// runtime (its CLI process ends); the transcript stays.
 		if (existing && !existing.running && (Boolean(existing.acp) !== isAcpProvider(record.provider)
-			|| (existing.acp && (existing.agent.state.model?.provider !== record.provider || existing.agent.state.model?.id !== record.model || existing.toolsDir !== workDirOf(record))))) {
+			|| (existing.acp && (existing.retireAcp || existing.agent.state.model?.provider !== record.provider || existing.agent.state.model?.id !== record.model || existing.toolsDir !== workDirOf(record))))) {
 			this.dispose(record.id);
 			existing = undefined;
 		}
@@ -2611,8 +2625,10 @@ export class SessionManager {
 			bridge?.revoke();
 			off();
 			const closing = acp.dispose().catch(() => {});
-			this.acpClosing.add(closing);
-			void closing.finally(() => this.acpClosing.delete(closing));
+			const previous = this.acpClosingById.get(record.id);
+			const all = previous ? Promise.all([previous, closing]).then(() => {}) : closing;
+			this.acpClosingById.set(record.id, all);
+			void all.finally(() => { if (this.acpClosingById.get(record.id) === all) this.acpClosingById.delete(record.id); });
 		};
 		this.live.set(record.id, live);
 		return live;

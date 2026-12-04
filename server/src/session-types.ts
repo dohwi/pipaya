@@ -95,6 +95,7 @@ export interface Live {
 	/** Set when an official agent CLI (Claude Code, Codex, Antigravity) runs this session over ACP; its process ends with the session. */
 	acp?: AcpAgent;
 	revokeAcpBridge?: () => void;
+	retireAcp?: boolean;
 	nextSeq: number;
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;
