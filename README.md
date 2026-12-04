@@ -41,7 +41,7 @@
 |---|---|
 | Windows x64 | `irm https://raw.githubusercontent.com/dohwi/pipaya/main/install.ps1 \| iex` |
 | macOS (Apple Silicon) | `curl -fsSL https://raw.githubusercontent.com/dohwi/pipaya/main/install.sh \| bash -s -- client` |
-| Android, Linux, web | See the [wiki](https://github.com/dohwi/pipaya-wiki) |
+| Android, Linux, web | See the [wiki](https://pipaya.dohwi.com/en/w/installation) |
 
 Windows and macOS apps bundle their own server. For a headless server (phone, web, several devices) run:
 
@@ -49,7 +49,7 @@ Windows and macOS apps bundle their own server. For a headless server (phone, we
 curl -fsSL https://raw.githubusercontent.com/dohwi/pipaya/main/install.sh | bash
 ```
 
-Docker, configuration and everything else are in the [wiki](https://github.com/dohwi/pipaya-wiki).
+Docker, configuration and everything else are in the [wiki](https://pipaya.dohwi.com/en/w/overview).
 
 ## Security
 
