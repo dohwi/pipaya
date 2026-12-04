@@ -867,7 +867,7 @@ export class Api {
 	refreshAcpModels = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/models`);
 	installAcpTool = (agent: string) => this.req<AcpProfilesInfo>("POST", `/acp/tools/${encodeURIComponent(agent)}/install`);
 	startAcpLogin = (profileId: string) => this.req<AcpLoginState>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/login`);
-	acpLogin = (id: string) => this.req<AcpLoginState>("GET", `/acp/logins/${encodeURIComponent(id)}`);
+	acpLogin = (id: string, signal?: AbortSignal) => this.req<AcpLoginState>("GET", `/acp/logins/${encodeURIComponent(id)}`, undefined, signal);
 	answerAcpLogin = (id: string, code: string) => this.req<AcpLoginState>("POST", `/acp/logins/${encodeURIComponent(id)}/answer`, { code });
 	cancelAcpLogin = (id: string) => this.req<AcpLoginState>("DELETE", `/acp/logins/${encodeURIComponent(id)}`);
 	setGuard = (body: GuardSettings) => this.req<GuardInfo>("PUT", "/guard", body);

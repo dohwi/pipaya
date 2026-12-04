@@ -47,9 +47,11 @@ export const AcpProfilesBody = Type.Object({
 export const AcpProfileView = Type.Object({
 	id: Type.String(),
 	label: Type.String(),
+	publicLabel: Type.String({ description: "Display name for menus and catalogs; not a profile identifier" }),
 	agent: Type.String(),
 	agentName: Type.String(),
 	configDir: Type.String(),
+	configDirOverride: Type.Optional(Type.String({ description: "Configured folder, omitted when using the server default" })),
 	enabled: Type.Boolean(),
 	autoLabel: Type.Boolean({ description: "The name follows the signed-in account" }),
 	hiddenModels: Type.Array(Type.String()),
@@ -254,9 +256,14 @@ export class AcpProfiles {
 		const dirs = new Map<string, string>();
 		for (const p of clean) {
 			const dir = this.configDir(p);
-			const other = dirs.get(dir);
+			let key = dir;
+			try {
+				const stat = statSync(dir, { bigint: true });
+				key = `${stat.dev}:${stat.ino}`;
+			} catch { /* A not-yet-created directory is identified by its configured path. */ }
+			const other = dirs.get(key);
 			if (other) throw badRequest(`profiles ${other} and ${p.id} use the same folder; each login needs its own`);
-			dirs.set(dir, p.id);
+			dirs.set(key, p.id);
 		}
 		const before = this.list();
 		this.guard?.(before.map((p) => ({ id: p.id, agent: p.agent, dir: this.configDir(p) })), clean.map((p) => ({ id: p.id, agent: p.agent, dir: this.configDir(p) })));
@@ -408,7 +415,7 @@ export class AcpProfiles {
 			}).map((o) => o.id)
 			: [];
 		return {
-			id: p.id, label: showAccount ? p.label : publicLabel(p), agent: p.agent, agentName: spec.name, configDir: dir, enabled: p.enabled,
+			id: p.id, label: showAccount ? p.label : publicLabel(p), publicLabel: publicLabel(p), agent: p.agent, agentName: spec.name, configDir: dir, ...(showAccount && p.configDir ? { configDirOverride: p.configDir } : {}), enabled: p.enabled,
 			autoLabel: followsAccount(p),
 			hiddenModels: p.hiddenModels ?? [],
 			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
