@@ -982,6 +982,11 @@ export class ExtensionHost {
 		return out;
 	}
 
+	ownsCommand(name: string): boolean {
+		const family = /^([a-z][a-z0-9-]{0,19}):[A-Za-z0-9_.-]{1,80}$/.exec(name)?.[1];
+		return this.active().some(ext => ext.commandDefs.has(name) || (family !== undefined && ext.familyDefs.has(family)));
+	}
+
 	/** `/name args` or `/prefix:name args` → the handler's outcome, or undefined when no extension owns that command. */
 	async runCommand(sessionId: string, text: string): Promise<{ handled: true; prompt?: string; note?: MessageNote; title?: string } | undefined> {
 		const fam = /^\/([a-z][a-z0-9-]{0,19}):([A-Za-z0-9_.-]{1,80})(?:\s+([\s\S]*))?$/.exec(text.trim());

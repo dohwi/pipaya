@@ -12,7 +12,7 @@ export class AcpRpc {
 	private readonly grouped = process.platform !== "win32";
 	private readonly child;
 	private sequence = 0;
-	private pending = new Map<number, { resolve: (v: Wire) => void; reject: (e: Error) => void }>();
+	private pending = new Map<number, { resolve: (v: Wire) => void; reject: (e: Error) => void; onReply?: () => void }>();
 	private tail = Buffer.alloc(0);
 	private failure?: Error;
 	private closing?: Promise<void>;
@@ -97,6 +97,7 @@ export class AcpRpc {
 			const p = this.pending.get(msg.id);
 			if (!p) return;
 			this.pending.delete(msg.id);
+			p.onReply?.();
 			if (msg.error) p.reject(new RpcError(msg.error.code, msg.error.message));
 			else p.resolve(msg.result ?? {});
 		}
@@ -107,10 +108,10 @@ export class AcpRpc {
 		await this.child.stdin.flush();
 	}
 	notify(method: string, params: Wire) { return this.send({ method, params }); }
-	request(method: string, params: Wire): Promise<Wire> {
+	request(method: string, params: Wire, onReply?: () => void): Promise<Wire> {
 		const id = ++this.sequence;
 		return new Promise((resolve, reject) => {
-			this.pending.set(id, { resolve, reject });
+			this.pending.set(id, { resolve, reject, onReply });
 			void this.send({ id, method, params }).catch(e => { this.pending.delete(id); reject(e); });
 		});
 	}

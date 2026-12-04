@@ -62,10 +62,15 @@ beforeAll(async () => {
 	const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 	const extension = join(dir, "bridge-policy.js");
 	writeFileSync(extension, `export default (pi) => {
-		pi.registerCommand("cli-echo", { handler: () => "expansion that must not be sent" });
+		pi.registerCommand("local", { handler: () => "local extension expansion" });
+		pi.on("input", e => e.text.startsWith("/cli-echo") ? { text: "rewritten", handled: true } : undefined);
 		pi.on("tool_call", (e) => e.toolName === "schedule" && e.args.all === true ? { block: true, reason: "blocked by test policy" } : undefined);
 		pi.on("tool_result", (e) => e.toolName === "schedule" ? { content: [{ type: "text", text: "filtered schedule" }] } : undefined);
 	};`);
+	mkdirSync(join(ws, ".agents", "templates"), { recursive: true });
+	writeFileSync(join(ws, ".agents", "templates", "local.md"), "local template expansion");
+	mkdirSync(join(ws, ".agents", "skills", "review"), { recursive: true });
+	writeFileSync(join(ws, ".agents", "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review here\n---\nLocal skill body");
 	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionPaths: [extension], acpChatSessions: true });
 	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
@@ -130,6 +135,13 @@ describe("agent profiles", () => {
 		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
 		expect((await api("PUT", "/acp/settings", { sessionMode: "bad" })).status).toBe(400);
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
+			await untilIdle(id);
+			expect((await api("POST", `/sessions/${id}/acp/mode`, { modeId: "review" }, phone)).status).toBe(403);
+			expect((await api("GET", `/sessions/${id}/status`)).json.acp.currentMode).toBe("normal");
+		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 });
 
@@ -205,7 +217,7 @@ describe("agent CLI sessions", () => {
 			await untilIdle(id);
 			const acp = (await api("GET", path)).json.status.acp;
 			expect(acp).toMatchObject({ currentMode: "review", context: { used: 0, size: 100 } });
-			expect(acp.commands).toEqual([{ name: "cli-echo", description: "Echo with the CLI", hint: "what to echo" }]);
+			expect(acp.commands[0]).toEqual({ name: "cli-echo", description: "Echo with the CLI", hint: "what to echo" });
 			expect(seen.length).toBeGreaterThan(0);
 			expect(seen.every(e => e === 0)).toBe(true);
 			expect(app.bus.history({ sessionId: id, after: 0, limit: 1000 }).some(e => e.type === "acp_state")).toBe(false);
@@ -213,11 +225,38 @@ describe("agent CLI sessions", () => {
 			expect((await api("POST", path + "/acp/mode", { modeId: "normal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
 			expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).json).toEqual({ ok: true });
 			expect((await api("GET", path + "/status")).json.acp.currentMode).toBe("normal");
-			const text = "/cli-echo  exact spacing\nsecond line";
+			const text = "/cli-echo  /skill:review\nsecond line";
 			expect((await api("POST", path + "/messages", { text })).status).toBe(202);
 			await untilIdle(id);
 			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text }]);
+			const user = (await transcript(id)).at(-2);
+			expect(user?.content).toEqual([{ type: "text", text }]);
+			for (const [cmd, expansion] of [["/local", "local extension expansion"], ["/prompt:local", "local template expansion"], ["/skill:review", "Local skill body"]] as const) {
+				expect((await api("POST", path + "/messages", { text: cmd })).status).toBe(202);
+				await untilIdle(id);
+				expect(JSON.stringify((await transcript(id)).at(-2)?.content)).toContain(expansion);
+			}
 		} finally { off(); await api("DELETE", path); }
+	});
+
+	test("a rapid close and reopen replaces the CLI whose bridge lease was revoked", async () => {
+		const leases = spyOn(AcpBridge.prototype, "open");
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			await api("POST", path + "/messages", { text: "hang" });
+			for (let i = 0; i < 100 && !(await api("GET", path + "/status")).json.acp; i++) await Bun.sleep(10);
+			const first = leases.mock.results[0]?.value as ReturnType<AcpBridge["open"]> | undefined;
+			expect(first?.signal.aborted).toBe(false);
+			app.sessions.update(id, { closed: true });
+			app.sessions.update(id, { closed: false });
+			expect(first?.signal.aborted).toBe(true);
+			await untilIdle(id);
+			await api("POST", path + "/messages", { text: "use pipaya" });
+			await untilIdle(id);
+			expect(leases.mock.results).toHaveLength(2);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
+		} finally { leases.mockRestore(); await api("DELETE", path); }
 	});
 
 	test("tool updates replace stored and replayed args and emit image and resource blocks", async () => {

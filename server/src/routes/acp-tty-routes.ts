@@ -93,7 +93,9 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 		socket.on("error", cleanup);
 
 		try {
-			const rec = sessions.prepareTty(id);
+			await sessions.prepareTty(id);
+			if (gone) return;
+			const rec = ttySession(id);
 			const attached = await ttys.attach({ id: rec.id, cwd: workDirOf(rec), provider: rec.provider, model: rec.model, thinkingLevel: rec.thinkingLevel, closed: rec.closed }, {
 				output: sendBinary,
 				exit: (code) => closeWith(1000, "exited", { type: "exit", code }),

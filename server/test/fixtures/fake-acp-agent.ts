@@ -101,6 +101,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
 			sessionId = params.sessionId; text("replay", "user_message_chunk"); text("replay");
 			update("plan", { entries: [{ content: "replayed plan", status: "pending" }] });
+			if (process.env.FAKE_ACP_LOAD_STATE) {
+				update("available_commands_update", { availableCommands: [{ name: "resumed", description: "After load" }] });
+				update("current_mode_update", { currentModeId: "review" });
+			}
 			send({ id, result: { configOptions: configOptions(), modes: modes() } }); break;
 		case "session/cancel": if (hanging !== undefined) { done(hanging, "cancelled"); hanging = undefined; } break;
 		case "session/prompt": {
@@ -128,10 +132,19 @@ for await (const line of createInterface({ input: process.stdin })) {
 					text(header.slice(0, 16)); text(header.slice(16));
 					break;
 				}
+				case "late updates": {
+					text("in time");
+					const late = (update: object) => ({ method: "session/update", params: { sessionId, update } });
+					process.stdout.write([{ id, result: { stopReason: "end_turn" } },
+						late({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late" } }),
+						late({ sessionUpdate: "tool_call", toolCallId: "late", status: "completed" }),
+					].map(frame => JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n").join(""));
+					continue;
+				}
 				case "show MCP names": text(serverNames.join(",")); break;
 				case "which mode": text(config.mode); break;
 				case "publish CLI state": {
-					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }] });
+					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }, ...["local", "prompt:local", "skill:review"].map(name => ({ name, description: "Local collision" }))] });
 					update("current_mode_update", { currentModeId: "review" });
 					update("plan", { entries: [{ content: "Check config", status: "in_progress", priority: "high" }] });
 					update("usage_update", { used: 0, size: 100 });
