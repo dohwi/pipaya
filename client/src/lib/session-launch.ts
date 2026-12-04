@@ -11,7 +11,9 @@ export interface LaunchPrefs {
 export const DEFAULT_LAUNCH_PREFS: LaunchPrefs = { default: "server" };
 
 export type LaunchProfile = Pick<AcpProfile, "id" | "agentName" | "provider" | "enabled"> & {
-	// Optional wire fields for canary servers; never fall back to the private profile label.
+	/** The account's name (its email once signed in). The server sends the public label instead to paired devices and extensions. */
+	label?: string;
+	// Optional wire fields for older servers.
 	publicLabel?: string;
 	setup: Pick<AcpProfile["setup"], "installed" | "loggedIn">;
 };
@@ -48,6 +50,41 @@ export function readLaunchPrefs(value: unknown): LaunchPrefs {
 	return { default: raw.default === "recent" ? "recent" : readRef(raw.default) ?? "server", ...(recent ? { recent } : {}) };
 }
 
+/** What an agent CLI account is called everywhere in the app: its name (the signed-in email), never the internal id. */
+export const accountName = (p: Pick<LaunchProfile, "id" | "label" | "publicLabel">): string => p.label?.trim() || p.publicLabel?.trim() || p.id;
+
+/**
+ * The catalog with agent CLI accounts named by their account: the account's own model is "<account>", each other
+ * model "<account> · <model>", and `account` holds the picker's group ("<CLI> - me@x.com"). Two accounts with
+ * one name get " (2)", " (3)" in list order. Model ids stay as they are (they route the session).
+ */
+export function accountNamedModels(models: ModelInfo[], profiles: readonly LaunchProfile[]): ModelInfo[] {
+	if (!profiles.length) return models;
+	const names = new Map<string, string>();
+	const seen = new Map<string, number>();
+	for (const p of profiles) {
+		const base = accountName(p);
+		const key = `${p.provider}\0${base}`;
+		const n = (seen.get(key) ?? 0) + 1;
+		seen.set(key, n);
+		names.set(`${p.provider}\0${p.id}`, n > 1 ? `${base} (${n})` : base);
+	}
+	const agents = new Map(profiles.map((p) => [p.provider, p.agentName]));
+	const old = new Map(profiles.map((p) => [`${p.provider}\0${p.id}`, p.publicLabel?.trim() || p.id]));
+	return models.map((m) => {
+		if (!cliModel(m)) return m;
+		const cut = m.id.indexOf("/");
+		const id = cut < 0 ? m.id : m.id.slice(0, cut);
+		const name = names.get(`${m.provider}\0${id}`);
+		if (!name) return m;
+		const account = `${agents.get(m.provider)} - ${name}`;
+		if (cut < 0) return { ...m, name, account };
+		const prefix = `${old.get(`${m.provider}\0${id}`)} · `;
+		const own = (m.name.startsWith(prefix) ? m.name.slice(prefix.length) : m.name) || m.id.slice(cut + 1);
+		return { ...m, name: `${name} · ${own}`, account };
+	});
+}
+
 export function launchChoices(models: readonly ModelInfo[], providers: readonly Pick<ProviderInfo, "id" | "name">[], profiles: readonly LaunchProfile[]): LaunchChoice[] {
 	const names = new Map(providers.map((p) => [p.id, p.name]));
 	const accounts = new Map(profiles.map((p) => [launchKey({ provider: p.provider, profile: p.id }), p]));
@@ -61,7 +98,7 @@ export function launchChoices(models: readonly ModelInfo[], providers: readonly 
 		const profile = cli ? accounts.get(launchKey(ref)) : undefined;
 		if (cli && (!profile?.enabled || !profile.setup.installed || profile.setup.loggedIn === false)) continue;
 		const group = { id: m.provider, label: profile?.agentName || names.get(m.provider) || m.provider };
-		const label = profile ? profile.publicLabel?.trim() || profile.id : group.label;
+		const label = profile ? accountName(profile) : group.label;
 		const choice = { ref, label, cli, group };
 		const entries = groups.get(m.provider);
 		if (entries) entries.push(choice);
@@ -71,12 +108,18 @@ export function launchChoices(models: readonly ModelInfo[], providers: readonly 
 	return [...groups.values()].flatMap((entries) => {
 		const first = entries[0];
 		if (first && !first.cli) return apiNames.filter(name => name === first.label).length > 1 ? [{ ...first, label: `${first.ref.provider} · ${first.label}` }] : entries;
-		const count = new Map<string, number>();
-		for (const c of entries) count.set(c.label, (count.get(c.label) ?? 0) + 1);
-		// Put the id first so similarly named profiles still differ if a narrow menu truncates the name.
-		const named = entries.map((c) => c.cli && (count.get(c.label) ?? 0) > 1 ? { ...c, label: `${c.ref.profile} · ${c.label}` } : c);
-		// A custom label may itself equal a decorated label; in that case expose the id on all profiles in this group.
-		return named.length === new Set(named.map((c) => c.label)).size ? named : entries.map((c) => c.cli ? { ...c, label: `${c.ref.profile} · ${c.label}` } : c);
+		// two accounts with one name: " (2)", " (3)" in list order, as the model picker names them (never the internal id)
+		const seen = new Map<string, number>();
+		const taken = new Set(entries.map((c) => c.label));
+		return entries.map((c) => {
+			const n = (seen.get(c.label) ?? 0) + 1;
+			seen.set(c.label, n);
+			if (n === 1) return c;
+			let k = n, label = `${c.label} (${k})`;
+			while (taken.has(label)) label = `${c.label} (${++k})`;
+			taken.add(label);
+			return { ...c, label };
+		});
 	});
 }
 

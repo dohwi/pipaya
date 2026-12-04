@@ -16,7 +16,7 @@ export function chatModelOptions(models: readonly ModelInfo[], providerName: (id
 		const prefix = `${label} · `;
 		const name = (model.name.startsWith(prefix) ? model.name.slice(prefix.length) : model.name) || model.id.slice(slash + 1);
 		const duplicate = [...accounts].some(([id, other]) => id.startsWith(`${model.provider}\0`) && id !== groupId && other === label);
-		return [{ model, name, group: `${provider} · ${duplicate ? `${label} (${profile})` : label}`, groupId }];
+		return [{ model, name, group: model.account ?? `${provider} · ${duplicate ? `${label} (${profile})` : label}`, groupId }];
 	});
 }
 

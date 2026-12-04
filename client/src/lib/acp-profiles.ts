@@ -21,24 +21,6 @@ export function nextProfile(agent: string, agentName: string, taken: readonly st
 	return { id: `${agent}-${n}`, label: `${agentName.split(" ")[0]} ${n}`, agent, enabled: true, autoLabel: true };
 }
 
-/** The ids a profile may take (the server's rule): lowercase letters, digits and "-", at most 31, not starting with "-". */
-export const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,30}$/;
-
-/** A typed id made fit for a profile: trimmed and lower-cased, spaces and "_" turned into "-". */
-export const cleanProfileId = (raw: string): string => raw.trim().toLowerCase().replace(/[\s_]+/g, "-");
-
-/** Why a typed id cannot be used, or null when it can. */
-export function profileIdProblem(id: string, current: string, taken: readonly string[]): "empty" | "format" | "taken" | null {
-	if (!id) return "empty";
-	if (!PROFILE_ID.test(id)) return "format";
-	return id !== current && taken.includes(id) ? "taken" : null;
-}
-
-/** A model id `<profile>` or `<profile>/<value>` after its profile was renamed (other models stay as they are). */
-export function renamedModelId(model: string, from: string, to: string): string {
-	return model === from ? to : model.startsWith(`${from}/`) ? to + model.slice(from.length) : model;
-}
-
 /** The list after one model of a profile is shown or hidden in the picker. */
 export function withModelShown(hidden: readonly string[], value: string, shown: boolean): string[] {
 	const rest = hidden.filter((v) => v !== value);

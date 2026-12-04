@@ -3,7 +3,6 @@
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
-	import FormField from "../ui/FormField.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -19,7 +18,7 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
-	import { cleanProfileId, nextProfile, planLabel, profileIdProblem, profileInput as inputOf, withModelShown } from "../../lib/acp-profiles";
+	import { nextProfile, planLabel, profileInput as inputOf, withModelShown } from "../../lib/acp-profiles";
 	import type { AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 	import { untrack } from "svelte";
 
@@ -37,8 +36,6 @@
 	let busy = $state(false);
 	/** The account whose name is being edited, and the draft. */
 	let renaming = $state<{ id: string; value: string } | null>(null);
-	/** The account whose id is being edited, and the draft. */
-	let editingId = $state<{ id: string; value: string } | null>(null);
 	let seq = 0;
 	let watches = $state.raw<AcpLoginWatches | null>(null);
 	let loginViews = $state<Record<string, LoginView>>({});
@@ -95,12 +92,12 @@
 	});
 
 	const labelOf = (id: string) => all?.find((x) => x.id === id)?.label ?? id;
-	/** The line under the name: the account (its email only when the name is not already it), then the id. */
+	/** The line under the name: the account (its email only when the name is not already it) and its organization. */
 	function accountLine(p: AcpProfile): string {
 		const parts = p.account
 			? [p.label === p.account.email ? "" : p.account.email, p.account.organization ?? ""]
 			: [p.setup.loggedIn === true ? t("로그인됨 · 계정 정보를 읽지 못했습니다") : t("로그인 전")];
-		return parts.filter(Boolean).map((x) => `${x} · `).join("");
+		return parts.filter(Boolean).join(" · ");
 	}
 
 	async function save(next: AcpProfileInput[]): Promise<boolean> {
@@ -144,36 +141,6 @@
 		// a name of one's own stops following the account; the account's own email as the name keeps following it
 		if (label && label !== p.label) await edit(p, { label, autoLabel: label === p.account?.email });
 	}
-	const idDraft = $derived(editingId ? cleanProfileId(editingId.value) : "");
-	const idProblem = $derived(editingId ? profileIdProblem(idDraft, editingId.id, (all ?? []).map((p) => p.id)) : null);
-	const idHint = $derived(
-		idProblem === "format" ? t("영문 소문자, 숫자, -만 쓸 수 있습니다 (31자까지, -로 시작 불가).")
-		: idProblem === "taken" ? t("이미 쓰고 있는 ID입니다.")
-		: t("모델 ID와 로그인 폴더 이름에 쓰입니다. 바꾸면 이 계정의 대화와 설정이 새 ID로 옮겨지고, 진행 중인 CLI는 종료됩니다."),
-	);
-
-	/** A new id: the server moves the account's conversations, login folder and settings along; this device's own prefs follow. */
-	async function commitId() {
-		const e = editingId;
-		const p = e && all?.find((x) => x.id === e.id);
-		if (!e || !p || idProblem || busy) return;
-		if (idDraft === p.id) { editingId = null; return; }
-		const a = apiOf(serverId);
-		if (!a) return;
-		busy = true;
-		error = "";
-		try {
-			list = { id: serverId, data: await a.renameAcpProfile(p.id, idDraft) };
-			app.profileRenamed(serverId, p.provider, p.id, idDraft);
-			editingId = null;
-			app.configTick++;
-		} catch (err) {
-			error = errorText(err);
-		} finally {
-			busy = false;
-		}
-	}
-
 	/** Back to the account's email as the name. */
 	const followAccount = (p: AcpProfile) => edit(p, { label: p.account?.email ?? p.label, autoLabel: true });
 
@@ -223,11 +190,6 @@
 		} catch (e) {
 			error = errorText(e);
 		}
-	}
-
-	function focusSelect(node: HTMLInputElement) {
-		node.focus();
-		node.select();
 	}
 
 	async function copy(text: string) {
@@ -282,37 +244,7 @@
 							{/snippet}
 							{@const request = loginViews[p.id]}
 							{@const l = request?.state}
-							<p class="meta">{accountLine(p)}<span class="mono faint">{p.id}</span></p>
-							{#if editingId?.id !== p.id}
-								<div class="row"><Button size="sm" variant="ghost" disabled={busy || !!loginViews[p.id]} onclick={() => (editingId = { id: p.id, value: p.id })}>{t("ID 바꾸기")}</Button></div>
-							{:else}
-								<form class="idform" class:bad={idProblem === "format" || idProblem === "taken"} onsubmit={(e) => { e.preventDefault(); void commitId(); }}>
-									<FormField label={t("ID")} hint={idHint}>
-										<input
-											class="field mono"
-											value={editingId.value}
-											oninput={(e) => editingId && (editingId.value = e.currentTarget.value)}
-											onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); editingId = null; } }}
-											maxlength={31}
-											autocomplete="off"
-											autocapitalize="off"
-											spellcheck="false"
-											aria-invalid={idProblem === "format" || idProblem === "taken"}
-											use:focusSelect
-										/>
-									</FormField>
-									<div class="row">
-										<Button size="sm" variant="primary" type="submit" disabled={busy || !!idProblem}>{t("저장")}</Button>
-										<Button size="sm" variant="ghost" disabled={busy} onclick={() => (editingId = null)}>{t("취소")}</Button>
-									</div>
-								</form>
-							{/if}
-							{#if p.accountAlias && !request?.pending && l?.status !== "running"}
-								<p class="meta">{t("표시용 별칭 (인증 주체 아님)")}: <span class="mono">{p.accountAlias}</span></p>
-							{/if}
-							{#if p.accountAlias && !request?.pending && l?.status !== "running" && p.publicLabel !== p.accountAlias.slice(p.agent.length + 1)}
-								<div class="row"><Button size="sm" variant="ghost" disabled={busy} onclick={() => edit(p, { label: p.accountAlias!.slice(p.agent.length + 1), autoLabel: false })}>{t("새 대화 메뉴에 {name} 표시", { name: p.accountAlias.slice(p.agent.length + 1) })}</Button></div>
-							{/if}
+							{#if accountLine(p)}<p class="meta">{accountLine(p)}</p>{/if}
 							{#if p.sameAccountAs.length}
 								<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
 							{/if}
@@ -413,10 +345,8 @@
 	.flow .meta + .row, .flow .row + .row { margin-top: 0; } /* inside the flow only its gap spaces the rows */
 	.row + .manual { margin-top: 8px; }
 	.row .field { flex: 1; min-width: 0; }
-	.idform { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
-	.idform.bad :global(.hint) { color: var(--danger); }
-	/* the id row or form sits between the id line and the sign-in or model blocks */
-	.row + .row, .idform + .row, .idform + .models, .row + :global(.notice), .idform + :global(.notice) { margin-top: 8px; }
+	/* stacked rows (a notice, then a sign-in button) keep the card's 8 apart */
+	.row + .row, .row + :global(.notice) { margin-top: 8px; }
 	.flow { display: flex; flex-direction: column; gap: 8px; }
 	.flow .meta { margin: 0; } /* the flex gap spaces the rows; ListItem's own .meta margin would add 4 more */
 	.status { display: flex; align-items: center; gap: 8px; }
@@ -426,14 +356,12 @@
 	.mhead { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 	.mlabel { font-size: var(--fs-xs); line-height: 16px; font-weight: 600; color: var(--text-dim); }
 	.mlabel .count { margin-left: 4px; font-weight: 400; } /* the template's space between label and count collapses at the span edge */
-	.faint { color: var(--text-faint); }
 	/* one row per model with its switch on the right, like a connection's model list */
 	.mlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
 	.mrow { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 	.mrow.off .mname { color: var(--text-faint); }
 	.mname { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--fs-sm); line-height: 20px; }
 	.mdesc { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.mono { font-family: var(--mono); }
 	.device { align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
 	.manual summary { cursor: pointer; font-size: var(--fs-xs); color: var(--text-dim); }
 	.manual .cmd { margin-top: 8px; }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_LAUNCH_PREFS, launchChoices, launchConnection, launchKey, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
+import { accountNamedModels, DEFAULT_LAUNCH_PREFS, launchChoices, launchConnection, launchKey, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
 import { newMenuEntries } from "../src/lib/sidebar-model";
 import type { ModelInfo } from "../src/lib/types";
 
@@ -38,31 +38,42 @@ describe("launch choices", () => {
 		expect(launchChoices(onlyCli, providers, [account("agy-1", " ")])[0]?.label).toBe("agy-1");
 	});
 
-	test("only uses the public label or profile id, even when private names are present", () => {
-		const privateNames = { label: "owner@example.test", accountAlias: "agy-personal" };
-		const named = { ...account("agy-1", "Custom profile"), ...privateNames };
-		expect(launchChoices(models, providers, [named]).at(-1)?.label).toBe("Custom profile");
-		expect(launchChoices(models, providers, [{ ...named, publicLabel: undefined }]).at(-1)?.label).toBe("agy-1");
+	test("names an account by its name (its email), else the public label, never the id unless nothing else is known", () => {
+		const named = { ...account("agy-1", "Custom profile"), label: "owner@example.test", accountAlias: "agy-personal" };
+		expect(launchChoices(models, providers, [named]).at(-1)?.label).toBe("owner@example.test");
+		expect(launchChoices(models, providers, [{ ...named, label: undefined }]).at(-1)?.label).toBe("Custom profile");
+		expect(launchChoices(models, providers, [{ ...named, label: " ", publicLabel: undefined }]).at(-1)?.label).toBe("agy-1");
 	});
 
-	test("duplicate public labels remain distinct menu actions", () => {
+	test("duplicate names are numbered in order and remain distinct menu actions", () => {
 		const pairedProfiles = [account("agy-1", "Personal profile"), account("agy-2", "Personal profile")];
 		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles);
 		const picks: string[] = [];
 		const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.profile ?? ref.provider) } });
 		const accounts = entries.filter((item) => item.group?.id === cli.provider);
-		expect(accounts.map((item) => item.label)).toEqual(["agy-1 · Personal profile", "agy-2 · Personal profile"]);
+		expect(accounts.map((item) => item.label)).toEqual(["Personal profile", "Personal profile (2)"]);
 		expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
 		accounts.forEach((item) => item.run());
 		expect(picks).toEqual(["agy-1", "agy-2"]);
 	});
 
-	test("a custom label matching a decorated label does not reintroduce ambiguity", () => {
-		const accounts = [account("agy-1", "Personal"), account("agy-2", "Personal"), account("agy-3", "agy-1 · Personal")];
+	test("a name that already looks numbered does not collide", () => {
+		const accounts = [account("agy-1", "Personal"), account("agy-2", "Personal"), account("agy-3", "Personal (2)")];
 		const listed = [...models, ...["agy-2", "agy-3"].map((id) => model(cli.provider, id, { api: "acp" }))];
-		expect(launchChoices(listed, providers, accounts).filter((x) => x.cli).map((x) => x.label)).toEqual([
-			"agy-1 · Personal", "agy-2 · Personal", "agy-3 · agy-1 · Personal",
+		expect(launchChoices(listed, providers, accounts).filter((x) => x.cli).map((x) => x.label)).toEqual(["Personal", "Personal (3)", "Personal (2)"]);
+	});
+});
+
+describe("account-named models", () => {
+	test("an account's models carry its name and the picker group '<CLI> - <name>'; ids and other models stay", () => {
+		const list = [model("studio", "x"), model(cli.provider, "agy-1", { api: "acp", name: "agy-1" }), model(cli.provider, "agy-1/fast", { api: "acp", name: "agy-1 · Fast" }),
+			model(cli.provider, "agy-2", { api: "acp", name: "agy-2" }), model(cli.provider, "agy-2/fast", { api: "acp", name: "agy-2 · Fast" }), model(cli.provider, "gone", { api: "acp" })];
+		const out = accountNamedModels(list, [{ ...account("agy-1", "agy-1"), label: "me@x.test" }, { ...account("agy-2", "agy-2"), label: "me@x.test" }]);
+		expect(out.map((m) => [m.id, m.name, m.account])).toEqual([
+			["x", "x", undefined], ["agy-1", "me@x.test", "Antigravity - me@x.test"], ["agy-1/fast", "me@x.test · Fast", "Antigravity - me@x.test"],
+			["agy-2", "me@x.test (2)", "Antigravity - me@x.test (2)"], ["agy-2/fast", "me@x.test (2) · Fast", "Antigravity - me@x.test (2)"], ["gone", "gone", undefined],
 		]);
+		expect(accountNamedModels(list, [])).toBe(list);
 	});
 });
 

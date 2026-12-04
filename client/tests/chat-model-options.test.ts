@@ -33,3 +33,7 @@ test("a removed CLI account never falls back to other accounts in the switch lis
 	const scope = composerModelScope([disabled,m("api","im","Image",{imageGeneration:true})],{provider:"acp-agy",model:"a/x"});
 	expect(scope.models).toEqual([]); expect(scope.canHandoff).toBe(false);
 });
+test("an account-named model is grouped as '<CLI> - <account>'", () => {
+	const rows = list([cli("agy-1", "me@x.test"), {...cli("agy-1/h", "me@x.test · Hydrogen"), account: "Antigravity - me@x.test"} as ModelInfo]);
+	expect(rows.map(r => [r.name, r.group])).toEqual([["Hydrogen", "Antigravity - me@x.test"]]);
+});
