@@ -125,6 +125,8 @@ export interface RowActions {
 	moveWorkdir?(x: { id: string; title: string }): void;
 	/** Continue the conversation in another agent (a new session seeded with a summary; conversations only) */
 	handoff?(x: { id: string; title: string }): void;
+	/** Show an agent CLI session the other way (chat ↔ the CLI's own terminal); `to` is the view it switches to */
+	switchRuntime?: { to: "chat" | "terminal"; run(id: string): void };
 }
 
 /** The pin entry of a tab's menu: a pinned tab stands upright, pinning drives the pin in at the slant a pinned folder's icon has. */
@@ -178,6 +180,11 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
 		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.switchRuntime
+			? [act.switchRuntime.to === "terminal"
+				? { icon: "terminal", label: t("터미널로 보기"), title: t("같은 대화를 CLI 화면에서 이어갑니다 · 탭을 길게 눌러도 됩니다"), run: () => act.switchRuntime!.run(x.id) } satisfies MenuEntry
+				: { icon: "chat", label: t("채팅으로 보기"), title: t("같은 대화를 채팅 화면에서 이어갑니다 · 탭을 길게 눌러도 됩니다"), run: () => act.switchRuntime!.run(x.id) } satisfies MenuEntry]
+			: []),
 		...(target.kind === "session" && act.handoff ? [{ icon: "bot", label: t("다른 에이전트로 이어가기…"), title: t("이 대화를 요약해서 다른 에이전트의 새 세션으로 이어갑니다"), run: () => act.handoff!(x) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,

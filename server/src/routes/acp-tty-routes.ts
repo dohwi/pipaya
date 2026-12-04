@@ -4,7 +4,8 @@ import { isAcpProvider } from "../acp/profiles.ts";
 import { ttyDimension, TTY_COLS, TTY_ROWS } from "../acp/tty.ts";
 import type { AcpTtySessions } from "../acp/tty-sessions.ts";
 import { conflict, HttpError } from "../errors.ts";
-import { IdParams, errors } from "../schemas.ts";
+import { AcpSessionMode } from "../acp/session-mode.ts";
+import { IdParams, Session, errors } from "../schemas.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import { workDirOf } from "../work-tree.ts";
@@ -31,6 +32,12 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 		if (rec.runtime !== "acp-tty") throw conflict("this session is not in terminal mode");
 		return rec;
 	};
+
+	// The tab's switch: this session as a chat or as the CLI's own terminal from now on (its conversation goes on).
+	app.put("/sessions/:id/runtime", {
+		schema: { params: IdParams, body: Type.Object({ mode: AcpSessionMode }), response: { 200: Session, ...errors(400, 401, 403, 404, 409) } },
+		handler: async (req) => sessions.switchRuntime(req.params.id, req.body.mode),
+	});
 
 	app.get("/sessions/:id/tty/inbox", {
 		schema: { params: IdParams, response: { 200: Type.Object({ items: Type.Array(InboxItem), running: Type.Boolean() }), ...errors(400, 401, 404, 409) } },

@@ -59,6 +59,14 @@ import { agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { AcpTtySessions } from "./acp/tty-sessions.ts";
+import type { AcpSessionMode } from "./acp/session-mode.ts";
+
+/** Which way agent CLI sessions show: the server-wide default and the mode a person picked for one session. */
+export interface AcpModePrefs {
+	globalTerminal(): boolean;
+	session(id: string): AcpSessionMode | undefined;
+	setSession(id: string, mode: AcpSessionMode): void;
+}
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
 import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
@@ -291,13 +299,19 @@ export class SessionManager {
 
 	/** The terminals of agent CLI sessions: an `acp-*` session runs the CLI's own TUI, not pipaya's chat. */
 	private ttys?: AcpTtySessions;
-	private terminalPreferred = () => false;
-	attachTtys(ttys: AcpTtySessions, terminalPreferred: () => boolean): void {
+	private modes?: AcpModePrefs;
+	attachTtys(ttys: AcpTtySessions, modes: AcpModePrefs): void {
 		this.ttys = ttys;
-		this.terminalPreferred = terminalPreferred;
+		this.modes = modes;
 	}
 
-	private ttyMode(record: SessionRecord, preferred = this.terminalPreferred()): boolean {
+	/** The mode picked for this session from its tab, else the server-wide default (`global`, the saved one when omitted). */
+	private terminalPreferred(id: string, global = this.modes?.globalTerminal() ?? false): boolean {
+		const own = this.modes?.session(id);
+		return own === undefined ? global : own === "terminal";
+	}
+
+	private ttyMode(record: SessionRecord, preferred = this.terminalPreferred(record.id)): boolean {
 		if (!isAcpProvider(record.provider)) return false;
 		if (this.ttys?.isOpen(record.id)) return true;
 		// A settings edit never takes over a chat while its current send/turn is underway.
@@ -305,10 +319,48 @@ export class SessionManager {
 	}
 
 	acpSessionModeChanged(previousTerminal: boolean): void {
-		const terminal = this.terminalPreferred();
 		for (const record of this.store.sessionsForProviders(["acp", ...ACP_AGENT_KINDS.map(acpProviderId)])) {
-			if (this.ttyMode(record, previousTerminal) === this.ttyMode(record, terminal)) continue;
+			if (this.ttyMode(record, this.terminalPreferred(record.id, previousTerminal)) === this.ttyMode(record)) continue;
 			this.publishRuntime(record);
+		}
+	}
+
+	private switching = new Set<string>();
+
+	/**
+	 * Shows one agent CLI session as a chat or as the CLI's own terminal, from now on (the tab's switch). The CLI keeps
+	 * its conversation across the switch: the id one runtime resumes is handed to the other (Claude's session id and
+	 * Codex's thread id are the same in both). Leaving the terminal ends the TUI; a chat turn underway refuses the switch.
+	 */
+	async switchRuntime(id: string, mode: AcpSessionMode): Promise<SessionRecord> {
+		const record = this.get(id);
+		if (!isAcpProvider(record.provider)) throw badRequest("only agent CLI sessions switch between chat and terminal");
+		if (!this.ttys || !this.modes || !this.acp) throw badRequest("agent CLI sessions are not available on this server");
+		if (this.switching.has(id)) throw conflict("this session is already switching");
+		const want = mode === "terminal";
+		if (want && (this.live.get(id)?.running || this.activeSends.has(id))) throw conflict("the chat is still answering; stop it or wait, then switch");
+		this.switching.add(id);
+		try {
+			const profile = this.acp.profiles.resolveModel(record.model).profile;
+			const profileId = profile.id;
+			this.modes.setSession(id, mode);
+			if (want) {
+				// an id the chat opened but never prompted has no saved conversation to resume yet
+				const chatId = this.store.lastMessages(id, 1).length ? this.acp.ids.get(id, profileId) : undefined;
+				if (chatId) this.ttys.adopt(id, profileId, profile.agent, chatId);
+				this.publishRuntime(this.get(id));
+			} else {
+				const open = this.ttys.isOpen(id);
+				// a TUI still starting is waited for, so it cannot come up after the switch
+				if (open) await this.ttys.stopWhenStarted(id);
+				const conversation = this.ttys.resumable(id, profileId, profile.agent);
+				if (conversation) this.acp.ids.set(id, profileId, conversation);
+				// the TUI's exit published the chat runtime already
+				if (!open) this.bus.publish(id, "session_updated", this.get(id));
+			}
+			return this.get(id);
+		} finally {
+			this.switching.delete(id);
 		}
 	}
 

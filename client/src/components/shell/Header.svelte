@@ -26,6 +26,7 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { closeContextMenu, openContextMenu } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
+	import { isAcpProvider } from "../../lib/agent-family";
 	import { tailKeepLast } from "../../lib/fit-text";
 	import { tilde } from "../../lib/format";
 	import { chooseWorkdir } from "../../lib/workdir-picker";
@@ -118,10 +119,12 @@
 		if (wd.kind === "pick") app.dirPicker = true;
 		else if (wd.kind === "move" && targetChat) void chooseWorkdir({ id: targetChat.id, title: sessionTitle(targetChat.title) });
 	}
+	/** A phone hides a lone tab, so the title stands for it: holding it switches an agent CLI session chat ↔ terminal, like the tab. */
+	const switchable = $derived(!activeFile && !group && !term && !!s && isAcpProvider(s.provider) && s.runtime !== undefined && !s.closed && !(target && rename.is(target.id)));
 	function titleMenu(pt: Point) {
 		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택"), move: t("작업 폴더 옮기기") });
 		if (!target && !wdLabel) return;
-		const items: { icon: "pencil" | "folder" | "fork"; label: string; title: string; run: () => void }[] = [];
+		const items: { icon: "pencil" | "folder" | "fork" | "chat" | "terminal"; label: string; title: string; run: () => void }[] = [];
 		if (target) {
 			const { id, name } = target;
 			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });
@@ -129,6 +132,12 @@
 			if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
 		}
 		if (wdLabel) items.push({ icon: wd.kind === "move" ? "fork" : "folder", label: wdLabel, title: "", run: openWorkdir });
+		if (switchable && s) {
+			const id = s.id;
+			items.push(app.isCliSession(id)
+				? { icon: "chat", label: t("채팅으로 보기"), title: t("같은 대화를 채팅 화면에서 이어갑니다 · 탭을 길게 눌러도 됩니다"), run: () => void app.switchCliRuntime(id) }
+				: { icon: "terminal", label: t("터미널로 보기"), title: t("같은 대화를 CLI 화면에서 이어갑니다 · 탭을 길게 눌러도 됩니다"), run: () => void app.switchCliRuntime(id) });
+		}
 		openContextMenu(pt, `title:${target?.id ?? "new"}`, items);
 		return closeContextMenu;
 	}
@@ -177,7 +186,7 @@
 
 		<ExtensionPart part="header.title" props={{ title: heading.title, subtitle: heading.sub, kind: activeFile ? "file" : group ? "group" : term ? "terminal" : "chat", onChangeWorkdir: canChangeWorkdir ? openWorkdir : undefined }}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="title" data-part="header.title" tabindex="-1" onkeydown={(e) => e.key === RENAME_KEY && target && !rename.is(target.id) && (e.preventDefault(), rename.start(target.id, target.name))} use:pressMenu={titleMenu}>
+		<div class="title" data-part="header.title" tabindex="-1" onkeydown={(e) => e.key === RENAME_KEY && target && !rename.is(target.id) && (e.preventDefault(), rename.start(target.id, target.name))} use:pressMenu={{ menu: titleMenu, hold: switchable && s ? () => void app.switchCliRuntime(s.id) : undefined }}>
 			{#if activeFile}
 				<span class="t fhead" title={activeFile}>
 					<FileIcon name={fileName} />
@@ -478,6 +487,10 @@
 	/* narrow <main> (e.g. desktop with both sidebars open, or 641–720px window): move file tools to WorkspaceFilePane's .mbar so Header never clips */
 	:global(main.narrow-main) .ftools {
 		display: none;
+	}
+	/* held long enough on an agent CLI session: letting go switches chat ↔ terminal */
+	.title:global([data-held]) .t {
+		color: var(--info);
 	}
 	.title :global(.header-rename) {
 		flex: none;

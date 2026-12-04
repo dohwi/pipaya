@@ -304,7 +304,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		ttys.stopDisabledProfiles();
 		registerAcp();
 	});
-	sessions.attachTtys(ttys, () => !opts.acpChatSessions && acpSettings.get() === "terminal");
+	sessions.attachTtys(ttys, {
+		globalTerminal: () => !opts.acpChatSessions && acpSettings.get() === "terminal",
+		session: (id) => acpSettings.sessionMode(id),
+		setSession: (id, mode) => acpSettings.setSessionMode(id, mode),
+	});
+	bus.subscribe((e) => {
+		if (e.type === "session_deleted") acpSettings.forgetSession((e.data as { id: string }).id);
+	});
 	teardown.onClose(async () => {
 		sessions.shutdown();
 		try { await Promise.all([sessions.idle(), ttys.shutdown()]); }

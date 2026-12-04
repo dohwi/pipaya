@@ -130,6 +130,32 @@ export class AcpTtySessions {
 			.run({ sid: sessionId, pid: profileId, c: conversation, at: Date.now() }).changes;
 	}
 
+	/**
+	 * The conversation a chat of this session holds goes on in the terminal: the ACP adapters run the same CLI session
+	 * (Claude's session id, Codex's thread id, Antigravity's conversation id), so the TUI resumes it by that id.
+	 */
+	adopt(sessionId: string, profileId: string, agent: AcpAgentKind, conversation: string): boolean {
+		if (this.isOpen(sessionId) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(conversation)) return false;
+		if (agent === "agy" && !AGY_CONVERSATION_ID.test(conversation)) return false;
+		const taken = this.deps.db.query("SELECT 1 FROM acp_tty_sessions WHERE profile_id = $pid AND conversation = $c AND session_id != $sid").get({ sid: sessionId, pid: profileId, c: conversation });
+		if (taken) return false;
+		this.deps.db.query(`INSERT INTO acp_tty_sessions (session_id, profile_id, conversation, updated_at) VALUES ($sid, $pid, $c, $at)
+			ON CONFLICT(session_id) DO UPDATE SET profile_id = excluded.profile_id, conversation = excluded.conversation, updated_at = excluded.updated_at`)
+			.run({ sid: sessionId, pid: profileId, c: conversation, at: Date.now() });
+		// a conversation the chat already used is resumed, never started again under the same id
+		this.markStarted(sessionId, profileId);
+		return true;
+	}
+
+	/**
+	 * The conversation the terminal holds, for the chat to resume. Claude's id is picked before the CLI saves anything, so
+	 * it counts once a turn ended in it; Antigravity reports no turn ends, and a chat that cannot load an id starts afresh.
+	 */
+	resumable(sessionId: string, profileId: string, agent: AcpAgentKind): string | undefined {
+		const conversation = this.conversation(sessionId, profileId);
+		return conversation && (agent !== "claude" || this.hasStarted(sessionId, profileId)) ? conversation : undefined;
+	}
+
 	profileMemory(profileId: string): number {
 		const stored = (this.deps.db.query("SELECT COUNT(*) AS n FROM acp_tty_sessions WHERE profile_id = $pid").get({ pid: profileId }) as { n: number }).n;
 		const live = [...this.live].filter(([id, l]) => l.profileId === profileId && !this.conversation(id, profileId)).length;
@@ -276,6 +302,12 @@ export class AcpTtySessions {
 		this.closing.add(done);
 		void done.finally(() => this.closing.delete(done));
 		return done;
+	}
+
+	/** Like `stop`, but a TUI still starting is let start first, so nothing comes up after this resolves. */
+	async stopWhenStarted(id: string): Promise<void> {
+		await this.starting.get(id)?.catch(() => {});
+		await this.stop(id);
 	}
 
 	async shutdown(): Promise<void> {
