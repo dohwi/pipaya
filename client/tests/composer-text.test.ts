@@ -311,8 +311,8 @@ describe("extractSkillNames", () => {
 });
 
 
-test("CLI send keeps arguments and trailing whitespace while allowing leading indentation", () => {
+test("CLI send preserves the complete draft, including leading and trailing whitespace", () => {
 	const text = "  /review  branch\n  ";
-	expect(promptInputText(text, true)).toBe("/review  branch\n  ");
+	expect(promptInputText(text, true)).toBe(text);
 	expect(promptInputText(text)).toBe("/review  branch");
 });

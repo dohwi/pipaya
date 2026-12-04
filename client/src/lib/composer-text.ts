@@ -362,5 +362,5 @@ export function extractSkillNames(text: string, knownNames?: readonly string[]):
 	return out;
 }
 
-/** CLI command recognition on the server requires the slash at byte zero. Keep the rest verbatim. */
-export const promptInputText = (text: string, verbatim = false): string => verbatim ? text.trimStart() : text.trim();
+/** Advertised CLI commands bypass normal prompt trimming. */
+export const promptInputText = (text: string, verbatim = false): string => verbatim ? text : text.trim();
