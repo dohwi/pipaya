@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SessionLaunchSetting from "../settings/SessionLaunchSetting.svelte";
 	import Button from "../ui/Button.svelte";
 	import FormField from "../ui/FormField.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -248,6 +249,7 @@
 		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>{#key editing.id}<DevicesPanel serverId={editing.id} />{/key}</div>
 	{:else if editing && tab === "sessions"}
 		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
+			{#key editing.id}<SessionLaunchSetting serverId={editing.id} />{/key}
 			<section class="set-group wd-group">
 				<div class="section-label">{t("기본 작업 폴더")}</div>
 	{#if wdError && !shownWd}
