@@ -40,6 +40,7 @@
 		onpick,
 		onfav,
 		onmanage,
+		onhandoff,
 		conn = null,
 		closeShortcut,
 		onclose,
@@ -59,6 +60,7 @@
 		/** Star a model; omit to hide the stars */
 		onfav?: (provider: string, id: string) => void;
 		onmanage?: () => void;
+		onhandoff?: () => void;
 		conn?: { baseUrl: string; token: string } | null;
 		closeShortcut?: ActionId;
 		onclose: () => void;
@@ -190,7 +192,8 @@
 	{/snippet}
 
 	{#snippet footerStart()}
-		{#if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
+		{#if onhandoff}<button type="button" class="manage" onclick={() => { onclose(); onhandoff(); }}><Icon name="fork" /> {t("다른 연결로 이어가기")}</button>
+		{:else if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
 	{/snippet}
 </PickerModal>
 

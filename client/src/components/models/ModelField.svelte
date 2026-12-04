@@ -35,6 +35,7 @@
 		onpick,
 		onfav,
 		onmanage,
+		onhandoff,
 		conn = null,
 		invalid = false,
 	}: {
@@ -56,6 +57,7 @@
 		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null } | null) => void;
 		onfav?: (provider: string, id: string) => void;
 		onmanage?: () => void;
+		onhandoff?: () => void;
 		/** The server whose models these are (uploaded icon images live there); the open server when left out. */
 		conn?: { baseUrl: string; token: string } | null;
 		/** The saved model can no longer be used (removed, or its connection lost its key): show a warning mark. */
@@ -102,6 +104,7 @@
 		{onpick}
 		{onfav}
 		{onmanage}
+		{onhandoff}
 		{conn}
 		onclose={() => (open = false)}
 	/>

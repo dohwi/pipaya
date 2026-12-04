@@ -2,6 +2,7 @@
 	import { t } from "../../lib/i18n";
 	import ModelField from "./ModelField.svelte";
 	import { app } from "../../lib/store.svelte";
+	import { composerModelScope } from "../../lib/chat-model-options";
 	import { getPane } from "../../lib/pane";
 	import type { DefaultModelSelection } from "../../lib/types";
 
@@ -9,6 +10,7 @@
 	let open = $state(false);
 
 	const pane = getPane();
+	const scope = $derived(composerModelScope(app.models, pane.id ? app.session(pane.id) : null));
 	const eff = $derived(app.effectiveOf(pane.id));
 
 	let lastTick = app.modelPickerTick;
@@ -29,14 +31,15 @@
 <ModelField
 	variant="inline"
 	bind:open
-	models={app.models.filter((m) => !m.imageGeneration)}
+	models={scope.models}
+	onhandoff={scope.canHandoff ? () => { if (pane.id) app.askHandoff(pane.id, null, pane.server); } : undefined}
 	providers={app.providers}
 	value={eff.model ? { provider: eff.provider, model: eff.model } : null}
 	level={eff.thinkingLevel}
 	tier={eff.serviceTier}
 	tierApi={app.api}
 	favs={app.favModels}
-	label={t("모델 선택")}
+	label={scope.scoped ? t("이 계정의 모델 선택") : t("모델 선택")}
 	onfav={(p, id) => app.toggleFavModel(p, id)}
 	onmanage={() => (app.openSettings("agent"))}
 	onpick={pick}

@@ -6,6 +6,8 @@
  */
 export const en: Record<string, string> = {
 	/* ---- continue in another agent (handoff) ---- */
+	"이 계정의 모델 선택": "Choose a model for this account",
+	"다른 연결로 이어가기": "Continue with another connection",
 	"다른 에이전트로 이어가기": "Continue in another agent",
 	"다른 에이전트로 이어가기…": "Continue in another agent…",
 	"이 대화를 요약해서 다른 에이전트의 새 세션으로 이어갑니다": "Summarizes this chat and continues it in a new session on another agent",
