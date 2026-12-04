@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import { loadConfig, type Config } from "../src/config.ts";
 import { DEFAULT_SYSTEM_PROMPT } from "../src/session-types.ts";
+import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 
 let app: App;
 let dir: string;
@@ -67,6 +68,7 @@ describe("settings", () => {
 			["PUT", "/configuration/providers/private", body()],
 			["DELETE", "/configuration/providers/private", undefined],
 			["PUT", "/configuration/defaults", { provider: "private", model: "test-model" }],
+			["PUT", "/configuration/endpoint-default", { provider: "private", model: "test-model" }],
 			["POST", "/configuration/test", { provider: "private", model: "test-model" }],
 		] as const) {
 			const r = await api(method, path, payload, false);
@@ -75,6 +77,32 @@ describe("settings", () => {
 		}
 		expect((await api("GET", "/configuration?token=test-token", undefined, false)).status).toBe(401);
 		expect((await api("GET", "/configuration")).status).toBe(200);
+	});
+
+	test("endpoint defaults have the same device and extension access as global defaults", async () => {
+		const { body: pairing } = await api("POST", "/pairing");
+		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pairing.code } });
+		const authorization = `Bearer ${redeemed.json().token}`;
+		const read = await app.server.inject({ method: "GET", url: "/configuration", headers: { authorization } });
+		expect(read.statusCode).toBe(200);
+		expect(read.json().endpointDefaults).toEqual([]);
+		const provider = "device-endpoint";
+		const selection = { provider, model: "test-model" };
+		expect((await api("PUT", `/configuration/providers/${provider}`, body())).status).toBe(200);
+		try {
+			for (const url of ["/configuration/endpoint-default", "/configuration/defaults"]) {
+				const saved = await app.server.inject({ method: "PUT", url, headers: { authorization }, payload: selection });
+				expect(saved.statusCode).toBe(200);
+				const denied = await app.server.inject({ method: "PUT", url, headers: { authorization: "Bearer test-token", [EXTENSION_CALLER_HEADER]: "test-extension" }, payload: selection });
+				expect(denied.statusCode).toBe(403);
+			}
+			const config = await app.server.inject({ method: "GET", url: "/configuration", headers: { authorization } });
+			expect(config.json().endpointDefaults).toEqual([selection]);
+		} finally {
+			await api("PUT", "/configuration/defaults", null);
+			await api("PUT", "/configuration/endpoint-default", { provider, model: null });
+			await api("DELETE", `/configuration/providers/${provider}`);
+		}
 	});
 
 	test("validates endpoint, provider IDs, duplicate models and limits", async () => {
@@ -92,6 +120,38 @@ describe("settings", () => {
 		expect((await api("PUT", "/configuration/providers/invalid", { ...body(), models: [body().models[0], body().models[0]] })).status).toBe(400);
 		expect((await api("PUT", "/configuration/providers/invalid", { ...body(), models: [{ ...body().models[0], maxTokens: 99999 }] })).status).toBe(400);
 		expect((await api("PUT", "/configuration/providers/invalid", { ...body(), key })).status).toBe(400);
+	});
+
+	test("endpoint defaults validate model eligibility and only replace one endpoint", async () => {
+		const a = { provider: "endpoint-a", model: "test-model" };
+		const b = { provider: "endpoint-b", model: "other-model" };
+		const set = (payload?: unknown) => api("PUT", "/configuration/endpoint-default", payload);
+		const sample = body().models[0];
+		try {
+			expect((await api("PUT", `/configuration/providers/${a.provider}`, { ...body(), models: [sample, { ...sample, id: "disabled", disabled: true }, { ...sample, id: "image", imageGeneration: true }] })).status).toBe(200);
+			expect((await api("PUT", `/configuration/providers/${b.provider}`, { ...body(), models: [{ ...sample, id: b.model }] })).status).toBe(200);
+			for (const payload of [undefined, {}, { provider: a.provider }, { model: null }, { ...a, model: "" }, { ...a, provider: " " }, { ...a, profile: null },
+				{ ...a, model: false }, { ...a, model: 0 }, { ...a, profile: "unexpected" }, { ...a, profile: "p".repeat(32) }, { ...a, model: "x".repeat(513) }, { ...a, provider: "x".repeat(129) },
+				{ ...a, model: b.model }, { ...a, model: "disabled" }, { ...a, model: "image" }, { ...a, label: "not an ID" }]) {
+				expect((await set(payload)).status).toBe(400);
+			}
+			const events: unknown[] = [];
+			const unsubscribe = app.bus.subscribe((event) => { if (event.type === "configuration_updated") events.push(event.data); });
+			try {
+				expect((await Promise.all([set(a), set(b)])).map((r) => r.status)).toEqual([200, 200]);
+				expect(events).toEqual([{ scope: "endpoint-default" }, { scope: "endpoint-default" }]);
+			} finally { unsubscribe(); }
+			expect((await api("GET", "/configuration")).body.endpointDefaults).toEqual([a, b]);
+			expect((await api("PUT", `/configuration/providers/${a.provider}`, { ...body(), authRequired: true })).status).toBe(200);
+			expect((await set(a)).status).toBe(400);
+			expect((await api("GET", "/configuration")).body.endpointDefaults).toEqual([b]);
+			for (let i = 0; i < 2; i++) expect((await set({ ...a, model: null })).body).toEqual({ endpointDefaults: [b] });
+		} finally {
+			await set({ ...a, model: null });
+			await set({ ...b, model: null });
+			await api("DELETE", `/configuration/providers/${a.provider}`);
+			await api("DELETE", `/configuration/providers/${b.provider}`);
+		}
 	});
 
 	test("keyless custom endpoint registers and runs actual inference", async () => {
@@ -138,9 +198,12 @@ describe("settings", () => {
 		const before = (await api("POST", "/sessions", { provider: "second-test", model: "test-model" })).body;
 		expect(before.provider).toBe("second-test");
 		expect((await api("PUT", "/configuration/defaults", { provider: "local-test", model: "test-model" })).status).toBe(200);
+		const endpoint = { provider: "second-test", model: "test-model" };
+		expect((await api("PUT", "/configuration/endpoint-default", endpoint)).body).toEqual({ endpointDefaults: [endpoint] });
 		await app.close();
 		app = await buildApp(cfg, { strictResponses: true });
 		const c = (await api("GET", "/configuration")).body;
+		expect(c.endpointDefaults).toEqual([endpoint]);
 		expect(c.defaults.provider).toBe("local-test");
 		expect(c.providers.map((p: any) => p.id)).toEqual(["local-test", "second-test"]);
 		expect(c.providers.find((p: any) => p.id === "local-test").hasStoredKey).toBe(true);
@@ -161,6 +224,8 @@ describe("settings", () => {
 		expect((await api("DELETE", "/configuration/providers/second-test")).status).toBe(200);
 		expect((await api("GET", "/models?provider=local-test")).body.models).toHaveLength(0);
 		expect((await api("GET", "/models?provider=second-test")).body.models).toHaveLength(0);
+		expect((await api("GET", "/configuration")).body.endpointDefaults).toEqual([]);
+		expect((await api("PUT", "/configuration/endpoint-default", { ...endpoint, model: null })).body).toEqual({ endpointDefaults: [] });
 		expect((await api("GET", "/configuration")).body.providers).toHaveLength(0);
 	});
 

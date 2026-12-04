@@ -469,6 +469,14 @@ export class AcpProfiles {
 		return true;
 	}
 
+	/** Launch eligibility without reading account identity or running a status subprocess. */
+	canLaunch(provider: string, id: string): boolean {
+		const p = this.get(id);
+		if (!p?.enabled || acpProviderId(p.agent) !== provider) return false;
+		const dir = this.configDir(p);
+		return Boolean(this.resolve(p.agent, dir)) && this.status.get(dir)?.loggedIn !== false;
+	}
+
 	/** The profile and the CLI model value behind a model id `<profile>` or `<profile>/<value>`. */
 	resolveModel(modelId: string): { profile: AcpProfile; value?: string; catalog?: AcpCatalog } {
 		const cut = modelId.indexOf("/");

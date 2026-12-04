@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { ProviderLogins } from "../provider-login.ts";
-import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
+import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, EndpointDefaultBody, EndpointDefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
 import { IdParams, Ok, Tier, errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { EventBus } from "../events.ts";
@@ -194,6 +194,14 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 			const defaults = await config.setDefaults(req.body);
 			bus.publish(null, "configuration_updated", { scope: "defaults", ...defaults });
 			return defaults;
+		},
+	});
+	app.put("/configuration/endpoint-default", {
+		schema: { body: EndpointDefaultBody, response: { 200: EndpointDefaultsResult, ...errors(400, 401, 403, 413) } },
+		handler: async (req) => {
+			const result = await config.setEndpointDefault(req.body);
+			bus.publish(null, "configuration_updated", { scope: "endpoint-default" });
+			return result;
 		},
 	});
 	app.put("/configuration/workdir", {

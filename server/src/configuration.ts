@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { mapRows } from "./json-column.ts";
+import { mapRows, parseJson } from "./json-column.ts";
+import { acpProfileOf } from "./agent-family.ts";
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { createProvider, getSupportedThinkingLevels, type Model, type ProviderStreams } from "@earendil-works/pi-ai";
@@ -19,7 +20,7 @@ import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, isInside } from "./tools.ts";
 import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
-import { isAcpProvider } from "./acp/profiles.ts";
+import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
 import { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 import Type, { type Static } from "typebox";
@@ -98,6 +99,15 @@ export const DefaultSelection = Type.Object({
 	serviceTier: OptionalTier,
 }, { additionalProperties: false });
 export const DefaultsBody = Type.Union([DefaultSelection, Type.Null()]);
+const EndpointScope = {
+	provider: Type.String({ minLength: 1, maxLength: 128, pattern: "\\S" }),
+	profile: Type.Optional(AcpProfileSchema.properties.id),
+};
+const EndpointModelId = Type.String({ minLength: 1, maxLength: 512, pattern: "\\S" });
+const EndpointDefault = Type.Object({ ...EndpointScope, model: EndpointModelId }, { additionalProperties: false });
+export const EndpointDefaultBody = Type.Object({ ...EndpointScope, model: Type.Union([EndpointModelId, Type.Null()]) }, { additionalProperties: false });
+export const EndpointDefaultsResult = Type.Object({ endpointDefaults: Type.Array(EndpointDefault) });
+type EndpointDefaultSelection = Static<typeof EndpointDefault>;
 /** Where a model's reasoning strengths come from (response only): the owner's own list, a catalog match by name, or the plain default. */
 export const ThinkingSource = Type.Object({
 	kind: Type.Union([Type.Literal("custom"), Type.Literal("catalog"), Type.Literal("default")]),
@@ -152,7 +162,7 @@ export const ToolsInfo = Type.Object({
 	locked: Type.Array(Type.String(), { description: "Built-in tools that always stay on" }),
 	disabled: Type.Array(Type.String()),
 });
-export const ConfigurationResult = Type.Object({ providers: Type.Array(CustomProviderPublic), ...DefaultsResult.properties, workdir: WorkdirInfo, tools: Type.Optional(ToolsInfo) });
+export const ConfigurationResult = Type.Object({ providers: Type.Array(CustomProviderPublic), ...DefaultsResult.properties, ...EndpointDefaultsResult.properties, workdir: WorkdirInfo, tools: Type.Optional(ToolsInfo) });
 export const ConnectionResult = Type.Object({ ok: Type.Boolean(), durationMs: Type.Integer(), text: Type.Optional(Type.String()), error: Type.Optional(Type.String()) });
 export type CustomProvider = Static<typeof CustomProviderBody> & { id: string };
 export type ModelSelection = Static<typeof Selection>;
@@ -285,6 +295,9 @@ export class Configuration {
 		this.images = new ModelIcons(db);
 		this.catalog = createOpenRouterCatalog(cfg.dataDir);
 		for (const p of this.list()) {
+			const row = this.db.query("SELECT data FROM settings WHERE key = ?").get(`upstream_missing:${p.id}`) as { data: string } | null;
+			const missing = row ? parseJson<unknown>(row.data, null) : null;
+			if (Array.isArray(missing)) this.missing.set(p.id, new Set(missing.filter((id): id is string => typeof id === "string")));
 			this.registry.models.setProvider(this.buildProvider(p));
 			void this.ensureCustomPin(p.id, httpOriginOf(p.baseUrl)).catch(() => {});
 		}
@@ -463,9 +476,61 @@ export class Configuration {
 		return selection.serviceTier === undefined && own ? { ...selection, serviceTier: own } : selection;
 	}
 
+	canLaunchProfile?: (provider: string, profile: string) => boolean;
+
+	private isEndpointModel({ provider, profile, model }: EndpointDefaultSelection): boolean {
+		const found = this.registry.models.getModel(provider, model);
+		return !!found && found.provider === provider &&
+			(isAcpProvider(provider) ? profile !== undefined && profile === acpProfileOf(model) && this.canLaunchProfile?.(provider, profile) === true : profile === undefined) &&
+			!this.isUnavailable(provider, model) && !this.registry.isModelHidden?.(provider, model) &&
+			!this.registry.isImageModel?.(provider, model);
+	}
+
+	private async availableEndpointModels(provider: string) {
+		const source = this.registry.models.getProvider(provider);
+		const models = await this.registry.models.getAvailable(provider).catch(() => []);
+		const ids = new Set(models.filter((m) => m.provider === provider).map((m) => m.id));
+		// Check the same provider that resolved availability, not a replacement with overlapping model IDs.
+		return (id: string) => this.registry.models.getProvider(provider) === source && ids.has(id);
+	}
+
+	private savedEndpointDefaults(): EndpointDefaultSelection[] {
+		const rows = this.db.query("SELECT data FROM settings WHERE key GLOB 'endpoint_default:*' ORDER BY key").all() as { data: string }[];
+		return mapRows(rows, (row) => JSON.parse(row.data) as unknown)
+			.filter((s): s is EndpointDefaultSelection => Value.Check(EndpointDefault, s) && this.isEndpointModel(s));
+	}
+
+	private async endpointDefaults(): Promise<EndpointDefaultSelection[]> {
+		const providers = new Set(this.savedEndpointDefaults().map((s) => s.provider));
+		if (!providers.size) return [];
+		const available = new Map(await Promise.all([...providers].map(async (p) => [p, await this.availableEndpointModels(p)] as const)));
+		// A setting or model can disappear while checking provider auth. Re-read before returning launch defaults.
+		return this.savedEndpointDefaults().filter((s) => available.get(s.provider)?.(s.model));
+	}
+
+	async setEndpointDefault({ provider, profile, model }: Static<typeof EndpointDefaultBody>) {
+		if (isAcpProvider(provider) !== (profile !== undefined)) throw badRequest("an agent CLI endpoint requires its base profile; API endpoints do not have profiles");
+		// One row per exact endpoint; concurrent writes never replace another endpoint's setting.
+		const key = `endpoint_default:${JSON.stringify([provider, profile ?? null])}`;
+		if (model === null) {
+			// Reset is idempotent even if the saved model or endpoint no longer exists.
+			this.db.query("DELETE FROM settings WHERE key = $key").run({ key });
+		} else {
+			const selection = { provider, ...(profile === undefined ? {} : { profile }), model };
+			const invalid = () => badRequest("choose an active chat model from the same endpoint");
+			if (!this.isEndpointModel(selection)) throw invalid();
+			const available = await this.availableEndpointModels(provider);
+			if (!available(model) || !this.isEndpointModel(selection)) throw invalid();
+			this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data")
+				.run({ key, data: JSON.stringify(selection) });
+		}
+		return { endpointDefaults: await this.endpointDefaults() };
+	}
+
 	async snapshot() {
+		const [providers, endpointDefaults] = await Promise.all([Promise.all(this.list().map((p) => this.describe(p))), this.endpointDefaults()]);
 		return {
-			providers: await Promise.all(this.list().map((p) => this.describe(p))),
+			providers, endpointDefaults,
 			defaults: this.defaults(), effectiveDefaults: this.effectiveDefaults(), workdir: this.workdirInfo(), tools: this.toolsInfo(),
 		};
 	}
@@ -572,7 +637,7 @@ export class Configuration {
 			.run({ id, data: JSON.stringify(p) });
 		this.registry.models.setProvider(runtime);
 		this.pruneIcons();
-		this.missing.delete(id);
+		if (previousOrigin !== url.origin) this.setMissing(id, new Set());
 		this.checkedAt.delete(id);
 		return this.describe(p);
 	}
@@ -590,7 +655,7 @@ export class Configuration {
 
 	/* ---------- keeping the model lists current ---------- */
 
-	/** Models of `fromUpstream` connections that the upstream's list no longer contains (memory only: rebuilt by the next refresh, e.g. at startup). */
+	/** Models last known to be missing upstream. Preserve that knowledge until a successful refresh. */
 	private missing = new Map<string, Set<string>>();
 	private checkedAt = new Map<string, number>();
 	private refreshing: Promise<void> | null = null;
@@ -598,6 +663,18 @@ export class Configuration {
 	onModelsChanged?: (providerId: string) => void;
 
 	isUnavailable(providerId: string, modelId: string): boolean { return this.missing.get(providerId)?.has(modelId) ?? false; }
+
+	private setMissing(provider: string, models: Set<string>): void {
+		const key = `upstream_missing:${provider}`;
+		if (models.size) {
+			this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data")
+				.run({ key, data: JSON.stringify([...models]) });
+			this.missing.set(provider, models);
+		} else {
+			this.db.query("DELETE FROM settings WHERE key = ?").run(key);
+			this.missing.delete(provider);
+		}
+	}
 
 	/** Re-read the model list of every connection that was not checked for a minute, in the background. Never throws. */
 	refreshStale(): Promise<void> {
@@ -636,13 +713,13 @@ export class Configuration {
 		}
 		if (!this.open) return false;
 		const current = this.get(id); // the connection may have been edited while waiting
-		if (!current) return false;
+		if (!current || current.baseUrl !== p.baseUrl || current.api !== p.api) return false;
 		const ids = new Set(listed.map((m) => m.id));
 		const have = new Set(current.models.map((m) => m.id));
 		const gone = new Set(current.models.filter((m) => m.fromUpstream && !ids.has(m.id)).map((m) => m.id));
 		const before = this.missing.get(id);
 		let changed = gone.size !== (before?.size ?? 0) || [...gone].some((m) => !before?.has(m));
-		this.missing.set(id, gone);
+		if (changed) this.setMissing(id, gone);
 		// A model typed in by hand that the upstream does list is one of its own from now on, so it is flagged if it ever disappears.
 		const adopted = current.models.some((m) => !m.fromUpstream && ids.has(m.id));
 		const room = Math.max(0, MAX_MODELS - current.models.length);
@@ -684,7 +761,7 @@ export class Configuration {
 			this.db.query("DELETE FROM custom_providers WHERE id = $id").run({ id });
 		});
 		this.pruneIcons();
-		this.missing.delete(id);
+		this.setMissing(id, new Set());
 		this.checkedAt.delete(id);
 		this.registry.models.deleteProvider(id);
 		const builtin = builtinProvider(id); // a custom endpoint may have shadowed a built-in provider: bring it back
