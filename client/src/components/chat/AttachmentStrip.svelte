@@ -16,8 +16,8 @@
 
 	function open(id: string) {
 		app.openImage(
-			attachments.map(({ id, preview, mimeType }) => ({
-				src: preview, mimeType,
+			attachments.map(({ id, preview, mimeType, annotation }) => ({
+				src: preview, mimeType, annotation,
 				onEdit: editImage(id),
 			})),
 			attachments.findIndex((m) => m.id === id),

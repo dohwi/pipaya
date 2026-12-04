@@ -49,6 +49,17 @@ describe("saved attachments", () => {
 		expect(JSON.stringify(raw)).not.toContain("preview");
 	});
 
+	test("restores original pixels and editable marks without nesting prior flattened versions", async () => {
+		const mark = {kind:"text" as const, at:{x:0,y:1}, text:"메모", width:8, color:"#123456"};
+		const annotation = {original:{data:PNG, mimeType:"image/png"},marks:[mark]};
+		const flat = {...image,data:"ZWQ=",preview:"data:image/png;base64,ZWQ=",annotation};
+		await saveAttachments("draft",[flat],[]);
+		expect((await loadAttachments("draft"))?.images[0]).toEqual(flat);
+		const raw = toStored([flat],[],100);
+		const broken = {...raw, images: [{...raw.images[0], annotation: {...annotation,marks:[{kind:"oops"}]}}]};
+		expect(fromStored(broken)?.images[0]?.annotation).toBeUndefined();
+		expect(fromStored(broken)?.images[0]?.preview).toBe(flat.preview);
+	});
 	test("nothing attached deletes the entry", async () => {
 		await saveAttachments("s1", [image], []);
 		await saveAttachments("s1", [], []);
