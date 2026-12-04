@@ -157,6 +157,15 @@ describe("Antigravity account", () => {
 		expect(agyAccount([join(folder({ ".gemini/antigravity-cli/antigravity-oauth-token": { token: { access_token: SECRET } } }), ".gemini")])).toBeNull();
 		expect(agyAccount([])).toBeNull();
 	});
+	test("a newer login that keeps only id_token_email; a present id_token still decides", () => {
+		const current = { auth_method: "consumer", token: { access_token: SECRET, refresh_token: SECRET, expiry: "x", expires_in: 3599 }, id_token_email: "n@example.com" };
+		const a = folder({ ".gemini/antigravity-cli/antigravity-oauth-token": current });
+		expect(agyAccount([join(a, ".gemini")])).toEqual({ email: "n@example.com" });
+		expect(JSON.stringify(agyAccount([join(a, ".gemini")]))).not.toContain(SECRET);
+		expect(agyAccount([join(folder({ ".gemini/antigravity-cli/antigravity-oauth-token": { ...current, id_token_email: "not an email" } }), ".gemini")])).toBeNull();
+		const forged = { ...current, id_token: jwt({ iss: "https://evil.example", email: "g@example.com", email_verified: true }) };
+		expect(agyAccount([join(folder({ ".gemini/antigravity-cli/antigravity-oauth-token": forged }), ".gemini")])).toBeNull();
+	});
 });
 
 describe("helpers", () => {

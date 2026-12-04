@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { SETTINGS_TABS, isModelsSub, matches, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, toolLabel, type ShortcutEntry } from "../src/lib/settings-search";
+import { SETTINGS_TABS, isModelsSub, matches, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, toolLabel, type ShortcutEntry } from "../src/lib/settings-search";
 import { keyAccounts, oauthAccounts } from "../src/lib/pi-sdk";
 import type { ProviderInfo } from "../src/lib/types";
 
@@ -177,5 +177,20 @@ describe("PI SDK and API lists", () => {
 		expect(signedIn.map((x) => x.id)).toEqual(["a", "b"]);
 		expect(available.map((x) => x.id)).toEqual(["c", "d"]);
 		expect(keyAccounts(list).map((x) => x.id)).toEqual(["c"]);
+	});
+});
+
+describe("offlineTab", () => {
+	test("a server section gives way to info while offline and comes back once online", () => {
+		const off = offlineTab({ tab: "models", parked: null, online: false });
+		expect(off).toEqual({ tab: "info", parked: "models" });
+		expect(offlineTab({ ...off, online: false })).toEqual(off);
+		expect(offlineTab({ ...off, online: true })).toEqual({ tab: "models", parked: null });
+	});
+	test("a section picked meanwhile wins; common sections and info are left alone", () => {
+		expect(offlineTab({ tab: "general", parked: "models", online: true })).toEqual({ tab: "general", parked: null });
+		expect(offlineTab({ tab: "general", parked: null, online: false })).toEqual({ tab: "general", parked: null });
+		expect(offlineTab({ tab: "info", parked: null, online: false })).toEqual({ tab: "info", parked: null });
+		expect(offlineTab({ tab: "info", parked: null, online: true })).toEqual({ tab: "info", parked: null });
 	});
 });
