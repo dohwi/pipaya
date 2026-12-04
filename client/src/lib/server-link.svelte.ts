@@ -8,7 +8,7 @@ import { settingsProblems, type SettingsProblem } from "./settings-problems";
 import { emptyLinkData, type LinkData } from "./server-link-model";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
-import { launchChoices, type LaunchProfile } from "./session-launch";
+import { accountNamedModels, launchChoices, type LaunchProfile } from "./session-launch";
 import type { TerminalInfo, TerminalSupport } from "./terminal";
 import type {
 	CompactionSettings, CustomProvider, EndpointDefault, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
@@ -108,22 +108,27 @@ export class ServerLink {
 	 * project. Asked for folders not seen yet; empty on a server from before projects (every folder then stands alone).
 	 */
 	repos = $state<Record<string, RepoInfo | null>>({});
-	models = $state<ModelInfo[]>([]);
+	private launchProfiles = $state<LaunchProfile[]>([]);
+	/** The catalog as the server sent it. */
+	private rawModels = $state<ModelInfo[]>([]);
+	/** The catalog with each agent CLI account named after its account ("<CLI> - me@x.com"), never its internal id. */
+	get models(): ModelInfo[] { return this.namedModels; }
+	set models(models: ModelInfo[]) { this.rawModels = models; }
+	private namedModels = $derived(accountNamedModels(this.rawModels, this.launchProfiles));
 	/** Models indexed by `provider\0id` so badges and the graph view do not scan the catalog per session. */
 	modelByKey: Map<string, ModelInfo> = $derived(new Map(this.models.map((m) => [`${m.provider}\u0000${m.id}`, m] as const)));
 	providers = $state<ProviderInfo[]>([]);
-	private launchProfiles = $state<LaunchProfile[]>([]);
 	private launchProfilesRequest: Promise<void> | undefined;
 	launchChoices = $derived(launchChoices(this.models, this.providers, this.launchProfiles));
 
-	/** Only keep the display name, id and launch status; never cache the account or login metadata here. */
+	/** Only keep the display name, id and launch status; never cache other account or login metadata here. */
 	refreshLaunchProfiles(replace = false): Promise<void> {
 		if (this.launchProfilesRequest && !replace) return this.launchProfilesRequest;
-		if (!this.models.some((m) => m.api === "acp") && !replace) return Promise.resolve();
+		if (!this.rawModels.some((m) => m.api === "acp") && !replace) return Promise.resolve();
 		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
 			if (this.launchProfilesRequest !== req || this.stopped) return;
-			this.launchProfiles = profiles.map(({ id, publicLabel, provider, agentName, enabled, setup }: LaunchProfile) => ({
-				id, publicLabel, provider, agentName, enabled, setup: { installed: setup.installed, loggedIn: setup.loggedIn },
+			this.launchProfiles = profiles.map(({ id, label, publicLabel, provider, agentName, enabled, setup }: LaunchProfile) => ({
+				id, label, publicLabel, provider, agentName, enabled, setup: { installed: setup.installed, loggedIn: setup.loggedIn },
 			}));
 		}).catch(() => {
 			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];

@@ -872,8 +872,6 @@ export class Api {
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	setAcpSettings = (sessionMode: AcpSessionMode) => this.req<AcpProfilesInfo>("PUT", "/acp/settings", { sessionMode });
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
-	/** New id for a profile: the server moves its sessions, folder and settings along. */
-	renameAcpProfile = (profileId: string, id: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/rename`, { id });
 	refreshAcpModels = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/models`);
 	installAcpTool = (agent: string) => this.req<AcpProfilesInfo>("POST", `/acp/tools/${encodeURIComponent(agent)}/install`);
 	startAcpLogin = (profileId: string) => this.req<AcpLoginState>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/login`);

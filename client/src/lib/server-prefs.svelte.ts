@@ -100,16 +100,6 @@ export class ServerPrefs {
     this.changed("favModels");
   }
 
-  /** Stars on a renamed agent profile's models follow it (`provider` is its CLI's provider). */
-  renameProfileModels(provider: string, rename: (model: string) => string) {
-    const prefix = `${provider}\u0000`;
-    const next = this.favModels.map((k) => (k.startsWith(prefix) ? prefix + rename(k.slice(prefix.length)) : k));
-    if (next.every((k, i) => k === this.favModels[i])) return;
-    this.favModels = [...new Set(next)];
-    if (this.serverId) write(`${K.favModels}.${this.serverId}`, this.favModels);
-    this.changed("favModels");
-  }
-
   isFavDir(path: string) {
     return this.favDirs.includes(path);
   }

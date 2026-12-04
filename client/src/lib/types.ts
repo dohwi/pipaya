@@ -574,6 +574,8 @@ export interface ModelInfo {
 	icon?: string;
 	/** A usable credential exists for this model's provider */
 	configured: boolean;
+	/** Client-side: the agent CLI account a model runs on, as the picker groups it ("<CLI> - me@x.com"). */
+	account?: string;
 	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
 	agentFamily?: string;
 	cliDelegate?: boolean;

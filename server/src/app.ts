@@ -33,7 +33,7 @@ import { AcpTtySessions } from "./acp/tty-sessions.ts";
 import { effortFor } from "./acp/catalog.ts";
 import { AcpSessionSettings } from "./acp/session-mode.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
-import { acpProfileOf, assertProfileAgentsKept } from "./agent-family.ts";
+import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
 import { registerImageModelRoutes } from "./routes/image-model-routes.ts";
@@ -625,10 +625,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerFallbackModelRoutes(server, fallbackModel, bus);
 	registerAcpRoutes(server, acpProfiles, acpLogins, bus, acpSettings, (previous) => {
 		if (!opts.acpChatSessions) sessions.acpSessionModeChanged(previous === "terminal");
-	}, { extensionCallerOf, deviceOf }, {
-		release: (pid) => sessions.releaseAcpProfile(pid, acpProfileOf),
-		renamed: (ids) => sessions.publishSessions(ids),
-	});
+	}, { extensionCallerOf, deviceOf });
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

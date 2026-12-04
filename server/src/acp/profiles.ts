@@ -1,15 +1,14 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
-import { badRequest, conflict, notFound } from "../errors.ts";
+import { badRequest } from "../errors.ts";
 import { Nullable } from "../schemas.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
 import { AcpCatalogs, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
-import { moveProfileData } from "./profile-rename.ts";
 import { AcpTools, cleanEnv } from "./tools.ts";
 
 /**
@@ -238,7 +237,6 @@ export class AcpProfiles {
 	}
 
 	set(profiles: AcpProfile[]): AcpProfile[] {
-		if (this.renaming.size) throw conflict("a profile is being renamed; try again in a moment");
 		const seen = new Set<string>();
 		const clean = profiles.map((p) => {
 			if (!new RegExp(PROFILE_ID).test(p.id)) throw badRequest(`invalid profile id ${p.id}`);
@@ -279,53 +277,6 @@ export class AcpProfiles {
 		}
 		this.onChange?.();
 		return clean;
-	}
-
-	/** Ids being renamed: nothing starts on them until the move is done. */
-	private renaming = new Set<string>();
-
-	/**
-	 * Gives a profile a new id and moves everything kept under the old one (moveProfileData). A profile in the default
-	 * folder `<data>/acp-profiles/<id>` takes its folder along, so its login stays. `release` ends the CLI processes
-	 * on the profile first (it refuses while one is working); a start meanwhile is refused.
-	 */
-	async rename(from: string, to: string, release: (id: string) => Promise<void>): Promise<AcpProfile> {
-		if (!new RegExp(PROFILE_ID).test(to)) throw badRequest(`invalid profile id ${to}: use lowercase letters, digits and "-" (at most 31)`);
-		const p = this.get(from);
-		if (!p) throw notFound("agent profile");
-		if (from === to) return p;
-		if (this.get(to)) throw conflict(`profile id ${to} is already taken`, { reason: "profile_id_taken" });
-		if (this.renaming.has(from) || this.renaming.has(to)) throw conflict("this profile is being renamed");
-		if (this.catalogs.probing(from)) throw conflict("the profile is reading its models; try again in a moment");
-		this.renaming.add(from);
-		this.renaming.add(to);
-		try {
-			await release(from);
-			const now = this.get(from);
-			if (!now || this.get(to)) throw conflict("the profiles changed meanwhile; try again");
-			const oldDir = this.configDir(now);
-			const moved = !now.configDir;
-			const newDir = moved ? join(this.dataDir, "acp-profiles", to) : oldDir;
-			if (moved && existsSync(newDir)) throw conflict(`a folder for ${to} already exists (${newDir}); pick another id or remove that folder`, { reason: "profile_dir_taken" });
-			if (moved && existsSync(oldDir)) renameSync(oldDir, newDir);
-			const next = this.list().map((x) => (x.id === from ? { ...x, id: to } : x));
-			try {
-				moveProfileData(this.db, { from, to, provider: acpProviderId(now.agent), legacyProvider: LEGACY_PROVIDER_ID, profiles: next });
-			} catch (e) {
-				if (moved && existsSync(newDir)) renameSync(newDir, oldDir);
-				throw e;
-			}
-			const key = this.statusKey(now.agent, oldDir);
-			const cached = this.status.get(key);
-			this.status.delete(key);
-			this.checking.delete(key);
-			if (cached) this.status.set(this.statusKey(now.agent, newDir), cached);
-			this.onChange?.();
-			return this.get(to)!;
-		} finally {
-			this.renaming.delete(from);
-			this.renaming.delete(to);
-		}
 	}
 
 	configDir(p: Pick<AcpProfile, "id" | "configDir">): string {
@@ -542,7 +493,6 @@ export class AcpProfiles {
 	launch(id: string): AcpLaunch & { profile: AcpProfile } {
 		const p = this.get(id);
 		if (!p) throw badRequest(`agent profile ${id} does not exist`);
-		if (this.renaming.has(id)) throw conflict(`agent profile ${publicLabel(p)} is being renamed; try again in a moment`);
 		if (!p.enabled) throw badRequest(`agent profile ${publicLabel(p)} is switched off`);
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);

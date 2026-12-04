@@ -60,7 +60,6 @@ import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, isCliSession, sameAgentFamily } from "./agent-family";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs, type LaunchRef } from "./session-launch";
-import { renamedModelId } from "./acp-profiles";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
@@ -2664,25 +2663,6 @@ class AppStore {
 
   setLaunchDefault(serverId: string, value: LaunchDefault) {
     if (this.links[serverId]) this.saveLaunchPrefs(serverId, { ...this.launchPrefsOf(serverId), default: value });
-  }
-
-  /**
-   * After a server renamed an agent profile: this device's launch pin and last connection, the stars on its models (the
-   * open server's) and the composer's model follow the new id. The server already moved its sessions and settings.
-   */
-  profileRenamed(serverId: string, provider: string, from: string, to: string) {
-    const rename = (model: string) => renamedModelId(model, from, to);
-    const ref = (r: LaunchRef | undefined) => (r && r.provider === provider && r.profile === from ? { ...r, profile: to } : r);
-    const prefs = this.launchPrefsOf(serverId);
-    const pinned = typeof prefs.default === "object" ? ref(prefs.default)! : prefs.default;
-    const recent = ref(prefs.recent);
-    if (pinned !== prefs.default || recent !== prefs.recent) this.saveLaunchPrefs(serverId, { ...prefs, default: pinned, ...(recent ? { recent } : {}) });
-    if (serverId !== this.serverId) return;
-    this.serverPrefs.renameProfileModels(provider, rename);
-    if (this.draft.provider === provider && rename(this.draft.model) !== this.draft.model) {
-      this.draft = { ...this.draft, model: rename(this.draft.model) };
-      write(K.draft, this.draft);
-    }
   }
 
   private saveLaunchPrefs(serverId: string, prefs: LaunchPrefs) {

@@ -374,34 +374,6 @@ export class SessionManager {
 		this.bus.publish(record.id, "session_updated", this.view(record));
 	}
 
-	/**
-	 * Lets an agent profile be renamed: refuses while a session on it works, else ends its idle CLI processes (chat and
-	 * terminal) and waits until they are gone. `profileOf` reads the profile id from a session's model.
-	 */
-	async releaseAcpProfile(profileId: string, profileOf: (model: string) => string): Promise<string[]> {
-		const records = this.store.sessionsForProviders(["acp", ...ACP_AGENT_KINDS.map(acpProviderId)]).filter((r) => profileOf(r.model) === profileId);
-		for (const r of records) {
-			const live = this.live.get(r.id);
-			if (live?.running || live?.compacting || (this.activeSends.get(r.id) ?? 0) > 0 || this.ttys?.isRunning(r.id) || (this.questions?.list(r.id).length ?? 0) > 0) {
-				throw conflict("a session on this profile is working; stop it or wait until it is done", { reason: "profile_busy", session: r.id });
-			}
-		}
-		for (const r of records) {
-			if (this.live.get(r.id)?.acp) this.dispose(r.id);
-			if (this.ttys?.isOpen(r.id)) await this.ttys.stop(r.id);
-		}
-		await Promise.all(records.map(async (r) => { while (this.acpClosingById.has(r.id)) await this.acpClosingById.get(r.id); }));
-		return records.map((r) => r.id);
-	}
-
-	/** Tells the apps the sessions' model ids changed (a profile was renamed under them). */
-	publishSessions(ids: string[]): void {
-		for (const id of ids) {
-			const record = this.store.get(id);
-			if (record) this.bus.publish(id, "session_updated", this.view(record));
-		}
-	}
-
 	view(record: SessionRecord): SessionRecord {
 		return isAcpProvider(record.provider) ? { ...record, runtime: this.ttyMode(record) ? "acp-tty" : "acp" } : record;
 	}
