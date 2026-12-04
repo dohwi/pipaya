@@ -1,3 +1,8 @@
+import type { Annotation } from "./image-annotations";
+
+/** Device-local, editable source of an unsent attachment; never part of an outbound image block. */
+export interface AnnotationDraft { original: {data: string; mimeType: string}; marks: Annotation[] }
+
 export interface ImageEncoding {
 	/** data: URL for preview */
 	preview: string;
@@ -10,6 +15,7 @@ export interface Attachment extends ImageEncoding {
 	name: string;
 	/** Changes on replacement so draft persistence notices edits without scanning base64. */
 	editVersion?: number;
+	annotation?: AnnotationDraft;
 }
 
 import { uid } from "./format";
