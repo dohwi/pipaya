@@ -87,6 +87,7 @@
 
 {#if open}
 	<ModelPickerModal
+		concreteOnly={variant === "inline"}
 		closeShortcut={variant === "inline" ? "modelPicker" : undefined}
 		{models}
 		{providers}

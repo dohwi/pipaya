@@ -12,6 +12,7 @@
 	import PickerModal from "../ui/PickerModal.svelte";
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
+	import { chatModelOptions } from "../../lib/chat-model-options";
 	import { capsOf } from "../../lib/model-caps";
 	import { THINKING_LEVELS, type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
@@ -25,6 +26,7 @@
 	 * `allowUnset` adds a first row that reports `null` ("use the default"), with `unsetLabel` as its text.
 	 */
 	let {
+		concreteOnly = false,
 		models,
 		providers = [],
 		value,
@@ -42,6 +44,7 @@
 		closeShortcut,
 		onclose,
 	}: {
+		concreteOnly?: boolean;
 		models: ModelInfo[];
 		providers?: ProviderInfo[];
 		value: { provider: string; model: string } | null;
@@ -73,10 +76,13 @@
 	const key = (p: string, id: string) => `${p}\u0000${id}`;
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
-	const matches = (m: ModelInfo) => !filter || `${providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
-	const info = $derived(sel ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : undefined);
+	const options = $derived(concreteOnly ? chatModelOptions(models, providerName) : models.map(model => ({ model, name: model.name, groupId: model.provider, group: providerName(model.provider) })));
+	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
+	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
+	const matches = (m: ModelInfo) => !filter || `${labels.get(key(m.provider, m.id))?.group ?? providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
+	const info = $derived(sel ? labels.get(key(sel.provider, sel.model))?.model : undefined);
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
-	const reasoning = $derived(info ? info.reasoning : models.some((m) => m.reasoning));
+	const reasoning = $derived(info ? info.reasoning : !concreteOnly && models.some((m) => m.reasoning));
 	/** Only the strengths this model accepts. */
 	const available = $derived<ThinkingLevel[]>(info?.thinkingLevels.length ? levels.filter((l) => info.thinkingLevels.includes(l)) : levels);
 	/** The highlighted strength, moved to the nearest supported one when the model does not accept it. */
@@ -90,17 +96,19 @@
 
 	const groups = $derived.by(() => {
 		const by = new Map<string, ModelInfo[]>();
-		for (const m of models) {
-			if (!by.has(m.provider)) by.set(m.provider, []);
-			by.get(m.provider)!.push(m);
+		const names = new Map<string, string>();
+		for (const {model, groupId, group} of options) {
+			names.set(groupId, group);
+			if (!by.has(groupId)) by.set(groupId, []);
+			by.get(groupId)!.push(model);
 		}
 		return [...by.entries()]
 			// models the upstream no longer lists go last in their group (the connection card does the same)
-			.map(([id, list]) => ({ id, name: providerName(id), configured: list.some((m) => m.configured), models: [...list].sort((a, b) => Number(a.available === false) - Number(b.available === false)) }))
+			.map(([id, list]) => ({ id, name: names.get(id)!, configured: list.some((m) => m.configured), models: [...list].sort((a, b) => Number(a.available === false) - Number(b.available === false)) }))
 			.sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name, localeTag()));
 	});
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
-	const starred = $derived(favs.map((k) => models.find((m) => key(m.provider, m.id) === k)).filter((m): m is ModelInfo => !!m && matches(m)));
+	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && matches(m)));
 
 	/** "컨텍스트 400,000 · 최대 출력 4,096" (a picture model has no context size). */
 	const limits = (m: ModelInfo) =>
@@ -137,8 +145,8 @@
 	{@const fav = isFav(m)}
 	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={!m.configured || m.available === false} onclick={() => choose(m)}>
 		{#snippet lead()}<ModelLogo {conn} icon={m.icon} provider={m.provider} model={m.id} size={20} colored={Boolean(m.icon)} />{/snippet}
-		{#snippet name()}{m.name}{/snippet}
-		{#snippet meta()}{#if inFavs}<span>{providerName(m.provider)}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
+		{#snippet name()}{rowName(m)}{/snippet}
+		{#snippet meta()}{#if inFavs}<span>{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
 		{#snippet trailing()}
 			{#if onfav}
 				<button type="button" class="fav tap" class:on={fav} onclick={() => onfav(m.provider, m.id)} aria-pressed={fav} aria-label={t("{name} 즐겨찾기", { name: m.name })} title={fav ? t("즐겨찾기 해제") : t("즐겨찾기")}>
@@ -150,7 +158,7 @@
 {/snippet}
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? concreteOnly && !filter ? t("선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.") : t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		{#if allowUnset}
 			<PickerOption selected={!sel} onclick={unset}>

@@ -737,6 +737,7 @@ export const en: Record<string, string> = {
 	"사용 불가 {n}개": "{n} unavailable",
 	"모델 목록이 최신입니다.": "The model list is up to date.",
 	"모델 목록을 불러오지 못했습니다: {error}": "Could not read the model list: {error}",
+	"선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.": "No models to select. Check the model list in Manage connections.",
 	"일치하는 모델이 없습니다": "No matching models",
 	"추론 강도": "Reasoning effort",
 	"요청한 속도 {asked}, 실제 처리 {served}": "Asked for {asked}, served at {served}",
