@@ -1,4 +1,4 @@
-import type { Attachment } from "../images";
+import type { AnnotationDraft, Attachment } from "../images";
 import { uploadFileToDraft, type FileDraft } from "../files";
 
 /**
@@ -8,7 +8,7 @@ import { uploadFileToDraft, type FileDraft } from "../files";
  * a file's thumbnail).
  */
 export interface StoredAttachments {
-	images: { id: string; name: string; data: string; mimeType: string }[];
+	images: { id: string; name: string; data: string; mimeType: string; annotation?: AnnotationDraft }[];
 	files: { id: string; name: string; data: string; size: number; mimeType: string }[];
 	/** Last change, ms since epoch: old entries are dropped. */
 	at: number;
@@ -32,10 +32,25 @@ export const attachmentsSignature = (images: readonly Pick<Attachment, "id" | "e
 
 export function toStored(images: readonly Attachment[], files: readonly FileDraft[], at: number): StoredAttachments {
 	return {
-		images: images.map(({ id, name, data, mimeType }) => ({ id, name, data, mimeType })),
+		images: images.map(({ id, name, data, mimeType, annotation }) => ({ id, name, data, mimeType, ...(annotation && { annotation: plainAnnotation(annotation) }) })),
 		files: files.map(({ id, name, data, size, mimeType }) => ({ id, name, data, size, mimeType })),
 		at,
 	};
+}
+
+// IndexedDB cannot clone a Svelte proxy. Store only the current drawing (no undo history or preview URLs).
+function plainAnnotation({original, marks}: AnnotationDraft): AnnotationDraft {
+	return { original: { data: original.data, mimeType: original.mimeType }, marks: marks.map(m => {
+		if (m.kind === "pen") return { ...m, points: m.points.map(p => ({ ...p })) };
+		if (m.kind === "text") return { ...m, at: { ...m.at } };
+		return { ...m, from: { ...m.from }, to: { ...m.to } };
+	}) };
+}
+function validAnnotation(v: AnnotationDraft | undefined): boolean {
+	if (!v || !v.original || typeof v.original.data !== "string" || !v.original.data || !["image/png", "image/jpeg"].includes(v.original.mimeType) || !Array.isArray(v.marks) || !v.marks.length) return false;
+	const point = (p: { x: number; y: number }) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+	return v.marks.every(m => m && Number.isFinite(m.width) && m.width > 0 && typeof m.color === "string" && (
+		m.kind === "pen" ? Array.isArray(m.points) && m.points.every(point) : m.kind === "text" ? typeof m.text === "string" && point(m.at) : (m.kind === "box" || m.kind === "arrow") && point(m.from) && point(m.to)));
 }
 
 const isStored = (v: unknown): v is StoredAttachments => {
@@ -49,7 +64,7 @@ const isStored = (v: unknown): v is StoredAttachments => {
 export function fromStored(v: unknown): { images: Attachment[]; files: FileDraft[] } | null {
 	if (!isStored(v) || (!v.images.length && !v.files.length)) return null;
 	return {
-		images: v.images.map((x) => ({ ...x, preview: `data:${x.mimeType};base64,${x.data}` })),
+		images: v.images.map(({ annotation, ...x }) => ({ ...x, ...(validAnnotation(annotation) && { annotation }), preview: `data:${x.mimeType};base64,${x.data}` })),
 		files: v.files.map((f) => uploadFileToDraft(f, f.id)),
 	};
 }

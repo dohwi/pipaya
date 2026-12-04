@@ -1,5 +1,5 @@
 import { fileRejection, fileToDraft, isInlineImage, MAX_FILE_BYTES, MAX_FILES, MAX_FILES_TOTAL, MAX_IMAGES, type FileDraft } from "./files";
-import { fileToAttachment, type Attachment, type ImageEncoding } from "./images";
+import { fileToAttachment, type AnnotationDraft, type Attachment, type ImageEncoding } from "./images";
 import { t } from "./i18n";
 
 /** What the composer needs from the outside: a place to report problems, and to type the `#imageN` token. */
@@ -84,11 +84,11 @@ export class Attachments {
 	}
 
 	/** Apply only to the exact draft image opened by the editor, keeping its #imageN and thumbnail identity. */
-	replaceImage(id: string, source: string, image: ImageEncoding): boolean {
+	replaceImage(id: string, source: string, image: ImageEncoding, annotation?: AnnotationDraft): boolean {
 		const index = this.images.findIndex((x) => x.id === id && x.preview === source);
 		const previous = this.images[index];
 		if (!previous) return false;
-		this.images[index] = { ...previous, ...image, editVersion: (previous.editVersion ?? 0) + 1 };
+		this.images[index] = { ...previous, ...image, annotation, editVersion: (previous.editVersion ?? 0) + 1 };
 		if (previous.preview.startsWith("blob:")) URL.revokeObjectURL(previous.preview);
 		return true;
 	}
