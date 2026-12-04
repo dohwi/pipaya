@@ -687,6 +687,46 @@ describe("each account's models", () => {
 		expect((await api("POST", "/acp/profiles/nope/models")).status).toBe(404);
 	});
 
+	test("endpoint defaults are scoped to one CLI and base profile, including variants", async () => {
+		const claude = { provider: "acp-claude", profile: "claude1", model: "claude1/big" };
+		const other = { provider: "acp-claude", profile: "other1", model: "other1" };
+		const profiles = [...PROFILES, { id: other.profile, label: "private account name", agent: "claude", enabled: true }];
+		const setProfiles = (profiles: typeof PROFILES) => api("PUT", "/acp/profiles", { profiles });
+		const set = (payload: unknown) => api("PUT", "/configuration/endpoint-default", payload);
+		try {
+			expect((await setProfiles(profiles)).status).toBe(200);
+			await api("GET", "/acp/profiles");
+			expect((await set(other)).status).toBe(400); // installed, but known logged out
+			const login = await api("POST", `/acp/profiles/${other.profile}/login`);
+			expect(login.status).toBe(200);
+			expect((await api("POST", `/acp/logins/${login.json.id}/answer`, { code: "good-code" })).status).toBe(200);
+			for (let i = 0; i < 100; i++) {
+				const state = (await api("GET", `/acp/logins/${login.json.id}`)).json;
+				if (state.status === "done") break;
+				await Bun.sleep(20);
+			}
+			const views = (await api("GET", "/acp/profiles")).json.profiles;
+			expect(views.find((p: any) => p.id === other.profile).setup.loggedIn).toBe(true);
+			for (const wrong of [{ provider: claude.provider, model: claude.model }, { ...claude, profile: "claude1/big" },
+				{ ...other, model: claude.model }, { ...claude, provider: "acp-codex" }, { ...claude, model: "claude1/not-listed" },
+				{ ...claude, profile: "off1", model: "off1" }]) {
+				expect((await set(wrong)).status).toBe(400);
+			}
+			expect((await set(claude)).json).toEqual({ endpointDefaults: [claude] });
+			expect((await set(other)).json).toEqual({ endpointDefaults: [claude, other] });
+			const hidden = profiles.map((p) => p.id === claude.profile ? { ...p, hiddenModels: ["big"] } : p);
+			expect((await setProfiles(hidden)).status).toBe(200);
+			expect((await set(claude)).status).toBe(400);
+			expect((await api("GET", "/configuration")).json.endpointDefaults).toEqual([other]);
+			expect((await set({ ...claude, model: null })).json).toEqual({ endpointDefaults: [other] });
+			expect((await setProfiles(PROFILES)).status).toBe(200);
+			expect((await set({ ...other, model: null })).json).toEqual({ endpointDefaults: [] });
+		} finally {
+			for (const ref of [claude, other]) await set({ ...ref, model: null });
+			await setProfiles(PROFILES);
+		}
+	});
+
 	test("a session on a model asks the CLI for that model and the session's strength", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1/big", thinkingLevel: "high" })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "which model" });

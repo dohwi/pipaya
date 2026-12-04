@@ -203,9 +203,9 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			run: act.terminal,
 		},
 		...(launch?.choices.map((c): MenuEntry => ({
-			key: launchKey(c.ref), group: c.group,
-			icon: c.cli ? "terminal" : "chat", label: c.label,
-			title: `${c.group.label} · ${c.label}`,
+			key: launchKey(c.ref), group: c.cli ? c.group : { id: "api-connections", label: "API" },
+			icon: "chat", label: c.label,
+			title: c.cli ? `${c.group.label} · ${c.label}` : c.label,
 			run: () => launch.pick(c.ref),
 		})) ?? []),
 	];

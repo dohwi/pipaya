@@ -11,7 +11,7 @@ import type { Server } from "./store-model";
 import { launchChoices, type LaunchProfile } from "./session-launch";
 import type { TerminalInfo, TerminalSupport } from "./terminal";
 import type {
-	CompactionSettings, CustomProvider, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
+	CompactionSettings, CustomProvider, EndpointDefault, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
 } from "./types";
 
 export type NetState = "idle" | "connecting" | "online" | "offline" | "unauthorized" | "incompatible";
@@ -152,6 +152,7 @@ export class ServerLink {
 	workspace = $state<WorkspaceInfo | null>(null);
 	workdirInfo = $state<WorkdirInfo | null>(null);
 	toolsInfo = $state<ToolsInfo | null>(null);
+	endpointDefaults = $state<EndpointDefault[] | undefined>(undefined);
 	serverDefault = $state<DefaultModelSelection | null>(null);
 	/** The connections the owner added (address, API format, key), from `/configuration`; empty on a server without it. */
 	customProviders = $state<CustomProvider[]>([]);
@@ -683,6 +684,7 @@ export class ServerLink {
 			this.providers = providers;
 			this.tools = tools.tools;
 			this.serverDefault = config?.effectiveDefaults ?? null;
+			this.endpointDefaults = config?.endpointDefaults;
 			this.customProviders = config?.providers ?? [];
 			this.workdirInfo = config?.workdir ?? null;
 			this.toolsInfo = config?.tools ?? null;
@@ -765,6 +767,7 @@ export class ServerLink {
 			this.providers = providers;
 			this.models = models;
 			this.serverDefault = config?.effectiveDefaults ?? null;
+			this.endpointDefaults = config?.endpointDefaults;
 			if (config) this.customProviders = config.providers;
 			if (config?.workdir) this.workdirInfo = config.workdir;
 			if (config?.tools) this.toolsInfo = config.tools;

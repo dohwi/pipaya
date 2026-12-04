@@ -1,4 +1,5 @@
 <script lang="ts">
+	import EndpointDefaultField from "./EndpointDefaultField.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -90,6 +91,7 @@
 								<Button size="sm" variant="danger" disabled={busy !== null} onclick={() => logout(p)}>{t("로그아웃")}</Button>
 							{/snippet}
 							<p class="meta">{p.accountEmail ?? p.oauthLabel ?? t("계정 정보를 알려 주지 않는 서비스입니다")}</p>
+							<EndpointDefaultField {serverId} endpoint={{provider:p.id}} />
 						</ListItem>
 					</li>
 				{:else}

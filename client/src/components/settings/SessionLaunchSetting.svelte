@@ -14,7 +14,7 @@
 	const options = $derived([
 		{ value: "server", label: t("서버 기본값") },
 		{ value: "recent", label: t("최근 사용한 연결") },
-		...choices.map((c) => ({ value: launchKey(c.ref), label: `${c.group.label} · ${c.label}` })),
+		...choices.map((c) => ({ value: launchKey(c.ref), label: c.cli ? `${c.group.label} · ${c.label}` : c.label })),
 		...(unavailable ? [{ value, label: t("사용할 수 없는 연결 (서버 기본값 사용)"), disabled: true }] : []),
 	]);
 	function change(key: string) {
