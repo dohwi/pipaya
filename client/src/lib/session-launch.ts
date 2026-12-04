@@ -64,7 +64,14 @@ export function launchChoices(models: readonly ModelInfo[], providers: readonly 
 		if (entries) entries.push(choice);
 		else groups.set(m.provider, [choice]);
 	}
-	return [...groups.values()].flat();
+	return [...groups.values()].flatMap((entries) => {
+		const count = new Map<string, number>();
+		for (const c of entries) count.set(c.label, (count.get(c.label) ?? 0) + 1);
+		// Put the id first so similarly named profiles still differ if a narrow menu truncates the name.
+		const named = entries.map((c) => c.cli && (count.get(c.label) ?? 0) > 1 ? { ...c, label: `${c.ref.model} · ${c.label}` } : c);
+		// A custom label may itself equal a decorated label; in that case expose the id on all profiles in this group.
+		return named.length === new Set(named.map((c) => c.label)).size ? named : entries.map((c) => c.cli ? { ...c, label: `${c.ref.model} · ${c.label}` } : c);
+	});
 }
 
 /** Discard an unusable target for this launch, not from preferences: reconnecting can make it usable again. */
