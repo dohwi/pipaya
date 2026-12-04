@@ -104,21 +104,71 @@ export function moveMark(mark: Annotation, dx: number, dy: number, image: Size, 
 	return { ...mark, from: shift(mark.from), to: shift(mark.to) };
 }
 
+/** The grab points of a shape that can be reshaped: a box's four corners (clockwise from `from`), an arrow's two ends. */
+export function markHandles(mark: Annotation): ImagePoint[] {
+	if (mark.kind === "arrow") return [mark.from, mark.to];
+	if (mark.kind !== "box") return [];
+	const { from: a, to: b } = mark;
+	return [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }];
+}
+
+/** The handle of `mark` under `point` (within `tolerance` image px), the nearest one when several are. */
+export function hitHandle(mark: Annotation, point: ImagePoint, tolerance: number): number | undefined {
+	let best: number | undefined;
+	let bestDistance = tolerance;
+	markHandles(mark).forEach((h, i) => {
+		const d = Math.hypot(point.x - h.x, point.y - h.y);
+		if (d <= bestDistance) {
+			best = i;
+			bestDistance = d;
+		}
+	});
+	return best;
+}
+
+/** `mark` with handle `index` (see `markHandles`) moved to `point`; the opposite corner or end stays put. */
+export function reshapeMark(mark: Annotation, index: number, point: ImagePoint): Annotation {
+	if (mark.kind === "arrow") return index === 0 ? { ...mark, from: point } : index === 1 ? { ...mark, to: point } : mark;
+	if (mark.kind !== "box") return mark;
+	const { from, to } = mark;
+	if (index === 0) return { ...mark, from: point };
+	if (index === 1) return { ...mark, from: { x: from.x, y: point.y }, to: { x: point.x, y: to.y } };
+	if (index === 2) return { ...mark, to: point };
+	if (index === 3) return { ...mark, from: { x: point.x, y: from.y }, to: { x: to.x, y: point.y } };
+	return mark;
+}
+
 /** Preview and export use the same renderer, in image pixels. CSS (including the checkerboard) isn't baked in. */
 export function paintAnnotations(
 	ctx: CanvasRenderingContext2D,
 	image: HTMLImageElement,
 	marks: readonly Annotation[],
 	active?: Annotation,
-	/** preview only: the selected mark's outline, with how many image px one CSS px is */
-	selection?: { rect: Rect; scale: number },
+	/** preview only: the selected mark's outline (or its grab handles), with how many image px one CSS px is */
+	selection?: { rect: Rect; scale: number; handles?: readonly ImagePoint[] },
 ): void {
 	const { width, height } = ctx.canvas;
 	ctx.clearRect(0, 0, width, height);
 	ctx.drawImage(image, 0, 0, width, height);
 	for (const mark of marks) paintMark(ctx, mark);
 	if (active) paintMark(ctx, active);
-	if (selection) paintSelection(ctx, selection.rect, selection.scale);
+	if (selection?.handles?.length) paintHandles(ctx, selection.handles, selection.scale);
+	else if (selection) paintSelection(ctx, selection.rect, selection.scale);
+}
+
+/** White squares with a dark rim, 10 CSS px at any zoom: the shape itself shows where it is, the squares where to grab. */
+function paintHandles(ctx: CanvasRenderingContext2D, handles: readonly ImagePoint[], scale: number): void {
+	const half = 5 * scale;
+	ctx.save();
+	ctx.setLineDash([]);
+	ctx.lineWidth = 1.5 * scale;
+	ctx.fillStyle = "#ffffff";
+	ctx.strokeStyle = "#17171b";
+	for (const h of handles) {
+		ctx.fillRect(h.x - half, h.y - half, half * 2, half * 2);
+		ctx.strokeRect(h.x - half, h.y - half, half * 2, half * 2);
+	}
+	ctx.restore();
 }
 
 function paintSelection(ctx: CanvasRenderingContext2D, rect: Rect, scale: number): void {

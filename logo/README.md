@@ -1,5 +1,14 @@
 # pipaya logo
 
+## 공개 브랜드 / Public brand
+
+- [Stable 펠트 마크 / Stable felt mark](felt/stable-mark.png): 초록 잎과 주황 열매가 있는 투명 PNG. 공개 문서·프로필에는 이 마크나 원본을 축소한 이미지를 사용한다.
+- [Stable 펠트 타일 / Stable felt tile](felt/stable-tile.png): 크림 바탕이 필요한 곳에 사용하는 정사각형 원본. 주황 잎의 Canary는 프리릴리스 전용이다.
+- [영문](../README.md)·[한국어](../README.ko.md) README의 라이트·다크 배너는 기존 SVG URL을 유지한다. `python3 logo/build_banners.py` (Pillow)로 배너에 축소한 마크를 삽입한다. GitHub에서 외부 파일 없이 렌더링되며, `--check`로 배너가 최신인지 확인할 수 있다.
+- [공식 문서 사이트](https://pipaya.dohwi.com/en)는 별도 저장소에서 같은 Stable 원본의 문서용 이미지를 사용한다.
+
+## 벡터와 이전 시안
+
 pi agent + papaya. 파파야 나무 줄기가 얼굴이고, 잎 5장과 열매 2개가 달려 있다. 128 그리드의 평면 기하 도형이다.
 
 ```
@@ -49,7 +58,6 @@ python3 client/scripts/check-icon-assets.py  # 크기·투명도·원본 일치�
 python3 logo/build_mark.py                   # SVG 문서/기존 단색 참조용. 펠트 원본은 덮어쓰지 않음
 ```
 
-문서 사이트 `public/img/`는 별도 `wiki` 저장소다.
 `build.py`(표정 시안), `build_papaya.py`, `build_small.py`는 이전 시안 생성기 (`svg/papaya/`, `svg/small/`, `papaya.html`, `small.html`).
 
 ## 앱 안의 로고
