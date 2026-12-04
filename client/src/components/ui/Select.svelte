@@ -67,6 +67,8 @@
 	let draft = $state<string | null>(null);
 
 	const selected = $derived(options.findIndex((o) => o.value === value));
+	/** Options with a hint stack it under the label: a long hint (a CLI mode's sentence) wraps instead of pushing the label out. */
+	const hinted = $derived(options.some((o) => o.hint));
 	const shown = $derived(selected >= 0 ? options[selected]!.label : editable ? String(value ?? "") : "");
 
 	function place() {
@@ -74,9 +76,10 @@
 		const r = trigger.getBoundingClientRect();
 		const below = window.innerHeight - r.bottom - 12;
 		const above = r.top - 12;
-		const want = Math.min(280, options.length * 35 + 10);
+		const want = Math.min(280, options.length * (hinted ? 54 : 35) + 10);
 		const up = below < want && above > below;
-		const w = Math.max(r.width, 160);
+		// hinted lists get a fixed width so the hints wrap there; any list stays 8px inside the window
+		const w = Math.min(Math.max(r.width, hinted ? 280 : 160), window.innerWidth - 16);
 		pos = {
 			left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)),
 			top: up ? r.top - 6 : r.bottom + 6,
@@ -268,6 +271,7 @@
 		style:top={pos.up ? undefined : `${pos.top}px`}
 		style:bottom={pos.up ? `${window.innerHeight - pos.top}px` : undefined}
 		style:min-width="{pos.width}px"
+		style:width={hinted ? `${pos.width}px` : undefined}
 		style:max-height="{pos.maxHeight}px"
 		onpointerdown={(e) => e.preventDefault()}
 	>
@@ -285,8 +289,11 @@
 				onpointermove={() => !o.disabled && (active = i)}
 				onclick={() => pick(i)}
 			>
-				<span class="ol">{o.label}</span>
-				{#if o.hint}<span class="oh">{o.hint}</span>{/if}
+				{#if hinted}
+					<span class="otx"><span class="ol">{o.label}</span>{#if o.hint}<span class="oh">{o.hint}</span>{/if}</span>
+				{:else}
+					<span class="ol">{o.label}</span>
+				{/if}
 				<span class="ck">{#if i === selected}<Icon name="check" />{/if}</span>
 			</div>
 		{/each}
@@ -450,10 +457,19 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.otx {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		padding: 8px 0;
+	}
 	.oh {
-		flex: none;
 		font-size: var(--fs-xs);
+		line-height: 16px;
+		font-weight: 400;
 		color: var(--text-faint);
+		overflow-wrap: anywhere;
 	}
 	.ck {
 		flex: none;

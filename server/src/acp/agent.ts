@@ -44,6 +44,10 @@ class State implements AgentState {
 	errorMessage?: string;
 	isStreaming = false;
 }
+/** Picker ids for the values of a CLI's separate plan switch (Codex `collaboration_mode`); never a CLI's own mode id. */
+export const COLLAB_PREFIX = "pipaya-collab:";
+/** Modes that drop every approval and the sandbox: Claude `bypassPermissions` / `dontAsk`, Codex `agent-full-access`. */
+export const isElevatedMode = (id: string) => /^(bypassPermissions|dontAsk|agent-full-access|yolo)$/i.test(id) || /full[-_ ]?access|bypass|danger/i.test(id);
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 const stops: Record<string, StopReason> = { end_turn: "stop", max_tokens: "length", max_turn_requests: "length", refusal: "error", cancelled: "aborted" };
@@ -75,6 +79,9 @@ export class AcpAgent {
 	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage }>();
 	private liveState?: AcpState;
 	private modeOption?: string;
+	/** The CLI's own permission mode, and its separate plan switch (Codex `collaboration_mode`) when it has one. */
+	private permissionMode: string | null = null;
+	private collab?: { id: string; base: string; current: string };
 	private openingState?: Map<string, Wire>;
 	get acpState() { return this.ready && this.rpc && !this.rpc.dead ? this.liveState : undefined; }
 	private turnController?: AbortController;
@@ -190,16 +197,42 @@ export class AcpAgent {
 		const modes = available.flatMap(o => {
 			const id = mode ? o?.value : o?.id;
 			return typeof id === "string" && id ? [{ id, name: typeof o.name === "string" ? o.name : id,
-				...(typeof o.description === "string" ? { description: o.description } : {}) }] : [];
+				...(typeof o.description === "string" ? { description: o.description } : {}), ...(isElevatedMode(id) ? { elevated: true } : {}) }] : [];
 		});
 		const current = mode ? mode.currentValue : res.modes?.currentModeId;
-		return { modes, currentMode: typeof current === "string" ? current : null };
+		this.permissionMode = typeof current === "string" ? current : null;
+		// Codex keeps "plan" apart from its permission modes (category collaboration_mode): offered in the same picker,
+		// so every CLI shows Plan in one place. Picking a permission mode again leaves plan.
+		const collab = options.find(o => o?.category === "collaboration_mode" && o.type === "select" && typeof o.id === "string" && Array.isArray(o.options));
+		this.collab = undefined;
+		if (collab) {
+			const values: Wire[] = collab.options.flatMap((o: Wire) => Array.isArray(o?.options) ? o.options : [o]).filter((o: Wire) => typeof o?.value === "string" && o.value);
+			const base = values.some(o => o.value === "default") ? "default" : values[0]?.value;
+			if (typeof base === "string") {
+				this.collab = { id: collab.id, base, current: typeof collab.currentValue === "string" ? collab.currentValue : base };
+				for (const o of values) if (o.value !== base) modes.push({ id: COLLAB_PREFIX + o.value, name: typeof o.name === "string" ? o.name : o.value,
+					...(typeof o.description === "string" ? { description: o.description } : {}) });
+			}
+		}
+		const shown = this.collab && this.collab.current !== this.collab.base ? COLLAB_PREFIX + this.collab.current : this.permissionMode;
+		return { modes, currentMode: shown };
 	}
 	async setMode(modeId: string): Promise<void> {
 		const rpc = this.rpc;
 		const state = this.acpState;
 		if (!rpc || !state) throw conflict("the agent CLI is not open yet");
 		if (!state.modes.some(m => m.id === modeId)) throw badRequest("unknown ACP mode");
+		const collab = this.collab;
+		if (collab && modeId.startsWith(COLLAB_PREFIX)) {
+			this.absorb(await rpc.request("session/set_config_option", { sessionId: this.id, configId: collab.id, value: modeId.slice(COLLAB_PREFIX.length) }));
+			if (rpc.dead) throw conflict("the agent CLI is not open anymore");
+			return;
+		}
+		if (collab && collab.current !== collab.base) {
+			this.absorb(await rpc.request("session/set_config_option", { sessionId: this.id, configId: collab.id, value: collab.base }));
+			if (rpc.dead) throw conflict("the agent CLI is not open anymore");
+			if (modeId === this.permissionMode) return;
+		}
 		if (this.modeOption) {
 			const result = await rpc.request("session/set_config_option", { sessionId: this.id, configId: this.modeOption, value: modeId });
 			if (rpc.dead) throw conflict("the agent CLI is not open anymore");
@@ -207,6 +240,7 @@ export class AcpAgent {
 		} else {
 			await rpc.request("session/set_mode", { sessionId: this.id, modeId });
 			if (rpc.dead) throw conflict("the agent CLI is not open anymore");
+			this.permissionMode = modeId;
 			this.patchState({ currentMode: modeId });
 		}
 	}
@@ -223,7 +257,10 @@ export class AcpAgent {
 		if (!u) return;
 		switch (u.sessionUpdate) {
 			case "current_mode_update":
-				if (typeof u.currentModeId === "string") this.patchState({ currentMode: u.currentModeId });
+				if (typeof u.currentModeId !== "string") return;
+				this.permissionMode = u.currentModeId;
+				// Codex plan stays shown while its permission mode changes underneath
+				if (!this.collab || this.collab.current === this.collab.base) this.patchState({ currentMode: u.currentModeId });
 				return;
 			case "available_commands_update":
 				if (Array.isArray(u.availableCommands)) this.patchState({ commands: u.availableCommands.flatMap((c: Wire) => {
@@ -364,7 +401,7 @@ export class AcpAgent {
 		this.options = !next.modelOption && prior?.modelOption === "set_model"
 			? { ...next, modelOption: prior.modelOption, models: prior.models, currentModel: prior.currentModel } : next;
 		this.opts.onCatalog?.(this.options);
-		if (this.modeOption || res.configOptions.some((o: Wire) => o?.category === "mode")) this.patchState(this.modesFrom(res));
+		if (this.modeOption || this.collab || res.configOptions.some((o: Wire) => o?.category === "mode" || o?.category === "collaboration_mode")) this.patchState(this.modesFrom(res));
 	}
 	private closeTurn(): void {
 		this.accepting = false;

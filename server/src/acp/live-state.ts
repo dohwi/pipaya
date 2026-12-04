@@ -1,7 +1,11 @@
 import Type, { type Static } from "typebox";
 
 export const AcpState = Type.Object({
-	modes: Type.Array(Type.Object({ id: Type.String(), name: Type.String(), description: Type.Optional(Type.String()) })),
+	modes: Type.Array(Type.Object({
+		id: Type.String(), name: Type.String(), description: Type.Optional(Type.String()),
+		/** drops every approval (and the sandbox): the picker asks before switching to it */
+		elevated: Type.Optional(Type.Boolean()),
+	})),
 	currentMode: Type.Union([Type.String(), Type.Null()]),
 	commands: Type.Array(Type.Object({ name: Type.String(), description: Type.String(), hint: Type.Optional(Type.String()) })),
 	plan: Type.Array(Type.Object({

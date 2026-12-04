@@ -1,18 +1,35 @@
 <script lang="ts">
 	import Select from "../ui/Select.svelte";
-	import { displayedAcpMode, requestAcpMode, type PendingAcpMode } from "../../lib/acp-mode";
+	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
+	import { acpModeText, displayedAcpMode, requestAcpMode, type PendingAcpMode } from "../../lib/acp-mode";
 	import { errorText, type Api } from "../../lib/api";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import type { AcpState } from "../../lib/types";
 
+	/**
+	 * The agent CLI's own permission modes (sent by the CLI when the session opens): how much it asks before it edits or
+	 * runs things. A mode that drops every approval asks for confirmation first.
+	 */
 	let { id, acp }: { id: string; acp: AcpState } = $props();
 	let busy = $state(false);
 	let pending = $state.raw<PendingAcpMode | null>(null);
 	let forbidden = $state.raw<Api | null>(null);
+	let confirming = $state.raw<AcpState["modes"][number] | null>(null);
 	const denied = $derived(forbidden !== null && forbidden === app.api);
 	const value = $derived(displayedAcpMode(acp, pending));
-	const options = $derived(acp.modes.map((mode) => ({ value: mode.id, label: mode.name, hint: mode.description })));
+	const texts = $derived(new Map(acp.modes.map((mode) => [mode.id, acpModeText(mode, t)])));
+	const options = $derived(acp.modes.map((mode) => {
+		const text = texts.get(mode.id)!;
+		return { value: mode.id, label: mode.elevated ? `${text.name} ⚠` : text.name, hint: text.description || undefined };
+	}));
+	const current = $derived(texts.get(value)?.name ?? "");
+
+	function pick(modeId: string) {
+		const mode = acp.modes.find((m) => m.id === modeId);
+		if (mode?.elevated) confirming = mode;
+		else void change(modeId);
+	}
 
 	async function change(modeId: string) {
 		const api = app.api;
@@ -35,13 +52,29 @@
 	}
 </script>
 
-<div class="mode" title={denied ? t("CLI 모드는 관리자만 바꿀 수 있습니다") : undefined}>
-	<Select {options} {value} label={t("CLI 모드")} placeholder={t("CLI 모드")} size="sm" disabled={busy || denied || app.net !== "online"} onchange={change} />
+<div class="mode" title={denied ? t("CLI 모드는 관리자만 바꿀 수 있습니다") : t("CLI 권한 모드: {mode}", { mode: current })}>
+	<Select {options} {value} label={t("CLI 권한 모드")} placeholder={t("CLI 모드")} size="sm" disabled={busy || denied || app.net !== "online"} onchange={pick} />
 </div>
+
+{#if confirming}
+	{@const mode = confirming}
+	<ConfirmDialog
+		id="acp-mode"
+		tone="danger"
+		icon="shield"
+		title={t("{mode} 모드로 바꿀까요?", { mode: texts.get(mode.id)?.name ?? mode.name })}
+		description={t("이 대화에서 CLI가 파일 수정과 명령 실행을 묻지 않고 바로 합니다. 되돌리려면 모드를 다시 바꾸세요.")}
+		oncancel={() => (confirming = null)}
+		actions={[
+			{ label: t("취소"), variant: "primary", onclick: () => (confirming = null) },
+			{ label: t("바꾸기"), variant: "ghost", destructive: true, onclick: () => { confirming = null; void change(mode.id); } },
+		]}
+	/>
+{/if}
 
 <style>
 	.mode {
-		flex: 0 1 112px;
+		flex: 0 1 136px;
 		min-width: 0;
 	}
 </style>

@@ -64,13 +64,17 @@ if (process.argv.includes("--cli")) {
 const send = (msg: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 let sessionId = "fake-1", hanging: number | undefined;
 // what a real CLI offers when a session opens (category model / thought_level), and what was asked for since
-const config = { model: "default", effort: "default", mode: "normal" };
-const modeList = [{ id: "normal", name: "Normal" }, { id: "review", name: "Review", description: "Review only" }];
+const config = { model: "default", effort: "default", mode: "normal", collaboration_mode: "default" };
+const modeList = [{ id: "normal", name: "Normal" }, { id: "review", name: "Review", description: "Review only" },
+	...(process.env.FAKE_ACP_COLLAB ? [{ id: "agent-full-access", name: "Full access" }] : [])];
 const modes = () => ({ availableModes: modeList, currentModeId: config.mode });
 let reducedEfforts = false;
 const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 	...(process.env.FAKE_ACP_CONFIG_MODE ? [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: config.mode,
 		options: [{ group: "main", options: modeList.map(m => ({ ...m, value: m.id })) }] }] : []),
+	// Codex keeps plan apart from its permission modes
+	...(process.env.FAKE_ACP_COLLAB ? [{ id: "collaboration_mode", name: "Collaboration mode", category: "collaboration_mode", type: "select", currentValue: config.collaboration_mode,
+		options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan", description: "Plan before making changes" }] }] : []),
 	{ id: "model", name: "Model", category: "model", type: "select", currentValue: config.model, options: [
 		{ value: "default", name: "Default (recommended)" }, { value: "big", name: "Big 1", description: "the large one" }, { value: "small", name: "Small 1" },
 	] },
@@ -207,6 +211,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 						text("finished");
 					}
 					break;
+				case "ask exit plan":
+					hanging = id; send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "p", title: "Ready to code?" }, options: [
+						{ optionId: "exit-plan-bypass", kind: "allow_always", name: "Yes, and bypass permissions" },
+						{ optionId: "exit-plan-default", kind: "allow_once", name: "Yes, manually approve edits" },
+						{ optionId: "no", kind: "reject_once", name: "No, keep planning" }] } }); continue;
+				case "which collaboration": text(`${config.mode}/${config.collaboration_mode}`); break;
 				case "ask permission":
 					hanging = id; send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "a", title: "Run?" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }] } }); continue;
 				case "read file": hanging = id; send({ method: "fs/read_text_file", id: "read", params: { sessionId } }); continue;
