@@ -12,7 +12,7 @@
 	import { controlVideoPlayer, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
 	import { errorText } from "../../lib/api";
 	import { onDestroy, tick, untrack } from "svelte";
-	import type { ImageEncoding } from "../../lib/images";
+	import type { AnnotationDraft, ImageEncoding } from "../../lib/images";
 	import ImageAnnotator from "./ImageAnnotator.svelte";
 	import {
 		MEDIA_ZOOM_MAX,
@@ -134,12 +134,12 @@
 		editTarget = img;
 	}
 
-	function endEdit(result?: ImageEncoding) {
+	function endEdit(result?: ImageEncoding, annotation?: AnnotationDraft) {
 		const target = editTarget;
 		editTarget = null;
 		if (target && target === img && set && result) {
-			if (target.onEdit?.(target.src, result)) {
-				set.images[set.index] = { ...target, src: result.preview, mimeType: result.mimeType };
+			if (target.onEdit?.(target.src, result, annotation)) {
+				set.images[set.index] = { ...target, annotation, src: result.preview, mimeType: result.mimeType };
 			} else notify(t("첨부 이미지가 바뀌어 편집 내용을 적용하지 못했습니다"), false);
 		}
 		void tick().then(() => (editButton ?? lb)?.focus({ preventScroll: true }));
@@ -823,7 +823,7 @@
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div class="lb" class:fs={fullscreen} class:is-video={isVideo} class:chrome-idle={hideChrome} bind:this={lb} role="dialog" aria-modal="true" aria-label={editing ? t("이미지 편집") : mixed ? t("미디어 보기") : t("이미지 보기")} tabindex="-1" onpointermove={wakeChrome} onpointerdown={onViewerPointerDown} onfocusin={wakeChrome} use:focus use:modalLayer={{ onclose: onEscape, opener }} in:fadeIn|global out:fadeOut|global>
 		{#if editing}
-			<ImageAnnotator src={img.src} mimeType={img.mimeType} oncancel={endEdit} ondone={endEdit} />
+			<ImageAnnotator src={img.src} mimeType={img.mimeType} annotation={img.annotation} oncancel={endEdit} ondone={endEdit} />
 		{:else}
 		<div
 			class="stage"

@@ -17,7 +17,7 @@
 		type Annotation,
 		type ImagePoint,
 	} from "../../lib/image-annotations";
-	import type { ImageEncoding } from "../../lib/images";
+	import type { AnnotationDraft, ImageEncoding } from "../../lib/images";
 	import { MEDIA_ZOOM_MAX, MEDIA_ZOOM_MIN, clampZoomPan, isTrackpadPan, panBy, pinchStep, wheelPixels, wheelZoomFactor, zoomAtPoint, type Point, type ZoomState } from "../../lib/media-zoom";
 	import { released } from "../../lib/pointer";
 	import type { IconName } from "../ui/Icon.svelte";
@@ -26,11 +26,12 @@
 	import IconButton from "../ui/IconButton.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 
-	let { src, mimeType, oncancel, ondone }: {
+	let { src, mimeType, annotation, oncancel, ondone }: {
 		src: string;
 		mimeType: string;
+		annotation?: AnnotationDraft;
 		oncancel: () => void;
-		ondone: (image?: ImageEncoding) => void;
+		ondone: (image?: ImageEncoding, annotation?: AnnotationDraft) => void;
 	} = $props();
 
 	type Tool = Annotation["kind"] | "move";
@@ -58,7 +59,8 @@
 		{ id: "thick", label: t("굵게"), title: t("굵게") },
 	] satisfies { id: keyof typeof widths; label: string; title: string }[]);
 
-	let tool = $state<Tool>("box");
+	const initial = untrack(() => annotation);
+	let tool = $state<Tool>(initial ? "move" : "box");
 	let color = $state("#eb263c");
 	let weight = $state<keyof typeof widths>("medium");
 	let canvas = $state<HTMLCanvasElement>();
@@ -79,7 +81,7 @@
 	const pixel = $derived(1 / ((fit || 1) * view.scale));
 
 	// Each step is a whole list of marks (moving or recolouring one is a step too); editing after undo drops the redo tail.
-	let steps = $state.raw<Annotation[][]>([[]]);
+	let steps = $state.raw<Annotation[][]>([initial?.marks ?? []]);
 	let cursor = $state(0);
 	const marks = $derived(steps[cursor] ?? []);
 	let active = $state.raw<Exclude<Annotation, { kind: "text" }>>();
@@ -137,7 +139,7 @@
 			imageHeight = bitmap.naturalHeight;
 		};
 		bitmap.onerror = () => { failed = true; };
-		bitmap.src = src;
+		bitmap.src = initial ? `data:${initial.original.mimeType};base64,${initial.original.data}` : src;
 		return () => { bitmap.onload = bitmap.onerror = null; };
 	});
 
@@ -454,6 +456,11 @@
 				if (e.key === "Escape" && !e.isComposing) e.stopPropagation();
 				return;
 			}
+			if (e.target instanceof HTMLInputElement && !typing) {
+				if (e.key === "Enter" && !e.isComposing && !composing && e.keyCode !== 229) { e.preventDefault(); e.target.blur(); }
+				if (e.key === "Escape" && (e.isComposing || composing)) e.stopPropagation();
+				return;
+			}
 			if (typing) {
 				if (e.key === "Enter") {
 					e.preventDefault();
@@ -508,18 +515,20 @@
 		if (composing || active || gesture || failed) return;
 		const visible = [...marks];
 		if (pendingText) visible.push(pendingText);
-		if (!visible.length) return ondone();
+		if (cursor === 0 && !pendingText) return ondone();
+		const original = initial?.original ?? { data: src.slice(src.indexOf(",") + 1), mimeType };
+		if (!visible.length) return initial ? ondone({ ...original, preview: `data:${original.mimeType};base64,${original.data}` }) : ondone();
 		const ctx = canvas?.getContext("2d");
 		if (!image || !canvas || !ctx) return;
 		let result: ImageEncoding;
 		try {
 			paintAnnotations(ctx, image, visible);
-			result = encodeAnnotatedImage(canvas, mimeType);
+			result = encodeAnnotatedImage(canvas, original.mimeType);
 		} catch {
 			failed = true;
 			return;
 		}
-		ondone(result);
+		ondone(result, { original, marks: visible });
 	}
 
 	const panning = $derived(gesture?.kind === "pan" || gesture?.kind === "pinch");
@@ -575,6 +584,18 @@
 		<div class="text-row">
 			<input class="field" aria-label={t("이미지에 넣을 텍스트")} placeholder={t("텍스트 입력, 추가한 뒤 끌어서 옮기기")} bind:value={text} bind:this={textField} oninput={() => selected = undefined} oncompositionstart={() => composing = true} oncompositionend={() => composing = false} />
 			<Button onclick={commitText} disabled={!pendingText || composing}>{t("추가")}</Button>
+		</div>
+	{/if}
+	{#if tool === "move" && selectedMark?.kind === "text"}
+		<div class="text-row">
+			<input class="field" aria-label={t("선택한 텍스트 수정")} value={selectedMark.text}
+				oncompositionstart={() => composing = true} oncompositionend={() => composing = false}
+				onchange={(e) => {
+					const value = e.currentTarget.value.trim();
+					if (selectedMark?.kind !== "text") return;
+					if (!value) { e.currentTarget.value = selectedMark.text; return; }
+					if (value !== selectedMark.text) commit(marks.map((m, i) => i === selected && m.kind === "text" ? { ...m, text: value } : m));
+				}} />
 		</div>
 	{/if}
 	<!-- Pointer input lives on the stage so a pinch or a pan can start beside the picture too. -->

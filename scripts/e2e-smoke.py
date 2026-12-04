@@ -506,6 +506,23 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(thumb("two.png").locator("img")).to_have_attribute("src", cumulative)
             edit("two.png")
             assert pixel(.4, .2) == [235, 38, 60, 255] and pixel(.35, .82) == [36, 104, 242, 255] and pixel(0, 0)[3] == 0
+            # Previously saved marks stay selectable even after closing the viewer and reloading the app.
+            expect(tools.get_by_role("button", name="선택", exact=True)).to_have_attribute("aria-pressed", "true")
+            page.mouse.click(*pos(.155, .31))
+            label = editor.get_by_role("textbox", name="선택한 텍스트 수정")
+            expect(label).to_have_value("한글")
+            label.fill("수정한 메모")
+            label.press("Enter")
+            stroke(.35, .82, .35, .62)
+            assert pixel(.35, .82) != [36, 104, 242, 255], "moving must reveal the original pixels, not a baked-in arrow"
+            assert pixel(.35, .62) == [36, 104, 242, 255]
+            done.click()
+            cumulative = view.locator("img").get_attribute("src")
+            edit()
+            assert pixel(.35, .62) == [36, 104, 242, 255] and pixel(.35, .82) != [36, 104, 242, 255]
+            page.mouse.click(*pos(.155, .31))
+            expect(label).to_have_value("수정한 메모")
+            editor.get_by_role("button", name="사각형").click()
             stroke(.1, .6, .2, .9)
             # The first Esc lets go of the box just drawn (and picked), the second leaves without keeping it.
             page.keyboard.press("Escape")
@@ -527,7 +544,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             done.click()
             expect(view.locator("img")).not_to_have_attribute("src", first)
             page.keyboard.press("Escape")
-            first = src("one.png")
+            edit("one.png")
+            page.mouse.click(*pos(.5, .5))
+            editor.get_by_role("button", name="선택한 표시 삭제").click()
+            done.click()
+            expect(view.locator("img")).to_have_attribute("src", first)  # last mark removed: byte-for-byte original
+            page.keyboard.press("Escape")
 
             edit("three.png")
             editor.get_by_role("button", name="펜").click()
@@ -540,6 +562,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.keyboard.press("Escape")
 
             edit("two.png")
+            editor.get_by_role("button", name="사각형").click()
             stroke(.1, .6, .2, .9)
             send = page.get_by_role("button", name="보내기", exact=True)
             with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")) as sent:

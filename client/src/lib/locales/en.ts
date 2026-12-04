@@ -443,6 +443,7 @@ export const en: Record<string, string> = {
 	"굵게": "Thick",
 	"실행 취소": "Undo",
 	"다시 실행": "Redo",
+	"선택한 텍스트 수정": "Edit selected text",
 	"이미지에 넣을 텍스트": "Text to add to the image",
 	"텍스트 입력, 추가한 뒤 끌어서 옮기기": "Type text, then drag it into place",
 	"선택한 표시 삭제": "Delete selected mark",
