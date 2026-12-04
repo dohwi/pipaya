@@ -62,6 +62,17 @@ export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: str
 /** A server's own sections need the server to answer; only "서버" (info: address, token) stays open while it is offline. */
 export const needsOnlineServer = (id: string) => SETTINGS_TABS.some((x) => x.id === id && x.server) && id !== "info";
 
+/**
+ * The section shown as the server drops and comes back. Offline, a section that needs the server gives way to "info" and
+ * is remembered (`parked`); once online again it comes back, unless the person picked another section meanwhile. A phone
+ * that went to the browser to sign in reconnects on return, and must land on the section it left, not on "서버".
+ */
+export function offlineTab(s: { tab: string; parked: string | null; online: boolean }): { tab: string; parked: string | null } {
+	if (!s.online && needsOnlineServer(s.tab)) return { tab: "info", parked: s.tab };
+	if (s.online && s.parked) return { tab: s.tab === "info" ? s.parked : s.tab, parked: null };
+	return { tab: s.tab, parked: s.parked };
+}
+
 /** Settings that are not a tab of their own; `words` are what a person may type to find them (any language). */
 export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; words: string }[] = [
 	{ tab: "general", label: msg("언어"), words: "language 한국어 english" }, // i18n-ok: search words in either language

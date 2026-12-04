@@ -155,9 +155,15 @@ export function agyAccount(geminiDirs: string[]): AcpAccount | null {
 		// the current shape is `{ auth_method, token: {...}, id_token }`; an older one is the bare token
 		const token = rec(raw.token) ?? raw;
 		const claims = jwtClaims(raw.id_token ?? token.id_token);
-		if (!claims || !["accounts.google.com", "https://accounts.google.com"].includes(String(claims.iss))) continue;
-		const mail = claims.email_verified === true ? email(claims.email) : undefined;
-		if (mail) return { email: mail };
+		if (claims) {
+			if (!["accounts.google.com", "https://accounts.google.com"].includes(String(claims.iss))) continue;
+			const mail = claims.email_verified === true ? email(claims.email) : undefined;
+			if (mail) return { email: mail };
+			continue;
+		}
+		// newer CLIs keep no id_token, only the email it carried (`id_token_email`); a label, never a credential
+		const kept = email(raw.id_token_email);
+		if (kept) return { email: kept };
 	}
 	return null;
 }

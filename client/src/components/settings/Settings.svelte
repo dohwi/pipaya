@@ -28,7 +28,7 @@
 	import { Api } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
-	import { SETTINGS_TABS, isModelsSub, needsOnlineServer, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
+	import { SETTINGS_TABS, isModelsSub, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
 	import PiSdkPane from "../models/PiSdkPane.svelte";
 	import { t } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
@@ -150,9 +150,18 @@
 			step = "detail";
 		});
 	});
-	/** The shown server does not answer: its sections are off, only "정보" stays so the address or token can be fixed. */
+	/**
+	 * The shown server does not answer: its sections are off, only "정보" stays so the address or token can be fixed.
+	 * The section it left is kept and comes back once the server answers again: a phone that went to the browser to sign
+	 * in reconnects on return, and the sign-in must not land on another section.
+	 */
+	let parked: string | null = null;
 	$effect(() => {
-		if (!serverOnline && needsOnlineServer(tab)) { extId = null; tab = "info"; }
+		const next = offlineTab({ tab, parked, online: serverOnline });
+		parked = next.parked;
+		if (next.tab === tab) return;
+		if (next.tab === "info") extId = null;
+		tab = next.tab;
 	});
 
 
