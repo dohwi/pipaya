@@ -13,17 +13,20 @@
 	import { baseName, formatFileLine, splitFilePath } from "../../lib/files";
 	import { highlightCode, highlightLines, languageFromPath, onHighlightReady } from "../../lib/code-highlight";
 	import { computeLineDiff, lineCount } from "../../lib/line-diff";
-	import { formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, tryPrettyJson } from "../../lib/tool-view";
+	import { acpToolLocations, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, tryPrettyJson } from "../../lib/tool-view";
 	import { peerTargetsOf, scheduleIdOf, skillOf, splitCd, toolArgStr as str, toolIcon, toolLabel, toolSummary } from "../../lib/tools";
 	import type { ToolRun } from "../../lib/types";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import ExtensionView from "../extensions/ExtensionView.svelte";
 	import type { UINode } from "../../lib/extensions/ui";
 
-	let { id, name, args }: { id: string; name: string; args: Record<string, unknown> } = $props();
+	let { id, name: callName, args: callArgs }: { id: string; name: string; args: Record<string, unknown> } = $props();
 
 	const pane = getPane();
 	const run = $derived<ToolRun>((pane.chat ?? app.chatOf(pane.id))?.tools[id] ?? { state: "pending", output: "" });
+	const name = $derived(run.toolName ?? callName);
+	const args = $derived(run.args ?? callArgs);
+	const locations = $derived(acpToolLocations(run.details));
 	let open = $state(false);
 
 	const summary = $derived(toolSummary(name, args));
@@ -220,7 +223,7 @@
 	const delegateView = $derived(name === "delegate" && !asked && !custom);
 
 	const genericView = $derived(!asked && !custom && name !== "edit" && name !== "write" && name !== "read" && name !== "bash" && !grepView && !lsView && !delegateView);
-	const kvRows = $derived(open && genericView ? formatKvArgs(args) : []);
+	const kvRows = $derived(open && genericView ? formatKvArgs(args, name === "acp_tool" ? ["title"] : []) : []);
 	const genericPrettyJson = $derived(open && genericView && run.output ? tryPrettyJson(run.output) : null);
 	const genericJsonHl = $derived.by(() => {
 		void hlTick;
@@ -276,6 +279,11 @@
 
 	{#if open && !questionOnly}
 		<div class="body" in:collapseIn out:collapseOut>
+			{#if locations.length}
+				<ul class="locations mono" aria-label={t("도구가 참조한 파일")}>
+					{#each locations as location}<li>{location.path}{formatFileLine(location.line)}</li>{/each}
+				</ul>
+			{/if}
 			{#if skillName}
 				<div class="jump">
 					<button
@@ -651,6 +659,15 @@
 {/snippet}
 
 <style>
+	.locations {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		font-size: var(--fs-xs);
+		line-height: 20px;
+		color: var(--text-dim);
+		overflow-wrap: anywhere;
+	}
 	.custom { margin-top: 8px; min-width: 0; }
 	/* No card: each call is one line under the work box's guide line, the way the summary line above it is drawn */
 	.call {

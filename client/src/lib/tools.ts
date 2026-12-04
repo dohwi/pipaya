@@ -185,6 +185,8 @@ export function summarizeGenericArgs(args: Record<string, unknown>): string {
 export function toolSummary(name: string, args: Record<string, unknown>): string {
 	if (toolKind(name, args) === "skill") return "";
 	switch (name) {
+		case "acp_tool":
+			return clip(firstLine(typeof args.title === "string" ? args.title.trim() : ""), 90);
 		case "bash":
 			return splitCd(str(args.command)).rest;
 		case IMAGE_TOOL:

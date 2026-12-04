@@ -192,10 +192,11 @@
 	);
 
 	const context = $derived(chat?.context);
-	const win = $derived(context?.contextWindow ?? app.effectiveModelOf(pane.id)?.contextWindow ?? 0);
+	const acpContext = $derived(chat?.acp?.context);
+	const win = $derived(acpContext?.size ?? context?.contextWindow ?? app.effectiveModelOf(pane.id)?.contextWindow ?? 0);
 	// No server figure (the session's model is gone): fall back to the last call's usage. Explicit null must NOT resurrect pre-compaction usage.
-	const estimated = $derived(context === undefined);
-	const ctx = $derived(estimated ? (last?.usage?.totalTokens ?? null) : context!.tokens);
+	const estimated = $derived(!acpContext && context === undefined);
+	const ctx = $derived(acpContext?.used ?? (estimated ? (last?.usage?.totalTokens ?? null) : context!.tokens));
 	const ctxPct = $derived(win && ctx !== null ? (ctx / win) * 100 : 0);
 
 	const sum = $derived.by(() => {
@@ -251,13 +252,14 @@
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
 	const ctxWindow = $derived(win ? ` / ${win.toLocaleString(localeTag())} ${t("토큰")} (${pct(ctxPct)}%)` : ` ${t("토큰")}`);
+	const ctxDisplay = $derived(acpContext ? `${compact(acpContext.used)}/${compact(acpContext.size)}` : ctx === null ? "—" : win ? `${pct(ctxPct)}%` : compact(ctx));
 	const ctxTip = $derived(
 		[
 			ctx === null
 				? t("현재 컨텍스트 사용량을 아직 측정하지 못했습니다")
 				: (estimated ? t("컨텍스트 추정 {used}{window}", { used: ctx.toLocaleString(localeTag()), window: ctxWindow }) : t("컨텍스트 {used}{window}", { used: ctx.toLocaleString(localeTag()), window: ctxWindow })),
 			estimated ? t("마지막 모델 호출 기준이며, 새 입력과 도구 결과는 포함되지 않습니다") : "",
-			level ? t("컨텍스트 압축으로 오래된 기록을 요약할 수 있습니다") : "",
+			level && chat?.compaction?.supported ? t("컨텍스트 압축으로 오래된 기록을 요약할 수 있습니다") : "",
 			chat?.compaction?.autoEnabled ? t("서버의 pi 자동 압축이 켜져 있습니다") : "",
 		]
 			.filter(Boolean)
@@ -321,14 +323,14 @@
 			{/if}
 		{:else if id === "context"}
 			<!-- Shown even before there is a figure ("—"), so the line does not jump when the first reply arrives. -->
-			<StatusItem level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : win ? `${pct(ctxPct)}%` : compact(ctx) })} title={ctxTip}>
+			<StatusItem level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
 				{#snippet mark()}
 					<svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
 						<circle cx="9" cy="9" r="7" class="track" />
 						<circle cx="9" cy="9" r="7" class="fill" stroke-dasharray={ring} stroke-dashoffset={ring * (1 - Math.min(100, ctxPct) / 100)} />
 					</svg>
 				{/snippet}
-				{ctx === null ? "—" : win ? `${pct(ctxPct)}%` : compact(ctx)}
+				{ctxDisplay}
 			</StatusItem>
 		{:else if id === "cost"}
 			{#if costLabel}

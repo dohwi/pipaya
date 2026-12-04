@@ -30,6 +30,7 @@
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
 	import { isManualRoot, tabLead, tabLeads } from "../../lib/projects";
+	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { hasDraft } from "../../lib/composer/draft-state.svelte";
 	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
@@ -190,8 +191,8 @@
 			closeTerminal: (id) => void app.closeTerminal(id),
 			togglePin: (id) => app.sidebar.toggleTabPinned(app.serverId!, id),
 			isPinned: (id) => app.sidebar.isTabPinned(app.serverId!, id),
-			schedule: (id) => app.openScheduleFor(id),
-			toggleScheduled: app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
+			schedule: x.kind === "session" && canScheduleSession(x.session) ? (id) => app.openScheduleFor(id) : undefined,
+			toggleScheduled: x.kind === "session" && (x.session.scheduled || canScheduleSession(x.session)) && app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
 			handoff: (x) => app.askHandoff(x.id),
 		});
 	function tabMenu(pt: Point, x: Tab) {

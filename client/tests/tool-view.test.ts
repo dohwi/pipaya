@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, tryPrettyJson } from "../src/lib/tool-view";
+import { toolSummary } from "../src/lib/tools";
+import { acpToolLocations, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, tryPrettyJson } from "../src/lib/tool-view";
 
 describe("parseGrepOutput", () => {
 	test("handles empty, No matches and (no matches)", () => {
@@ -149,4 +150,18 @@ describe("tryPrettyJson", () => {
 		expect(tryPrettyJson("123")).toBeNull();
 		expect(tryPrettyJson("{broken")).toBeNull();
 	});
+});
+
+
+test("ACP fallback cards show their title and compact raw arguments, with optional file locations", () => {
+	const args = { title: "Inspect symbols\nSecond line", query: "some symbol", offset: 0, exact: false };
+	expect(toolSummary("acp_tool", args)).toBe("Inspect symbols");
+	expect(toolSummary("acp_tool", { title: null })).toBe("");
+	expect(formatKvArgs(args, ["title"]).map(({ key, value }) => [key, value])).toEqual([
+		["query", "some symbol"], ["offset", "0"], ["exact", "false"],
+	]);
+	expect(acpToolLocations(undefined)).toEqual([]);
+	expect(acpToolLocations({ acp: { locations: [{ path: "a.ts", line: 7 }, { path: "b.ts" }, { path: "c.ts", line: 0 }, null, { path: 1 }] } })).toEqual([
+		{ path: "a.ts", line: 7 }, { path: "b.ts" }, { path: "c.ts" },
+	]);
 });
