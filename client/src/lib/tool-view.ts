@@ -1,3 +1,14 @@
+/** ACP details are sent for native as well as fallback tools. Invalid or missing locations are ignored. */
+export function acpToolLocations(details: Record<string, unknown> | undefined): { path: string; line?: number }[] {
+	const acp = details?.acp as { locations?: unknown } | undefined;
+	if (!Array.isArray(acp?.locations)) return [];
+	return acp.locations.flatMap((location) => {
+		if (!location || typeof location.path !== "string" || !location.path) return [];
+		const line = location.line;
+		return [{ path: location.path, ...(Number.isSafeInteger(line) && line > 0 ? { line } : {}) }];
+	});
+}
+
 export interface GrepHit {
 	line: number | null;
 	text: string;
@@ -216,4 +227,48 @@ export function tryPrettyJson(text: string): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/** A bounded preview for JSON from third-party agents. Never walk or stringify a whole nested value. */
+export function formatAcpArgs(args: Record<string, unknown>): { rows: KvRow[]; omitted: boolean } {
+	const rows: KvRow[] = [];
+	let omitted = false;
+	const shorten = (value: string, limit: number) => {
+		if (value.length <= limit) return value;
+		omitted = true;
+		return `${value.slice(0, limit - 1)}…`;
+	};
+	let budget = 48;
+	const preview = (value: unknown, depth = 0): string => {
+		if (--budget < 0) { omitted = true; return "…"; }
+		if (typeof value === "string") return depth ? JSON.stringify(shorten(value, 160)) : shorten(value, 800);
+		if (!value || typeof value !== "object") return String(value);
+		if (depth === 3) { omitted = true; return "…"; }
+		const parts: string[] = [];
+		const array = Array.isArray(value);
+		for (const key in value) {
+			if (!Object.hasOwn(value, key)) continue;
+			if (parts.length === 6 || budget <= 0) { omitted = true; parts.push("…"); break; }
+			const child = preview((value as Record<string, unknown>)[key], depth + 1);
+			parts.push(array ? child : `${JSON.stringify(shorten(key, 80))}: ${child}`);
+		}
+		return array ? `[${parts.join(", ")}]` : `{${parts.join(", ")}}`;
+	};
+	for (const key in args) {
+		if (!Object.hasOwn(args, key) || key === "title") continue;
+		if (rows.length === 12 || budget <= 0) { omitted = true; break; }
+		const value = shorten(preview(args[key]), 800);
+		rows.push({ key: shorten(key, 80), value, multiline: value.includes("\n") || value.length > 80 });
+	}
+	return { rows, omitted };
+}
+
+export function toolEdits(args: Record<string, unknown>): { path?: string; oldText: string; newText: string }[] {
+	const text = (value: unknown) => typeof value === "string" ? value : "";
+	if (!Array.isArray(args.edits)) return [{ oldText: text(args.oldText), newText: text(args.newText) }];
+	return args.edits.flatMap((entry) => {
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+		const path = text(entry.path);
+		return [{ ...(path ? { path } : {}), oldText: text(entry.oldText), newText: text(entry.newText) }];
+	});
 }

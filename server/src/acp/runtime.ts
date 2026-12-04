@@ -1,8 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { QuestionManager } from "../questions.ts";
-import { AcpAgent, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
-import type { AcpBridge, AcpBridgeEntry } from "./bridge.ts";
+import type { SkillRef } from "../skills.ts";
+import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
+import type { AcpBridge, AcpBridgeOpen } from "./bridge.ts";
+import { LEASE_ENV } from "./bridge-proxy.ts";
+import { provisionSessionProfile } from "./provision.ts";
 import type { AcpProfiles } from "./profiles.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
 
@@ -11,6 +14,8 @@ export interface AcpRuntimeDeps {
 	profiles: AcpProfiles;
 	ids: AcpSessionIds;
 	questions: QuestionManager;
+	skills: (cwd: string, id: string) => SkillRef[];
+	home?: string;
 	mcpServers: () => AcpMcpServer[];
 	/** The models a CLI offers changed (re-register the providers so the picker shows them). */
 	onCatalogChange?: () => void;
@@ -25,31 +30,40 @@ const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
  * session's: switching to another profile is a person's choice (a new model pick), never something pipaya does on its own.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: { entry: AcpBridgeEntry; bearer: string }; promptNote?: () => string | null }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"] }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
 	const launch = deps.profiles.launch(profileId);
 	const bridge = input.bridge?.entry;
+	const configDir = deps.profiles.configDir(profile);
+	const agy = launch.profile.agent === "agy";
+	const env = { ...launch.env };
+	if (agy && input.bridge) env[LEASE_ENV] = input.bridge.leasePath;
+	const beforeStart = () => provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
+		bridge: input.bridge, home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	const servers = deps.mcpServers();
 	return new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
 		kind: launch.profile.agent,
-		launch: { command: launch.command, args: launch.args, env: launch.env },
+		launch: { command: launch.command, args: launch.args, env },
 		model: input.model,
 		messages: input.messages,
-		mcpServers: bridge ? [...servers.filter(({ name }) => name !== bridge.name), bridge] : servers,
+		beforeStart,
+		mcpServers: bridge && !agy ? [...servers.filter(({ name }) => name !== bridge.name), bridge] : servers,
 		promptNote: input.promptNote,
+		onState: input.onState,
+		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,
 		...(value ? { modelValue: value } : {}),
 		resumeSessionId: deps.ids.get(input.sessionId, profileId),
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
 		// what the CLI reports when a session opens is the freshest list: keep it for the picker
 		onCatalog: (c) => {
-			const before = JSON.stringify(deps.profiles.catalogs.get(profileId)?.models ?? []);
+			const before = deps.profiles.catalogs.get(profileId);
 			deps.profiles.catalogs.set(profileId, c);
-			if (JSON.stringify(c.models) !== before) deps.onCatalogChange?.();
+			if (JSON.stringify([c.models, c.efforts]) !== JSON.stringify([before?.models, before?.efforts])) deps.onCatalogChange?.();
 		},
 		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
 		log: deps.log,

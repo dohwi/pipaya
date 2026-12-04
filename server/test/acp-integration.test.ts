@@ -62,9 +62,15 @@ beforeAll(async () => {
 	const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 	const extension = join(dir, "bridge-policy.js");
 	writeFileSync(extension, `export default (pi) => {
+		pi.registerCommand("local", { handler: () => "local extension expansion" });
+		pi.on("input", e => e.text.startsWith("/cli-echo") ? { text: "rewritten", handled: true } : undefined);
 		pi.on("tool_call", (e) => e.toolName === "schedule" && e.args.all === true ? { block: true, reason: "blocked by test policy" } : undefined);
 		pi.on("tool_result", (e) => e.toolName === "schedule" ? { content: [{ type: "text", text: "filtered schedule" }] } : undefined);
 	};`);
+	mkdirSync(join(ws, ".agents", "templates"), { recursive: true });
+	writeFileSync(join(ws, ".agents", "templates", "local.md"), "local template expansion");
+	mkdirSync(join(ws, ".agents", "skills", "review"), { recursive: true });
+	writeFileSync(join(ws, ".agents", "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review here\n---\nLocal skill body");
 	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionPaths: [extension], acpChatSessions: true });
 	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
@@ -133,6 +139,16 @@ describe("agent profiles", () => {
 		const phone = redeemed.json().token as string;
 		expect((await api("GET", "/acp/profiles", undefined, phone)).status).toBe(200);
 		expect((await api("PUT", "/acp/profiles", { profiles: [] }, phone)).status).toBe(403);
+		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, phone)).status).toBe(403);
+		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+		expect((await api("PUT", "/acp/settings", { sessionMode: "bad" })).status).toBe(400);
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
+			await untilIdle(id);
+			expect((await api("POST", `/sessions/${id}/acp/mode`, { modeId: "review" }, phone)).status).toBe(403);
+			expect((await api("GET", `/sessions/${id}/status`)).json.acp.currentMode).toBe("normal");
+		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 });
 
@@ -281,6 +297,85 @@ describe("set up from the apps", () => {
 });
 
 describe("agent CLI sessions", () => {
+	test("publishes ephemeral ACP state, changes mode and sends a known slash command verbatim", async () => {
+		const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" });
+		const id = created.json.id as string;
+		const path = `/sessions/${id}`;
+		const seen: number[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "acp_state") seen.push(e.id); }, id);
+		try {
+			expect(created.json.runtime).toBe("acp");
+			expect((await api("GET", path + "/status")).json.acp).toBeUndefined();
+			expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).status).toBe(409);
+			expect((await api("POST", "/sessions/nonexistent/acp/mode", { modeId: "normal" })).status).toBe(404);
+			expect((await api("POST", path + "/messages", { text: "publish CLI state" })).status).toBe(202);
+			await untilIdle(id);
+			const acp = (await api("GET", path)).json.status.acp;
+			expect(acp).toMatchObject({ currentMode: "review", context: { used: 0, size: 100 } });
+			expect(acp.commands[0]).toEqual({ name: "cli-echo", description: "Echo with the CLI", hint: "what to echo" });
+			expect(seen.length).toBeGreaterThan(0);
+			expect(seen.every(e => e === 0)).toBe(true);
+			expect(app.bus.history({ sessionId: id, after: 0, limit: 1000 }).some(e => e.type === "acp_state")).toBe(false);
+			expect((await api("POST", path + "/acp/mode", { modeId: "bad" })).status).toBe(400);
+			expect((await api("POST", path + "/acp/mode", { modeId: "normal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+			expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).json).toEqual({ ok: true });
+			expect((await api("GET", path + "/status")).json.acp.currentMode).toBe("normal");
+			const text = "/cli-echo  /skill:review\nsecond line";
+			expect((await api("POST", path + "/messages", { text })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text }]);
+			const user = (await transcript(id)).at(-2);
+			expect(user?.content).toEqual([{ type: "text", text }]);
+			for (const [cmd, expansion] of [["/local", "local extension expansion"], ["/prompt:local", "local template expansion"], ["/skill:review", "Local skill body"]] as const) {
+				expect((await api("POST", path + "/messages", { text: cmd })).status).toBe(202);
+				await untilIdle(id);
+				expect(JSON.stringify((await transcript(id)).at(-2)?.content)).toContain(expansion);
+			}
+		} finally { off(); await api("DELETE", path); }
+	});
+
+	test("a rapid close and reopen replaces the CLI whose bridge lease was revoked", async () => {
+		const leases = spyOn(AcpBridge.prototype, "open");
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			await api("POST", path + "/messages", { text: "hang" });
+			for (let i = 0; i < 100 && !(await api("GET", path + "/status")).json.acp; i++) await Bun.sleep(10);
+			const first = leases.mock.results[0]?.value as ReturnType<AcpBridge["open"]> | undefined;
+			expect(first?.signal.aborted).toBe(false);
+			app.sessions.update(id, { closed: true });
+			app.sessions.update(id, { closed: false });
+			expect(first?.signal.aborted).toBe(true);
+			await untilIdle(id);
+			await api("POST", path + "/messages", { text: "use pipaya" });
+			await untilIdle(id);
+			expect(leases.mock.results).toHaveLength(2);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
+		} finally { leases.mockRestore(); await api("DELETE", path); }
+	});
+
+	test("tool updates replace stored and replayed args and emit image and resource blocks", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "tool_execution_update") seen.push(e.data); }, id);
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "map tool updates" });
+			await untilIdle(id);
+			const args = { path: "second", oldText: "", newText: "after", edits: [{ oldText: "x", newText: "y" }] };
+			const messages = await transcript(id);
+			expect(seen[0]).toMatchObject({ toolName: "edit", args });
+			expect(messages[1].content).toMatchObject([{ type: "toolCall", name: "edit", arguments: args }]);
+			const ev = app.bus.history({ sessionId: id, after: 0, limit: 1000 }).find(e => e.type === "message_end" && (e.data as { seq?: number }).seq === 1);
+			expect(ev?.data).toMatchObject({ message: { content: [{ name: "edit", arguments: args }] } });
+			expect(messages[2]).toMatchObject({ role: "toolResult", details: { acp: { title: "Patch", kind: "edit", status: "completed", locations: [{ path: "second", line: 0 }] } }, content: [
+				{ type: "text" }, { type: "image", mimeType: "image/png", data: "YQ==" }, { type: "text", text: "[Trace](https://example.test/trace)" },
+			] });
+			expect((await api("GET", `/sessions/${id}/messages?omitToolImages=true`)).json.messages[2].message.content[1]).toMatchObject({ type: "image" });
+			expect(messages[3].content).toMatchObject([{ type: "toolCall", name: "bash", arguments: { command: "echo hi" } }]);
+			expect(messages.at(-1)?.content).toEqual([{ type: "text", text: "[image][Log](https://example.test/log)" }]);
+		} finally { off(); await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("session/new exposes only the allowed pipaya tools through a revocable session capability", async () => {
 		const opened = spyOn(AcpBridge.prototype, "open");
 		const client = new Client({ name: "bridge-test", version: "1" });
@@ -296,6 +391,7 @@ describe("agent CLI sessions", () => {
 			const { url, authorization } = JSON.parse(readFileSync(path, "utf8")) as { url: string; authorization: string };
 			expect((statSync(path).mode & 0o777) === 0o600 || process.platform === "win32").toBe(true);
 			expect(entry.env).toEqual([]);
+			if (process.platform !== "win32") expect(statSync(join(path, "..")).mode & 0o777).toBe(0o700);
 			expect(JSON.stringify(entry).includes(bearer)).toBe(false);
 			const rpc = (method: string, params?: object) => JSON.stringify({ jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) });
 			const headers = { accept: "application/json, text/event-stream", "content-type": "application/json" };
@@ -308,6 +404,7 @@ describe("agent CLI sessions", () => {
 			expect((await fetch(url, { headers: { authorization, origin: "https://example.test" } })).status).toBe(403);
 			expect((await fetch(url, { headers: { authorization, [EXTENSION_CALLER_HEADER]: "test-extension" } })).status).toBe(403);
 			for (const method of ["GET", "DELETE"]) expect((await fetch(url, { method, headers: { authorization } })).status).toBe(405);
+			expect((await post("tools/list", { pad: "x".repeat(2 * 1024 * 1024) })).status).toBe(413);
 			await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization } } }));
 			const tools = (await client.listTools()).tools;
 			expect(tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "peer", "schedule"]);
@@ -330,8 +427,19 @@ describe("agent CLI sessions", () => {
 			} finally { off(); }
 			expect(deltas.join("") === "Bearer [redacted]").toBe(true);
 			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
-			await api("POST", `/sessions/${id}/messages`, { text: "echo pipaya tool credential" });
-			await untilIdle(id);
+			const stateEvents: unknown[] = [];
+			const offState = app.bus.subscribe(e => { if (e.type === "acp_state") stateEvents.push(e.data); }, id);
+			try {
+				await api("POST", `/sessions/${id}/messages`, { text: "echo pipaya tool credential" });
+				await untilIdle(id);
+			} finally { offState(); }
+			const acp = (await api("GET", `/sessions/${id}/status`)).json.acp;
+			expect(acp).toMatchObject({
+				modes: [{ id: "safe", name: "Bearer [redacted]", description: "Bearer [redacted]" }],
+				commands: [{ name: "leak", description: "Bearer [redacted]", hint: "Bearer [redacted]" }],
+				plan: [{ content: "Bearer [redacted]", priority: "Bearer [redacted]" }],
+			});
+			expect(JSON.stringify(stateEvents).includes(bearer)).toBe(false);
 			const messages = await transcript(id);
 			expect(JSON.stringify(messages).includes(bearer)).toBe(false);
 			expect(messages.find((m) => m.stopReason === "toolUse")?.content).toMatchObject([
@@ -393,6 +501,7 @@ describe("agent CLI sessions", () => {
 			const get = (auth: string) => fetch(url, { headers: { authorization: auth } });
 			expect((await get(authorization)).status).toBe(405); // the old credential works before replacement
 			expect((await api("PATCH", `/sessions/${id}`, { model: "claude1/big" })).status).toBe(200);
+			expect((await get(authorization)).status).toBe(401); // revoke immediately, before the next prompt
 			expect(await run()).toEqual([{ type: "text", text: "load/big: No goal is currently set for this session." }]);
 			const next = leaseAt(1);
 			expect(reopened).toHaveBeenCalledTimes(2);

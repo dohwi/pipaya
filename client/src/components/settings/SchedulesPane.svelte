@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { canScheduleSession } from "../../lib/agent-family";
 	import { onDestroy, untrack } from "svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -28,6 +29,7 @@
 		MAX_TASKS,
 		MAX_TITLE,
 		cadence,
+		canAddSchedule,
 		everyMs,
 		everyProblem,
 		isUsedUp,
@@ -58,6 +60,7 @@
 	const link = $derived(app.links[serverId]);
 	/** Active conversations of this server (a closed one cannot get a new task; its old tasks show as "닫힌 대화"). */
 	const sessions = $derived<Session[]>(link?.data.sessions ?? []);
+	const eligible = $derived(sessions.filter(canScheduleSession));
 	const sessionOf = (id: string) => sessions.find((x) => x.id === id);
 	const serverRoot = $derived(link?.workspace?.root);
 	const serverHome = $derived(link?.workspace?.home);
@@ -186,8 +189,8 @@
 	function add(sessionId?: string) {
 		const fallback = dedicatedSupported
 			? NEW_SCHEDULED
-			: (app.activeId && sessionOf(app.activeId) ? app.activeId : (sessions[0]?.id ?? ""));
-		const target = sessionId && sessionOf(sessionId) ? sessionId : fallback;
+			: (app.activeId && canScheduleSession(sessionOf(app.activeId)) ? app.activeId : (eligible[0]?.id ?? ""));
+		const target = sessionId && canScheduleSession(sessionOf(sessionId)) ? sessionId : fallback;
 		const defaultCwd = serverId === app.serverId && app.workdir && app.workdir !== "." ? app.workdir : "";
 		form = { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: "1", unit: "hour", revive: false };
 		formError = "";
@@ -246,7 +249,7 @@
 		if (!prompt.trim()) return void (formError = t("프롬프트를 입력하세요."));
 		if (prompt.length > MAX_PROMPT) return void (formError = t("프롬프트는 {n}자까지 쓸 수 있습니다.", { n: MAX_PROMPT }));
 		const creatingDedicated = !f.original && f.sessionId === NEW_SCHEDULED;
-		if (!f.original && !creatingDedicated && !sessionOf(f.sessionId)) return void (formError = t("대화를 고르세요."));
+		if (!f.original && !creatingDedicated && !canScheduleSession(sessionOf(f.sessionId))) return void (formError = t("대화를 고르세요."));
 		const title = f.title.trim() || null;
 		let runAt: number | null = null;
 		let every: number | null = null;
@@ -377,7 +380,7 @@
 	};
 	const sessionOptions = $derived([
 		...(!form?.original && dedicatedSupported ? [{ value: NEW_SCHEDULED, label: t("새 예약 전용 대화 만들기") }] : []),
-		...sessions.map((s) => ({ value: s.id, label: sessionLabel(s.id) })),
+		...(form?.original ? sessions : eligible).map((s) => ({ value: s.id, label: sessionLabel(s.id) })),
 	]);
 	const unitOptions = $derived([
 		{ id: "minute" as const, label: t("분") },
@@ -480,8 +483,8 @@
 		</ListGroup>
 		{#if full}
 			<p class="hint">{t("예약 작업은 {n}개까지 만들 수 있습니다.", { n: MAX_TASKS })}</p>
-		{:else if !dedicatedSupported && sessions.length === 0}
-			<p class="hint">{t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
+		{:else if !canAddSchedule(dedicatedSupported, eligible.length)}
+			<p class="hint">{sessions.length ? t("CLI 대화는 예약할 수 없습니다") : t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
 		{:else}
 			<Button variant="dashed" onclick={() => add()}><Icon name="plus" /> {t("예약 추가")}</Button>
 		{/if}

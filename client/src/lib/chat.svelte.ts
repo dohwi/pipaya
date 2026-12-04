@@ -4,6 +4,7 @@ import { uid } from "./format";
 import { applyQueueEvent, deliveredIndex } from "./queue";
 import { LocalizedError, msg, t } from "./i18n";
 import type {
+	AcpState,
 	AgentMessage,
 	AssistantBlock,
 	AssistantItem,
@@ -249,6 +250,9 @@ export class ChatState {
 	notFound = $state(false);
 	usage = $state<Usage | null>(null);
 	context = $state<ContextUsage | undefined>(undefined);
+	acp = $state.raw<AcpState | undefined>(undefined);
+	// Shared by all ACP status reads and events; a late snapshot cannot undo either.
+	private acpRevision = 0;
 	compaction = $state<{ supported: boolean; autoEnabled: boolean } | null>(null);
 	compactionError = $state("");
 	private serverCompacting = $state(false);
@@ -291,10 +295,12 @@ export class ChatState {
 	async refreshContext(): Promise<void> {
 		const refreshToken = ++this.contextRefreshToken;
 		const revision = this.contextRevision;
+		const acpRevision = ++this.acpRevision;
 		try {
 			const detail = await this.api.getSession(this.id);
 			if (revision !== this.contextRevision || refreshToken !== this.contextRefreshToken) return;
 			this.context = detail.context;
+			if (this.acpRevision === acpRevision) this.acp = detail.status.acp;
 			this.compaction = detail.compaction ?? null;
 			this.serverCompacting = detail.status.compacting ?? false;
 		} catch {
@@ -326,9 +332,13 @@ export class ChatState {
 		return req;
 	}
 
-	/** Discard any in-flight initial load or earlier-page prefetch (used when a standalone read-only preview unmounts). */
+	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */
 	dispose(): void {
 		this.token++;
+		this.acpRevision++;
+		this.contextRefreshToken++;
+		this.checkpointsToken++;
+		this.loading?.abort();
 		this.earlierToken++;
 		this.ahead = null;
 		this.buffer = [];
@@ -416,6 +426,7 @@ export class ChatState {
 
 	async load(): Promise<void> {
 		const token = ++this.token;
+		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
 		this.loadingEarlier = false;
 		if (this.syncing && this.buffer.length > 0) {
@@ -492,6 +503,7 @@ export class ChatState {
 			this.compaction = detail.compaction ?? null;
 			this.serverCompacting = st.compacting ?? false;
 			this.contextRevision++;
+			if (this.acpRevision === acpRevision) this.acp = st.acp;
 			this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
 			this.suggestions =
 				!st.running && !st.compacting && st.pendingQuestions === 0 && Array.isArray(st.followUpSuggestions)
@@ -525,7 +537,8 @@ export class ChatState {
 	}
 
 	apply(e: PipayaEvent): void {
-		if (this.syncing) this.buffer.push(e);
+		if (e.type === "acp_state") this.reduce(e); // ephemeral state must survive a superseded transcript load
+		else if (this.syncing) this.buffer.push(e);
 		else this.reduce(e);
 	}
 
@@ -546,6 +559,7 @@ export class ChatState {
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
+		const acpRevision = ++this.acpRevision;
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(AbortSignal.timeout(10_000)) : this.api;
 		let detail: Awaited<ReturnType<Api["getSession"]>>;
 		try {
@@ -555,6 +569,7 @@ export class ChatState {
 		}
 		if (token !== this.token || !this.ready) return;
 		const st = detail.status;
+		if (this.acpRevision === acpRevision) this.acp = st.acp;
 		const wasRunning = this.running;
 		// If a live run_started/run_finished arrived while getSession() was in flight, trust the newer live stream.
 		if (this.runRev === startRunRev) {
@@ -870,6 +885,11 @@ export class ChatState {
 	private reduce(e: PipayaEvent): void {
 		const d = e.data;
 		switch (e.type) {
+			case "acp_state":
+				this.acpRevision++;
+				this.acp = d.acp;
+				break;
+
 			case "context_updated":
 				this.contextRevision++;
 				this.context = d.context;
@@ -1093,8 +1113,13 @@ export class ChatState {
 			}
 
 			case "tool_execution_update": {
-				const prev = this.tools[d.toolCallId];
-				if (prev) prev.output = textOf(d.partialResult?.content);
+				const prev = this.tools[d.toolCallId] ?? (this.tools[d.toolCallId] = { state: "running", output: "" });
+				if (d.partialResult) {
+					prev.output = textOf(d.partialResult.content);
+					if (d.partialResult.details) prev.details = d.partialResult.details;
+				}
+				if (d.args) prev.args = d.args;
+				if (d.toolName) prev.toolName = d.toolName;
 				break;
 			}
 

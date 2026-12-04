@@ -1,5 +1,6 @@
 <script lang="ts">
 	import IconButton from "../ui/IconButton.svelte";
+	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
 	import Markdown from "./Markdown.svelte";
 	import WorkBox from "./WorkBox.svelte";
@@ -58,6 +59,7 @@
 	const chat = $derived(pane.chat ?? app.chatOf(paneId));
 	const canContinue = $derived(
 		!pane.readonly &&
+			!isAcpChat(session) &&
 			canContinueRun({
 				ready: chat?.ready ?? true,
 				running: chat?.running ?? false,

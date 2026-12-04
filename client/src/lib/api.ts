@@ -1,4 +1,4 @@
-import { EVENT_TYPES } from "@shared/events";
+import { EVENT_TYPES as SHARED_EVENT_TYPES } from "@shared/events";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
 import type { DelegateRun } from "./graph";
 import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo, SystemPromptInfo,
@@ -40,6 +40,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	AcpProfileInput,
 	AcpLoginState,
 	AcpProfilesInfo,
+	AcpSessionMode,
 	GuardSettings,
 	TemplateList,
 	TemplateScope,
@@ -86,6 +87,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
 		(path.startsWith("/acp/") && !(path === "/acp/profiles" && m === "GET")) ||
+		/^\/sessions\/[^/]+\/acp\/mode$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
 		/^\/sessions\/[^/]+\/workspace\//.test(path) ||
@@ -863,6 +865,8 @@ export class Api {
 		this.req<{ cwd: string; families: CommandFamily[] }>("GET", `/server-extensions/commands${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, undefined, signal);
 	guard = (signal?: AbortSignal) => this.req<GuardInfo>("GET", "/guard", undefined, signal);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
+	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
+	setAcpSettings = (sessionMode: AcpSessionMode) => this.req<AcpProfilesInfo>("PUT", "/acp/settings", { sessionMode });
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
 	refreshAcpModels = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/models`);
 	installAcpTool = (agent: string) => this.req<AcpProfilesInfo>("POST", `/acp/tools/${encodeURIComponent(agent)}/install`);
@@ -1235,7 +1239,8 @@ export class Api {
 }
 
 /** Every event name the server can send, shared directly from `server/src/shared/events.ts`. */
-export { EVENT_TYPES };
+// The client also recognizes ACP state when built with an older shared event registry.
+export const EVENT_TYPES = [...new Set([...SHARED_EVENT_TYPES, "acp_state" as const])];
 
 /* ---------- helpers for the server list ---------- */
 

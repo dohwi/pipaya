@@ -1,4 +1,4 @@
-import type { EventType } from "@shared/events";
+import type { EventType as SharedEventType } from "@shared/events";
 import type { GoalStatus } from "@shared/goals";
 import { THINKING_LEVELS, type ThinkingLevel } from "@shared/thinking";
 
@@ -141,6 +141,7 @@ export interface FallbackModelSettingsInfo { settings: FallbackModelSettings; de
 
 
 export interface Session {
+	runtime?: "acp" | "acp-tty";
 	id: string;
 	title: string;
 	/** How other sessions address this one (`@name`); unique among all sessions, a closed one keeps its own */
@@ -459,7 +460,10 @@ export interface AcpLoginState {
 	output: string[];
 	error?: string;
 }
+export type AcpSessionMode = "chat" | "terminal";
+
 export interface AcpProfilesInfo {
+	sessionMode: AcpSessionMode;
 	profiles: AcpProfile[];
 	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
 	agents: { id: string; name: string; provider: string; icon: string }[];
@@ -499,11 +503,20 @@ export interface CompactionResult {
 	context: ContextUsage;
 }
 
+export interface AcpState {
+	modes: { id: string; name: string; description?: string }[];
+	currentMode: string | null;
+	commands: { name: string; description: string; hint?: string }[];
+	plan: { content: string; status: "pending" | "in_progress" | "completed"; priority?: string }[];
+	context?: { used: number; size: number };
+}
+
 export interface SessionDetail extends Session {
 	/** Absent when the session's model is no longer registered. */
 	context?: ContextUsage;
 	compaction?: { supported: boolean; autoEnabled: boolean };
 	status: {
+		acp?: AcpState;
 		running: boolean;
 		/** Includes manual and automatic compaction. */
 		compacting: boolean;
@@ -885,7 +898,7 @@ export type AgentMessage = UserMessage | AssistantMessage | ToolResultMessage;
 
 /* ---------- event envelope ---------- */
 
-export type { EventType };
+export type EventType = SharedEventType | "acp_state";
 
 export interface PipayaEvent<T = any> {
 	id: number;
@@ -912,6 +925,9 @@ export interface MessageNote { text: string; call: string; collapse?: boolean; d
 export type ToolState = "pending" | "awaiting_input" | "running" | "done" | "error" | "skipped";
 
 export interface ToolRun {
+	/** Latest ACP tool metadata while the call is streaming. */
+	args?: Record<string, unknown>;
+	toolName?: string;
 	state: ToolState;
 	/** Streaming output while running, final output once done. */
 	output: string;

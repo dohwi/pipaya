@@ -21,6 +21,7 @@
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
 	import { activityOf, type Activity } from "../../lib/activity";
+	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import { tilde } from "../../lib/format";
@@ -530,8 +531,9 @@
 	/** The workdir value `openIn` expects: "." for the server default, else the absolute path */
 
 	/** What the entries of a row's "more" menu do, scoped to that row's server so background servers work without switching. */
-	const rowActionsFor = (n: Node): RowActions => {
+	const rowActionsFor = (n: Node, target: MenuTarget): RowActions => {
 		const sid = n.server.id;
+		const session = target.kind === "session" ? app.sessionAny(target.x.id, sid) : undefined;
 		const arrangeShortcut = app.prefs.bindings.arrangePanes ? formatCombo(app.prefs.bindings.arrangePanes) : undefined;
 		return {
 			renameTab: (id, title) => startRename(id, title, sid),
@@ -545,13 +547,13 @@
 			leaveGroup: (id) => void app.leaveGroup(id, sid),
 			togglePin: (id) => app.sidebar.toggleTabPinned(sid, id),
 			isPinned: (id) => app.sidebar.isTabPinned(sid, id),
-			schedule: n.current ? (id) => app.openScheduleFor(id) : undefined,
-			toggleScheduled: app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
+			schedule: n.current && canScheduleSession(session) ? (id) => app.openScheduleFor(id) : undefined,
+			toggleScheduled: (session?.scheduled || canScheduleSession(session)) && app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
 			handoff: (x) => app.askHandoff(x.id, null, sid),
 		};
 	};
-	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n), member);
+	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n, target), member);
 	let rowMenu: ReturnType<typeof RowMenu> | undefined = $state();
 	/** Id of the session or group whose menu is open (its button stays highlighted). */
 	let menuId = $state<string | null>(null);

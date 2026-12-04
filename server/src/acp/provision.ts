@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkillRef } from "../skills.ts";
+import type { AcpBridgeOpen } from "./bridge.ts";
 import type { AcpAgentKind } from "./profiles.ts";
 
 /**
@@ -74,6 +76,22 @@ function agyHookBundle(command: string) {
 }
 
 const SKILL_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+/** Both runtimes use the same profile layout. Only the TUI installs the conversation hook. */
+export function provisionSessionProfile(input: Omit<ProvisionInput, "home" | "mcp"> & {
+	profileId: string; home?: string; bridge?: AcpBridgeOpen; log?: (msg: string) => void;
+}): void {
+	const { bridge } = input;
+	const mcp = input.agent === "agy" && bridge ? { command: bridge.entry.command, args: bridge.entry.args.slice(0, -1) } : undefined;
+	try {
+		const setup = provisionProfile({ ...input, home: input.home ?? homedir(), mcp });
+		if (input.agyHook && setup.kept.some(path => path.endsWith("hooks.json#pipaya-conversation-resume"))) {
+			input.log?.(`Antigravity resume hook could not be installed for ${input.profileId}; existing hook settings were left unchanged`);
+		}
+	} catch (e) {
+		input.log?.(`agent CLI setup of ${input.profileId} failed: ${e instanceof Error ? e.message : String(e)}`);
+	}
+}
 
 export function provisionProfile(input: ProvisionInput): ProvisionResult {
 	if (!safeDirectory(input.configDir, true)) throw new Error("profile provisioning requires real directories");

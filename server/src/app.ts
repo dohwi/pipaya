@@ -31,6 +31,7 @@ import { registerAcpBridgeRoutes } from "./routes/acp-bridge-routes.ts";
 import { registerAcpTtyRoutes } from "./routes/acp-tty-routes.ts";
 import { AcpTtySessions } from "./acp/tty-sessions.ts";
 import { effortFor } from "./acp/catalog.ts";
+import { AcpSessionSettings } from "./acp/session-mode.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
 import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
@@ -141,8 +142,7 @@ export interface BuildOptions {
 	/** Downloads of the Antigravity CLI (tests stub the release server). */
 	acpFetch?: typeof fetch;
 	/**
-	 * Tests of the ACP runtime (the one CLI subagents use): agent CLI sessions run as chats over ACP, as before the
-	 * terminal sessions. Off in the app, where an agent CLI session runs the CLI's own TUI.
+	 * Tests may force the ACP chat runtime regardless of the saved display mode.
 	 */
 	acpChatSessions?: boolean;
 }
@@ -265,11 +265,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerAcp();
 	configuration.extraIcons = () => acpProfiles.icons();
 	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
+	const acpSettings = new AcpSessionSettings(db);
 	sessions.attachAcp({
 		bridge: acpBridge,
 		profiles: acpProfiles,
 		ids: new AcpSessionIds(db),
 		questions,
+		skills: (cwd, id) => skills.active(cwd, id),
+		home: opts.home,
 		mcpServers: () => mcp.acpServers(),
 		onCatalogChange: registerAcp,
 		log: (m) => server.log.warn(m),
@@ -281,6 +284,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		home: opts.home,
 		effort: (pid, level) => effortFor(level as Parameters<typeof effortFor>[0], acpProfiles.catalogs.get(pid)?.efforts ?? []),
 		onPrompt: (id, text) => sessions.titleFromTerminal(id, text),
+		onExit: (id) => sessions.ttyExited(id),
 		log: (m) => server.log.warn(m),
 	});
 	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
@@ -299,7 +303,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		ttys.stopDisabledProfiles();
 		registerAcp();
 	});
-	if (!opts.acpChatSessions) sessions.attachTtys(ttys);
+	sessions.attachTtys(ttys, () => !opts.acpChatSessions && acpSettings.get() === "terminal");
 	teardown.onClose(async () => {
 		sessions.shutdown();
 		try { await Promise.all([sessions.idle(), ttys.shutdown()]); }
@@ -611,7 +615,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	registerAcpRoutes(server, acpProfiles, acpLogins, bus, { extensionCallerOf, deviceOf });
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus, acpSettings, (previous) => {
+		if (!opts.acpChatSessions) sessions.acpSessionModeChanged(previous === "terminal");
+	}, { extensionCallerOf, deviceOf });
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {
@@ -698,7 +704,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
 	await registerWebSocket(server, { bus, sessions, questions }, opts.websocket);
 	registerTerminalRoutes(server, terminals);
-	registerAcpTtyRoutes(server, ttys, store);
+	registerAcpTtyRoutes(server, ttys, sessions);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).
 	registerRealtimeVoice(server, voice, realtimeTarget, opts.realtimeConnect);
 

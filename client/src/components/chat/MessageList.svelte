@@ -5,6 +5,7 @@
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
 	import Notice from "../ui/Notice.svelte";
+	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
 	import { fullTime } from "../../lib/format";
 	import { dayLabel, dayStart } from "../../lib/format";
@@ -34,6 +35,7 @@
 	const session = $derived(app.sessionAny(pane.id, pane.server));
 	const canContinue = $derived(
 		!pane.readonly &&
+			!isAcpChat(session) &&
 			canContinueRun({
 				ready: chat.ready,
 				running: chat.running,
