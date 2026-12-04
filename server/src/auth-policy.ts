@@ -90,6 +90,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	TTY_SOCKET.test(path) ||
 	path === "/sessions/:id/tty/ws" ||
 	path === "/sessions/:id/tty/inbox/:item" ||
+	path === "/sessions/:id/runtime" ||
 	path === "/stream-tickets" ||
 	path === "/notifications" ||
 	path.startsWith("/notifications/") ||

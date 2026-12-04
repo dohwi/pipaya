@@ -55,6 +55,7 @@ import { K, read, remove, write } from "./persist";
 import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
+import { buzz } from "./press-menu";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, isCliSession, sameAgentFamily } from "./agent-family";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
@@ -3460,6 +3461,42 @@ class AppStore {
   /** Record that a server does not support `Session.scheduled` so UI entry points stay hidden for it. */
   markScheduledUnsupported(serverId: string) {
     this.scheduledUnsupported = { ...this.scheduledUnsupported, [serverId]: true };
+  }
+
+  /** Agent CLI sessions whose chat ↔ terminal switch is on its way (a second press waits for it). */
+  private runtimeSwitching = new Set<string>();
+
+  /**
+   * Shows an agent CLI session the other way: its chat becomes the CLI's own terminal, or the terminal a chat. The CLI's
+   * conversation goes on in both (the server hands its id over); the session's tab is where a long press asks for it.
+   */
+  async switchCliRuntime(id: string, serverId?: string | null): Promise<boolean> {
+    const link = this.linkOf(serverId);
+    const s = link?.sessionById.get(id);
+    if (!link || !s || !isAcpProvider(s.provider) || s.runtime === undefined) return false;
+    const key = `${link.id}\0${id}`;
+    if (this.runtimeSwitching.has(key)) return false;
+    const mode = isCliSession(s) ? "chat" : "terminal";
+    const sid = link.id === this.serverId ? id : null;
+    this.runtimeSwitching.add(key);
+    try {
+      const updated = await link.api.setSessionRuntime(id, mode);
+      if (this.links[link.id] !== link) return false;
+      const i = link.data.sessions.findIndex((x) => x.id === id);
+      if (i >= 0) link.data.sessions[i] = { ...link.data.sessions[i], ...updated, updatedAt: link.data.sessions[i].updatedAt };
+      // the pane itself changing is the answer; a toast would cover the CLI's first lines
+      buzz();
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) this.toast(t("응답이 끝난 뒤에 전환할 수 있습니다"), "info", sid);
+      else {
+        this.probeIfNetwork(link, e);
+        this.fail(e, t("화면을 전환하지 못했습니다"), sid);
+      }
+      return false;
+    } finally {
+      this.runtimeSwitching.delete(key);
+    }
   }
 
   /**

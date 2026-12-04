@@ -21,7 +21,7 @@
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
 	import { activityOf, type Activity } from "../../lib/activity";
-	import { canScheduleSession } from "../../lib/agent-family";
+	import { canScheduleSession, isAcpProvider, isCliSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import { tilde } from "../../lib/format";
@@ -548,6 +548,9 @@
 			toggleScheduled: (session?.scheduled || canScheduleSession(session)) && app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
 			handoff: (x) => app.askHandoff(x.id, null, sid),
+			switchRuntime: session && isAcpProvider(session.provider) && session.runtime !== undefined && !session.closed
+				? { to: isCliSession(session) ? "chat" : "terminal", run: (id) => void app.switchCliRuntime(id, sid) }
+				: undefined,
 		};
 	};
 	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n, target), member);

@@ -49,16 +49,24 @@ export function swallowClick() {
 	setTimeout(() => window.removeEventListener("click", stop, true), 120);
 }
 
+/** A menu plus what a touch long press does instead of opening it (a right click still opens the menu). */
+export interface PressOpts {
+	menu: MenuOpener | undefined;
+	hold?: () => void;
+}
+const split = (o: MenuOpener | PressOpts | undefined) => (typeof o === "function" || !o ? { menu: o, hold: undefined } : o);
+
 /** `use:pressMenu={open}`: right click and long press open a menu for an element that is not dragged. */
-export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
-	let open = initial;
+export function pressMenu(node: HTMLElement, initial: MenuOpener | PressOpts | undefined) {
+	let { menu: open, hold } = split(initial);
 	let st: { pid: number; x: number; y: number; timer: number; held: boolean } | null = null;
 	const down = (e: PointerEvent) => {
-		if (!open || e.pointerType !== "touch" || !e.isPrimary || st) return;
+		if ((!open && !hold) || e.pointerType !== "touch" || !e.isPrimary || st) return;
 		st = { pid: e.pointerId, x: e.clientX, y: e.clientY, timer: 0, held: false };
 		st.timer = window.setTimeout(() => {
-			if (!st || !open) return;
+			if (!st || (!open && !hold)) return;
 			st.held = true;
+			if (hold) node.dataset.held = "";
 			buzz();
 		}, HOLD_MS);
 		window.addEventListener("pointermove", move);
@@ -71,13 +79,16 @@ export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
 	const up = (e: PointerEvent) => {
 		if (!st || e.pointerId !== st.pid) return;
 		const at = st.held ? { x: st.x, y: st.y } : null;
+		const act = hold;
 		if (at) swallowClick();
 		end();
 		// a hold opens its menu once the finger lifts, so it is not under it
-		if (at) open?.(at);
+		if (at && act) act();
+		else if (at) open?.(at);
 	};
 	function end() {
 		if (st) clearTimeout(st.timer);
+		delete node.dataset.held;
 		st = null;
 		window.removeEventListener("pointermove", move);
 		window.removeEventListener("pointerup", up);
@@ -88,8 +99,8 @@ export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
 	node.addEventListener("contextmenu", ctx);
 	node.style.setProperty("-webkit-touch-callout", "none");
 	return {
-		update(next: MenuOpener | undefined) {
-			open = next;
+		update(next: MenuOpener | PressOpts | undefined) {
+			({ menu: open, hold } = split(next));
 		},
 		destroy() {
 			end();

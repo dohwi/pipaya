@@ -434,6 +434,106 @@ test("mode setting is live; open terminals stay terminals until exit, and chat p
 	}
 });
 
+describe("switching one session between chat and terminal", () => {
+	const lastStart = () => startArgs(log().trim().split("\n").filter((l) => l.startsWith("start ")).at(-1)!);
+	const conversationRows = (id: string) => (app.sessions as any).ttys.deps.db.query("SELECT conversation FROM acp_tty_sessions WHERE session_id = ?").all(id) as { conversation: string }[];
+
+	test("the switch beats the server default, carries the CLI conversation both ways and outlives a restart", async () => {
+		await api("PUT", "/acp/settings", { sessionMode: "chat" });
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		const views: string[] = [];
+		const off = app.bus.subscribe((e) => { if (e.type === "session_updated") views.push((e.data as { runtime: string }).runtime); }, id);
+		try {
+			expect((await api("GET", path)).json.runtime).toBe("acp");
+			// a chat turn: the ACP adapter's session id (the fake CLI's "fake-1") is the conversation
+			await api("POST", path + "/messages", { text: "say hello" });
+			await until(async () => !(await api("GET", path + "/status")).json.running, "chat turn");
+			const toTerminal = await api("PUT", path + "/runtime", { mode: "terminal" });
+			expect(toTerminal.status).toBe(200);
+			expect(toTerminal.json.runtime).toBe("acp-tty");
+			expect(views.at(-1)).toBe("acp-tty");
+			// the TUI resumes the chat's conversation, never starting it again under the same id
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "TUI");
+			const args = lastStart();
+			expect(args[args.indexOf("--resume") + 1]).toBe("fake-1");
+			expect(args).not.toContain("--session-id");
+			// the server default flipping back to chat leaves this session alone
+			await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+			await api("PUT", "/acp/settings", { sessionMode: "chat" });
+			expect((await api("GET", path)).json.runtime).toBe("acp-tty");
+			// back to chat: the TUI ends and the chat loads the same conversation
+			const toChat = await api("PUT", path + "/runtime", { mode: "chat" });
+			expect(toChat.json.runtime).toBe("acp");
+			await until(() => v.closed, "TUI end");
+			expect((await api("GET", path + "/tty/inbox")).status).toBe(409);
+			// a restart keeps the pick
+			await app.close();
+			await startApp();
+			await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+			expect((await api("GET", path)).json.runtime).toBe("acp");
+			expect((await api("POST", path + "/messages", { text: "say hello" })).json).toEqual({ accepted: "prompt" });
+			await until(async () => !(await api("GET", path + "/status")).json.running, "chat after the switch");
+		} finally {
+			off();
+			await api("DELETE", path);
+			await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+		}
+		expect(conversationRows(id)).toEqual([]);
+	}, 20_000);
+
+	test("a terminal conversation goes on in the chat once a turn ended in it", async () => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		try {
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "TUI");
+			const args = lastStart();
+			const conv = args[args.indexOf("--session-id") + 1]!;
+			const bridge = (app.sessions as any).ttys.live.get(id).bridge;
+			await fetch(`${bridge.url}/hook`, { method: "POST", headers: { authorization: `Bearer ${bridge.bearer}`, "content-type": "application/json" }, body: JSON.stringify({ event: "Stop", conversation: conv }) });
+			expect((await api("PUT", path + "/runtime", { mode: "chat" })).json.runtime).toBe("acp");
+			await until(() => v.closed, "TUI end");
+			const ids = (app.sessions as any).acp.ids;
+			expect(ids.get(id, "claude1")).toBe(conv);
+		} finally { await api("DELETE", path); }
+	});
+
+	test("a TUI that never finished a turn leaves the chat to start its own conversation", async () => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		try {
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "TUI");
+			expect((await api("PUT", path + "/runtime", { mode: "chat" })).status).toBe(200);
+			await until(() => v.closed, "TUI end");
+			expect((app.sessions as any).acp.ids.get(id, "claude1")).toBeUndefined();
+		} finally { await api("DELETE", path); }
+	});
+
+	test("refused while the chat answers, for a chat model, and for an unknown mode", async () => {
+		await api("PUT", "/acp/settings", { sessionMode: "chat" });
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const chat = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+			await until(async () => (await api("GET", `/sessions/${id}/status`)).json.running, "chat turn");
+			expect((await api("PUT", `/sessions/${id}/runtime`, { mode: "terminal" })).status).toBe(409);
+			expect((await api("GET", `/sessions/${id}`)).json.runtime).toBe("acp");
+			await api("POST", `/sessions/${id}/abort`);
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "abort");
+			expect((await api("PUT", `/sessions/${chat}/runtime`, { mode: "terminal" })).status).toBe(400);
+			expect((await api("PUT", `/sessions/${id}/runtime`, { mode: "tui" })).status).toBe(400);
+			expect((await api("PUT", `/sessions/missing/runtime`, { mode: "chat" })).status).toBe(404);
+		} finally {
+			await api("DELETE", `/sessions/${id}`);
+			await api("DELETE", `/sessions/${chat}`);
+			await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+		}
+	});
+});
+
 describe("status from the CLI's hooks", () => {
 	test("hooks posted with the session's lease turn into run and question events; a wrong token is refused", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;

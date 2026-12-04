@@ -30,7 +30,7 @@
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
 	import { isManualRoot, tabLead, tabLeads } from "../../lib/projects";
-	import { canScheduleSession } from "../../lib/agent-family";
+	import { canScheduleSession, isAcpProvider } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { hasDraft } from "../../lib/composer/draft-state.svelte";
 	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
@@ -194,7 +194,10 @@
 			schedule: x.kind === "session" && canScheduleSession(x.session) ? (id) => app.openScheduleFor(id) : undefined,
 			toggleScheduled: x.kind === "session" && (x.session.scheduled || canScheduleSession(x.session)) && app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
 			handoff: (x) => app.askHandoff(x.id),
+			switchRuntime: x.kind === "session" && switchable(x) ? { to: app.isCliSession(x.id) ? "chat" : "terminal", run: (id) => void app.switchCliRuntime(id) } : undefined,
 		});
+	/** An agent CLI session the server can show either way: the front tab's long press switches chat ↔ terminal. */
+	const switchable = (x: Tab) => x.kind === "session" && isAcpProvider(x.session.provider) && x.session.runtime !== undefined && !x.session.closed;
 	function tabMenu(pt: Point, x: Tab) {
 		menu?.openAt(pt, x.id, tabItems(x));
 		return () => menuId === x.id && menu?.close();
@@ -274,7 +277,7 @@
 				tabindex={on ? 0 : -1}
 				aria-selected={on}
 				title="{who ? `${who.title} · ` : ''}{titleOf(x)}{parent ? ` · ${parent.title}` : ''}{sched.count ? ` · ${t('예약 {n}개', { n: sched.count })}` : ''}{x.kind === 'session' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
-				use:dragSource={{ id: x.id, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
+				use:dragSource={{ id: x.id, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x), hold: on && switchable(x) && !rename.is(x.id) ? () => void app.switchCliRuntime(x.id) : undefined }}
 				use:dropTarget={tabTarget(x)}
 				onclick={() => {
 					if (rename.is(x.id)) return;
@@ -297,7 +300,8 @@
 				{:else if x.kind === "terminal"}
 					<span class="ico"><Icon name="terminal" />{#if pinned}<PinMark />{/if}</span>
 				{:else}
-					<span class="ico"><AgentBadge id={x.id} state={st} size={16} />{#if pinned && !app.goals.of(app.serverId, x.id)}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
+					{#if on && switchable(x)}<span class="ico swap" aria-hidden="true"><Icon name={app.isCliSession(x.id) ? "chat" : "terminal"} /></span>{/if}
+					<span class="ico" class:own={on && switchable(x)}><AgentBadge id={x.id} state={st} size={16} />{#if pinned && !app.goals.of(app.serverId, x.id)}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
 				{/if}
 				{#if rename.is(x.id)}
 					<InlineRenameField
@@ -584,6 +588,21 @@
 	}
 	.tab.menuopen:not(.on) .fill {
 		opacity: 1;
+	}
+	/* an agent CLI tab held long enough: its badge gives way to the view letting go switches to (chat ↔ terminal) */
+	.ico.swap {
+		display: none;
+	}
+	.tab:global([data-held]) .ico.swap {
+		display: inline-flex;
+		color: var(--info);
+	}
+	.tab:global([data-held]) .ico.own {
+		display: none;
+	}
+	.tab:global([data-held]) .fill {
+		opacity: 1;
+		background: var(--info-soft);
 	}
 	.tab.carried {
 		opacity: 0.45;
