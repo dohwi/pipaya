@@ -93,6 +93,16 @@ const email = (v: unknown): string | undefined => {
 	return s && s.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(s) ? s : undefined;
 };
 
+/** A private display hint, not an identity or a unique slug. Never include the domain or a plus-address tag. */
+export function accountDisplayAlias(agent: AcpAgentKind, hint: string): string | undefined {
+	const addr = email(hint);
+	if (!addr) return undefined;
+	const raw = addr.slice(0, addr.indexOf("@")).split("+", 1)[0]!;
+	if (!/^[a-z0-9._-]{1,48}$/i.test(raw)) return undefined;
+	const local = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+	return local ? `${agent}-${local}` : undefined;
+}
+
 /** The claims of a JWT (its middle part), without checking the signature. */
 export function jwtClaims(token: unknown): Record<string, unknown> | undefined {
 	if (typeof token !== "string" || token.length > 64 * 1024) return undefined;

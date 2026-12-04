@@ -2667,6 +2667,7 @@ export const en: Record<string, string> = {
 	"PI SDK 로그인": "PI SDK sign-in",
 	"같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.": "The CLI reports the same account details as {names}. If they are the same account, they share usage limits.",
 	"{name} 표시": "Show {name}",
+	"표시용 별칭 (인증 주체 아님)": "Display alias (not an authenticated identity)",
 	"계정 이메일을 이름으로 사용": "Use the account email as the name",
 	"계정 정보를 알려 주지 않는 서비스입니다": "This service does not share account details",
 	"구독": "Subscription",
