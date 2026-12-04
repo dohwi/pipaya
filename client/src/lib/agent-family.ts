@@ -1,4 +1,4 @@
-import type { ModelInfo, ThinkingLevel } from "./types";
+import type { ModelInfo, Session, ThinkingLevel } from "./types";
 
 /**
  * Which agent keeps a conversation's memory. The server names it on every model (`ModelInfo.agentFamily`): "pi" for
@@ -10,6 +10,16 @@ import type { ModelInfo, ThinkingLevel } from "./types";
  * after it may hold "/" too). Profile ids are unique across CLIs, so the provider is not part of the family.
  */
 export const isAcpProvider = (provider: string | undefined | null): boolean => !!provider && /^acp(-[a-z]+)?$/.test(provider);
+
+/** Older servers only run ACP providers in a TTY and do not report a runtime. */
+export function isCliSession(session: Pick<Session, "runtime" | "provider"> | undefined): boolean {
+	return session?.runtime === "acp-tty" || (session?.runtime === undefined && isAcpProvider(session?.provider));
+}
+
+export const isAcpChat = (session: Pick<Session, "runtime"> | undefined): boolean => session?.runtime === "acp";
+
+export const canScheduleSession = (session: Pick<Session, "runtime" | "provider"> | undefined): boolean =>
+	!!session && !isCliSession(session) && !isAcpChat(session);
 
 type Ref = { provider: string; model: string };
 

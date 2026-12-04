@@ -78,7 +78,7 @@
 
 	// Load the transcript of every session on screen (all panes of the open group on a wide screen), drop the rest.
 	$effect(() => {
-		const ids = app.visibleIds;
+		const ids = app.visibleIds.filter((id) => !app.isCliSession(id));
 		untrack(() => { app.syncChats(ids); });
 	});
 	const mobile = ["android", "ios"].includes(notificationPlatform());
