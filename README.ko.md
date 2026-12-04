@@ -41,7 +41,7 @@
 |---|---|
 | Windows x64 | `irm https://raw.githubusercontent.com/dohwi/pipaya/main/install.ps1 \| iex` |
 | macOS (Apple Silicon) | `curl -fsSL https://raw.githubusercontent.com/dohwi/pipaya/main/install.sh \| bash -s -- client` |
-| Android, Linux, 웹 |  [위키](https://github.com/dohwi/pipaya-wiki) 참고 |
+| Android, Linux, 웹 |  [위키](https://pipaya.dohwi.com/ko/w/installation) 참고 |
 
 Windows·macOS 앱은 서버를 내장합니다. 휴대폰·웹·여러 기기용 headless 서버는 다음으로 설치합니다.
 
@@ -49,7 +49,7 @@ Windows·macOS 앱은 서버를 내장합니다. 휴대폰·웹·여러 기기�
 curl -fsSL https://raw.githubusercontent.com/dohwi/pipaya/main/install.sh | bash
 ```
 
-Docker, 설정 등 나머지는 [위키](https://github.com/dohwi/pipaya-wiki)를 보세요.
+Docker, 설정 등 나머지는 [위키](https://pipaya.dohwi.com/ko/w/overview)를 보세요.
 
 ## 보안
 
