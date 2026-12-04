@@ -45,8 +45,9 @@ export const buzz = () => navigator.vibrate?.(12);
 /** Turns the click that ends a long press into nothing (it is not a tap on the element). */
 export function swallowClick() {
 	const stop = (ev: Event) => (ev.stopPropagation(), ev.preventDefault());
-	window.addEventListener("click", stop, { capture: true, once: true });
-	setTimeout(() => window.removeEventListener("click", stop, true), 120);
+	const win = window; // the timer may outlive a test's stubbed `window`
+	win.addEventListener("click", stop, { capture: true, once: true });
+	setTimeout(() => win.removeEventListener("click", stop, true), 120);
 }
 
 /** A menu plus what a touch long press does instead of opening it (a right click still opens the menu). */
