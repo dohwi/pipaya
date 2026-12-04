@@ -1,4 +1,5 @@
 import Type, { type TSchema } from "typebox";
+import { AcpState } from "./acp/live-state.ts";
 import { PEER_EVENT_KINDS, type EventType } from "./shared/events.ts";
 import { THINKING_LEVELS } from "./shared/thinking.ts";
 
@@ -47,6 +48,7 @@ const sessionFields = {
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
 	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another git worktree of the cwd's repository the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
 	provider: Type.String(),
+	runtime: Type.Optional(Type.Union([Type.Literal("acp"), Type.Literal("acp-tty")])),
 	model: Type.String(),
 	thinkingLevel: Thinking,
 	serviceTier: OptionalTier,
@@ -71,6 +73,7 @@ export const Usage = Type.Object({
 });
 
 export const SessionStatus = Type.Object({
+	acp: Type.Optional(AcpState),
 	running: Type.Boolean(),
 	pendingToolCalls: Type.Array(Type.String()),
 	pendingQuestions: Type.Integer(),
@@ -627,6 +630,7 @@ export const EVENTS: EventDef[] = [
 	{ type: "group_deleted", persisted: true, description: "A group was deleted, or emptied (sessionId is null)", data: Type.Object({ id: Type.String() }) },
 	{ type: "tty_started", persisted: false, description: "An agent CLI session's terminal started its CLI (attach to /sessions/:id/tty/ws)", data: Type.Object({ info: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) }) },
 	{ type: "tty_exited", persisted: false, description: "An agent CLI session's CLI ended; attaching again starts it (resuming its conversation)", data: Type.Object({ code: Nullable(Type.Integer()) }) },
+	{ type: "acp_state", persisted: false, description: "Live agent CLI modes, commands, plan or context changed", data: Type.Object({ acp: AcpState }) },
 	{ type: "tty_inbox", persisted: false, description: "Messages waiting for an agent CLI session changed: the person pastes them into the CLI (POST /sessions/:id/tty/inbox/:item)", data: Type.Object({ items: Type.Array(Type.Object({ id: Type.String(), text: Type.String(), from: Type.String(), at: Type.Integer() })) }) },
 	{ type: "terminal_created", persisted: false, description: "A terminal was opened on the server (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
 	{ type: "terminal_updated", persisted: false, description: "A terminal was renamed (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
@@ -710,7 +714,7 @@ export const EVENTS: EventDef[] = [
 		type: "tool_execution_update",
 		persisted: false,
 		description: "Partial tool output, e.g. streaming bash output",
-		data: Type.Object({ ...ToolRef, partialResult: Type.Unknown() }),
+		data: Type.Object({ ...ToolRef, args: Type.Optional(Type.Unknown()), partialResult: Type.Unknown() }),
 	},
 	{
 		type: "tool_execution_end",

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dropImageToken, extractSkillNames, insertToken, knownMention, mentionAt, mirrorHtml, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
+import { dropImageToken, extractSkillNames, insertToken, knownMention, mentionAt, mirrorHtml, promptInputText, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
 
 describe("mentionAt", () => {
 	test("finds the token that ends at the caret", () => {
@@ -308,4 +308,11 @@ describe("extractSkillNames", () => {
 		expect(extractSkillNames("hello /skill:alpha /skill:unknown", ["alpha", "beta"])).toEqual(["alpha"]);
 		expect(extractSkillNames("no skills here")).toEqual([]);
 	});
+});
+
+
+test("CLI send preserves the complete draft, including leading and trailing whitespace", () => {
+	const text = "  /review  branch\n  ";
+	expect(promptInputText(text, true)).toBe(text);
+	expect(promptInputText(text)).toBe("/review  branch");
 });

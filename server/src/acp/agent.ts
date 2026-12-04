@@ -1,7 +1,10 @@
 import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE } from "../session-helpers.ts";
 import { effortFor, readCatalog, type AcpCatalog } from "./catalog.ts";
+import type { AcpState } from "./live-state.ts";
+import { contentText, mapTool } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
 export type AcpAgentKind = "claude" | "codex" | "agy";
@@ -18,9 +21,12 @@ export interface AcpAgentOptions {
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
 	promptNote?: () => string | null;
+	beforeStart?: () => void;
 	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
 	/** What the CLI offered when the session opened (models, efforts). */
+	onState?: (acp: AcpState) => void;
+	onToolCallChanged?: (message: AssistantMessage) => void;
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">) => void;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
 	log?: (msg: string) => void;
@@ -40,11 +46,6 @@ class State implements AgentState {
 }
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
-function summary(items: Wire[]): string {
-	return items.map(c => c.type === "content" ? c.content?.text ?? `[${c.content?.type}]`
-		: c.type === "diff" ? `diff ${c.path}\n${String(c.newText ?? "").slice(0, 4000)}`
-		: c.type === "terminal" ? `[terminal ${c.terminalId}]` : "").join("\n");
-}
 const stops: Record<string, StopReason> = { end_turn: "stop", max_tokens: "length", max_turn_requests: "length", refusal: "error", cancelled: "aborted" };
 type Listener = (event: AgentEvent, signal: AbortSignal) => void | Promise<void>;
 
@@ -71,7 +72,13 @@ export class AcpAgent {
 	private deltaCarry = "";
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
-	private calls = new Map<string, { call: ToolCall; text: string }>();
+	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage }>();
+	private liveState?: AcpState;
+	private modeOption?: string;
+	private openingState?: Map<string, Wire>;
+	get acpState() { return this.ready && this.rpc && !this.rpc.dead ? this.liveState : undefined; }
+	private turnController?: AbortController;
+	get turnSignal() { return this.turnController?.signal; }
 	private previous?: AssistantMessage;
 	private results: ToolResultMessage[] = [];
 	private used = 0;
@@ -150,16 +157,17 @@ export class AcpAgent {
 		if (!this.batch.length) return;
 		this.previous = this.finishAssistant("toolUse");
 		for (const call of this.batch) {
-			this.state.pendingToolCalls.add(call.id); this.calls.set(call.id, { call, text: "" });
+			this.state.pendingToolCalls.add(call.id);
 			this.emit({ type: "tool_execution_start", toolCallId: call.id, toolName: call.name, args: call.arguments });
 		}
 		this.batch = [];
 	}
-	private finishCall(id: string, isError: boolean, text: string) {
-		const toolName = this.calls.get(id)!.call.name, content = [{ type: "text" as const, text }];
+	private finishCall(id: string, isError: boolean) {
+		const entry = this.calls.get(id)!;
+		const { call, content, details } = mapTool(id, entry.wire);
 		this.state.pendingToolCalls.delete(id); this.calls.delete(id);
-		this.emit({ type: "tool_execution_end", toolCallId: id, toolName, result: { content, details: {} }, isError });
-		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName, content, isError, timestamp: Date.now() };
+		this.emit({ type: "tool_execution_end", toolCallId: id, toolName: call.name, result: { content, details }, isError });
+		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
 		this.results.push(message); this.emit({ type: "message_start", message }); this.record(message);
 	}
 	private advanceTurn() {
@@ -167,20 +175,86 @@ export class AcpAgent {
 		this.emit({ type: "turn_end", message: this.previous, toolResults: this.results });
 		this.results = []; this.previous = undefined; this.emit({ type: "turn_start" });
 	}
+	private patchState(patch: Partial<AcpState>) {
+		const next = { modes: [], currentMode: null, commands: [], plan: [], ...this.liveState, ...patch };
+		if (JSON.stringify(next) === JSON.stringify(this.liveState)) return;
+		this.liveState = next;
+		this.opts.onState?.(next);
+	}
+	private modesFrom(res: Wire): Pick<AcpState, "modes" | "currentMode"> {
+		const options: Wire[] = Array.isArray(res.configOptions) ? res.configOptions : [];
+		const mode = options.find(o => o?.category === "mode" && o.type === "select" && typeof o.id === "string" && Array.isArray(o.options));
+		this.modeOption = mode?.id;
+		const available: Wire[] = mode ? mode.options.flatMap((o: Wire) => Array.isArray(o?.options) ? o.options : [o])
+			: Array.isArray(res.modes?.availableModes) ? res.modes.availableModes : [];
+		const modes = available.flatMap(o => {
+			const id = mode ? o?.value : o?.id;
+			return typeof id === "string" && id ? [{ id, name: typeof o.name === "string" ? o.name : id,
+				...(typeof o.description === "string" ? { description: o.description } : {}) }] : [];
+		});
+		const current = mode ? mode.currentValue : res.modes?.currentModeId;
+		return { modes, currentMode: typeof current === "string" ? current : null };
+	}
+	async setMode(modeId: string): Promise<void> {
+		const rpc = this.rpc;
+		const state = this.acpState;
+		if (!rpc || !state) throw conflict("the agent CLI is not open yet");
+		if (!state.modes.some(m => m.id === modeId)) throw badRequest("unknown ACP mode");
+		if (this.modeOption) {
+			const result = await rpc.request("session/set_config_option", { sessionId: this.id, configId: this.modeOption, value: modeId });
+			if (rpc.dead) throw conflict("the agent CLI is not open anymore");
+			this.absorb(result);
+		} else {
+			await rpc.request("session/set_mode", { sessionId: this.id, modeId });
+			if (rpc.dead) throw conflict("the agent CLI is not open anymore");
+			this.patchState({ currentMode: modeId });
+		}
+	}
 	private onUpdate(method: string, params: Wire) {
-		if (!this.accepting || method !== "session/update" || params.sessionId !== this.id) return;
+		if (method !== "session/update") return;
+		if (!this.ready) {
+			// Keep only the newest command/mode updates on open; transcript and plan replay are ignored.
+			const kind = params.update?.sessionUpdate;
+			if (kind === "available_commands_update" || kind === "current_mode_update") this.openingState?.set(kind, params);
+			return;
+		}
+		if (params.sessionId !== this.id) return;
 		const u = params.update;
 		if (!u) return;
 		switch (u.sessionUpdate) {
+			case "current_mode_update":
+				if (typeof u.currentModeId === "string") this.patchState({ currentMode: u.currentModeId });
+				return;
+			case "available_commands_update":
+				if (Array.isArray(u.availableCommands)) this.patchState({ commands: u.availableCommands.flatMap((c: Wire) => {
+					if (typeof c?.name !== "string" || !c.name.replace(/^\//, "")) return [];
+					const hint = c.input?.hint;
+					return [{ name: c.name.replace(/^\//, ""), description: typeof c.description === "string" ? c.description : "",
+						...(typeof hint === "string" ? { hint } : {}) }];
+				}) });
+				return;
+			case "plan":
+				if (Array.isArray(u.entries)) this.patchState({ plan: u.entries.flatMap((e: Wire) =>
+					typeof e?.content === "string" && ["pending", "in_progress", "completed"].includes(e.status)
+						? [{ content: e.content, status: e.status, ...(typeof e.priority === "string" ? { priority: e.priority } : {}) }] : []) });
+				return;
+			case "usage_update":
+				if (Number.isFinite(u.used)) {
+					if (this.accepting) this.used = u.used;
+					if (Number.isFinite(u.size)) this.patchState({ context: { used: u.used, size: u.size } });
+				}
+				return;
+			case "config_option_update": this.absorb(u); return;
+		}
+		if (!this.accepting) return;
+		switch (u.sessionUpdate) {
 			case "agent_message_chunk": case "agent_thought_chunk":
-				this.flushCalls(); this.advanceTurn(); this.chunk(u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking",
-					u.content?.type === "text" ? u.content.text : `[${u.content?.type ?? "content"}]`); break;
-			case "usage_update": if (Number.isFinite(u.used)) this.used = u.used; break;
+				this.flushCalls(); this.advanceTurn(); this.chunk(u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking", contentText(u.content)); break;
 			case "tool_call": {
-				if (typeof u.toolCallId !== "string" || this.calls.has(u.toolCallId) || this.batch.some(c => c.id === u.toolCallId)) break;
+				if (typeof u.toolCallId !== "string" || this.calls.has(u.toolCallId)) break;
 				this.advanceTurn(); const m = this.assistant(); this.endBlock();
-				const call: ToolCall = { type: "toolCall", id: u.toolCallId, name: u.kind ?? "tool",
-					arguments: u.rawInput && typeof u.rawInput === "object" && !Array.isArray(u.rawInput) ? u.rawInput : { title: u.title ?? "" } };
+				const { call } = mapTool(u.toolCallId, u);
+				this.calls.set(call.id, { call, wire: u, message: m });
 				m.content.push(call); this.batch.push(call);
 				clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
 				if (u.status === "completed" || u.status === "failed" || u.content?.length) this.toolUpdate(u);
@@ -192,18 +266,20 @@ export class AcpAgent {
 	private toolUpdate(u: Wire) {
 		this.flushCalls(); const entry = this.calls.get(u.toolCallId);
 		if (!entry) return;
-		if (Array.isArray(u.content)) {
-			const text = summary(u.content);
-			entry.text = (this.opts.bridgeBearer ? text.replaceAll(this.opts.bridgeBearer, "[redacted]") : text).slice(0, 20000);
+		entry.wire = { ...entry.wire, ...u };
+		const { call, content, details } = mapTool(u.toolCallId, entry.wire);
+		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
+			Object.assign(entry.call, call);
+			this.opts.onToolCallChanged?.(entry.message);
 		}
-		this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: entry.call.name, args: entry.call.arguments,
-			partialResult: { content: [{ type: "text", text: entry.text }] } });
-		if (u.status === "completed" || u.status === "failed") this.finishCall(u.toolCallId, u.status === "failed", entry.text);
+		this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: call.arguments,
+			partialResult: { content, details } });
+		if (u.status === "completed" || u.status === "failed") this.finishCall(u.toolCallId, u.status === "failed");
 	}
 	private async incoming(method: string, params: Wire): Promise<Wire> {
 		if (method !== "session/request_permission") throw new RpcError(-32601, "Method not found");
 		const cancelled = { outcome: { outcome: "cancelled" } };
-		const signal = this.controller?.signal;
+		const signal = this.turnSignal;
 		if (!signal || signal.aborted || !this.accepting || params.sessionId !== this.id) return cancelled;
 		this.flushCalls();
 		const { toolCall, options } = params;
@@ -220,19 +296,28 @@ export class AcpAgent {
 	private async connect() {
 		if (this.ready && this.rpc && !this.rpc.dead) return this.rpc;
 		this.ready = false;
+		this.liveState = undefined;
 		this.lastPromptNote = undefined;
+		this.opts.beforeStart?.();
 		const rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer);
 		this.rpc = rpc;
 		try {
 			const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
 			if (init.protocolVersion !== 1) throw new Error("unsupported ACP protocol version");
-			const params = { cwd: this.opts.cwd, mcpServers: this.opts.mcpServers };
+			const mcpServers = this.opts.mcpServers.filter(s => {
+				if (!("url" in s) || init.agentCapabilities?.mcpCapabilities?.http !== false) return true;
+				this.opts.log?.(`ACP agent does not support HTTP MCP; skipped ${s.name}`);
+				return false;
+			});
+			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
 			if (this.id && init.agentCapabilities?.loadSession) {
+				this.openingState = new Map();
 				try { opened = await rpc.request("session/load", { ...params, sessionId: this.id }); }
 				catch (e) { if (!(e instanceof RpcError)) throw e; }
 			}
 			if (!opened) {
+				this.openingState = new Map();
 				opened = await rpc.request("session/new", params);
 				if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error("missing ACP session id");
 				this.id = opened.sessionId;
@@ -240,12 +325,15 @@ export class AcpAgent {
 			this.options = readCatalog(opened);
 			this.sent = {};
 			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options);
-			this.opts.onSessionId?.(this.id!); this.ready = true; return rpc;
+			this.opts.onSessionId?.(this.id!); this.ready = true;
+			this.patchState(this.modesFrom(opened));
+			for (const update of this.openingState?.values() ?? []) this.onUpdate("session/update", update);
+			return rpc;
 		} catch (e) {
 			await rpc.close();
 			if (isAuthError(e)) throw new Error(notLoggedIn(this.opts.kind));
 			throw e;
-		}
+		} finally { this.openingState = undefined; }
 	}
 	/**
 	 * Asks the CLI for the session's model and reasoning effort by the option ids it gave. Only what changed is sent, and
@@ -271,7 +359,17 @@ export class AcpAgent {
 	private absorb(res: Wire) {
 		if (!Array.isArray(res?.configOptions)) return;
 		const next = readCatalog(res);
-		if (next.efforts.length || next.effortOption) this.options = { ...this.options!, efforts: next.efforts, effortOption: next.effortOption };
+		// Legacy set_model is independent of the config options list; keep it on a config refresh.
+		const prior = this.options;
+		this.options = !next.modelOption && prior?.modelOption === "set_model"
+			? { ...next, modelOption: prior.modelOption, models: prior.models, currentModel: prior.currentModel } : next;
+		this.opts.onCatalog?.(this.options);
+		if (this.modeOption || res.configOptions.some((o: Wire) => o?.category === "mode")) this.patchState(this.modesFrom(res));
+	}
+	private closeTurn(): void {
+		this.accepting = false;
+		this.turnController?.abort();
+		this.turnController = undefined;
 	}
 	private async turn(message: AgentMessage) {
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
@@ -290,14 +388,18 @@ export class AcpAgent {
 			else if (!note && this.lastPromptNote) prompt.push({ type: "text", text: "The previous session goal is no longer active." });
 			this.lastPromptNote = note;
 			this.accepting = true;
-			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt });
+			this.turnController = new AbortController();
+			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			reason = stops[res.stopReason] ?? "error";
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
 		} catch (e) { error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed"; }
-		finally { this.accepting = false; }
+		finally { this.closeTurn(); }
 		if (this.controller!.signal.aborted) { reason = "aborted"; error = "aborted"; }
 		this.flushCalls();
-		for (const id of this.calls.keys()) this.finishCall(id, true, "interrupted");
+		for (const [id, entry] of this.calls) {
+			entry.wire = { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "interrupted" } }] };
+			this.finishCall(id, true);
+		}
 		this.advanceTurn(); this.state.errorMessage = error;
 		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;
@@ -325,10 +427,9 @@ export class AcpAgent {
 		});
 		return this.idle;
 	}
-	get runSignal(): AbortSignal | undefined { return this.controller?.signal; }
 	abort() {
 		if (!this.controller || this.controller.signal.aborted) return;
-		this.controller.abort(); this.clearAllQueues();
+		this.controller.abort(); this.turnController?.abort(); this.clearAllQueues();
 		if (this.accepting) void this.rpc?.notify("session/cancel", { sessionId: this.id }).catch(() => {});
 		// still starting (initialize / session/new): nothing to cancel yet, so stop the process now instead of in 5s
 		else void this.rpc?.close();

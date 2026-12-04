@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AcpAgent } from "../src/acp/agent.ts";
 import { agentLayout, MANIFEST, provisionProfile, unprovisionProfile } from "../src/acp/provision.ts";
 import { agyReport } from "../src/acp/tty-hook.ts";
 import { AcpTty, ttyDimension, TTY_COLS, TTY_ROWS } from "../src/acp/tty.ts";
@@ -79,6 +80,7 @@ beforeAll(async () => {
 	upstream = startEchoUpstream();
 	cfg = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 	await startApp();
+	expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" })).status).toBe(200);
 	expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }, { id: "codex1", label: "Codex 1", agent: "codex", enabled: true }, { id: "agy1", label: "Agy 1", agent: "agy", enabled: true }] })).status).toBe(200);
 	expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
 });
@@ -285,9 +287,148 @@ describe("messages for a CLI session wait in its inbox", () => {
 	test("the inbox and terminal socket refuse chat sessions", async () => {
 		const chat = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
 		expect((await api("GET", `/sessions/${chat}/tty/inbox`)).status).toBe(400);
-		const v = await attach(chat);
-		expect(v.control[0]).toMatchObject({ type: "exit", missing: true });
+		expect((await api("GET", `/sessions/${chat}/tty/ws`)).status).toBe(400);
 	});
+});
+
+test("tty preparation waits for ACP disposal and rejects a session closed meanwhile", async () => {
+	await api("PUT", "/acp/settings", { sessionMode: "chat" });
+	const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+	const path = `/sessions/${id}`;
+	const original = AcpAgent.prototype.dispose;
+	const gate = Promise.withResolvers<void>();
+	const dispose = spyOn(AcpAgent.prototype, "dispose").mockImplementation(async function (this: AcpAgent) {
+		await gate.promise;
+		await original.call(this);
+	});
+	try {
+		await api("POST", path + "/messages", { text: "say hello" });
+		await until(async () => !(await api("GET", path + "/status")).json.running, "chat turn to finish");
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+		expect(dispose).toHaveBeenCalledTimes(1);
+		let settled = false;
+		const prepared = app.sessions.prepareTty(id);
+		const settledPromise = prepared.finally(() => { settled = true; }).catch(e => e);
+		await Bun.sleep(20);
+		expect(settled).toBe(false);
+		await api("PATCH", path, { closed: true });
+		gate.resolve();
+		expect(await settledPromise).toMatchObject({ status: 409 });
+	} finally {
+		gate.resolve();
+		dispose.mockRestore();
+		await api("DELETE", path);
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+	}
+});
+
+test("request IDs deduplicate before runtime selection, in both modes", async () => {
+	await api("PUT", "/acp/settings", { sessionMode: "chat" });
+	const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+	const path = `/sessions/${id}`;
+	try {
+		const chat = { text: "say hello", clientRequestId: "chat-req" };
+		expect((await api("POST", path + "/messages", chat)).json).toEqual({ accepted: "prompt" });
+		await until(async () => !(await api("GET", path + "/status")).json.running, "chat turn to finish");
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+		expect((await api("POST", path + "/messages", chat)).json).toEqual({ accepted: "prompt" });
+		expect((await api("GET", path + "/tty/inbox")).json.items).toEqual([]);
+		const tty = { text: "not duplicated", clientRequestId: "tty-req" };
+		for (let n = 0; n < 2; n++) expect((await api("POST", path + "/messages", tty)).json).toEqual({ accepted: "follow_up", deferred: true });
+		expect((await api("GET", path + "/tty/inbox")).json.items).toHaveLength(1);
+	} finally { await api("DELETE", path); await api("PUT", "/acp/settings", { sessionMode: "terminal" }); }
+});
+
+test("closing a running chat publishes a deferred terminal preference after disposal", async () => {
+	await api("PUT", "/acp/settings", { sessionMode: "chat" });
+	const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+	const path = `/sessions/${id}`;
+	const views: string[] = [];
+	const off = app.bus.subscribe(e => { if (e.type === "session_updated") views.push((e.data as { runtime: string }).runtime); }, id);
+	try {
+		await api("POST", path + "/messages", { text: "hang" });
+		await until(async () => (await api("GET", path + "/status")).json.acp, "chat CLI to open");
+		views.length = 0;
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+		expect(views).toEqual([]);
+		await api("PATCH", path, { closed: true });
+		await until(() => views.includes("acp-tty"), "terminal runtime notification");
+		expect(views.filter(runtime => runtime === "acp-tty")).toHaveLength(1);
+		const view = (await api("GET", path)).json;
+		expect(view).toMatchObject({ runtime: "acp-tty", closed: true });
+	} finally { off(); await api("DELETE", path); await api("PUT", "/acp/settings", { sessionMode: "terminal" }); }
+});
+
+test("settings update publishes runtime changes only for the affected CLI sessions", async () => {
+	const make = async (provider: string, model: string) => {
+		const res = await api("POST", "/sessions", { cwd: ws, provider, model });
+		expect(res.status).toBe(201);
+		return res.json.id as string;
+	};
+	const ids = [await make("acp-claude", "claude1"), await make("acp-codex", "codex1")];
+	const seen: { id: string; runtime?: string }[] = [];
+	const off = app.bus.subscribe(e => {
+		if (e.type === "session_updated") {
+			const { id, runtime } = e.data as { id: string; runtime?: string };
+			seen.push({ id, runtime });
+		}
+	});
+	try {
+		for (const [mode, runtime] of [["chat", "acp"], ["terminal", "acp-tty"]] as const) {
+			seen.length = 0;
+			expect((await api("PUT", "/acp/settings", { sessionMode: mode })).status).toBe(200);
+			expect(seen).toEqual(expect.arrayContaining(ids.map(id => ({ id, runtime }))));
+			expect(seen.every(row => row.runtime === runtime)).toBe(true);
+			seen.length = 0;
+			await api("PUT", "/acp/settings", { sessionMode: mode });
+			expect(seen).toEqual([]);
+		}
+	} finally {
+		off();
+		for (const id of ids) await api("DELETE", `/sessions/${id}`);
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+	}
+});
+
+test("mode setting is live; open terminals stay terminals until exit, and chat provisions the profile", async () => {
+	const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" });
+	const id = created.json.id as string, path = `/sessions/${id}`;
+	const v = await attach(id);
+	const skillDir = join(home, ".agents", "skills", "chat-demo");
+	const views: string[] = [];
+	const off = app.bus.subscribe(e => { if (e.type === "session_updated") views.push((e.data as { runtime: string }).runtime); }, id);
+	try {
+		await until(() => v.out.includes("FAKE TUI"), "TUI ready", 2000);
+		expect(created.json.runtime).toBe("acp-tty");
+		expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).status).toBe(400);
+		expect((await api("PUT", "/acp/settings", { sessionMode: "chat" })).json.sessionMode).toBe("chat");
+		expect((await api("GET", path)).json.runtime).toBe("acp-tty");
+		expect(views).toEqual([]);
+		expect((await api("POST", path + "/messages", { text: "inbox only" })).json.deferred).toBe(true);
+		v.sock.send(JSON.stringify({ type: "input", data: "exit\r" }));
+		await until(() => v.closed, "TUI exit", 2000);
+		expect(views).toContain("acp");
+		expect((await api("GET", path)).json.runtime).toBe("acp");
+		expect((await api("GET", path + "/tty/inbox")).status).toBe(409);
+		expect((await api("GET", path + "/tty/ws")).status).toBe(409);
+		expect((await api("GET", "/sessions?limit=200")).json.sessions.find((s: { id: string }) => s.id === id)?.runtime).toBe("acp");
+		mkdirSync(skillDir, { recursive: true });
+		writeFileSync(join(skillDir, "SKILL.md"), "---\nname: chat-demo\ndescription: A chat skill\n---\nChat skill body");
+		expect((await api("POST", path + "/messages", { text: "say hello" })).json).toEqual({ accepted: "prompt" });
+		await until(async () => (await api("GET", path + "/status")).json.acp, "headless ACP session", 2000);
+		await until(async () => !(await api("GET", path + "/status")).json.running, "headless prompt to end");
+		expect(readlinkSync(join(dir, "acp-profiles", "claude1", "skills", "chat-demo"))).toBe(skillDir);
+		expect((await api("GET", path + "/messages")).json.messages.at(-1).message.content).toEqual([{ type: "text", text: "hello" }]);
+		const peer = await app.sessions.send(id, { text: "from a peer", origin: "peer" });
+		expect(peer.accepted).toBe("prompt");
+		await until(async () => !(await api("GET", path + "/status")).json.running, "peer prompt to end");
+	} finally {
+		off();
+		v.sock.close();
+		await api("DELETE", path);
+		await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+		rmSync(skillDir, { recursive: true, force: true });
+	}
 });
 
 describe("status from the CLI's hooks", () => {

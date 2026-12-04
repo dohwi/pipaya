@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { agentFamily, handoffOrSwitch, isAcpProvider, isAgentLocked, isEmptyHandoffSource, sameAgentFamily } from "../src/lib/agent-family";
+import { canScheduleSession, isAcpChat, isCliSession } from "../src/lib/agent-family";
 
 describe("agent family", () => {
 	test("the server's own name for a model's family wins", () => {
@@ -74,4 +75,17 @@ describe("continue in another agent", () => {
 		expect(isEmptyHandoffSource({ code: "invalid_request" })).toBe(false);
 		expect(isEmptyHandoffSource(null)).toBe(false);
 	});
+});
+
+
+test("only ACP TTY sessions use the terminal, including ACP providers from legacy servers", () => {
+	expect(isCliSession({ provider: "acp-codex", runtime: "acp" })).toBe(false);
+	expect(isCliSession({ provider: "acp-codex", runtime: "acp-tty" })).toBe(true);
+	expect(isCliSession({ provider: "acp-claude" })).toBe(true);
+	expect(isCliSession({ provider: "openai" })).toBe(false);
+	expect(isCliSession(undefined)).toBe(false);
+	expect(isAcpChat({ runtime: "acp" })).toBe(true);
+	expect(canScheduleSession({ provider: "acp-codex", runtime: "acp" })).toBe(false);
+	expect(canScheduleSession({ provider: "acp-codex" })).toBe(false);
+	expect(canScheduleSession({ provider: "openai" })).toBe(true);
 });

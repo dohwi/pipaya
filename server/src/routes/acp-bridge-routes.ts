@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema, isJSONRPCRequest, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ACP_BRIDGE_HOOK_PATH, ACP_BRIDGE_PATH, isAcpBridgePeer, type AcpBridge, type AcpBridgeLease } from "../acp/bridge.ts";
 import type { AcpTtySessions } from "../acp/tty-sessions.ts";
@@ -31,6 +31,7 @@ export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge,
 	app.route<{ Params: { id: string } }>({
 		method: ["POST", "GET", "DELETE"],
 		url: ACP_BRIDGE_PATH,
+		bodyLimit: 2 * 1024 * 1024,
 		exposeHeadRoute: false,
 		onRequest: async (req, reply) => {
 			// Defense in depth only: a same-host reverse proxy is itself a local peer. The lease is still required.
@@ -48,15 +49,15 @@ export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge,
 			if (!lease || lease.signal.aborted) throw new HttpError(401, "unauthorized", "missing or invalid session token");
 			// Reserve before yielding so separate requests and JSON-RPC batches share the same cap.
 			const frames = Array.isArray(req.body) ? req.body : [req.body];
-			const calls = frames.filter((frame: unknown) => frame !== null && typeof frame === "object" && "method" in frame && frame.method === "tools/call" && "id" in frame).length;
+			const calls = frames.filter((frame: unknown) => isJSONRPCRequest(frame) && frame.method === "tools/call").length;
 			if (!lease.reserve(calls)) throw new HttpError(429, "too_many_requests", "too many in-flight session tool calls");
 			let notStarted = calls;
-			try { await serve(req, reply, lease, () => { notStarted--; }); }
+			try { await serve(req, reply, lease, () => notStarted > 0 ? (--notStarted, true) : lease.reserve(1)); }
 			finally { lease.release(notStarted); }
 		},
 	});
 
-	async function serve(req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, lease: AcpBridgeLease, startCall: () => void) {
+	async function serve(req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, lease: AcpBridgeLease, startCall: () => boolean) {
 		const id = req.params.id;
 		const mcp = new Server({ name: "pipaya", version: "1" }, { capabilities: { tools: {} } });
 		// Keep long-running tools (ask_user, delegate) alive on their POST response stream.
@@ -64,7 +65,7 @@ export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge,
 		const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, keepAliveMs: 5_000 });
 		mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: lease.signal.aborted ? [] : sessions.bridgeTools(id) }));
 		mcp.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }): Promise<CallToolResult> => {
-			startCall();
+			if (!startCall()) return { content: [{ type: "text", text: "Too many in-flight session tool calls" }], isError: true };
 			try {
 				lease.signal.throwIfAborted();
 				const result = await sessions.callBridgeTool(id, randomUUID(), params.name, params.arguments ?? {}, AbortSignal.any([lease.signal, signal]));

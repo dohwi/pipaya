@@ -1,5 +1,6 @@
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AcpAgent } from "./acp/agent.ts";
+import type { AcpState } from "./acp/live-state.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
 import type { RunStopCause } from "./run-guard.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
@@ -49,6 +50,7 @@ export interface CreateSessionInput {
 }
 
 export interface SessionStatus {
+	acp?: AcpState;
 	running: boolean;
 	pendingToolCalls: string[];
 	pendingQuestions: number;
@@ -92,6 +94,8 @@ export interface Live {
 	agent: Agent;
 	/** Set when an official agent CLI (Claude Code, Codex, Antigravity) runs this session over ACP; its process ends with the session. */
 	acp?: AcpAgent;
+	revokeAcpBridge?: () => void;
+	retireAcp?: boolean;
 	nextSeq: number;
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;

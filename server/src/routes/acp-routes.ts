@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
 import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { AcpSessionMode, type AcpSessionSettings } from "../acp/session-mode.ts";
 import { badRequest, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import type { HttpAuthContext } from "../http-hooks.ts";
@@ -15,12 +16,14 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, extensionCallerOf: HttpAuthContext["extensionCallerOf"]): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, settings: AcpSessionSettings, onModeChange: (previous: AcpSessionMode) => void, extensionCallerOf: HttpAuthContext["extensionCallerOf"]): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
+	const result = Type.Object({ ...AcpProfilesResult.properties, sessionMode: AcpSessionMode });
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
 	const view = (showAccount = true) => ({
 		profiles: profiles.list().map((p) => profiles.view(p, logins.active(p.id)?.id, showAccount)),
 		agents: acpAgentList(),
+		sessionMode: settings.get(),
 	});
 	/** Installs the CLI of every profile that has none yet, in the background; the apps hear when each one ends. */
 	const installMissing = () => {
@@ -32,7 +35,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 	};
 
 	app.get("/acp/profiles", {
-		schema: { response: { 200: AcpProfilesResult, ...errors(401) } },
+		schema: { response: { 200: result, ...errors(401) } },
 		handler: async (req) => {
 			const showAccount = !extensionCallerOf.has(req.raw);
 			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
@@ -45,7 +48,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	app.put("/acp/profiles", {
-		schema: { body: AcpProfilesBody, response: { 200: AcpProfilesResult, ...errors(400, 401, 409) } },
+		schema: { body: AcpProfilesBody, response: { 200: result, ...errors(400, 401, 409) } },
 		handler: async (req) => {
 			profiles.set(req.body.profiles);
 			installMissing();
@@ -53,8 +56,18 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return view();
 		},
 	});
+	app.put("/acp/settings", {
+		schema: { body: Type.Object({ sessionMode: AcpSessionMode }), response: { 200: result, ...errors(400, 401, 403) } },
+		handler: async (req) => {
+			const previous = settings.get();
+			settings.set(req.body.sessionMode);
+			changed();
+			if (previous !== req.body.sessionMode) onModeChange(previous);
+			return view();
+		},
+	});
 	app.post("/acp/profiles/:id/models", {
-		schema: { params: Type.Object({ id: Type.String() }), response: { 200: AcpProfilesResult, ...errors(400, 401, 404) } },
+		schema: { params: Type.Object({ id: Type.String() }), response: { 200: result, ...errors(400, 401, 404) } },
 		handler: async (req) => {
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
@@ -63,7 +76,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	app.post("/acp/tools/:agent/install", {
-		schema: { params: Type.Object({ agent: Type.String() }), response: { 200: AcpProfilesResult, ...errors(400, 401) } },
+		schema: { params: Type.Object({ agent: Type.String() }), response: { 200: result, ...errors(400, 401) } },
 		handler: async (req) => {
 			const agent = req.params.agent as AcpAgentKind;
 			if (!ACP_AGENT_KINDS.includes(agent)) throw badRequest(`unknown agent ${agent}`);

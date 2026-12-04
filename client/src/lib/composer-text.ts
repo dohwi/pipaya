@@ -26,7 +26,7 @@ const PATTERNS = {
 } as const;
 export type MentionKind = keyof typeof PATTERNS;
 
-const SLASH_PATTERN = /(?:^|\s)\/([a-z][a-z0-9-]*(?::[A-Za-z0-9_.-]*)?|)$/i;
+const SLASH_PATTERN = /(?:^|\s)\/([a-z][a-z0-9_-]*(?::[A-Za-z0-9_.-]*)?|)$/i;
 
 /** The mention of `kind` that ends at the caret, e.g. "look at #src/comp|" → { query: "src/comp", start: 8 }. */
 export function mentionAt(kind: MentionKind, text: string, caret: number): Mention | null {
@@ -361,3 +361,6 @@ export function extractSkillNames(text: string, knownNames?: readonly string[]):
 	}
 	return out;
 }
+
+/** Advertised CLI commands bypass normal prompt trimming. */
+export const promptInputText = (text: string, verbatim = false): string => verbatim ? text : text.trim();

@@ -16,6 +16,7 @@ export const EVENT_TYPES = [
 	"terminal_closed",
 	"tty_started",
 	"tty_exited",
+	"acp_state",
 	"tty_inbox",
 	"run_started",
 	"run_finished",
