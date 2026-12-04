@@ -1,8 +1,27 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { on } from "svelte/events";
 	import { t } from "../../lib/i18n";
-	import { encodeAnnotatedImage, hasInk, hitMark, imagePoint, markBounds, moveMark, paintAnnotations, textFont, type Annotation, type ImagePoint } from "../../lib/image-annotations";
+	import {
+		encodeAnnotatedImage,
+		hasInk,
+		hitHandle,
+		hitMark,
+		imagePoint,
+		markBounds,
+		markHandles,
+		moveMark,
+		paintAnnotations,
+		reshapeMark,
+		textFont,
+		type Annotation,
+		type ImagePoint,
+	} from "../../lib/image-annotations";
 	import type { ImageEncoding } from "../../lib/images";
+	import { MEDIA_ZOOM_MAX, MEDIA_ZOOM_MIN, clampZoomPan, isTrackpadPan, panBy, pinchStep, wheelPixels, wheelZoomFactor, zoomAtPoint, type Point, type ZoomState } from "../../lib/media-zoom";
+	import { released } from "../../lib/pointer";
+	import type { IconName } from "../ui/Icon.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import Button from "../ui/Button.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -15,13 +34,16 @@
 	} = $props();
 
 	type Tool = Annotation["kind"] | "move";
-	const tools = $derived([
-		{ id: "move", label: t("이동") },
+	/** One-letter shortcuts, as in most editors (V select, R rectangle, A arrow, P pen, T text). */
+	const keys: Record<Tool, string> = { move: "V", box: "R", arrow: "A", pen: "P", text: "T" };
+	const icons: Record<Tool, IconName> = { move: "cursor", box: "square", arrow: "arrow-up-right", pen: "pencil", text: "type" };
+	const tools = $derived(([
+		{ id: "move", label: t("선택") },
 		{ id: "box", label: t("사각형") },
 		{ id: "arrow", label: t("화살표") },
 		{ id: "pen", label: t("펜") },
 		{ id: "text", label: t("텍스트") },
-	] satisfies { id: Tool; label: string }[]);
+	] satisfies { id: Tool; label: string }[]).map((o) => ({ ...o, title: `${o.label} (${keys[o.id]})` })));
 	const colors = $derived([
 		{ id: "#eb263c", label: t("빨강") },
 		{ id: "#2468f2", label: t("파랑") },
@@ -40,6 +62,7 @@
 	let color = $state("#eb263c");
 	let weight = $state<keyof typeof widths>("medium");
 	let canvas = $state<HTMLCanvasElement>();
+	let stage = $state<HTMLElement>();
 	let image = $state<HTMLImageElement>();
 	let imageWidth = $state(0);
 	let imageHeight = $state(0);
@@ -49,21 +72,42 @@
 	const fit = $derived(Math.min(availableWidth / imageWidth, availableHeight / imageHeight, 4));
 	const strokeWidth = $derived(Math.max(1, Math.max(imageWidth, imageHeight) * widths[weight]));
 
+	// Zoom and pan of the view (not of the picture): the canvas is scaled around the stage's centre, like the viewer.
+	let view = $state.raw<ZoomState>({ scale: 1, x: 0, y: 0 });
+	const ZOOM_STEP = 1.4;
+	/** How many image px one CSS px is right now: outlines, handles and the finger's reach stay the same size on screen. */
+	const pixel = $derived(1 / ((fit || 1) * view.scale));
+
 	// Each step is a whole list of marks (moving or recolouring one is a step too); editing after undo drops the redo tail.
 	let steps = $state.raw<Annotation[][]>([[]]);
 	let cursor = $state(0);
 	const marks = $derived(steps[cursor] ?? []);
 	let active = $state.raw<Exclude<Annotation, { kind: "text" }>>();
-	let pointerId: number | undefined;
 	let anchor = $state<ImagePoint>();
 	let text = $state("");
 	let textField: HTMLInputElement | undefined = $state();
 	let composing = $state(false);
-	// The mark picked with the move tool (or just added as text): outlined, dragged, recoloured or deleted.
+	// The mark picked with the select tool (or just drawn): outlined, dragged, reshaped, recoloured or deleted.
 	let selected = $state<number>();
-	// While dragging: where the finger went down, and the marks as they were then.
-	let drag: { start: ImagePoint; base: Annotation[]; moved: boolean } | undefined;
+
+	/**
+	 * What the pointer(s) are doing: drawing a shape, moving or reshaping the selected mark, panning or pinching the view.
+	 * `base` is the marks as they were when the press began, `moved` whether anything changed since.
+	 */
+	type Gesture =
+		| { kind: "draw"; id: number }
+		| { kind: "drag"; id: number; start: ImagePoint; base: Annotation[]; moved: boolean }
+		| { kind: "handle"; id: number; handle: number; base: Annotation[]; moved: boolean }
+		| { kind: "pan"; id: number; from: Point; view: ZoomState }
+		| { kind: "pinch"; distance: number; mid: Point };
+	let gesture = $state.raw<Gesture>();
+	const pointers = new Map<number, Point>();
 	let dragged = $state.raw<Annotation[]>();
+	let spaceHeld = $state(false);
+	let hover = $state<"handle" | "mark">();
+	/** The last tap on empty space with the select tool, for double-tap zoom on a phone (no native dblclick under touch-action: none). */
+	let lastTap: { at: number; x: number; y: number } | undefined;
+
 	const textSize = $derived(Math.max(2, strokeWidth * 5));
 	const size = $derived({ width: imageWidth, height: imageHeight });
 	const pendingText = $derived.by<Annotation | undefined>(() => {
@@ -74,6 +118,8 @@
 		const at = anchor ?? { x: (imageWidth - width) / 2, y: (imageHeight - Math.min(imageHeight, textSize)) / 2 };
 		return { kind: "text", at, text: value, color, width: textSize };
 	});
+	const selectedMark = $derived(selected === undefined ? undefined : marks[selected]);
+	const textStyle = $derived(selectedMark ? selectedMark.kind === "text" : tool === "text");
 
 	let measurer: CanvasRenderingContext2D | null | undefined;
 	function measure(value: string, px: number) {
@@ -100,10 +146,34 @@
 		const visible = dragged ?? marks;
 		const preview = active ?? pendingText;
 		const pick = selected === undefined ? undefined : visible[selected];
-		const selection = pick && fit > 0 ? { rect: markBounds(pick, size, measure), scale: 1 / fit } : undefined;
+		const selection = pick && fit > 0 ? { rect: markBounds(pick, size, measure), scale: pixel, handles: markHandles(pick) } : undefined;
 		if (ctx && image) paintAnnotations(ctx, image, visible, preview, selection);
 		else if (canvas) failed = true;
 	});
+
+	// The stage was resized (rotation, window): keep the zoomed picture covering it.
+	$effect(() => {
+		void availableWidth;
+		void availableHeight;
+		void fit;
+		untrack(() => {
+			if (view.scale > 1) view = clampZoomPan(view, bounds());
+		});
+	});
+
+	function bounds() {
+		return { contentW: imageWidth * (fit || 1), contentH: imageHeight * (fit || 1), viewW: availableWidth, viewH: availableHeight };
+	}
+
+	/** A client point relative to the stage's centre, where the zoom is anchored. */
+	function fromCentre(p: Point): Point {
+		const r = stage?.getBoundingClientRect();
+		return r ? { x: p.x - r.left - r.width / 2, y: p.y - r.top - r.height / 2 } : { x: 0, y: 0 };
+	}
+
+	function zoomTo(next: number, at: Point = { x: 0, y: 0 }) {
+		view = zoomAtPoint(view, next, at.x, at.y, bounds());
+	}
 
 	function commit(next: Annotation[]) {
 		steps = [...steps.slice(0, cursor + 1), next];
@@ -121,7 +191,7 @@
 		if (!add(pendingText)) return;
 		anchor = undefined;
 		text = "";
-		// Select the new text so it can be dragged into place (or recoloured, deleted) right away.
+		// The text tool stays for the next label; the new text is picked, so it can be dragged into place (or recoloured, deleted) right away.
 		selected = marks.length - 1;
 		canvas?.focus({ preventScroll: true });
 	}
@@ -137,7 +207,7 @@
 	function restyle(next: { color?: string; weight?: keyof typeof widths }) {
 		if (next.color) color = next.color;
 		if (next.weight) weight = next.weight;
-		const mark = selected === undefined ? undefined : marks[selected];
+		const mark = selectedMark;
 		if (!mark) return;
 		const width = mark.kind === "text" ? textSize : strokeWidth;
 		if (mark.color === color && mark.width === width) return;
@@ -151,28 +221,83 @@
 	}
 
 	/** About 12 CSS px around a line, in image px, so a finger can pick up a thin stroke. */
-	const reach = () => 12 / (fit || 1);
+	const reach = () => 12 * pixel;
 
-	function position(e: PointerEvent) {
-		return imagePoint({ x: e.clientX, y: e.clientY }, canvas!.getBoundingClientRect(), { width: imageWidth, height: imageHeight });
+	function position(e: { clientX: number; clientY: number }) {
+		return imagePoint({ x: e.clientX, y: e.clientY }, canvas!.getBoundingClientRect(), size);
 	}
 
-	function startDrag(e: PointerEvent, index: number, point: ImagePoint) {
-		canvas!.focus({ preventScroll: true });
-		canvas!.setPointerCapture(e.pointerId);
-		pointerId = e.pointerId;
-		selected = index;
-		drag = { start: point, base: marks, moved: false };
+	function onCanvas(e: { clientX: number; clientY: number }) {
+		const r = canvas?.getBoundingClientRect();
+		return !!r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+	}
+
+	function capture(id: number) {
+		try {
+			stage?.setPointerCapture(id);
+		} catch {
+			/* the pointer is already gone */
+		}
+	}
+
+	/** Drop the one-finger gesture without keeping what it did (a second finger turned it into a pinch, or it was cancelled). */
+	function abandon() {
+		gesture = undefined;
+		active = undefined;
+		dragged = undefined;
+	}
+
+	function startPan(e: PointerEvent) {
+		capture(e.pointerId);
+		gesture = { kind: "pan", id: e.pointerId, from: { x: e.clientX, y: e.clientY }, view: { ...view } };
+	}
+
+	function pinchState(): { distance: number; mid: Point } {
+		const [a, b] = [...pointers.values()];
+		return { distance: Math.hypot(a!.x - b!.x, a!.y - b!.y), mid: fromCentre({ x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 }) };
 	}
 
 	function down(e: PointerEvent) {
-		if (e.button !== 0 || pointerId !== undefined || !canvas || failed) return;
+		if (!canvas || failed || composing) return;
+		const middle = e.pointerType === "mouse" && e.button === 1;
+		if (e.button !== 0 && !middle) return;
+		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		if (pointers.size === 2) {
+			// A second finger: whatever the first one started becomes a pinch, and the half-drawn stroke is dropped.
+			e.preventDefault();
+			abandon();
+			for (const id of pointers.keys()) capture(id);
+			gesture = { kind: "pinch", ...pinchState() };
+			return;
+		}
+		if (pointers.size > 2 || gesture) return;
+		if (middle || spaceHeld) {
+			e.preventDefault();
+			startPan(e);
+			return;
+		}
 		const point = position(e);
+		const inside = onCanvas(e);
 		if (tool === "move") {
 			e.preventDefault();
-			const index = hitMark(marks, point, reach(), size, measure);
-			if (index === undefined) selected = undefined;
-			else startDrag(e, index, point);
+			canvas.focus({ preventScroll: true });
+			const handle = selectedMark && inside ? hitHandle(selectedMark, point, reach() * 1.5) : undefined;
+			if (handle !== undefined) {
+				capture(e.pointerId);
+				gesture = { kind: "handle", id: e.pointerId, handle, base: marks, moved: false };
+				return;
+			}
+			const index = inside ? hitMark(marks, point, reach(), size, measure) : undefined;
+			if (index !== undefined) return startDrag(e, index, point);
+			selected = undefined;
+			if (e.pointerType !== "mouse" && doubleTap(e)) return;
+			startPan(e);
+			return;
+		}
+		if (!inside) {
+			// Beside the picture (zoomed in or on a wide stage): move the view rather than draw on the edge.
+			e.preventDefault();
+			startPan(e);
 			return;
 		}
 		if (tool === "text") {
@@ -185,7 +310,7 @@
 			}
 			// Suppress the canvas's default focus so it doesn't steal focus back from the input.
 			e.preventDefault();
-			if (composing) return;
+			pointers.delete(e.pointerId);
 			// A tap places the text being typed (or the next one); it is added with Enter or the button.
 			selected = undefined;
 			anchor = point;
@@ -197,20 +322,69 @@
 			return;
 		}
 		canvas.focus({ preventScroll: true });
-		canvas.setPointerCapture(e.pointerId);
-		pointerId = e.pointerId;
+		capture(e.pointerId);
+		selected = undefined;
+		gesture = { kind: "draw", id: e.pointerId };
 		const ink = { color, width: strokeWidth };
 		active = tool === "pen" ? { ...ink, kind: "pen", points: [point] } : { ...ink, kind: tool, from: point, to: point };
 	}
 
+	function startDrag(e: PointerEvent, index: number, point: ImagePoint) {
+		canvas!.focus({ preventScroll: true });
+		capture(e.pointerId);
+		selected = index;
+		gesture = { kind: "drag", id: e.pointerId, start: point, base: marks, moved: false };
+	}
+
+	/** Two taps close together on empty space: zoom in there, or back to fit when already zoomed. */
+	function doubleTap(e: PointerEvent) {
+		const now = performance.now();
+		const near = lastTap && now - lastTap.at < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 24;
+		lastTap = near ? undefined : { at: now, x: e.clientX, y: e.clientY };
+		if (!near) return false;
+		toggleZoom(e);
+		return true;
+	}
+
+	function toggleZoom(at: { clientX: number; clientY: number }) {
+		if (view.scale > 1) view = { scale: 1, x: 0, y: 0 };
+		else zoomTo(2.5, fromCentre({ x: at.clientX, y: at.clientY }));
+	}
+
 	function move(e: PointerEvent) {
-		if (e.pointerId !== pointerId) return;
+		if (!gesture) return void updateHover(e);
+		if (!pointers.has(e.pointerId)) return;
+		if (released(e)) return up(e);
+		follow(e);
+	}
+
+	function follow(e: PointerEvent) {
+		if (!gesture) return;
+		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		const g = gesture;
+		if (g.kind === "pinch") {
+			if (pointers.size < 2) return;
+			const next = pinchState();
+			view = pinchStep(view, g.mid, next.mid, g.distance, next.distance, bounds());
+			gesture = { kind: "pinch", ...next };
+			return;
+		}
+		if (e.pointerId !== g.id) return;
+		if (g.kind === "pan") {
+			view = clampZoomPan({ scale: view.scale, x: g.view.x + e.clientX - g.from.x, y: g.view.y + e.clientY - g.from.y }, bounds());
+			return;
+		}
 		const point = position(e);
-		if (drag && selected !== undefined) {
-			const { start, base } = drag;
-			const moved = moveMark(base[selected]!, point.x - start.x, point.y - start.y, size, measure);
-			drag.moved = moved !== base[selected];
-			dragged = base.map((m, i) => i === selected ? moved : m);
+		if (g.kind === "drag" && selected !== undefined) {
+			const moved = moveMark(g.base[selected]!, point.x - g.start.x, point.y - g.start.y, size, measure);
+			g.moved = moved !== g.base[selected];
+			dragged = g.base.map((m, i) => i === selected ? moved : m);
+			return;
+		}
+		if (g.kind === "handle" && selected !== undefined) {
+			const reshaped = reshapeMark(g.base[selected]!, g.handle, point);
+			g.moved = true;
+			dragged = g.base.map((m, i) => i === selected ? reshaped : m);
 			return;
 		}
 		if (!active) return;
@@ -223,52 +397,115 @@
 	}
 
 	function up(e: PointerEvent) {
-		if (e.pointerId !== pointerId) return;
-		move(e);
-		if (drag?.moved && dragged) commit(dragged);
-		else if (active) add(active);
-		cancelStroke(e);
+		if (!pointers.has(e.pointerId)) return;
+		const g = gesture;
+		if (g && g.kind !== "pinch" && e.pointerId === g.id) {
+			follow(e);
+			if ((g.kind === "drag" || g.kind === "handle") && g.moved && dragged && selected !== undefined && hasInk(dragged[selected]!)) commit(dragged);
+			else if (g.kind === "draw" && active && add(active) && active.kind !== "pen") {
+				// A box or an arrow is usually one per spot: hand back the select tool with it picked, ready to nudge or restyle.
+				tool = "move";
+				selected = marks.length - 1;
+			}
+		}
+		pointers.delete(e.pointerId);
+		if (!pointers.size || g?.kind !== "pinch") abandon();
+		// One finger of a pinch is left: it does nothing until it lifts too (no surprise stroke).
 	}
 
-	function cancelStroke(e: PointerEvent) {
-		if (e.pointerId !== pointerId) return;
-		pointerId = undefined;
-		active = undefined;
-		drag = undefined;
-		dragged = undefined;
+	function cancel(e: PointerEvent) {
+		if (!pointers.delete(e.pointerId)) return;
+		abandon();
+	}
+
+	/** The pointer over the picture with the select tool: show what a press would grab. */
+	function updateHover(e: PointerEvent) {
+		if (tool !== "move" || e.pointerType !== "mouse" || !canvas || !onCanvas(e)) return void (hover = undefined);
+		const point = position(e);
+		if (selectedMark && hitHandle(selectedMark, point, reach() * 1.5) !== undefined) hover = "handle";
+		else hover = hitMark(marks, point, reach(), size, measure) !== undefined ? "mark" : undefined;
+	}
+
+	function wheel(e: WheelEvent) {
+		if (failed || !image) return;
+		e.preventDefault();
+		const { dx, dy } = wheelPixels(e);
+		const mod = e.ctrlKey || e.metaKey;
+		if (!mod && view.scale > 1 && isTrackpadPan({ deltaX: dx, deltaY: dy, deltaMode: 0 })) {
+			// two-finger trackpad scroll while zoomed in: pan
+			view = panBy(view, -dx, -dy, bounds());
+			return;
+		}
+		zoomTo(view.scale * wheelZoomFactor({ deltaY: dy, ctrlKey: e.ctrlKey, metaKey: e.metaKey }), fromCentre({ x: e.clientX, y: e.clientY }));
 	}
 
 	function history(delta: -1 | 1) {
-		if (pointerId !== undefined) return;
+		if (gesture) return;
 		const next = Math.max(0, Math.min(cursor + delta, steps.length - 1));
 		if (next !== cursor) selected = undefined;
 		cursor = next;
 	}
 
 	function keyboard(node: HTMLElement) {
-		const destroy = on(node, "keydown", (e) => {
+		const offDown = on(node, "keydown", (e) => {
 			const typing = e.target === textField;
 			if (typing && (composing || e.isComposing || e.keyCode === 229)) {
 				// Leave the IME's confirm/cancel default alone; only stop a legacy key from dismissing the viewer.
 				if (e.key === "Escape" && !e.isComposing) e.stopPropagation();
 				return;
 			}
-			if (typing && e.key === "Enter") {
-				e.preventDefault();
-				commitText();
-			} else if (!typing && (e.ctrlKey || e.metaKey) && !e.altKey && (e.code === "KeyZ" || e.key.toLowerCase() === "z")) {
+			if (typing) {
+				if (e.key === "Enter") {
+					e.preventDefault();
+					commitText();
+				}
+				return;
+			}
+			const target = e.target as HTMLElement | null;
+			const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+			if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === "KeyZ" || e.key.toLowerCase() === "z")) {
 				e.preventDefault();
 				history(e.shiftKey ? 1 : -1);
-			} else if (!typing && (e.key === "Delete" || e.key === "Backspace") && selected !== undefined && pointerId === undefined) {
+			} else if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === "KeyY" || e.key.toLowerCase() === "y")) {
+				e.preventDefault();
+				history(1);
+			} else if ((e.key === "Delete" || e.key === "Backspace") && selected !== undefined && !gesture) {
 				e.preventDefault();
 				removeSelected();
+			} else if (e.key === "Escape" && (selected !== undefined || gesture)) {
+				// The first Esc lets go of the pick (or the stroke in progress); the next one leaves the editor.
+				e.preventDefault();
+				abandon();
+				selected = undefined;
+			} else if (plain && (e.key === "+" || e.key === "=")) {
+				e.preventDefault();
+				zoomTo(view.scale * ZOOM_STEP);
+			} else if (plain && (e.key === "-" || e.key === "_")) {
+				e.preventDefault();
+				zoomTo(view.scale / ZOOM_STEP);
+			} else if (plain && e.key === "0") {
+				e.preventDefault();
+				view = { scale: 1, x: 0, y: 0 };
+			} else if (plain && e.key === " " && !(target instanceof HTMLButtonElement)) {
+				e.preventDefault();
+				spaceHeld = true;
+			} else if (plain && !e.shiftKey && !e.repeat) {
+				const next = (Object.keys(keys) as Tool[]).find((id) => e.code === `Key${keys[id]}`);
+				if (next) {
+					e.preventDefault();
+					selectTool(next);
+				}
 			}
 		});
-		return { destroy };
+		const offUp = on(window, "keyup", (e) => {
+			if (e.key === " ") spaceHeld = false;
+		});
+		const offBlur = on(window, "blur", () => (spaceHeld = false));
+		return { destroy: () => { offDown(); offUp(); offBlur(); } };
 	}
 
 	function done() {
-		if (composing || active || drag || failed) return;
+		if (composing || active || gesture || failed) return;
 		const visible = [...marks];
 		if (pendingText) visible.push(pendingText);
 		if (!visible.length) return ondone();
@@ -284,6 +521,14 @@
 		}
 		ondone(result);
 	}
+
+	const panning = $derived(gesture?.kind === "pan" || gesture?.kind === "pinch");
+	const stageCursor = $derived(
+		panning ? "grabbing"
+			: spaceHeld ? "grab"
+			: tool === "move" ? (hover === "handle" ? "nwse-resize" : hover === "mark" ? "move" : view.scale > 1 ? "grab" : "default")
+			: undefined,
+	);
 </script>
 
 <div class="editor" use:keyboard>
@@ -300,16 +545,28 @@
 		</div>
 	</div>
 	<div class="controls">
-		<Segmented options={tools} value={tool} onchange={selectTool} label={t("그리기 도구")} full={false} />
+		<div class="tools">
+			<Segmented options={tools} value={tool} onchange={selectTool} label={t("그리기 도구")} full={false}>
+				{#snippet option(item)}
+					<Icon name={icons[item.id]} /><span class="sr-only">{item.label}</span>
+				{/snippet}
+			</Segmented>
+		</div>
+		<div class="zoom" class:fit={view.scale <= MEDIA_ZOOM_MIN} role="group" aria-label={t("화면 배율")}>
+			<IconButton icon="minus" class="zstep" label={t("축소")} title={`${t("축소")} (-)`} onclick={() => zoomTo(view.scale / ZOOM_STEP)} disabled={view.scale <= MEDIA_ZOOM_MIN} />
+			<button type="button" class="pct mono" onclick={() => (view = { scale: 1, x: 0, y: 0 })} disabled={view.scale <= MEDIA_ZOOM_MIN} aria-label={t("맞춤")} title={`${t("맞춤")} (0)`}>{Math.round(view.scale * 100)}%</button>
+			<IconButton icon="plus" class="zstep" label={t("확대")} title={`${t("확대")} (+)`} onclick={() => zoomTo(view.scale * ZOOM_STEP)} disabled={view.scale >= MEDIA_ZOOM_MAX} />
+		</div>
 		<div class="ink">
 			<Segmented options={colors} value={color} onchange={(next) => restyle({ color: next })} label={t("색상")} full={false}>
 				{#snippet option(item)}
-					<span class="swatch" style:--ink={item.id}><span class="visually-hidden">{item.label}</span></span>
+					<span class="swatch" style:--ink={item.id}><span class="sr-only">{item.label}</span></span>
 				{/snippet}
 			</Segmented>
-			<Segmented options={weights} value={weight} onchange={(next) => restyle({ weight: next })} label={(selected === undefined ? tool === "text" : marks[selected]?.kind === "text") ? t("글자 크기") : t("선 굵기")} full={false}>
+			<span class="divider" aria-hidden="true"></span>
+			<Segmented options={weights} value={weight} onchange={(next) => restyle({ weight: next })} label={textStyle ? t("글자 크기") : t("선 굵기")} full={false}>
 				{#snippet option(item)}
-					<span class="weight" class:medium={item.id === "medium"} class:thick={item.id === "thick"}><span class="visually-hidden">{item.label}</span></span>
+					<span class="weight" class:medium={item.id === "medium"} class:thick={item.id === "thick"}><span class="sr-only">{item.label}</span></span>
 				{/snippet}
 			</Segmented>
 		</div>
@@ -320,7 +577,26 @@
 			<Button onclick={commitText} disabled={!pendingText || composing}>{t("추가")}</Button>
 		</div>
 	{/if}
-	<div class="surface"><div class="stage" bind:clientWidth={availableWidth} bind:clientHeight={availableHeight}>
+	<!-- Pointer input lives on the stage so a pinch or a pan can start beside the picture too. -->
+	<div class="surface"><div
+		class="stage"
+		bind:this={stage}
+		bind:clientWidth={availableWidth}
+		bind:clientHeight={availableHeight}
+		style:cursor={stageCursor}
+		class:text-tool={tool === "text" && !spaceHeld}
+		role="presentation"
+		onpointerdown={down}
+		onpointermove={move}
+		onpointerup={up}
+		onpointercancel={cancel}
+		onlostpointercapture={(e) => e.target === stage && cancel(e)}
+		onpointerleave={() => (hover = undefined)}
+		onwheel={wheel}
+		onmousedown={(e) => e.button === 1 && e.preventDefault()}
+		ondblclick={(e) => { if (tool === "move" && hover === undefined) toggleZoom(e); }}
+		oncontextmenu={(e) => e.preventDefault()}
+	>
 		{#if failed}
 			<p class="error" role="status">{t("이미지를 편집하지 못했습니다")}</p>
 		{:else if image}
@@ -330,16 +606,10 @@
 				height={imageHeight}
 				style:width={`${Math.max(1, imageWidth * fit)}px`}
 				style:height={`${Math.max(1, imageHeight * fit)}px`}
-				class:text-tool={tool === "text"}
-				class:move-tool={tool === "move"}
+				style:transform={view.scale > 1 ? `translate(${view.x}px, ${view.y}px) scale(${view.scale})` : undefined}
+				class:snap={!gesture}
 				tabindex="-1"
 				aria-label={t("이미지에 그리기")}
-				onpointerdown={down}
-				onpointermove={move}
-				onpointerup={up}
-				onpointercancel={cancelStroke}
-				onlostpointercapture={cancelStroke}
-				oncontextmenu={(e) => e.preventDefault()}
 			></canvas>
 		{/if}
 	</div></div>
@@ -353,9 +623,9 @@
 		height: 100%;
 		background: var(--bg-side);
 		color: var(--text);
-		overflow: auto;
+		overflow: hidden;
 	}
-	.heading, .controls, .actions, .ink, .text-row {
+	.heading, .actions, .ink, .zoom, .text-row {
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -369,11 +639,18 @@
 		padding-top: calc(8px + var(--sat));
 		padding-bottom: 8px;
 	}
+	/* desktop: one row, tools | colour+weight strip ... zoom; narrower: tools and zoom above, the strip below */
 	.controls {
 		grid-area: controls;
-		flex-wrap: wrap;
+		display: grid;
+		grid-template: "tools ink . zoom" auto / auto auto minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 8px;
 		padding-bottom: 8px;
 	}
+	.tools { grid-area: tools; display: flex; }
+	.ink { grid-area: ink; }
+	.zoom { grid-area: zoom; }
 	.text-row {
 		grid-area: text;
 		padding-bottom: 8px;
@@ -383,26 +660,58 @@
 		font-size: var(--fs-lg);
 		line-height: 24px;
 	}
-	.ink {
-		flex-wrap: wrap;
-	}
-	.editor :global(.seg) {
-		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: 1fr;
-		max-width: 100%;
-	}
 	.editor :global(.seg > button) {
 		height: 40px;
-		padding: 0 8px;
-	}
-	.ink :global(.seg > button) {
 		width: 40px;
 		padding: 0;
+	}
+	.controls :global(.seg > button .ic) {
+		width: 18px;
+		height: 18px;
+	}
+	/* Colour and weight are one strip: a single track with a hairline between the two groups, no gap of empty space. */
+	.ink {
+		gap: 0;
+		padding: 4px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--bg);
+	}
+	.ink :global(.seg) {
+		padding: 0;
+		border: 0;
+		background: none;
+	}
+	.divider {
+		flex: none;
+		width: 1px;
+		height: 24px;
+		margin: 0 4px;
+		background: var(--border);
+	}
+	.zoom {
+		gap: 0;
+		justify-self: end;
 	}
 	.history :global(.iconbtn) {
 		width: 40px;
 		height: 40px;
+	}
+	.pct {
+		min-width: 56px;
+		height: 40px;
+		border-radius: var(--radius-control);
+		color: var(--text-dim);
+		font-size: var(--fs-xs);
+		line-height: 20px;
+	}
+	.pct:disabled {
+		color: var(--text-dim);
+	}
+	@media (hover: hover) {
+		.pct:hover:not(:disabled) {
+			background: var(--bg-hover);
+		}
 	}
 	.swatch {
 		width: 16px;
@@ -419,10 +728,6 @@
 	}
 	.weight.medium { height: 4px; }
 	.weight.thick { height: 8px; }
-	.visually-hidden {
-		position: absolute;
-		clip-path: inset(50%);
-	}
 	.text-row input {
 		flex: 1;
 		min-width: 0;
@@ -435,6 +740,8 @@
 		min-height: 0;
 		min-width: 0;
 		display: grid;
+		/* the zoomed picture may spill over the padding up to the edge, never over the tools */
+		overflow: hidden;
 	}
 	/* Measured for the fit without the surface's padding. */
 	.stage {
@@ -442,17 +749,32 @@
 		min-width: 0;
 		display: grid;
 		place-items: center;
-	}
-	canvas {
-		display: block;
 		touch-action: none;
 		cursor: crosshair;
+		user-select: none;
+		-webkit-user-select: none;
+	}
+	.stage.text-tool { cursor: text; }
+	canvas {
+		display: block;
 		outline: 1px solid var(--border-strong);
 		/* Checkerboard shows transparency without painting into the actual pixels. */
 		background: repeating-conic-gradient(var(--bg) 0 25%, var(--bg-lift) 0 50%) 0 0 / 16px 16px;
+		transform-origin: center;
+		will-change: transform;
 	}
-	canvas.text-tool { cursor: text; }
-	canvas.move-tool { cursor: move; }
+	canvas.snap {
+		transition: transform var(--motion-fast) var(--ease-std);
+	}
+	@media (max-width: 800px) {
+		/* two short rows instead of one that wraps unevenly */
+		.controls {
+			grid-template: "tools zoom" auto "ink ink" auto / minmax(0, 1fr) auto;
+		}
+		.ink {
+			justify-self: start;
+		}
+	}
 	@media (max-width: 640px) {
 		.editor {
 			grid-template: "head" auto "text" auto "surface" 1fr "controls" auto / minmax(0, 1fr);
@@ -471,12 +793,34 @@
 			padding-top: 8px;
 			padding-bottom: calc(8px + var(--sab));
 		}
-		.controls > :global(.seg) { width: 100%; }
-		.ink { flex-basis: 100%; justify-content: space-between; }
-		.ink :global(.seg > button) {
-			/* A 38px hit box keeps both ink groups on one row on a 390px phone. */
-			width: 38px;
+		/* Pinch (or double-tap) zooms on a phone: the steps give way to the level, shown only while zoomed, which also resets it. */
+		.zoom :global(.zstep) { display: none; }
+		.zoom.fit { display: none; }
+		.controls {
+			grid-template: "tools zoom" auto "ink ink" auto / minmax(0, 1fr) auto;
+			column-gap: 0;
 		}
+		.zoom { margin-left: 8px; }
+		/* Both rows run the dock's full width with equal cells, so every tool is a big, even target. */
+		.tools :global(.seg) {
+			flex: 1;
+			display: grid;
+			grid-auto-flow: column;
+			grid-auto-columns: 1fr;
+		}
+		.editor :global(.seg > button) {
+			width: auto;
+		}
+		.ink {
+			justify-self: stretch;
+		}
+		.ink :global(.seg) {
+			display: grid;
+			grid-auto-flow: column;
+			grid-auto-columns: 1fr;
+		}
+		.ink :global(.seg:first-child) { flex: 5; }
+		.ink :global(.seg:last-child) { flex: 3; }
 		.surface {
 			padding-bottom: 16px;
 		}
