@@ -29,6 +29,9 @@ describe("settings search", () => {
 		const hit = find("백업").find((h) => h.key === "tab:backup");
 		expect(hit?.target).toEqual({ tab: "backup" });
 	});
+	test("the CLI mode picker is discoverable under chat settings", () => {
+		for (const q of ["수정 자동 승인", "accept edits"]) expect(find(q).find(h => h.title === "CLI 권한 모드")?.target.tab).toBe("sessions");
+	});
 	test("the voice fields are found by their own words", () => {
 		expect(find("whisper").some((h) => h.target.tab === "sessions" && h.target.sub === "voice")).toBe(true);
 		expect(find("받아쓰기").some((h) => h.target.tab === "sessions" && h.target.sub === "voice")).toBe(true);

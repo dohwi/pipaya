@@ -27,7 +27,6 @@
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
-	import AcpControls from "./AcpControls.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
 	import { isAcpChat } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
@@ -1207,7 +1206,6 @@
 			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => { const picked = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ""; void attached.add(picked); }} />
 
 			<ModelPicker />
-			{#if pane.id && acp?.modes.length}{#key pane.id}<AcpControls id={pane.id} {acp} />{/key}{/if}
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
 			<VoiceInput paneId={pane.id ?? ""} />

@@ -2476,7 +2476,7 @@ export const en: Record<string, string> = {
 	"CLI 모드": "CLI mode",
 	"CLI 모드는 관리자만 바꿀 수 있습니다": "Only an administrator can change the CLI mode",
 	"CLI 권한 모드": "CLI permission mode",
-	"CLI 권한 모드: {mode}": "CLI permission mode: {mode}",
+	"현재 대화({title})에만 적용됩니다.": "Applies only to the current chat ({title}).",
 	"{mode} 모드로 바꿀까요?": "Switch to {mode}?",
 	"이 대화에서 CLI가 파일 수정과 명령 실행을 묻지 않고 바로 합니다. 되돌리려면 모드를 다시 바꾸세요.": "In this conversation the CLI edits files and runs commands without asking. Switch the mode again to undo it.",
 	"바꾸기": "Switch",

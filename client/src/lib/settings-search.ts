@@ -107,6 +107,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "tools", sub: "guard", label: msg("추가 명령 보호"), words: "curl wget sh remote script shutdown reboot poweroff halt systemctl init git push force --force -f 원격 스크립트 종료 재부팅 강제 푸시" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "acp", label: msg("에이전트 CLI 계정"), words: "acp agent cli profile code codex agy login account subscription model hide show 에이전트 CLI 프로필 코덱스 로그인 계정 구독 모델 숨기기 표시" }, // i18n-ok: search words in either language
 	{ tab: "mcp", label: msg("MCP 서버"), words: "mcp server tool 도구 서버 연결" }, // i18n-ok: search words in either language
+	{ tab: "sessions", label: msg("CLI 권한 모드"), words: "cli permission mode accept edits approval 수정 자동 승인 권한 계획 모드" }, // i18n-ok: bilingual search terms
 	{ tab: "sessions", label: msg("새 대화 기본 연결"), words: "new chat session default launch recent cli api model profile 새 대화 기본 연결 최근 모델 프로필" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("기본 작업 폴더"), words: "folder workdir directory workspace cwd default 기본 폴더 작업 폴더 작업 디렉터리 워크스페이스" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("기본 시스템 프롬프트"), words: "system prompt default base instructions custom override 기본 시스템 프롬프트 지침 수정 커스텀" }, // i18n-ok: search words in either language
