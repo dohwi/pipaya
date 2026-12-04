@@ -459,6 +459,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             editor.get_by_role("button", name="파랑").click()
             stroke(.25, .82, .48, .82)
             assert pixel(.35, .82) == [36, 104, 242, 255]
+            # Move the arrow, undo the move; select it and delete it, undo the delete.
+            editor.get_by_role("button", name="이동", exact=True).click()
+            remove = editor.get_by_role("button", name="선택한 표시 삭제")
+            expect(remove).to_be_disabled()
+            stroke(.35, .82, .35, .62)
+            assert pixel(.35, .62) == [36, 104, 242, 255] and pixel(.35, .82) != [36, 104, 242, 255]
+            expect(remove).to_be_enabled()
+            page.keyboard.press("Control+z")
+            assert pixel(.35, .82) == [36, 104, 242, 255] and pixel(.35, .62) != [36, 104, 242, 255]
+            page.mouse.click(*pos(.35, .82))
+            page.keyboard.press("Delete")
+            assert pixel(.35, .82) != [36, 104, 242, 255]
+            page.keyboard.press("Control+z")
+            assert pixel(.35, .82) == [36, 104, 242, 255]
             editor.get_by_role("button", name="텍스트", exact=True).click()
             page.mouse.click(*pos(.15, .3))
             field = editor.get_by_role("textbox", name="이미지에 넣을 텍스트")
