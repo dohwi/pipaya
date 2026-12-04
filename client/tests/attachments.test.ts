@@ -117,6 +117,34 @@ describe("Attachments.add", () => {
 	});
 });
 
+describe("replacing an edited image", () => {
+	const original = { preview: "data:image/jpeg;base64,b2xk", data: "b2xk", mimeType: "image/jpeg" };
+	const edited = { preview: "data:image/png;base64,bmV3", data: "bmV3", mimeType: "image/png" };
+	const image = (id: string) => ({ ...original, name: `${id}.jpg`, id });
+
+	test("only the intended image changes, keeping its position, id and name", () => {
+		const { h } = host();
+		const a = new Attachments(h);
+		a.load([image("a"), image("b"), image("c")], []);
+		expect(a.replaceImage("b", original.preview, edited)).toBe(true);
+		expect(a.images).toEqual([image("a"), { ...image("b"), ...edited, editVersion: 1 }, image("c")]);
+		expect(a.replaceImage("b", original.preview, original)).toBe(false);
+		expect(a.replaceImage("b", edited.preview, original)).toBe(true);
+		expect(a.images[1]?.editVersion).toBe(2);
+	});
+
+	test("removed and sent images are not inserted back into the draft", () => {
+		const { h } = host();
+		const a = new Attachments(h);
+		a.load([image("a"), image("b")], []);
+		a.removeImage("a");
+		expect(a.replaceImage("a", original.preview, edited)).toBe(false);
+		a.clear();
+		expect(a.replaceImage("b", original.preview, edited)).toBe(false);
+		expect(a.images).toEqual([]);
+	});
+});
+
 describe("removing and clearing", () => {
 	test("removing an image returns its number so the caller can drop the token; unknown ids return null", async () => {
 		const { h } = host();

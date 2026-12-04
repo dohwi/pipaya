@@ -21,6 +21,8 @@
 	import ServerForm from "../server/ServerForm.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import IconButton from "../ui/IconButton.svelte";
+	import Button from "../ui/Button.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import Pin from "../ui/Pin.svelte";
 	import { connectionState, orderServers, unreachable } from "../../lib/sidebar-model";
 	import { Api } from "../../lib/api";
@@ -208,6 +210,10 @@
 	<ModalHeader title={detailPhone ? t(current.label) : t("설정")} onclose={close} onback={detailPhone ? back : undefined} />
 	{#if !detailPhone}
 	<div class="srvbar">
+		{#if !chips.length}
+		<!-- no server yet: an empty segmented track would draw as a lone dot, so offer the one thing to do here -->
+		<Button variant="ghost" size="sm" onclick={() => (app.serverForm = "new")}><Icon name="plus" /> {t("서버 추가")}</Button>
+		{:else}
 		<div class="srvseg">
 			<Segmented
 				label={t("설정 범위")}
@@ -228,6 +234,7 @@
 			</Segmented>
 		</div>
 		<IconButton icon="plus" size="sm" label={t("서버 추가")} tip onclick={() => (app.serverForm = "new")} />
+		{/if}
 	</div>
 
 	<div class="searchbar">

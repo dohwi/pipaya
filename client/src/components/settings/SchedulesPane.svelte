@@ -216,7 +216,7 @@
 		formError = revive && !again ? t("지난 시각입니다. 새 시각을 정해야 다시 켤 수 있습니다.") : "";
 	}
 
-	// A conversation's menu ("예약 추가…") opens this page with that conversation chosen.
+	// A conversation's menu ("예약 추가") opens this page with that conversation chosen.
 	$effect(() => {
 		const id = app.scheduleFor;
 		if (!id || !api) return;

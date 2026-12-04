@@ -56,7 +56,7 @@ export function buildProjectWorkdirItems(o: {
 	}
 	items.push({
 		id: "__browse__",
-		title: t("다른 폴더 선택…"),
+		title: t("다른 폴더 선택"),
 		sub: t("서버의 다른 폴더를 찾아서 고릅니다"),
 	});
 	if (proj.workdir) {

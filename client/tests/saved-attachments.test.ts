@@ -99,6 +99,7 @@ describe("helpers", () => {
 	test("the signature follows the ids and their order", () => {
 		expect(attachmentsSignature([image], [file])).toBe(attachmentsSignature([{ ...image }], [{ ...file }]));
 		expect(attachmentsSignature([image], [])).not.toBe(attachmentsSignature([], [image]));
+		expect(attachmentsSignature([image], [])).not.toBe(attachmentsSignature([{ ...image, editVersion: 1 }], []));
 		expect(attachmentsSignature([], [file, picFile])).not.toBe(attachmentsSignature([], [picFile, file]));
 	});
 });
