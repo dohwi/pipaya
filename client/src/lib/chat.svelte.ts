@@ -251,6 +251,7 @@ export class ChatState {
 	usage = $state<Usage | null>(null);
 	context = $state<ContextUsage | undefined>(undefined);
 	acp = $state.raw<AcpState | undefined>(undefined);
+	// Shared by all ACP status reads and events; a late snapshot cannot undo either.
 	private acpRevision = 0;
 	compaction = $state<{ supported: boolean; autoEnabled: boolean } | null>(null);
 	compactionError = $state("");
@@ -294,7 +295,7 @@ export class ChatState {
 	async refreshContext(): Promise<void> {
 		const refreshToken = ++this.contextRefreshToken;
 		const revision = this.contextRevision;
-		const acpRevision = this.acpRevision;
+		const acpRevision = ++this.acpRevision;
 		try {
 			const detail = await this.api.getSession(this.id);
 			if (revision !== this.contextRevision || refreshToken !== this.contextRefreshToken) return;
@@ -331,9 +332,13 @@ export class ChatState {
 		return req;
 	}
 
-	/** Discard any in-flight initial load or earlier-page prefetch (used when a standalone read-only preview unmounts). */
+	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */
 	dispose(): void {
 		this.token++;
+		this.acpRevision++;
+		this.contextRefreshToken++;
+		this.checkpointsToken++;
+		this.loading?.abort();
 		this.earlierToken++;
 		this.ahead = null;
 		this.buffer = [];
@@ -421,7 +426,7 @@ export class ChatState {
 
 	async load(): Promise<void> {
 		const token = ++this.token;
-		const acpRevision = this.acpRevision;
+		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
 		this.loadingEarlier = false;
 		if (this.syncing && this.buffer.length > 0) {
@@ -554,7 +559,7 @@ export class ChatState {
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
-		const acpRevision = this.acpRevision;
+		const acpRevision = ++this.acpRevision;
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(AbortSignal.timeout(10_000)) : this.api;
 		let detail: Awaited<ReturnType<Api["getSession"]>>;
 		try {

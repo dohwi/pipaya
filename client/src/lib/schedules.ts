@@ -175,3 +175,7 @@ export function nextRunLabel(ts: number, now: number = Date.now(), locale: strin
 	if (ts - now < 6 * 86_400_000) return `${fmt(locale, { weekday: "short" }).format(ts)} ${time}`;
 	return fmt(locale, { month: "short", day: "numeric" }).format(ts);
 }
+
+/** A dedicated scheduled session does not require an existing eligible chat. */
+export const canAddSchedule = (dedicatedSupported: boolean, eligibleCount: number): boolean =>
+	dedicatedSupported || eligibleCount > 0;

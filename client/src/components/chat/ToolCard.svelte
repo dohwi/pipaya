@@ -13,7 +13,7 @@
 	import { baseName, formatFileLine, splitFilePath } from "../../lib/files";
 	import { highlightCode, highlightLines, languageFromPath, onHighlightReady } from "../../lib/code-highlight";
 	import { computeLineDiff, lineCount } from "../../lib/line-diff";
-	import { acpToolLocations, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, tryPrettyJson } from "../../lib/tool-view";
+	import { acpToolLocations, formatAcpArgs, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, toolEdits, tryPrettyJson } from "../../lib/tool-view";
 	import { peerTargetsOf, scheduleIdOf, skillOf, splitCd, toolArgStr as str, toolIcon, toolLabel, toolSummary } from "../../lib/tools";
 	import type { ToolRun } from "../../lib/types";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -83,15 +83,7 @@
 		return str(args.command ?? "");
 	});
 
-	const editItems = $derived.by(() => {
-		if (name !== "edit") return [];
-		if (Array.isArray(args.edits)) {
-			return args.edits
-				.filter((e): e is Record<string, unknown> => !!e && typeof e === "object")
-				.map((e) => ({ oldText: str(e.oldText), newText: str(e.newText) }));
-		}
-		return [{ oldText: str(args.oldText), newText: str(args.newText) }];
-	});
+	const editItems = $derived(name === "edit" ? toolEdits(args) : []);
 
 	const paneServer = $derived(pane.server ?? app.serverId);
 	/** Only sessions on the currently open server can open local file/skill/schedule/goal/subagent dialogs. */
@@ -151,10 +143,10 @@
 	const editHls = $derived.by(() => {
 		void hlTick;
 		if (!open || name !== "edit") return [];
-		return editItems.map((item) => ({
-			oldHl: highlightLines(item.oldText, fileLang),
-			newHl: highlightLines(item.newText, fileLang),
-		}));
+		return editItems.map((item) => {
+			const lang = item.path ? languageFromPath(item.path) : fileLang;
+			return { oldHl: highlightLines(item.oldText, lang), newHl: highlightLines(item.newText, lang) };
+		});
 	});
 
 	const writeText = $derived(name === "write" ? clip(body ?? "", 6000) : "");
@@ -223,7 +215,8 @@
 	const delegateView = $derived(name === "delegate" && !asked && !custom);
 
 	const genericView = $derived(!asked && !custom && name !== "edit" && name !== "write" && name !== "read" && name !== "bash" && !grepView && !lsView && !delegateView);
-	const kvRows = $derived(open && genericView ? formatKvArgs(args, name === "acp_tool" ? ["title"] : []) : []);
+	const acpArgs = $derived(open && genericView && name === "acp_tool" ? formatAcpArgs(args) : null);
+	const kvRows = $derived(open && genericView ? acpArgs?.rows ?? formatKvArgs(args) : []);
 	const genericPrettyJson = $derived(open && genericView && run.output ? tryPrettyJson(run.output) : null);
 	const genericJsonHl = $derived.by(() => {
 		void hlTick;
@@ -361,7 +354,9 @@
 					{@render fileHeader(editTotals.added, editTotals.removed, "")}
 					<div class="codescroll mono">
 						{#each editDiffs as entry, ei (ei)}
-							{#if ei > 0}
+							{#if entry.item.path}
+								<div class="codebar"><span class="codebar-title mono"><Icon name="file" /><span class="jlabel" title={entry.item.path}>{entry.item.path}</span></span></div>
+							{:else if ei > 0}
 								<div class="diff-skip">⋯</div>
 							{/if}
 							{#each entry.diff.rows as r, i (`${ei}-${i}`)}
@@ -551,7 +546,7 @@
 				<!-- while it waits, the reply block under the card asks the question itself; show it here only once answered -->
 				{#if !awaiting}<div class="q">{run.question?.question ?? str(args.question)}</div>{/if}
 				{#if answer}<div class="a"><span class="label">{t("답변")}</span> {answer}</div>{/if}
-			{:else if genericView && (kvRows.length || run.output)}
+			{:else if genericView && (kvRows.length || acpArgs?.omitted || run.output)}
 				<div class="codeframe">
 					{#if peerResolved}
 						<div class="codebar">
@@ -603,6 +598,7 @@
 							{/each}
 						</div>
 					{/if}
+					{#if acpArgs?.omitted}<div class="codefoot">{t("일부 인자 생략됨")}</div>{/if}
 					{#if run.output}
 						{#if genericPrettyJson}
 							<pre class="mono frame-out">{#if genericJsonHl != null}{@html genericJsonHl}{:else}{clip(genericPrettyJson, 12000)}{/if}</pre>

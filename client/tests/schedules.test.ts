@@ -12,6 +12,7 @@ import {
 	MAX_EVERY_MS,
 	MIN_EVERY_MS,
 	cadence,
+	canAddSchedule,
 	composerSchedules,
 	everyMs,
 	everyProblem,
@@ -359,4 +360,11 @@ describe("dedicated scheduled sessions", () => {
 		expect(rowMenuEntries({ kind: "terminal", x: { id: "t1", title: "sh" } }, act).some((e) => e.label === "예약 목록으로 이동")).toBe(false);
 		expect(rowMenuEntries({ kind: "group", g: { id: "g1", name: "G" } }, act).some((e) => e.label === "예약 목록으로 이동")).toBe(false);
 	});
+});
+
+
+test("no eligible sessions still allow scheduling when a dedicated session can be created", () => {
+	expect(canAddSchedule(false, 0)).toBe(false);
+	expect(canAddSchedule(false, 1)).toBe(true);
+	expect(canAddSchedule(true, 0)).toBe(true);
 });

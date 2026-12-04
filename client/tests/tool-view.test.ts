@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { toolSummary } from "../src/lib/tools";
-import { acpToolLocations, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, tryPrettyJson } from "../src/lib/tool-view";
+import { acpToolLocations, formatAcpArgs, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, toolEdits, tryPrettyJson } from "../src/lib/tool-view";
 
 describe("parseGrepOutput", () => {
 	test("handles empty, No matches and (no matches)", () => {
@@ -157,11 +157,30 @@ test("ACP fallback cards show their title and compact raw arguments, with option
 	const args = { title: "Inspect symbols\nSecond line", query: "some symbol", offset: 0, exact: false };
 	expect(toolSummary("acp_tool", args)).toBe("Inspect symbols");
 	expect(toolSummary("acp_tool", { title: null })).toBe("");
-	expect(formatKvArgs(args, ["title"]).map(({ key, value }) => [key, value])).toEqual([
+	expect(formatAcpArgs(args).rows.map(({ key, value }) => [key, value])).toEqual([
 		["query", "some symbol"], ["offset", "0"], ["exact", "false"],
 	]);
 	expect(acpToolLocations(undefined)).toEqual([]);
 	expect(acpToolLocations({ acp: { locations: [{ path: "a.ts", line: 7 }, { path: "b.ts" }, { path: "c.ts", line: 0 }, null, { path: 1 }] } })).toEqual([
 		{ path: "a.ts", line: 7 }, { path: "b.ts" }, { path: "c.ts" },
 	]);
+});
+
+
+test("ACP raw argument previews bound oversized and deeply nested data", () => {
+	const args = { title: "Ignored", huge: "x".repeat(40_000), nested: { a: { b: { c: { d: "hidden" } } } }, many: Array(1000).fill(7), ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`field${i}`, i])) };
+	const { rows, omitted } = formatAcpArgs(args);
+	expect(omitted).toBe(true);
+	expect(rows).toHaveLength(12);
+	expect(rows[0]?.value).toHaveLength(800);
+	expect(rows[1]?.value).not.toContain("hidden");
+	expect(rows[2]?.value).toBe("[7, 7, 7, 7, 7, 7, …]");
+	expect(formatAcpArgs({ title: "Only title" })).toEqual({ rows: [], omitted: false });
+});
+
+test("edit diff entries carry their own paths when supplied and tolerate older calls", () => {
+	expect(toolEdits({ edits: [{ path: "a.py", oldText: "x", newText: "y" }, { path: "b.ts", newText: "z" }, { path: false, oldText: "a" }, null] })).toEqual([
+		{ path: "a.py", oldText: "x", newText: "y" }, { path: "b.ts", oldText: "", newText: "z" }, { oldText: "a", newText: "" },
+	]);
+	expect(toolEdits({ path: "legacy", oldText: "a", newText: "b" })).toEqual([{ oldText: "a", newText: "b" }]);
 });

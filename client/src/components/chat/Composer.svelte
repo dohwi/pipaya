@@ -687,13 +687,14 @@
 		const raw = text;
 		const parsed = parseSlash(raw);
 		if (parsed) return void runSlash(parsed.cmd, parsed.arg), null;
-		const cliCommand = acp && isCliCommandMessage(acp.commands, raw);
-		const filtered = cliCommand ? { text: raw.trimStart() } : await extensions.filterComposer(raw);
+		const cliCommand = !!acp && isCliCommandMessage(acp.commands, raw);
+		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
 		const replyCopy = reply && !cliCommand ? { ...reply } : null;
 		return {
 			key: pane.id,
 			sentText: raw,
+			verbatim: cliCommand,
 			body: (replyCopy ? makeQuote(replyCopy.text, replyCopy.who) : "") + filtered.text,
 			reply: replyCopy,
 			replyBody: replyCopy ? filtered.text : undefined,
@@ -725,7 +726,7 @@
 			if (!out) return;
 			const reqId = requestIdFor(out);
 			let recalled = false;
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; })) {
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim)) {
 				retryKey = null;
 				clearSent(out.key, out.sentText);
 			} else if (recalled) {
@@ -750,8 +751,8 @@
 			let recalled = false;
 			const onRecalled = () => { recalled = true; };
 			const ok = await (kind === "steer"
-				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled)
-				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled));
+				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim)
+				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim));
 			if (ok) {
 				retryKey = null;
 				clearSent(out.key, out.sentText);

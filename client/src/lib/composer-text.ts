@@ -361,3 +361,6 @@ export function extractSkillNames(text: string, knownNames?: readonly string[]):
 	}
 	return out;
 }
+
+/** Advertised CLI commands bypass normal prompt trimming. */
+export const promptInputText = (text: string, verbatim = false): string => verbatim ? text : text.trim();

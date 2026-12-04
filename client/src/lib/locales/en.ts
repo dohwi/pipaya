@@ -2443,6 +2443,8 @@ export const en: Record<string, string> = {
 	"진행 중": "Active",
 	"대기 중": "Pending",
 	"CLI 모드": "CLI mode",
+	"CLI 모드는 관리자만 바꿀 수 있습니다": "Only an administrator can change the CLI mode",
+	"일부 인자 생략됨": "Some arguments omitted",
 	"CLI 명령": "CLI commands",
 	"CLI 작업 계획": "CLI plan",
 	"도구가 참조한 파일": "Files referenced by the tool",
