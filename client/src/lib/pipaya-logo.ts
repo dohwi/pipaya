@@ -21,7 +21,7 @@ import { WORDMARK_PATH, WORDMARK_W } from "./wordmark-path";
 import { BRAND_ASSETS } from "./release-channel";
 
 // Geometry from logo/build_mark.py: the flat silhouette of the felt artwork (logo/felt), so the one-colour mark
-// (model icon, watermark, status glyph) has the same shape as the colour one.
+// (model icon, watermark, status glyph) has the same shape as the colour one: one filled silhouette, no gaps.
 const TRUNK = "M52 62H76L86 108H42Z";
 const LEAF = "M0 0C-15.3 -10.4 -15.3 -28.8 0 -47.7C15.3 -28.8 15.3 -10.4 0 0Z";
 const LEAF_K = 1;
@@ -29,7 +29,6 @@ const LEAF_K = 1;
 const FRONDS = [[-103, 0.93], [-54, 1.0], [0, 1.0], [54, 1.0], [103, 0.93]] as const;
 const FRUITS = [[55.5, 68.5], [72.5, 68.5]] as const;
 const R = 10.2;
-const KNOCK = 13.4;
 export const MARK_VIEWBOX = "14.15 11.3 99.7 99.7";
 
 /**
@@ -69,12 +68,10 @@ export function markMarkup({ size, tone, dark }: MarkOptions): string {
 	const c = BRAND[dark ? "dark" : "light"];
 	const one = tone === "current" ? "currentColor" : tone === "solid" ? c.ink : c.watermark;
 	const fronds = FRONDS.map(([a, k]) => `<path d="${LEAF}" transform="translate(64 62) rotate(${a}) scale(${LEAF_K} ${Math.round(LEAF_K * k * 1000) / 1000})"/>`).join("");
-	const holes = FRUITS.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${KNOCK}" fill="#000"/>`).join("");
 	const fruits = FRUITS.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${R}" fill="${one}"/>`).join("");
 	return `<style>${hostRule("block", size, size, tone === "current" ? "color:inherit!important;" : "")}</style>` +
 		`<svg viewBox="${MARK_VIEWBOX}" role="img" aria-label="pipaya">` +
-		`<defs><mask id="k" maskUnits="userSpaceOnUse" x="-64" y="-64" width="256" height="256"><rect x="-64" y="-64" width="256" height="256" fill="#fff"/>${holes}</mask></defs>` +
-		`<g mask="url(#k)"><path d="${TRUNK}" fill="${one}"/><g fill="${one}"><ellipse cx="64" cy="58" rx="6.5" ry="8.5"/>${fronds}</g></g>${fruits}</svg>`;
+		`<g fill="${one}"><path d="${TRUNK}"/><ellipse cx="64" cy="58" rx="6.5" ry="8.5"/>${fronds}</g>${fruits}</svg>`;
 }
 
 export interface WordmarkOptions { size: number; dark: boolean }

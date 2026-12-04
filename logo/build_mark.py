@@ -25,7 +25,6 @@ LEAF_K = 1  # 잎 공통 배율
 FRONDS = [(-103, .93), (-54, 1.0), (0, 1.0), (54, 1.0), (103, .93)]  # (각도, 길이 비)
 BUD = (64, 58, 6.5, 8.5)  # 잎 사이 빈틈을 메우는 순 (cx, cy, rx, ry)
 FRUITS = [(55.5, 68.5, 10.2), (72.5, 68.5, 10.2)]
-GAP = 3.2  # 열매 둘레 노크아웃 (단색에서 열매와 잎을 가른다)
 MARK_TRUNK = (62, 12, 108, 22)  # (위 y, 위 반폭, 아래 y, 아래 반폭)
 TILE_TRUNK = (62, 12, 150, 31.1)  # 타일 밖까지 이어지는 줄기 (같은 기울기)
 
@@ -88,19 +87,15 @@ def trunk_d(t):
 
 
 def body(mid, trunk, leaf, fruit, t=MARK_TRUNK):
-    """컬러(잎·열매 색이 다름)는 펠트처럼 링 없이, 단색은 열매 둘레를 GAP만큼 비워 잎과 가른다."""
+    """펠트 원본처럼 빈 틈 없는 실루엣 (단색이면 한 덩어리로 칠해진다)."""
     cx, cy = CROWN
-    gap = GAP if leaf == fruit else 0
-    knock = "".join(f'<circle cx="{num(x)}" cy="{num(y)}" r="{num(r + gap)}" fill="#000"/>' for x, y, r in FRUITS) if gap else ""
     leaves = "".join(
         f'<path d="{leaf_d()}" transform="translate({num(cx)} {num(cy)}) rotate({a}) scale({num(LEAF_K)} {num(LEAF_K * k)})"/>'
         for a, k in FRONDS)
     bx, by, rx, ry = BUD
     fr = "".join(f'<circle cx="{num(x)}" cy="{num(y)}" r="{num(r)}" fill="{fruit}"/>' for x, y, r in FRUITS)
-    return (f'<defs><mask id="{mid}" maskUnits="userSpaceOnUse" x="-64" y="-64" width="256" height="256">'
-            f'<rect x="-64" y="-64" width="256" height="256" fill="#fff"/>{knock}</mask></defs>'
-            f'<g mask="url(#{mid})"><path d="{trunk_d(t)}" fill="{trunk}"/>'
-            f'<g fill="{leaf}"><ellipse cx="{num(bx)}" cy="{num(by)}" rx="{num(rx)}" ry="{num(ry)}"/>{leaves}</g></g>{fr}')
+    return (f'<path d="{trunk_d(t)}" fill="{trunk}"/>'
+            f'<g fill="{leaf}"><ellipse cx="{num(bx)}" cy="{num(by)}" rx="{num(rx)}" ry="{num(ry)}"/>{leaves}</g>{fr}')
 
 
 def mark(pal=None, size=104, fixed=None):
