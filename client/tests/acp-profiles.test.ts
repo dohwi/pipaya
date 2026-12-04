@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { nextProfile, planLabel, profileInput, withModelShown } from "../src/lib/acp-profiles";
+import { cleanProfileId, nextProfile, planLabel, profileIdProblem, profileInput, renamedModelId, withModelShown } from "../src/lib/acp-profiles";
 import type { AcpProfile } from "../src/lib/types";
 
 describe("new agent CLI account", () => {
@@ -35,5 +35,23 @@ describe("plan label", () => {
 		expect(planLabel("")).toBeNull();
 		expect(planLabel(undefined)).toBeNull();
 		expect(planLabel("___")).toBeNull();
+	});
+});
+
+describe("profile id edits", () => {
+	test("a typed id is cleaned, then checked against the server's rule and the other ids", () => {
+		expect(cleanProfileId("  Work Gemini_2 ")).toBe("work-gemini-2");
+		expect(profileIdProblem("", "agy-1", [])).toBe("empty");
+		for (const bad of ["-x", "a/b", "a.b", "a".repeat(32), "한글"]) expect(profileIdProblem(bad, "agy-1", [])).toBe("format");
+		expect(profileIdProblem("a".repeat(31), "agy-1", [])).toBeNull();
+		expect(profileIdProblem("codex-1", "agy-1", ["agy-1", "codex-1"])).toBe("taken");
+		expect(profileIdProblem("agy-1", "agy-1", ["agy-1"])).toBeNull();
+		expect(profileIdProblem("0", "agy-1", ["agy-1"])).toBeNull();
+	});
+	test("only the renamed profile's model ids change", () => {
+		expect(renamedModelId("agy-1", "agy-1", "work")).toBe("work");
+		expect(renamedModelId("agy-1/vendor/neon", "agy-1", "work")).toBe("work/vendor/neon");
+		expect(renamedModelId("agy-10", "agy-1", "work")).toBe("agy-10");
+		expect(renamedModelId("agy-1x/y", "agy-1", "work")).toBe("agy-1x/y");
 	});
 });
