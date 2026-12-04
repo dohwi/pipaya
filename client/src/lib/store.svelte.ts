@@ -2685,14 +2685,17 @@ class AppStore {
       // Don't wait on CLI status for a normal API choice. If the selection or fallback can be a CLI, resolve once
       // the connection's initial profile lookup completes, without losing the original server or working folder.
       const apiChoices = link.launchChoices.filter((x) => !x.cli);
-      const knownApi = apiChoices.some((x) => x.ref.provider === preferred?.provider && x.ref.model === preferred?.model);
+      const knownApi = apiChoices.some((x) => x.ref.provider === preferred?.provider);
       if (link.loadingLaunchProfiles && !knownApi && (isAcpProvider(preferred?.provider) || isAcpProvider(link.serverDefault?.provider) || !apiChoices.length)) {
         await link.waitForLaunchProfiles();
         if (this.link !== link) return;
       }
     }
-    const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, choice);
-    if (!d?.model) return this.newChat();
+    const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, choice, link.endpointDefaults);
+    if (!d?.model) {
+      if (choice) { this.toast(t("이 연결은 더 이상 사용할 수 없습니다."), "error"); return; }
+      return this.newChat();
+    }
     try {
       const s = await link.api.createSession({
         cwd: cwd && cwd !== "." ? cwd : undefined,

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import EndpointDefaultField from "./EndpointDefaultField.svelte";
 	import Button from "../ui/Button.svelte";
 	import { localeTag, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
@@ -73,6 +74,7 @@
 						<Badge variant="outline" size="sm" mono>API KEY</Badge>
 						{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
 					</div>
+					<EndpointDefaultField {serverId} endpoint={{provider:p.id}} />
 				</div>
 				<Button size="sm" class="act" disabled={busy} onclick={() => logout(p)}>{t("연결 해제")}</Button>
 			</li>

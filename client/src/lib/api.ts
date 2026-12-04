@@ -6,7 +6,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	CheckpointTurnSummary,
 	Question,
 	ActivityInfo,
-	ConfigurationInfo,
+	ConfigurationInfo, EndpointDefault,
 	ToolsInfo,
 	SkillCreateResult,
 	SkillSource,
@@ -756,6 +756,8 @@ export class Api {
 		this.req<CustomProvider>("POST", `/configuration/providers/${encodeURIComponent(id)}/refresh`, undefined, undefined, 60_000);
 	deleteCustomProvider = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/configuration/providers/${encodeURIComponent(id)}`);
+	setEndpointDefault = (ref: {provider: string; profile?: string}, model: string | null) =>
+		this.req<{endpointDefaults: EndpointDefault[]}>("PUT", "/configuration/endpoint-default", {...ref, model});
 	setDefaultModel = (sel: DefaultModelSelection | null) =>
 		this.req<Pick<ConfigurationInfo, "defaults" | "effectiveDefaults">>("PUT", "/configuration/defaults", sel);
 	setDisabledTools = (disabled: string[]) => this.req<ToolsInfo>("PUT", "/configuration/tools", { disabled });

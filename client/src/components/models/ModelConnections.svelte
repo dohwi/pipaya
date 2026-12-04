@@ -244,6 +244,7 @@
 					{#each cfg.providers as p (p.id)}
 						<div class="provwrap" animate:reflow in:rowIn out:rowOut>
 							<ProviderCard
+								{serverId}
 								{p}
 								{busy}
 								keying={keyFor === p.id}

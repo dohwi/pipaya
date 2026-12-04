@@ -728,7 +728,9 @@ export interface DirListing {
 	truncated: boolean;
 }
 
+export interface EndpointDefault { provider: string; profile?: string; model: string }
 export interface ConfigurationInfo {
+	endpointDefaults?: EndpointDefault[];
 	providers: CustomProvider[];
 	workdir?: WorkdirInfo;
 	/** Saved on the server; null = none */

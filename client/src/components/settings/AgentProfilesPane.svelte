@@ -1,4 +1,5 @@
 <script lang="ts">
+	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -247,6 +248,9 @@
 							{#if p.accountAlias && !request?.pending && l?.status !== "running"}
 								<p class="meta">{t("표시용 별칭 (인증 주체 아님)")}: <span class="mono">{p.accountAlias}</span></p>
 							{/if}
+							{#if p.accountAlias && !request?.pending && l?.status !== "running" && p.publicLabel !== p.accountAlias.slice(p.agent.length + 1)}
+								<div class="row"><Button size="sm" variant="ghost" disabled={busy} onclick={() => edit(p, { label: p.accountAlias!.slice(p.agent.length + 1), autoLabel: false })}>{t("새 대화 메뉴에 {name} 표시", { name: p.accountAlias.slice(p.agent.length + 1) })}</Button></div>
+							{/if}
 							{#if p.sameAccountAs.length}
 								<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
 							{/if}
@@ -295,6 +299,7 @@
 								<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
 								{#if p.setup.loggedIn === true || p.models.list.length}
 									<div class="models">
+										<EndpointDefaultField {serverId} endpoint={{provider:p.provider, profile:p.id}} />
 										<div class="mhead">
 											<span class="mlabel">{t("모델")}{#if p.models.list.length}<span class="count">{p.models.list.length}</span>{/if}</span>
 											{#if p.models.loading}

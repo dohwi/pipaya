@@ -16,13 +16,18 @@ const models = [model(api.provider, api.model), model(cli.provider, cli.model, {
 const providers = [{ id: "studio", name: "Studio API" }];
 const profiles = [account("agy-1", "Personal profile")];
 const choices = launchChoices(models, providers, profiles);
+const apiEndpoint = launchConnection(api), cliEndpoint = launchConnection(cli);
 const serverDefault = { ...api, thinkingLevel: "off" as const, serviceTier: null };
 
 describe("launch choices", () => {
 	test("groups by endpoint even with interleaved models; names each CLI profile once", () => {
 		expect(choices.map((c) => [c.group.label, c.label])).toEqual([
-			["Studio API", api.model], ["Studio API", "other"], ["Antigravity", "Personal profile"],
+			["Studio API", "Studio API"], ["Antigravity", "Personal profile"],
 		]);
+	});
+	test("providers with the same saved name still open their own endpoint", () => {
+		const two = launchChoices([...models,model("second","other")],[...providers,{id:"second",name:"Studio API"}],profiles).filter(c=>!c.cli);
+		expect(two.map(c=>[c.ref.provider,c.label])).toEqual([["studio","studio · Studio API"],["second","second · Studio API"]]);
 	});
 	test("omits unavailable, image, unconfigured and stale CLI models; allows unknown status", () => {
 		const bad = [model("studio", "image", { imageGeneration: true }), model("studio", "down", { available: false }), model("none", "key", { configured: false })];
@@ -44,7 +49,7 @@ describe("launch choices", () => {
 		const pairedProfiles = [account("agy-1", "Personal profile"), account("agy-2", "Personal profile")];
 		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles);
 		const picks: string[] = [];
-		const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.model) } });
+		const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.profile ?? ref.provider) } });
 		const accounts = entries.filter((item) => item.group?.id === cli.provider);
 		expect(accounts.map((item) => item.label)).toEqual(["agy-1 · Personal profile", "agy-2 · Personal profile"]);
 		expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
@@ -64,16 +69,16 @@ describe("launch choices", () => {
 describe("launch defaults", () => {
 	test("server, recent, pinned and explicit choices share one resolver", () => {
 		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, choices, models, serverDefault)).toEqual(serverDefault);
-		expect(resolveLaunch({ default: "recent", recent: cli }, choices, models, serverDefault)).toMatchObject(cli);
-		expect(resolveLaunch({ default: cli }, choices, models, serverDefault)).toMatchObject(cli);
-		expect(resolveLaunch({ default: cli }, choices, models, serverDefault, api)).toEqual(serverDefault);
+		expect(resolveLaunch({ default: "recent", recent: cliEndpoint }, choices, models, serverDefault)).toMatchObject(cli);
+		expect(resolveLaunch({ default: cliEndpoint }, choices, models, serverDefault)).toMatchObject(cli);
+		expect(resolveLaunch({ default: cliEndpoint }, choices, models, serverDefault, apiEndpoint)).toEqual(serverDefault);
 	});
 
 	test("empty or stale preferences fall back without changing the pin; no choice returns null", () => {
 		const missing = launchChoices(models, providers, []);
-		const pinned = { default: cli };
+		const pinned = { default: cliEndpoint };
 		expect(resolveLaunch(pinned, missing, models, serverDefault)).toEqual(serverDefault);
-		expect(pinned.default).toBe(cli);
+		expect(pinned.default).toBe(cliEndpoint);
 		expect(resolveLaunch({ default: "recent" }, missing, models, serverDefault)).toEqual(serverDefault);
 		expect(resolveLaunch(pinned, [], models, serverDefault)).toBeNull();
 		expect(resolveLaunch(pinned, missing, models, { provider: "gone", model: "gone" })).toMatchObject(api);
@@ -82,13 +87,28 @@ describe("launch defaults", () => {
 	test("keeps usable server CLI variant, but recent is profile-scoped and preserves API slashes", () => {
 		const variant = { ...cli, model: "agy-1/fast" };
 		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, choices, models, variant)).toMatchObject(variant);
-		expect(launchConnection(variant)).toEqual(cli);
-		expect(launchConnection(api)).toEqual(api);
-		expect(launchKey({ provider: "a/b", model: "c" })).not.toBe(launchKey({ provider: "a", model: "b/c" }));
+		expect(launchConnection(variant)).toEqual(cliEndpoint);
+		expect(launchConnection(api)).toEqual(apiEndpoint);
+		expect(launchKey({ provider: "a/b", profile: "c" })).not.toBe(launchKey({ provider: "a", profile: "b/c" }));
 	});
 
+	test("uses a per-endpoint default for explicit and pinned launches without changing the server default", () => {
+		const defaults = [{...apiEndpoint, model:"other"}, {...cliEndpoint, model:"agy-1/fast"}];
+		const resolve = (prefs = DEFAULT_LAUNCH_PREFS, explicit?: typeof apiEndpoint) => resolveLaunch(prefs, choices, models, serverDefault, explicit, defaults);
+		expect(resolve()).toEqual(serverDefault);
+		expect(resolve(DEFAULT_LAUNCH_PREFS, apiEndpoint)?.model).toBe("other");
+		expect(resolve({default:cliEndpoint})?.model).toBe("agy-1/fast");
+		expect(resolve({default:"recent", recent:cliEndpoint})?.model).toBe("agy-1/fast");
+	});
+	test("invalid or removed endpoint models never dispatch to a sibling CLI account", () => {
+		const other = {provider:cli.provider, profile:"agy-2"};
+		const ms = [...models, model(cli.provider, other.profile), model(cli.provider,"agy-2/fast"), model(cli.provider,"agy-1/gone",{available:false})];
+		const endpoints = launchChoices(ms,providers,[...profiles,account(other.profile,"Other")]);
+		for (const invalid of ["agy-2/fast","agy-1/gone","missing"]) expect(resolveLaunch(DEFAULT_LAUNCH_PREFS,endpoints,ms,serverDefault,cliEndpoint,[{...cliEndpoint,model:invalid}])?.model).toBe(cli.model);
+		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS,choices,models,serverDefault,other)).toBeNull();
+	});
 	test("reads only stable ids and tolerates invalid stored values", () => {
 		for (const value of [null, false, "", 0, [], { default: { ...cli, model: "" }, recent: false }]) expect(readLaunchPrefs(value)).toEqual(DEFAULT_LAUNCH_PREFS);
-		expect(readLaunchPrefs({ default: { ...cli, label: "not stored" }, recent: api })).toEqual({ default: cli, recent: api });
+		expect(readLaunchPrefs({ default: { ...cli, label: "not stored" }, recent: api })).toEqual({ default: cliEndpoint, recent: apiEndpoint });
 	});
 });
