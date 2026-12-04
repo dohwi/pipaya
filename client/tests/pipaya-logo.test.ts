@@ -35,7 +35,13 @@ describe("the pipaya logo is closed to themes", () => {
 		}
 		expect(markMarkup({ size: 26, tone: "solid", dark: false })).toContain(`fill="${BRAND.light.ink}"`);
 		expect(wordmarkMarkup({ size: 16, dark: true })).toContain(`fill="${BRAND.dark.ink}"`);
-		expect(markMarkup({ size: 72, tone: "watermark", dark: false })).toContain(`fill="${BRAND.light.watermark}"`);
+		expect(markMarkup({ size: 72, tone: "watermark", dark: false })).toContain(`background:${BRAND.light.watermark};`);
+	});
+	test("the watermark is the colour artwork's own silhouette, so the colour mark fading in over it lines up", () => {
+		const w = markMarkup({ size: 72, tone: "watermark", dark: true });
+		expect(w).toContain(`mask:url("${BRAND_ASSETS}/mark.png") center/contain no-repeat`);
+		expect(w).toContain(`background:${BRAND.dark.watermark};`);
+		expect(w).not.toContain("<svg");
 	});
 	test("the icon form takes the colour of where it sits, like any icon", () => {
 		const icon = markMarkup({ size: 18, tone: "current", dark: true });
