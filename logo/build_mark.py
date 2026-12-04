@@ -16,15 +16,18 @@ from pathlib import Path
 
 SVG = Path(__file__).resolve().parent / "svg"
 
+# 기하는 출시용 펠트 원본(logo/felt/stable-mark.png)의 잎·열매·줄기 실루엣에 맞춘 값이다.
 CROWN = (64, 62)  # 잎이 뻗어 나가는 점
-LEAF_W = 13  # 잎 곡선 제어점 폭 (잎 최대 반폭 ≈ 0.75 * LEAF_W)
-LEAF_K = 1.1  # 잎 공통 배율
-FRONDS = [(-100, .9), (-50, 1.0), (0, .94), (50, 1.0), (100, .9)]  # (각도, 길이 비)
+LEAF_W = 15.3  # 잎 곡선 제어점 폭
+LEAF_C = (10.4, 28.8)  # 두 제어점의 높이 (밑동 쪽이 통통한 잎)
+LEAF_L = 47.7  # 가운데 잎 길이
+LEAF_K = 1  # 잎 공통 배율
+FRONDS = [(-103, .93), (-54, 1.0), (0, 1.0), (54, 1.0), (103, .93)]  # (각도, 길이 비)
 BUD = (64, 58, 6.5, 8.5)  # 잎 사이 빈틈을 메우는 순 (cx, cy, rx, ry)
-FRUITS = [(55.5, 68, 10.5), (72.5, 68, 10.5)]
-GAP = 3.2  # 열매 둘레 노크아웃
-MARK_TRUNK = (62, 13, 106, 22)  # (위 y, 위 반폭, 아래 y, 아래 반폭)
-TILE_TRUNK = (62, 13, 150, 28)  # 타일 밖까지 이어지는 줄기 (같은 기울기)
+FRUITS = [(55.5, 68.5, 10.2), (72.5, 68.5, 10.2)]
+GAP = 3.2  # 열매 둘레 노크아웃 (단색에서 열매와 잎을 가른다)
+MARK_TRUNK = (62, 12, 108, 22)  # (위 y, 위 반폭, 아래 y, 아래 반폭)
+TILE_TRUNK = (62, 12, 150, 31.1)  # 타일 밖까지 이어지는 줄기 (같은 기울기)
 
 DARK = dict(trunk="#7a5b44", leaf="#4a9443", fruit="#f08a24")
 LIGHT = dict(trunk="#5a4130", leaf="#2f6d2d", fruit="#f08a24")
@@ -40,8 +43,8 @@ def num(v):
 
 
 def leaf_d():
-    w = LEAF_W
-    return f"M0 0C{-w} -12 {-w} -30 0 -46C{w} -30 {w} -12 0 0Z"
+    w, (a, b), h = LEAF_W, LEAF_C, LEAF_L
+    return f"M0 0C{-w} {-a} {-w} {-b} 0 {-h}C{w} {-b} {w} {-a} 0 0Z"
 
 
 def _leaf_pts(n=64):
@@ -51,7 +54,7 @@ def _leaf_pts(n=64):
 
     pts = []
     for s in (-1, 1):
-        xs, ys = (0, -s * LEAF_W, -s * LEAF_W, 0), (0, -12, -30, -46)
+        xs, ys = (0, -s * LEAF_W, -s * LEAF_W, 0), (0, -LEAF_C[0], -LEAF_C[1], -LEAF_L)
         pts += [(bez(i / n, xs), bez(i / n, ys)) for i in range(n + 1)]
     return pts
 
@@ -85,8 +88,10 @@ def trunk_d(t):
 
 
 def body(mid, trunk, leaf, fruit, t=MARK_TRUNK):
+    """컬러(잎·열매 색이 다름)는 펠트처럼 링 없이, 단색은 열매 둘레를 GAP만큼 비워 잎과 가른다."""
     cx, cy = CROWN
-    knock = "".join(f'<circle cx="{num(x)}" cy="{num(y)}" r="{num(r + GAP)}" fill="#000"/>' for x, y, r in FRUITS)
+    gap = GAP if leaf == fruit else 0
+    knock = "".join(f'<circle cx="{num(x)}" cy="{num(y)}" r="{num(r + gap)}" fill="#000"/>' for x, y, r in FRUITS) if gap else ""
     leaves = "".join(
         f'<path d="{leaf_d()}" transform="translate({num(cx)} {num(cy)}) rotate({a}) scale({num(LEAF_K)} {num(LEAF_K * k)})"/>'
         for a, k in FRONDS)

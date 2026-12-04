@@ -20,15 +20,17 @@
 import { WORDMARK_PATH, WORDMARK_W } from "./wordmark-path";
 import { BRAND_ASSETS } from "./release-channel";
 
-const TRUNK = "M51 62H77L86 106H42Z";
-const LEAF = "M0 0C-13 -12 -13 -30 0 -46C13 -30 13 -12 0 0Z";
-const LEAF_K = 1.1;
-/** [angle, length] of the five fronds; geometry from logo/build_mark.py */
-const FRONDS = [[-100, 0.9], [-50, 1.0], [0, 0.94], [50, 1.0], [100, 0.9]] as const;
-const FRUITS = [[55.5, 68], [72.5, 68]] as const;
-const R = 10.5;
-const KNOCK = 13.7;
-export const MARK_VIEWBOX = "15.22 11.44 97.56 97.56";
+// Geometry from logo/build_mark.py: the flat silhouette of the felt artwork (logo/felt), so the one-colour mark
+// (model icon, watermark, status glyph) has the same shape as the colour one.
+const TRUNK = "M52 62H76L86 108H42Z";
+const LEAF = "M0 0C-15.3 -10.4 -15.3 -28.8 0 -47.7C15.3 -28.8 15.3 -10.4 0 0Z";
+const LEAF_K = 1;
+/** [angle, length] of the five fronds */
+const FRONDS = [[-103, 0.93], [-54, 1.0], [0, 1.0], [54, 1.0], [103, 0.93]] as const;
+const FRUITS = [[55.5, 68.5], [72.5, 68.5]] as const;
+const R = 10.2;
+const KNOCK = 13.4;
+export const MARK_VIEWBOX = "14.15 11.3 99.7 99.7";
 
 /**
  * The brand's colours for a dark and for a light backdrop. Mark: logo/build_mark.py (DARK, LIGHT). Ink: the app's text
