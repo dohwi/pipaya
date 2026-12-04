@@ -13,7 +13,6 @@ export const DEFAULT_LAUNCH_PREFS: LaunchPrefs = { default: "server" };
 export type LaunchProfile = Pick<AcpProfile, "id" | "agentName" | "provider" | "enabled"> & {
 	// Optional wire fields for canary servers; never fall back to the private profile label.
 	publicLabel?: string;
-	accountAlias?: string;
 	setup: Pick<AcpProfile["setup"], "installed" | "loggedIn">;
 };
 export interface LaunchChoice {
@@ -58,7 +57,7 @@ export function launchChoices(models: readonly ModelInfo[], providers: readonly 
 		const profile = cli ? accounts.get(launchKey(ref)) : undefined;
 		if (cli && (!profile?.enabled || !profile.setup.installed || profile.setup.loggedIn === false)) continue;
 		const group = { id: m.provider, label: profile?.agentName || names.get(m.provider) || m.provider };
-		const label = profile ? profile.accountAlias?.trim() || profile.publicLabel?.trim() || profile.id : m.name || m.id;
+		const label = profile ? profile.publicLabel?.trim() || profile.id : m.name || m.id;
 		const choice = { ref, label, cli, group };
 		const entries = groups.get(m.provider);
 		if (entries) entries.push(choice);
