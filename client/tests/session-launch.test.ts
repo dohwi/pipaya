@@ -8,7 +8,7 @@ const model = (provider: string, id: string, more: Partial<ModelInfo> = {}): Mod
 	contextWindow: 128_000, maxTokens: 4096, vision: false, imageGeneration: false, configured: true, available: true, ...more,
 });
 const account = (id: string, label: string, more: Partial<LaunchProfile> = {}): LaunchProfile => ({
-	id, label, provider: "acp-agy", agentName: "Antigravity", enabled: true, setup: { installed: true, loggedIn: null }, ...more,
+	id, publicLabel: label, provider: "acp-agy", agentName: "Antigravity", enabled: true, setup: { installed: true, loggedIn: null }, ...more,
 });
 const api = { provider: "studio", model: "studio/default" };
 const cli = { provider: "acp-agy", model: "agy-1" };
@@ -31,6 +31,15 @@ describe("launch choices", () => {
 			expect(launchChoices([...bad, ...onlyCli], providers, p ? [p] : [])).toEqual([]);
 		}
 		expect(launchChoices(onlyCli, providers, [account("agy-1", " ")])[0]?.label).toBe("agy-1");
+	});
+
+	test("prefers the owner alias, then public label, then profile id; ignores private names", () => {
+		const privateLabel = { label: "owner@example.test" };
+		const named = account("agy-1", "Custom profile", { accountAlias: "agy-personal" });
+		expect(launchChoices(models, providers, [named]).at(-1)?.label).toBe("agy-personal");
+		expect(launchChoices(models, providers, [{ ...named, accountAlias: undefined }]).at(-1)?.label).toBe("Custom profile");
+		const older = { ...named, ...privateLabel, publicLabel: undefined, accountAlias: undefined };
+		expect(launchChoices(models, providers, [older]).at(-1)?.label).toBe("agy-1");
 	});
 
 	test("duplicate display names are distinct menu actions", () => {
