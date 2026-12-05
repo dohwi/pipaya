@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import type { Wire } from "./rpc.ts";
 
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
@@ -61,4 +61,129 @@ export function mapTool(id: string, u: Wire) {
 	}
 	flush();
 	return { call, details, content: content.length ? content : [{ type: "text" as const, text: "" }] };
+}
+
+const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+
+/** One user prompt of a replayed conversation and the answer that followed it, as pi messages. */
+export interface ReplayedTurn { text: string; messages: (UserMessage | AssistantMessage | ToolResultMessage)[] }
+
+/**
+ * Rebuilds the conversation an agent CLI replays on `session/load` (its `session/update`s, oldest first) as pi messages,
+ * one entry per user prompt. Tool calls become `toolCall` blocks with their results after the message that made them,
+ * as a live turn records them. Updates before the first prompt (and plan, mode or usage updates) are left out.
+ */
+export function replayTurns(updates: Wire[], meta: { provider: string; model: string }, now = Date.now()): ReplayedTurn[] {
+	const turns: ReplayedTurn[] = [];
+	let turn: ReplayedTurn | undefined;
+	let user: UserMessage | undefined;
+	let reply: AssistantMessage | undefined;
+	const calls = new Map<string, { wire: Wire; call: ToolCall }>();
+	let pending: string[] = [];
+	let at = now - updates.length;
+	const closeReply = (stop: "stop" | "toolUse") => {
+		if (!reply || !turn) return;
+		reply.stopReason = pending.length ? "toolUse" : stop;
+		turn.messages.push(reply);
+		for (const id of pending) {
+			const entry = calls.get(id)!;
+			const { content, details } = mapTool(id, entry.wire);
+			const status = str(entry.wire.status);
+			turn.messages.push({ role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: status === "failed", timestamp: at++ });
+		}
+		reply = undefined; pending = [];
+	};
+	const answer = (): AssistantMessage | undefined => {
+		if (!turn) return undefined;
+		if (user) { turn.messages.push(user); user = undefined; }
+		return reply ??= { role: "assistant" as const, api: "acp", provider: meta.provider, model: meta.model, content: [], timestamp: at++, usage: emptyUsage(), stopReason: "stop" };
+	};
+	for (const u of updates) {
+		switch (u?.sessionUpdate) {
+			case "user_message_chunk": {
+				const c = object(u.content);
+				if (!user) {
+					closeReply("stop");
+					user = { role: "user", content: [], timestamp: at++ };
+					turn = { text: "", messages: [] };
+					turns.push(turn);
+				}
+				const parts = user.content as (TextContent | ImageContent)[];
+				if (c.type === "image" && typeof c.data === "string" && c.data && typeof c.mimeType === "string") parts.push({ type: "image", data: c.data, mimeType: c.mimeType });
+				else {
+					const text = contentText(c);
+					if (!text) break;
+					const last = parts.at(-1);
+					if (last?.type === "text") last.text += text; else parts.push({ type: "text", text });
+					if (!turn!.text) turn!.text = text;
+				}
+				break;
+			}
+			case "agent_message_chunk": case "agent_thought_chunk": {
+				if (!turn) break;
+				// words after tool calls start the next message, after the calls' results
+				if (pending.length) closeReply("toolUse");
+				const m = answer()!;
+				const text = contentText(object(u.content));
+				if (!text) break;
+				const last = m.content.at(-1);
+				if (u.sessionUpdate === "agent_message_chunk") {
+					if (last?.type === "text") last.text += text; else m.content.push({ type: "text", text });
+				} else if (last?.type === "thinking") last.thinking += text; else m.content.push({ type: "thinking", thinking: text });
+				break;
+			}
+			case "tool_call": {
+				if (!turn || typeof u.toolCallId !== "string" || calls.has(u.toolCallId)) break;
+				const m = answer()!;
+				const { call } = mapTool(u.toolCallId, u);
+				calls.set(call.id, { wire: u, call });
+				m.content.push(call); pending.push(call.id);
+				break;
+			}
+			case "tool_call_update": {
+				const entry = typeof u.toolCallId === "string" ? calls.get(u.toolCallId) : undefined;
+				if (!entry) break;
+				entry.wire = { ...entry.wire, ...u };
+				Object.assign(entry.call, mapTool(u.toolCallId, entry.wire).call);
+				break;
+			}
+		}
+	}
+	if (user && turn) turn.messages.push(user);
+	closeReply("stop");
+	// a prompt the CLI shows nothing for (an empty or local command) is not a turn of the conversation
+	return turns.filter((t) => t.text.trim() || t.messages.some((m) => m.role !== "user"));
+}
+
+/** The text a person typed for a stored user message: its first text part. */
+export function promptText(message: { role: string; content?: unknown }): string {
+	if (message.role !== "user") return "";
+	if (typeof message.content === "string") return message.content;
+	const first = Array.isArray(message.content) ? message.content.find((b: Wire) => b?.type === "text") : undefined;
+	return typeof first?.text === "string" ? first.text : "";
+}
+
+const samePrompt = (replayed: string, stored: string) => {
+	const a = replayed.trim(), b = stored.trim();
+	return !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a));
+};
+
+/**
+ * The replayed turns the transcript does not hold yet: those after the replayed copy of a stored prompt. The newest
+ * stored prompt is looked for first, then older ones (the newest never reached the CLI, its send failed); each matches
+ * only where the prompt before it lines up too, so a repeated "continue" cannot match the wrong turn. When none matches, the turns
+ * after the first `unmatched` are new: 0 for a conversation the transcript never held (started in the terminal), the
+ * number of stored prompts for one the chat began (the CLI wrote its prompts differently), so the chat's own turns are
+ * never added a second time.
+ */
+export function newTurns(turns: ReplayedTurn[], storedPrompts: string[], unmatched = 0): ReplayedTurn[] {
+	const prompts = storedPrompts.filter((p) => p.trim());
+	// the oldest stored prompt has nothing before it to compare (a compaction may have dropped what was)
+	const prevAgrees = (i: number, s: number) => s === 0 || (i > 0 && samePrompt(turns[i - 1]!.text, prompts[s - 1]!));
+	for (let s = prompts.length - 1; s >= 0; s--) {
+		for (let i = turns.length - 1; i >= 0; i--) {
+			if (samePrompt(turns[i]!.text, prompts[s]!) && prevAgrees(i, s)) return turns.slice(i + 1);
+		}
+	}
+	return turns.slice(Math.min(unmatched, turns.length));
 }

@@ -52,6 +52,8 @@ export const COLLAB_PREFIX = "pipaya-collab:";
 export const isElevatedMode = (id: string) => /^(bypassPermissions|dontAsk|agent-full-access|yolo)$/i.test(id) || /full[-_ ]?access|bypass|danger/i.test(id);
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+/** Most replayed updates kept from one `session/load` (a very long conversation keeps its start; the import reads the tail). */
+const REPLAY_MAX = 50_000;
 const stops: Record<string, StopReason> = { end_turn: "stop", max_tokens: "length", max_turn_requests: "length", refusal: "error", cancelled: "aborted" };
 type Listener = (event: AgentEvent, signal: AbortSignal) => void | Promise<void>;
 
@@ -85,6 +87,9 @@ export class AcpAgent {
 	private permissionMode: string | null = null;
 	private collab?: { id: string; base: string; current: string };
 	private openingState?: Map<string, Wire>;
+	/** The conversation updates a `session/load` replays while this connect opens it (none for `session/new`). */
+	private replaying?: Wire[];
+	private connecting?: Promise<{ rpc: AcpRpc; replay?: Wire[] }>;
 	get acpState() { return this.ready && this.rpc && !this.rpc.dead ? this.liveState : undefined; }
 	private turnController?: AbortController;
 	get turnSignal() { return this.turnController?.signal; }
@@ -249,9 +254,10 @@ export class AcpAgent {
 	private onUpdate(method: string, params: Wire) {
 		if (method !== "session/update") return;
 		if (!this.ready) {
-			// Keep only the newest command/mode updates on open; transcript and plan replay are ignored.
+			// Keep only the newest command/mode updates on open; the transcript replay is kept apart for `open()`.
 			const kind = params.update?.sessionUpdate;
 			if (kind === "available_commands_update" || kind === "current_mode_update") this.openingState?.set(kind, params);
+			else if (this.replaying && params.update && this.replaying.length < REPLAY_MAX) this.replaying.push(params.update);
 			return;
 		}
 		if (params.sessionId !== this.id) return;
@@ -337,8 +343,29 @@ export class AcpAgent {
 	}
 	/** The person stopped the run or the session is closing: a closed process then is expected, not a fault. */
 	private stopping() { return this.disposed || !!this.controller?.signal.aborted; }
-	private async connect() {
+	/**
+	 * Opens the CLI's conversation now (the next prompt reuses the process) and returns what a `session/load` replayed of
+	 * it, oldest first: `undefined` when it was open already or the CLI started a new conversation instead.
+	 */
+	async open(): Promise<Wire[] | undefined> {
+		if (this.disposed) throw new Error("ACP agent disposed");
+		if (this.ready && this.rpc && !this.rpc.dead) return undefined;
+		return (await this.connectShared()).replay;
+	}
+	private async connect(): Promise<AcpRpc> {
 		if (this.ready && this.rpc && !this.rpc.dead) return this.rpc;
+		return (await this.connectShared()).rpc;
+	}
+	/** One CLI process at a time: a prompt sent while `open()` starts it waits for that start. */
+	private connectShared(): Promise<{ rpc: AcpRpc; replay?: Wire[] }> {
+		const pending = this.connecting ?? this.connectOnce();
+		if (!this.connecting) {
+			this.connecting = pending;
+			void pending.finally(() => { if (this.connecting === pending) this.connecting = undefined; }).catch(() => {});
+		}
+		return pending;
+	}
+	private async connectOnce(): Promise<{ rpc: AcpRpc; replay?: Wire[] }> {
 		this.ready = false;
 		this.liveState = undefined;
 		this.lastPromptNote = undefined;
@@ -361,10 +388,13 @@ export class AcpAgent {
 			});
 			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
+			let replay: Wire[] | undefined;
 			if (this.id && init.agentCapabilities?.loadSession) {
 				this.openingState = new Map();
-				try { opened = await rpc.request("session/load", { ...params, sessionId: this.id }); }
+				this.replaying = [];
+				try { opened = await rpc.request("session/load", { ...params, sessionId: this.id }); replay = this.replaying; }
 				catch (e) { if (!(e instanceof RpcError)) throw e; }
+				finally { this.replaying = undefined; }
 			}
 			if (!opened) {
 				this.openingState = new Map();
@@ -379,7 +409,7 @@ export class AcpAgent {
 			this.health({ kind: "ok" });
 			this.patchState(this.modesFrom(opened));
 			for (const update of this.openingState?.values() ?? []) this.onUpdate("session/update", update);
-			return rpc;
+			return { rpc, replay };
 		} catch (e) {
 			await rpc.close();
 			if (isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }

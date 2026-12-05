@@ -520,6 +520,99 @@ describe("switching one session between chat and terminal", () => {
 		} finally { await api("DELETE", path); }
 	});
 
+	describe("what was said in the terminal shows in the chat", () => {
+		const hook = async (id: string, report: object) => {
+			const bridge = (app.sessions as any).ttys.live.get(id).bridge;
+			await fetch(`${bridge.url}/hook`, { method: "POST", headers: { authorization: `Bearer ${bridge.bearer}`, "content-type": "application/json" }, body: JSON.stringify(report) });
+		};
+		/** What the CLI saved of a conversation, as `session/load` replays it (the fake reads this file). */
+		const saveHistory = (conversation: string, updates: object[]) => {
+			const dir = join((app.sessions as any).acp.profiles.configDir({ id: "claude1" }), ".fake-history");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, `${conversation}.json`), JSON.stringify(updates));
+		};
+		const user = (text: string) => ({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+		const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+		const texts = async (path: string) => ((await api("GET", path + "/messages")).json.messages as any[]).map((m) => {
+			const c = m.message.content;
+			return `${m.message.role}:${typeof c === "string" ? c : c.filter((b: any) => b.type === "text").map((b: any) => b.text).join("")}`;
+		});
+
+		test("a chat, then turns in the terminal, then the chat again: the terminal turns join the transcript once", async () => {
+			await api("PUT", "/acp/settings", { sessionMode: "chat" });
+			const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+			const path = `/sessions/${id}`;
+			try {
+				await api("POST", path + "/messages", { text: "say hello" });
+				await until(async () => !(await api("GET", path + "/status")).json.running, "chat turn");
+				await api("PUT", path + "/runtime", { mode: "terminal" });
+				const v = await attach(id);
+				await until(() => v.out.includes("FAKE TUI"), "TUI");
+				// two turns in the TUI; the CLI's record of the conversation now holds the chat's turn and those
+				saveHistory("fake-1", [user("say hello"), agent("hello"), user("fix the bug"),
+					{ sessionUpdate: "tool_call", toolCallId: "t1", kind: "read", title: "Read a", rawInput: { path: "a" } },
+					{ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "abc" } }] },
+					agent("fixed"), user("thanks"), agent("welcome")]);
+				await hook(id, { event: "Stop", conversation: "fake-1" });
+				await api("PUT", path + "/runtime", { mode: "chat" });
+				await until(() => v.closed, "TUI end");
+				await until(async () => (await texts(path)).includes("assistant:welcome"), "terminal turns in the transcript");
+				expect(await texts(path)).toEqual(["user:say hello", "assistant:hello", "user:fix the bug", "assistant:", "toolResult:abc", "assistant:fixed", "user:thanks", "assistant:welcome"]);
+				// the next chat turn follows them, and switching again adds nothing twice
+				await api("POST", path + "/messages", { text: "say hello" });
+				await until(async () => !(await api("GET", path + "/status")).json.running, "chat turn after");
+				expect((await texts(path)).slice(8)).toEqual(["user:say hello", "assistant:hello"]);
+				// the CLI's record holds that chat turn too
+				saveHistory("fake-1", [user("say hello"), agent("hello"), user("fix the bug"), agent("fixed"), user("thanks"), agent("welcome"), user("say hello"), agent("hello")]);
+				await api("PUT", path + "/runtime", { mode: "terminal" });
+				await api("PUT", path + "/runtime", { mode: "chat" });
+				await Bun.sleep(300);
+				expect((await texts(path)).length).toBe(10);
+			} finally {
+				await api("DELETE", path);
+				await api("PUT", "/acp/settings", { sessionMode: "terminal" });
+			}
+		}, 20_000);
+
+		test("a conversation begun in the terminal comes over whole", async () => {
+			const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+			const path = `/sessions/${id}`;
+			try {
+				const v = await attach(id);
+				await until(() => v.out.includes("FAKE TUI"), "TUI");
+				const args = lastStart();
+				const first = args[args.indexOf("--session-id") + 1]!;
+				saveHistory(first, [user("in the terminal"), agent("answered there")]);
+				await hook(id, { event: "Stop", conversation: first });
+				await api("PUT", path + "/runtime", { mode: "chat" });
+				await until(() => v.closed, "TUI end");
+				expect((app.sessions as any).acp.ids.get(id, "claude1")).toBe(first);
+				await until(async () => (await texts(path)).includes("assistant:answered there"), "terminal conversation in the chat");
+				expect(await texts(path)).toEqual(["user:in the terminal", "assistant:answered there"]);
+				// a press for the mode already shown hands nothing over again
+				(app.sessions as any).ttys.deps.db.query("UPDATE acp_tty_sessions SET conversation = 'stale' WHERE session_id = ?").run(id);
+				expect((await api("PUT", path + "/runtime", { mode: "chat" })).status).toBe(200);
+				expect((app.sessions as any).acp.ids.get(id, "claude1")).toBe(first);
+			} finally { await api("DELETE", path); }
+		}, 20_000);
+
+		test("switching to the chat waits while the CLI works in its terminal", async () => {
+			const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+			const path = `/sessions/${id}`;
+			try {
+				const v = await attach(id);
+				await until(() => v.out.includes("FAKE TUI"), "TUI");
+				const conv = lastStart()[lastStart().indexOf("--session-id") + 1]!;
+				await hook(id, { event: "UserPromptSubmit", conversation: conv });
+				expect((await api("PUT", path + "/runtime", { mode: "chat" })).status).toBe(409);
+				expect((await api("GET", path)).json.runtime).toBe("acp-tty");
+				await hook(id, { event: "Stop", conversation: conv });
+				expect((await api("PUT", path + "/runtime", { mode: "chat" })).status).toBe(200);
+				await until(() => v.closed, "TUI end");
+			} finally { await api("DELETE", path); }
+		}, 20_000);
+	});
+
 	test("a TUI that never finished a turn leaves the chat to start its own conversation", async () => {
 		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
 		const path = `/sessions/${id}`;
