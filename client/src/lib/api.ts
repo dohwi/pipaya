@@ -862,7 +862,7 @@ export class Api {
 	commandFamilies = (cwd?: string, signal?: AbortSignal) =>
 		this.req<{ cwd: string; families: CommandFamily[] }>("GET", `/server-extensions/commands${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, undefined, signal);
 	guard = (signal?: AbortSignal) => this.req<GuardInfo>("GET", "/guard", undefined, signal);
-	acpUsage = () => this.req<{ quotas: AccountLimits[] }>("GET", "/acp/usage", undefined, undefined, 90_000).then(result => result.quotas);
+	acpUsage = (refresh = false) => this.req<{ quotas: AccountLimits[] }>("GET", refresh ? "/acp/usage?refresh=1" : "/acp/usage", undefined, undefined, 90_000).then(result => result.quotas);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });

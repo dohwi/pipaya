@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { accountUsage, accountUsagePreference } from "../../lib/account-limit-view.svelte";
+	import AccountLimits from "../models/AccountLimits.svelte";
 	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -66,6 +68,9 @@
 	/** Every account of every CLI, in saved order (a save sends them all; this pane shows one CLI's). */
 	const all = $derived(info?.profiles ?? null);
 	const shown = $derived(all ? all.filter((p) => p.agent === agent) : null);
+	const hasEnabled = $derived(!!shown?.some(p => p.enabled));
+	const usageApi = $derived(apiOf(serverId));
+	const usage = accountUsage(() => hasEnabled ? usageApi : null);
 	const agentInfo = $derived(info?.agents.find((a) => a.id === agent));
 	const agentName = $derived(agentInfo?.name ?? agent);
 
@@ -226,6 +231,7 @@
 	{#if !shown && !error}
 		<EmptyState loading />
 	{:else if shown}
+		{#if shown.length}<div class="limits-setting"><span>{t("계정 잔량")}</span><Switch label={t("계정 잔량 표시")} checked={accountUsagePreference.enabled} onchange={on => accountUsagePreference.enabled = on} /></div>{/if}
 		<ListGroup title={t("계정")} count={t("{n}개", { n: shown.length })}>
 			<ul class="list">
 				{#each shown as p, i (p.id)}
@@ -262,6 +268,9 @@
 							{@const request = loginViews[p.id]}
 							{@const l = request?.state}
 							{#if accountLine(p)}<p class="meta">{accountLine(p)}</p>{/if}
+							{#if accountUsagePreference.enabled && p.enabled}
+								<div class="card-limits"><AccountLimits card name={t("잔량")} reading={usage.readings.get(`${p.provider}\0${p.id}`)} loading={usage.loading} problem={p.setup.loggedIn === false ? t("로그인 필요") : usage.problem} onretry={usage.retry} /></div>
+							{/if}
 							{#if p.sameAccountAs.length}
 								<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
 							{/if}
@@ -359,6 +368,8 @@
 </div>
 
 <style>
+	.limits-setting { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); }
+	.card-limits { margin-block: 8px; }
 	.body { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

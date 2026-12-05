@@ -310,6 +310,12 @@ describe("plan usage", () => {
 		expect(res.json.quotas.map((q: any) => q.profileId)).not.toContain("codex1");
 		// cached: a second read answers the same reading
 		expect((await api("GET", "/acp/usage?id=claude1")).json.quotas[0].checkedAt).toBe(claude.checkedAt);
+		const pair = await api("POST", "/pairing");
+		const phone = (await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: {code: pair.json.code} })).json().token;
+		const device = await api("GET", "/acp/usage?id=claude1", undefined, phone);
+		expect(device.status).toBe(200);
+		expect(device.json.quotas[0]).toMatchObject({profileId: "claude1", windows: claude.windows, status: "ok"});
+		expect(device.json.quotas[0].error).toBeUndefined();
 		const ext = await api("GET", "/acp/usage?refresh=1", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" });
 		expect(ext.status).toBe(200);
 		expect(ext.json.quotas.find((q: any) => q.profileId === "claude1").checkedAt).toBe(claude.checkedAt);

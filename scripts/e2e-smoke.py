@@ -636,12 +636,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             api.default_model("echo", "echo-model")
             ph = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=1)
             ph.set_default_timeout(TIMEOUT)
+            # This disposable phone has paired-device permissions, not the owner's credential.
+            pairing = api.call("POST", "/pairing")
+            device_credential = api.call("POST", "/pairing/redeem", {"code": pairing["code"]})["token"]
             ph.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');"
-                               f"localStorage.setItem('pipaya.servers',JSON.stringify([{{id:'smoke',name:'smoke',baseUrl:{json.dumps(api_base)},token:{json.dumps(token)}}}]));"
+                               f"localStorage.setItem('pipaya.servers',JSON.stringify([{{id:'smoke',name:'smoke',baseUrl:{json.dumps(api_base)},token:{json.dumps(device_credential)}}}]));"
                                "localStorage.setItem('pipaya.server',JSON.stringify('smoke'));sessionStorage.__seeded=1}")
             pp = ph.new_page()
             pp.on("pageerror", lambda e: errors.append(f"pageerror(phone): {scrub(str(e))[:300]}"))
-            pp.on("console", lambda m: m.type == "error" and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
+            # Server update status is owner-only, so a paired phone's settings sheet may receive an expected 403 there.
+            pp.on("console", lambda m: m.type == "error" and not (
+                m.location["url"] == api_base + "/server/update" and "403 (Forbidden)" in m.text
+            ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
             state["phone"] = pp
             pp.goto(client_url + "/")
             pp.get_by_role("button", name="사이드바 열기").tap()
@@ -719,6 +725,34 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             trigger.click()
             picker = page.get_by_role("dialog").last
             # Usage is opt-in; exercise per-login matching (never by display email) without touching real CLIs.
+            # Mobile settings and picker must use the actual server handler as well as the fixture below.
+            pp = state["phone"]
+            mobile_settings = pp.get_by_role("dialog", name="설정")
+            mobile_settings.get_by_role("button", name="뒤로").tap()
+            mobile_settings.get_by_role("tab", name="모델", exact=True).tap()
+            mobile_settings.get_by_role("tab", name="Claude Code", exact=True).tap()
+            setting_toggle = mobile_settings.get_by_role("switch", name="계정 잔량 표시")
+            expect(setting_toggle).not_to_be_checked()
+            def old_server(route):
+                route.fulfill(json={"message":"route not found"}, status=404)
+            pp.route("**/acp/usage", old_server)
+            setting_toggle.tap()
+            expect(mobile_settings.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
+            pp.unroute("**/acp/usage", old_server)
+            mobile_settings.get_by_role("button", name="잔량 다시 조회").tap()
+            expected_404 = "console.error(phone): Failed to load resource: the server responded with a status of 404 (Not Found)"
+            if expected_404 in errors: errors.remove(expected_404)  # synthetic outdated server response only
+            real_limits = mobile_settings.locator(".card-limits summary")
+            expect(real_limits).to_contain_text("10%", timeout=20000)
+            real_limits.tap()
+            expect(mobile_settings.locator(".card-limits .expanded")).to_contain_text("75%")
+            mobile_settings.screenshot(path=str(out / "phone-settings-limits.png"))
+            mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
+            pp.locator('button[title="모델 선택"]').last.tap()
+            mobile_picker = pp.get_by_role("dialog").last
+            expect(mobile_picker.get_by_role("switch", name="계정 잔량 표시")).to_be_checked()
+            expect(mobile_picker.locator("summary.pk-group").filter(has_text="demo")).to_contain_text("10%")
+            mobile_picker.get_by_role("button", name="닫기", exact=True).last.tap()
             quota_calls = []
             def quota_fixture(route):
                 quota_calls.append(1)
