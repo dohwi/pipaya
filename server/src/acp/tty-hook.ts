@@ -5,7 +5,7 @@ import { LEASE_ENV, readLease } from "./bridge-proxy.ts";
  *
  *   claude <lease>          Claude Code hook (UserPromptSubmit, Stop, StopFailure, SessionEnd, Notification); input on stdin
  *   agy <event>             Antigravity hooks; stdin JSON, lease from the CLI environment
- *   codex <lease> <json>    Codex `notify` program; the event is the last argument (agent-turn-complete)
+ *   codex <lease>          Codex lifecycle hooks (stdin), or `notify` (with JSON as an extra argument)
  *
  * The lease file (0600, removed with the session's terminal) holds the session's bridge URL and capability. Only the
  * event name, the CLI's conversation id, the notification kind and the start of a prompt (for the session title) are
@@ -17,16 +17,19 @@ export async function runTtyHook(argv: string[]): Promise<void> {
 		const lease = cli === "agy" ? process.env[LEASE_ENV] : leaseArg;
 		if (!lease) return;
 		let input: Record<string, unknown> = {};
-		if (cli === "claude" || cli === "agy") input = await readInput();
+		if (cli === "claude" || cli === "agy" || (cli === "codex" && arg === undefined)) input = await readInput();
 		else if (cli === "codex") input = parse(arg ?? "");
 		else return;
-		const report = cli === "agy" ? agyReport(input) : cli === "claude"
-			? { event: input.hook_event_name, conversation: input.session_id, notification: input.notification_type, ...(typeof input.prompt === "string" ? { prompt: input.prompt.slice(0, 200) } : {}) }
-			: { event: input.type, conversation: input["thread-id"] };
+		const report = cli === "agy" ? agyReport(input) : cli === "codex" && arg !== undefined
+			? { event: input.type, conversation: input["thread-id"], turn: input["turn-id"] }
+			: { event: input.hook_event_name, conversation: input.session_id, notification: input.notification_type,
+				transcript: input.transcript_path,
+				...(cli === "codex" ? { turn: input.turn_id, child: Boolean(input.agent_id) } : {}),
+				...(typeof input.prompt === "string" ? { prompt: input.prompt.slice(0, 200) } : {}) };
 		if (!report) return;
 		const { url, authorization } = readLease(lease);
 		await fetch(`${url}/hook`, {
-			method: "POST", redirect: "error", signal: AbortSignal.timeout(cli === "agy" ? 1500 : 5000),
+			method: "POST", redirect: "error", signal: AbortSignal.timeout(cli === "claude" ? 2500 : 1000),
 			headers: { authorization, "content-type": "application/json" },
 			body: JSON.stringify(report),
 		}).then((r) => r.body?.cancel());
@@ -45,7 +48,7 @@ export function agyReport(input: Record<string, unknown>) {
 	const rootConversation = input.rootConversationId ?? input.root_conversation_id;
 	const parentConversation = input.parentConversationId ?? input.parent_conversation_id;
 	if (typeof conversation !== "string" || conversation !== rootConversation || (parentConversation !== undefined && parentConversation !== "")) return;
-	return { event: `agy:${event}`, conversation, rootConversation };
+	return { event: `agy:${event}`, conversation, rootConversation, ...(event === "Stop" ? { termination: input.terminationReason ?? input.termination_reason, fullyIdle: input.fullyIdle ?? input.fully_idle } : {}) };
 }
 
 async function readInput(): Promise<Record<string, unknown>> {

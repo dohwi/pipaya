@@ -115,7 +115,7 @@ export interface PeerHost {
 	/** Change a session's name and tell the clients. */
 	rename(id: string, name: string): void;
 	/** Stop a session's current run; false when there was nothing to stop. */
-	abort(id: string): boolean;
+	abort(id: string): boolean | Promise<boolean>;
 	/** Calls `fn` whenever any session's run ends. */
 	onRunFinished(fn: (id: string, result: { status?: string; error?: string | null }) => void): void;
 	/** Calls `fn` whenever a session asks its user (ask_user) and waits. */
@@ -438,10 +438,10 @@ export class PeerService {
 	}
 
 	/** `peer(action=abort)`: stop the current run of another session. */
-	abort(selfId: string, name: string): string {
+	async abort(selfId: string, name: string): Promise<string> {
 		const peer = this.find(selfId, name.replace(/^@/, ""));
 		if (this.host.isRunning(peer.id)) this.host.store.unwatch(peer.id, selfId);
-		return this.host.abort(peer.id) ? `Stopped @${peer.name}.` : `@${peer.name} was not working.`;
+		return await this.host.abort(peer.id) ? `Stopped @${peer.name}.` : `@${peer.name} was not working.`;
 	}
 
 	/** `peer(action=answer)`: answer the question another session is waiting on (what the user would do in the app). Supports `null` ("leave to agent"). */

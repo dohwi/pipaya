@@ -51,6 +51,22 @@ test("aborts hanging turn; rejects concurrent prompts", async () => {
 	const pending = agent.prompt("hang"); await expect(agent.prompt("other")).rejects.toThrow("already running");
 	await pending; expect(last().stopReason).toBe("aborted"); expect(agent.state.isStreaming).toBe(false);
 });
+test("abort before process startup cannot send the prompt or carry a follow-up to the next run", async () => {
+	const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+	const { agent, events, last } = setup({ beforeStart: () => { entered.resolve(); return ready.promise; } });
+	const pending = agent.prompt("would have run");
+	await entered.promise;
+	agent.abort(); agent.abort();
+	expect(() => agent.followUp({ role: "user", content: "late", timestamp: 0 })).toThrow(/cannot accept follow-ups/);
+	ready.resolve();
+	await pending;
+	expect(events.filter(e => e.type === "agent_end")).toHaveLength(1);
+	expect(last().stopReason).toBe("aborted");
+	await agent.prompt("say hello");
+	expect(last().content).toEqual([{ type: "text", text: "hello" }]);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["would have run", "say hello"]);
+});
+
 test("dispose while waiting for unanswered permission", async () => {
 	const asked = Promise.withResolvers<void>();
 	const { agent, last } = setup({ askPermission: () => { asked.resolve(); return new Promise(() => {}); } });

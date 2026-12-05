@@ -65,6 +65,25 @@ describe("replayTurns", () => {
 		expect(turns[1]!.messages.map((m) => m.role)).toEqual(["user"]);
 	});
 
+	test("interruption markers close unfinished tools, not the next prompt or prompt matching", () => {
+		const turns = replayTurns([user("first"), { sessionUpdate: "tool_call", toolCallId: "incomplete", kind: "read", status: "in_progress" },
+			user("[Request interrupted by user for tool use]"), user("second"), user("[Request interrupted by user]"),
+			user("third"), agent("complete")], meta);
+		expect(turns.map((t) => t.text)).toEqual(["first", "second", "third"]);
+		expect(turns[0]?.messages.slice(1)).toMatchObject([
+			{ role: "assistant", stopReason: "aborted" },
+			{ role: "toolResult", isError: true, content: [{ text: "interrupted" }] },
+		]);
+		expect(turns[1]?.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		expect(newTurns(turns, ["first", "second"])).toEqual([turns[2]!]);
+	});
+
+	test("consecutive message IDs separate prompts even when the first has no answer", () => {
+		const turns = replayTurns([{ ...user("first"), messageId: "1" }, { ...user("second"), messageId: "2" }, agent("answer")], meta);
+		expect(turns.map((t) => t.text)).toEqual(["first", "second"]);
+		expect(turns[0]?.messages.map((m) => m.role)).toEqual(["user"]);
+	});
+
 	test("nothing replayed, or no prompt at all, is no turn", () => {
 		expect(replayTurns([], meta)).toEqual([]);
 		expect(replayTurns([agent("hello"), { sessionUpdate: "tool_call_update", toolCallId: "nope" }], meta)).toEqual([]);

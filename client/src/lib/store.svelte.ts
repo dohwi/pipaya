@@ -3319,7 +3319,7 @@ class AppStore {
       chat.abortRequested = true;
     }
     try {
-      await link.api.abort(id);
+      return (await link.api.abort(id)).aborted;
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, undefined, this.serverId === link.id ? id : null);

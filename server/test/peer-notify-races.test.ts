@@ -179,14 +179,14 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			// Both A and C watch B; A calls peer(action=abort) -> A is unwatched, C still gets aborted report.
 			store.watch("b", "a");
 			store.watch("b", "c");
-			expect(peers.abort("a", "B1")).toBe("Stopped @B1.");
+			expect(await peers.abort("a", "B1")).toBe("Stopped @B1.");
 			emitFinished("b", { status: "aborted" });
 			expect(delivered.map((d) => d.id)).toEqual(["c"]);
 			expect(delivered[0]!.text).toContain("ended its run (aborted)");
 
 			// Aborting an idle session does NOT drop the caller's watch.
 			store.watch("b", "a");
-			expect(peers.abort("a", "B1")).toBe("@B1 was not working.");
+			expect(await peers.abort("a", "B1")).toBe("@B1 was not working.");
 			expect(store.watchers("b")).toEqual(["a"]);
 
 			// Now B is idle -> close succeeds; closing B also clears A's stale chain so a later unrelated peer run stays "peer".

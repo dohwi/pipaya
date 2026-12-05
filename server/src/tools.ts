@@ -84,7 +84,7 @@ export interface ToolContext {
 		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean }): Promise<string>;
 		read(from: string, count: number, detail?: boolean): string;
 		list(): string;
-		abort(name: string): string;
+		abort(name: string): Promise<string>;
 		answer(name: string, a: { answer?: string | null; answers?: (string | null)[]; toolCallId?: string }): string;
 		create(input: PeerCreateInput): Promise<string>;
 		manage(name: string, action: ManageAction, a?: ManageArgs): string;
@@ -1911,7 +1911,7 @@ const peerTool: ToolDef = {
 					case "send": return text(await peers.send(need(p.to, "to", a), need(p.message, "message", a), { mode: p.mode, notify: p.notify }), { action: a, to: p.to });
 					case "read": return text(peers.read(name(), p.count ?? 10, p.detail), { action: a, name: p.name });
 					case "list": return text(peers.list(), { action: a });
-					case "abort": return text(peers.abort(name()), { action: a, name: p.name });
+					case "abort": return text(await peers.abort(name()), { action: a, name: p.name });
 					case "answer": return text(peers.answer(name(), { answer: p.answer, answers: p.answers, toolCallId: p.toolCallId }), { action: a, name: p.name });
 					case "create": {
 						const { action: _a, name: _n, to: _t, count: _c, detail: _d, answer: _an, answers: _as, toolCallId: _tc, text: _x, newName: _nn, group: _g, members: _m, groupName: _gn, ...rest } = p;
