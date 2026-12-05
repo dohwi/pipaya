@@ -181,6 +181,7 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		ids.chatPicked = await create("claude1");
 		ids.loadFails = await create("codex1", "acp-codex");
 		ids.moved = await create("codex1", "acp-codex");
+		ids.chatSame = await create("claude1");
 		// a chat turn on the session later switched to the terminal: its chat conversation is fake-1
 		await api("POST", `/sessions/${ids.chatPicked}/messages`, { text: "say hello" });
 		await idle(ids.chatPicked);
@@ -204,11 +205,16 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		tty.run(ids.loadFails!, "codex1", "55555555-5555-4555-8555-555555555555");
 		// a row of another profile than the session's model now: not this session's conversation
 		tty.run(ids.moved!, "claude1", "66666666-6666-4666-8666-666666666666");
+		// switched back to the chat earlier, which took the terminal's conversation over: still reopened strictly
+		tty.run(ids.chatSame!, "claude1", "88888888-8888-4888-8888-888888888888");
+		db.query("INSERT INTO acp_sessions (session_id, profile_id, acp_session_id, updated_at) VALUES (?, 'claude1', '88888888-8888-4888-8888-888888888888', 1)").run(ids.chatSame!);
+		db.query("INSERT INTO acp_session_runtime (session_id, mode) VALUES (?, 'chat')").run(ids.chatSame!);
 		db.query("INSERT INTO acp_tty_inbox (id, session_id, sender, text, created_at) VALUES ('i1', ?, 'peer', 'kept', 1)").run(ids.codexTerm!);
 		db.close();
 
 		saveHistory("claude1", "11111111-1111-4111-8111-111111111111", [user("typed in the terminal"), agent("answered in the terminal")]);
 		saveHistory("codex1", "33333333-3333-4333-8333-333333333333", [user("codex terminal turn"), agent("codex answer")]);
+		saveHistory("claude1", "88888888-8888-4888-8888-888888888888", [user("said before the switch back"), agent("ok")]);
 		process.env.FAKE_ACP_LOAD_FAIL = "55555555-5555-4555-8555-555555555555";
 		await startApp();
 	});
@@ -228,7 +234,9 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		expect(chatId(ids.moved!)).toBeNull();
 		// the old rows stay where they were (nothing is deleted)
 		const db = new Database(cfg.dbPath, { readonly: true });
-		expect((db.query("SELECT COUNT(*) AS n FROM acp_tty_sessions").get() as { n: number }).n).toBe(6);
+		expect((db.query("SELECT COUNT(*) AS n FROM acp_tty_sessions").get() as { n: number }).n).toBe(7);
+		expect((db.query("SELECT session_id FROM acp_legacy_resume ORDER BY session_id").all() as { session_id: string }[]).map((r) => r.session_id).sort())
+			.toEqual([ids.claudeTerm!, ids.codexTerm!, ids.loadFails!, ids.chatSame!].sort());
 		expect((db.query("SELECT COUNT(*) AS n FROM acp_tty_inbox").get() as { n: number }).n).toBe(1);
 		db.close();
 	});
@@ -251,6 +259,10 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		await api("POST", `/sessions/${ids.claudeTerm}/messages`, { text: "say hello" });
 		await idle(ids.claudeTerm!);
 		expect((await texts(ids.claudeTerm!)).length).toBe(6);
+
+		await api("POST", `/sessions/${ids.chatSame}/messages`, { text: "say hello" });
+		await idle(ids.chatSame!);
+		expect(await texts(ids.chatSame!)).toEqual(["user:said before the switch back", "assistant:ok", "user:say hello", "assistant:hello"]);
 
 		await api("POST", `/sessions/${ids.codexTerm}/messages`, { text: "say hello" });
 		await idle(ids.codexTerm!);
