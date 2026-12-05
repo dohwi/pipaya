@@ -3,6 +3,7 @@
 // The desktop app starts it on 127.0.0.1 so a PC client works without a separate server install.
 import { mkdirSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { windowlessSidecar } from "./windowless-sidecar";
 
 const triple = (Bun.env.TAURI_ENV_TARGET_TRIPLE || Bun.env.TARGET_TRIPLE || (() => {
 	const out = Bun.spawnSync(["rustc", "-vV"]).stdout.toString();
@@ -29,4 +30,5 @@ const target = bunTarget();
 if (target && Bun.env.CROSS_SIDECAR) args.push("--target", target);
 const r = Bun.spawnSync(args, { cwd: server, stdout: "inherit", stderr: "inherit" });
 if (r.exitCode !== 0) process.exit(r.exitCode ?? 1);
+if (triple.includes("windows")) windowlessSidecar(out);
 console.log(`sidecar: ${out}`);

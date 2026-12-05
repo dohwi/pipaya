@@ -173,6 +173,7 @@ jobs:
           set -euo pipefail
           icons=icons
           if [[ "$VITE_PIPAYA_CHANNEL" == canary ]]; then icons=icons-canary; fi
+          python scripts/check-windows-sidecar.py "src-tauri/binaries/$PRODUCT-server-x86_64-pc-windows-msvc.exe"
           python scripts/check-windows-icons.py "src-tauri/target/release/$PRODUCT.exe" "src-tauri/$icons/icon.ico"
           installers=(src-tauri/target/release/bundle/nsis/*.exe)
           [[ ${#installers[@]} -eq 1 && -f "${installers[0]}" ]]
