@@ -538,6 +538,7 @@
 			dissolveGroup: (id) => void app.deleteGroup(id, sid),
 			arrangeGroup: (id) => chooseGroupLayout(id, sid),
 			arrangeShortcut,
+			groupIdOf: (id) => app.groupOf(id, sid)?.id,
 			leaveGroup: (id) => void app.leaveGroup(id, sid),
 			togglePin: (id) => app.sidebar.toggleTabPinned(sid, id),
 			isPinned: (id) => app.sidebar.isTabPinned(sid, id),

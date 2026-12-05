@@ -1014,8 +1014,10 @@ class AppStore {
     return [...out];
   }
 
-  groupOf(sessionId: string): Group | undefined {
-    return this.groups.find((g) => layoutHas(g.layout, sessionId));
+  /** The split tab holding `sessionId` on `serverId` (default: the open server). */
+  groupOf(sessionId: string, serverId?: string | null): Group | undefined {
+    const groups = serverId === undefined ? this.groups : (this.linkOf(serverId)?.data.groups ?? NONE);
+    return groups.find((g) => layoutHas(g.layout, sessionId));
   }
 
   groupById(id: string, serverId?: string | null): Group | undefined {
