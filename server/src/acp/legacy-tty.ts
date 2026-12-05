@@ -66,9 +66,10 @@ export class AcpLegacyTty {
 					const chatId = chat?.profile_id === row.profile_id ? chat.acp_session_id : undefined;
 					const mode = own.get(row.session_id);
 					const terminal = mode === "terminal" || (mode !== "chat" && globalTerminal);
-					// shown as a chat with its own conversation: the switch back to the chat already handed the terminal's over
-					if (!terminal && chatId) continue;
-					if (!this.saved(row, deps)) { unverified++; continue; }
+					// shown as a chat with another conversation of its own: that one is the session's current conversation
+					if (!terminal && chatId && chatId !== row.conversation) continue;
+					// a chat already holding the terminal's conversation (handed over by the old switch) reopens it strictly too
+					if (chatId !== row.conversation && !this.saved(row, deps)) { unverified++; continue; }
 					// another session's chat holds this conversation already: leave both alone
 					const taken = this.db.query("SELECT 1 FROM acp_sessions WHERE profile_id = $pid AND acp_session_id = $c AND session_id != $sid")
 						.get({ pid: row.profile_id, c: row.conversation, sid: row.session_id });
