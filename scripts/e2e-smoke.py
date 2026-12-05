@@ -715,6 +715,22 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.locator(f'[data-terminal="{shell}"] .xterm')).to_be_visible()
             api.call("DELETE", "/terminals/" + shell)
 
+            # A client updated before its server must not attach a terminal or send a prompt to an old TUI.
+            def legacy_list(route):
+                response = route.fetch()
+                body = response.json()
+                for session in body["sessions"]:
+                    if session["id"] == cli:
+                        session["runtime"] = "acp-tty"
+                route.fulfill(response=response, json=body)
+            page.route("**/sessions?*", legacy_list)
+            page.reload()
+            chip.click()
+            expect(pane.get_by_text("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.")).to_be_visible()
+            expect(entry).to_have_count(0)
+            assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests)
+            page.unroute("**/sessions?*", legacy_list)
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
