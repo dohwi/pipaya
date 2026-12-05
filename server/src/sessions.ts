@@ -60,6 +60,8 @@ import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMes
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { AcpTtySessions } from "./acp/tty-sessions.ts";
 import type { AcpSessionMode } from "./acp/session-mode.ts";
+import type { AcpAgentKind } from "./acp/profiles.ts";
+import { newTurns, promptText, replayTurns } from "./acp/transcript.ts";
 
 /** Which way agent CLI sessions show: the server-wide default and the mode a person picked for one session. */
 export interface AcpModePrefs {
@@ -320,9 +322,21 @@ export class SessionManager {
 
 	acpSessionModeChanged(previousTerminal: boolean): void {
 		for (const record of this.store.sessionsForProviders(["acp", ...ACP_AGENT_KINDS.map(acpProviderId)])) {
-			if (this.ttyMode(record, this.terminalPreferred(record.id, previousTerminal)) === this.ttyMode(record)) continue;
+			const terminal = this.ttyMode(record);
+			if (this.ttyMode(record, this.terminalPreferred(record.id, previousTerminal)) === terminal) continue;
+			// the conversation goes along, as with the tab's switch (an open terminal stays one and hands over on exit)
+			// many sessions at once: their CLIs are not all started now, each loads the terminal's turns on its next send
+			this.handOver(record, terminal ? "terminal" : "chat", false);
 			this.publishRuntime(record);
 		}
+	}
+
+	private handOver(record: SessionRecord, to: AcpSessionMode, importNow = true): void {
+		if (!this.acp) return;
+		let profile;
+		try { profile = this.acp.profiles.resolveModel(record.model).profile; } catch { return; }
+		if (to === "terminal") this.handToTerminal(record.id, profile.id, profile.agent);
+		else this.handToChat(record.id, profile.id, profile.agent, importNow);
 	}
 
 	private switching = new Set<string>();
@@ -338,25 +352,29 @@ export class SessionManager {
 		if (!this.ttys || !this.modes || !this.acp) throw badRequest("agent CLI sessions are not available on this server");
 		if (this.switching.has(id)) throw conflict("this session is already switching");
 		const want = mode === "terminal";
+		const shown = this.ttyMode(record);
+		// already shown that way: only the pick is kept (a repeated press must not hand an older conversation over again)
+		if (shown === want) {
+			this.modes.setSession(id, mode);
+			return this.get(id);
+		}
 		if (want && (this.live.get(id)?.running || this.activeSends.has(id))) throw conflict("the chat is still answering; stop it or wait, then switch");
+		if (!want && this.ttys.isRunning(id)) throw conflict("the agent CLI is still working in its terminal; wait for it or stop it there, then switch");
 		this.switching.add(id);
 		try {
 			const profile = this.acp.profiles.resolveModel(record.model).profile;
 			const profileId = profile.id;
-			this.modes.setSession(id, mode);
 			if (want) {
-				// an id the chat opened but never prompted has no saved conversation to resume yet
-				const chatId = this.store.lastMessages(id, 1).length ? this.acp.ids.get(id, profileId) : undefined;
-				if (chatId) this.ttys.adopt(id, profileId, profile.agent, chatId);
+				this.handToTerminal(id, profileId, profile.agent);
+				this.modes.setSession(id, mode);
 				this.publishRuntime(this.get(id));
 			} else {
-				const open = this.ttys.isOpen(id);
+				this.modes.setSession(id, mode);
 				// a TUI still starting is waited for, so it cannot come up after the switch
-				if (open) await this.ttys.stopWhenStarted(id);
-				const conversation = this.ttys.resumable(id, profileId, profile.agent);
-				if (conversation) this.acp.ids.set(id, profileId, conversation);
-				// the TUI's exit published the chat runtime already
-				if (!open) this.bus.publish(id, "session_updated", this.get(id));
+				if (this.ttys.isOpen(id)) await this.ttys.stopWhenStarted(id);
+				this.handToChat(id, profileId, profile.agent);
+				// the TUI's exit may have published already; once more after the handover is harmless
+				this.bus.publish(id, "session_updated", this.get(id));
 			}
 			return this.get(id);
 		} finally {
@@ -364,9 +382,79 @@ export class SessionManager {
 		}
 	}
 
+	/** The conversation the chat holds goes on in the terminal (when the chat ever prompted in it). */
+	private handToTerminal(id: string, profileId: string, agent: AcpAgentKind): void {
+		if (!this.ttys || !this.acp) return;
+		// an id the chat opened but never prompted has no saved conversation to resume yet
+		const chatId = this.store.lastMessages(id, 1).length ? this.acp.ids.get(id, profileId) : undefined;
+		if (chatId) this.ttys.adopt(id, profileId, agent, chatId);
+	}
+
+	/**
+	 * The conversation the terminal held goes on in the chat, and what was said in the terminal is added to the transcript
+	 * from the CLI's own record of it (in the background; a send waits for it). Nothing to hand over keeps the chat's own.
+	 */
+	private handToChat(id: string, profileId: string, agent: AcpAgentKind, importNow = true): void {
+		if (!this.ttys || !this.acp) return;
+		const conversation = this.ttys.resumable(id, profileId, agent);
+		if (!conversation) return;
+		const same = this.acp.ids.get(id, profileId) === conversation;
+		if (!same) {
+			this.acp.ids.set(id, profileId, conversation);
+			// a chat process still open holds the other conversation
+			if (this.live.get(id)?.acp && !this.live.get(id)?.running) this.dispose(id);
+		}
+		if (importNow) this.importTerminalTurns(id, same);
+		else this.pendingImports.set(id, same);
+	}
+
+	/** Terminal turns being added to the transcript, per session: a send waits so its turn lands after them. */
+	private terminalImports = new Map<string, Promise<void>>();
+	/** Sessions whose terminal turns load on their next send (handed over in bulk); the value: the same conversation. */
+	private pendingImports = new Map<string, boolean>();
+
+	private importTerminalTurns(id: string, sameConversation: boolean): void {
+		this.pendingImports.delete(id);
+		if (this.terminalImports.has(id)) return;
+		const job = this.importTerminalTurnsNow(id, sameConversation)
+			// the CLI could not open the conversation: the next send opens it again, and reports why if it still cannot
+			.catch((e: unknown) => console.warn(`[acp] session=${id} terminal turns not imported: ${e instanceof Error ? e.message : String(e)}`))
+			.finally(() => { if (this.terminalImports.get(id) === job) this.terminalImports.delete(id); });
+		this.terminalImports.set(id, job);
+	}
+
+	private async importTerminalTurnsNow(id: string, sameConversation: boolean): Promise<void> {
+		const record = this.store.get(id);
+		if (!record || record.closed || this.ttyMode(record) || !this.acp) return;
+		await this.refreshChatModels();
+		const model = this.registry.models.getModel(record.provider, record.model);
+		if (!model) return;
+		const live = this.live.get(id) ?? this.ensureLive(record);
+		const replay = await live.acp?.open();
+		if (!replay?.length || this.live.get(id) !== live || live.running) return;
+		const turns = replayTurns(replay, { provider: record.provider, model: record.model });
+		const stored = this.store.projection(id).messages.map((m) => promptText(m.message as { role: string; content?: unknown })).filter(Boolean);
+		// the chat's own conversation holds its prompts first; one the terminal began holds none of them
+		const fresh = newTurns(turns, stored, sameConversation ? stored.length : 0);
+		if (!fresh.length) return;
+		for (const turn of fresh) {
+			for (const msg of turn.messages) {
+				const seq = live.nextSeq++;
+				if (msg.role === "user") live.currentTurnSeq = seq;
+				this.store.appendMessage(id, seq, msg);
+				live.agent.state.messages = [...live.agent.state.messages, msg];
+				this.bus.publish(id, "message_end", { seq, message: msg });
+				this.ext?.notify("message_end", { sessionId: id, message: msg, seq }, id);
+			}
+		}
+	}
+
 	ttyExited(id: string): void {
 		const record = this.store.get(id);
-		if (record && isAcpProvider(record.provider) && !this.ttyMode(record)) this.publishRuntime(record);
+		if (!record || !isAcpProvider(record.provider) || this.ttyMode(record)) return;
+		// a switch hands over itself once the TUI is gone; any other exit into the chat (the default changed) does it here
+		if (!this.switching.has(id)) this.handOver(record, "chat");
+		this.publishRuntime(record);
 	}
 
 	private publishRuntime(record: SessionRecord): void {
@@ -1566,6 +1654,10 @@ export class SessionManager {
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
 		this.activeSends.set(id, (this.activeSends.get(id) ?? 0) + 1);
 		try {
+			// what was said in the terminal goes into the transcript first, so this turn follows it
+			const pending = this.pendingImports.get(id);
+			if (pending !== undefined && isAcpProvider(record.provider)) this.importTerminalTurns(id, pending);
+			await this.terminalImports.get(id);
 			return await this.sendInnerBody(id, record, input);
 		} finally {
 			const n = (this.activeSends.get(id) ?? 1) - 1;
@@ -3549,6 +3641,7 @@ export class SessionManager {
 			this.peers.forget(id);
 			this.loadedMcpTools.delete(id);
 			this.guidedMcpServers.delete(id);
+			this.pendingImports.delete(id);
 			const prefix = `${id}\0`;
 			for (const k of this.recentSends.keys()) if (k.startsWith(prefix)) this.recentSends.delete(k);
 		}

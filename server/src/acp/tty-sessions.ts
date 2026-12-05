@@ -121,12 +121,17 @@ export class AcpTtySessions {
 		return row && row.profile_id === profileId ? row.conversation : undefined;
 	}
 
+	/**
+	 * Binds the session's conversation under this profile, unless another session holds it. A row of another profile (the
+	 * session's model moved to another account) is replaced; one of this profile is kept (a hook cannot rebind it).
+	 */
 	private remember(sessionId: string, profileId: string, conversation: string): boolean {
 		if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(conversation)) return false;
 		return !!this.deps.db.query(`INSERT INTO acp_tty_sessions (session_id, profile_id, conversation, updated_at)
 			SELECT $sid, $pid, $c, $at WHERE NOT EXISTS (
-				SELECT 1 FROM acp_tty_sessions WHERE profile_id = $pid AND conversation = $c
-			) ON CONFLICT(session_id) DO NOTHING`)
+				SELECT 1 FROM acp_tty_sessions WHERE profile_id = $pid AND conversation = $c AND session_id != $sid
+			) ON CONFLICT(session_id) DO UPDATE SET profile_id = excluded.profile_id, conversation = excluded.conversation, updated_at = excluded.updated_at
+			WHERE acp_tty_sessions.profile_id != excluded.profile_id`)
 			.run({ sid: sessionId, pid: profileId, c: conversation, at: Date.now() }).changes;
 	}
 
@@ -206,6 +211,8 @@ export class AcpTtySessions {
 			if (!conversation && agent === "claude") {
 				conversation = randomUUID();
 				if (!this.remember(rec.id, profile.id, conversation)) throw conflict("cannot bind the CLI conversation");
+				// a new id under a profile this session used before is started, not resumed
+				this.deps.db.query("DELETE FROM settings WHERE key = $k").run({ k: `acp_tty_started:${rec.id}:${profile.id}` });
 			}
 			const fresh = !this.hasStarted(rec.id, profile.id);
 			const cli = cliCommand(agent, launch, this.deps.profiles);

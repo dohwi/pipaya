@@ -119,7 +119,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 			openedBy = "load";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
 			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
-			sessionId = params.sessionId; text("replay", "user_message_chunk"); text("replay");
+			sessionId = params.sessionId;
+			{
+				// what the CLI saved of this conversation (a test writes it as the TUI would have): replayed as updates
+				const saved = `${process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME}/.fake-history/${sessionId}.json`;
+				const { existsSync } = await import("node:fs");
+				if (existsSync(saved)) for (const u of JSON.parse(readFileSync(saved, "utf8")) as object[]) update((u as { sessionUpdate: string }).sessionUpdate, u);
+				else { text("replay", "user_message_chunk"); text("replay"); }
+			}
 			update("plan", { entries: [{ content: "replayed plan", status: "pending" }] });
 			if (process.env.FAKE_ACP_LOAD_STATE) {
 				update("available_commands_update", { availableCommands: [{ name: "resumed", description: "After load" }] });
