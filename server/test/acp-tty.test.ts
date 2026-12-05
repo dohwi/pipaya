@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -228,6 +228,40 @@ describe("agent CLI sessions run the CLI's own TUI", () => {
 			expect(again.control[0].terminal.pid).not.toBe(firstPid);
 			again.sock.close();
 		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("a reattach waiting for the old terminal does not reopen a newly closed session", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "first TUI");
+			const live = ttyLive(id);
+			const ttys = (app.sessions as any).ttys;
+			const waiting = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+			const kill = live.tty.kill.bind(live.tty), ensure = ttys.ensure.bind(ttys);
+			const hold = spyOn(live.tty, "kill").mockImplementation(() => {
+				live.tty.stopping = true;
+				return resume.promise.then(() => { live.tty.stopping = false; return kill(); });
+			});
+			const enter = spyOn(ttys, "ensure").mockImplementation((get: unknown, size: unknown) => {
+				const task = ensure(get, size);
+				waiting.resolve();
+				return task;
+			});
+			const start = spyOn(ttys, "start");
+			try {
+				expect((await api("PATCH", path, { thinkingLevel: "high" })).status).toBe(200);
+				const attaching = attach(id);
+				await waiting.promise;
+				expect((await api("PATCH", path, { closed: true })).status).toBe(200);
+				resume.resolve();
+				const again = await attaching;
+				await until(() => again.closed, "refused closed session");
+				expect(again.control.find(c => c.type === "exit")?.error).toContain("closed");
+				expect(start).not.toHaveBeenCalled();
+			} finally { resume.resolve(); hold.mockRestore(); enter.mockRestore(); start.mockRestore(); }
+		} finally { await api("DELETE", path); }
 	});
 
 	test("an invalid client frame cannot write to the PTY", async () => {
@@ -715,8 +749,8 @@ const statusEvents = (id: string) => {
 const ttyLive = (id: string) => (app.sessions as any).ttys.live.get(id);
 const ttyHook = (bridge: { url: string; bearer: string }, report: object) => fetch(`${bridge.url}/hook`, { method: "POST", headers: { authorization: `Bearer ${bridge.bearer}`, "content-type": "application/json" }, body: JSON.stringify(report) });
 const ttyInput = (v: Awaited<ReturnType<typeof attach>>, data: string) => v.sock.send(JSON.stringify({ type: "input", data }));
-const claudeTty = async () => {
-	const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+const startTty = async (cli: "claude" | "codex" = "claude") => {
+	const id = (await api("POST", "/sessions", { cwd: ws, provider: `acp-${cli}`, model: `${cli}1` })).json.id as string;
 	const v = await attach(id);
 	await until(() => v.out.includes("FAKE TUI"), "TUI");
 	return { id, v, path: `/sessions/${id}`, ...statusEvents(id), live: ttyLive(id) };
@@ -735,7 +769,7 @@ describe("terminal cancellation follows the CLI, not keys or stale hooks", () =>
 			await until(() => v.closed, "no terminal viewer");
 			const probeCount = () => log().split('in "\\u001b]7501;?').length;
 			const before = probeCount();
-			live.tty.write("probe\r");
+			live.tty.write("probe?");
 			await until(() => probeCount() > before, "server probe response");
 			live.tty.write("native work\r");
 			await until(() => events.some((e) => e.type === "run_started"), "working OSC without viewers");
@@ -748,7 +782,7 @@ describe("terminal cancellation follows the CLI, not keys or stale hooks", () =>
 			expect(again.out).not.toContain("]7501;");
 			expect(events.map((e) => e.type)).toEqual(["run_started", "question_requested"]);
 			const second = await attach(id);
-			ttyInput(second, "probe\r");
+			ttyInput(second, "probe?");
 			await until(() => again.out.includes("probe replies: 2") && second.out.includes("probe replies: 2"), "one more reply from server for two viewers");
 			expect(again.out).not.toContain("probe replies: 3");
 			expect((await api("PUT", path + "/runtime", { mode: "chat" })).status).toBe(409);
@@ -764,8 +798,125 @@ describe("terminal cancellation follows the CLI, not keys or stale hooks", () =>
 		} finally { off(); await api("DELETE", path); }
 	}, 12_000);
 
+	test("a consumed interrupt can be retried only with Escape, never a second Ctrl-C", async () => {
+		const { v, path, events, off } = await startTty("codex");
+		try {
+			ttyInput(v, "native work\r");
+			await until(() => events.some(e => e.type === "run_started"), "work");
+			ttyInput(v, "native modal\r");
+			await until(() => events.some(e => e.type === "question_requested"), "modal");
+			const from = log().length;
+			expect((await api("POST", path + "/abort")).json.aborted).toBe(true);
+			await until(() => v.out.includes("interrupt consumed by modal"), "first key consumed");
+			expect((await api("POST", path + "/abort")).json.aborted).toBe(false);
+			await Bun.sleep(1800);
+			expect((await api("POST", path + "/abort")).json.aborted).toBe(true);
+			await until(() => events.some(e => e.type === "run_finished"), "Escape cancelled turn");
+			expect(log().slice(from).match(/^in .+$/gm)).toEqual(['in "\\u0003"', 'in "\\u001b"']);
+			expect(events.at(-1)?.data).toMatchObject({ status: "aborted" });
+		} finally { off(); await api("DELETE", path); }
+	});
+
+	test("Stop drains an already-received OSC done and does not send a key to idle", async () => {
+		const { v, path, live, events, off } = await startTty("codex");
+		const flush = live.tty.flushOutput.bind(live.tty);
+		const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+		live.tty.flushOutput = async () => { entered.resolve(); await resume.promise; await flush(); };
+		try {
+			ttyInput(v, "native work\r");
+			await until(() => events.some(e => e.type === "run_started"), "work");
+			ttyInput(v, "native blocked\r");
+			await until(() => events.some(e => e.type === "question_requested"), "permission modal");
+			const stop = api("POST", path + "/abort");
+			await entered.promise;
+			ttyInput(v, "native done\r");
+			await until(() => events.some(e => e.type === "run_finished"), "native done");
+			const afterDone = log();
+			resume.resolve();
+			expect((await stop).json.aborted).toBe(false);
+			expect(log()).toBe(afterDone);
+			expect(events.at(-1)?.data).toMatchObject({ status: "ok" });
+		} finally { resume.resolve(); off(); await api("DELETE", path); }
+	});
+
+	test("startup blocking resolves as dismissed and early OSC idle preserves submit grace", async () => {
+		const { v, path, events, off } = await startTty();
+		try {
+			ttyInput(v, "native blocked\r");
+			await until(() => events.some(e => e.type === "question_requested"), "startup question");
+			ttyInput(v, "native idle\r");
+			await until(() => events.some(e => e.type === "question_resolved"), "dismissed question");
+			expect(events.map(e => e.type)).toEqual(["question_requested", "question_resolved"]);
+			expect(events.at(-1)?.data).toMatchObject({ source: "dismissed" });
+			expect((await api("PUT", path + "/runtime", { mode: "chat" })).status).toBe(409);
+		} finally { off(); await api("DELETE", path); }
+	});
+
+	test("a missing Claude Stop recovers from the transcript, but a running tool is never timed out", async () => {
+		const { path, live, events, off } = await startTty();
+		const sessionId = live.conversation;
+		const transcript = live.transcript.path as string;
+		mkdirSync(join(transcript, ".."), { recursive: true });
+		const append = (row: object) => appendFileSync(transcript, JSON.stringify({ ...row, sessionId }) + "\n");
+		try {
+			await ttyHook(live.bridge, { event: "UserPromptSubmit", conversation: sessionId });
+			append({ type: "assistant", message: { stop_reason: "tool_use", content: [{ type: "tool_use" }] } });
+			expect((await api("POST", path + "/abort")).json.aborted).toBe(true);
+			await Bun.sleep(1800);
+			expect((await api("POST", path + "/abort")).json.aborted).toBe(true);
+			expect((await api("GET", path + "/status")).json.running).toBe(true);
+			append({ type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "complete" }] } });
+			await until(() => events.some(e => e.type === "run_finished"), "transcript finished");
+			expect(events.at(-1)?.data).toMatchObject({ status: "ok" });
+			await ttyHook(live.bridge, { event: "UserPromptSubmit", conversation: sessionId });
+			append({ type: "user", message: { content: "[Request interrupted by user]" } });
+			appendFileSync(transcript, (JSON.stringify({ type: "progress", details: " ".repeat(1000) }) + "\n").repeat(2200));
+			await until(() => events.filter(e => e.type === "run_finished").length === 2, "interrupt before large burst");
+			expect(events.at(-1)?.data).toMatchObject({ status: "aborted" });
+		} finally { off(); await api("DELETE", path); }
+	});
+
+	test("Codex emits one compatibility warning when OSC works but lifecycle hooks are missing", async () => {
+		const { v, path, events, off } = await startTty("codex");
+		const ttys = (app.sessions as any).ttys;
+		const warn = spyOn(ttys.deps, "log").mockImplementation(() => {});
+		try {
+			for (let turn = 1; turn <= 2; turn++) {
+				ttyInput(v, "native work\r");
+				await until(() => events.filter(e => e.type === "run_started").length === turn, "native start");
+				ttyInput(v, "native done\r");
+				await until(() => events.filter(e => e.type === "run_finished").length === turn, "native completion");
+			}
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("no lifecycle hook"));
+		} finally { warn.mockRestore(); off(); await api("DELETE", path); }
+	});
+
+	test("a missing Codex notify recovers only from a matching rollout turn", async () => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json;
+		const path = `/sessions/${id}`;
+		const { events, off } = statusEvents(id);
+		try {
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "TUI");
+			const live = ttyLive(id);
+			const conversation = randomUUID(), turn = randomUUID();
+			const folder = join(live.transcript.config, "sessions", "2026", "12", "05");
+			const transcript = join(folder, `rollout-2026-12-05T13-15-00-${conversation}.jsonl`);
+			const append = (payload: object) => appendFileSync(transcript, JSON.stringify({ type: "event_msg", payload }) + "\n");
+			await ttyHook(live.bridge, { event: "UserPromptSubmit", conversation, turn, transcript });
+			mkdirSync(folder, { recursive: true });
+			append({ type: "task_complete", turn_id: "old" });
+			await Bun.sleep(235);
+			expect(events.map(e => e.type)).toEqual(["run_started"]);
+			append({ type: "turn_aborted", turn_id: turn, reason: "interrupted" });
+			await until(() => events.some(e => e.type === "run_finished"), "Codex rollout abort");
+			expect(events.at(-1)?.data).toMatchObject({ status: "aborted" });
+		} finally { off(); await api("DELETE", path); }
+	});
+
 	test("first interrupted Claude turn is resumed and imported, without resurrecting an old marker", async () => {
-		const { id, v, path, events, off, live } = await claudeTty();
+		const { id, v, path, events, off, live } = await startTty();
 		const conversation = live.conversation as string;
 		const status = () => api("GET", path + "/status");
 		try {
@@ -794,7 +945,7 @@ describe("terminal cancellation follows the CLI, not keys or stale hooks", () =>
 	});
 
 	test("a queued Claude prompt does not end the active run; CLI exit resolves its question as an error", async () => {
-		const { v, path, events, off, live } = await claudeTty();
+		const { v, path, events, off, live } = await startTty();
 		const hook = (event: string, notification?: string) => ttyHook(live.bridge, { event, conversation: live.conversation, notification });
 		try {
 			await hook("UserPromptSubmit"); await hook("UserPromptSubmit");
@@ -810,7 +961,7 @@ describe("terminal cancellation follows the CLI, not keys or stale hooks", () =>
 	});
 
 	test("history import is not a running prompt and blocks terminal startup until its load is done", async () => {
-		const { path, id, events, off, live } = await claudeTty();
+		const { path, id, events, off, live } = await startTty();
 		const conversation = live.conversation as string;
 		const history = join(dir, "acp-profiles", "claude1", ".fake-history");
 		mkdirSync(history, { recursive: true });
@@ -857,25 +1008,23 @@ describe("terminal cancellation follows the CLI, not keys or stale hooks", () =>
 	});
 
 	test("WS abort uses the same native terminal interrupt", async () => {
-		const { id, v, path, events, off } = await claudeTty();
-		const ws = new WebSocket(`${base.replace("http", "ws")}/ws`, { headers: { authorization: "Bearer test-token" } });
-		const ack = Promise.withResolvers<unknown>();
-		ws.onmessage = ({ data }) => { const message = JSON.parse(String(data)); if (message.id === "interrupt") ack.resolve(message); };
+		const { id, v, path, events, off } = await startTty();
+		let socket: WebSocket | undefined;
 		try {
 			ttyInput(v, "native work\r");
-			// Start on the server before creating the socket's request, irrespective of connection timing.
-			ws.onopen = async () => {
-				await until(() => events.some((e) => e.type === "run_started"), "run started");
-				ws.send(JSON.stringify({ id: "interrupt", op: "abort", sessionId: id }));
-			};
-			expect(await ack.promise).toMatchObject({ ok: true, result: { aborted: true } });
-			await until(() => events.some((e) => e.type === "run_finished"), "native stop");
+			await until(() => events.some(e => e.type === "run_started"), "run started");
+			const ws = socket = new WebSocket(`${base.replace("http", "ws")}/ws`, { headers: { authorization: "Bearer test-token" } });
+			let ack: unknown;
+			ws.onopen = () => ws.send(JSON.stringify({ id: "interrupt", op: "abort", sessionId: id }));
+			ws.onmessage = ({ data }) => { const message = JSON.parse(String(data)); if (message.id === "interrupt") ack = message; };
+			expect(await until(() => ack, "WS abort acknowledgement")).toMatchObject({ ok: true, result: { aborted: true } });
+			await until(() => events.some(e => e.type === "run_finished"), "native stop");
 			expect(events.at(-1)?.data).toMatchObject({ status: "aborted" });
-		} finally { ws.close(); off(); await api("DELETE", path); }
+		} finally { socket?.close(); off(); await api("DELETE", path); }
 	});
 
 	test("a prompt arriving just before the terminal handover is not killed", async () => {
-		const { path, events, off, live } = await claudeTty();
+		const { path, events, off, live } = await startTty();
 		const original = live.tty.flushOutput.bind(live.tty);
 		const entered = Promise.withResolvers<void>(), go = Promise.withResolvers<void>();
 		live.tty.flushOutput = async () => { entered.resolve(); await go.promise; await original(); };

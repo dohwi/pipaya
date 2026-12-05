@@ -532,7 +532,10 @@ export class AcpAgent {
 		else void this.rpc?.close();
 		this.killTimer = setTimeout(() => { void this.rpc?.close(); }, 5000);
 	}
-	followUp(msg: AgentMessage) { if (!this.stopping() && !this.finishing) this.queue.push(msg); }
+	followUp(msg: AgentMessage) {
+		if (this.stopping() || this.finishing) throw new Error("the ACP run is stopping and cannot accept follow-ups");
+		this.queue.push(msg);
+	}
 	steer(msg: AgentMessage) { this.followUp(msg); }
 	clearAllQueues() { this.queue.length = 0; this.steeringQueue.messages.length = 0; }
 	hasQueuedMessages() { return this.queue.length > 0; }

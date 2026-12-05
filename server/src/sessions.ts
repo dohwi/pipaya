@@ -230,7 +230,7 @@ export class SessionManager {
 			isRunning: (id) => this.isRunning(id),
 			deliver: (id, text, mode, busyMode, onAccepted) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted }),
 			rename: (id, name) => void this.update(id, { name }),
-			abort: (id) => this.abort(id),
+			abort: (id) => this.abortAndWait(id),
 			onRunFinished: (fn) => {
 				this.bus.subscribe((e) => {
 					if (e.type === "run_finished" && e.sessionId) fn(e.sessionId, e.data as { status?: string; error?: string | null });
@@ -2034,11 +2034,25 @@ export class SessionManager {
 		return stopped;
 	}
 
+	/** Keep the synchronous server-extension API: true means a stop was requested. */
 	abort(id: string): boolean {
+		if (!this.ttys?.isRunning(id)) return this.abortChat(id);
+		const request = this.ttys.abort(id);
+		void request?.catch(() => {});
+		return !!request;
+	}
+
+	/** REST, WS and peers can wait for the PTY to confirm there is still a turn to interrupt. */
+	async abortAndWait(id: string): Promise<boolean> {
+		const record = this.get(id);
+		if (record.runtime === "acp-tty") return await this.ttys?.abort(id) ?? false;
+		return this.abortChat(id);
+	}
+
+	private abortChat(id: string): boolean {
 		this.get(id);
 		this.suggester.clear(id, { notify: true });
 		const stopped = this.stopPreparingAcpSends(id);
-		if (this.ttys?.abort(id)) return true;
 		// Terminal transcript import is history synchronization, not a prompt. Do not discard it on Stop.
 		const live = this.live.get(id);
 		if (!live) return stopped;
@@ -2332,7 +2346,7 @@ export class SessionManager {
 					const failedBefore = lastBefore?.role === "assistant" && (lastBefore.stopReason === "error" || lastBefore.stopReason === "aborted");
 					error ??= failedBefore ? (lastBefore.errorMessage ?? null) : null;
 					if (limited) error = live.limitReason ?? error;
-					intentionalAbort = limited || interrupted || live.stopCause === "user" || live.stopCause === "close" || (lastBefore?.role === "assistant" && lastBefore.stopReason === "aborted");
+					intentionalAbort = limited || interrupted || live.stopCause === "user" || live.stopCause === "close" || ((live.acp || !error) && lastBefore?.role === "assistant" && lastBefore.stopReason === "aborted");
 					if (!intentionalAbort && (error || (lastBefore?.role === "assistant" && lastBefore.stopReason === "error"))) {
 						const reason = error || "The run stopped with an unknown error.";
 						error = reason;

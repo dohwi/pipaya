@@ -23,7 +23,8 @@ export async function runTtyHook(argv: string[]): Promise<void> {
 		const report = cli === "agy" ? agyReport(input) : cli === "codex" && arg !== undefined
 			? { event: input.type, conversation: input["thread-id"], turn: input["turn-id"] }
 			: { event: input.hook_event_name, conversation: input.session_id, notification: input.notification_type,
-				...(cli === "claude" ? { transcript: input.transcript_path } : { turn: input.turn_id, child: Boolean(input.agent_id) }),
+				transcript: input.transcript_path,
+				...(cli === "codex" ? { turn: input.turn_id, child: Boolean(input.agent_id) } : {}),
 				...(typeof input.prompt === "string" ? { prompt: input.prompt.slice(0, 200) } : {}) };
 		if (!report) return;
 		const { url, authorization } = readLease(lease);

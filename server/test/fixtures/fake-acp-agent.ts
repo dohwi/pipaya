@@ -51,12 +51,14 @@ if (process.env.FAKE_AGY_TUI || (process.argv.includes("--cli") && !process.argv
 	const probeReply = "\x1b]7501;?\x1b\\";
 	let replies = 0;
 	let nativeRun = false;
+	let clearFirst = false;
 	let transcript: string | undefined;
 	for await (const chunk of process.stdin) {
 		const s = chunk.toString();
 		log(`in ${JSON.stringify(s)}`);
 		if (s.includes(probeReply)) { process.stdout.write(`probe replies: ${++replies}\r\n`); continue; }
 		if (nativeRun && (s === "\x1b" || s === "\x03")) {
+			if (clearFirst) { clearFirst = false; process.stdout.write("interrupt consumed by modal\r\n"); continue; }
 			await Bun.sleep(240); // abort must not mark idle before the CLI acknowledges it
 			nativeRun = false;
 			process.stdout.write(report("idle", "\x1b\\"));
@@ -67,14 +69,15 @@ if (process.env.FAKE_AGY_TUI || (process.argv.includes("--cli") && !process.argv
 			appendFileSync(transcript, JSON.stringify({ type: "user", sessionId: conversation, message: { content: "[Request interrupted by user]" } }) + "\n");
 			continue;
 		}
-		if (s === "probe\r") {
+		if (s === "probe?") {
 			process.stdout.write("\x1b]75");
 			await Bun.sleep(30);
 			process.stdout.write("01;?\x07");
 			continue;
 		}
-		if (s === "native work\r" || s === "native blocked\r" || s === "native done\r" || s === "native error\r") {
-			const state = s.slice(7, -1);
+		if (s === "native work\r" || s === "native blocked\r" || s === "native done\r" || s === "native error\r" || s === "native idle\r" || s === "native modal\r") {
+			clearFirst = s === "native modal\r";
+			const state = clearFirst ? "blocked" : s.slice(7, -1);
 			nativeRun = state === "work" || state === "blocked";
 			const sequence = report(state === "work" ? "working" : state, state === "blocked" ? "\x1b\\" : "\x07");
 			process.stdout.write(sequence.slice(0, 13));

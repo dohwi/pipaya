@@ -57,7 +57,7 @@ test("abort before process startup cannot send the prompt or carry a follow-up t
 	const pending = agent.prompt("would have run");
 	await entered.promise;
 	agent.abort(); agent.abort();
-	agent.followUp({ role: "user", content: "late", timestamp: 0 });
+	expect(() => agent.followUp({ role: "user", content: "late", timestamp: 0 })).toThrow(/cannot accept follow-ups/);
 	ready.resolve();
 	await pending;
 	expect(events.filter(e => e.type === "agent_end")).toHaveLength(1);

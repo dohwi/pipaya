@@ -175,6 +175,22 @@ describe("hasAssistantOutputOrTools", () => {
 });
 
 describe("abort prompt recall", () => {
+	test("a non-ACP provider reporting aborted with an error still finishes as an error", async () => {
+		const { app, api, upstream } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		upstream.setMode("silent-hang");
+		const started = upstream.waitForRequest();
+		await api("POST", path + "/messages", { text: "first run" });
+		await started;
+		const live = (app.sessions as any).live.get(id);
+		live.agent.abort(); // simulate provider cancellation; don't set SessionManager's user stop cause
+		await untilIdle(api, id);
+		expect(lastRunFinished(app, id)).toMatchObject({ status: "error" });
+		const messages = (await api("GET", path + "/messages")).json.messages;
+		expect(messages.at(-1)?.message).toMatchObject({ role: "assistant", stopReason: "error" });
+	});
+
 	test("recalls user prompt and rolls back DB + memory when aborted before any assistant output", async () => {
 		const { app, api, upstream } = await setup();
 		const id = (await api("POST", "/sessions", {})).json.id as string;

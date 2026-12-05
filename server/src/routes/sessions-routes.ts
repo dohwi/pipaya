@@ -201,7 +201,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.post("/sessions/:id/abort", {
 		schema: { params: S.IdParams, response: { 200: Type.Object({ aborted: Type.Boolean() }), ...S.errors(401, 404) } },
-		handler: async (req) => ({ aborted: sessions.abort(req.params.id) }),
+		handler: async (req) => ({ aborted: await sessions.abortAndWait(req.params.id) }),
 	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },

@@ -601,18 +601,22 @@ describe("agent CLI sessions", () => {
 
 	test("abort stops a hanging agent", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
-		const ready = Promise.withResolvers<void>();
-		const unsubscribe = app.bus.subscribe(({ type, data }) => {
-			if (type === "message_update" && (data as { event?: { delta?: string } }).event?.delta === "waiting") ready.resolve();
-		}, id);
+		const path = `/sessions/${id}`;
 		try {
-			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
-			// Wait for the fake CLI to be inside session/prompt, not just for the server's running flag.
-			await ready.promise;
-			expect((await api("POST", `/sessions/${id}/abort`)).status).toBeLessThan(300);
+			expect((await api("POST", path + "/messages", { text: "hang" })).status).toBe(202);
+			// Wait for actual output inside session/prompt, without depending on boundaries of ephemeral text chunks.
+			let status;
+			for (let i = 0; i < 125; i++) {
+				status = (await api("GET", path + "/status")).json;
+				if (status.streamingMessage?.content?.some((block: { text?: string }) => block.text === "waiting")) break;
+				if (!status.running) break;
+				await Bun.sleep(20);
+			}
+			expect(status).toMatchObject({ running: true, streamingMessage: { content: [{ type: "text", text: "waiting" }] } });
+			expect((await api("POST", path + "/abort")).json).toEqual({ aborted: true });
 			await untilIdle(id);
 			expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
-		} finally { unsubscribe(); }
+		} finally { await api("DELETE", path); }
 	});
 
 	test("abort releases a peer run waiting for before_agent_start and allows the next prompt", async () => {
