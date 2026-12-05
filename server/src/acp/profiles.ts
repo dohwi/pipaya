@@ -339,7 +339,7 @@ export class AcpProfiles {
 		for (const old of before) {
 			const now = clean.find((p) => p.id === old.id);
 			// another CLI under the same id cannot use the old CLI's models
-			if (!now || now.agent !== old.agent) this.catalogs.delete(old.id);
+			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) this.catalogs.delete(old.id);
 			// a fault belongs to the CLI and folder it was seen with
 			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) this.faults.delete(old.id);
 		}
@@ -559,6 +559,15 @@ export class AcpProfiles {
 			fetchedAt: c?.fetchedAt ?? null,
 			loading: this.catalogs.probing(p.id),
 		};
+	}
+
+	/** Prime only the account picked for a new chat. A probe reads CLI metadata; it never sends a prompt. */
+	warmDefault(provider: string, model: string): void {
+		if (this.closed || model.includes("/") || this.catalogs.probing(model) || this.faults.has(model)) return;
+		const cached = this.catalogs.get(model);
+		// A live conversation can refresh fetchedAt with its own non-default choice. Only a probe knows the default.
+		if (cached?.defaultCheckedAt && Date.now() - cached.defaultCheckedAt < 10 * 60_000) return;
+		if (this.canLaunch(provider, model)) this.refreshModels(model);
 	}
 
 	/** Asks the profile's CLI what it offers now (in the background); `onDone` hears when the answer is in. */

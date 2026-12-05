@@ -602,6 +602,7 @@ export class SessionManager {
 		const view = this.view(record);
 		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
+		if (!opts?.extensionCaller && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
 		return view;
 	}
 

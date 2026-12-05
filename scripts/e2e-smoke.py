@@ -676,6 +676,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             adapter = work / "data/acp-tools/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
             adapter.parent.mkdir(parents=True, exist_ok=True)
             adapter.write_text("import " + json.dumps((ROOT / "server/test/fixtures/fake-acp-agent.ts").as_uri()) + ";")
+            profile_dir = work / "data/acp-profiles/demo"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            (profile_dir / ".fake-login").touch()  # the synthetic adapter reports signed in
             api.call("PUT", "/acp/profiles", {"profiles": [{"id": "demo", "label": "Demo", "agent": "claude", "enabled": True}]})
             cli = api.call("POST", "/sessions", {"provider": "acp-claude", "model": "demo", "title": "CLI demo"})["id"]
             other = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "API demo"})["id"]
@@ -697,6 +700,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             entry = pane.get_by_role("textbox", name="에이전트에게 메시지 보내기 · / 명령")
+            trigger = pane.locator('button[title="이 계정의 모델 선택"]')
+            expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
+            trigger.click()
+            expect(page.get_by_role("dialog").last.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
+            page.keyboard.press("Escape")
+            assert api.call("GET", f"/sessions/{cli}/messages")["messages"] == []
             entry.click()  # settle pane focus before filling its session-scoped draft
             entry.fill("which model")
             pane.get_by_role("button", name="보내기", exact=True).click()
@@ -745,20 +754,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             api.call("DELETE", "/terminals/" + shell)
 
             # A client updated before its server must not attach a terminal or send a prompt to an old TUI.
+            legacy_body = api.call("GET", "/sessions?limit=200")
+            for session in legacy_body["sessions"]:
+                if session["id"] == cli:
+                    session["runtime"] = "acp-tty"
             def legacy_list(route):
-                response = route.fetch()
-                body = response.json()
-                for session in body["sessions"]:
-                    if session["id"] == cli:
-                        session["runtime"] = "acp-tty"
-                route.fulfill(response=response, json=body)
+                route.fulfill(json=legacy_body)
             page.route("**/sessions?*", legacy_list)
             page.reload()
             chip.click()
             expect(pane.get_by_text("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.")).to_be_visible()
             expect(entry).to_have_count(0)
             assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests)
-            page.unroute("**/sessions?*", legacy_list)
+            page.unroute_all(behavior="wait")
 
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]

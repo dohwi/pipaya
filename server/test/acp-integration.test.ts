@@ -816,6 +816,23 @@ describe("agent CLI sessions", () => {
 });
 
 describe("each account's models", () => {
+	test("opening empty chats reads the selected account's default once, even with a pre-upgrade catalog", async () => {
+		const profiles = (app.sessions as any).acp.profiles;
+		const model = "cold-start";
+		const list = [...PROFILES, { id: model, label: "New account", agent: "claude", enabled: true }];
+		expect((await api("PUT", "/acp/profiles", { profiles: list })).status).toBe(200);
+		profiles.catalogs.set(model, { models: [{ value: "big", name: "Big" }], efforts: [], currentModel: "big" });
+		const refresh = spyOn(profiles, "refreshModels");
+		try {
+			const create = () => api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model });
+			const [a, b] = await Promise.all([create(), create()]);
+			for (let i = 0; i < 200 && !profiles.catalogs.get(model)?.defaultCheckedAt; i++) await Bun.sleep(15);
+			expect(profiles.catalogs.get(model)?.defaultModel).toBe("default"); // not the old session's "big"
+			const c = await create();
+			for (const session of [a, b, c]) expect(await transcript(session.json.id)).toEqual([]);
+			expect(refresh.mock.calls.filter(([id]) => id === model)).toHaveLength(1);
+		} finally { refresh.mockRestore(); await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	});
 	test("refresh reads the CLI's models; each becomes a model, with the CLI's efforts as strengths", async () => {
 		expect((await api("POST", "/acp/profiles/claude1/models")).status).toBe(200);
 		let claude: any;
