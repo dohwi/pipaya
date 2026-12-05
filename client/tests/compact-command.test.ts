@@ -202,6 +202,20 @@ describe("/skill:name calls", () => {
 		expect(commands.matchSkills(skills, "usage").map((k) => k.name)).toEqual(["pipaya-usage"]);
 		expect(commands.matchSkills(skills, "zzz")).toEqual([]);
 	});
+
+	test("text from the middle of a name finds it, word starts first", () => {
+		expect(commands.matchSkills(skills, "notes").map((k) => k.name)).toEqual(["release-notes"]);
+		expect(commands.matchSkills(skills, "skill:notes").map((k) => k.name)).toEqual(["release-notes"]);
+		expect(commands.matchSkills(skills, "skill:").map((k) => k.name)).toEqual(["pipaya-usage", "release-notes"]);
+		expect(commands.matchSkills(skills, "e").map((k) => k.name)).toEqual(["pipaya-usage", "release-notes"]);
+	});
+
+	test("commands match text from the middle of their name or alias", () => {
+		expect(commands.matchCommands("pact").map((c) => c.name)).toContain("compact");
+		expect(commands.matchCommands("name")[0]?.name).toBe("rename");
+		expect(commands.matchCommands("open")[0]?.name).toBe("resume");
+		expect(commands.matchCommands("cmpt")).toEqual([]);
+	});
 });
 
 describe("matchArguments", () => {
