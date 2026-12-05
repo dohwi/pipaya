@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { AcpAgent } from "../src/acp/agent.ts";
 import { agentLayout, MANIFEST, provisionProfile, unprovisionProfile } from "../src/acp/provision.ts";
 import { agyReport } from "../src/acp/tty-hook.ts";
+import { cliCommand } from "../src/acp/tty-sessions.ts";
+import type { AcpProfiles } from "../src/acp/profiles.ts";
 import { AcpTty, ttyDimension, TTY_COLS, TTY_ROWS } from "../src/acp/tty.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
@@ -100,6 +102,24 @@ afterAll(async () => {
 	delete process.env.FAKE_TUI_LOG;
 	delete process.env.CLAUDECODE;
 	rmSync(dir, { recursive: true, force: true });
+});
+
+describe("cliCommand", () => {
+	const profiles = { tools: { codexBinary: () => undefined } } as unknown as AcpProfiles;
+	const runner = { command: "/opt/pipaya/pipaya-server.exe", args: ["--no-env-file", "--preload", "p.cjs", "adapter.js"], env: { BUN_BE_BUN: "1", PATH: "/bin" } };
+
+	test("keeps a compiled server's BUN_BE_BUN for the claude cli, or it boots another server", () => {
+		expect(cliCommand("claude", runner, profiles)).toEqual({ command: runner.command, args: [...runner.args, "--cli"], env: { BUN_BE_BUN: "1" } });
+		expect(cliCommand("codex", runner, profiles).env).toEqual({ BUN_BE_BUN: "1" });
+	});
+
+	test("adds nothing for a cli on PATH or a native binary", () => {
+		const onPath = { command: "/usr/bin/claude-agent-acp", args: [], env: { PATH: "/bin" } };
+		expect(cliCommand("claude", onPath, profiles).env).toEqual({});
+		expect(cliCommand("claude", { ...onPath, env: { BUN_BE_BUN: "" } }, profiles).env).toEqual({});
+		expect(cliCommand("codex", { ...runner, env: { ...runner.env, CODEX_PATH: "/x/codex" } }, profiles)).toEqual({ command: "/x/codex", args: [], env: {} });
+		expect(cliCommand("agy", { command: "/x/agy", args: ["acp"], env: { BUN_BE_BUN: "1" } }, profiles)).toEqual({ command: "/x/agy", args: [], env: {} });
+	});
 });
 
 describe("pty and screen mirror", () => {
