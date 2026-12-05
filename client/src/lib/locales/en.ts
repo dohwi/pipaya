@@ -1526,6 +1526,7 @@ export const en: Record<string, string> = {
 	"컨텍스트 압축 · 요약 호출 비용 발생": "Compact context · a summary call costs money",
 	"응답 재시도": "Retry reply",
 	"진행 중인 작업 중지": "Stop the current run",
+	"중지 요청을 보내지 못했습니다. 잠시 후 다시 시도하세요.": "Could not send the stop request. Try again in a moment.",
 	"마지막 답변 복사": "Copy last reply",
 	"복사할 답변이 없습니다": "No reply to copy",
 	"마지막 답변을 복사했습니다": "Copied the last reply",
