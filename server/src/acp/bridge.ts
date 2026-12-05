@@ -10,8 +10,10 @@ export type AcpBridgeEntry = Extract<AcpMcpServer, { command: string }>;
 
 export const ACP_BRIDGE_PROXY_FLAG = "--acp-bridge-proxy";
 export const ACP_BRIDGE_PATH = "/mcp/session/:id";
-/** Where a CLI's own status hooks (a terminal session) report, with the same per-session capability as the MCP bridge. */
-export const ACP_BRIDGE_HOOK_PATH = "/mcp/session/:id/hook";
+/**
+ * The retired terminal mode's hook command. Antigravity profiles may still list it in their hooks.json until the next
+ * chat start cleans it up, so the binary keeps answering it by doing nothing (rather than booting another server).
+ */
 export const ACP_TTY_HOOK_FLAG = "--acp-tty-hook";
 
 /** How to run one of the server's own helper modes (`bun script` from source, the compiled binary with a flag). */

@@ -14,6 +14,9 @@ export type AcpMcpServer =
 export interface AcpPermissionRequest {
 	toolCallId: string; title: string; options: { optionId: string; name: string; kind: string }[];
 }
+/** A carried-over conversation could not be reopened; the session's next send tries again. */
+export class AcpResumeError extends Error {}
+
 export interface AcpAgentOptions {
 	sessionId: string; cwd: string; kind: AcpAgentKind;
 	launch: { command: string; args: string[]; env: Record<string, string> };
@@ -25,6 +28,11 @@ export interface AcpAgentOptions {
 	onDropQueued?: () => void;
 	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
+	/**
+	 * The stored conversation must be reopened with `session/load`: a failure is an error, never a quiet `session/new`
+	 * (a conversation carried over from the retired terminal mode).
+	 */
+	mustResume?: () => boolean;
 	/** What the CLI offered when the session opened (models, efforts). */
 	onState?: (acp: AcpState) => void;
 	onToolCallChanged?: (message: AssistantMessage) => void;
@@ -396,13 +404,17 @@ export class AcpAgent {
 			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
 			let replay: Wire[] | undefined;
+			const mustResume = !!this.id && (this.opts.mustResume?.() ?? false);
 			if (this.id && init.agentCapabilities?.loadSession) {
 				this.openingState = new Map();
 				this.replaying = [];
 				try { opened = await rpc.request("session/load", { ...params, sessionId: this.id }); replay = this.replaying; }
-				catch (e) { if (!(e instanceof RpcError)) throw e; }
+				catch (e) {
+					if (!(e instanceof RpcError)) throw e;
+					if (mustResume) throw new AcpResumeError(`the agent CLI could not reopen this session's conversation (${e.message}); try again, or continue in a new session`);
+				}
 				finally { this.replaying = undefined; }
-			}
+			} else if (mustResume) throw new AcpResumeError("this agent CLI cannot reopen a saved conversation; update it, or continue in a new session");
 			if (!opened) {
 				this.openingState = new Map();
 				opened = await rpc.request("session/new", params);
@@ -420,7 +432,8 @@ export class AcpAgent {
 		} catch (e) {
 			await rpc.close();
 			if (isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
-			if (!this.stopping()) this.health({ kind: "fault", message: e instanceof Error ? e.message : String(e) });
+			// a conversation the CLI cannot reopen is this session's problem, not a broken CLI
+			if (!this.stopping() && !(e instanceof AcpResumeError)) this.health({ kind: "fault", message: e instanceof Error ? e.message : String(e) });
 			throw e;
 		} finally { this.openingState = undefined; }
 	}

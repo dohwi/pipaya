@@ -34,81 +34,6 @@ if (process.argv.includes("--cli") && process.argv.includes("stream-json")) {
 	process.exit(0);
 }
 // `--cli auth login|status`: the Claude adapter's own login, as the real one behaves (a link, then a pasted code).
-// `--cli` without `auth`: the CLI's interactive TUI. Prints its argv and env facts, then echoes stdin (raw bytes, as a PTY
-// gives them) so tests can see pasted text; "exit" on a line ends it. Writes FAKE_TUI_LOG lines for the tests.
-if (process.env.FAKE_AGY_TUI || (process.argv.includes("--cli") && !process.argv.includes("auth"))) {
-	const { appendFileSync, mkdirSync, readFileSync: read } = await import("node:fs");
-	const args = process.argv.slice(2).filter((a) => a !== "--cli");
-	const log = (line: string) => { if (process.env.FAKE_TUI_LOG) appendFileSync(process.env.FAKE_TUI_LOG, `${line}\n`); };
-	log(`start ${process.pid} ${JSON.stringify(args)} lease=${process.env.PIPAYA_ACP_BRIDGE_LEASE ? "yes" : "no"} claudecode=${process.env.CLAUDECODE ?? ""}`);
-	const settings = args.indexOf("--settings");
-	if (settings >= 0) log(`settings ${read(args[settings + 1]!, "utf8")}`);
-	process.stdout.write(`\x1b[?1049h\x1b[?2004h\x1b[HFAKE TUI ${JSON.stringify(args)}\r\n> `);
-	process.stdin.setRawMode?.(true);
-	let line = "";
-	const program = process.env.FAKE_AGY_TUI ? "antigravity" : process.env.CODEX_HOME ? "codex" : "claude-code";
-	const report = (state: string, end = "\x07") => `\x1b]7501;state=${state}:app=${program}${end}`;
-	const probeReply = "\x1b]7501;?\x1b\\";
-	let replies = 0;
-	let nativeRun = false;
-	let clearFirst = false;
-	let transcript: string | undefined;
-	for await (const chunk of process.stdin) {
-		const s = chunk.toString();
-		log(`in ${JSON.stringify(s)}`);
-		if (s.includes(probeReply)) { process.stdout.write(`probe replies: ${++replies}\r\n`); continue; }
-		if (nativeRun && (s === "\x1b" || s === "\x03")) {
-			if (clearFirst) { clearFirst = false; process.stdout.write("interrupt consumed by modal\r\n"); continue; }
-			await Bun.sleep(240); // abort must not mark idle before the CLI acknowledges it
-			nativeRun = false;
-			process.stdout.write(report("idle", "\x1b\\"));
-			continue;
-		}
-		if (transcript && (s === "\x1b" || s === "\x03")) {
-			const conversation = args[args.indexOf("--session-id") + 1]!;
-			appendFileSync(transcript, JSON.stringify({ type: "user", sessionId: conversation, message: { content: "[Request interrupted by user]" } }) + "\n");
-			continue;
-		}
-		if (s === "probe?") {
-			process.stdout.write("\x1b]75");
-			await Bun.sleep(30);
-			process.stdout.write("01;?\x07");
-			continue;
-		}
-		if (s === "native work\r" || s === "native blocked\r" || s === "native done\r" || s === "native error\r" || s === "native idle\r" || s === "native modal\r") {
-			clearFirst = s === "native modal\r";
-			const state = clearFirst ? "blocked" : s.slice(7, -1);
-			nativeRun = state === "work" || state === "blocked";
-			const sequence = report(state === "work" ? "working" : state, state === "blocked" ? "\x1b\\" : "\x07");
-			process.stdout.write(sequence.slice(0, 13));
-			await Bun.sleep(30);
-			process.stdout.write(sequence.slice(13) + `native ${state}\r\n`);
-			continue;
-		}
-		if (s === "save first prompt\r" && args.includes("--session-id")) {
-			const conversation = args[args.indexOf("--session-id") + 1]!;
-			const folder = `${process.env.CLAUDE_CONFIG_DIR}/projects/${process.cwd().replace(/[^A-Za-z0-9]/g, "-")}`;
-			mkdirSync(folder, { recursive: true });
-			transcript = `${folder}/${conversation}.jsonl`;
-			appendFileSync(transcript, JSON.stringify({ type: "user", sessionId: conversation, message: { content: "first typed prompt" } }) + "\n");
-			process.stdout.write("first prompt saved\r\n");
-			continue;
-		}
-		process.stdout.write(s.replace(/\r/g, "\r\n> "));
-		line += s;
-		if (/exit\r/.test(line)) process.exit(7);
-		const hook = process.env.FAKE_AGY_TUI && line.match(/hook ([A-Za-z0-9+/=]+)\r/);
-		if (hook) {
-			line = "";
-			const config = JSON.parse(read(`${process.env.HOME}/.gemini/config/hooks.json`, "utf8"));
-			const command = config["pipaya-conversation-resume"].PreInvocation[0].command;
-			const proc = Bun.spawn(["sh", "-c", command], { stdin: Buffer.from(hook[1]!, "base64"), stdout: "ignore", stderr: "inherit" });
-			if (await proc.exited === 0) process.stdout.write("hook done\r\n");
-		}
-		if (line.length > 4096) line = line.slice(-64);
-	}
-	process.exit(0);
-}
 if (process.argv.includes("--cli")) {
 	const { existsSync, writeFileSync } = await import("node:fs");
 	const file = `${process.env.CLAUDE_CONFIG_DIR}/.fake-login`;
@@ -185,7 +110,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		}
 		case "session/load":
 			if (process.env.FAKE_ACP_LOAD_DELAY) await Bun.sleep(Number(process.env.FAKE_ACP_LOAD_DELAY));
-			if (params.sessionId === "missing") { send({ id, error: { code: -32602, message: "not found" } }); break; }
+			if (params.sessionId === "missing" || (process.env.FAKE_ACP_LOAD_FAIL && params.sessionId === process.env.FAKE_ACP_LOAD_FAIL)) { send({ id, error: { code: -32602, message: "not found" } }); break; }
 			openedBy = "load";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
 			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");

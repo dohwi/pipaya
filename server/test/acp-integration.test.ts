@@ -72,7 +72,7 @@ beforeAll(async () => {
 	writeFileSync(join(ws, ".agents", "templates", "local.md"), "local template expansion");
 	mkdirSync(join(ws, ".agents", "skills", "review"), { recursive: true });
 	writeFileSync(join(ws, ".agents", "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review here\n---\nLocal skill body");
-	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionPaths: [extension], acpChatSessions: true });
+	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home"), acpBinDirs: [bin], extensionPaths: [extension] });
 	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
 });

@@ -57,8 +57,6 @@ export interface ProvisionInput {
 	skills: Pick<SkillRef, "name" | "baseDir" | "scope">[];
 	/** Antigravity: the stdio command of the `pipaya` MCP server (it reads the session's lease from its environment). */
 	mcp?: { command: string; args: string[] };
-	/** Managed Antigravity hook command; it reads the current terminal lease from the environment. */
-	agyHook?: string;
 }
 
 export interface ProvisionResult {
@@ -75,19 +73,29 @@ function agyHookBundle(command: string) {
 	return { SessionStart: handler("SessionStart"), PreInvocation: handler("PreInvocation"), Stop: handler("Stop") };
 }
 
+/** Removes pipaya's own hook entry when it is still as written; true when nothing of it is left. */
+function removeAgyHook(configDir: string, command: string): boolean {
+	const managed = JSON.stringify(agyHookBundle(command));
+	try {
+		return updateJsonObject(agyHooksPath(configDir), false, (config) => {
+			if (config[AGY_HOOK] === undefined) return true;
+			if (JSON.stringify(config[AGY_HOOK]) !== managed) return false;
+			delete config[AGY_HOOK];
+			return true;
+		}) || !entryExists(agyHooksPath(configDir));
+	} catch { return false; }
+}
+
 const SKILL_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
-/** Both runtimes use the same profile layout. Only the TUI installs the conversation hook. */
+/** Links the person's skills and instructions into the profile before its CLI starts. */
 export function provisionSessionProfile(input: Omit<ProvisionInput, "home" | "mcp"> & {
 	profileId: string; home?: string; bridge?: AcpBridgeOpen; log?: (msg: string) => void;
 }): void {
 	const { bridge } = input;
 	const mcp = input.agent === "agy" && bridge ? { command: bridge.entry.command, args: bridge.entry.args.slice(0, -1) } : undefined;
 	try {
-		const setup = provisionProfile({ ...input, home: input.home ?? homedir(), mcp });
-		if (input.agyHook && setup.kept.some(path => path.endsWith("hooks.json#pipaya-conversation-resume"))) {
-			input.log?.(`Antigravity resume hook could not be installed for ${input.profileId}; existing hook settings were left unchanged`);
-		}
+		provisionProfile({ ...input, home: input.home ?? homedir(), mcp });
 	} catch (e) {
 		input.log?.(`agent CLI setup of ${input.profileId} failed: ${e instanceof Error ? e.message : String(e)}`);
 	}
@@ -149,20 +157,9 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 		if (setMcpServer(layout.mcpConfig, "pipaya", input.mcp, mcpServers.has("pipaya"))) mcpServers.add("pipaya");
 		else out.kept.push(`${layout.mcpConfig}#pipaya`);
 	}
-	let agyHook = manifest.agyHook;
-	if (input.agent === "agy" && input.agyHook) {
-		const command = input.agyHook;
-		const file = agyHooksPath(input.configDir);
-		const wrote = updateJsonObject(file, true, (config) => {
-			const existing = config[AGY_HOOK];
-			if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(agyHookBundle(agyHook ?? command))) return false;
-			config[AGY_HOOK] = agyHookBundle(command);
-			return true;
-		});
-		if (wrote) agyHook = command;
-		else out.kept.push(`${file}#${AGY_HOOK}`);
-	}
-	writeManifest(input.configDir, { version: 1, links: [...owned].sort(), mcpServers: [...mcpServers].sort(), agyHook });
+	// The retired terminal mode installed an Antigravity hook: it goes when unchanged, a person's edit of it stays
+	const agyHook = input.agent === "agy" && manifest.agyHook && !removeAgyHook(input.configDir, manifest.agyHook) ? manifest.agyHook : undefined;
+	writeManifest(input.configDir, { version: 1, links: [...owned].sort(), mcpServers: [...mcpServers].sort(), ...(agyHook ? { agyHook } : {}) });
 	return out;
 }
 
@@ -230,16 +227,7 @@ export function unprovisionProfile(agent: AcpAgentKind, configDir: string): void
 			atomicWrite(mcpConfig, `${JSON.stringify(config, null, 2)}\n`);
 		} catch { /* the person's file now: leave it */ }
 	}
-	if (agent === "agy" && m.agyHook) {
-		const managed = JSON.stringify(agyHookBundle(m.agyHook));
-		try {
-			updateJsonObject(agyHooksPath(configDir), false, (config) => {
-				if (JSON.stringify(config[AGY_HOOK]) !== managed) return false;
-				delete config[AGY_HOOK];
-				return true;
-			});
-		} catch { /* unavailable or no longer writable */ }
-	}
+	if (agent === "agy" && m.agyHook) removeAgyHook(configDir, m.agyHook);
 	try { if (lstatSync(join(configDir, MANIFEST)).isFile()) unlinkSync(join(configDir, MANIFEST)); } catch { /* gone */ }
 }
 

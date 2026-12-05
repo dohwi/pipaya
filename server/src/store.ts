@@ -27,7 +27,7 @@ export interface SessionRecord {
 	activeDir?: string | null;
 	provider: string;
 	/** Derived on read, not stored: the current agent CLI display mode. */
-	runtime?: "acp" | "acp-tty";
+	runtime?: "acp";
 	model: string;
 	thinkingLevel: ThinkingLevel;
 	serviceTier?: ServiceTier | null;
@@ -268,11 +268,6 @@ export class SessionStore {
 				...(opts.closed === undefined ? {} : { closed: Number(opts.closed) }),
 			}) as SessionRow[];
 		return rows.map(toRecord);
-	}
-
-	/** All sessions on providers whose display runtime can change without a record edit. */
-	sessionsForProviders(providers: string[]): SessionRecord[] {
-		return (this.db.query(`SELECT * FROM sessions WHERE provider IN (${providers.map(() => "?").join(",")})`).all(...providers) as SessionRow[]).map(toRecord);
 	}
 
 	/** `nameKey`s of the open sessions' names (only these answer to them), lower-cased. */

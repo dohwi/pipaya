@@ -48,7 +48,7 @@ const sessionFields = {
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
 	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another git worktree of the cwd's repository the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
 	provider: Type.String(),
-	runtime: Type.Optional(Type.Union([Type.Literal("acp"), Type.Literal("acp-tty")])),
+	runtime: Type.Optional(Type.Literal("acp", { description: "Set on agent CLI sessions; they always run as chats" })),
 	model: Type.String(),
 	thinkingLevel: Thinking,
 	serviceTier: OptionalTier,
