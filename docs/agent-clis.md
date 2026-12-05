@@ -16,6 +16,8 @@ Selecting a CLI model runs the official CLI over ACP in pipaya's normal chat. Re
 
 The official CLI runs in the background in the session’s working directory. Supported pipaya MCP tools and the bundled `pipaya-peer` skill remain available. A client connected to a server that still reports a terminal-only session asks for a server update instead of opening a terminal. The standalone shell terminal is separate; it is not another view of an agent session.
 
+When upgrading a terminal-mode server, pipaya retains the old binding records. For a verified CLI conversation ID on the same profile, the first message reopens that conversation and imports the history the CLI replays. If reopening fails, the message is not sent; fix the CLI/profile and retry, or explicitly start a new session. Unsaved terminal output and conversations without a verifiable ID cannot be reconstructed from terminal screen text.
+
 Headless `delegate` can use a Claude Code profile from the same model picker as PI SDK/API roles. Each inference uses the official CLI in restricted, tool-free print mode; only pipaya executes a proposed tool, under the normal role allowlist, hooks and limits. Older CLIs without the required flags fail closed, without switching accounts. Codex and Antigravity remain interactive-only: permission prompts alone do not enforce the delegate boundary. CLI worker input is text-only.
 
 On launch, pipaya links supported active global and bundled skills and global instructions into the CLI profile, leaving existing user files in place. Authentication and conversation history are not shared across profiles. Projects may still need CLI-specific project skills or instruction files.

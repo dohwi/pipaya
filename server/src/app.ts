@@ -269,7 +269,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	acpLegacy.migrate({
 		agentOf: (pid) => acpProfiles.get(pid)?.agent,
 		configDir: (pid) => { const p = acpProfiles.get(pid); return p ? acpProfiles.configDir(p) : undefined; },
-		cwdOf: (sid) => { const r = store.get(sid); return r ? workDirOf(r) : undefined; },
+		cwdsOf: (sid) => { const r = store.get(sid); return r ? [...new Set([workDirOf(r), r.cwd])] : []; },
 		log: (m) => server.log.info(m),
 	});
 	sessions.attachAcp({

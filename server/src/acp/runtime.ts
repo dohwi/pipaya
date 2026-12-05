@@ -67,7 +67,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,
 		...(value ? { modelValue: value } : {}),
-		resumeSessionId: deps.ids.get(input.sessionId, profileId),
+		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? deps.ids.get(input.sessionId, profileId),
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
 		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId),
 		// what the CLI reports when a session opens is the freshest list: keep it for the picker

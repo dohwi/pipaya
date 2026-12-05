@@ -17,7 +17,7 @@ export interface LegacyTtyDeps {
 	/** The profile's CLI config folder, if the profile still exists (a Claude id counts only once the CLI saved it). */
 	configDir(profileId: string): string | undefined;
 	/** The session's working folder (Claude keeps its transcripts per folder). */
-	cwdOf(sessionId: string): string | undefined;
+	cwdsOf(sessionId: string): string[];
 	/** The profile's CLI (`claude`, `codex`, `agy`), if the profile still exists. */
 	agentOf(profileId: string): string | undefined;
 	log?: (msg: string) => void;
@@ -46,7 +46,7 @@ export class AcpLegacyTty {
 	/** Moves every terminal session's conversation to its chat, once. Returns how many sessions were moved. */
 	migrate(deps: LegacyTtyDeps): number {
 		if (this.db.query("SELECT 1 FROM settings WHERE key = $k").get({ k: DONE_KEY })) return 0;
-		let moved = 0;
+		let moved = 0, unverified = 0;
 		this.db.transaction(() => {
 			if (this.hasTable("acp_tty_sessions")) {
 				const globalRow = this.db.query("SELECT data FROM settings WHERE key = 'acp_session_mode'").get() as { data: string } | null;
@@ -68,7 +68,7 @@ export class AcpLegacyTty {
 					const terminal = mode === "terminal" || (mode !== "chat" && globalTerminal);
 					// shown as a chat with its own conversation: the switch back to the chat already handed the terminal's over
 					if (!terminal && chatId) continue;
-					if (!this.saved(row, deps)) continue;
+					if (!this.saved(row, deps)) { unverified++; continue; }
 					// another session's chat holds this conversation already: leave both alone
 					const taken = this.db.query("SELECT 1 FROM acp_sessions WHERE profile_id = $pid AND acp_session_id = $c AND session_id != $sid")
 						.get({ pid: row.profile_id, c: row.conversation, sid: row.session_id });
@@ -87,6 +87,7 @@ export class AcpLegacyTty {
 			this.db.query("INSERT INTO settings (key, data) VALUES ($k, '1') ON CONFLICT(key) DO NOTHING").run({ k: DONE_KEY });
 		})();
 		if (moved) deps.log?.(`${moved} agent CLI terminal session(s) now continue as chats`);
+		if (unverified) deps.log?.(`${unverified} old CLI binding(s) could not be verified; original records were retained, not imported`);
 		return moved;
 	}
 
@@ -99,8 +100,7 @@ export class AcpLegacyTty {
 		// Codex and Antigravity rows hold only ids their CLI reported (so the conversation exists); a Claude id needs its transcript
 		if (agent !== "claude") return true;
 		const configDir = deps.configDir(row.profile_id);
-		const cwd = deps.cwdOf(row.session_id);
-		return !!configDir && !!cwd && transcriptSize(claudeTranscript(configDir, cwd, row.conversation)) > 0;
+		return !!configDir && deps.cwdsOf(row.session_id).some(cwd => transcriptSize(claudeTranscript(configDir, cwd, row.conversation)) > 0);
 	}
 
 	/** The conversation this session's chat must reopen (strictly) on its next send, when it is of this profile. */

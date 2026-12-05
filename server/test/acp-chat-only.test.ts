@@ -269,11 +269,16 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 	});
 
 	test("a conversation the CLI cannot reopen fails the send, never quietly starting a new one", async () => {
+		// Changing accounts can replace the per-session active binding before the first migrated prompt.
+		// The migration marker still owns this profile's original conversation; never silently allocate a new one.
+		const db = new Database(cfg.dbPath);
+		db.query("UPDATE acp_sessions SET profile_id = 'claude1', acp_session_id = 'unrelated' WHERE session_id = ?").run(ids.loadFails!);
+		db.close();
 		const sent = await api("POST", `/sessions/${ids.loadFails}/messages`, { text: "say hello" });
 		expect(sent.status).toBe(409);
 		expect(sent.json.error.message).toContain("could not reopen");
 		expect(await texts(ids.loadFails!)).toEqual([]);
-		expect(chatId(ids.loadFails!)?.acp_session_id).toBe("55555555-5555-4555-8555-555555555555");
+		expect(chatId(ids.loadFails!)?.acp_session_id).toBe("unrelated");
 		// the profile is not marked broken for it
 		const profile = ((await api("GET", "/acp/profiles")).json.profiles as any[]).find((p) => p.id === "codex1");
 		expect(profile.setup.fault ?? null).toBeNull();

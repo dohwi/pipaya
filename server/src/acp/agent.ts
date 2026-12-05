@@ -404,7 +404,7 @@ export class AcpAgent {
 			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
 			let replay: Wire[] | undefined;
-			const mustResume = !!this.id && (this.opts.mustResume?.() ?? false);
+			const mustResume = this.opts.mustResume?.() ?? false;
 			if (this.id && init.agentCapabilities?.loadSession) {
 				this.openingState = new Map();
 				this.replaying = [];
