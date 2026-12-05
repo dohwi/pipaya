@@ -134,9 +134,32 @@ describe("row menu", () => {
 	test("a pane of a split tab can also be taken out of it, before closing", () => {
 		calls.length = 0;
 		const entries = rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, { ...act, leaveGroup: (id) => calls.push(`leave ${id}`) }, true);
-		expect(entries.map((e) => e.icon)).toEqual(["pencil", "columns", "unlink", "x"]);
-		entries[2]!.run();
+		expect(entries.map((e) => e.icon)).toEqual(["pencil", "unlink", "x"]);
+		entries[1]!.run();
 		expect(calls).toEqual(["leave s1"]);
+	});
+	test("a pane auto-arranges the split tab it sits in, before leaving it", () => {
+		calls.length = 0;
+		const entries = rowMenuEntries(
+			{ kind: "session", x: { id: "s1", title: "Chat" } },
+			{ ...act, leaveGroup: () => {}, arrangeGroup: (id) => calls.push(`arrange ${id}`), arrangeShortcut: "Ctrl+B+Space", groupIdOf: (id) => (id === "s1" ? "g1" : undefined) },
+			true,
+		);
+		expect(entries.map((e) => e.icon)).toEqual(["pencil", "group-open", "unlink", "x"]);
+		expect(entries[1]!.label).toBe("그룹 자동 정렬");
+		expect(entries[1]!.title).toBe("창 개수에 맞는 레이아웃을 골라 정렬합니다 · Ctrl+B+Space");
+		entries[1]!.run();
+		expect(calls).toEqual(["arrange g1"]);
+	});
+	test("auto-arrange needs a pane, a known group and an arrange action", () => {
+		const full = { ...act, arrangeGroup: () => {}, groupIdOf: () => "g1" };
+		const x = { kind: "session", x: { id: "s1", title: "Chat" } } as const;
+		expect(rowMenuEntries(x, full).map((e) => e.icon)).not.toContain("group-open");
+		expect(rowMenuEntries(x, { ...full, groupIdOf: () => undefined }, true).map((e) => e.icon)).not.toContain("group-open");
+		expect(rowMenuEntries(x, { ...full, groupIdOf: () => "" }, true).map((e) => e.icon)).not.toContain("group-open");
+		const { arrangeGroup: _, ...noArrange } = full;
+		expect(rowMenuEntries(x, noArrange, true).map((e) => e.icon)).not.toContain("group-open");
+		expect(rowMenuEntries({ kind: "terminal", x: { id: "t1", title: "sh" } }, full, true).map((e) => e.icon)).toContain("group-open");
 	});
 	test("a lone tab has nothing to leave", () => {
 		expect(rowMenuEntries({ kind: "session", x: { id: "s1", title: "" } }, { ...act, leaveGroup: () => {} }).map((e) => e.icon)).not.toContain("unlink");
@@ -183,7 +206,7 @@ describe("row menu", () => {
 	});
 	test("only the split tab's own row dissolves it: its panes never do, even in the sidebar", () => {
 		const entries = rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, { ...act, leaveGroup: () => {} }, true);
-		expect(entries.map((e) => e.icon)).toEqual(["pencil", "columns", "unlink", "x"]);
+		expect(entries.map((e) => e.icon)).toEqual(["pencil", "unlink", "x"]);
 		expect(entries.map((e) => e.label)).not.toContain("그룹 해제");
 	});
 	test("an agent CLI conversation offers the other view before handing off; a terminal never does", () => {
