@@ -110,7 +110,7 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			opts?.signal?.throwIfAborted();
 			const status = Bun.spawn(
 				[launch.command, ...baseArgs, "--restricted", "--safe-mode", "--strict-mcp-config", "auth", "status", "--json"],
-				{ cwd, env, detached: grouped, stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+				{ windowsHide: true, cwd, env, detached: grouped, stdin: "ignore", stdout: "ignore", stderr: "ignore" },
 			);
 			const stopStatus = () => forceKillProcess(status, grouped);
 			opts?.signal?.addEventListener("abort", stopStatus, { once: true });
@@ -122,7 +122,7 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 				opts?.signal?.removeEventListener("abort", stopStatus);
 			}
 			opts?.signal?.throwIfAborted();
-			const child = Bun.spawn([launch.command, ...args], { cwd, env, detached: grouped, stdin: input, stdout: "pipe", stderr: "ignore" });
+			const child = Bun.spawn([launch.command, ...args], { windowsHide: true, cwd, env, detached: grouped, stdin: input, stdout: "pipe", stderr: "ignore" });
 			const reader = child.stdout.getReader();
 			const kill = () => {
 				forceKillProcess(child, grouped);

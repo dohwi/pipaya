@@ -83,7 +83,7 @@ export class AcpLogins {
 		if (!binding) throw badRequest("the sign-in folder is not available");
 		if (this.directories.has(binding)) throw conflict("a sign-in is already using this folder; try again shortly");
 		// its own process group: the Claude adapter starts the CLI as a child, which must end with it (cancel, timeout)
-		const proc = Bun.spawn([cmd.command, ...cmd.args], { cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+		const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
 		const flow: Flow = {
 			id: randomUUID(), profileId, status: "running", needsCode: agent !== "codex", output: [], proc, stream: { stdout: "", stderr: "" },
 			deadline: this.now() + LOGIN_TIMEOUT_MS, deviceAuth: agent === "codex",

@@ -397,7 +397,7 @@ async function runProcess(
 	// the shell. This needs no `setsid` binary, which macOS does not ship.
 	const grouped = process.platform !== "win32";
 	const startedAt = Date.now();
-	const proc = Bun.spawn(cmd, { cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
+	const proc = Bun.spawn(cmd, { windowsHide: true, cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
 	let timedOut = false;
 	let aborted = false;
 	let killRequested = false;
@@ -550,7 +550,7 @@ async function runProcessSplit(
 	opts: { cwd: string; timeoutMs: number; signal?: AbortSignal; maxCaptureBytes?: number },
 ): Promise<SplitProcResult> {
 	const grouped = process.platform !== "win32";
-	const proc = Bun.spawn(cmd, { cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
+	const proc = Bun.spawn(cmd, { windowsHide: true, cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
 	let timedOut = false;
 	let aborted = false;
 	let killedAt = 0;

@@ -32,7 +32,7 @@ const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : na
  */
 const PRELOAD = `delete process.env.BUN_BE_BUN;
 const cp = require("node:child_process");
-const opts = (o) => (o && typeof o === "object" && !Array.isArray(o) ? (o.env ? o : { ...o, env: process.env }) : { env: process.env });
+const opts = (o) => ({ windowsHide: true, ...o, env: o?.env ?? process.env });
 for (const name of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
 	const orig = cp[name];
 	cp[name] = function (file, args, options, ...rest) {
@@ -43,12 +43,12 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
 for (const name of ["exec", "execSync"]) {
 	const orig = cp[name];
 	cp[name] = function (cmd, options, ...rest) {
-		if (typeof options === "function") return orig.call(this, cmd, { env: process.env }, options, ...rest);
+		if (typeof options === "function") return orig.call(this, cmd, opts(), options, ...rest);
 		return orig.call(this, cmd, opts(options), ...rest);
 	};
 }
 const bunSpawn = Bun.spawn, bunSpawnSync = Bun.spawnSync;
-const fix = (a, o) => (Array.isArray(a) || typeof a === "string" ? [a, o && o.env ? o : { ...(o || {}), env: process.env }] : [a.env ? a : { ...a, env: process.env }]);
+const fix = (a, o) => (Array.isArray(a) || typeof a === "string" ? [a, opts(o)] : [opts(a)]);
 Bun.spawn = (a, o) => bunSpawn(...fix(a, o));
 Bun.spawnSync = (a, o) => bunSpawnSync(...fix(a, o));
 `;
@@ -143,7 +143,7 @@ export class AcpTools {
 		if (!existsSync(manifest)) writeFileSync(manifest, `${JSON.stringify({ name: "pipaya-acp-tools", private: true }, null, 2)}\n`);
 		const r = this.runner();
 		const env = { ...cleanEnv(), ...r.env };
-		const proc = Bun.spawn([r.command, "add", "--no-progress", `${pkg}@latest`], { cwd: this.dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+		const proc = Bun.spawn([r.command, "add", "--no-progress", `${pkg}@latest`], { windowsHide: true, cwd: this.dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 		const timer = setTimeout(() => proc.kill(), 10 * 60_000);
 		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 		clearTimeout(timer);
@@ -175,7 +175,7 @@ export class AcpTools {
 			if (/\.tar\.gz(\?|$)/.test(m.url)) {
 				const archive = join(staging, "agy.tar.gz");
 				writeFileSync(archive, bytes);
-				const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staging, "antigravity"], { env: cleanEnv(), stdout: "ignore", stderr: "pipe" });
+				const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staging, "antigravity"], { windowsHide: true, env: cleanEnv(), stdout: "ignore", stderr: "pipe" });
 				if (tar.exitCode !== 0) throw new Error(`extracting the Antigravity CLI failed: ${tar.stderr.toString().trim().slice(-200)}`);
 				file = join(staging, "antigravity");
 			} else {

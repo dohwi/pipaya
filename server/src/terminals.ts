@@ -234,6 +234,7 @@ export class TerminalManager {
 		let live: Live;
 		if (this.pty) {
 			const proc = Bun.spawn(cmd, {
+				windowsHide: true,
 				cwd,
 				env,
 				terminal: { cols, rows, data: (_t, data) => emit(new Uint8Array(data)) },
@@ -252,7 +253,7 @@ export class TerminalManager {
 			};
 		} else {
 			// Windows: no PTY. Plain pipes, stderr merged into the same stream.
-			const proc = Bun.spawn(cmd, { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+			const proc = Bun.spawn(cmd, { windowsHide: true, cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 			const pump = async (stream: ReadableStream<Uint8Array>) => {
 				for await (const chunk of stream) emit(normalizeNewlines(chunk));
 			};

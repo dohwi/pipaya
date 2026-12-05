@@ -461,7 +461,7 @@ export class AcpProfiles {
 			const cmd = this.statusCommand(p);
 			if (!cmd) return null;
 			try {
-				const proc = Bun.spawn([cmd.command, ...cmd.args], { cwd: dir, env: cmd.env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+				const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: dir, env: cmd.env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
 				let timedOut = false;
 				const timer = setTimeout(() => { timedOut = true; proc.kill(); }, STATUS_TIMEOUT_MS);
 				const code = await proc.exited;

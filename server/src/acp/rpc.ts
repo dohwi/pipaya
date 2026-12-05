@@ -23,6 +23,7 @@ export class AcpRpc {
 		private readonly notifyHandler: (method: string, params: Wire) => void,
 		private readonly requestHandler: (method: string, params: Wire) => Promise<Wire>, private readonly bridgeBearer?: string) {
 		this.child = Bun.spawn([launch.command, ...launch.args], {
+			windowsHide: true,
 			cwd, env: launch.env, detached: this.grouped, stdin: "pipe", stdout: "pipe", stderr: "pipe",
 		});
 		const drain = Promise.all([this.readLines(), this.readErrors()]).catch(() => {

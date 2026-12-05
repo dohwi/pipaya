@@ -105,7 +105,7 @@ export function forceKillProcess(proc: ReturnType<typeof Bun.spawn>, grouped: bo
 	if (!Number.isInteger(proc.pid) || proc.pid <= 1 || proc.pid === process.pid) return;
 	if (!grouped) {
 		try {
-			Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+			Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { windowsHide: true, stdout: "ignore", stderr: "ignore", stdin: "ignore" });
 		} catch {}
 		try { proc.kill("SIGKILL"); } catch {}
 		return;
@@ -145,7 +145,7 @@ export function terminateProcess(
 		if (exited()) return;
 		// No process groups on Windows: taskkill /T takes the whole tree down.
 		try {
-			Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+			Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { windowsHide: true, stdout: "ignore", stderr: "ignore", stdin: "ignore" });
 		} catch (e) {
 			process.stderr.write(`taskkill failed for ${proc.pid}: ${(e as Error).message}\n`);
 		}
@@ -703,6 +703,7 @@ export class BackgroundBashManager {
 		const grouped = process.platform !== "win32";
 		const argv = commandArgv(commandShell, input.command);
 		const proc = Bun.spawn(argv, {
+			windowsHide: true,
 			cwd: input.cwd,
 			stdout: "pipe",
 			stderr: "pipe",
