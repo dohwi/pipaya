@@ -34,6 +34,7 @@
 		open = $bindable(false),
 		onpick,
 		onfav,
+		onmove,
 		onmanage,
 		onhandoff,
 		conn = null,
@@ -56,6 +57,7 @@
 		open?: boolean;
 		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null } | null) => void;
 		onfav?: (provider: string, id: string) => void;
+		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
 		onmanage?: () => void;
 		onhandoff?: () => void;
 		/** The server whose models these are (uploaded icon images live there); the open server when left out. */
@@ -103,6 +105,7 @@
 		title={label}
 		{onpick}
 		{onfav}
+		{onmove}
 		{onmanage}
 		{onhandoff}
 		{conn}

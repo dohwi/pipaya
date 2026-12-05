@@ -4,6 +4,7 @@
 	import TierOptions from "./TierOptions.svelte";
 	import { takesTier } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
+	import { tick } from "svelte";
 	import { localeTag, t } from "../../lib/i18n";
 	import Ladder from "../ui/Ladder.svelte";
 	import { collapseIn, collapseOut } from "../../lib/motion";
@@ -39,6 +40,7 @@
 		title,
 		onpick,
 		onfav,
+		onmove,
 		onmanage,
 		onhandoff,
 		conn = null,
@@ -59,6 +61,8 @@
 		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null } | null) => void;
 		/** Star a model; omit to hide the stars */
 		onfav?: (provider: string, id: string) => void;
+		/** Move a starred model up (`-1`) or down (`1`) past the next shown favorite (`visibleKeys`); omit to hide the arrows */
+		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
 		onmanage?: () => void;
 		onhandoff?: () => void;
 		conn?: { baseUrl: string; token: string } | null;
@@ -111,6 +115,29 @@
 	});
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
 	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && matches(m)));
+	/** Arrows only when there is an order to change: two or more favorites on screen. */
+	const movable = $derived(!!onmove && !!onfav && starred.length > 1);
+	let favEl = $state<HTMLElement | null>(null);
+
+	/** Swap a favorite with its shown neighbour; `refocus` (the keyboard path) keeps the focus on the moved row. */
+	async function move(m: ModelInfo, dir: -1 | 1, refocus = false) {
+		const i = starred.indexOf(m);
+		if (!onmove || i < 0 || !starred[i + dir]) return;
+		onmove(m.provider, m.id, dir, starred.map((s) => key(s.provider, s.id)));
+		if (!refocus) return;
+		await tick();
+		favEl?.querySelectorAll<HTMLElement>(".pk-opt")[i + dir]?.focus();
+	}
+	/** Alt+↑ / Alt+↓ on a favorite row moves it (plain arrows stay with PickerModal's list navigation). */
+	function favKeys(e: KeyboardEvent) {
+		if (!movable || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+		const opts = Array.from(favEl?.querySelectorAll<HTMLElement>(".pk-opt") ?? []);
+		const m = starred[opts.indexOf(document.activeElement as HTMLElement)];
+		if (!m) return;
+		e.preventDefault();
+		e.stopPropagation();
+		void move(m, e.key === "ArrowUp" ? -1 : 1, true);
+	}
 
 	/** "컨텍스트 400,000 · 최대 출력 4,096" (a picture model has no context size). */
 	const limits = (m: ModelInfo) =>
@@ -150,6 +177,15 @@
 		{#snippet name()}{rowName(m)}{/snippet}
 		{#snippet meta()}{#if inFavs}<span>{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
 		{#snippet trailing()}
+			{#if inFavs && movable}
+				{@const i = starred.indexOf(m)}
+				<button type="button" class="mv tap" tabindex="-1" disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts="Alt+ArrowUp" title={`${t("위로")} (Alt+↑)`}>
+					<Icon name="arrow-up" />
+				</button>
+				<button type="button" class="mv tap" tabindex="-1" disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts="Alt+ArrowDown" title={`${t("아래로")} (Alt+↓)`}>
+					<Icon name="arrow-down" />
+				</button>
+			{/if}
 			{#if onfav}
 				<button type="button" class="fav tap" class:on={fav} onclick={() => onfav(m.provider, m.id)} aria-pressed={fav} aria-label={t("{name} 즐겨찾기", { name: m.name })} title={fav ? t("즐겨찾기 해제") : t("즐겨찾기")}>
 					<Icon name="star" />
@@ -160,7 +196,8 @@
 {/snippet}
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? concreteOnly && !filter ? t("선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.") : t("일치하는 모델이 없습니다") : undefined}>
+<!-- wide and tall on a desktop: long model names and account labels fit, and the reasoning/tier rows below leave room for more than a few rows (phones get the bottom sheet) -->
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? concreteOnly && !filter ? t("선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.") : t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		{#if allowUnset}
 			<PickerOption selected={!sel} onclick={unset}>
@@ -171,7 +208,11 @@
 		{/if}
 		{#if starred.length}
 			<div class="pk-group"><span class="gstar"><Icon name="star" /></span>{t("즐겨찾기")}</div>
-			{#each starred as m (m.provider + m.id)}{@render opt(m, true)}{/each}
+			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
+				{#each starred as m (m.provider + m.id)}{@render opt(m, true)}{/each}
+			</div>
 		{/if}
 		{#each shown as g (g.id)}
 			<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
@@ -246,6 +287,50 @@
 	}
 	.fav.on :global(svg) {
 		fill: currentColor;
+	}
+	.favs {
+		display: contents;
+	}
+	/* reorder arrows: same reveal as the star, a step smaller so the star stays the row's main control */
+	.mv {
+		flex: none;
+		display: grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+		border-radius: 50%;
+		color: var(--text-faint);
+		opacity: 0;
+		transition:
+			opacity var(--motion-fast) var(--ease-std),
+			color var(--motion-fast) var(--ease-std),
+			scale var(--motion-fast) var(--ease);
+	}
+	:global(.pk-row:hover) .mv,
+	:global(.pk-row:focus-within) .mv {
+		opacity: 1;
+	}
+	@media (pointer: coarse) {
+		.mv {
+			opacity: 1;
+		}
+	}
+	@media (hover: hover) {
+		.mv:hover:not(:disabled) {
+			color: var(--text);
+		}
+	}
+	.mv:active:not(:disabled) {
+		scale: 0.85;
+	}
+	.mv:disabled {
+		color: var(--disabled-fg);
+		pointer-events: none;
+	}
+	.mv :global(svg) {
+		width: 14px;
+		height: 14px;
+		stroke-width: 1.8;
 	}
 	.gstar {
 		flex: none;

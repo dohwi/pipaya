@@ -41,6 +41,7 @@
 	favs={app.favModels}
 	label={scope.scoped ? t("이 계정의 모델 선택") : t("모델 선택")}
 	onfav={(p, id) => app.toggleFavModel(p, id)}
+	onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
 	onmanage={() => (app.openSettings("agent"))}
 	onpick={pick}
 />

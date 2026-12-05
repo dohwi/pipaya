@@ -2,6 +2,7 @@
 import { t } from "./i18n";
 import { panesOf } from "./layout";
 import type { Group, Session } from "./types";
+import { matchRank, NO_MATCH, rankBy } from "./text-match";
 
 /** How a group or server is written in a message: its name with whitespace turned into "-" so the tag stays one token. */
 export const groupHandle = (name: string): string => name.trim().replace(/\s+/g, "-");
@@ -173,6 +174,18 @@ export function peerMentions(sessions: readonly Session[], groups: readonly Grou
 		items.push({ insert: `@${s.name}`, desc: [s.purpose || s.title, dir].filter(Boolean).join(" · "), group: t("대화"), keywords: `${s.title} ${s.purpose}`, except: "" });
 	}
 	return items;
+}
+
+/**
+ * `@` completions for what is typed after `@`, best first: the handle (exact, prefix, a word inside like `lead` →
+ * `@team-lead`, then anywhere inside), then hits only in the keywords (title, role, group name). Ties keep the list order.
+ */
+export function matchMentions<T extends { insert: string; keywords: string }>(items: readonly T[], query: string): T[] {
+	return rankBy(items, query, (m, q) => {
+		const name = matchRank(m.insert.slice(1), q);
+		if (name < NO_MATCH) return name;
+		return m.keywords.toLowerCase().includes(q) ? 4 : NO_MATCH;
+	});
 }
 
 /** A message another session sent with peer(action=send): `[from @name, another session on this server; ...]\nbody`. */

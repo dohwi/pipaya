@@ -18,6 +18,30 @@ const strings = (v: unknown, max: number): string[] => (Array.isArray(v) ? [...n
 const isChoice = (v: unknown): v is number => typeof v === "number" && (ESCALATE_CHOICES as readonly number[]).includes(v);
 const modelKey = (provider: string, id: string) => `${provider}\u0000${id}`;
 
+/**
+ * `list` with `key` swapped one step up (`-1`) or down (`1`), or null when it cannot move. With `visibleKeys` (the favorites
+ * shown right now) it swaps with the next shown one, so a hidden or filtered entry never makes a click do nothing.
+ */
+function swapFav(list: readonly string[], key: string, dir: -1 | 1, visibleKeys?: readonly string[]): string[] | null {
+  if (dir !== -1 && dir !== 1) return null;
+  const i = list.indexOf(key);
+  if (i < 0) return null;
+  let j: number;
+  if (visibleKeys) {
+    const vi = visibleKeys.indexOf(key);
+    const neighbor = vi < 0 ? undefined : visibleKeys[vi + dir];
+    if (neighbor === undefined) return null;
+    j = list.indexOf(neighbor);
+    if (j < 0 || j === i) return null;
+  } else {
+    j = i + dir;
+    if (j < 0 || j >= list.length) return null;
+  }
+  const next = [...list];
+  [next[i], next[j]] = [next[j]!, next[i]!];
+  return next;
+}
+
 /** Every localStorage key this class keeps for a server (the store clears them when the server is removed). */
 export const serverPrefKeys = (serverId: string): string[] => [`${K.favModels}.${serverId}`, `${K.favDirs}.${serverId}`, `${K.favSkills}.${serverId}`, `${K.escalate}.${serverId}`, `${K.quietPeers}.${serverId}`];
 
@@ -99,6 +123,14 @@ export class ServerPrefs {
     if (this.serverId) write(`${K.favModels}.${this.serverId}`, this.favModels);
     this.changed("favModels");
   }
+  /** Move a starred model up (`-1`) or down (`1`); `visibleKeys` as in `moveFavSkill` (the picker's filtered favorites). */
+  moveFavModel(provider: string, id: string, dir: -1 | 1, visibleKeys?: readonly string[]) {
+    const next = swapFav(this.favModels, modelKey(provider, id), dir, visibleKeys);
+    if (!next) return;
+    this.favModels = next;
+    if (this.serverId) write(`${K.favModels}.${this.serverId}`, this.favModels);
+    this.changed("favModels");
+  }
 
   isFavDir(path: string) {
     return this.favDirs.includes(path);
@@ -125,23 +157,8 @@ export class ServerPrefs {
    * favorite so hidden/filtered/picked entries never cause a dead click.
    */
   moveFavSkill(name: string, dir: -1 | 1, visibleKeys?: readonly string[]) {
-    if (!name || (dir !== -1 && dir !== 1)) return;
-    const i = this.favSkills.indexOf(name);
-    if (i < 0) return;
-    let j: number;
-    if (visibleKeys) {
-      const vi = visibleKeys.indexOf(name);
-      if (vi < 0) return;
-      const neighbor = visibleKeys[vi + dir];
-      if (!neighbor) return;
-      j = this.favSkills.indexOf(neighbor);
-      if (j < 0 || j === i) return;
-    } else {
-      j = i + dir;
-      if (j < 0 || j >= this.favSkills.length) return;
-    }
-    const next = [...this.favSkills];
-    [next[i], next[j]] = [next[j]!, next[i]!];
+    const next = name ? swapFav(this.favSkills, name, dir, visibleKeys) : null;
+    if (!next) return;
     this.favSkills = next;
     if (this.serverId) write(`${K.favSkills}.${this.serverId}`, this.favSkills);
     this.changed("favSkills");
