@@ -214,6 +214,22 @@ describe("agent CLI sessions run the CLI's own TUI", () => {
 		await api("DELETE", `/sessions/${id}`);
 	});
 
+	test("reattaching right after a strength change waits for the old CLI and starts it again instead of refusing", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			const v = await attach(id);
+			await until(() => v.out.includes("FAKE TUI"), "first screen");
+			const firstPid = v.control[0].terminal.pid as number;
+			expect((await api("PATCH", `/sessions/${id}`, { thinkingLevel: "high" })).status).toBe(200);
+			const again = await attach(id); // the old CLI is still closing at this point
+			await until(() => again.out.includes("FAKE TUI") || again.closed, "restarted screen");
+			expect(again.control.find((c) => c.type === "exit")).toBeUndefined();
+			expect(again.control[0].type).toBe("hello");
+			expect(again.control[0].terminal.pid).not.toBe(firstPid);
+			again.sock.close();
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("an invalid client frame cannot write to the PTY", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {

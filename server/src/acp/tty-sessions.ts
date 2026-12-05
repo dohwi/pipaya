@@ -206,7 +206,12 @@ export class AcpTtySessions {
 		if (rec.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		const running = this.live.get(rec.id);
 		if (running?.tty.writable) return running.tty;
-		if (running) throw conflict("the previous terminal is still closing");
+		// A model or strength change restarts the CLI: wait for the old one to go (kill() ends it within its grace), then start again
+		if (running) {
+			await running.tty.exited.catch(() => {});
+			if (this.live.get(rec.id) === running) throw conflict("the previous terminal is still closing");
+			return this.ensure(rec, size);
+		}
 		let pending = this.starting.get(rec.id);
 		if (!pending) {
 			if (this.live.size + this.starting.size >= TTY_MAX) throw conflict(`at most ${TTY_MAX} agent CLI sessions can run at once; close one first`);
