@@ -25,6 +25,10 @@ mkdirSync(dir, { recursive: true });
 if (Bun.env.SKIP_EXISTING_SIDECAR && existsSync(out)) process.exit(0);
 
 const args = ["bun", "build", "--compile", "src/index.ts", "--outfile", out];
+// The official AGY CLI (not Tauri) also launches this executable as its stdio MCP helper.
+// A Windows GUI-subsystem image needs no console even when that parent supplies no hide flag.
+// Bun currently accepts this option only on a Windows host; releases and their verification build natively.
+if (triple.includes("windows") && process.platform === "win32") args.push("--windows-hide-console");
 const target = bunTarget();
 if (target && Bun.env.CROSS_SIDECAR) args.push("--target", target);
 const r = Bun.spawnSync(args, { cwd: server, stdout: "inherit", stderr: "inherit" });

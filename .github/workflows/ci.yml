@@ -38,6 +38,14 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - run: bun test test/acp-windows-console.test.ts
+      - name: Compile and check the sidecar that AGY launches on Windows
+        working-directory: client
+        env:
+          TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: |
+          bun scripts/build-sidecar.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-windows-sidecar.py src-tauri/binaries/pipaya-server-x86_64-pc-windows-msvc.exe
 
   server:
     runs-on: ubuntu-24.04
