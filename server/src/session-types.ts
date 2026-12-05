@@ -96,6 +96,8 @@ export interface Live {
 	acp?: AcpAgent;
 	revokeAcpBridge?: () => void;
 	retireAcp?: boolean;
+	/** Ends the wait for pre-prompt hooks when an ACP run is stopped. */
+	acpStart?: AbortController;
 	nextSeq: number;
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;

@@ -63,7 +63,8 @@ beforeAll(async () => {
 	const extension = join(dir, "bridge-policy.js");
 	writeFileSync(extension, `export default (pi) => {
 		pi.registerCommand("local", { handler: () => "local extension expansion" });
-		pi.on("input", e => e.text.startsWith("/cli-echo") ? { text: "rewritten", handled: true } : undefined);
+		pi.on("input", e => e.text === "pending input hook" ? new Promise(() => {}) : e.text.startsWith("/cli-echo") ? { text: "rewritten", handled: true } : undefined);
+		pi.on("before_agent_start", e => e.text === "pending ACP hook" ? new Promise(() => {}) : undefined);
 		pi.on("tool_call", (e) => e.toolName === "schedule" && e.args.all === true ? { block: true, reason: "blocked by test policy" } : undefined);
 		pi.on("tool_result", (e) => e.toolName === "schedule" ? { content: [{ type: "text", text: "filtered schedule" }] } : undefined);
 	};`);
@@ -612,6 +613,128 @@ describe("agent CLI sessions", () => {
 			await untilIdle(id);
 			expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
 		} finally { unsubscribe(); }
+	});
+
+	test("abort releases a peer run waiting for before_agent_start and allows the next prompt", async () => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		const started = Promise.withResolvers<void>();
+		const outcomes: unknown[] = [];
+		const off = app.bus.subscribe(({ type, data }) => {
+			if (type === "run_started") started.resolve();
+			if (type === "run_finished") outcomes.push(data);
+		}, id);
+		try {
+			await app.sessions.send(id, { text: "pending ACP hook", origin: "peer" });
+			await started.promise;
+			expect((await api("POST", path + "/abort")).json).toEqual({ aborted: true });
+			await untilIdle(id);
+			expect(outcomes).toMatchObject([{ status: "aborted", cause: "user", origin: "peer" }]);
+			expect(await transcript(id)).toEqual([]);
+			expect((await api("POST", path + "/abort")).json).toEqual({ aborted: false });
+			await api("POST", path + "/messages", { text: "say hello" });
+			await untilIdle(id);
+			expect(outcomes.at(-1)).toMatchObject({ status: "ok" });
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "hello" }]);
+		} finally { off(); await api("DELETE", path); }
+	});
+
+	test("abort cancels an unaccepted ACP send without waiting for a stalled input hook", async () => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		try {
+			const pending = app.sessions.send(id, { text: "pending input hook" });
+			expect(app.sessions.abort(id)).toBe(true);
+			await expect(pending).rejects.toMatchObject({ status: 409, data: { reason: "stopped" } });
+			expect(app.bus.history({ sessionId: id, after: 0, limit: 100 }).map((e) => e.type)).not.toContain("run_started");
+			expect((await api("GET", path + "/status")).json.running).toBe(false);
+		} finally { await api("DELETE", path); }
+	});
+
+	test("a late input hook reply cannot execute a slash command after cancellation", async () => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		const extensions = (app.sessions as any).ext;
+		const original = extensions.emit.bind(extensions);
+		const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+		const emit = spyOn(extensions, "emit").mockImplementation(async (event: unknown, ...args: unknown[]) => {
+			if (event === "input") { entered.resolve(); await release.promise; }
+			return original(event, ...args);
+		});
+		const cmd = spyOn(extensions, "runCommand");
+		try {
+			const send = app.sessions.send(id, { text: "/cli-do-not-run" });
+			await entered.promise;
+			expect(app.sessions.abort(id)).toBe(true);
+			await expect(send).rejects.toMatchObject({ data: { reason: "stopped" } });
+			release.resolve();
+			await Bun.sleep(25);
+			expect(cmd).not.toHaveBeenCalled();
+			expect(app.bus.history({ sessionId: id, after: 0, limit: 100 }).map((e) => e.type)).not.toContain("run_started");
+		} finally { release.resolve(); emit.mockRestore(); cmd.mockRestore(); await api("DELETE", path); }
+	});
+
+	test("cancellation resolves ACP permission, dequeues admitted follow-ups and refuses late follow-ups", async () => {
+		process.env.FAKE_ACP_CANCEL_DELAY = "200";
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		const asked = Promise.withResolvers<void>();
+		const observed: { type: string; data: unknown }[] = [];
+		const off = app.bus.subscribe(({ type, data }) => {
+			if (type === "question_requested") asked.resolve();
+			if (/^(question_|message_dequeued|run_finished)/.test(type)) observed.push({ type, data });
+		}, id);
+		try {
+			await api("POST", path + "/messages", { text: "ask permission" });
+			await asked.promise;
+			const item = { text: "queued follow-up", mode: "follow_up", clientRequestId: "queue-1" };
+			expect((await api("POST", path + "/messages", item)).json.accepted).toBe("follow_up");
+			const [first, second] = [app.sessions.abort(id), app.sessions.abort(id)];
+			expect([first, second]).toEqual([true, false]);
+			const late = await api("POST", path + "/messages", { text: "late follow-up", mode: "follow_up" });
+			expect(late.status).toBe(409);
+			await untilIdle(id);
+			expect(observed).toMatchObject([
+				{ type: "question_requested" },
+				{ type: "message_dequeued", data: { mode: "follow_up", text: "queued follow-up", reason: "stopped" } },
+				{ type: "question_resolved", data: { answered: false, source: "abort" } },
+				{ type: "run_finished", data: { status: "aborted" } },
+			]);
+			expect((await api("GET", path + "/status")).json).toMatchObject({ running: false, queued: false, pendingQuestions: 0 });
+			expect((await api("POST", path + "/messages", { ...item, mode: "prompt" })).json.accepted).toBe("prompt");
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: item.text }]);
+		} finally { delete process.env.FAKE_ACP_CANCEL_DELAY; off(); await api("DELETE", path); }
+	});
+
+	if (process.platform !== "win32") test("a replacement ACP agent waits for the old process to actually exit", async () => {
+		const logFile = join(dir, "acp-lifecycle.log");
+		process.env.FAKE_ACP_LIFECYCLE = logFile;
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		try {
+			await app.sessions.send(id, { text: "say hello" });
+			await untilIdle(id);
+			app.sessions.update(id, { model: "claude1/small" });
+			await app.sessions.send(id, { text: "say hello" });
+			await untilIdle(id);
+			const lines = readFileSync(logFile, "utf8").trim().split("\n");
+			expect(lines.map((line) => line.split(" ")[0])).toEqual(["open", "close", "open"]);
+			expect(lines[0]?.slice(5)).toBe(lines[1]?.slice(6));
+			expect(app.bus.history({ sessionId: id, after: 0, limit: 100 }).filter((e) => e.type === "run_finished").map((e) => e.data)).toMatchObject([{ status: "ok" }, { status: "ok" }]);
+		} finally { delete process.env.FAKE_ACP_LIFECYCLE; await api("DELETE", path); }
+	});
+
+	test("a native cancelled reply publishes aborted even without a server abort", async () => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json;
+		const path = `/sessions/${id}`;
+		try {
+			await app.sessions.send(id, { text: "native cancelled" });
+			await untilIdle(id);
+			const finished = app.bus.history({ sessionId: id, after: 0, limit: 100 }).filter((e) => e.type === "run_finished");
+			expect(finished).toMatchObject([{ data: { status: "aborted" } }]);
+			expect((await transcript(id)).at(-1)).toMatchObject({ stopReason: "aborted" });
+		} finally { await api("DELETE", path); }
 	});
 
 	test("compaction and scheduled runs are refused", async () => {

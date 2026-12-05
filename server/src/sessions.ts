@@ -112,6 +112,7 @@ export class SessionManager {
 	private bgBashShutdown: Promise<void> | null = null;
 	/** Active sendInner() count per session so rewind cannot race an in-flight prompt setup. */
 	private activeSends = new Map<string, number>();
+	private preparingAcpSends = new Map<string, Set<AbortController>>();
 	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/retry/workdir/delete). */
 	private rewinding = new Set<string>();
 	/** Background title/role generation, follow-up suggestions, and git worktree operations. */
@@ -317,7 +318,7 @@ export class SessionManager {
 		if (!isAcpProvider(record.provider)) return false;
 		if (this.ttys?.isOpen(record.id)) return true;
 		// A settings edit never takes over a chat while its current send/turn is underway.
-		return !this.live.get(record.id)?.running && !this.activeSends.has(record.id) && preferred;
+		return !this.live.get(record.id)?.running && !this.activeSends.has(record.id) && !this.terminalImports.has(record.id) && preferred;
 	}
 
 	acpSessionModeChanged(previousTerminal: boolean): void {
@@ -358,8 +359,8 @@ export class SessionManager {
 			this.modes.setSession(id, mode);
 			return this.get(id);
 		}
+		if (want && this.terminalImports.has(id)) throw conflict("the chat is still loading the terminal conversation; wait, then switch");
 		if (want && (this.live.get(id)?.running || this.activeSends.has(id))) throw conflict("the chat is still answering; stop it or wait, then switch");
-		if (!want && this.ttys.isRunning(id)) throw conflict("the agent CLI is still working in its terminal; wait for it or stop it there, then switch");
 		this.switching.add(id);
 		try {
 			const profile = this.acp.profiles.resolveModel(record.model).profile;
@@ -369,9 +370,11 @@ export class SessionManager {
 				this.modes.setSession(id, mode);
 				this.publishRuntime(this.get(id));
 			} else {
+				// Wait for startup, then check and stop in the same synchronous step.
+				await this.ttys.stopForHandover(id);
+				const fresh = this.get(id);
+				if (fresh.closed || this.closing || fresh.model !== record.model || fresh.provider !== record.provider) throw conflict("the session changed during the switch; try again");
 				this.modes.setSession(id, mode);
-				// a TUI still starting is waited for, so it cannot come up after the switch
-				if (this.ttys.isOpen(id)) await this.ttys.stopWhenStarted(id);
 				this.handToChat(id, profileId, profile.agent);
 				// the TUI's exit may have published already; once more after the handover is harmless
 				this.bus.publish(id, "session_updated", this.get(id));
@@ -396,7 +399,7 @@ export class SessionManager {
 	 */
 	private handToChat(id: string, profileId: string, agent: AcpAgentKind, importNow = true): void {
 		if (!this.ttys || !this.acp) return;
-		const conversation = this.ttys.resumable(id, profileId, agent);
+		const conversation = this.ttys.resumable(id, profileId, agent, workDirOf(this.get(id)));
 		if (!conversation) return;
 		const same = this.acp.ids.get(id, profileId) === conversation;
 		if (!same) {
@@ -419,19 +422,24 @@ export class SessionManager {
 		const job = this.importTerminalTurnsNow(id, sameConversation)
 			// the CLI could not open the conversation: the next send opens it again, and reports why if it still cannot
 			.catch((e: unknown) => console.warn(`[acp] session=${id} terminal turns not imported: ${e instanceof Error ? e.message : String(e)}`))
-			.finally(() => { if (this.terminalImports.get(id) === job) this.terminalImports.delete(id); });
+			.finally(() => {
+				if (this.terminalImports.get(id) !== job) return;
+				this.terminalImports.delete(id);
+				const fresh = this.store.get(id);
+				if (!this.closing && fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
+			});
 		this.terminalImports.set(id, job);
 	}
 
 	private async importTerminalTurnsNow(id: string, sameConversation: boolean): Promise<void> {
-		const record = this.store.get(id);
-		if (!record || record.closed || this.ttyMode(record) || !this.acp) return;
 		await this.refreshChatModels();
+		const record = this.store.get(id);
+		if (this.closing || !record || record.closed || this.ttyMode(record) || !this.acp) return;
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) return;
-		const live = this.live.get(id) ?? this.ensureLive(record);
+		const live = this.ensureLive(record);
 		const replay = await live.acp?.open();
-		if (!replay?.length || this.live.get(id) !== live || live.running) return;
+		if (!replay?.length || this.live.get(id) !== live || live.running || this.closing || this.store.get(id)?.closed) return;
 		const turns = replayTurns(replay, { provider: record.provider, model: record.model });
 		const stored = this.store.projection(id).messages.map((m) => promptText(m.message as { role: string; content?: unknown })).filter(Boolean);
 		// the chat's own conversation holds its prompts first; one the terminal began holds none of them
@@ -470,10 +478,11 @@ export class SessionManager {
 		const record = this.get(id);
 		if (record.runtime !== "acp-tty") throw conflict("this session is not in terminal mode");
 		if (record.closed) throw conflict("session is closed");
+		if (this.switching.has(id)) throw conflict("this session is already switching");
 		this.dispose(id);
 		while (this.acpClosingById.has(id)) await this.acpClosingById.get(id);
 		const fresh = this.get(id);
-		if (fresh.closed || fresh.runtime !== "acp-tty" || this.closing) throw conflict("the session can no longer open a terminal");
+		if (fresh.closed || fresh.runtime !== "acp-tty" || this.closing || this.switching.has(id)) throw conflict("the session can no longer open a terminal");
 	}
 
 	/** The first prompt typed in a terminal session names it, as a chat's first message does. */
@@ -865,7 +874,7 @@ export class SessionManager {
 		const acp = record.runtime === "acp" && !record.closed ? live?.acp?.acpState : undefined;
 		return {
 			...(acp ? { acp } : {}),
-			running: (live?.running ?? false) || (tty != null && tty !== "idle"),
+			running: (live?.running ?? false) || (this.ttys?.isRunning(id) ?? false),
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
 			pendingQuestions: pendingQuestions + (tty === "needs-input" ? 1 : 0),
 			streamingMessage: (live?.running && live.agent.state.streamingMessage) || null,
@@ -1222,6 +1231,7 @@ export class SessionManager {
 			live.revokeAcpBridge?.();
 		}
 		if (patch.closed) {
+			this.stopPreparingAcpSends(id);
 			this.peers.onClosed(id);
 			this.activeBtw.get(id)?.abort();
 			this.activeBtw.delete(id);
@@ -1248,7 +1258,7 @@ export class SessionManager {
 			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
 		// A terminal session's CLI ends with the session; another model or strength starts it again (resuming its conversation)
-		if (this.ttys?.has(id) && (patch.closed || updated.model !== current.model || updated.provider !== current.provider
+		if (this.ttys?.isOpen(id) && (patch.closed || updated.model !== current.model || updated.provider !== current.provider
 			|| (clean.thinkingLevel && clean.thinkingLevel !== current.thinkingLevel))) {
 			void this.ttys.stop(id);
 		}
@@ -1316,6 +1326,7 @@ export class SessionManager {
 			live.retryWait?.abort();
 			if (live.running) {
 				live.stopCause ??= "close";
+				live.acpStart?.abort();
 				live.forceStopped = true;
 				live.running = false;
 				live.agent.abort();
@@ -1326,6 +1337,7 @@ export class SessionManager {
 		this.activeBtw.delete(id);
 		this.describer.abort(id);
 		this.suggester.clear(id, { forgetBackoff: true });
+		this.stopPreparingAcpSends(id);
 		this.bgBash.stopSession(id, { permanent: true });
 		this.dispose(id);
 		this.ttys?.forget(id);
@@ -1653,18 +1665,27 @@ export class SessionManager {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
 		this.activeSends.set(id, (this.activeSends.get(id) ?? 0) + 1);
+		const preparing = isAcpProvider(record.provider) ? new AbortController() : undefined;
+		if (preparing) {
+			const sends = this.preparingAcpSends.get(id) ?? new Set<AbortController>();
+			sends.add(preparing);
+			this.preparingAcpSends.set(id, sends);
+		}
 		try {
 			// what was said in the terminal goes into the transcript first, so this turn follows it
 			const pending = this.pendingImports.get(id);
 			if (pending !== undefined && isAcpProvider(record.provider)) this.importTerminalTurns(id, pending);
-			await this.terminalImports.get(id);
-			return await this.sendInnerBody(id, record, input);
+			const importing = this.terminalImports.get(id);
+			if (importing) await raceAbort(importing, preparing?.signal);
+			return await this.sendInnerBody(id, record, input, preparing?.signal);
 		} finally {
+			const sends = this.preparingAcpSends.get(id);
+			if (preparing && sends?.delete(preparing) && !sends.size) this.preparingAcpSends.delete(id);
 			const n = (this.activeSends.get(id) ?? 1) - 1;
 			if (n <= 0) {
 				this.activeSends.delete(id);
 				const fresh = this.store.get(id);
-				if (fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
+				if (!this.closing && fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
 			} else this.activeSends.set(id, n);
 		}
 	}
@@ -1673,7 +1694,9 @@ export class SessionManager {
 		id: string,
 		record: SessionRecord,
 		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
+		preparing?: AbortSignal,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
+		preparing?.throwIfAborted();
 		this.assertChatModel(record.provider, record.model);
 		if (isAcpProvider(record.provider)) {
 			// Subscription agent CLIs are for a person at the keyboard: unattended scheduled runs go through API models instead.
@@ -1703,7 +1726,8 @@ export class SessionManager {
 			&& this.live.get(id)?.acp?.acpState?.commands.some(c => c.name === command)
 			&& !this.ext?.ownsCommand(command)
 			&& !(command.startsWith("prompt:") && discoverTemplates(cwd, { home: this.home }).templates.some(t => !t.overridden && t.name === command.slice(7)));
-		const pre = await this.preprocess(id, rawText, preMode, cwd, Boolean(cliCommand));
+		const pre = await this.preprocess(id, rawText, preMode, cwd, Boolean(cliCommand), preparing);
+		preparing?.throwIfAborted();
 		if (pre.handled) return { accepted: preMode };
 		input = { ...input, text: pre.text };
 		const extraParts = pre.parts;
@@ -1712,15 +1736,17 @@ export class SessionManager {
 		const compacting = this.live.get(id);
 		if ((requestedMode === "prompt" || isAuto) && compacting?.compacting && !compacting.running) {
 			const job = compacting.compacting;
-			await compacting.compactSettled;
+			if (compacting.compactSettled) await raceAbort(compacting.compactSettled, preparing);
 			// Stopping the compaction stops what waited for it too: the sender keeps the text instead of it going out later.
 			if (!isAuto && job.signal.aborted) throw conflict("the compaction it waited for was stopped; send it again", { reason: "stopped" });
 		}
 		if (!isAuto) {
 			if (requestedMode !== "prompt") this.assertJoinable(id, requestedMode);
-			if (requestedMode === "prompt" && this.live.get(id)?.running) throw conflict('session is busy; send with mode "steer" or "follow_up"');
+			const running = this.live.get(id);
+			if (requestedMode === "prompt" && running?.running && !(running.acp && running.stopCause)) throw conflict('session is busy; send with mode "steer" or "follow_up"');
 		}
 		await this.refreshChatModels();
+		preparing?.throwIfAborted();
 		let fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
@@ -1753,15 +1779,16 @@ export class SessionManager {
 		if (isAuto || requestedMode === "prompt") {
 			for (let tries = 0; tries < 20; tries++) {
 				const settleWait = this.settledOrCutLoose.get(live) ?? live.settled;
-				if (isAuto && live.running && live.stopCause && settleWait) {
-					await settleWait;
+				if (live.running && ((live.stopCause && (isAuto || live.acp)) || (isAuto && live.acp?.finishing)) && settleWait) {
+					await raceAbort(settleWait, preparing);
 				} else if (live.compacting && !live.running && live.compactSettled) {
 					const job = live.compacting;
-					await live.compactSettled;
+					await raceAbort(live.compactSettled, preparing);
 					if (!isAuto && job.signal.aborted) throw conflict("the compaction it waited for was stopped; send it again", { reason: "stopped" });
 				} else {
 					break;
 				}
+				preparing?.throwIfAborted();
 				const rechecked = this.store.get(id);
 				if (!rechecked) throw notFound("session");
 				if (rechecked.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
@@ -1769,6 +1796,7 @@ export class SessionManager {
 				live = this.ensureLive(fresh);
 			}
 		}
+		preparing?.throwIfAborted();
 		// Re-check closed/deleted after all awaits — zero awaits remain before queueing or starting run().
 		fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
@@ -1832,15 +1860,19 @@ export class SessionManager {
 		input.onAccepted?.();
 		this.run(id, live, "prompt", origin, async () => {
 			await this.autoCompact(id);
-			if (live.stopCause === "user" && live.recallCandidate) return;
+			if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			live.runSystem = undefined;
 			if (this.ext?.has("before_agent_start")) {
-				await this.ext.emit("before_agent_start", { sessionId: id, text: input.text }, id, (r) => {
+				const signal = live.acpStart?.signal;
+				const hook = this.ext.emit("before_agent_start", { sessionId: id, text: input.text }, id, (r) => {
+					if (signal?.aborted) return true;
 					if (r.systemPrompt !== undefined) live.runSystem = { ...live.runSystem, replace: r.systemPrompt };
 					if (r.appendSystemPrompt) live.runSystem = { ...live.runSystem, append: `${live.runSystem?.append ?? ""}\n\n${r.appendSystemPrompt}` };
 					if (r.message) (message.content as { type: string; text?: string }[]).push({ type: "text", text: r.message });
 				});
-				if (live.stopCause === "user" && live.recallCandidate) return;
+				if (signal) await raceAbort(hook, signal).catch((e) => { if (!signal.aborted) throw e; });
+				else await hook;
+				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			}
 			await live.agent.prompt(message);
 		}, message, undefined, recallCandidate);
@@ -1859,7 +1891,7 @@ export class SessionManager {
 	}
 
 	/** `input` hooks, built-in `/prompt:` templates and `/command` handling. A swallowed message is never sent to the model. */
-	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string, cliCommand = false): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string }> {
+	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string, cliCommand = false, signal?: AbortSignal): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string }> {
 		let current = text;
 		let handled = false;
 		const parts: { type: "text"; text: string }[] = [];
@@ -1869,20 +1901,24 @@ export class SessionManager {
 		// Extensions still observe CLI input, but do not transform or consume a passthrough command.
 		if (this.ext && cliCommand) this.ext.notify("input", { sessionId: id, text, mode }, id);
 		if (this.ext && !cliCommand) {
-			await this.ext.emit("input", { sessionId: id, text: current, mode }, id, (r) => {
+			const hook = this.ext.emit("input", { sessionId: id, text: current, mode }, id, (r) => {
+				if (signal?.aborted) return true;
 				if (typeof r.text === "string") current = r.text;
 				if (Array.isArray(r.parts)) for (const p of r.parts) if (p?.type === "text" && typeof p.text === "string") parts.push({ type: "text", text: p.text });
 				if (typeof r.title === "string" && r.title.trim()) title = r.title;
 				if (r.note && typeof r.note.text === "string") note = r.note;
 				if (r.handled) { handled = true; return true; }
 			});
+			await raceAbort(hook, signal);
 		}
 		const withNote = () => (note ? [...parts, { type: "text" as const, text: noteBlock(note, typed) }] : parts);
 		if (handled) return { handled, text: current, parts, title };
 		if (cliCommand) return { handled: false, text: current, parts: withNote(), title };
 		const tpl = runPromptTemplate(current, cwd, this.home);
 		if (tpl) return { handled: false, text: tpl.prompt, parts: [...parts, { type: "text" as const, text: noteBlock(tpl.note, typed) }], title: title ?? tpl.title };
-		const cmd = this.ext ? await this.ext.runCommand(id, current) : undefined;
+		signal?.throwIfAborted();
+		const cmd = this.ext ? await raceAbort(this.ext.runCommand(id, current), signal) : undefined;
+		signal?.throwIfAborted();
 		if (cmd?.note) note = cmd.note;
 		if (cmd?.title) title = cmd.title;
 		if (cmd) return cmd.prompt ? { handled: false, text: cmd.prompt, parts: withNote(), title } : { handled: true, text: current, parts, title };
@@ -1895,7 +1931,8 @@ export class SessionManager {
 	 */
 	private assertJoinable(id: string, mode: "steer" | "follow_up"): void {
 		const live = this.live.get(id);
-		if (live?.running && !live.stopCause) return;
+		if (live?.running && !live.stopCause && !live.acp?.finishing) return;
+		if (live?.running && live.acp?.finishing && !live.stopCause) throw conflict("the run is finishing; send again to start a new one");
 		if (live?.running || this.stopped.has(id)) throw conflict(`the run was stopped; send again with mode "prompt" to start a new one`, { reason: "stopped" });
 		throw conflict(`session is idle; use mode "prompt" (mode "${mode}" needs an active run)`);
 	}
@@ -1987,16 +2024,27 @@ export class SessionManager {
 		);
 	}
 
+	private stopPreparingAcpSends(id: string): boolean {
+		let stopped = false;
+		for (const send of this.preparingAcpSends.get(id) ?? []) {
+			if (send.signal.aborted) continue;
+			send.abort(conflict("the run was stopped; send it again", { reason: "stopped" }));
+			stopped = true;
+		}
+		return stopped;
+	}
+
 	abort(id: string): boolean {
 		this.get(id);
 		this.suggester.clear(id, { notify: true });
+		const stopped = this.stopPreparingAcpSends(id);
+		if (this.ttys?.abort(id)) return true;
+		// Terminal transcript import is history synchronization, not a prompt. Do not discard it on Stop.
 		const live = this.live.get(id);
-		if (!live) return false;
-		let did = false;
-		if (live.compacting) { live.compacting.abort(); did = true; }
-		if (live.running) { this.abortRun(id, live, "user"); did = true; }
-		// Also stops a queued /compact that already runs after its run: the messages held behind it must not go out.
-		if (did) this.dropQueued(id, live);
+		if (!live) return stopped;
+		let did = stopped;
+		if (live.compacting && !live.compacting.signal.aborted) { live.compacting.abort(); this.dropQueued(id, live); did = true; }
+		if (live.running && !live.stopCause && !live.acp?.finishing) { this.abortRun(id, live, "user"); did = true; }
 		return did;
 	}
 
@@ -2009,8 +2057,9 @@ export class SessionManager {
 		const settled = live.settled;
 		live.stopCause ??= cause;
 		this.stopped.add(id);
-		live.agent.abort();
 		this.dropQueued(id, live);
+		live.acpStart?.abort();
+		live.agent.abort();
 		// Waiting out a retry is idle work; stopping it there must not wait for the backoff to end.
 		live.retryWait?.abort();
 		const timer = setTimeout(() => {
@@ -2058,6 +2107,7 @@ export class SessionManager {
 	shutdown(): void {
 		clearInterval(this.sweeper);
 		this.closing = true;
+		for (const id of this.preparingAcpSends.keys()) this.stopPreparingAcpSends(id);
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
 		this.activeBtw.clear();
 		this.describer.abortAll();
@@ -2143,14 +2193,14 @@ export class SessionManager {
 		for (const r of this.questions?.list() ?? []) row(r.sessionId).pendingQuestions++;
 		for (const t of this.ttys?.activity() ?? []) {
 			const r = row(t.sessionId);
-			r.running ||= t.running || t.pendingQuestions > 0;
+			r.running ||= t.running;
 			r.pendingQuestions += t.pendingQuestions;
 		}
 		return [...out.values()];
 	}
 
 	get runningCount(): number {
-		return [...this.live.values()].filter((l) => l.running).length;
+		return [...this.live.values()].filter((l) => l.running).length + (this.ttys?.activity().filter((t) => t.running).length ?? 0);
 	}
 
 	/** Wait until every active run has settled (used on shutdown and in tests). */
@@ -2189,6 +2239,7 @@ export class SessionManager {
 		const initialGoalNote = this.goals?.systemNote(id);
 		live.runGoalNote = initialGoalNote ? { note: initialGoalNote, userTimestamp: pendingPrompt?.timestamp } : undefined;
 		live.stopCause = undefined;
+		live.acpStart = live.acp ? new AbortController() : undefined;
 		live.limitReason = undefined;
 		live.forceStopped = false;
 		live.pendingPrompt = pendingPrompt;
@@ -2281,7 +2332,7 @@ export class SessionManager {
 					const failedBefore = lastBefore?.role === "assistant" && (lastBefore.stopReason === "error" || lastBefore.stopReason === "aborted");
 					error ??= failedBefore ? (lastBefore.errorMessage ?? null) : null;
 					if (limited) error = live.limitReason ?? error;
-					intentionalAbort = limited || interrupted || live.stopCause === "user" || live.stopCause === "close" || (!error && lastBefore?.role === "assistant" && lastBefore.stopReason === "aborted");
+					intentionalAbort = limited || interrupted || live.stopCause === "user" || live.stopCause === "close" || (lastBefore?.role === "assistant" && lastBefore.stopReason === "aborted");
 					if (!intentionalAbort && (error || (lastBefore?.role === "assistant" && lastBefore.stopReason === "error"))) {
 						const reason = error || "The run stopped with an unknown error.";
 						error = reason;
@@ -2723,11 +2774,14 @@ export class SessionManager {
 	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
 		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
 		const history = this.projectedMessages(record.id);
+		const closing = this.acpClosingById.get(record.id);
 		const bridge = this.acp.bridge?.open(record.id);
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			acp = createAcpAgent(this.acp, {
 				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
+				waitForClose: () => closing ?? Promise.resolve(),
+				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
 				onToolCallChanged: (message) => {
@@ -2838,6 +2892,9 @@ export class SessionManager {
 			const runSignal = live.acp!.turnSignal;
 			if (!live.running || !runSignal || runSignal.aborted) throw conflict("Tool calls require an active agent turn");
 			signal = AbortSignal.any([signal, runSignal]);
+		} else {
+			const runSignal = this.ttys?.turnSignal(id);
+			if (runSignal) signal = AbortSignal.any([signal, runSignal]);
 		}
 		signal.throwIfAborted();
 		const [tool] = this.buildBridgeTools(id, [name], live);
@@ -3662,7 +3719,7 @@ export class SessionManager {
 				!live.running &&
 				!live.compacting &&
 				!live.deferred?.length &&
-				(this.activeSends.get(id) ?? 0) === 0 &&
+				(this.activeSends.get(id) ?? 0) === 0 && !this.terminalImports.has(id) &&
 				now - live.lastActive > IDLE_EVICT_MS
 			) {
 				this.dispose(id);
@@ -3672,6 +3729,17 @@ export class SessionManager {
 		this.describer.pruneFailed(now);
 		this.suggester.pruneFailed(now);
 	}
+}
+
+/** Stop waiting for preparation or extension work without requiring the callback to cooperate. */
+async function raceAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return task;
+	const stopped = Promise.withResolvers<never>();
+	const abort = () => stopped.reject(signal.reason);
+	if (signal.aborted) abort();
+	else signal.addEventListener("abort", abort, { once: true });
+	try { return await Promise.race([task, stopped.promise]); }
+	finally { signal.removeEventListener("abort", abort); }
 }
 
 /**
