@@ -697,6 +697,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             entry = pane.get_by_role("textbox", name="에이전트에게 메시지 보내기 · / 명령")
+            entry.click()  # settle pane focus before filling its session-scoped draft
             entry.fill("which model")
             pane.get_by_role("button", name="보내기", exact=True).click()
             expect(pane.locator('[data-part="message.assistant"]')).to_be_visible()
@@ -707,11 +708,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             trigger.click()
             picker = page.get_by_role("dialog").last
             big = picker.locator("button.pk-opt").filter(has_text="Big 1")
+            endpoint = f"**/sessions/{cli}"
+            def refused(route):
+                if route.request.method == "PATCH":
+                    route.fulfill(status=409, json={"error": "synthetic rejected switch"})
+                else:
+                    route.continue_()
+            page.route(endpoint, refused)
+            big.click()
+            expect(picker.get_by_role("alert")).to_be_visible()
+            expect(big).to_have_attribute("aria-pressed", "false")
+            expected_resource_error = "console.error: Failed to load resource: the server responded with a status of 409 (Conflict)"
+            if expected_resource_error in errors:
+                errors.remove(expected_resource_error)  # only the deliberately rejected PATCH
+            page.unroute(endpoint, refused)
             big.click()
             expect(big).to_have_attribute("aria-pressed", "true")
             picker.get_by_role("button", name="닫기", exact=True).last.click()
             expect(trigger).to_contain_text("Big 1")
             assert api.call("GET", f"/sessions/{cli}")["model"] == "demo/big"
+            entry.click()  # settle pane focus before filling its session-scoped draft
             entry.fill("which model")
             pane.get_by_role("button", name="보내기", exact=True).click()
             expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("big/")
