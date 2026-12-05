@@ -739,11 +739,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 if not picker.is_visible():
                     page.locator('button[title="모델 선택"]').last.click()
                 expect(toggle).to_be_checked()
-                expect(quota.locator(".meter:visible")).to_have_count(1 if w == 390 else 2)
-                expect(quota.locator(".meter:visible").last).to_contain_text("0%")
-                name_box, meter_box = quota.evaluate("""el => [el.querySelector('.name'), [...el.querySelectorAll('.meters')].find(m => m.offsetWidth > 0)].map(n => n.getBoundingClientRect().toJSON())""")
-                assert name_box["x"] + name_box["width"] <= meter_box["x"] + 1, (w, name_box, meter_box)
-                assert abs((name_box["y"]+name_box["height"]/2) - (meter_box["y"]+meter_box["height"]/2)) <= 1, (w, name_box, meter_box)
+                # Only the tightest remaining percentage is visible, regardless of viewport or number of pools.
+                expect(quota.locator(".percent")).to_have_text("0%")
+                expect(quota.locator(".percent")).to_have_attribute("title", "주간 · 0%")
+                name_box, number_box = quota.evaluate("""el => ['.name', '.percent'].map(s => el.querySelector(s).getBoundingClientRect().toJSON())""")
+                assert name_box["x"] + name_box["width"] <= number_box["x"] + 1, (w, name_box, number_box)
+                assert abs((name_box["y"]+name_box["height"]/2) - (number_box["y"]+number_box["height"]/2)) <= 1, (w, name_box, number_box)
                 for theme in ("light", "dark"):
                     page.locator("html").evaluate("(el, t) => el.dataset.theme = t", theme)
                     picker.screenshot(path=str(out / f"picker-limits-{w}-{theme}.png"))
