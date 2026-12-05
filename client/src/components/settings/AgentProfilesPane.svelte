@@ -181,6 +181,22 @@
 		return () => clearInterval(timer);
 	});
 
+	/** Profiles whose CLI is being checked again (the fault notice's "다시 시도"). */
+	let checking = $state<Record<string, boolean>>({});
+	async function check(p: AcpProfile) {
+		const a = apiOf(serverId);
+		if (!a || checking[p.id]) return;
+		checking[p.id] = true;
+		error = "";
+		try {
+			list = { id: serverId, data: await a.checkAcpProfile(p.id) };
+		} catch (e) {
+			error = errorText(e);
+		} finally {
+			checking[p.id] = false;
+		}
+	}
+
 	async function install(p: AcpProfile) {
 		const a = apiOf(serverId);
 		if (!a) return;
@@ -232,6 +248,7 @@
 									{#if planLabel(p.account?.plan)}<Badge size="sm" variant="outline">{planLabel(p.account?.plan)}</Badge>{/if}
 									{#if p.setup.installing}<Badge size="sm" tone="info">{t("설치 중")}</Badge>
 									{:else if !p.setup.installed}<Badge size="sm" tone="warn">{t("설치 필요")}</Badge>
+									{:else if p.setup.fault}<Badge size="sm" tone="danger">{t("오류")}</Badge>
 									{:else if p.setup.loggedIn === true}<Badge size="sm" tone="ok">{t("사용 가능")}</Badge>
 									{:else if p.setup.loggedIn === false}<Badge size="sm" tone="warn">{t("로그인 필요")}</Badge>{/if}
 								{/if}
@@ -286,6 +303,11 @@
 									{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
 								</div>
 							{:else}
+								{#if p.setup.fault}
+									<Notice tone="danger" size="sm" onretry={checking[p.id] ? undefined : () => check(p)}>
+										{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
+									</Notice>
+								{/if}
 								{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
 								{#if p.setup.loggedIn !== true}
 									<div class="row"><Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button></div>

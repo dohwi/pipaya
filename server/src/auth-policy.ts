@@ -34,6 +34,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	path === "/acp/tools/:agent/install" ||
 	path === "/acp/profiles/:id/login" ||
 	path === "/acp/profiles/:id/models" ||
+	path === "/acp/profiles/:id/check" ||
 	path.startsWith("/acp/logins/") ||
 	path === "/server/update";
 

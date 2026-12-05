@@ -246,6 +246,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
 	const acpLogins = new AcpLogins((id, status) => {
 		acpProfiles.forgetStatus(id);
+		if (status === "done") acpProfiles.clearFault(id);
 		bus.publish(null, "configuration_updated", { scope: "acp" });
 		// a new login can see other models (another plan): read what the account offers now
 		if (status === "done") acpProfiles.refreshModels(id, () => bus.publish(null, "configuration_updated", { scope: "acp" }));
@@ -300,6 +301,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			},
 		),
 	);
+	// a CLI breaking or mending is news for the settings only (the model list does not change)
+	acpProfiles.listenHealth(() => bus.publish(null, "configuration_updated", { scope: "acp" }));
 	acpProfiles.listen(() => {
 		ttys.stopDisabledProfiles();
 		registerAcp();

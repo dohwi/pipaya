@@ -15,7 +15,7 @@ export type LaunchProfile = Pick<AcpProfile, "id" | "agentName" | "provider" | "
 	label?: string;
 	// Optional wire fields for older servers.
 	publicLabel?: string;
-	setup: Pick<AcpProfile["setup"], "installed" | "loggedIn">;
+	setup: Pick<AcpProfile["setup"], "installed" | "loggedIn" | "fault">;
 };
 export interface LaunchChoice {
 	ref: LaunchRef;

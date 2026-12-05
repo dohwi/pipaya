@@ -1,5 +1,5 @@
 import { msg } from "./i18n";
-import type { CompactionSettings, DefaultModelSelection, FallbackModelSettings, ModelChoice, ModelInfo, ProviderInfo, SystemModelSettings } from "./types";
+import type { AcpProfile, CompactionSettings, DefaultModelSelection, FallbackModelSettings, ModelChoice, ModelInfo, ProviderInfo, SystemModelSettings } from "./types";
 
 /**
  * Settings that no longer work (a model was removed, or its connection lost its key). One place decides what counts
@@ -59,4 +59,20 @@ export function settingsProblems(i: ProblemInput): SettingsProblem[] {
 		if (kind && choice) out.push({ role, kind, tab: "models", model: { provider: choice.provider, model: choice.model } });
 	}
 	return out;
+}
+
+/** An agent CLI account whose CLI could not be started or reached the last time it was used. */
+export interface CliFault {
+	id: string;
+	/** The CLI's id (the provider without its `acp-` prefix): the settings tab that shows it. */
+	agent: string;
+	agentName: string;
+	message: string;
+}
+
+/** The switched-on accounts whose CLI is broken (a switched-off one is never started, so its old fault does not count). */
+export function cliFaults(profiles: readonly (Pick<AcpProfile, "id" | "provider" | "agentName" | "enabled"> & { setup: Pick<AcpProfile["setup"], "installed" | "fault"> })[]): CliFault[] {
+	return profiles
+		.filter((p) => p.enabled && p.setup.installed && p.setup.fault)
+		.map((p) => ({ id: p.id, agent: p.provider.replace(/^acp-/, ""), agentName: p.agentName, message: p.setup.fault!.message }));
 }

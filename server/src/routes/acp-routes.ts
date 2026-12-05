@@ -30,7 +30,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		const agents = new Set(profiles.list().filter((p) => p.enabled).map((p) => p.agent));
 		for (const agent of agents) {
 			if (profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
-			void profiles.tools.install(agent).catch(() => {}).finally(changed);
+			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 		}
 	};
 
@@ -40,10 +40,12 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			reply.header("cache-control", "no-store");
 			const showAccount = !extensionCallerOf.has(req.raw) && !deviceOf.has(req.raw);
 			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
-			// a signed-in account whose models were never read (made before this, or signed in from a terminal): read them once
+			// a signed-in account whose models were never read (made before this, or signed in from a terminal): read them once.
+			// Not while its CLI is broken: the failed read would announce a change, every app would ask again, and so on
+			// forever; "다시 시도" (POST …/check) reads again on purpose.
 			for (const p of profiles.list()) {
 				const v = profiles.view(p, undefined, false);
-				if (p.enabled && v.setup.loggedIn === true && v.models.fetchedAt === null && !v.models.loading) profiles.refreshModels(p.id, changed);
+				if (p.enabled && v.setup.loggedIn === true && !v.setup.fault && v.models.fetchedAt === null && !v.models.loading) profiles.refreshModels(p.id, changed);
 			}
 			return view(showAccount);
 		},
@@ -81,12 +83,24 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return view();
 		},
 	});
+	app.post("/acp/profiles/:id/check", {
+		schema: { params: Type.Object({ id: Type.String() }), response: { 200: result, ...errors(400, 401, 404) } },
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			const p = profiles.get(req.params.id);
+			if (!p) throw notFound("agent profile");
+			// the login check answers quickly; a model read that starts the CLI reports on its own when it ends
+			await Promise.race([profiles.recheck(p.id, changed), Bun.sleep(STATUS_WAIT_MS)]);
+			changed();
+			return view();
+		},
+	});
 	app.post("/acp/tools/:agent/install", {
 		schema: { params: Type.Object({ agent: Type.String() }), response: { 200: result, ...errors(400, 401) } },
 		handler: async (req) => {
 			const agent = req.params.agent as AcpAgentKind;
 			if (!ACP_AGENT_KINDS.includes(agent)) throw badRequest(`unknown agent ${agent}`);
-			void profiles.tools.install(agent).catch(() => {}).finally(changed);
+			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 			return view();
 		},
 	});

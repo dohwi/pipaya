@@ -78,6 +78,10 @@ export const AcpProfileView = Type.Object({
 		installError: Type.Optional(Type.String()),
 		loggedIn: Nullable(Type.Boolean({ description: "null: not known (the CLI has no status check)" })),
 		login: Type.Optional(Type.String({ description: "Id of a running in-app login" })),
+		fault: Type.Optional(Type.Object({
+			message: Type.String(),
+			at: Type.Number(),
+		}, { description: "The CLI could not be started or reached the last time it was used (it crashed, did not answer, or is broken); cleared once it works again" })),
 	}),
 });
 export const AcpProfilesResult = Type.Object({
@@ -189,11 +193,19 @@ function publicLabel(p: Pick<AcpProfile, "id" | "label" | "autoLabel">): string 
 
 export interface AcpLaunch { command: string; args: string[]; env: Record<string, string> }
 
+/** What starting a profile's CLI showed: it works, it is not logged in, or it is broken (`source`: who saw it). */
+export type AcpHealth = { kind: "ok" } | { kind: "auth" } | { kind: "fault"; message: string; source?: "run" | "status" };
+interface AcpFault { message: string; at: number; source: "run" | "status" }
+const STATUS_TIMEOUT_MS = 15_000;
+
 export class AcpProfiles {
 	private onChange: (() => void) | undefined;
 	/** Login status per profile folder, checked with the CLI's own status command (cached: it starts a process). */
 	private status = new Map<string, { at: number; loggedIn: boolean | null }>();
 	private checking = new Map<string, Promise<boolean | null>>();
+	/** The last time a profile's CLI failed to start or answer, per profile id (memory only: a restart checks again). */
+	private faults = new Map<string, AcpFault>();
+	private onHealth: (() => void) | undefined;
 
 	readonly catalogs: AcpCatalogs;
 
@@ -217,6 +229,59 @@ export class AcpProfiles {
 
 	/** Called after the list is saved (re-registers the provider). */
 	listen(fn: () => void): void { this.onChange = fn; }
+	/** Called when a profile's CLI breaks or works again, or turns out logged out (the settings show it). */
+	listenHealth(fn: () => void): void { this.onHealth = fn; }
+
+	/**
+	 * What a session or a model read saw when it started the profile's CLI. `auth`: the CLI says it is not logged in (shown
+	 * as "login needed", not as a fault); `fault`: it did not start, crashed or stopped answering.
+	 */
+	report(id: string, health: AcpHealth): void {
+		const p = this.get(id);
+		if (!p) return;
+		if (health.kind === "auth") {
+			const key = this.statusKey(p.agent, this.configDir(p));
+			const was = this.status.get(key)?.loggedIn;
+			this.checking.delete(key);
+			this.status.set(key, { at: Date.now(), loggedIn: false });
+			const cleared = this.faults.delete(id);
+			if (was !== false || cleared) this.onHealth?.();
+			return;
+		}
+		if (health.kind === "ok") {
+			if (this.faults.delete(id)) this.onHealth?.();
+			return;
+		}
+		const message = health.message.trim().slice(0, 600) || "the agent CLI stopped unexpectedly";
+		const prev = this.faults.get(id);
+		this.faults.set(id, { message, at: Date.now(), source: health.source ?? "run" });
+		if (prev?.message !== message) this.onHealth?.();
+	}
+
+	/** Forget a profile's fault (a new install, a login, or the person asking to check again). */
+	clearFault(id: string): void {
+		if (this.faults.delete(id)) this.onHealth?.();
+	}
+
+	/** Forget the faults of every profile of a CLI (after it was installed again). */
+	clearAgentFaults(agent: AcpAgentKind): void {
+		let changed = false;
+		for (const p of this.list()) if (p.agent === agent && this.faults.delete(p.id)) changed = true;
+		if (changed) this.onHealth?.();
+	}
+
+	/**
+	 * Checks a profile again from scratch: its login now, and (when signed in) a model read that starts the CLI the way a
+	 * session does, so a broken CLI shows its fault again and a mended one clears it.
+	 */
+	async recheck(id: string, onDone: () => void = () => {}): Promise<void> {
+		const p = this.get(id);
+		if (!p) throw badRequest(`agent profile ${id} does not exist`);
+		this.faults.delete(id);
+		this.forgetStatus(id);
+		const loggedIn = await this.loggedIn(p);
+		if (loggedIn !== false) this.refreshModels(id, onDone);
+	}
 	/** Checks a new list against the saved one before it is saved (may throw: the list is then not saved). */
 	private guard: ((before: ProfileBinding[], after: ProfileBinding[]) => void) | undefined;
 	guardChanges(fn: (before: ProfileBinding[], after: ProfileBinding[]) => void): void { this.guard = fn; }
@@ -274,6 +339,8 @@ export class AcpProfiles {
 			const now = clean.find((p) => p.id === old.id);
 			// another CLI under the same id cannot use the old CLI's models
 			if (!now || now.agent !== old.agent) this.catalogs.delete(old.id);
+			// a fault belongs to the CLI and folder it was seen with
+			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) this.faults.delete(old.id);
 		}
 		this.onChange?.();
 		return clean;
@@ -343,6 +410,7 @@ export class AcpProfiles {
 		if (!p) return;
 		const key = this.statusKey(p.agent, this.configDir(p));
 		this.status.delete(key);
+		if (this.faults.get(id)?.source === "status") this.faults.delete(id);
 		this.checking.delete(key);
 		this.syncLabels();
 	}
@@ -385,6 +453,8 @@ export class AcpProfiles {
 		if (hit && Date.now() - hit.at < 60_000) return Promise.resolve(hit.loggedIn);
 		const running = this.checking.get(key);
 		if (running) return running;
+		// a status command that cannot run says nothing about the login: not known, and the CLI is shown as broken
+		let fault: string | undefined;
 		const check = (async (): Promise<boolean | null> => {
 			if (!existsSync(dir)) return false;
 			if (p.agent === "agy") return existsSync(join(dir, ".gemini", AGY_TOKEN_FILE)) || existsSync(join(dir, LOGIN_MARK)) ? true : null;
@@ -392,16 +462,25 @@ export class AcpProfiles {
 			if (!cmd) return null;
 			try {
 				const proc = Bun.spawn([cmd.command, ...cmd.args], { cwd: dir, env: cmd.env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-				const timer = setTimeout(() => proc.kill(), 15_000);
+				let timedOut = false;
+				const timer = setTimeout(() => { timedOut = true; proc.kill(); }, STATUS_TIMEOUT_MS);
 				const code = await proc.exited;
 				clearTimeout(timer);
-				return code === 0;
-			} catch {
-				return null;
+				if (timedOut) fault = `the login check did not answer within ${STATUS_TIMEOUT_MS / 1000}s`;
+				// 126/127: could not be executed (a wrapper or the runner); a signal: it was killed. Neither says anything about the login.
+				else if (code >= 126 || proc.signalCode) fault = `the login check failed to run (${proc.signalCode ?? `exit code ${code}`})`;
+				else return code === 0;
+			} catch (e) {
+				fault = `the login check could not start: ${e instanceof Error ? e.message : String(e)}`;
 			}
+			return null;
 		})().then((loggedIn) => {
 			// A login may have completed since this status command started.
-			if (this.checking.get(key) === check) this.status.set(key, { at: Date.now(), loggedIn });
+			if (this.checking.get(key) === check) {
+				this.status.set(key, { at: Date.now(), loggedIn });
+				if (fault) this.report(p.id, { kind: "fault", message: fault, source: "status" });
+				else if (loggedIn !== null && this.faults.get(p.id)?.source === "status" && this.faults.delete(p.id)) this.onHealth?.();
+			}
 			return loggedIn;
 		}).finally(() => { if (this.checking.get(key) === check) this.checking.delete(key); });
 		this.checking.set(key, check);
@@ -414,6 +493,7 @@ export class AcpProfiles {
 		const launch = this.resolve(p.agent, dir);
 		const cached = this.status.get(this.statusKey(p.agent, dir));
 		const installError = this.tools.error(p.agent);
+		const fault = launch ? this.faults.get(p.id) : undefined;
 		const account = showAccount ? this.account(p) : null;
 		// The server's success marker gates display only; neither it nor the CLI account hint authenticates a user.
 		const accountAlias = account && !login && cached?.loggedIn !== false && existsSync(join(dir, LOGIN_MARK))
@@ -441,6 +521,7 @@ export class AcpProfiles {
 				...(installError ? { installError } : {}),
 				loggedIn: cached ? cached.loggedIn : null,
 				...(login ? { login } : {}),
+				...(fault ? { fault: { message: fault.message, at: fault.at } } : {}),
 			},
 		};
 	}
@@ -464,7 +545,7 @@ export class AcpProfiles {
 		let launch: AcpLaunch;
 		try { launch = this.launch(id); } catch { return false; }
 		const dir = this.configDir(p);
-		void this.catalogs.probe(p.id, launch, dir).then((c) => {
+		void this.catalogs.probe(p.id, launch, dir, (h) => { if (!this.closed) this.report(p.id, h); }).then((c) => {
 			if (this.closed) return; // the server stopped while the CLI answered
 			if (c) this.onChange?.();
 			onDone();

@@ -33,6 +33,8 @@
 	let { serverId }: { serverId: string } = $props();
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const problems = $derived(app.problemsOf(serverId));
+	/** Agent CLI accounts whose CLI is broken: listed with the problems, fixed (or retried) on the CLI's own tab. */
+	const cliFaults = $derived(app.cliFaultsOf(serverId));
 	/** A problem's row jumps to the broken field so it can be fixed without hunting for it. */
 	const sections: Record<Exclude<ProblemRole, "default"> | ProblemRole, HTMLElement | undefined> = $state({ default: undefined, compaction: undefined, system: undefined, fallback: undefined });
 	function goto(role: ProblemRole) {
@@ -226,12 +228,15 @@
 	{:else if loadError}
 		<Notice tone="danger" onretry={() => load(serverId)}>{loadError}</Notice>
 	{:else if cfg}
-		{#if problems.length}
+		{#if problems.length || cliFaults.length}
 			<Notice tone="danger">
-				<strong>{t("설정 문제 {n}", { n: problems.length })}</strong>
+				<strong>{t("설정 문제 {n}", { n: problems.length + cliFaults.length })}</strong>
 				<ul class="problems">
 					{#each problems as p (p.role)}
 						<li><button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button></li>
+					{/each}
+					{#each cliFaults as f (f.id)}
+						<li><button type="button" class="jump" onclick={() => app.openSettings(`acp:${f.agent}`, serverId)}>{f.agentName}: {t("CLI에 연결하지 못함")}</button></li>
 					{/each}
 				</ul>
 			</Notice>

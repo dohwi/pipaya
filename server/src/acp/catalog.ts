@@ -120,21 +120,37 @@ export class AcpCatalogs {
 	 * Opens a throwaway session in the CLI to read what it offers, then ends the process. One probe per profile at a time;
 	 * a CLI that needs a login first answers "Authentication required" and the old catalog stays.
 	 */
-	probe(profileId: string, launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string): Promise<AcpCatalog | null> {
+	probe(profileId: string, launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string, onHealth?: (h: AcpProbeHealth) => void): Promise<AcpCatalog | null> {
 		const running = this.probes.get(profileId);
 		if (running) return running;
 		if (this.closed) return Promise.resolve(null);
 		const run = (async () => {
-			const rpc = new AcpRpc(launch, cwd, () => {}, async () => { throw new RpcError(-32601, "Method not found"); });
+			let rpc: AcpRpc;
+			// a missing or unrunnable binary throws while spawning, before there is a connection to close
+			try { rpc = new AcpRpc(launch, cwd, () => {}, async () => { throw new RpcError(-32601, "Method not found"); }); }
+			catch (e) {
+				if (!this.closed) onHealth?.({ kind: "fault", message: `the agent CLI could not start: ${e instanceof Error ? e.message : String(e)}` });
+				return null;
+			}
 			this.rpcs.add(rpc);
-			const timer = setTimeout(() => void rpc.close(), 45_000);
+			let timedOut = false;
+			const timer = setTimeout(() => { timedOut = true; void rpc.close(); }, PROBE_TIMEOUT_MS);
 			try {
 				await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
-				const res = await rpc.request("session/new", { cwd, mcpServers: [] });
+				let res: Wire;
+				try { res = await rpc.request("session/new", { cwd, mcpServers: [] }); }
+				catch (e) {
+					// the CLI started and answered: only the login is missing
+					if (isAuthError(e)) { onHealth?.({ kind: "auth" }); return null; }
+					throw e;
+				}
+				onHealth?.({ kind: "ok" });
 				const read = readCatalog(res);
 				if (typeof res?.sessionId === "string") await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
 				return !this.closed && (read.models.length || read.efforts.length) ? this.set(profileId, read) : null;
-			} catch {
+			} catch (e) {
+				// shutting down closes running reads: that is not the CLI's fault
+				if (!this.closed) onHealth?.({ kind: "fault", message: timedOut ? `the agent CLI did not answer within ${PROBE_TIMEOUT_MS / 1000}s` : e instanceof Error ? e.message : String(e) });
 				return null;
 			} finally {
 				clearTimeout(timer);
@@ -148,3 +164,9 @@ export class AcpCatalogs {
 }
 
 const key = (profileId: string) => `acp_catalog:${profileId}`;
+const PROBE_TIMEOUT_MS = 45_000;
+
+export type AcpProbeHealth = { kind: "ok" } | { kind: "auth" } | { kind: "fault"; message: string };
+
+/** Some adapters refuse `session/new` without a login, others only the first prompt: both read the same to the person. */
+export const isAuthError = (e: unknown) => e instanceof RpcError && (e.code === -32000 || /auth/i.test(e.message)) && /authenticat|log ?in|not logged/i.test(e.message);

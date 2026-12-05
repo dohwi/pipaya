@@ -2,7 +2,7 @@ import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-ag
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE } from "../session-helpers.ts";
-import { effortFor, readCatalog, type AcpCatalog } from "./catalog.ts";
+import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
 import type { AcpState } from "./live-state.ts";
 import { contentText, mapTool } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
@@ -28,6 +28,8 @@ export interface AcpAgentOptions {
 	onState?: (acp: AcpState) => void;
 	onToolCallChanged?: (message: AssistantMessage) => void;
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">) => void;
+	/** Whether the CLI started and answered (ok), says it is not logged in (auth), or failed to start or died (fault). */
+	onHealth?: (health: AcpProbeHealth) => void;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
 	log?: (msg: string) => void;
 }
@@ -330,13 +332,24 @@ export class AcpAgent {
 		} catch { return cancelled; }
 		finally { signal.removeEventListener("abort", cancel); }
 	}
+	private health(h: AcpProbeHealth) {
+		try { this.opts.onHealth?.(h); } catch { /* a listener failing must not break the turn */ }
+	}
+	/** The person stopped the run or the session is closing: a closed process then is expected, not a fault. */
+	private stopping() { return this.disposed || !!this.controller?.signal.aborted; }
 	private async connect() {
 		if (this.ready && this.rpc && !this.rpc.dead) return this.rpc;
 		this.ready = false;
 		this.liveState = undefined;
 		this.lastPromptNote = undefined;
 		this.opts.beforeStart?.();
-		const rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer);
+		let rpc: AcpRpc;
+		try { rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer); }
+		catch (e) {
+			const message = `the agent CLI could not start: ${e instanceof Error ? e.message : String(e)}`;
+			this.health({ kind: "fault", message });
+			throw new Error(message);
+		}
 		this.rpc = rpc;
 		try {
 			const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
@@ -363,12 +376,14 @@ export class AcpAgent {
 			this.sent = {};
 			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options);
 			this.opts.onSessionId?.(this.id!); this.ready = true;
+			this.health({ kind: "ok" });
 			this.patchState(this.modesFrom(opened));
 			for (const update of this.openingState?.values() ?? []) this.onUpdate("session/update", update);
 			return rpc;
 		} catch (e) {
 			await rpc.close();
-			if (isAuthError(e)) throw new Error(notLoggedIn(this.opts.kind));
+			if (isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
+			if (!this.stopping()) this.health({ kind: "fault", message: e instanceof Error ? e.message : String(e) });
 			throw e;
 		} finally { this.openingState = undefined; }
 	}
@@ -429,7 +444,12 @@ export class AcpAgent {
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			reason = stops[res.stopReason] ?? "error";
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
-		} catch (e) { error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed"; }
+		} catch (e) {
+			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
+			if (isAuthError(e)) this.health({ kind: "auth" });
+			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
+			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
+		}
 		finally { this.closeTurn(); }
 		if (this.controller!.signal.aborted) { reason = "aborted"; error = "aborted"; }
 		this.flushCalls();
@@ -483,6 +503,4 @@ export class AcpAgent {
 	}
 }
 
-/** Some adapters refuse `session/new` without a login, others only the first prompt: both read the same to the person. */
-const isAuthError = (e: unknown) => e instanceof RpcError && (e.code === -32000 || /auth/i.test(e.message)) && /authenticat|log ?in|not logged/i.test(e.message);
 const notLoggedIn = (kind: string) => `${kind} profile is not logged in; log it in under Settings → Agent → Agent CLIs`;
