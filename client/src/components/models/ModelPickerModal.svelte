@@ -1,6 +1,10 @@
 <script lang="ts">
 	import type { ActionId } from "../../lib/keys";
 	import type { Api } from "../../lib/api";
+	import { K, read, write } from "../../lib/persist";
+	import type { AccountLimits as Reading } from "../../lib/account-limits";
+	import AccountLimits from "./AccountLimits.svelte";
+	import Switch from "../ui/Switch.svelte";
 	import TierOptions from "./TierOptions.svelte";
 	import { takesTier } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
@@ -83,6 +87,24 @@
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
 	const options = $derived(concreteOnly ? chatModelOptions(models, providerName) : models.map(model => ({ model, name: model.name, groupId: model.provider, group: providerName(model.provider) })));
+	const hasAccountLimits = $derived(!!tierApi && concreteOnly && options.some(o => o.groupId.includes("\0")));
+	let showAccountLimits = $state(read<boolean>(K.pickerAccountLimits, false) === true);
+	let readings = $state.raw<Map<string, Reading>>(new Map());
+	let loadingLimits = $state(false);
+	function toggleLimits(on: boolean) { showAccountLimits = on; write(K.pickerAccountLimits, on); }
+	$effect(() => {
+		const api = tierApi;
+		readings = new Map();
+		loadingLimits = !!api && hasAccountLimits && showAccountLimits;
+		if (!api || !hasAccountLimits || !showAccountLimits) return;
+		const controller = new AbortController();
+		void api.scoped(controller.signal).acpUsage().then((limits) => {
+			if (!controller.signal.aborted) readings = new Map(limits.map(q => [`acp-${q.agent}\0${q.profileId}`, q]));
+		}).catch(() => { /* Missing/old/offline servers leave the picker usable. */ }).finally(() => {
+			if (!controller.signal.aborted) loadingLimits = false;
+		});
+		return () => controller.abort();
+	});
 	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
 	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
 	const matches = (m: ModelInfo) => !filter || `${labels.get(key(m.provider, m.id))?.group ?? providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
@@ -220,11 +242,15 @@
 			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
-				{#each starred as m (m.provider + m.id)}{@render opt(m, true)}{/each}
+				{#each starred as m (m.provider + m.id)}
+					{@render opt(m, true)}
+					{#if hasAccountLimits && showAccountLimits && labels.get(key(m.provider, m.id))?.groupId.includes("\0")}<AccountLimits reading={readings.get(labels.get(key(m.provider, m.id))!.groupId)} loading={loadingLimits} />{/if}
+				{/each}
 			</div>
 		{/if}
 		{#each shown as g (g.id)}
 			<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
+			{#if hasAccountLimits && showAccountLimits && g.id.includes("\0")}<AccountLimits reading={readings.get(g.id)} loading={loadingLimits} />{/if}
 			{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
 		{/each}
 	{/snippet}
@@ -245,11 +271,13 @@
 	{/snippet}
 
 	{#snippet footerStart()}
+		{#if hasAccountLimits}<span class="limits-toggle">{t("계정 잔량")} <Switch label={t("계정 잔량 표시")} checked={showAccountLimits} onchange={toggleLimits} /></span>{/if}
 		{#if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
 	{/snippet}
 </PickerModal>
 
 <style>
+	.limits-toggle { display: inline-flex; align-items: center; gap: 8px; margin-right: 8px; color: var(--text-dim); font-size: var(--fs-sm); }
 	.favslot {
 		flex: none;
 		width: 34px;

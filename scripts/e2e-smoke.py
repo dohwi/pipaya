@@ -716,6 +716,33 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
             trigger.click()
             picker = page.get_by_role("dialog").last
+            # Usage is opt-in; exercise per-login matching (never by display email) without touching real CLIs.
+            quota_calls = []
+            def quota_fixture(route):
+                quota_calls.append(1)
+                route.fulfill(json={"quotas": [{"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
+                    {"label":"5-hour","usedPercent":27,"windowMinutes":300}, {"label":"Weekly","usedPercent":100,"windowMinutes":10080}]}]})
+            page.route("**/acp/usage", quota_fixture)
+            toggle = picker.get_by_role("switch", name="계정 잔량 표시")
+            expect(toggle).not_to_be_checked()
+            assert not any(url.endswith("/acp/usage") for url in requests), "unexpected quota read before opt-in"
+            toggle.click()
+            quota = picker.get_by_text("잔량 · 5시간 73% / 주간 0%", exact=True)
+            expect(quota).to_be_visible()
+            picker.screenshot(path=str(out / "picker-quota.png"))
+            picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(picker).to_have_count(0)
+            trigger.click()
+            expect(toggle).to_be_checked()
+            expect(quota).to_be_visible()
+            toggle.click()
+            expect(quota).to_have_count(0)
+            picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(picker).to_have_count(0)
+            trigger.click()
+            expect(toggle).not_to_be_checked()
+            assert len(quota_calls) == 2, f"unexpected quota requests: {len(quota_calls)}"
+            page.unroute("**/acp/usage", quota_fixture)
             big = picker.locator("button.pk-opt").filter(has_text="Big 1")
             endpoint = f"**/sessions/{cli}"
             def refused(route):
