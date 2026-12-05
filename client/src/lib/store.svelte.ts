@@ -261,6 +261,7 @@ class AppStore {
   get favModelList() { return this.serverPrefs.favModelList; }
   isFavModel(provider: string, id: string) { return this.serverPrefs.isFavModel(provider, id); }
   toggleFavModel(provider: string, id: string) { this.serverPrefs.toggleFavModel(provider, id); }
+  moveFavModel(provider: string, id: string, dir: -1 | 1, visibleKeys?: readonly string[]) { this.serverPrefs.moveFavModel(provider, id, dir, visibleKeys); }
   isFavDir(path: string) { return this.serverPrefs.isFavDir(path); }
   toggleFavDir(path: string) { this.serverPrefs.toggleFavDir(path); }
   /** Picker overlay opened by a slash command. */

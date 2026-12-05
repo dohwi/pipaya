@@ -279,6 +279,7 @@
 				{tierApi}
 				favs={serverId === app.serverId ? app.favModels : []}
 				onfav={serverId === app.serverId ? (p, id) => app.toggleFavModel(p, id) : undefined}
+				onmove={serverId === app.serverId ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
 				allowUnset
 				unsetLabel={t("서버 기본값")}
 				placeholder={t("서버 기본값")}

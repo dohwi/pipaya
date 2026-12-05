@@ -588,6 +588,35 @@ describe("server preferences", () => {
 		expect(prefs.favModelList.map((m) => `${m.provider}/${m.id}`)).toEqual(["b/2", "a/1"]);
 	});
 
+	test("starred models move up and down, past filtered-out favorites, and the order persists", () => {
+		store.clear();
+		const a = make([model("a", "1"), model("b", "2"), model("c", "3")]);
+		a.prefs.load("s");
+		a.prefs.toggleFavModel("a", "1");
+		a.prefs.toggleFavModel("b", "2");
+		a.prefs.toggleFavModel("c", "3");
+		a.changed.length = 0;
+		const keys = () => a.prefs.favModelList.map((m) => `${m.provider}/${m.id}`);
+
+		// out of bounds / unknown: no change, no sync
+		a.prefs.moveFavModel("a", "1", -1);
+		a.prefs.moveFavModel("c", "3", 1);
+		a.prefs.moveFavModel("zz", "9", 1);
+		a.prefs.moveFavModel("a", "1", 1, ["a\u00001"]);
+		expect(a.changed).toEqual([]);
+
+		a.prefs.moveFavModel("c", "3", -1);
+		expect(keys()).toEqual(["a/1", "c/3", "b/2"]);
+		// with the picker filtered to a and b, a moves straight past the hidden c
+		a.prefs.moveFavModel("a", "1", 1, ["a\u00001", "b\u00002"]);
+		expect(keys()).toEqual(["b/2", "c/3", "a/1"]);
+		expect(a.changed).toEqual(["favModels", "favModels"]);
+
+		const b = make([model("a", "1"), model("b", "2"), model("c", "3")]);
+		b.prefs.load("s");
+		expect(b.prefs.favModelList.map((m) => `${m.provider}/${m.id}`)).toEqual(["b/2", "c/3", "a/1"]);
+	});
+
 	test("the notification delay accepts only the offered choices", () => {
 		store.clear();
 		const { prefs, changed } = make();

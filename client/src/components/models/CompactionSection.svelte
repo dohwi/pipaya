@@ -147,6 +147,7 @@
 					level={s.model?.thinkingLevel ?? null}
 					favs={own ? app.favModels : []}
 					onfav={own ? (p, id) => app.toggleFavModel(p, id) : undefined}
+					onmove={own ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
 					allowUnset
 					unsetLabel={t("대화 모델 그대로 사용")}
 					placeholder={t("대화 모델 그대로 사용")}
