@@ -2,13 +2,15 @@ import { canScheduleSession, runtimeSwitch } from "./agent-family";
 import { rowMenuEntries } from "./sidebar-model";
 import type { MenuItem } from "./context-menu";
 import { chooseGroup } from "./group-picker";
+import { chooseGroupLayout } from "./layout-picker";
+import { formatCombo } from "./keys";
 import { chooseWorkdir } from "./workdir-picker";
 import { app } from "./store.svelte";
 
 /**
  * The menu of one pane of a split tab outside the sidebar (a session chip, a pane's title bar): the sidebar's own entries for
  * a `member` (`rowMenuEntries`), so every place a pane is listed offers the same things in the same order (renaming, a
- * scheduled task, moving its working tree, leaving the group, closing). Dissolving the whole group is left out: that belongs
+ * scheduled task, moving its working tree, arranging its split tab, leaving the group, closing). Dissolving the whole group is left out: that belongs
  * to the split tab's own menus. `extra` entries come right after renaming.
  */
 export function memberMenu(id: string, title: string, rename: (id: string, title: string) => void, extra: MenuItem[] = []): MenuItem[] {
@@ -22,6 +24,9 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 			groupWith: chooseGroup,
 			closeSession: (sid) => void app.close(sid),
 			closeTerminal: (sid) => void app.closeTerminal(sid),
+			arrangeGroup: (gid) => chooseGroupLayout(gid),
+			arrangeShortcut: app.prefs.bindings.arrangePanes ? formatCombo(app.prefs.bindings.arrangePanes) : undefined,
+			groupIdOf: (sid) => app.groupOf(sid)?.id,
 			leaveGroup: (sid) => void app.leaveGroup(sid),
 			schedule: canScheduleSession(session) ? (sid) => app.openScheduleFor(sid) : undefined,
 			switchRuntime: runtimeSwitch(session, (sid) => void app.switchCliRuntime(sid)),
@@ -30,8 +35,6 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 		},
 		true,
 	);
-	// "group with another conversation" is the sidebar's drag-less way to group; a pane is already in a group
-	const rest = entries.filter((e) => e.icon !== "columns");
-	const at = rest.findIndex((e) => e.icon === "pencil") + 1;
-	return [...rest.slice(0, at), ...extra, ...rest.slice(at)];
+	const at = entries.findIndex((e) => e.icon === "pencil") + 1;
+	return [...entries.slice(0, at), ...extra, ...entries.slice(at)];
 }
