@@ -12,7 +12,6 @@ export const en: Record<string, string> = {
 	"잔량 정보 없음": "Allowance unavailable",
 	"계정 잔량": "Account allowance",
 	"계정 잔량 표시": "Show remaining account allowance",
-	"{n}개 한도 더 보기": "Show {n} more {n#limit|limits}",
 	"CLI 기본 모델": "CLI default model",
 	"모델 변경은 다음 메시지부터 적용됩니다.": "Model changes apply from the next message.",
 	"모델 변경을 저장하지 못했습니다. 다시 선택하세요.": "Could not save the model change. Select a model to retry.",

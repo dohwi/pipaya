@@ -8,12 +8,13 @@ export interface AccountLimits {
 	windows: { label: string; group?: string; usedPercent: number; windowMinutes: number | null }[];
 }
 
-export function remainingLimits(q: AccountLimits | undefined): string[] {
+export function remainingLimits(q: AccountLimits | undefined): { label: string; remaining: number; percent: string }[] {
 	if (q?.status !== "ok") return [];
 	return q.windows.flatMap(w => {
 		if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return [];
 		const label = w.label === "Weekly" ? t("주간") : w.label === "5-hour" ? t("{n}시간", { n: 5 }) : w.label;
-		const percent = Number((100 - w.usedPercent).toFixed(1)).toLocaleString(localeTag());
-		return [`${w.group ? `${w.group} · ` : ""}${label} ${percent}%`];
+		const remaining = Number((100 - w.usedPercent).toFixed(1));
+		const percent = `${remaining.toLocaleString(localeTag())}%`;
+		return [{ label: w.group ? `${w.group} · ${label}` : label, remaining, percent }];
 	});
 }

@@ -242,15 +242,19 @@
 			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
-				{#each starred as m (m.provider + m.id)}
+				{#each starred as m, i (key(m.provider, m.id))}
+					{@const o = labels.get(key(m.provider, m.id))}
+					{#if hasAccountLimits && showAccountLimits && o?.groupId.includes("\0") && !shown.some(g => g.id === o.groupId) && !starred.slice(0, i).some(f => labels.get(key(f.provider, f.id))?.groupId === o.groupId)}
+						<AccountLimits name={o.group} reading={readings.get(o.groupId)} loading={loadingLimits} />
+					{/if}
 					{@render opt(m, true)}
-					{#if hasAccountLimits && showAccountLimits && labels.get(key(m.provider, m.id))?.groupId.includes("\0")}<AccountLimits reading={readings.get(labels.get(key(m.provider, m.id))!.groupId)} loading={loadingLimits} />{/if}
 				{/each}
 			</div>
 		{/if}
 		{#each shown as g (g.id)}
-			<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
-			{#if hasAccountLimits && showAccountLimits && g.id.includes("\0")}<AccountLimits reading={readings.get(g.id)} loading={loadingLimits} />{/if}
+			{#if hasAccountLimits && showAccountLimits && g.configured && g.id.includes("\0")}
+				<AccountLimits name={g.name} reading={readings.get(g.id)} loading={loadingLimits} />
+			{:else}<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>{/if}
 			{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
 		{/each}
 	{/snippet}

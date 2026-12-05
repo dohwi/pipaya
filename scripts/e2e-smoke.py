@@ -703,8 +703,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             trigger = pane.locator('button[title="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
             trigger.click()
-            expect(page.get_by_role("dialog").last.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
-            page.keyboard.press("Escape")
+            initial_picker = page.get_by_role("dialog").last
+            expect(initial_picker.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
+            initial_picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(initial_picker).to_have_count(0)
             assert api.call("GET", f"/sessions/{cli}/messages")["messages"] == []
             entry.click()  # settle pane focus before filling its session-scoped draft
             entry.fill("which model")
@@ -727,9 +729,33 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(toggle).not_to_be_checked()
             assert not any(url.endswith("/acp/usage") for url in requests), "unexpected quota read before opt-in"
             toggle.click()
-            quota = picker.get_by_text("잔량 · 5시간 73% / 주간 0%", exact=True)
+            quota = picker.locator("summary.pk-group").filter(has_text="demo")
             expect(quota).to_be_visible()
-            picker.screenshot(path=str(out / "picker-quota.png"))
+            desktop_size = page.viewport_size
+            theme_before = page.locator("html").get_attribute("data-theme")
+            for w,h in [(1440,900), (820,1180), (390,844)]:
+                page.set_viewport_size({"width": w, "height": h})
+                page.wait_for_timeout(350)  # resizing can remount a split pane as the mobile layout
+                if not picker.is_visible():
+                    page.locator('button[title="모델 선택"]').last.click()
+                expect(toggle).to_be_checked()
+                expect(quota.locator(".meter:visible")).to_have_count(1 if w == 390 else 2)
+                expect(quota.locator(".meter:visible").last).to_contain_text("0%")
+                name_box, meter_box = quota.evaluate("""el => [el.querySelector('.name'), [...el.querySelectorAll('.meters')].find(m => m.offsetWidth > 0)].map(n => n.getBoundingClientRect().toJSON())""")
+                assert name_box["x"] + name_box["width"] <= meter_box["x"] + 1, (w, name_box, meter_box)
+                assert abs((name_box["y"]+name_box["height"]/2) - (meter_box["y"]+meter_box["height"]/2)) <= 1, (w, name_box, meter_box)
+                for theme in ("light", "dark"):
+                    page.locator("html").evaluate("(el, t) => el.dataset.theme = t", theme)
+                    picker.screenshot(path=str(out / f"picker-limits-{w}-{theme}.png"))
+            quota.focus()
+            quota.press("Enter")
+            expect(picker.locator("details[open] .expanded")).to_contain_text("73%")
+            expect(picker.locator("details[open] .expanded")).to_contain_text("0%")
+            quota.press("Enter")
+            page.set_viewport_size(desktop_size)
+            page.wait_for_timeout(350)
+            if not picker.is_visible(): trigger.click()
+            page.locator("html").evaluate("(el,t) => t ? el.dataset.theme=t : delete el.dataset.theme", theme_before)
             picker.get_by_role("button", name="닫기", exact=True).last.click()
             expect(picker).to_have_count(0)
             trigger.click()
@@ -737,11 +763,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(quota).to_be_visible()
             toggle.click()
             expect(quota).to_have_count(0)
+            calls_before_reopen = len(quota_calls)
             picker.get_by_role("button", name="닫기", exact=True).last.click()
             expect(picker).to_have_count(0)
             trigger.click()
             expect(toggle).not_to_be_checked()
-            assert len(quota_calls) == 2, f"unexpected quota requests: {len(quota_calls)}"
+            assert len(quota_calls) == calls_before_reopen, "unexpected quota read when disabled"
             page.unroute("**/acp/usage", quota_fixture)
             big = picker.locator("button.pk-opt").filter(has_text="Big 1")
             endpoint = f"**/sessions/{cli}"
