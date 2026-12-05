@@ -20,6 +20,7 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { chooseGroup } from "../../lib/group-picker";
 	import { chooseGroupLayout } from "../../lib/layout-picker";
+	import { chooseWorkdir } from "../../lib/workdir-picker";
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import { drag, dragSource, dropTarget, type Point } from "../../lib/dnd.svelte";
 	import { dragScroll } from "../../lib/drag-scroll";
@@ -192,6 +193,7 @@
 			isPinned: (id) => app.sidebar.isTabPinned(app.serverId!, id),
 			schedule: (id) => app.openScheduleFor(id),
 			toggleScheduled: app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
+			moveWorkdir: (x) => void chooseWorkdir(x),
 		});
 	function tabMenu(pt: Point, x: Tab) {
 		menu?.openAt(pt, x.id, tabItems(x));
