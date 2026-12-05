@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AcpQuotas, epochMs, parseAgyUsage, parseClaudeUsage, parseCodexRateLimits, readAgyQuota, readClaudeQuota, readCodexQuota, type AcpQuotaCommand } from "../src/acp/quota.ts";
+import { AcpQuotas, epochMs, parseAgyUsage, parseClaudeUsage, parseCodexRateLimits, readAgyQuota, readClaudeQuota, readCodexQuota, type AcpQuotaCommand, type AcpQuotaWindow } from "../src/acp/quota.ts";
 
 const root = mkdtempSync(join(tmpdir(), "pipaya-acp-quota-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -157,8 +157,9 @@ describe("reading from the CLI", () => {
 });
 
 describe("AcpQuotas", () => {
-	const ok = { status: "ok" as const, windows: [] };
-	const setup = (reader: () => Promise<typeof ok>) => {
+	type Out = { status: "ok"; windows: AcpQuotaWindow[] };
+	const ok: Out = { status: "ok", windows: [] };
+	const setup = (reader: () => Promise<Out>) => {
 		let now = 1_000_000;
 		let calls = 0;
 		const q = new AcpQuotas(
@@ -200,6 +201,17 @@ describe("AcpQuotas", () => {
 		fail = false;
 		t.tick(31_000);
 		expect((await t.q.read("p")).status).toBe("ok");
+	});
+	test("readStale answers the old reading at once and refreshes it behind; with none yet it waits", async () => {
+		let n = 0;
+		const t = setup(async (): Promise<Out> => ({ status: "ok", windows: [{ id: "w", label: "5-hour", usedPercent: ++n, windowMinutes: 300, resetsAt: null }] }));
+		expect((await t.q.readStale("p")).windows[0]!.usedPercent).toBe(1);
+		t.tick(6 * 60_000);
+		expect((await t.q.readStale("p")).windows[0]!.usedPercent).toBe(1); // stale, while a new read runs
+		await Bun.sleep(0);
+		expect(t.q.cached("p")!.windows[0]!.usedPercent).toBe(2);
+		expect((await t.q.readStale("p")).windows[0]!.usedPercent).toBe(2);
+		expect(t.calls()).toBe(2); // still fresh: no third run
 	});
 	test("at most three CLIs run at once; the rest wait their turn", async () => {
 		let running = 0;

@@ -328,6 +328,17 @@ export class AcpQuotas {
 		this.running.delete(profileId);
 	}
 
+	/**
+	 * The last reading at once, however old, starting a fresh one in the background when it is due (a poller never
+	 * waits on a CLI); waits only when there is no reading yet.
+	 */
+	readStale(profileId: string): Promise<AcpQuotaReading> {
+		const hit = this.cache.get(profileId);
+		if (!hit) return this.read(profileId);
+		void this.read(profileId).catch(() => {});
+		return Promise.resolve(hit);
+	}
+
 	read(profileId: string, force = false): Promise<AcpQuotaReading> {
 		const hit = this.cache.get(profileId);
 		const ttl = hit?.status === "ok" || hit?.status === "unavailable" ? QUOTA_TTL_MS : QUOTA_ERROR_TTL_MS;

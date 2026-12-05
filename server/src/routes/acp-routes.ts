@@ -103,11 +103,11 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			if (id && !profiles.get(id)) throw notFound("agent profile");
 			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
 			const wanted = profiles.list().filter((p) => (id ? p.id === id : true) && p.enabled && profiles.view(p, undefined, false).setup.loggedIn !== false);
-			// an extension reads what the cache holds (or a stale reading once its time is up), never forces a CLI run
-			const force = refresh === "1" && !extensionCallerOf.has(req.raw);
-			const showAccount = !extensionCallerOf.has(req.raw) && !deviceOf.has(req.raw);
+			// an extension polls: it gets what the cache holds (refreshed behind it when due) and never forces a CLI run
+			const extension = extensionCallerOf.has(req.raw);
+			const showAccount = !extension && !deviceOf.has(req.raw);
 			const list = await Promise.all(wanted.map(async (p) => {
-				const q = await quotas.read(p.id, force);
+				const q = await (extension ? quotas.readStale(p.id) : quotas.read(p.id, refresh === "1"));
 				const v = profiles.view(p, undefined, showAccount);
 				// a CLI's error text can name the account: only the owner's apps see it
 				const { error, ...rest } = q;
