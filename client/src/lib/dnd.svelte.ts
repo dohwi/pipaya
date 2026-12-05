@@ -9,8 +9,6 @@
  *  - touch: press and hold (moving early is a scroll, and scrolls normally). With a `menu`, the hold opens it instead
  *    and moving on from there lifts the session (the menu closes); letting go keeps the menu.
  *  - a right click on a source with a `menu` opens it where the pointer is
- *  - with a `hold`, a press held still (mouse or touch) and let go in place runs it instead of opening the menu; the
- *    element carries `data-held` from the moment the hold takes, so it can show that letting go will act
  */
 import { released } from "./pointer";
 import { buzz, contextAt, swallowClick, type MenuOpener } from "./press-menu";
@@ -34,8 +32,6 @@ export interface SourceOpts {
 	origin?: string;
 	/** Context menu: right click, long press */
 	menu?: MenuOpener;
-	/** A long press let go in place (mouse or touch) does this instead of opening `menu` (a right click still opens it). */
-	hold?: () => void;
 }
 
 const targets = new WeakMap<Element, DropOpts>();
@@ -55,8 +51,6 @@ export function dropTarget(node: HTMLElement, opts: DropOpts) {
 
 const EDGE = 48; // px from a scroller's edge where dragging starts to scroll it
 const HOLD_MS = 380;
-/** A mouse press held this long acts (`hold`): longer than a touch hold, so a slow click stays a click. */
-const MOUSE_HOLD_MS = 500;
 const SLOP_TOUCH = 10;
 const SLOP_MOUSE = 5;
 
@@ -172,16 +166,14 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		if (!st || active) return;
 		active = true;
 		clearTimeout(st.timer);
-		delete node.dataset.held;
 		if (!st.held) buzz();
 		drag.begin(opts.id, node, st.x, st.y, st.touch, { x: st.ox, y: st.oy }, opts.origin ?? null);
 	}
 	/** The hold is up: with a menu, a buzz says so and the finger decides (let go: the menu; move on: the session is picked up); without one, picked up at once. */
 	function hold() {
 		if (!st) return;
-		if (!opts.menu && !opts.hold) return opts.disabled ? undefined : activate();
+		if (!opts.menu) return opts.disabled ? undefined : activate();
 		st.held = true;
-		if (opts.hold) node.dataset.held = "";
 		buzz();
 	}
 	function down(e: PointerEvent) {
@@ -190,7 +182,7 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		taken.add(e);
 		const touch = e.pointerType === "touch";
 		st = { pid: e.pointerId, touch, x: e.clientX, y: e.clientY, ox: e.clientX, oy: e.clientY, timer: 0, held: false };
-		if (touch || opts.hold) st.timer = window.setTimeout(hold, touch ? HOLD_MS : MOUSE_HOLD_MS);
+		if (touch) st.timer = window.setTimeout(hold, HOLD_MS);
 		window.addEventListener("pointermove", move);
 		window.addEventListener("pointerup", up);
 		window.addEventListener("pointercancel", cancel);
@@ -220,11 +212,9 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		// the click that follows letting go (or the long press that opened the menu) is not a click on the row
 		if (active || st.held) swallowClick();
 		// held and let go in place: the menu opens now, where the finger was (not under it while it is still down)
-		const menuAt = !active && st.held && opts.menu && !opts.hold ? { x: st.x, y: st.y } : null;
-		const held = !active && st.held && opts.hold;
+		const menuAt = !active && st.held && opts.menu ? { x: st.x, y: st.y } : null;
 		cleanup();
-		if (held) opts.hold?.();
-		else if (menuAt) opts.menu?.(menuAt);
+		if (menuAt) opts.menu?.(menuAt);
 	}
 	function cancel(e: PointerEvent) {
 		if (!st || e.pointerId !== st.pid) return;
@@ -246,7 +236,6 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 	}
 	function cleanup() {
 		if (st) clearTimeout(st.timer);
-		delete node.dataset.held;
 		st = null;
 		active = false;
 		window.removeEventListener("pointermove", move);

@@ -12,7 +12,7 @@
 	import { shouldTakeFocus } from "../../lib/focus-guard";
 	import { navChain } from "../../lib/nav-focus";
 	import { applyMods, keySequence, touchLines, type Mods } from "../../lib/terminal-keys";
-	import { appTakesKey, clipboardKey, cliSessionSocketUrl, localEcho, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../../lib/terminal";
+	import { appTakesKey, clipboardKey, localEcho, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../../lib/terminal";
 	import { Api } from "../../lib/api";
 
 	/**
@@ -20,18 +20,9 @@
 	 * the server; this only draws its output and sends keys and the size. Reconnects by itself, and the server replays
 	 * what was on screen.
 	 */
-	/**
-	 * `terminal`: a server shell. `cliSession`: an agent CLI session's own TUI (its socket starts the CLI when needed and
-	 * a closed CLI shows a restart button instead of being dropped).
-	 */
-	let { terminal, cliSession, focused }: {
-		terminal?: TerminalInfo;
-		cliSession?: string;
-		focused: boolean;
-	} = $props();
-	const targetId = $derived(cliSession ?? terminal?.id ?? "");
-	const pty = $derived(terminal ? terminal.pty : true);
-	let startError = $state<string | null>(null);
+	let { terminal, focused }: { terminal: TerminalInfo; focused: boolean } = $props();
+	const targetId = $derived(terminal.id);
+	const pty = $derived(terminal.pty);
 
 	let host: HTMLDivElement | undefined = $state();
 	let status = $state<"connecting" | "open" | "offline" | "exited">("connecting");
@@ -45,7 +36,6 @@
 	let sendInput: ((data: string) => void) | undefined;
 	let toggleKeyboard: (() => void) | undefined;
 	let toBottom: (() => void) | undefined;
-	let restart: (() => void) | undefined;
 	const appCursor = () => !!term?.modes.applicationCursorKeysMode;
 
 	function css(name: string, fallback: string) {
@@ -107,12 +97,9 @@
 			lineHeight: app.prefs.terminal.lineHeight,
 			cursorBlink: app.prefs.terminal.cursorBlink,
 			scrollback: app.prefs.terminal.scrollback,
-			allowProposedApi: !!cliSession,
 			convertEol: false,
 			theme: theme(),
 		});
-		// The server owns OSC 7501 negotiation and state. Never reply or turn its reports into client events.
-		if (cliSession) xt.parser.registerOscHandler(7501, () => true);
 		term = xt;
 		xt.loadAddon(fit);
 		xt.open(host);
@@ -207,9 +194,7 @@
 				return again();
 			}
 			if (disposed) return;
-			const sock = new WebSocket(cliSession
-				? cliSessionSocketUrl(conn!.baseUrl, credential, cliSession, xt.cols > 2 ? { cols: xt.cols, rows: xt.rows } : undefined)
-				: terminalSocketUrl(conn!.baseUrl, credential, terminal!.id));
+			const sock = new WebSocket(terminalSocketUrl(conn!.baseUrl, credential, terminal.id));
 			sock.binaryType = "arraybuffer";
 			ws = sock;
 			// Abort a stuck CONNECTING/pre-hello handshake so high-latency drops do not hang the terminal forever.
@@ -235,7 +220,6 @@
 				if (msg.type === "hello") {
 					clearOpenTimer();
 					status = "open";
-					startError = null;
 					delay = 500;
 					// The server replays the kept output next: start from a clean screen so nothing shows twice.
 					if (!fresh) xt.reset();
@@ -246,8 +230,7 @@
 					clearOpenTimer();
 					status = "exited";
 					exitCode = msg.code ?? null;
-					startError = msg.error ?? null;
-					if (msg.missing && terminal) app.dropTerminal(terminal.id, true);
+					if (msg.missing) app.dropTerminal(terminal.id, true);
 				}
 			};
 			sock.onclose = () => {
@@ -274,15 +257,6 @@
 			send({ type: "input", data });
 		};
 		sendInput = input;
-		restart = () => {
-			if (disposed) return;
-			exitCode = null;
-			startError = null;
-			xt.reset();
-			fresh = true;
-			delay = 500;
-			void connect();
-		};
 		const onData = xt.onData((raw) => {
 			// Sticky Ctrl/Alt of the helper bar apply to the next typed character
 			const r = applyMods(raw, mods);
@@ -409,7 +383,7 @@
 			host?.removeEventListener("touchmove", tm, opts);
 			host?.removeEventListener("touchend", te, opts);
 			host?.removeEventListener("touchcancel", te, opts);
-			sendInput = toggleKeyboard = toBottom = restart = undefined;
+			sendInput = toggleKeyboard = toBottom = undefined;
 			onData.dispose();
 			onResize.dispose();
 			ws?.close();
@@ -434,12 +408,7 @@
 	{/if}
 	{#if status === "offline" || status === "connecting"}
 		<div class="note" class:quiet={status === "connecting"}>{status === "offline" ? t("터미널에 다시 연결하는 중…") : t("연결하는 중…")}</div>
-	{:else if status === "exited" && cliSession}
-		<div class="note done">
-			<span>{startError ?? (exitCode === null ? t("CLI가 종료되었습니다") : t("CLI가 종료되었습니다 (코드 {code})", { code: exitCode }))}</span>
-			<button onclick={() => restart?.()}>{t("다시 시작")}</button>
-		</div>
-	{:else if status === "exited" && terminal}
+	{:else if status === "exited"}
 		<div class="note done">
 			<span>{exitCode === null ? t("셸이 종료되었습니다") : t("셸이 종료되었습니다 (코드 {code})", { code: exitCode })}</span>
 			<button onclick={() => app.dropTerminal(terminal.id)}>{t("닫기")}</button>

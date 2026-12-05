@@ -1,4 +1,4 @@
-import { canScheduleSession, runtimeSwitch } from "./agent-family";
+import { canScheduleSession } from "./agent-family";
 import { rowMenuEntries } from "./sidebar-model";
 import type { MenuItem } from "./context-menu";
 import { chooseGroup } from "./group-picker";
@@ -29,7 +29,6 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 			groupIdOf: (sid) => app.groupOf(sid)?.id,
 			leaveGroup: (sid) => void app.leaveGroup(sid),
 			schedule: canScheduleSession(session) ? (sid) => app.openScheduleFor(sid) : undefined,
-			switchRuntime: runtimeSwitch(session, (sid) => void app.switchCliRuntime(sid)),
 			handoff: session ? (x) => app.askHandoff(x.id) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		},

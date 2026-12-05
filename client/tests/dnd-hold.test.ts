@@ -7,7 +7,7 @@ import type { SourceOpts } from "../src/lib/dnd.svelte";
 const { dragSource } = await import("../src/lib/dnd.svelte");
 afterAll(() => { delete (globalThis as Record<string, unknown>).$state; });
 
-/** A tab's long press: held still and let go runs `hold` (the agent CLI's chat ↔ terminal switch) instead of the menu. */
+/** A tab (including an agent CLI session) has the same context menu gestures as other conversations. */
 const g = globalThis as unknown as Record<string, unknown>;
 let saved: Record<string, unknown> = {};
 let win: Window;
@@ -58,41 +58,9 @@ function tab(opts: Partial<SourceOpts>) {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe("a long press with `hold`", () => {
-	for (const pointerType of ["mouse", "touch"]) {
-		test(`${pointerType}: held still and let go runs hold, not the menu, and marks the element meanwhile`, async () => {
-			const { node, calls } = tab({ hold: () => calls.push("hold") });
-			node.dispatchEvent(ptr("pointerdown", { pointerType }));
-			await wait(560);
-			expect(node.dataset.held).toBe("");
-			win.dispatchEvent(ptr("pointerup", { pointerType }) as never);
-			expect(calls).toEqual(["hold"]);
-			expect(node.dataset.held).toBeUndefined();
-		});
-	}
-
-	test("a quick click does nothing of the kind", async () => {
-		const { node, calls } = tab({ hold: () => calls.push("hold") });
-		node.dispatchEvent(ptr("pointerdown"));
-		await wait(100);
-		win.dispatchEvent(ptr("pointerup") as never);
-		expect(calls).toEqual([]);
-		expect(node.dataset.held).toBeUndefined();
-	});
-
-	test("moving on after the hold picks the tab up instead (no hold)", async () => {
-		const { node, calls, action } = tab({ hold: () => calls.push("hold") });
-		node.dispatchEvent(ptr("pointerdown"));
-		await wait(560);
-		win.dispatchEvent(ptr("pointermove", { x: 90 }) as never);
-		expect(node.dataset.held).toBeUndefined();
-		win.dispatchEvent(ptr("pointerup", { x: 90 }) as never);
-		expect(calls).toEqual([]);
-		action.destroy();
-	});
-
+describe("tab context menu", () => {
 	test("a right click still opens the menu", () => {
-		const { node, calls } = tab({ hold: () => calls.push("hold") });
+		const { node, calls } = tab({});
 		const ev = new win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 20 });
 		node.dispatchEvent(ev);
 		expect(calls).toEqual(["menu"]);

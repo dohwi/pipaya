@@ -40,7 +40,6 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	AcpProfileInput,
 	AcpLoginState,
 	AcpProfilesInfo,
-	AcpSessionMode,
 	GuardSettings,
 	TemplateList,
 	TemplateScope,
@@ -829,12 +828,6 @@ export class Api {
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
 	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
-	/** Messages waiting for an agent CLI session (the person pastes them into its terminal). */
-	cliInbox = (id: string) => this.req<{ items: { id: string; text: string; from: string; at: number }[]; running: boolean }>("GET", `/sessions/${encodeURIComponent(id)}/tty/inbox`);
-	/** Shows an agent CLI session as a chat or as the CLI's own terminal from now on (its conversation goes on). */
-	setSessionRuntime = (id: string, mode: AcpSessionMode) => this.req<Session>("PUT", `/sessions/${encodeURIComponent(id)}/runtime`, { mode });
-	dismissCliInbox = (id: string, item: string) =>
-		this.req<{ ok: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/tty/inbox/${encodeURIComponent(item)}`, { action: "dismiss" });
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
 		this.req<SessionContext>(
 			"GET",
@@ -870,7 +863,6 @@ export class Api {
 	guard = (signal?: AbortSignal) => this.req<GuardInfo>("GET", "/guard", undefined, signal);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
-	setAcpSettings = (sessionMode: AcpSessionMode) => this.req<AcpProfilesInfo>("PUT", "/acp/settings", { sessionMode });
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
 	refreshAcpModels = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/models`);
 	/** Checks a profile's CLI again now (its login, then a start like a session's) and clears an old fault. */

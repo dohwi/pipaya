@@ -72,13 +72,14 @@
 	import { notifications } from "./lib/notifications";
 	import { nativePushAdapter } from "./lib/native-push";
 	import { t } from "./lib/i18n";
+	import { needsCliChatUpdate } from "./lib/agent-family";
 	import { isTauri } from "./lib/tauri";
 	import { notificationPlatform } from "./lib/notifications";
 	import { listenForPairingLinks } from "./lib/pairing-intake";
 
 	// Load the transcript of every session on screen (all panes of the open group on a wide screen), drop the rest.
 	$effect(() => {
-		const ids = app.visibleIds.filter((id) => !app.isCliSession(id));
+		const ids = app.visibleIds.filter(id => !needsCliChatUpdate(app.session(id)));
 		untrack(() => { app.syncChats(ids); });
 	});
 	const mobile = ["android", "ios"].includes(notificationPlatform());
