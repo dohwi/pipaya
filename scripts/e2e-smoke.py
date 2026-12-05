@@ -746,6 +746,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(real_limits).to_contain_text("10%", timeout=20000)
             real_limits.tap()
             expect(mobile_settings.locator(".card-limits .expanded")).to_contain_text("75%")
+            right_edges = mobile_settings.locator(".card-limits").evaluate("el => [...el.querySelectorAll('.percent, .expanded > div > :last-child')].map(n => n.getBoundingClientRect().right)")
+            assert len(right_edges) == 3 and max(right_edges) - min(right_edges) <= 1
             mobile_settings.screenshot(path=str(out / "phone-settings-limits.png"))
             mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
             pp.locator('button[title="모델 선택"]').last.tap()

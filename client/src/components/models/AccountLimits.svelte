@@ -29,5 +29,6 @@
 	.percent, .status { margin-left: auto; flex: none; color: var(--text-dim); font-family: var(--font); letter-spacing: normal; text-transform: none; }
 	.percent { font-variant-numeric: tabular-nums; }
 	.expanded { padding: 4px 12px; color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+	.card + .expanded { padding-right: 0; }
 	.expanded > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
 </style>
