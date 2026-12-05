@@ -10,7 +10,7 @@
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import { tick, untrack } from "svelte";
 	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
-	import { peerMentions } from "../../lib/peers";
+	import { matchMentions, peerMentions } from "../../lib/peers";
 	import { abortable } from "../../lib/abortable";
 	import { DebouncedList } from "../../lib/debounced-list.svelte";
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
@@ -449,20 +449,7 @@
 	// ── @mentions: the other sessions and groups, then whatever extensions add (`sdk.mentions.set`) ──
 	const mentionItems = $derived([...peerMentions(app.sessions, app.groups, pane.id), ...extensions.mentions().filter((m) => !m.except || m.except !== pane.id)]);
 	const atMention = $derived(cdArg !== null || slashQuery !== null || argSuggestions || mention ? null : mentionAt("at", text, caret));
-	const atMatches = $derived.by(() => {
-		if (!atMention) return [];
-		const q = atMention.query.toLowerCase();
-		// Name matches (exact, then prefix) come before matches found only through keywords/description.
-		const rank = (m: (typeof mentionItems)[number]) => {
-			const name = m.insert.slice(1).toLowerCase();
-			return name === q ? 0 : name.startsWith(q) ? 1 : m.keywords.toLowerCase().includes(q) ? 2 : -1;
-		};
-		return mentionItems
-			.map((m, i) => ({ m, i, r: rank(m) }))
-			.filter((x) => x.r >= 0)
-			.sort((a, b) => a.r - b.r || a.i - b.i)
-			.map((x) => x.m);
-	});
+	const atMatches = $derived(atMention ? matchMentions(mentionItems, atMention.query) : []);
 
 	const mentionCwd = $derived((pane.id ? app.memberDir(pane.id) : null) || app.workdirAbs); // the agent reads relative paths against where it works now
 	$effect(() => {

@@ -9,6 +9,7 @@ import { msg, t } from "./i18n";
 import { SKILL_PREFIX } from "./slash-menu";
 import { errorText } from "./api";
 import { goalLabel, resumable } from "./goals";
+import { bestRank, matchRank, NO_MATCH, rankBy } from "./text-match";
 
 export interface CommandArgument {
 	value: string;
@@ -382,17 +383,12 @@ export function allCommands(): SlashCommand[] {
 	return [...own, ...serverCommands(new Set(own.map((c) => c.name)))];
 }
 
-/** Match English names and aliases only: exact, prefix, then substring. */
+/** Match English names and aliases only: exact, prefix, a word inside, then anywhere inside (`pact` → `/compact`). */
 export function matchCommands(query: string): SlashCommand[] {
-	const q = query.trim().toLowerCase();
 	const hasChat = !!focusedId();
 	// A command is as good as its best-matching name, so an alias (`/reopen`) brings its command (`/resume`) to the top.
-	const scoreOf = (n: string): number => (n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 9);
-	const score = (c: SlashCommand): number => (q ? Math.min(scoreOf(c.name), ...(c.aliases ?? []).map(scoreOf)) : 3);
-	return allCommands().filter((c) => score(c) < 9 && (!c.needsChat || hasChat))
-		.map((c, i) => ({ c, i, s: score(c) }))
-		.sort((a, b) => a.s - b.s || a.i - b.i)
-		.map((x) => x.c);
+	const usable = allCommands().filter((c) => !c.needsChat || hasChat);
+	return rankBy(usable, query, (c, q) => bestRank([c.name, ...(c.aliases ?? [])], q));
 }
 
 /** Argument recommendations appear only after a known finite-choice command and a space. */
@@ -414,26 +410,20 @@ export function argumentSuggestions(text: string): { cmd: SlashCommand; options:
 const argWords = (s: string) => s.toLowerCase().split(/[\s/_-]+/).filter(Boolean);
 
 /**
- * Finite argument choices for what is typed so far, best first: exact value, value prefix, value substring, then the
- * label, then every typed word starting a word of either (`fast` → `acme-fast-2`, `fast 2` → "Acme Fast 2").
+ * Finite argument choices for what is typed so far, best first: the value (exact, prefix, a word inside, anywhere),
+ * then the label the same way, then every typed word starting a word of either (`fast 2` → "Acme Fast 2").
  * Ties keep the command's own order.
  */
 export function matchArguments<T extends { value: string; desc: string }>(options: readonly T[], query: string): T[] {
-	const q = query.trim().toLowerCase();
-	if (!q) return [...options];
-	const words = argWords(q);
-	const score = (o: T): number => {
-		const v = o.value.toLowerCase();
-		const d = o.desc.toLowerCase();
-		if (v === q) return 0;
-		if (v.startsWith(q)) return 1;
-		if (v.includes(q)) return 2;
-		if (d.startsWith(q)) return 3;
-		if (d.includes(q)) return 4;
-		const hay = argWords(`${v} ${d}`);
-		return words.length > 1 && words.every((w) => hay.some((h) => h.startsWith(w))) ? 5 : 9;
-	};
-	return options.map((o, i) => ({ o, i, s: score(o) })).filter((x) => x.s < 9).sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.o);
+	return rankBy(options, query, (o, q) => {
+		const v = matchRank(o.value, q);
+		if (v < NO_MATCH) return v;
+		const d = matchRank(o.desc, q);
+		if (d < NO_MATCH) return 4 + d / 10;
+		const words = argWords(q);
+		const hay = argWords(`${o.value} ${o.desc}`);
+		return words.length > 1 && words.every((w) => hay.some((h) => h.startsWith(w))) ? 5 : NO_MATCH;
+	});
 }
 
 /** The finite argument values of the command a draft starts with (`/model …` → model ids), for the composer's argument chip. */
@@ -443,30 +433,30 @@ export function argumentValuesOf(text: string): string[] {
 	return parsed?.cmd.argumentOptions ? parsed.cmd.argumentOptions().map((o) => o.value) : [];
 }
 
-/** Skills as menu rows for a query like "ski", "skill:" or "skill:rel"; they come after the commands and never run on pick. */
+/**
+ * Rank a `prefix:name` entry: the whole token (`skill:rel` → `skill:release-notes`) or just the name, anywhere in it
+ * (`notes`, `rel`). Typing the family prefix alone (`skill:`) keeps every entry of it.
+ */
+function familyRank(prefix: string, name: string, q: string): number {
+	const full = `${prefix}:${name}`;
+	const head = `${prefix.toLowerCase()}:`;
+	if (q.startsWith(head)) return q === head ? 1 : matchRank(name, q.slice(head.length));
+	return Math.min(matchRank(full, q), matchRank(name, q));
+}
+
+/** Skills as menu rows for a query like "ski", "skill:", "skill:rel" or "notes"; they come after the commands and never run on pick. */
 export function matchSkills<T extends { name: string }>(skills: T[], query: string): T[] {
-	const q = query.trim().toLowerCase();
-	const full = (k: T) => `${SKILL_PREFIX}${k.name}`;
-	const score = (k: T): number => (!q ? 3 : full(k).startsWith(q) ? 1 : k.name.includes(q.replace(/^skill:?/, "")) || full(k).includes(q) ? 2 : 9);
-	return skills.map((k, i) => ({ k, i, s: score(k) })).filter((x) => x.s < 9).sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.k);
+	return rankBy(skills, query, (k, q) => familyRank(SKILL_PREFIX.slice(0, -1), k.name, q));
 }
 
 /** Command-family entries (`prefix:name`) as menu rows for a query like "rev", "snip:" or "snip:rev". */
 export function matchFamilyEntries<T extends { prefix: string; name: string; description?: string }>(entries: T[], query: string): T[] {
-	const q = query.trim().toLowerCase();
-	const full = (k: T) => `${k.prefix}:${k.name}`.toLowerCase();
-	const bare = q.includes(":") ? q.slice(q.indexOf(":") + 1) : q;
-	const score = (k: T): number => (!q ? 3 : full(k).startsWith(q) ? 1 : k.name.toLowerCase().includes(bare) || full(k).includes(q) ? 2 : 9);
-	return entries.map((k, i) => ({ k, i, s: score(k) })).filter((x) => x.s < 9).sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.k);
+	return rankBy(entries, query, (k, q) => familyRank(k.prefix, k.name, q));
 }
 
 /** Built-in prompt templates (`/prompt:name`) as menu rows for queries like "rev", "prompt:", or "prompt:rev". */
 export function matchTemplates<T extends { name: string }>(templates: T[], query: string): T[] {
-	const q = query.trim().toLowerCase();
-	const full = (k: T) => `prompt:${k.name}`.toLowerCase();
-	const bare = q.startsWith("prompt:") ? q.slice(7) : q;
-	const score = (k: T): number => (!q ? 3 : full(k).startsWith(q) ? 1 : k.name.toLowerCase().includes(bare) || full(k).includes(q) ? 2 : 9);
-	return templates.map((k, i) => ({ k, i, s: score(k) })).filter((x) => x.s < 9).sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.k);
+	return rankBy(templates, query, (k, q) => familyRank("prompt", k.name, q));
 }
 
 /** Parse "/name rest" -> command + argument. No translated or alternate command names. */
