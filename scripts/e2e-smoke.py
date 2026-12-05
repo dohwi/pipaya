@@ -703,8 +703,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             trigger = pane.locator('button[title="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
             trigger.click()
-            expect(page.get_by_role("dialog").last.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
-            page.keyboard.press("Escape")
+            initial_picker = page.get_by_role("dialog").last
+            expect(initial_picker.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
+            initial_picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(initial_picker).to_have_count(0)
             assert api.call("GET", f"/sessions/{cli}/messages")["messages"] == []
             entry.click()  # settle pane focus before filling its session-scoped draft
             entry.fill("which model")
