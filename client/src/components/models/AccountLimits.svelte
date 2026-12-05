@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { quotaLines, type PickerQuota } from "../../lib/picker-quota";
+	import { remainingLimits, type AccountLimits } from "../../lib/account-limits";
 
-	let { reading, loading }: { reading?: PickerQuota; loading: boolean } = $props();
-	const lines = $derived(quotaLines(reading));
+	let { reading, loading }: { reading?: AccountLimits; loading: boolean } = $props();
+	const lines = $derived(remainingLimits(reading));
 </script>
 
-<div class="quota">
+<div class="limits">
 	{#if lines.length}
 		<span>{t("잔량")} · {lines.slice(0, 2).join(" / ")}</span>
 		{#if lines.length > 2}
@@ -18,6 +18,6 @@
 </div>
 
 <style>
-	.quota { margin: 0 12px 4px; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.5; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+	.limits { margin: 0 12px 4px; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.5; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 	summary { cursor: pointer; }
 </style>

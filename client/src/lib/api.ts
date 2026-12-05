@@ -49,7 +49,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ThinkingLevel, ServiceTier,
 } from "./types";
 import { LocalizedError, msg, t } from "./i18n";
-import type { PickerQuota } from "./picker-quota";
+import type { AccountLimits } from "./account-limits";
 import type { RepoInfo } from "./projects";
 import { uniqueBy } from "./unique";
 import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER, PROTOCOL_HEADER, PROTOCOL_QUERY, PROTOCOL_VERSION, type ServerUpdateStatus, type ServerVersions } from "./protocol";
@@ -862,7 +862,7 @@ export class Api {
 	commandFamilies = (cwd?: string, signal?: AbortSignal) =>
 		this.req<{ cwd: string; families: CommandFamily[] }>("GET", `/server-extensions/commands${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, undefined, signal);
 	guard = (signal?: AbortSignal) => this.req<GuardInfo>("GET", "/guard", undefined, signal);
-	acpUsage = () => this.req<{ quotas: PickerQuota[] }>("GET", "/acp/usage", undefined, undefined, 90_000);
+	acpUsage = () => this.req<{ quotas: AccountLimits[] }>("GET", "/acp/usage", undefined, undefined, 90_000).then(result => result.quotas);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });

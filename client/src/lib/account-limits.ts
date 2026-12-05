@@ -1,14 +1,14 @@
 import { localeTag, t } from "./i18n";
 
 /** Minimal view of GET /acp/usage. Only the display preference is persisted, never the readings. */
-export interface PickerQuota {
+export interface AccountLimits {
 	profileId: string;
 	agent: string;
 	status: "ok" | "unavailable" | "auth" | "error";
 	windows: { label: string; group?: string; usedPercent: number; windowMinutes: number | null }[];
 }
 
-export function quotaLines(q: PickerQuota | undefined): string[] {
+export function remainingLimits(q: AccountLimits | undefined): string[] {
 	if (q?.status !== "ok") return [];
 	return q.windows.flatMap(w => {
 		if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return [];

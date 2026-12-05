@@ -21,7 +21,7 @@ export const K = {
   volume: "pipaya.volume2", // notification volume, 0-200 (100 = base loudness)
   escalate: "pipaya.notify.escalate", // per server: pipaya.notify.escalate.<serverId>
   quietPeers: "pipaya.notify.quietPeers", // per server: pipaya.notify.quietPeers.<serverId>, "false" = also notify about agent-to-agent runs
-  pickerQuota: "pipaya.modelPicker.showQuota", // device-local opt-in, no account usage stored
+  pickerAccountLimits: "pipaya.modelPicker.showAccountLimits", // device-local opt-in, no account usage stored
   favModels: "pipaya.fav.models", // per server: pipaya.fav.models.<serverId>, entries "<provider>\u0000<modelId>"
   favDirs: "pipaya.fav.dirs", // per server: pipaya.fav.dirs.<serverId>, absolute directory paths
   favSkills: "pipaya.fav.skills", // per server: pipaya.fav.skills.<serverId>, starred `/` menu keys in display order (bare skill names, /command, prompt:name, ext:prefix:name; shared cap MAX_FAV_SKILLS)
