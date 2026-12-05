@@ -65,6 +65,7 @@ export const AcpProfileView = Type.Object({
 	provider: Type.String({ description: "The CLI's provider id (acp-claude, acp-codex, acp-agy)" }),
 	model: Type.String({ description: "Model id that runs on the CLI's own default model: <provider>/<id>" }),
 	models: Type.Object({
+		defaultModel: Type.Optional(Type.Object({id: Type.String(), name: Type.String()})),
 		list: Type.Array(Type.Object({ id: Type.String({ description: "Model id to pick: <id>/<value>" }), value: Type.String({ description: "The CLI's own model value" }), name: Type.String(), description: Type.Optional(Type.String()), hidden: Type.Boolean({ description: "Left out of the model picker (hiddenModels)" }) })),
 		efforts: Type.Array(Type.String()),
 		fetchedAt: Nullable(Type.Number()),
@@ -552,7 +553,7 @@ export class AcpProfiles {
 		const c = this.catalogs.get(p.id);
 		const hidden = new Set(p.hiddenModels ?? []);
 		return {
-			// the CLI's "default" entry is the account's own model, listed once under its name
+			...(c?.defaultModel ? {defaultModel: {id: c.defaultModel, name: c.models.find(m => m.value === c.defaultModel)?.name || c.defaultModel}} : {}),
 			list: (c?.models ?? []).filter((m) => m.value !== "default").map((m) => ({ id: `${p.id}/${m.value}`, value: m.value, name: m.name, ...(m.description ? { description: m.description } : {}), hidden: hidden.has(m.value) })),
 			efforts: (c?.efforts ?? []).map((e) => e.value).filter((v) => v !== "default"),
 			fetchedAt: c?.fetchedAt ?? null,

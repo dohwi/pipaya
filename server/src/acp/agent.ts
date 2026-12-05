@@ -109,6 +109,13 @@ export class AcpAgent {
 	private used = 0;
 	/** The CLI's model/effort options as this session opened, and the values last sent, so a change goes out once. */
 	private options?: Omit<AcpCatalog, "fetchedAt">;
+	/** Captured at each turn boundary; a switch while streaming must not relabel the answer already in progress. */
+	private nextModel?: { model: Model<Api>; value: string };
+	selectNextModel(model: Model<Api>, value: string) { this.nextModel = { model, value }; }
+	private reportModel() {
+		const id = this.options?.currentModel;
+		this.patchState({ model: id ? { id, name: this.options?.models.find(m => m.value === id)?.name || id } : undefined });
+	}
 	private sent: { model?: string; effort?: string } = {};
 
 	constructor(private readonly opts: AcpAgentOptions) {
@@ -427,6 +434,7 @@ export class AcpAgent {
 			this.opts.onSessionId?.(this.id!); this.ready = true;
 			this.health({ kind: "ok" });
 			this.patchState(this.modesFrom(opened));
+			this.reportModel();
 			for (const update of this.openingState?.values() ?? []) this.onUpdate("session/update", update);
 			return { rpc, replay };
 		} catch (e) {
@@ -441,14 +449,21 @@ export class AcpAgent {
 	 * Asks the CLI for the session's model and reasoning effort by the option ids it gave. Only what changed is sent, and
 	 * a value the CLI no longer offers is an error the person sees (a different model would answer otherwise).
 	 */
-	private async applyChoices(rpc: AcpRpc) {
+	private async applyChoices(rpc: AcpRpc, model: string | undefined) {
 		const o = this.options;
 		if (!o) return;
-		const model = this.opts.modelValue;
+		if (model && !o.modelOption) throw new Error(`the agent CLI did not offer a model selector for "${model}"; refresh its models and retry`);
 		if (model && model !== this.sent.model && o.modelOption) {
 			if (o.models.length && !o.models.some((m) => m.value === model)) throw new Error(`this account no longer offers the model "${model}"; pick another model`);
 			if (o.modelOption === "set_model") await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
-			else this.absorb(await rpc.request("session/set_config_option", { sessionId: this.id, configId: o.modelOption, value: model }));
+			else {
+				const res = await rpc.request("session/set_config_option", { sessionId: this.id, configId: o.modelOption, value: model });
+				this.absorb(res);
+				const actual = readCatalog(res).currentModel;
+				if (actual && actual !== model) throw new Error(`the agent CLI kept model "${actual}" instead of "${model}"`);
+			}
+			this.options!.currentModel = model;
+			this.reportModel();
 			this.sent.model = model;
 		}
 		const effort = effortFor(this.state.thinkingLevel, this.options?.efforts ?? []);
@@ -465,6 +480,7 @@ export class AcpAgent {
 		const prior = this.options;
 		this.options = !next.modelOption && prior?.modelOption === "set_model"
 			? { ...next, modelOption: prior.modelOption, models: prior.models, currentModel: prior.currentModel } : next;
+		this.reportModel();
 		this.opts.onCatalog?.(this.options);
 		if (this.modeOption || this.collab || res.configOptions.some((o: Wire) => o?.category === "mode" || o?.category === "collaboration_mode")) this.patchState(this.modesFrom(res));
 	}
@@ -474,6 +490,8 @@ export class AcpAgent {
 		this.turnController = undefined;
 	}
 	private async turn(message: AgentMessage) {
+		const choice = this.nextModel;
+		if (choice) this.state.model = choice.model;
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
 		let reason: StopReason = "error", error: string | undefined;
 		try {
@@ -482,7 +500,7 @@ export class AcpAgent {
 				: message.content.map(b => b.type === "image" ? { type: "image", data: b.data, mimeType: b.mimeType } : { type: "text", text: b.text });
 			this.controller!.signal.throwIfAborted();
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
-			await this.applyChoices(rpc); this.controller!.signal.throwIfAborted();
+			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
 			const note = this.opts.promptNote?.();
 			// Automatic continuations must carry the objective even when it has not changed.
 			const goalContinuation = prompt.some((part) => part.type === "text" && part.text === GOAL_NOTE);

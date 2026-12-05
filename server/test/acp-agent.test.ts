@@ -90,6 +90,23 @@ test("follow-up and steer run within one agent run", async () => {
 	await pending; expect(events.filter(e => e.type === "agent_start")).toHaveLength(1);
 	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "second", "third"]);
 });
+test("picking another model while answering applies to the queued turn, not the current answer", async () => {
+	const asked = Promise.withResolvers<void>(), answer = Promise.withResolvers<string | null>();
+	const { agent, last } = setup({ askPermission: () => { asked.resolve(); return answer.promise; } });
+	const run = agent.prompt("ask permission");
+	await asked.promise;
+	expect(agent.acpState?.model?.id).toBe("default");
+	agent.selectNextModel({ ...agent.state.model, id: "agy1/big" }, "big");
+	agent.followUp({ role: "user", content: "which model", timestamp: 0 });
+	answer.resolve("yes"); await run;
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).model)).toEqual(["agy1", "agy1/big"]);
+	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
+	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
+});
+test("an explicit model is never silently ignored when the CLI offers no selector", async () => {
+	const { agent, last } = setup({ modelValue:"big", launch:{ ...launch, env:{FAKE_ACP_NO_MODELS:"1"} } });
+	await agent.prompt("which model"); expect(last().errorMessage).toContain("did not offer a model selector");
+});
 for (const id of ["resume", "missing"]) test(`load ${id}: discard replay or fall back to new`, async () => {
 	let saved = ""; const { agent } = setup({ resumeSessionId: id, onSessionId: s => { saved = s; } }); await agent.prompt("");
 	expect(saved).toBe(id === "missing" ? "fake-1" : id); expect(agent.state.messages.length).toBe(2);

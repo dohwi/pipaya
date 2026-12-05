@@ -435,7 +435,7 @@ export interface AcpProfile extends AcpProfileInput {
 	provider: string;
 	model: string;
 	/** The models this account's CLI offered when last asked; `efforts` are its reasoning strengths. */
-	models: { list: { id: string; value: string; name: string; description?: string; hidden: boolean }[]; efforts: string[]; fetchedAt: number | null; loading: boolean };
+	models: { defaultModel?: { id: string; name: string }; list: { id: string; value: string; name: string; description?: string; hidden: boolean }[]; efforts: string[]; fetchedAt: number | null; loading: boolean };
 	autoLabel: boolean;
 	hiddenModels: string[];
 	/** Who the profile's folder is signed in as (read from the CLI's own files); null = not known yet. */
@@ -502,6 +502,7 @@ export interface CompactionResult {
 }
 
 export interface AcpState {
+	model?: { id: string; name: string };
 	modes: { id: string; name: string; description?: string; elevated?: boolean }[];
 	currentMode: string | null;
 	commands: { name: string; description: string; hint?: string }[];
@@ -574,6 +575,7 @@ export interface ModelInfo {
 	configured: boolean;
 	/** Client-side: the agent CLI account a model runs on, as the picker groups it ("<CLI> - me@x.com"). */
 	account?: string;
+	cliDefaultModel?: { id: string; name: string };
 	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
 	agentFamily?: string;
 	cliDelegate?: boolean;

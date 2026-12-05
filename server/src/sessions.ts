@@ -1076,6 +1076,11 @@ export class SessionManager {
 
 		const live = this.live.get(id);
 		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
+		// Already queued follow-ups share the active process: apply the new choice at their turn boundary.
+		// Still retire the runtime and rotate its bridge lease at the existing boundary.
+		const slash = updated.model.indexOf("/");
+		const sameCli = live?.acp && live.running && !patch.closed && modelChanged && slash > 0 && current.provider === updated.provider && sameAgentFamily(current, updated);
+		if (sameCli) live.acp!.selectNextModel(this.registry.models.getModel(updated.provider, updated.model)!, updated.model.slice(slash + 1));
 		if (live?.acp && (patch.closed || modelChanged)) {
 			live.retireAcp = true;
 			live.revokeAcpBridge?.();
