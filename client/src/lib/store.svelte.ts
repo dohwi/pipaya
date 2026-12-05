@@ -57,7 +57,7 @@ import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-p
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { buzz } from "./press-menu";
 import { watchWake } from "./store/wake";
-import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, isCliSession, sameAgentFamily } from "./agent-family";
+import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, isCliSession, nextCliRuntime, sameAgentFamily } from "./agent-family";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs, type LaunchRef } from "./session-launch";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
@@ -3462,10 +3462,10 @@ class AppStore {
   async switchCliRuntime(id: string, serverId?: string | null): Promise<boolean> {
     const link = this.linkOf(serverId);
     const s = link?.sessionById.get(id);
-    if (!link || !s || !isAcpProvider(s.provider) || s.runtime === undefined) return false;
+    const mode = nextCliRuntime(s);
+    if (!link || !mode) return false;
     const key = `${link.id}\0${id}`;
     if (this.runtimeSwitching.has(key)) return false;
-    const mode = isCliSession(s) ? "chat" : "terminal";
     const sid = link.id === this.serverId ? id : null;
     this.runtimeSwitching.add(key);
     try {

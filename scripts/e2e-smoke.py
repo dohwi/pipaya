@@ -670,6 +670,39 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             font.press("Enter")
             expect(font).to_have_value("Maple Mono")
 
+        def group_cli_menus():
+            # The fixture is installed only in this disposable server. No real agent/login is needed.
+            adapter = work / "data/acp-tools/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+            adapter.parent.mkdir(parents=True, exist_ok=True)
+            adapter.write_text("import " + json.dumps((ROOT / "server/test/fixtures/fake-acp-agent.ts").as_uri()) + ";")
+            api.call("PUT", "/acp/profiles", {"profiles": [{"id": "demo", "label": "Demo", "agent": "claude", "enabled": True}]})
+            api.call("PUT", "/acp/settings", {"sessionMode": "terminal"})
+            cli = api.call("POST", "/sessions", {"provider": "acp-claude", "model": "demo", "title": "CLI demo"})["id"]
+            other = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "API demo"})["id"]
+            api.call("POST", "/groups", {"name":"Demo group", "layout": {"type":"split", "dir":"row", "ratio":0.5,
+                     "a":{"type":"pane", "sessionId":other}, "b":{"type":"pane", "sessionId":cli}}})
+            chips = page.get_by_role("navigation", name="Demo group 그룹의 대화")
+            chip = chips.get_by_role("button", name=re.compile("CLI demo$"))
+            chips.get_by_role("button", name=re.compile("API demo$")).click()
+            chip.click(button="right")  # not the focused session
+            menu = page.get_by_role("menu")
+            expect(menu.get_by_role("menuitem", name="다른 에이전트로 이어가기…")).to_be_visible()
+            menu.screenshot(path=str(out / "group-chip.png"))
+            menu.get_by_role("menuitem", name="채팅으로 보기").click()
+            header = page.locator(f'[data-pane="{cli}"] header.bar')
+            header.click(button="right")
+            expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="터미널로 보기")).to_be_visible()
+            menu.screenshot(path=str(out / "pane-title.png"))
+            menu.get_by_role("menuitem", name="터미널로 보기").click()
+            chip.click(button="right")
+            expect(menu.get_by_role("menuitem", name="채팅으로 보기")).to_be_visible()
+            page.keyboard.press("Escape")
+            chips.get_by_role("button", name=re.compile("API demo$")).click(button="right")
+            expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="터미널로 보기")).to_have_count(0)
+            page.keyboard.press("Escape")
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -686,6 +719,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
             step("e. phone settings: list -> section -> back", e_phone_settings)
+            step("e2. switch a grouped CLI from its chip and pane title", group_cli_menus)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

@@ -1,8 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { agentFamily, handoffOrSwitch, isAcpProvider, isAgentLocked, isEmptyHandoffSource, sameAgentFamily } from "../src/lib/agent-family";
-import { canScheduleSession, isAcpChat, isCliSession } from "../src/lib/agent-family";
+import { canScheduleSession, isAcpChat, isCliSession, runtimeSwitch } from "../src/lib/agent-family";
 
 describe("agent family", () => {
+	test("member menus target the clicked session and only offer a switch for a live, reported runtime", () => {
+		const ids: string[] = [];
+		const run = (id: string) => { ids.push(id); };
+		for (const runtime of ["acp-tty", "acp"] as const) {
+			const action = runtimeSwitch({ runtime, closed: false }, run);
+			expect(action?.to).toBe(runtime === "acp-tty" ? "chat" : "terminal");
+			action?.run("background-member");
+			expect(runtimeSwitch({ runtime, closed: true }, run)).toBeUndefined();
+		}
+		expect(ids).toEqual(["background-member", "background-member"]);
+		expect(runtimeSwitch(undefined, run)).toBeUndefined();
+		expect(runtimeSwitch({ closed: false }, run)).toBeUndefined();
+	});
 	test("the server's own name for a model's family wins", () => {
 		const models = [
 			{ provider: "acp-claude", id: "work/sonnet", agentFamily: "acp:work" },

@@ -16,6 +16,17 @@ export function isCliSession(session: Pick<Session, "runtime" | "provider"> | un
 	return session?.runtime === "acp-tty" || (session?.runtime === undefined && isAcpProvider(session?.provider));
 }
 
+/** An explicit runtime is the server's capability signal: legacy CLI sessions cannot switch in place. */
+export function nextCliRuntime(session: Pick<Session, "runtime" | "closed"> | undefined): "chat" | "terminal" | undefined {
+	if (session?.closed) return undefined;
+	return session?.runtime === "acp-tty" ? "chat" : session?.runtime === "acp" ? "terminal" : undefined;
+}
+
+export function runtimeSwitch(session: Pick<Session, "runtime" | "closed"> | undefined, run: (id: string) => void) {
+	const to = nextCliRuntime(session);
+	return to && { to, run };
+}
+
 export const isAcpChat = (session: Pick<Session, "runtime"> | undefined): boolean => session?.runtime === "acp";
 
 export const canScheduleSession = (session: Pick<Session, "runtime" | "provider"> | undefined): boolean =>

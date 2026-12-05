@@ -1,4 +1,4 @@
-import { canScheduleSession } from "./agent-family";
+import { canScheduleSession, runtimeSwitch } from "./agent-family";
 import { rowMenuEntries } from "./sidebar-model";
 import type { MenuItem } from "./context-menu";
 import { chooseGroup } from "./group-picker";
@@ -12,6 +12,7 @@ import { app } from "./store.svelte";
  * to the split tab's own menus. `extra` entries come right after renaming.
  */
 export function memberMenu(id: string, title: string, rename: (id: string, title: string) => void, extra: MenuItem[] = []): MenuItem[] {
+	const session = app.session(id);
 	const target = app.terminal(id) ? ({ kind: "terminal", x: { id, title } } as const) : ({ kind: "session", x: { id, title } } as const);
 	const entries = rowMenuEntries(
 		target,
@@ -22,7 +23,9 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 			closeSession: (sid) => void app.close(sid),
 			closeTerminal: (sid) => void app.closeTerminal(sid),
 			leaveGroup: (sid) => void app.leaveGroup(sid),
-			schedule: canScheduleSession(app.session(id)) ? (sid) => app.openScheduleFor(sid) : undefined,
+			schedule: canScheduleSession(session) ? (sid) => app.openScheduleFor(sid) : undefined,
+			switchRuntime: runtimeSwitch(session, (sid) => void app.switchCliRuntime(sid)),
+			handoff: session ? (x) => app.askHandoff(x.id) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		},
 		true,
