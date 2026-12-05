@@ -26,7 +26,7 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { closeContextMenu, openContextMenu } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
-	import { isAcpProvider } from "../../lib/agent-family";
+	import { nextCliRuntime } from "../../lib/agent-family";
 	import { tailKeepLast } from "../../lib/fit-text";
 	import { tilde } from "../../lib/format";
 	import { chooseWorkdir } from "../../lib/workdir-picker";
@@ -120,7 +120,7 @@
 		else if (wd.kind === "move" && targetChat) void chooseWorkdir({ id: targetChat.id, title: sessionTitle(targetChat.title) });
 	}
 	/** A phone hides a lone tab, so the title stands for it: holding it switches an agent CLI session chat ↔ terminal, like the tab. */
-	const switchable = $derived(!activeFile && !group && !term && !!s && isAcpProvider(s.provider) && s.runtime !== undefined && !s.closed && !(target && rename.is(target.id)));
+	const switchable = $derived(!activeFile && !group && !term && !!nextCliRuntime(s) && !(target && rename.is(target.id)));
 	function titleMenu(pt: Point) {
 		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택"), move: t("작업 폴더 옮기기") });
 		if (!target && !wdLabel) return;

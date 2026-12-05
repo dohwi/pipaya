@@ -62,6 +62,7 @@ export class AcpTty {
 			opts.onOutput?.(data);
 		};
 		this.proc = Bun.spawn([launch.command, ...launch.args], {
+			windowsHide: true,
 			cwd: launch.cwd,
 			env: launch.env,
 			terminal: { cols: this.cols, rows: this.rows, data: (_t, data) => emit(new Uint8Array(data)) },
