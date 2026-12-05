@@ -38,6 +38,7 @@
 	favs={app.favModels}
 	label={t("모델 선택")}
 	onfav={(p, id) => app.toggleFavModel(p, id)}
+	onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
 	onmanage={() => (app.openSettings("agent"))}
 	onpick={pick}
 />
