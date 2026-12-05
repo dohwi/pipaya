@@ -194,7 +194,7 @@ export async function registerWebSocket(
 				const a = parse(Prompt, m);
 				return deps.sessions.send(a.sessionId, a);
 			},
-			abort: (m) => ({ aborted: deps.sessions.abort(parse(Abort, m).sessionId) }),
+			abort: async (m) => ({ aborted: await deps.sessions.abortAndWait(parse(Abort, m).sessionId) }),
 			answer: (m) => {
 				const a = parse(Answer, m);
 				const r = deps.questions.answer(a.sessionId, a.toolCallId, { answer: a.answer });

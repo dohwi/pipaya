@@ -21,7 +21,8 @@ export interface AcpAgentOptions {
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
 	promptNote?: () => string | null;
-	beforeStart?: () => void;
+	beforeStart?: () => void | Promise<void>;
+	onDropQueued?: () => void;
 	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
 	/** What the CLI offered when the session opened (models, efforts). */
@@ -67,6 +68,8 @@ export class AcpAgent {
 	private lastPromptNote?: string | null;
 	private accepting = false;
 	private disposed = false;
+	private ending = false;
+	get finishing() { return this.ending; }
 	private controller?: AbortController;
 	private idle: Promise<void> = Promise.resolve();
 	/** Same shape as pi Agent's queues: SessionManager lists and takes back queued messages through `followUpQueue.messages`. */
@@ -366,10 +369,14 @@ export class AcpAgent {
 		return pending;
 	}
 	private async connectOnce(): Promise<{ rpc: AcpRpc; replay?: Wire[] }> {
+		// A failed/cancelled connection can have a subprocess still winding down.
+		if (this.rpc) await this.rpc.close();
+		await this.opts.beforeStart?.();
+		if (this.disposed) throw new Error("ACP agent disposed");
+		this.controller?.signal.throwIfAborted();
 		this.ready = false;
 		this.liveState = undefined;
 		this.lastPromptNote = undefined;
-		this.opts.beforeStart?.();
 		let rpc: AcpRpc;
 		try { rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer); }
 		catch (e) {
@@ -481,7 +488,7 @@ export class AcpAgent {
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}
 		finally { this.closeTurn(); }
-		if (this.controller!.signal.aborted) { reason = "aborted"; error = "aborted"; }
+		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {
 			entry.wire = { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "interrupted" } }] };
@@ -496,20 +503,23 @@ export class AcpAgent {
 		const messages = typeof input === "string" ? [{ role: "user" as const, timestamp: Date.now(), content: images.length ? [{ type: "text" as const, text: input }, ...images] : input }]
 			: Array.isArray(input) ? input : [input];
 		if (!messages.length || messages.some(m => m.role !== "user")) return Promise.reject(new Error("ACP prompts require a user message"));
-		this.state.isStreaming = true; this.controller = new AbortController();
+		this.state.isStreaming = true; this.ending = false; this.controller = new AbortController();
 		this.idle = Promise.resolve().then(async () => {
 			this.runMessages = []; this.state.errorMessage = undefined; this.emit({ type: "agent_start" });
-			this.queue.unshift(...messages);
 			try {
-				while (this.queue.length) {
-					const reason = await this.turn(this.queue.shift()!);
-					if (reason === "aborted" || reason === "error" || this.controller!.signal.aborted) { this.clearAllQueues(); break; }
+				const initial = [...messages];
+				while (initial.length || this.queue.length) {
+					const reason = await this.turn((initial.shift() ?? this.queue.shift())!);
+					if (reason === "aborted" || reason === "error" || this.controller!.signal.aborted) {
+						this.ending = true; this.opts.onDropQueued?.(); this.clearAllQueues(); break;
+					}
 				}
+				this.ending = true;
 				this.emit({ type: "agent_end", messages: this.runMessages });
 				await Promise.all(this.deliveries);
 			} finally {
 				clearTimeout(this.killTimer); this.killTimer = undefined; this.controller!.abort();
-				this.controller = undefined; this.state.isStreaming = false;
+				this.controller = undefined; this.state.isStreaming = false; this.ending = false;
 			}
 		});
 		return this.idle;
@@ -522,14 +532,18 @@ export class AcpAgent {
 		else void this.rpc?.close();
 		this.killTimer = setTimeout(() => { void this.rpc?.close(); }, 5000);
 	}
-	followUp(msg: AgentMessage) { this.queue.push(msg); }
+	followUp(msg: AgentMessage) {
+		if (this.stopping() || this.finishing) throw new Error("the ACP run is stopping and cannot accept follow-ups");
+		this.queue.push(msg);
+	}
 	steer(msg: AgentMessage) { this.followUp(msg); }
 	clearAllQueues() { this.queue.length = 0; this.steeringQueue.messages.length = 0; }
 	hasQueuedMessages() { return this.queue.length > 0; }
 	waitForIdle() { return this.idle; }
 	continue() { return Promise.resolve(); }
 	async dispose() {
-		this.disposed = true; this.abort(); await this.rpc?.close(); await this.idle; this.listeners.clear();
+		this.disposed = true; this.abort(); await this.rpc?.close();
+		await this.connecting?.catch(() => {}); await this.idle; this.listeners.clear();
 	}
 }
 

@@ -37,7 +37,7 @@ if (process.argv.includes("--cli") && process.argv.includes("stream-json")) {
 // `--cli` without `auth`: the CLI's interactive TUI. Prints its argv and env facts, then echoes stdin (raw bytes, as a PTY
 // gives them) so tests can see pasted text; "exit" on a line ends it. Writes FAKE_TUI_LOG lines for the tests.
 if (process.env.FAKE_AGY_TUI || (process.argv.includes("--cli") && !process.argv.includes("auth"))) {
-	const { appendFileSync, readFileSync: read } = await import("node:fs");
+	const { appendFileSync, mkdirSync, readFileSync: read } = await import("node:fs");
 	const args = process.argv.slice(2).filter((a) => a !== "--cli");
 	const log = (line: string) => { if (process.env.FAKE_TUI_LOG) appendFileSync(process.env.FAKE_TUI_LOG, `${line}\n`); };
 	log(`start ${process.pid} ${JSON.stringify(args)} lease=${process.env.PIPAYA_ACP_BRIDGE_LEASE ? "yes" : "no"} claudecode=${process.env.CLAUDECODE ?? ""}`);
@@ -46,9 +46,54 @@ if (process.env.FAKE_AGY_TUI || (process.argv.includes("--cli") && !process.argv
 	process.stdout.write(`\x1b[?1049h\x1b[?2004h\x1b[HFAKE TUI ${JSON.stringify(args)}\r\n> `);
 	process.stdin.setRawMode?.(true);
 	let line = "";
+	const program = process.env.FAKE_AGY_TUI ? "antigravity" : process.env.CODEX_HOME ? "codex" : "claude-code";
+	const report = (state: string, end = "\x07") => `\x1b]7501;state=${state}:app=${program}${end}`;
+	const probeReply = "\x1b]7501;?\x1b\\";
+	let replies = 0;
+	let nativeRun = false;
+	let clearFirst = false;
+	let transcript: string | undefined;
 	for await (const chunk of process.stdin) {
 		const s = chunk.toString();
 		log(`in ${JSON.stringify(s)}`);
+		if (s.includes(probeReply)) { process.stdout.write(`probe replies: ${++replies}\r\n`); continue; }
+		if (nativeRun && (s === "\x1b" || s === "\x03")) {
+			if (clearFirst) { clearFirst = false; process.stdout.write("interrupt consumed by modal\r\n"); continue; }
+			await Bun.sleep(240); // abort must not mark idle before the CLI acknowledges it
+			nativeRun = false;
+			process.stdout.write(report("idle", "\x1b\\"));
+			continue;
+		}
+		if (transcript && (s === "\x1b" || s === "\x03")) {
+			const conversation = args[args.indexOf("--session-id") + 1]!;
+			appendFileSync(transcript, JSON.stringify({ type: "user", sessionId: conversation, message: { content: "[Request interrupted by user]" } }) + "\n");
+			continue;
+		}
+		if (s === "probe?") {
+			process.stdout.write("\x1b]75");
+			await Bun.sleep(30);
+			process.stdout.write("01;?\x07");
+			continue;
+		}
+		if (s === "native work\r" || s === "native blocked\r" || s === "native done\r" || s === "native error\r" || s === "native idle\r" || s === "native modal\r") {
+			clearFirst = s === "native modal\r";
+			const state = clearFirst ? "blocked" : s.slice(7, -1);
+			nativeRun = state === "work" || state === "blocked";
+			const sequence = report(state === "work" ? "working" : state, state === "blocked" ? "\x1b\\" : "\x07");
+			process.stdout.write(sequence.slice(0, 13));
+			await Bun.sleep(30);
+			process.stdout.write(sequence.slice(13) + `native ${state}\r\n`);
+			continue;
+		}
+		if (s === "save first prompt\r" && args.includes("--session-id")) {
+			const conversation = args[args.indexOf("--session-id") + 1]!;
+			const folder = `${process.env.CLAUDE_CONFIG_DIR}/projects/${process.cwd().replace(/[^A-Za-z0-9]/g, "-")}`;
+			mkdirSync(folder, { recursive: true });
+			transcript = `${folder}/${conversation}.jsonl`;
+			appendFileSync(transcript, JSON.stringify({ type: "user", sessionId: conversation, message: { content: "first typed prompt" } }) + "\n");
+			process.stdout.write("first prompt saved\r\n");
+			continue;
+		}
 		process.stdout.write(s.replace(/\r/g, "\r\n> "));
 		line += s;
 		if (/exit\r/.test(line)) process.exit(7);
@@ -101,6 +146,16 @@ let pipaya: { command: string; args: string[]; env: { name: string; value: strin
 let serverNames: string[] = [];
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
+if (process.env.FAKE_ACP_LIFECYCLE) {
+	const { appendFileSync } = await import("node:fs");
+	const log = (s: string) => appendFileSync(process.env.FAKE_ACP_LIFECYCLE!, `${s} ${process.pid}\n`);
+	log("open");
+	process.on("SIGTERM", async () => {
+		await Bun.sleep(300);
+		log("close");
+		process.exit(0);
+	});
+}
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
 for await (const line of createInterface({ input: process.stdin })) {
 	const { id, method, params, result, error } = JSON.parse(line);
@@ -129,6 +184,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			send({ id, result: { configOptions: configOptions() } }); break;
 		}
 		case "session/load":
+			if (process.env.FAKE_ACP_LOAD_DELAY) await Bun.sleep(Number(process.env.FAKE_ACP_LOAD_DELAY));
 			if (params.sessionId === "missing") { send({ id, error: { code: -32602, message: "not found" } }); break; }
 			openedBy = "load";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
@@ -147,7 +203,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 				update("current_mode_update", { currentModeId: "review" });
 			}
 			send({ id, result: { configOptions: configOptions(), modes: modes() } }); break;
-		case "session/cancel": if (hanging !== undefined) { done(hanging, "cancelled"); hanging = undefined; } break;
+		case "session/cancel": if (hanging !== undefined) {
+			if (process.env.FAKE_ACP_CANCEL_DELAY) await Bun.sleep(Number(process.env.FAKE_ACP_CANCEL_DELAY));
+			done(hanging, "cancelled"); hanging = undefined;
+		} break;
 		case "session/prompt": {
 			const input = params.prompt[0]?.text;
 			// some adapters (Claude) open a session without a login and refuse the first prompt instead
@@ -242,6 +301,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					hanging = id; send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "a", title: "Run?" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }] } }); continue;
 				case "read file": hanging = id; send({ method: "fs/read_text_file", id: "read", params: { sessionId } }); continue;
 				case "crash": process.stderr.write("synthetic crash diagnostic\n"); process.exit(3); break;
+				case "native cancelled": done(id, "cancelled"); continue;
 				case "ignore cancel": text("waiting"); continue;
 				case "hang": hanging = id; text("waiting"); continue;
 				case "pid": text(String(process.pid)); break;

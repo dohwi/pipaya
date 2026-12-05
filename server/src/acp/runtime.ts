@@ -32,7 +32,7 @@ const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
  * session's: switching to another profile is a person's choice (a new model pick), never something pipaya does on its own.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"] }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -42,8 +42,12 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	const agy = launch.profile.agent === "agy";
 	const env = { ...launch.env };
 	if (agy && input.bridge) env[LEASE_ENV] = input.bridge.leasePath;
-	const beforeStart = () => provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
-		bridge: input.bridge, home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
+	const beforeStart = async () => {
+		await input.waitForClose();
+		if (input.bridge?.signal.aborted) return;
+		provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
+			bridge: input.bridge, home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
+	};
 	const servers = deps.mcpServers();
 	return new AcpAgent({
 		sessionId: input.sessionId,
@@ -53,6 +57,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		model: input.model,
 		messages: input.messages,
 		beforeStart,
+		onDropQueued: input.onDropQueued,
 		mcpServers: bridge && !agy ? [...servers.filter(({ name }) => name !== bridge.name), bridge] : servers,
 		promptNote: input.promptNote,
 		onState: input.onState,

@@ -102,8 +102,11 @@ export function registerAcpTtyRoutes(server: FastifyInstance, ttys: AcpTtySessio
 		try {
 			await sessions.prepareTty(id);
 			if (gone) return;
-			const rec = ttySession(id);
-			const attached = await ttys.attach({ id: rec.id, cwd: workDirOf(rec), provider: rec.provider, model: rec.model, thinkingLevel: rec.thinkingLevel, closed: rec.closed }, {
+			const attached = await ttys.attach(id, () => {
+				if (gone) throw conflict("terminal viewer disconnected");
+				const rec = ttySession(id);
+				return { ...rec, cwd: workDirOf(rec) };
+			}, {
 				output: sendBinary,
 				exit: (code) => closeWith(1000, "exited", { type: "exit", code }),
 			}, size);

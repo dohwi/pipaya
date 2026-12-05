@@ -107,10 +107,12 @@
 			lineHeight: app.prefs.terminal.lineHeight,
 			cursorBlink: app.prefs.terminal.cursorBlink,
 			scrollback: app.prefs.terminal.scrollback,
-			allowProposedApi: false,
+			allowProposedApi: !!cliSession,
 			convertEol: false,
 			theme: theme(),
 		});
+		// The server owns OSC 7501 negotiation and state. Never reply or turn its reports into client events.
+		if (cliSession) xt.parser.registerOscHandler(7501, () => true);
 		term = xt;
 		xt.loadAddon(fit);
 		xt.open(host);

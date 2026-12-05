@@ -65,6 +65,9 @@ export function mapTool(id: string, u: Wire) {
 
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
+/** The two synthetic user messages Claude writes when an active response/tool is interrupted. */
+export const claudeInterruptMarker = (text: unknown): boolean => text === "[Request interrupted by user]" || text === "[Request interrupted by user for tool use]";
+
 /** One user prompt of a replayed conversation and the answer that followed it, as pi messages. */
 export interface ReplayedTurn { text: string; messages: (UserMessage | AssistantMessage | ToolResultMessage)[] }
 
@@ -78,18 +81,20 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 	let turn: ReplayedTurn | undefined;
 	let user: UserMessage | undefined;
 	let reply: AssistantMessage | undefined;
+	let userMessageId: string | undefined;
 	const calls = new Map<string, { wire: Wire; call: ToolCall }>();
 	let pending: string[] = [];
 	let at = now - updates.length;
-	const closeReply = (stop: "stop" | "toolUse") => {
+	const closeReply = (stop: "stop" | "toolUse" | "aborted") => {
 		if (!reply || !turn) return;
-		reply.stopReason = pending.length ? "toolUse" : stop;
+		reply.stopReason = stop === "aborted" ? stop : pending.length ? "toolUse" : stop;
 		turn.messages.push(reply);
 		for (const id of pending) {
 			const entry = calls.get(id)!;
-			const { content, details } = mapTool(id, entry.wire);
 			const status = str(entry.wire.status);
-			turn.messages.push({ role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: status === "failed", timestamp: at++ });
+			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
+			const { content, details } = mapTool(id, interrupted ? { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "interrupted" } }] } : entry.wire);
+			turn.messages.push({ role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
 		}
 		reply = undefined; pending = [];
 	};
@@ -98,16 +103,27 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		if (user) { turn.messages.push(user); user = undefined; }
 		return reply ??= { role: "assistant" as const, api: "acp", provider: meta.provider, model: meta.model, content: [], timestamp: at++, usage: emptyUsage(), stopReason: "stop" };
 	};
+	const abortTurn = () => {
+		const m = answer();
+		if (!m) return;
+		m.errorMessage = "aborted";
+		closeReply("aborted");
+		turn = undefined;
+	};
 	for (const u of updates) {
 		switch (u?.sessionUpdate) {
 			case "user_message_chunk": {
 				const c = object(u.content);
-				if (!user) {
+				if (c.type === "text" && claudeInterruptMarker(c.text)) { abortTurn(); break; }
+				const messageId = str(u.messageId);
+				if (!user || (messageId !== undefined && userMessageId !== undefined && messageId !== userMessageId)) {
+					if (user && turn) turn.messages.push(user);
 					closeReply("stop");
 					user = { role: "user", content: [], timestamp: at++ };
 					turn = { text: "", messages: [] };
 					turns.push(turn);
 				}
+				userMessageId = messageId;
 				const parts = user.content as (TextContent | ImageContent)[];
 				if (c.type === "image" && typeof c.data === "string" && c.data && typeof c.mimeType === "string") parts.push({ type: "image", data: c.data, mimeType: c.mimeType });
 				else {

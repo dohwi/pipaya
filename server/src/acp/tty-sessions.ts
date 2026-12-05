@@ -8,12 +8,14 @@ import { ACP_TTY_HOOK_FLAG, selfCommand, type AcpBridge, type AcpBridgeOpen } fr
 import { LEASE_ENV } from "./bridge-proxy.ts";
 import type { AcpAgentKind, AcpProfiles } from "./profiles.ts";
 import { provisionSessionProfile } from "./provision.ts";
-import { AcpTty, type TtyClient, type TtyInfo } from "./tty.ts";
+import { AcpTty, type TtyClient, type TtyInfo, type TtyProgramState } from "./tty.ts";
+import { codexHookFlags } from "./tty-codex-hooks.ts";
+import { claudeTranscript, codexTranscript, readTtyTranscript, transcriptSize } from "./tty-transcript.ts";
 
 /**
  * Agent CLI sessions (`acp-claude|acp-codex|acp-agy`) run the official CLI's own interactive TUI in a pseudo-terminal;
  * the apps show it raw. pipaya starts it in the session's folder with the profile's login, the session's model and
- * effort, the pipaya MCP tools (peer, delegate, schedule, goal, ask_user, generate_image) and, for Claude, status hooks.
+ * effort, the pipaya MCP tools (peer, delegate, schedule, goal, ask_user, generate_image) and CLI status reporting.
  *
  * - One TUI per session while it is open; it starts when a viewer attaches and ends
  *   when the session is closed or deleted, or the server stops (the whole process group).
@@ -23,7 +25,7 @@ import { AcpTty, type TtyClient, type TtyInfo } from "./tty.ts";
  * - Messages from other sessions (peer, watcher reports, a handoff note) are never typed into the live screen on their
  *   own: the screen may be a login, a trust or approval prompt or a password field. They wait in the session's inbox,
  *   which the app shows; the person can copy the text and use it at their discretion.
- * - Status: Claude's hooks report working / idle / waiting for input; the session shows it like a chat session does.
+ * - Status: the CLI’s own OSC 7501 reports win; native hooks and saved turn records cover older CLIs.
  */
 
 export const TTY_MAX = 16;
@@ -62,6 +64,10 @@ export interface TtyDeps {
 
 /** What one CLI turn status means for the app: the same events a chat run publishes. */
 export type TtyStatus = "running" | "idle" | "needs-input";
+type Outcome = "ok" | "error" | "aborted";
+const PROGRAM_APP = { claude: "claude-code", codex: "codex", agy: "antigravity" } as const;
+const SUBMIT_GRACE_MS = 750;
+const INTERRUPT_RETRY_MS = 1750;
 
 interface Live {
 	tty: AcpTty;
@@ -73,6 +79,16 @@ interface Live {
 	/** The asking toolCallId while the CLI waits for input. */
 	asking?: string;
 	conversation?: string;
+	turn?: string;
+	nativeStatus?: boolean;
+	interruptAt?: number;
+	aborting?: boolean;
+	codexHookSeen?: boolean;
+	codexHookWarned?: boolean;
+	transcript?: { config: string; cwd: string; path?: string; offset: number; dropping?: boolean; effect?: Outcome | "active"; poll?: ReturnType<typeof setInterval> };
+	turnSignal?: AbortController;
+	/** PTY input submitted just before a switch. The CLI may not have reported its new state yet. */
+	submittedAt?: number;
 }
 
 const STRIP_ENV = [
@@ -86,6 +102,8 @@ const STRIP_ENV = [
 export class AcpTtySessions {
 	private live = new Map<string, Live>();
 	private starting = new Map<string, Promise<Live>>();
+	private handovers = new Set<string>();
+	private startingProfiles = new Map<string, string>();
 	private closing = new Set<Promise<unknown>>();
 	private stopped = false;
 
@@ -108,10 +126,11 @@ export class AcpTtySessions {
 	isOpen(id: string): boolean { return this.starting.has(id) || this.live.has(id); }
 	has(id: string): boolean { return this.live.has(id); }
 	info(id: string): TtyInfo | undefined { return this.live.get(id)?.tty.info; }
-	isRunning(id: string): boolean { return this.live.get(id)?.status === "running"; }
+	isRunning(id: string): boolean { return !!this.live.get(id)?.turnSignal; }
 	status(id: string): TtyStatus | null { return this.live.get(id)?.status ?? null; }
+	turnSignal(id: string): AbortSignal | undefined { return this.live.get(id)?.turnSignal?.signal; }
 	activity(): { sessionId: string; running: boolean; pendingQuestions: number }[] {
-		return [...this.live].filter(([, l]) => l.status !== "idle").map(([sessionId, l]) => ({ sessionId, running: l.status === "running", pendingQuestions: l.status === "needs-input" ? 1 : 0 }));
+		return [...this.live].filter(([, l]) => l.status !== "idle").map(([sessionId, l]) => ({ sessionId, running: Boolean(l.turnSignal), pendingQuestions: l.status === "needs-input" ? 1 : 0 }));
 	}
 
 	/* ---------- the CLI's own conversation id ---------- */
@@ -154,11 +173,13 @@ export class AcpTtySessions {
 
 	/**
 	 * The conversation the terminal holds, for the chat to resume. Claude's id is picked before the CLI saves anything, so
-	 * it counts once a turn ended in it; Antigravity reports no turn ends, and a chat that cannot load an id starts afresh.
+	 * it counts once the CLI saves it (even if the first turn is cancelled).
 	 */
-	resumable(sessionId: string, profileId: string, agent: AcpAgentKind): string | undefined {
+	resumable(sessionId: string, profileId: string, agent: AcpAgentKind, cwd: string): string | undefined {
 		const conversation = this.conversation(sessionId, profileId);
-		return conversation && (agent !== "claude" || this.hasStarted(sessionId, profileId)) ? conversation : undefined;
+		if (!conversation || agent !== "claude" || this.hasStarted(sessionId, profileId)) return conversation;
+		const configDir = this.deps.profiles.configDir(this.deps.profiles.resolveModel(profileId).profile);
+		return transcriptSize(claudeTranscript(configDir, cwd, conversation)) ? conversation : undefined;
 	}
 
 	profileMemory(profileId: string): number {
@@ -169,6 +190,7 @@ export class AcpTtySessions {
 
 	forgetProfile(profileId: string): number {
 		for (const [id, live] of this.live) if (live.profileId === profileId) void this.stop(id);
+		for (const [id, profile] of this.startingProfiles) if (profile === profileId) void this.stop(id);
 		const n = this.deps.db.query("DELETE FROM acp_tty_sessions WHERE profile_id = $pid").run({ pid: profileId }).changes;
 		this.deps.db.query("DELETE FROM settings WHERE substr(key, 1, 16) = 'acp_tty_started:' AND substr(key, -length($suffix)) = $suffix").run({ suffix: `:${profileId}` });
 		return n;
@@ -182,17 +204,31 @@ export class AcpTtySessions {
 	/* ---------- the TUI ---------- */
 
 	/** Starts the session's TUI unless it runs (concurrent callers share the start). */
-	async ensure(rec: TtySessionRecord, size?: { cols: number; rows: number }): Promise<AcpTty> {
+	async ensure(getRecord: () => TtySessionRecord, size?: { cols: number; rows: number }): Promise<AcpTty> {
 		if (this.stopped) throw conflict("the server is stopping");
+		const rec = getRecord();
+		if (this.handovers.has(rec.id)) throw conflict("this terminal is switching to chat");
 		if (rec.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		const running = this.live.get(rec.id);
-		if (running?.tty.alive) return running.tty;
+		if (running?.tty.writable) return running.tty;
+		// A model or strength change restarts the CLI: wait for the old one to go (kill() ends it within its grace), then start again
+		if (running) {
+			await running.tty.exited.catch(() => {});
+			if (this.live.get(rec.id) === running) throw conflict("the previous terminal is still closing");
+			return this.ensure(getRecord, size);
+		}
 		let pending = this.starting.get(rec.id);
 		if (!pending) {
 			if (this.live.size + this.starting.size >= TTY_MAX) throw conflict(`at most ${TTY_MAX} agent CLI sessions can run at once; close one first`);
-			pending = Promise.resolve().then(() => this.start(rec, size));
+			this.startingProfiles.set(rec.id, this.deps.profiles.resolveModel(rec.model).profile.id);
+			pending = Promise.resolve().then(() => {
+				if (!this.startingProfiles.has(rec.id) || this.stopped || this.handovers.has(rec.id)) throw conflict("terminal start was cancelled");
+				const fresh = getRecord();
+				if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+				return this.start(fresh, size);
+			});
 			this.starting.set(rec.id, pending);
-			void pending.finally(() => this.starting.delete(rec.id)).catch(() => {});
+			void pending.finally(() => { this.starting.delete(rec.id); this.startingProfiles.delete(rec.id); }).catch(() => {});
 		}
 		return (await pending).tty;
 	}
@@ -214,15 +250,22 @@ export class AcpTtySessions {
 				// a new id under a profile this session used before is started, not resumed
 				this.deps.db.query("DELETE FROM settings WHERE key = $k").run({ k: `acp_tty_started:${rec.id}:${profile.id}` });
 			}
-			const fresh = !this.hasStarted(rec.id, profile.id);
+			const path = agent === "claude" && conversation ? claudeTranscript(configDir, rec.cwd, conversation) : undefined;
+			const offset = transcriptSize(path);
+			const fresh = !offset && !this.hasStarted(rec.id, profile.id);
 			const cli = cliCommand(agent, launch, this.deps.profiles);
 			const env: Record<string, string> = { ...launch.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "pipaya" };
 			for (const k of STRIP_ENV) delete env[k];
 			if (!env.LANG && process.platform !== "win32") env.LANG = "C.UTF-8";
+			// Codex emits status directly on a PTY; Claude probes, and agy also supports an explicit opt-in.
+			if (agent === "agy") { env.AGY_CLI_OSC7501 ??= "on"; env.AGY_CLI_OSC7501_MESSAGES ??= "brief"; }
 			if (bridge) env[LEASE_ENV] = bridge.leasePath;
 			const args = [...cli.args, ...this.flags(agent, rec, value, conversation, fresh, bridge)];
-			const tty = new AcpTty(rec.id, `${profile.label}`, { command: cli.command, args, env: { ...env, ...cli.env }, cwd: rec.cwd }, size);
-			const live: Live = { tty, profileId: profile.id, agent, bridge, status: "idle", startedAt: Date.now(), conversation };
+			const tty = new AcpTty(rec.id, profile.label, { command: cli.command, args, env: { ...env, ...cli.env }, cwd: rec.cwd }, {
+				...size, program: { app: PROGRAM_APP[agent], onState: (state) => this.programStatus(rec.id, live, state) },
+			});
+			const live: Live = { tty, profileId: profile.id, agent, bridge, status: "idle", startedAt: 0, conversation,
+				...(agent !== "agy" ? { transcript: { config: configDir, cwd: rec.cwd, path, offset } } : {}) };
 			this.live.set(rec.id, live);
 			void tty.exited.then((code) => this.onExit(rec.id, live, code));
 			this.deps.bus.publish(rec.id, "tty_started", { info: tty.info }, { ephemeral: true });
@@ -261,7 +304,9 @@ export class AcpTtySessions {
 				out.push("-c", "disable_paste_burst=true");
 				if (bridge) {
 					out.push("-c", `mcp_servers.pipaya.command=${toml(bridge.entry.command)}`, "-c", `mcp_servers.pipaya.args=${tomlArray(bridge.entry.args)}`);
-					// the conversation id and the end of each turn come back through codex's notify program
+					// Native hooks bind the conversation before its first completion; `notify` remains an older-version fallback.
+					const hook = [...selfCommand("./tty-hook.ts", ACP_TTY_HOOK_FLAG), "codex", bridge.leasePath];
+					out.push(...codexHookFlags(hook.map(shellQuote).join(" ")));
 					out.push("-c", `notify=${tomlArray([...selfCommand("./tty-hook.ts", ACP_TTY_HOOK_FLAG), "codex", bridge.leasePath])}`);
 				}
 				for (const s of user) out.push(...codexServer(s));
@@ -288,22 +333,57 @@ export class AcpTtySessions {
 	private onExit(id: string, live: Live, code: number | null): void {
 		live.bridge?.revoke();
 		if (this.live.get(id) !== live) return;
+		const saved = live.agent === "claude" && transcriptSize(live.transcript?.path);
+		if (saved && live.conversation && this.conversation(id, live.profileId) === live.conversation) this.markStarted(id, live.profileId);
+		const interrupted = live.interruptAt !== undefined || this.closing.has(live.tty.exited);
+		this.finishTurn(id, live, interrupted || code === 0 ? "aborted" : "error");
 		this.live.delete(id);
-		this.setStatus(id, live, "idle");
 		this.deps.bus.publish(id, "tty_exited", { code }, { ephemeral: true });
 		this.deps.onExit?.(id);
 	}
 
-	async attach(rec: TtySessionRecord, client: TtyClient, size?: { cols: number; rows: number }): Promise<{ info: TtyInfo; snapshot: Uint8Array; detach(): void; write(data: string): void; resize(cols: number, rows: number): void }> {
-		const tty = await this.ensure(rec, size);
+	async attach(id: string, getRecord: () => TtySessionRecord, client: TtyClient, size?: { cols: number; rows: number }): Promise<{ info: TtyInfo; snapshot: Uint8Array; detach(): void; write(data: string): void; resize(cols: number, rows: number): void }> {
+		const tty = await this.ensure(getRecord, size);
 		const a = await tty.attach(client);
-		return { info: tty.info, ...a, write: (data) => tty.write(data), resize: (cols, rows) => tty.resize(cols, rows) };
+		if (!tty.writable) { a.detach(); throw conflict("the terminal just closed; try starting it again"); }
+		return { info: tty.info, ...a, write: (data) => {
+			const live = this.live.get(id);
+			if (live?.tty !== tty || !tty.write(data)) return;
+			// Never send a second Ctrl-C via Stop while the CLI is processing the user's first one.
+			if (live.turnSignal && data === "\x03") live.interruptAt = Date.now();
+			if (/[\r\n]/.test(data) && !data.includes("\x1b[200~")) live.submittedAt = Date.now();
+		}, resize: (cols, rows) => tty.resize(cols, rows) };
 	}
 
-	/** Ends the session's TUI (close, delete, a model change). Resolves once the process group is gone. */
-	stop(id: string): Promise<unknown> {
+	/** Uses the native interrupt, not a process kill. Requests are debounced per turn. */
+	abort(id: string): Promise<boolean> | undefined {
 		const live = this.live.get(id);
-		if (!live) return Promise.resolve();
+		const turn = live?.turnSignal;
+		if (!live || !turn || live.aborting || (live.interruptAt !== undefined && Date.now() - live.interruptAt < INTERRUPT_RETRY_MS)) return;
+		live.aborting = true;
+		return this.interrupt(id, live, turn).finally(() => { live.aborting = false; });
+	}
+
+	private async interrupt(id: string, live: Live, turn: AbortController): Promise<boolean> {
+		await live.tty.flushOutput();
+		if (this.live.get(id) !== live || live.turnSignal !== turn || !live.tty.writable) return false;
+		if (!live.nativeStatus && this.checkTranscript(id, live)) return false;
+		const now = Date.now();
+		if (live.interruptAt !== undefined && now - live.interruptAt < INTERRUPT_RETRY_MS) return false;
+		// Claude's confirmation context binds Escape to No; Ctrl-C can reach its global exit chord.
+		// Codex handles Ctrl-C inside its approval overlay; never repeat Ctrl-C after a consumed key.
+		const useCtrlC = live.interruptAt === undefined && (live.agent === "agy" || (live.agent === "codex" && live.status === "needs-input"));
+		const interrupt = useCtrlC ? "\x03" : "\x1b";
+		if (!live.tty.write(interrupt)) return false;
+		live.interruptAt = now;
+		return true;
+	}
+
+	/** Ends the session's TUI (close, delete, a model change). Resolves once the process is gone. */
+	stop(id: string): Promise<unknown> {
+		this.startingProfiles.delete(id);
+		const live = this.live.get(id);
+		if (!live) return this.starting.get(id)?.catch(() => {}) ?? Promise.resolve();
 		live.bridge?.revoke();
 		const done = live.tty.kill();
 		this.closing.add(done);
@@ -311,10 +391,21 @@ export class AcpTtySessions {
 		return done;
 	}
 
-	/** Like `stop`, but a TUI still starting is let start first, so nothing comes up after this resolves. */
-	async stopWhenStarted(id: string): Promise<void> {
-		await this.starting.get(id)?.catch(() => {});
-		await this.stop(id);
+	/** Recheck after startup and stop synchronously with that check (no hook/input can start a turn in between). */
+	async stopForHandover(id: string): Promise<void> {
+		this.handovers.add(id);
+		try {
+			const pending = this.starting.get(id);
+			if (pending) await pending.catch(() => {});
+			const live = this.live.get(id);
+			if (!live) return;
+			// Flush the status already received by the server's terminal parser, before deciding whether to stop.
+			await live.tty.flushOutput();
+			if (live.status !== "idle" || (live.submittedAt !== undefined && Date.now() - live.submittedAt < SUBMIT_GRACE_MS)) {
+				throw conflict("the agent CLI is still working in its terminal; wait for it or stop it there, then switch");
+			}
+			await this.stop(id);
+		} finally { this.handovers.delete(id); }
 	}
 
 	async shutdown(): Promise<void> {
@@ -326,56 +417,165 @@ export class AcpTtySessions {
 
 	/* ---------- status from the CLI's own hooks ---------- */
 
-	/** A hook report (authorized by the session's bridge lease). Unknown events are ignored. */
-	hook(id: string, signal: AbortSignal, report: { event?: unknown; conversation?: unknown; rootConversation?: unknown; parentConversation?: unknown; notification?: unknown; prompt?: unknown }): void {
+	/** A hook report (authorized by the session's bridge lease). Unknown or stale events are ignored. */
+	hook(id: string, signal: AbortSignal, report: Record<string, unknown>): void {
 		const live = this.live.get(id);
-		if (!live?.bridge || live.bridge.signal !== signal || signal.aborted) return;
+		if (!live?.bridge || live.bridge.signal !== signal || signal.aborted || !live.tty.writable) return;
+		const { event, conversation, rootConversation, parentConversation } = report;
 		if (live.agent === "agy") {
-			const { event, conversation: idFromCli, rootConversation, parentConversation } = report;
-			// agy 1.5.22+ identifies the root explicitly. Child, unknown-origin and subsequent /resume hooks
-			// cannot rebind this terminal to another conversation, even if they share the profile and cwd.
-			if (!live.conversation && (event === "agy:SessionStart" || event === "agy:PreInvocation" || event === "agy:Stop")
-				&& typeof idFromCli === "string" && AGY_CONVERSATION_ID.test(idFromCli) && idFromCli === rootConversation
-				&& (parentConversation === undefined || parentConversation === "" || parentConversation === null)
-				&& this.remember(id, live.profileId, idFromCli)) live.conversation = idFromCli;
+			if (event !== "agy:SessionStart" && event !== "agy:PreInvocation" && event !== "agy:Stop") return;
+			// A child or an unknown-origin hook may neither bind nor update the root's status.
+			if (typeof conversation !== "string" || !AGY_CONVERSATION_ID.test(conversation) || conversation !== rootConversation
+				|| (parentConversation !== undefined && parentConversation !== "" && parentConversation !== null)) return;
+			if (!live.conversation && this.remember(id, live.profileId, conversation)) live.conversation = conversation;
+			if (conversation !== live.conversation || live.nativeStatus) return;
+			if (event === "agy:PreInvocation") this.startTurn(id, live);
+			if (event === "agy:Stop" && (report.fullyIdle !== false || report.termination === "USER_CANCELED" || report.termination === "ERROR")) {
+				this.finishTurn(id, live, report.termination === "USER_CANCELED" ? "aborted" : report.termination === "ERROR" ? "error" : "ok");
+			}
 			return;
 		}
-		if (report.event === "UserPromptSubmit" && typeof report.prompt === "string" && report.prompt.trim()) {
+		if (live.agent === "codex" && report.child === true) return;
+		if (typeof conversation === "string") {
+			if (!live.conversation && live.agent === "codex" && (event === "SessionStart" || event === "UserPromptSubmit" || event === "agent-turn-complete" || event === "Interrupt")
+				&& this.remember(id, live.profileId, conversation)) live.conversation = conversation;
+			if (conversation !== live.conversation) return;
+			if (live.transcript && typeof report.transcript === "string") {
+				const { config, cwd } = live.transcript;
+				const path = live.agent === "codex" ? codexTranscript(config, conversation, report.transcript) : claudeTranscript(config, cwd, conversation, report.transcript);
+				if (path && path !== live.transcript.path) {
+					live.transcript.path = path;
+					live.transcript.offset = transcriptSize(path);
+					live.transcript.dropping = undefined;
+					live.transcript.effect = undefined;
+				}
+			}
+			if (live.agent === "claude" && (event === "Stop" || event === "StopFailure" || transcriptSize(live.transcript?.path))) this.markStarted(id, live.profileId);
+		}
+		if (live.agent === "codex") {
+			if (event === "SessionStart" || event === "UserPromptSubmit") live.codexHookSeen = true;
+			if (event === "agent-turn-complete") this.checkCodexHooks(live);
+		}
+		if (event === "UserPromptSubmit" && typeof report.prompt === "string" && report.prompt.trim()) {
 			try { this.deps.onPrompt?.(id, report.prompt.replaceAll(live.bridge.bearer, "[redacted]").slice(0, 200)); } catch { /* a title is cosmetic */ }
 		}
-		const e = report.event;
-		const c = report.conversation;
-		if (typeof c === "string") {
-			// Claude's id is server-assigned. Codex may bind just once on the authenticated turn-complete hook.
-			if (!live.conversation && live.agent === "codex" && e === "agent-turn-complete" && this.remember(id, live.profileId, c)) live.conversation = c;
-			if (c === live.conversation && (e === "Stop" || e === "StopFailure" || e === "agent-turn-complete")) this.markStarted(id, live.profileId);
+		if (live.nativeStatus) return;
+		const turn = typeof report.turn === "string" ? report.turn : undefined;
+		if (event === "UserPromptSubmit") {
+			if (turn && live.turn === turn) return;
+			if (live.turnSignal) {
+				// Claude can submit queued input while the first turn is still active. An interrupt marker (or a
+				// different Codex turn ID), not the submission itself, is proof that the old turn ended.
+				if (turn && live.turn && turn !== live.turn) this.finishTurn(id, live, "aborted");
+				else if (!this.checkTranscript(id, live)) return;
+			}
+			live.turn = turn;
+			this.startTurn(id, live);
+			this.watchTranscript(id, live);
+		} else {
+			if (turn && live.turn && turn !== live.turn) return;
+			if (event === "Stop" || event === "agent-turn-complete") {
+				if (!this.checkTranscript(id, live)) this.finishTurn(id, live, "ok");
+			}
+			else if (event === "StopFailure") this.finishTurn(id, live, "error");
+			else if (event === "SessionEnd" || event === "Interrupt") this.finishTurn(id, live, "aborted");
+			else if (event === "PermissionRequest" || (event === "Notification" && report.notification === "permission_prompt")) {
+				if (live.turnSignal) this.ask(id, live);
+			} else if ((event === "PostToolUse" || event === "PostToolUseFailure") && live.status === "needs-input" && live.turnSignal) {
+				live.status = "running";
+				this.resolveQuestion(id, live, true);
+			}
 		}
-		if (e === "UserPromptSubmit") this.setStatus(id, live, "running");
-		else if (e === "Stop" || e === "StopFailure" || e === "SessionEnd" || e === "agent-turn-complete") this.setStatus(id, live, "idle");
-		else if (e === "Notification" && (report.notification === "idle_prompt" || report.notification === "permission_prompt")) this.setStatus(id, live, "needs-input");
 	}
 
-	private setStatus(id: string, live: Live, next: TtyStatus): void {
-		const prev = live.status;
-		if (prev === next) return;
-		const bus = this.deps.bus;
-		if (live.asking) {
-			bus.publish(id, "question_resolved", { toolCallId: live.asking, answered: true, source: "user" });
-			live.asking = undefined;
-		}
-		live.status = next;
-		if (next === "running" && prev === "idle") {
-			live.startedAt = Date.now();
-			bus.publish(id, "run_started", { mode: "prompt", origin: "user" });
-		} else if (next === "needs-input") {
-			if (prev === "idle") bus.publish(id, "run_started", { mode: "prompt", origin: "user" });
-			live.asking = `tty-${randomUUID()}`;
-			bus.publish(id, "question_requested", { sessionId: id, toolCallId: live.asking, question: "The agent CLI is waiting for you in its terminal.", allowFreeText: false, requestedAt: Date.now() });
-		} else if (next === "idle") {
-			bus.publish(id, "run_finished", { status: "ok", error: null, durationMs: Math.max(0, Date.now() - live.startedAt), origin: "user", usage: ZERO_USAGE });
-		} else if (prev === "needs-input") {
-			// answered in the terminal: working again
-		}
+	private programStatus(id: string, live: Live, state: TtyProgramState): void {
+		if (this.live.get(id) !== live || !live.tty.writable) return;
+		live.nativeStatus = true;
+		this.stopWatching(live);
+		if (state === "working" || state === "blocked") live.submittedAt = undefined;
+		if (state === "done" && live.turnSignal) this.checkCodexHooks(live);
+		if (state === "working") this.startTurn(id, live);
+		else if (state === "blocked") this.ask(id, live);
+		else this.finishTurn(id, live, state === "error" ? "error" : state === "done" ? "ok" : "aborted");
+	}
+
+	private checkCodexHooks(live: Live): void {
+		if (live.agent !== "codex" || !live.bridge || live.codexHookSeen || live.codexHookWarned) return;
+		live.codexHookWarned = true;
+		this.deps.log?.("Codex reported a completed turn but Pipaya received no lifecycle hook; check Codex hook support or trust for this version.");
+	}
+
+	private watchTranscript(id: string, live: Live): void {
+		const transcript = live.transcript;
+		if (!transcript || !live.conversation || transcript.poll || live.nativeStatus) return;
+		transcript.offset = transcriptSize(transcript.path);
+		transcript.dropping = undefined;
+		transcript.effect = undefined;
+		transcript.poll = setInterval(() => this.checkTranscript(id, live), 200);
+		transcript.poll.unref?.();
+	}
+
+	private checkTranscript(id: string, live: Live): boolean {
+		const transcript = live.transcript;
+		if (live.nativeStatus || !live.turnSignal || !transcript?.path || !live.conversation || !live.tty.writable) return false;
+		const source = live.agent === "claude" ? { agent: "claude" as const, conversation: live.conversation }
+			: live.turn ? { agent: "codex" as const, turn: live.turn } : undefined;
+		if (!source) return false;
+		// Revalidate after a deferred Codex rollout appears; do not follow a path out of its profile.
+		const path = source.agent === "codex" ? codexTranscript(transcript.config, live.conversation, transcript.path) : transcript.path;
+		if (!path) return false;
+		const next = readTtyTranscript(path, transcript.offset, source, transcript.dropping, transcript.effect);
+		transcript.offset = next.offset;
+		transcript.dropping = next.dropping;
+		transcript.effect = next.effect;
+		if (!next.outcome) return false;
+		if (live.agent === "claude") this.markStarted(id, live.profileId);
+		this.finishTurn(id, live, next.outcome);
+		return true;
+	}
+
+	private stopWatching(live: Live): void {
+		if (!live.transcript?.poll) return;
+		clearInterval(live.transcript.poll);
+		live.transcript.poll = undefined;
+	}
+
+	private startTurn(id: string, live: Live): void {
+		if (live.status === "running") return;
+		live.status = "running";
+		this.resolveQuestion(id, live, true);
+		if (live.turnSignal) return;
+		live.turnSignal = new AbortController();
+		live.startedAt = Date.now();
+		live.submittedAt = undefined;
+		this.deps.bus.publish(id, "run_started", { mode: "prompt", origin: "user" });
+	}
+
+	private ask(id: string, live: Live): void {
+		if (live.asking) return;
+		live.status = "needs-input";
+		live.asking = `tty-${randomUUID()}`;
+		this.deps.bus.publish(id, "question_requested", { sessionId: id, toolCallId: live.asking, question: "The agent CLI is waiting for you in its terminal.", allowFreeText: false, requestedAt: Date.now() });
+	}
+
+	private resolveQuestion(id: string, live: Live, answered: boolean, dismissed = false): void {
+		if (!live.asking) return;
+		const toolCallId = live.asking;
+		live.asking = undefined;
+		this.deps.bus.publish(id, "question_resolved", { toolCallId, answered, source: answered ? "user" : dismissed ? "dismissed" : "abort" });
+	}
+
+	private finishTurn(id: string, live: Live, status: Outcome): void {
+		live.status = "idle";
+		const turn = live.turnSignal;
+		this.resolveQuestion(id, live, status === "ok", !turn);
+		live.turnSignal = undefined;
+		live.interruptAt = undefined;
+		this.stopWatching(live);
+		if (!turn) return;
+		turn.abort();
+		const error = status === "error" ? "The agent CLI stopped with an error." : null;
+		this.deps.bus.publish(id, "run_finished", { status, error, durationMs: Math.max(0, Date.now() - live.startedAt), origin: "user", usage: ZERO_USAGE });
 	}
 
 	/** The session has been used in its terminal (the apps must not drop it as an empty new chat). */
@@ -414,6 +614,8 @@ export class AcpTtySessions {
 
 	/** The session is gone: its TUI, conversation id and inbox go with it (rows also cascade with the session). */
 	forget(id: string): void {
+		const live = this.live.get(id);
+		if (live) this.finishTurn(id, live, "aborted");
 		void this.stop(id);
 		this.deps.db.query("DELETE FROM acp_tty_sessions WHERE session_id = $sid").run({ sid: id });
 		this.deps.db.query("DELETE FROM acp_tty_inbox WHERE session_id = $sid").run({ sid: id });
@@ -444,8 +646,8 @@ export function cliCommand(agent: AcpAgentKind, launch: { command: string; args:
 function claudeHooks(bridge: AcpBridgeOpen) {
 	const [command, ...prefix] = selfCommand("./tty-hook.ts", ACP_TTY_HOOK_FLAG);
 	const run = [command!, ...prefix, "claude", bridge.leasePath].map(shellQuote).join(" ");
-	const one = [{ hooks: [{ type: "command", command: run, timeout: 10 }] }];
-	return { hooks: { UserPromptSubmit: one, Stop: one, StopFailure: one, SessionEnd: one, Notification: one } };
+	const one = [{ hooks: [{ type: "command", command: run, timeout: 3 }] }];
+	return { hooks: { SessionStart: one, UserPromptSubmit: one, Stop: one, StopFailure: one, SessionEnd: one, Notification: one, PostToolUse: one, PostToolUseFailure: one } };
 }
 
 function claudeServer(s: AcpMcpServer): Record<string, unknown> {

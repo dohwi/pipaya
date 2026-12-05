@@ -12,6 +12,8 @@ export const TTY_MIRROR_SCROLLBACK = 2000;
 const KILL_GRACE_MS = 2000;
 const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 
+export type TtyProgramState = "idle" | "working" | "blocked" | "done" | "error";
+
 export interface TtyLaunch { command: string; args: string[]; env: Record<string, string>; cwd: string }
 
 export interface TtyClient {
@@ -48,11 +50,26 @@ export class AcpTty {
 	exitCode: number | null | undefined = undefined;
 	readonly exited: Promise<number | null>;
 
-	constructor(id: string, title: string, launch: TtyLaunch, opts: { cols?: number; rows?: number; onOutput?: (data: Uint8Array) => void } = {}) {
+	constructor(id: string, title: string, launch: TtyLaunch, opts: { cols?: number; rows?: number; onOutput?: (data: Uint8Array) => void; program?: { app: string; onState: (state: TtyProgramState) => void } } = {}) {
 		this.cols = ttyDimension(opts.cols, TTY_COLS, 120);
 		this.rows = ttyDimension(opts.rows, TTY_ROWS, 32);
 		this.mirror = new Terminal({ cols: this.cols, rows: this.rows, scrollback: TTY_MIRROR_SCROLLBACK, allowProposedApi: true });
 		this.mirror.loadAddon(this.serializer as unknown as Parameters<Terminal["loadAddon"]>[0]);
+		if (opts.program) {
+			const { app, onState } = opts.program;
+			// Only the server consumes status. This parser reads the live byte stream (including split OSCs),
+			// not the serialized screen sent to viewers. The clients' xterm has no 7501 reply handler.
+			this.mirror.parser.registerOscHandler(7501, (data) => {
+				if (data === "?") this.write("\x1b]7501;?\x1b\\");
+				else {
+					const state = programState(data, app);
+					if (state) onState(state);
+				}
+				return true;
+			});
+			// Programs can send a primary DA request after the OSC probe to avoid a timeout. The headless mirror
+			// owns the OSC reply; only attached clients answer the ordinary terminal queries, as before.
+		}
 		const emit = (data: Uint8Array) => {
 			this.mirror.write(data);
 			for (const j of this.joining) {
@@ -68,7 +85,9 @@ export class AcpTty {
 			terminal: { cols: this.cols, rows: this.rows, data: (_t, data) => emit(new Uint8Array(data)) },
 		});
 		this.info = { id, title, cwd: launch.cwd, shell: launch.command, pty: true, pid: this.proc.pid, createdAt: Date.now() };
-		this.exited = this.proc.exited.then((code) => {
+		this.exited = this.proc.exited.then(async (code) => {
+			// Drain final native status before declaring a still-open turn interrupted. Do not wait on clients.
+			await this.drainMirror();
 			this.exitCode = code;
 			try { this.proc.terminal?.close(); } catch { /* closed */ }
 			for (const c of this.clients) c.exit(code);
@@ -81,6 +100,17 @@ export class AcpTty {
 	}
 
 	get alive(): boolean { return this.exitCode === undefined; }
+	get writable(): boolean { return this.alive && !this.stopping; }
+
+	/** Wait for input already received by the mirror, without taking a snapshot. */
+	flushOutput(): Promise<void> {
+		if (!this.alive) return Promise.resolve();
+		return this.drainMirror();
+	}
+
+	private drainMirror(): Promise<void> {
+		return new Promise<void>((resolve) => this.mirror.write("", resolve));
+	}
 
 	/** A viewer: the screen as it is now, then everything new. */
 	attach(client: TtyClient): Promise<{ snapshot: Uint8Array; detach(): void }> {
@@ -106,8 +136,9 @@ export class AcpTty {
 		});
 	}
 
-	write(data: string): void {
-		if (this.alive && !this.stopping) this.proc.terminal?.write(data);
+	write(data: string): boolean {
+		if (!this.writable || !this.proc.terminal) return false;
+		try { return this.proc.terminal.write(data) > 0; } catch { return false; }
 	}
 
 	resize(cols: number, rows: number): void {
@@ -136,4 +167,18 @@ export class AcpTty {
 		}
 		return this.exited;
 	}
+}
+
+/** Scope reports to the CLI's root record. In particular, subagents/commands must not clear its run. */
+function programState(data: string, app: string): TtyProgramState | undefined {
+	if (data.length > 4087) return;
+	const fields = new Map<string, string>();
+	for (const part of data.split(":")) {
+		const match = /^\s*([a-z]{1,16})\s*=\s*([A-Za-z0-9_.,+/=-]*)\s*$/.exec(part);
+		if (match) fields.set(match[1]!, match[2]!);
+	}
+	if (fields.has("id") || fields.get("app") !== app) return;
+	const state = fields.get("state");
+	// `clear` is not a turn outcome: a CLI can temporarily clear its record (e.g. an external editor).
+	if (state === "idle" || state === "working" || state === "blocked" || state === "done" || state === "error") return state;
 }

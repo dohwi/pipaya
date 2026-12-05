@@ -35,6 +35,18 @@
 	const filesHint = $derived(app.prefs.bindings.toggleFiles ? ` (${formatCombo(app.prefs.bindings.toggleFiles)})` : "");
 
 	const s = $derived(app.current);
+	let cliStopPending = $state<string | null>(null);
+	const cliStopKey = (id: string) => `${app.serverId}/${id}`;
+	async function stopCli(id: string) {
+		const server = app.serverId, key = cliStopKey(id);
+		if (cliStopPending === key) return;
+		cliStopPending = key;
+		try {
+			if ((await app.abort(id)) === false && app.serverId === server && app.running[id]) {
+				app.toast(t("중지 요청을 보내지 못했습니다. 잠시 후 다시 시도하세요."), "info", id);
+			}
+		} finally { if (cliStopPending === key) cliStopPending = null; }
+	}
 	const term = $derived(app.terminal(app.activeId));
 	const activeFile = $derived(!app.graphOpen ? workspaceViewer.activeFile : null);
 	const fileName = $derived(activeFile ? baseName(activeFile) : "");
@@ -291,6 +303,9 @@
 						</div>
 					{/if}
 				</div>
+			{/if}
+			{#if !activeFile && s && app.isCliSession(s.id) && app.running[s.id]}
+				<Button title={t("진행 중인 작업 중지")} disabled={cliStopPending === cliStopKey(s.id)} aria-busy={cliStopPending === cliStopKey(s.id)} onpointerdown={(e) => e.preventDefault()} onclick={() => void stopCli(s.id)}>{t("중지")}</Button>
 			{/if}
 			<NavbarItems />
 			<ExtensionMount slot="header.end" />
