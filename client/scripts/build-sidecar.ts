@@ -3,6 +3,7 @@
 // The desktop app starts it on 127.0.0.1 so a PC client works without a separate server install.
 import { mkdirSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { windowlessSidecar } from "./windowless-sidecar";
 
 const triple = (Bun.env.TAURI_ENV_TARGET_TRIPLE || Bun.env.TARGET_TRIPLE || (() => {
 	const out = Bun.spawnSync(["rustc", "-vV"]).stdout.toString();
@@ -25,12 +26,9 @@ mkdirSync(dir, { recursive: true });
 if (Bun.env.SKIP_EXISTING_SIDECAR && existsSync(out)) process.exit(0);
 
 const args = ["bun", "build", "--compile", "src/index.ts", "--outfile", out];
-// The official AGY CLI (not Tauri) also launches this executable as its stdio MCP helper.
-// A Windows GUI-subsystem image needs no console even when that parent supplies no hide flag.
-// Bun currently accepts this option only on a Windows host; releases and their verification build natively.
-if (triple.includes("windows") && process.platform === "win32") args.push("--windows-hide-console");
 const target = bunTarget();
 if (target && Bun.env.CROSS_SIDECAR) args.push("--target", target);
 const r = Bun.spawnSync(args, { cwd: server, stdout: "inherit", stderr: "inherit" });
 if (r.exitCode !== 0) process.exit(r.exitCode ?? 1);
+if (triple.includes("windows")) windowlessSidecar(out);
 console.log(`sidecar: ${out}`);
