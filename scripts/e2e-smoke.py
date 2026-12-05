@@ -173,7 +173,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
         return s.replace(token, "***")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=not a.headed)
+        browser = p.chromium.launch(headless=not a.headed, ignore_default_args=["--hide-scrollbars"])
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         ctx.set_default_timeout(TIMEOUT)
         ctx.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');sessionStorage.__seeded=1}")
@@ -233,6 +233,28 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 if name == "설정":
                     settings = page.get_by_role("dialog", name="설정")
                     settings.get_by_role("tab", name="모델", exact=True).click()
+                    row = settings.get_by_role("tablist", name="모델 세부 구역")
+                    codex = row.get_by_role("tab", name="Codex", exact=True)
+                    expect(codex).to_be_visible()
+                    # Follow label ink boxes (not the moving underline) from the long API pane to a short CLI pane
+                    # and back. Compare in scroll-content coordinates so intentional horizontal scrolling is allowed.
+                    labels = """row => Array.from(row.querySelectorAll('button'), button => {
+                        const r = document.createRange(); r.selectNodeContents(button.querySelector('.subopt'));
+                        return r.getBoundingClientRect().left + row.scrollLeft;
+                    })"""
+                    api_tab = row.get_by_role("tab", name="API", exact=True)
+                    expect(settings.get_by_role("button", name="기본 모델", exact=True)).to_be_visible()
+                    # Wait for the settings pane entrance, not for a tab switch (the defect occurs during switching).
+                    row.evaluate("row => Promise.all(row.closest('[role=tabpanel]').getAnimations().map(a => a.finished.catch(() => {})))")
+                    before = row.evaluate(labels)
+                    codex.click()
+                    expect(row.get_by_role("tab", selected=True)).to_have_text("Codex")
+                    expect(settings.get_by_role("button", name="채팅 (기본)", exact=True)).to_be_visible()
+                    assert row.evaluate(labels) == before, "model tab labels moved when the panel height changed"
+                    codex.press("Home")
+                    row.get_by_role("tab", name="PI SDK").press("ArrowRight")
+                    expect(api_tab).to_be_focused()
+                    expect(api_tab).to_have_attribute("aria-selected", "true")
                     settings.get_by_role("button", name="기본 모델", exact=True).click()
                     picker = page.get_by_role("dialog", name="기본 모델")
                     expect(picker).to_be_visible()
