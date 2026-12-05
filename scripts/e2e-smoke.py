@@ -702,6 +702,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(pane.locator('[data-part="message.assistant"]')).to_be_visible()
             expect(pane.locator("[data-terminal]")).to_have_count(0)
             expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
+            trigger = pane.locator('button[title="이 계정의 모델 선택"]')
+            expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
+            trigger.click()
+            picker = page.get_by_role("dialog").last
+            big = picker.locator("button.pk-opt").filter(has_text="Big 1")
+            big.click()
+            expect(big).to_have_attribute("aria-pressed", "true")
+            picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(trigger).to_contain_text("Big 1")
+            assert api.call("GET", f"/sessions/{cli}")["model"] == "demo/big"
+            entry.fill("which model")
+            pane.get_by_role("button", name="보내기", exact=True).click()
+            expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("big/")
             pane.screenshot(path=str(out / "acp-chat.png"))
             chips.get_by_role("button", name=re.compile("API demo$")).click(button="right")
             expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()

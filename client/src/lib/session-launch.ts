@@ -15,6 +15,7 @@ export type LaunchProfile = Pick<AcpProfile, "id" | "agentName" | "provider" | "
 	label?: string;
 	// Optional wire fields for older servers.
 	publicLabel?: string;
+	defaultModel?: { id: string; name: string };
 	setup: Pick<AcpProfile["setup"], "installed" | "loggedIn" | "fault">;
 };
 export interface LaunchChoice {
@@ -69,6 +70,7 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 		seen.set(key, n);
 		names.set(`${p.provider}\0${p.id}`, n > 1 ? `${base} (${n})` : base);
 	}
+	const defaults = new Map(profiles.map(p => [`${p.provider}\0${p.id}`, p.defaultModel]));
 	const agents = new Map(profiles.map((p) => [p.provider, p.agentName]));
 	const old = new Map(profiles.map((p) => [`${p.provider}\0${p.id}`, p.publicLabel?.trim() || p.id]));
 	return models.map((m) => {
@@ -78,7 +80,7 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 		const name = names.get(`${m.provider}\0${id}`);
 		if (!name) return m;
 		const account = `${agents.get(m.provider)} - ${name}`;
-		if (cut < 0) return { ...m, name, account };
+		if (cut < 0) return { ...m, name, account, cliDefaultModel: defaults.get(`${m.provider}\0${id}`) };
 		const prefix = `${old.get(`${m.provider}\0${id}`)} · `;
 		const own = (m.name.startsWith(prefix) ? m.name.slice(prefix.length) : m.name) || m.id.slice(cut + 1);
 		return { ...m, name: own, account };

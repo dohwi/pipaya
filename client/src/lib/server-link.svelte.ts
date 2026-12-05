@@ -127,8 +127,8 @@ export class ServerLink {
 		if (!this.rawModels.some((m) => m.api === "acp") && !replace) return Promise.resolve();
 		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
 			if (this.launchProfilesRequest !== req || this.stopped) return;
-			this.launchProfiles = profiles.map(({ id, label, publicLabel, provider, agentName, enabled, setup }: LaunchProfile) => ({
-				id, label, publicLabel, provider, agentName, enabled, setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.fault ? { fault: setup.fault } : {}) },
+			this.launchProfiles = profiles.map(({ id, label, publicLabel, provider, agentName, enabled, setup, models }) => ({
+				id, label, publicLabel, provider, agentName, enabled, defaultModel: models?.defaultModel, setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.fault ? { fault: setup.fault } : {}) },
 			}));
 		}).catch(() => {
 			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];

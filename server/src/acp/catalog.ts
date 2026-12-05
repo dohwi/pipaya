@@ -17,6 +17,8 @@ export interface AcpCatalog {
 	models: AcpModelOption[];
 	/** The model the CLI starts on when nothing is picked. */
 	currentModel?: string;
+	/** Default seen in a fresh probe; a running session’s selection must not replace it. */
+	defaultModel?: string;
 	effortOption?: string;
 	efforts: AcpModelOption[];
 }
@@ -104,8 +106,8 @@ export class AcpCatalogs {
 		}
 	}
 
-	set(profileId: string, catalog: Omit<AcpCatalog, "fetchedAt">): AcpCatalog {
-		const full = { ...catalog, fetchedAt: Date.now() };
+	set(profileId: string, catalog: Omit<AcpCatalog, "fetchedAt">, fromProbe = false): AcpCatalog {
+		const full = { ...catalog, defaultModel: fromProbe ? catalog.currentModel : this.get(profileId)?.defaultModel, fetchedAt: Date.now() };
 		this.db.query("INSERT INTO settings (key, data) VALUES ($k, $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ k: key(profileId), d: JSON.stringify(full) });
 		return full;
 	}
@@ -147,7 +149,7 @@ export class AcpCatalogs {
 				onHealth?.({ kind: "ok" });
 				const read = readCatalog(res);
 				if (typeof res?.sessionId === "string") await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
-				return !this.closed && (read.models.length || read.efforts.length) ? this.set(profileId, read) : null;
+				return !this.closed && (read.models.length || read.efforts.length) ? this.set(profileId, read, true) : null;
 			} catch (e) {
 				// shutting down closes running reads: that is not the CLI's fault
 				if (!this.closed) onHealth?.({ kind: "fault", message: timedOut ? `the agent CLI did not answer within ${PROBE_TIMEOUT_MS / 1000}s` : e instanceof Error ? e.message : String(e) });

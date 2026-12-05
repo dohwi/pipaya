@@ -1,6 +1,7 @@
 import Type, { type Static } from "typebox";
 
 export const AcpState = Type.Object({
+	model: Type.Optional(Type.Object({ id: Type.String(), name: Type.String() })),
 	modes: Type.Array(Type.Object({
 		id: Type.String(), name: Type.String(), description: Type.Optional(Type.String()),
 		/** drops every approval (and the sandbox): the picker asks before switching to it */

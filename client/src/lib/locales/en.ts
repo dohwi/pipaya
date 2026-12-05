@@ -6,6 +6,9 @@
  */
 export const en: Record<string, string> = {
 	/* ---- continue in another agent (handoff) ---- */
+	"CLI 기본 모델": "CLI default model",
+	"모델 변경은 다음 메시지부터 적용됩니다.": "Model changes apply from the next message.",
+	"모델 변경을 저장하지 못했습니다. 다시 선택하세요.": "Could not save the model change. Select a model to retry.",
 	"이 계정의 모델 선택": "Choose a model for this account",
 	"다른 연결로 이어가기": "Continue with another connection",
 	"다른 에이전트로 이어가기": "Continue in another agent",

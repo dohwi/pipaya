@@ -27,7 +27,7 @@
 	 * `allowUnset` adds a first row that reports `null` ("use the default"), with `unsetLabel` as its text.
 	 */
 	let {
-		concreteOnly = false,
+		concreteOnly = false, nextTurn = false,
 		models,
 		providers = [],
 		value,
@@ -47,7 +47,7 @@
 		closeShortcut,
 		onclose,
 	}: {
-		concreteOnly?: boolean;
+		concreteOnly?: boolean; nextTurn?: boolean;
 		models: ModelInfo[];
 		providers?: ProviderInfo[];
 		value: { provider: string; model: string } | null;
@@ -72,6 +72,8 @@
 
 	const levels: ThinkingLevel[] = [...THINKING_LEVELS];
 
+	let saving = $state(false);
+	let failed = $state(false);
 	let filter = $state("");
 	/** What is chosen now. Every click (model, strength, unset) is applied at once through `onpick`; the dialog stays open. */
 	// svelte-ignore state_referenced_locally
@@ -146,12 +148,21 @@
 	const tipOf = (m: ModelInfo) => `${capsOf(m).map((c) => t(c.label)).join(" · ")}\n${limits(m)}`;
 	const same = (m: ModelInfo) => !!sel && sel.provider === m.provider && sel.model === m.id;
 	const selectedTier = $derived(sel?.provider === value?.provider && sel?.model === value?.model ? tier : null);
-	function apply(speed = selectedTier, inherit = false) {
+	async function apply(speed = selectedTier, inherit = false) {
 		if (!sel) return onpick(null);
-		onpick({ provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}) });
+		if (concreteOnly) { saving = true; failed = false; }
+		try {
+			const ok: unknown = await onpick({ provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}) });
+			if (concreteOnly && ok === false) failed = true;
+		} catch (e) {
+			if (!concreteOnly) throw e;
+			failed = true;
+		} finally {
+			if (concreteOnly) { saving = false; if (failed) { sel = value; lvl = level; } }
+		}
 	}
 	function choose(m: ModelInfo) {
-		if (!m.configured || m.available === false || same(m)) return;
+		if (saving || !m.configured || m.available === false || same(m)) return;
 		sel = { provider: m.provider, model: m.id };
 		// A model that names its own starting strength starts there; one that does not keeps the choice made here.
 		if (m.defaultThinkingLevel) lvl = null;
@@ -164,7 +175,7 @@
 		apply();
 	}
 	function strength(l: ThinkingLevel) {
-		if (l === shownLvl) return;
+		if (saving || l === shownLvl) return;
 		lvl = l;
 		apply();
 	}
@@ -172,7 +183,7 @@
 
 {#snippet opt(m: ModelInfo, inFavs: boolean)}
 	{@const fav = isFav(m)}
-	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={!m.configured || m.available === false} onclick={() => choose(m)}>
+	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={saving || !m.configured || m.available === false} onclick={() => choose(m)}>
 		{#snippet lead()}<ModelLogo {conn} icon={m.icon} provider={m.provider} model={m.id} size={20} colored={Boolean(m.icon)} />{/snippet}
 		{#snippet name()}{rowName(m)}{/snippet}
 		{#snippet meta()}{#if inFavs}<span>{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
@@ -221,6 +232,8 @@
 	{/snippet}
 
 	{#snippet after()}
+		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
+		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
 		{#if reasoning}
 		<div class="sec" in:collapseIn out:collapseOut>
 			<div class="section-label">{t("추론 강도")}</div>
