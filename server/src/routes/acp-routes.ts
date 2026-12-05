@@ -88,7 +88,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	/**
-	 * How much of each signed-in account's plan limit is left, asked from its CLI (cached for a couple of minutes, see
+	 * How much of each signed-in account's plan limit is left, asked from its CLI (cached for a few minutes, see
 	 * quota.ts). `refresh=1` reads again now; `id` limits the answer to one profile. Profiles that are off or signed out
 	 * are left out.
 	 */

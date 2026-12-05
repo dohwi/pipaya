@@ -184,7 +184,7 @@ describe("AcpQuotas", () => {
 		t.tick(11_000);
 		await t.q.read("p", true);
 		expect(t.calls()).toBe(2);
-		t.tick(60_000);
+		t.tick(4 * 60_000);
 		await t.q.read("p");
 		expect(t.calls()).toBe(2);
 		t.tick(61_000);

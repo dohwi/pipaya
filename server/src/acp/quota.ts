@@ -50,7 +50,7 @@ export interface AcpQuotaCommand { command: string; args: string[]; env: Record<
 
 const QUOTA_TIMEOUT_MS = 30_000;
 /** A reading stays fresh this long: each read starts a CLI process, and the windows move by minutes, not seconds. */
-export const QUOTA_TTL_MS = 2 * 60_000;
+export const QUOTA_TTL_MS = 5 * 60_000;
 /** A failed read is retried no sooner than this (a broken CLI is not restarted on every list refresh). */
 const QUOTA_ERROR_TTL_MS = 30_000;
 /** Even a forced refresh reuses a reading this young (a button pressed twice starts one CLI, not two). */
