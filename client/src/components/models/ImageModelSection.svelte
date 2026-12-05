@@ -33,6 +33,7 @@
 			value={s.model}
 			favs={own ? app.favModels : []}
 			onfav={own ? (p, id) => app.toggleFavModel(p, id) : undefined}
+			onmove={own ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
 			allowUnset
 			unsetLabel={t("사용 안 함")}
 			placeholder={t("사용 안 함")}
