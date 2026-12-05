@@ -25,3 +25,18 @@ test("ACP settings and mode use the contract endpoints and bodies", async () => 
 		fetch.mockRestore();
 	}
 });
+
+test("checking a profile again posts to its check endpoint, closed to extensions", async () => {
+	const requests: { url: string; method?: string }[] = [];
+	const fetch = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+		requests.push({ url: String(input), method: init?.method });
+		return Response.json({ profiles: [], agents: [], sessionMode: "chat" });
+	}) as typeof globalThis.fetch);
+	try {
+		await new Api({ baseUrl: "http://example.test", token: "test" }).checkAcpProfile("a b");
+		expect(requests).toEqual([{ url: "http://example.test/acp/profiles/a%20b/check", method: "POST" }]);
+		expect(isExtensionForbiddenClientPath("POST", "/acp/profiles/a/check")).toBe(true);
+	} finally {
+		fetch.mockRestore();
+	}
+});

@@ -889,6 +889,23 @@ describe("each account's models", () => {
 		const made = await api("POST", "/pairing");
 		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", headers: { "content-type": "application/json" }, payload: { code: made.json.code } });
 		expect((await api("POST", "/acp/profiles/claude1/models", undefined, redeemed.json().token)).status).toBe(403);
+		expect((await api("POST", "/acp/profiles/claude1/check", undefined, redeemed.json().token)).status).toBe(403);
+	});
+
+	test("a broken CLI shows as a fault in the settings until a check finds it working", async () => {
+		const profiles = (app.sessions as any).acp.profiles;
+		profiles.report("claude1", { kind: "fault", message: "agent process exited (code 1): boom" });
+		const broken = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1");
+		expect(broken.setup.fault.message).toBe("agent process exited (code 1): boom");
+		// listing a broken account does not start its CLI again (a failed read would announce a change: a refetch loop)
+		const probe = spyOn(profiles, "refreshModels");
+		await api("GET", "/acp/profiles");
+		expect(probe.mock.calls.some(([id]) => id === "claude1")).toBe(false);
+		probe.mockRestore();
+		expect((await api("POST", "/acp/profiles/nope/check")).status).toBe(404);
+		const checked = await api("POST", "/acp/profiles/claude1/check");
+		expect(checked.status).toBe(200);
+		expect(checked.json.profiles.find((p: any) => p.id === "claude1").setup.fault).toBeUndefined();
 	});
 });
 

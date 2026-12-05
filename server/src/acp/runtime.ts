@@ -67,6 +67,8 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 			deps.profiles.catalogs.set(profileId, c);
 			if (JSON.stringify([c.models, c.efforts]) !== JSON.stringify([before?.models, before?.efforts])) deps.onCatalogChange?.();
 		},
+		// a CLI that fails to start or dies shows as broken in the settings until it works again
+		onHealth: (h) => deps.profiles.report(profileId, h),
 		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
 		log: deps.log,
 	});

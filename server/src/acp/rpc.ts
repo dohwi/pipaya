@@ -112,7 +112,12 @@ export class AcpRpc {
 		const id = ++this.sequence;
 		return new Promise((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, onReply });
-			void this.send({ id, method, params }).catch(e => { this.pending.delete(id); reject(e); });
+			void this.send({ id, method, params }).catch(e => {
+				if (this.failure) { this.pending.delete(id); reject(this.failure); return; }
+				// A write to a CLI that just died (EPIPE) fails before its exit is seen: let the exit say why, which rejects
+				// every pending request with the exit code and stderr; give up waiting after a second.
+				setTimeout(() => { if (this.pending.delete(id)) reject(this.failure ?? e); }, 1000);
+			});
 		});
 	}
 	close(): Promise<void> { return this.closing ??= this.terminate(); }

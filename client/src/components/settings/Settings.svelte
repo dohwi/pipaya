@@ -130,6 +130,8 @@
 		const a = new Api({ baseUrl: s.baseUrl, token: s.token });
 		void a.acpProfiles().then((r) => { cliAgents = { server: s.id, list: r.agents.map((x) => ({ id: x.id, name: x.name })) }; }).catch(() => {});
 	});
+	/** Accounts of a CLI whose CLI failed to start or died when last used: its sub-tab carries a red dot. */
+	const cliFaultCount = (agent: string) => (server ? app.cliFaultsOf(server.id).filter((f) => f.agent === agent).length : 0);
 	const cliKnown = $derived(Boolean(server && cliAgents?.server === server.id));
 	const cliTabs = $derived(server && cliAgents?.server === server.id ? cliAgents.list : []);
 	/** A CLI tab asked for before the server named its CLIs waits for them; "acp" alone opens the first one. */
@@ -236,7 +238,7 @@
 					{@const c = chips.find((x) => x.s.id === id)}
 					<span class="srvopt" class:off={c ? unreachable(c.state) : false}>
 						<span class="srvname">{label}</span>
-						{#if c && app.problemsOf(id).length}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.problemsOf(id).length })} />
+						{#if c && app.issueCount(id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(id) })} />
 						{:else if c && needsUpdate(id)}<Pin tone={app.compat === "ok" ? "ok" : "warn"} label={app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요")} />{/if}
 					</span>
 				{/snippet}
@@ -345,7 +347,12 @@
 						value={modelSubShown}
 						onchange={(v) => (modelsSub = v)}
 						options={[{ id: "pisdk", label: "PI SDK" }, { id: "api", label: "API" }, ...cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))]}
-					/>
+					>
+						{#snippet option({ id, label })}
+							{@const broken = id.startsWith("acp:") ? cliFaultCount(id.slice(4)) : 0}
+							<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
+						{/snippet}
+					</Segmented>
 				</div>
 				{#if modelSubShown.startsWith("acp:")}
 					{#key server.id}<AcpSessionModeField serverId={server.id} />{/key}
@@ -403,6 +410,11 @@
 		--pin-ring: var(--bg-active);
 	}
 	/* unreachable: a quieter name (still pressable: its "정보" tab fixes the address or token) */
+	/* the pin sits on the label's corner like the server chips' */
+	.subopt {
+		position: relative;
+		--pin-ring: var(--bg);
+	}
 	.srvopt.off {
 		color: var(--text-faint);
 	}

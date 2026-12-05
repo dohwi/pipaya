@@ -4,7 +4,7 @@ import type { RepoInfo } from "./projects";
 import { workDir } from "./nav";
 import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
-import { settingsProblems, type SettingsProblem } from "./settings-problems";
+import { cliFaults, settingsProblems, type CliFault, type SettingsProblem } from "./settings-problems";
 import { emptyLinkData, type LinkData } from "./server-link-model";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
@@ -128,7 +128,7 @@ export class ServerLink {
 		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
 			if (this.launchProfilesRequest !== req || this.stopped) return;
 			this.launchProfiles = profiles.map(({ id, label, publicLabel, provider, agentName, enabled, setup }: LaunchProfile) => ({
-				id, label, publicLabel, provider, agentName, enabled, setup: { installed: setup.installed, loggedIn: setup.loggedIn },
+				id, label, publicLabel, provider, agentName, enabled, setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.fault ? { fault: setup.fault } : {}) },
 			}));
 		}).catch(() => {
 			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];
@@ -137,6 +137,9 @@ export class ServerLink {
 		});
 		return this.launchProfilesRequest = req;
 	}
+
+	/** Switched-on agent CLI accounts whose CLI failed to start or died when last used (the settings flag them). */
+	cliFaults: CliFault[] = $derived(cliFaults(this.launchProfiles));
 
 	get loadingLaunchProfiles(): boolean { return !!this.launchProfilesRequest; }
 

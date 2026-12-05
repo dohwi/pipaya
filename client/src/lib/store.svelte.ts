@@ -103,7 +103,7 @@ export { defaultServerUrl } from "./store-model";
 import { draftFromDefault, loadServers, normalizeThinking, pinLocal, readDraft } from "./store-model";
 import type { Draft, PaletteSpec, Server } from "./store-model";
 import type { ServiceTier } from "./types";
-import type { SettingsProblem } from "./settings-problems";
+import type { CliFault, SettingsProblem } from "./settings-problems";
 import { forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
@@ -523,7 +523,15 @@ class AppStore {
   }
   /** How many settings problems all servers have together: the sidebar's settings button shows it. */
   get problemCount(): number {
-    return this.servers.reduce((n, s) => n + this.problemsOf(s.id).length, 0);
+    return this.servers.reduce((n, s) => n + this.issueCount(s.id), 0);
+  }
+  /** Agent CLI accounts of a server whose CLI failed to start or died when last used. */
+  cliFaultsOf(serverId: string): CliFault[] {
+    return this.links[serverId]?.cliFaults ?? NONE;
+  }
+  /** Everything a server's settings badge counts: broken model choices and broken agent CLIs. */
+  issueCount(serverId: string): number {
+    return this.problemsOf(serverId).length + this.cliFaultsOf(serverId).length;
   }
   get tools(): ToolInfo[] {
     return this.link?.tools ?? NONE;
