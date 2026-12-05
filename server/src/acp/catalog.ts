@@ -143,6 +143,7 @@ export class AcpCatalogs {
 			}
 			this.rpcs.add(rpc);
 			let timedOut = false;
+			let read: ReturnType<typeof readCatalog>;
 			const timer = setTimeout(() => { timedOut = true; void rpc.close(); }, PROBE_TIMEOUT_MS);
 			try {
 				await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
@@ -154,9 +155,8 @@ export class AcpCatalogs {
 					throw e;
 				}
 				health({ kind: "ok" });
-				const read = readCatalog(res);
+				read = readCatalog(res);
 				if (typeof res?.sessionId === "string") await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
-				return !this.closed && this.probes.get(profileId) === run && (read.models.length || read.efforts.length) ? this.set(profileId, read, true) : null;
 			} catch (e) {
 				// shutting down closes running reads: that is not the CLI's fault
 				health({ kind: "fault", message: timedOut ? `the agent CLI did not answer within ${PROBE_TIMEOUT_MS / 1000}s` : e instanceof Error ? e.message : String(e) });
@@ -166,6 +166,8 @@ export class AcpCatalogs {
 				this.rpcs.delete(rpc);
 				await rpc.close();
 			}
+			// Publish the cache only after teardown: a live session may register the same list in the meantime.
+			return !this.closed && this.probes.get(profileId) === run && (read.models.length || read.efforts.length) ? this.set(profileId, read, true) : null;
 		}).finally(() => { if (this.probes.get(profileId) === run) this.probes.delete(profileId); });
 		this.probes.set(profileId, run);
 		return run;
