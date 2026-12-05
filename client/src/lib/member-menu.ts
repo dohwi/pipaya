@@ -1,12 +1,14 @@
 import { rowMenuEntries } from "./sidebar-model";
 import type { MenuItem } from "./context-menu";
 import { chooseGroup } from "./group-picker";
+import { chooseWorkdir } from "./workdir-picker";
 import { app } from "./store.svelte";
 
 /**
  * The menu of one pane of a split tab outside the sidebar (a session chip, a pane's title bar): the sidebar's own entries for
- * a `member` (`rowMenuEntries`), so every place a pane is listed offers the same things in the same order. Dissolving the whole
- * group and closing are left out: those belong to the sidebar's menus. `extra` entries come right after renaming.
+ * a `member` (`rowMenuEntries`), so every place a pane is listed offers the same things in the same order (renaming, a
+ * scheduled task, moving its working tree, leaving the group, closing). Dissolving the whole group is left out: that belongs
+ * to the split tab's own menus. `extra` entries come right after renaming.
  */
 export function memberMenu(id: string, title: string, rename: (id: string, title: string) => void, extra: MenuItem[] = []): MenuItem[] {
 	const target = app.terminal(id) ? ({ kind: "terminal", x: { id, title } } as const) : ({ kind: "session", x: { id, title } } as const);
@@ -19,6 +21,8 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 			closeSession: (sid) => void app.close(sid),
 			closeTerminal: (sid) => void app.closeTerminal(sid),
 			leaveGroup: (sid) => void app.leaveGroup(sid),
+			schedule: (sid) => app.openScheduleFor(sid),
+			moveWorkdir: (x) => void chooseWorkdir(x),
 		},
 		true,
 	);
