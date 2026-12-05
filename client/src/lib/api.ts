@@ -86,7 +86,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path === "/mcp" ||
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
-		(path.startsWith("/acp/") && !(path === "/acp/profiles" && m === "GET")) ||
+		(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && m === "GET")) ||
 		/^\/sessions\/[^/]+\/acp\/mode$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||

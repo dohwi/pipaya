@@ -23,6 +23,7 @@ import { registerSystemModelRoutes } from "./routes/system-model-routes.ts";
 import { FallbackModelSettings } from "./fallback-model.ts";
 import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
 import { registerAcpRoutes } from "./routes/acp-routes.ts";
+import { AcpQuotas } from "./acp/quota.ts";
 import { AcpLogins } from "./acp/login.ts";
 import { AcpProfiles } from "./acp/profiles.ts";
 import { AcpTools } from "./acp/tools.ts";
@@ -244,8 +245,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
 	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
 	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
+	const acpQuotas = new AcpQuotas({ command: (id) => acpProfiles.quotaCommand(id) });
 	const acpLogins = new AcpLogins((id, status) => {
 		acpProfiles.forgetStatus(id);
+		acpQuotas.forget(id);
 		if (status === "done") acpProfiles.clearFault(id);
 		bus.publish(null, "configuration_updated", { scope: "acp" });
 		// a new login can see other models (another plan): read what the account offers now
@@ -628,7 +631,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerFallbackModelRoutes(server, fallbackModel, bus);
 	registerAcpRoutes(server, acpProfiles, acpLogins, bus, acpSettings, (previous) => {
 		if (!opts.acpChatSessions) sessions.acpSessionModeChanged(previous === "terminal");
-	}, { extensionCallerOf, deviceOf });
+	}, { extensionCallerOf, deviceOf }, acpQuotas);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {
