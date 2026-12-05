@@ -417,14 +417,17 @@ export class AcpTtySessions {
 const ZERO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 /** The CLI itself (not its ACP adapter): Claude through the adapter's `--cli` (its bundled build), Codex's native binary, agy bare. */
-function cliCommand(agent: AcpAgentKind, launch: { command: string; args: string[]; env: Record<string, string> }, profiles: AcpProfiles): { command: string; args: string[]; env: Record<string, string> } {
+export function cliCommand(agent: AcpAgentKind, launch: { command: string; args: string[]; env: Record<string, string> }, profiles: AcpProfiles): { command: string; args: string[]; env: Record<string, string> } {
+	// A JS adapter runs on this server's Bun; a compiled server binary is that Bun only with `BUN_BE_BUN` set and
+	// otherwise starts another pipaya server in the terminal. STRIP_ENV drops it for the CLI, so it comes back here.
+	const runner: Record<string, string> = launch.env.BUN_BE_BUN ? { BUN_BE_BUN: launch.env.BUN_BE_BUN } : {};
 	switch (agent) {
-		case "claude": return { command: launch.command, args: [...launch.args, "--cli"], env: {} };
+		case "claude": return { command: launch.command, args: [...launch.args, "--cli"], env: runner };
 		case "codex": {
 			const codex = launch.env.CODEX_PATH ?? profiles.tools.codexBinary();
 			if (codex) return { command: codex, args: [], env: {} };
 			// a test fixture or a CLI on PATH: the launch command itself
-			return { command: launch.command, args: [...launch.args, "--cli"], env: {} };
+			return { command: launch.command, args: [...launch.args, "--cli"], env: runner };
 		}
 		case "agy": return { command: launch.command, args: launch.args.filter((a) => a !== "acp"), env: {} };
 	}
