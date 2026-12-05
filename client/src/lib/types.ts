@@ -460,10 +460,8 @@ export interface AcpLoginState {
 	output: string[];
 	error?: string;
 }
-export type AcpSessionMode = "chat" | "terminal";
 
 export interface AcpProfilesInfo {
-	sessionMode: AcpSessionMode;
 	profiles: AcpProfile[];
 	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
 	agents: { id: string; name: string; provider: string; icon: string }[];

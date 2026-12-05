@@ -29,10 +29,8 @@ import { AcpProfiles } from "./acp/profiles.ts";
 import { AcpTools } from "./acp/tools.ts";
 import { AcpBridge, acpBridgeBaseUrl } from "./acp/bridge.ts";
 import { registerAcpBridgeRoutes } from "./routes/acp-bridge-routes.ts";
-import { registerAcpTtyRoutes } from "./routes/acp-tty-routes.ts";
-import { AcpTtySessions } from "./acp/tty-sessions.ts";
-import { effortFor } from "./acp/catalog.ts";
-import { AcpSessionSettings } from "./acp/session-mode.ts";
+import { registerAcpLegacyTtyRoutes } from "./routes/acp-legacy-routes.ts";
+import { AcpLegacyTty } from "./acp/legacy-tty.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
 import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
@@ -142,10 +140,6 @@ export interface BuildOptions {
 	acpBridgeBaseUrl?: string;
 	/** Downloads of the Antigravity CLI (tests stub the release server). */
 	acpFetch?: typeof fetch;
-	/**
-	 * Tests may force the ACP chat runtime regardless of the saved display mode.
-	 */
-	acpChatSessions?: boolean;
 }
 
 /** The closing text of the latest assistant message: what a person wants to see in a notification. */
@@ -270,7 +264,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	configuration.extraIcons = () => acpProfiles.icons();
 	configuration.canLaunchProfile = (provider, profile) => acpProfiles.canLaunch(provider, profile);
 	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
-	const acpSettings = new AcpSessionSettings(db);
+	// agent CLI sessions once shown in the retired terminal mode go on as chats, in the CLI's same conversation
+	const acpLegacy = new AcpLegacyTty(db);
+	acpLegacy.migrate({
+		agentOf: (pid) => acpProfiles.get(pid)?.agent,
+		configDir: (pid) => { const p = acpProfiles.get(pid); return p ? acpProfiles.configDir(p) : undefined; },
+		cwdsOf: (sid) => { const r = store.get(sid); return r ? [...new Set([workDirOf(r), r.cwd])] : []; },
+		log: (m) => server.log.info(m),
+	});
 	sessions.attachAcp({
 		bridge: acpBridge,
 		profiles: acpProfiles,
@@ -280,16 +281,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		home: opts.home,
 		mcpServers: () => mcp.acpServers(),
 		onCatalogChange: registerAcp,
-		log: (m) => server.log.warn(m),
-	});
-	const ttys = new AcpTtySessions({
-		db, bus, profiles: acpProfiles, bridge: acpBridge,
-		mcpServers: () => mcp.acpServers(),
-		skills: (cwd, id) => skills.active(cwd, id),
-		home: opts.home,
-		effort: (pid, level) => effortFor(level as Parameters<typeof effortFor>[0], acpProfiles.catalogs.get(pid)?.efforts ?? []),
-		onPrompt: (id, text) => sessions.titleFromTerminal(id, text),
-		onExit: (id) => sessions.ttyExited(id),
+		legacy: acpLegacy,
 		log: (m) => server.log.warn(m),
 	});
 	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
@@ -297,30 +289,22 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		assertProfileAgentsKept(
 			before,
 			after,
-			(pid) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid }) as { n: number }).n + ttys.profileMemory(pid),
+			(pid) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid }) as { n: number }).n + acpLegacy.count(pid),
 			(pid) => {
-				const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid }).changes + ttys.forgetProfile(pid);
+				const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid }).changes + acpLegacy.forgetProfile(pid);
 				server.log.warn(`agent profile ${pid} was added again: ${n} conversation(s) under it start a fresh CLI session`);
 			},
 		),
 	);
 	// a CLI breaking or mending is news for the settings only (the model list does not change)
 	acpProfiles.listenHealth(() => bus.publish(null, "configuration_updated", { scope: "acp" }));
-	acpProfiles.listen(() => {
-		ttys.stopDisabledProfiles();
-		registerAcp();
-	});
-	sessions.attachTtys(ttys, {
-		globalTerminal: () => !opts.acpChatSessions && acpSettings.get() === "terminal",
-		session: (id) => acpSettings.sessionMode(id),
-		setSession: (id, mode) => acpSettings.setSessionMode(id, mode),
-	});
+	acpProfiles.listen(() => registerAcp());
 	bus.subscribe((e) => {
-		if (e.type === "session_deleted") acpSettings.forgetSession((e.data as { id: string }).id);
+		if (e.type === "session_deleted") acpLegacy.done((e.data as { id: string }).id);
 	});
 	teardown.onClose(async () => {
 		sessions.shutdown();
-		try { await Promise.all([sessions.idle(), ttys.shutdown()]); }
+		try { await sessions.idle(); }
 		finally { acpBridge.close(); }
 	});
 	const busy = (id: string) => sessions.isRunning(id) || questions.list(id).length > 0;
@@ -629,9 +613,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	registerAcpRoutes(server, acpProfiles, acpLogins, bus, acpSettings, (previous) => {
-		if (!opts.acpChatSessions) sessions.acpSessionModeChanged(previous === "terminal");
-	}, { extensionCallerOf, deviceOf }, acpQuotas);
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus, { extensionCallerOf, deviceOf }, acpQuotas);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {
@@ -704,7 +686,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);
-	registerAcpBridgeRoutes(server, acpBridge, sessions, ttys);
+	registerAcpBridgeRoutes(server, acpBridge, sessions);
 	registerExtensionSettingsRoutes(
 		server,
 		extensionSettings,
@@ -718,7 +700,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
 	await registerWebSocket(server, { bus, sessions, questions }, opts.websocket);
 	registerTerminalRoutes(server, terminals);
-	registerAcpTtyRoutes(server, ttys, sessions);
+	registerAcpLegacyTtyRoutes(server, sessions);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).
 	registerRealtimeVoice(server, voice, realtimeTarget, opts.realtimeConnect);
 

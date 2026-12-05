@@ -6,17 +6,15 @@ test("ACP settings and mode use the contract endpoints and bodies", async () => 
 	const fetch = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
 		requests.push({ url: String(input), method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
 		return Response.json(String(input).endsWith("/acp/mode") ? { ok: true } : {
-			profiles: [], agents: [], sessionMode: init?.method === "GET" ? "chat" : "terminal",
+			profiles: [], agents: [], sessionMode: "chat",
 		});
 	}) as typeof globalThis.fetch);
 	try {
 		const api = new Api({ baseUrl: "http://example.test", token: "test" });
-		expect((await api.acpProfiles()).sessionMode).toBe("chat");
-		expect((await api.setAcpSettings("terminal")).sessionMode).toBe("terminal");
+		expect((await api.acpProfiles()).profiles).toEqual([]);
 		expect(await api.setAcpMode("s / 1", "plan")).toEqual({ ok: true });
 		expect(requests).toEqual([
 			{ url: "http://example.test/acp/profiles", method: "GET", body: undefined },
-			{ url: "http://example.test/acp/settings", method: "PUT", body: { sessionMode: "terminal" } },
 			{ url: "http://example.test/sessions/s%20%2F%201/acp/mode", method: "POST", body: { modeId: "plan" } },
 		]);
 		expect(isExtensionForbiddenClientPath("PUT", "/acp/settings")).toBe(true);

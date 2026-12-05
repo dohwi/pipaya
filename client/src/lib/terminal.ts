@@ -59,13 +59,6 @@ export function terminalSocketUrl(baseUrl: string, credential: string, id: strin
 	return `${base}/terminals/${encodeURIComponent(id)}/ws?${PROTOCOL_QUERY}=${PROTOCOL_VERSION}&${credential}`;
 }
 
-/** URL of an agent CLI session's terminal socket (same protocol and credential as a shell terminal's). */
-export function cliSessionSocketUrl(baseUrl: string, credential: string, sessionId: string, size?: { cols: number; rows: number }): string {
-	const base = baseUrl.replace(/^http/i, "ws");
-	const dims = size ? `&cols=${size.cols}&rows=${size.rows}` : "";
-	return `${base}/sessions/${encodeURIComponent(sessionId)}/tty/ws?${PROTOCOL_QUERY}=${PROTOCOL_VERSION}${dims}&${credential}`;
-}
-
 /**
  * Keys typed in a terminal belong to the shell (Ctrl+B, Ctrl+W, Esc, Alt+F all mean something there). Only a few app
  * shortcuts reach through: the ones bound with Ctrl/⌘ together with Shift or Alt, and function keys, so the user can

@@ -5,6 +5,7 @@ import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
 import type { AcpBridge, AcpBridgeOpen } from "./bridge.ts";
 import { LEASE_ENV } from "./bridge-proxy.ts";
+import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
 import type { AcpProfiles } from "./profiles.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
@@ -20,6 +21,8 @@ export interface AcpRuntimeDeps {
 	/** The models a CLI offers changed (re-register the providers so the picker shows them). */
 	onCatalogChange?: () => void;
 	bridge?: AcpBridge;
+	/** Conversations carried over from the retired terminal mode: reopened strictly, never replaced by a new one. */
+	legacy?: AcpLegacyTty;
 	log?: (msg: string) => void;
 }
 
@@ -64,8 +67,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,
 		...(value ? { modelValue: value } : {}),
-		resumeSessionId: deps.ids.get(input.sessionId, profileId),
+		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? deps.ids.get(input.sessionId, profileId),
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
+		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId),
 		// what the CLI reports when a session opens is the freshest list: keep it for the picker
 		onCatalog: (c) => {
 			const before = deps.profiles.catalogs.get(profileId);

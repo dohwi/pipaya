@@ -3,12 +3,15 @@ import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
 import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
-import { AcpSessionMode, type AcpSessionSettings } from "../acp/session-mode.ts";
-import { badRequest, notFound } from "../errors.ts";
+import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import type { HttpAuthContext } from "../http-hooks.ts";
 import { errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
+
+/** Agent CLI sessions no longer run as the CLI's own terminal (TUI); every one is a pipaya chat. */
+export const terminalModeRemoved = () =>
+	new HttpError(400, "terminal_mode_removed", "agent CLI sessions run only as chats now; the terminal mode was removed (update the app)");
 
 /** How long a profile list waits for the CLIs' own login checks before answering with what it knows. */
 const STATUS_WAIT_MS = 4000;
@@ -17,14 +20,15 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, settings: AcpSessionSettings, onModeChange: (previous: AcpSessionMode) => void, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
-	const result = Type.Object({ ...AcpProfilesResult.properties, sessionMode: AcpSessionMode });
+	// `sessionMode` is always "chat": agent CLIs run only as chats now; kept for apps that still read it
+	const result = Type.Object({ ...AcpProfilesResult.properties, sessionMode: Type.Literal("chat") });
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
 	const view = (showAccount = true) => ({
 		profiles: profiles.list().map((p) => profiles.view(p, showAccount ? logins.active(p.id)?.id : undefined, showAccount)),
 		agents: acpAgentList(),
-		sessionMode: settings.get(),
+		sessionMode: "chat" as const,
 	});
 	/** Installs the CLI of every profile that has none yet, in the background; the apps hear when each one ends. */
 	const installMissing = () => {
@@ -68,13 +72,11 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return view();
 		},
 	});
+	// Older apps still save the display mode: "chat" is accepted as is, the retired terminal mode is refused.
 	app.put("/acp/settings", {
-		schema: { body: Type.Object({ sessionMode: AcpSessionMode }), response: { 200: result, ...errors(400, 401, 403) } },
+		schema: { body: Type.Object({ sessionMode: Type.Union([Type.Literal("chat"), Type.Literal("terminal")]) }), response: { 200: result, ...errors(400, 401, 403) } },
 		handler: async (req) => {
-			const previous = settings.get();
-			settings.set(req.body.sessionMode);
-			changed();
-			if (previous !== req.body.sessionMode) onModeChange(previous);
+			if (req.body.sessionMode === "terminal") throw terminalModeRemoved();
 			return view();
 		},
 	});

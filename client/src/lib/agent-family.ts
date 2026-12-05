@@ -11,26 +11,14 @@ import type { ModelInfo, Session, ThinkingLevel } from "./types";
  */
 export const isAcpProvider = (provider: string | undefined | null): boolean => !!provider && /^acp(-[a-z]+)?$/.test(provider);
 
-/** Older servers only run ACP providers in a TTY and do not report a runtime. */
-export function isCliSession(session: Pick<Session, "runtime" | "provider"> | undefined): boolean {
-	return session?.runtime === "acp-tty" || (session?.runtime === undefined && isAcpProvider(session?.provider));
-}
-
-/** An explicit runtime is the server's capability signal: legacy CLI sessions cannot switch in place. */
-export function nextCliRuntime(session: Pick<Session, "runtime" | "closed"> | undefined): "chat" | "terminal" | undefined {
-	if (session?.closed) return undefined;
-	return session?.runtime === "acp-tty" ? "chat" : session?.runtime === "acp" ? "terminal" : undefined;
-}
-
-export function runtimeSwitch(session: Pick<Session, "runtime" | "closed"> | undefined, run: (id: string) => void) {
-	const to = nextCliRuntime(session);
-	return to && { to, run };
-}
-
 export const isAcpChat = (session: Pick<Session, "runtime"> | undefined): boolean => session?.runtime === "acp";
 
+/** Older servers may report a terminal-only session. Do not start a PTY or offer a composer they cannot serve. */
+export const needsCliChatUpdate = (session: Pick<Session, "runtime" | "provider"> | undefined): boolean =>
+	session?.runtime === "acp-tty" || (session?.runtime === undefined && isAcpProvider(session?.provider));
+
 export const canScheduleSession = (session: Pick<Session, "runtime" | "provider"> | undefined): boolean =>
-	!!session && !isCliSession(session) && !isAcpChat(session);
+	!!session && !isAcpChat(session) && !needsCliChatUpdate(session);
 
 type Ref = { provider: string; model: string };
 

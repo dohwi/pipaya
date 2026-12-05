@@ -1,0 +1,256 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agentLayout, MANIFEST, provisionProfile, unprovisionProfile } from "../src/acp/provision.ts";
+import { buildApp, type App } from "../src/app.ts";
+import type { Config } from "../src/config.ts";
+import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
+
+/**
+ * Agent CLI profiles: pipaya's skills and instructions are linked into each profile's folder (and a leftover hook of the
+ * retired terminal mode is removed), and headless `delegate` refuses CLI models without enforceable restrictions.
+ */
+let app: App;
+let dir: string;
+let ws: string;
+let home: string;
+let base: string;
+let upstream: EchoUpstream;
+let cfg: Config;
+let bin: string;
+const api = async (method: string, path: string, body?: unknown) => {
+	const res = await fetch(base + path, { method, headers: { authorization: "Bearer test-token", ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+	const text = await res.text();
+	return { status: res.status, json: text ? JSON.parse(text) : undefined };
+};
+async function until<T>(fn: () => T | Promise<T>, what: string, ms = 8000): Promise<NonNullable<T>> {
+	const end = Date.now() + ms;
+	for (;;) {
+		const v = await fn();
+		if (v) return v as NonNullable<T>;
+		if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+		await Bun.sleep(25);
+	}
+}
+
+const oldCliWorker = process.env.PIPAYA_CLI_DELEGATE;
+beforeAll(async () => {
+	process.env.PIPAYA_CLI_DELEGATE = "unmanaged-claude";
+	dir = mkdtempSync(join(tmpdir(), "pipaya-tty-"));
+	ws = join(dir, "ws");
+	home = join(dir, "home");
+	bin = join(dir, "bin");
+	mkdirSync(ws, { recursive: true });
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(join(home, ".agents", "skills", "demo"), { recursive: true });
+	writeFileSync(join(home, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: a demo skill\n---\nbody");
+	writeFileSync(join(home, ".agents", "AGENTS.md"), "# global rules\n");
+	mkdirSync(join(home, ".agents", "subagents"), { recursive: true });
+	writeFileSync(join(home, ".agents", "subagents", "cli.md"), "---\nname: cli\ndescription: a CLI subagent\nmodel: acp-claude/claude1\ntools: [read]\n---\nBe brief.");
+	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
+	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
+		writeFileSync(join(bin, name), `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
+		chmodSync(join(bin, name), 0o755);
+	}
+	upstream = startEchoUpstream();
+	cfg = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
+	await startApp();
+	expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }, { id: "codex1", label: "Codex 1", agent: "codex", enabled: true }, { id: "agy1", label: "Agy 1", agent: "agy", enabled: true }] })).status).toBe(200);
+	expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
+});
+
+async function startApp() {
+	app = await buildApp(cfg, { strictResponses: true, home, acpBinDirs: [bin], extensionDirs: [], builtinSkills: false });
+	await app.server.listen({ host: "127.0.0.1", port: 0 });
+	base = `http://127.0.0.1:${(app.server.server.address() as { port: number }).port}`;
+}
+
+afterAll(async () => {
+	if (oldCliWorker === undefined) delete process.env.PIPAYA_CLI_DELEGATE; else process.env.PIPAYA_CLI_DELEGATE = oldCliWorker;
+	await app.close();
+	upstream.stop();
+	rmSync(dir, { recursive: true, force: true });
+});
+describe("skills and instructions in each profile's folder", () => {
+	const skill = (root: string, name: string) => {
+		mkdirSync(join(root, name), { recursive: true });
+		writeFileSync(join(root, name, "SKILL.md"), `---\nname: ${name}\ndescription: x\n---\n`);
+		return { name, baseDir: join(root, name), scope: "global" as const };
+	};
+
+	test("links skills and AGENTS.md, is idempotent, never clobbers the person's files, and cleans up only its own", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-prov-"));
+		try {
+			const h = join(root, "home");
+			mkdirSync(join(h, ".agents"), { recursive: true });
+			writeFileSync(join(h, ".agents", "AGENTS.md"), "rules");
+			const cfg = join(root, "claude");
+			const a = skill(join(root, "skills"), "alpha");
+			const b = skill(join(root, "skills"), "beta");
+			// the person's own skill named beta: left alone
+			mkdirSync(join(cfg, "skills", "beta"), { recursive: true });
+			writeFileSync(join(cfg, "skills", "beta", "SKILL.md"), "mine");
+			const first = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [a, b, { name: "proj", baseDir: join(root, "skills", "alpha"), scope: "project" }] });
+			expect(readlinkSync(join(cfg, "skills", "alpha"))).toBe(a.baseDir);
+			expect(readlinkSync(join(cfg, "CLAUDE.md"))).toBe(join(h, ".agents", "AGENTS.md"));
+			expect(lstatSync(join(cfg, "skills", "beta")).isSymbolicLink()).toBe(false);
+			expect(readFileSync(join(cfg, "skills", "beta", "SKILL.md"), "utf8")).toBe("mine");
+			expect(first.kept).toContain(join(cfg, "skills", "beta"));
+			expect(existsSync(join(cfg, "skills", "proj"))).toBe(false); // project skills stay with the project
+			const again = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [a, b] });
+			expect(again.linked).toEqual([]);
+			// alpha switched off: its link goes; a link the person repointed is theirs now
+			rmSync(join(cfg, "CLAUDE.md"));
+			writeFileSync(join(cfg, "CLAUDE.md"), "my own memory");
+			const off = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [] });
+			expect(off.removed).toEqual([join(cfg, "skills", "alpha")]);
+			expect(readFileSync(join(cfg, "CLAUDE.md"), "utf8")).toBe("my own memory");
+			const manifest = JSON.parse(readFileSync(join(cfg, MANIFEST), "utf8"));
+			expect(manifest.links).toEqual([]);
+			// a symlink the person made where pipaya would link is theirs too
+			symlinkSync(b.baseDir, join(cfg, "skills", "gamma"));
+			const g = skill(join(root, "skills"), "gamma");
+			expect(provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [g] }).kept).toContain(join(cfg, "skills", "gamma"));
+			unprovisionProfile("claude", cfg);
+			expect(readlinkSync(join(cfg, "skills", "gamma"))).toBe(b.baseDir);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("codex skips skills it reads from ~/.agents/skills itself; agy gets GEMINI.md, its skills folder and a pipaya MCP entry", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-prov-"));
+		try {
+			const h = join(root, "home");
+			const own = skill(join(h, ".agents", "skills"), "native");
+			const other = skill(join(root, "builtin"), "shipped");
+			const codex = join(root, "codex");
+			provisionProfile({ agent: "codex", configDir: codex, home: h, skills: [own, other] });
+			expect(existsSync(join(codex, "skills", "native"))).toBe(false);
+			expect(readlinkSync(join(codex, "skills", "shipped"))).toBe(other.baseDir);
+			const agy = join(root, "agy");
+			const layout = agentLayout("agy", agy);
+			mkdirSync(join(agy, ".gemini", "config"), { recursive: true });
+			writeFileSync(layout.mcpConfig!, JSON.stringify({ mcpServers: { mine: { command: "x" } } }));
+			provisionProfile({ agent: "agy", configDir: agy, home: h, skills: [other], mcp: { command: "/bin/pipaya", args: ["--acp-bridge-proxy"] } });
+			expect(readlinkSync(join(layout.skillsDir, "shipped"))).toBe(other.baseDir);
+			const mcp = JSON.parse(readFileSync(layout.mcpConfig!, "utf8"));
+			expect(mcp.mcpServers).toEqual({ mine: { command: "x" }, pipaya: { command: "/bin/pipaya", args: ["--acp-bridge-proxy"] } });
+			// a `pipaya` server the person made is not replaced
+			const agy2 = join(root, "agy2");
+			mkdirSync(join(agy2, ".gemini", "config"), { recursive: true });
+			writeFileSync(agentLayout("agy", agy2).mcpConfig!, JSON.stringify({ mcpServers: { pipaya: { command: "theirs" } } }));
+			provisionProfile({ agent: "agy", configDir: agy2, home: h, skills: [], mcp: { command: "/bin/pipaya", args: [] } });
+			expect(JSON.parse(readFileSync(agentLayout("agy", agy2).mcpConfig!, "utf8")).mcpServers.pipaya.command).toBe("theirs");
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("leaves profile-local directory and config symlinks untouched", () => {
+		const cfg = join(dir, "symlink-profile");
+		const external = join(dir, "symlink-profile-external");
+		mkdirSync(join(cfg, ".gemini"), { recursive: true });
+		mkdirSync(external);
+		const target = join(external, "mcp_config.json");
+		writeFileSync(target, '{"mcpServers":{}}');
+		const link = join(cfg, ".gemini", "config");
+		symlinkSync(external, link, "dir");
+		const input = { agent: "agy" as const, configDir: cfg, home, skills: [], mcp: { command: "test", args: [] } };
+		expect(provisionProfile(input).kept).toContain(`${join(link, "mcp_config.json")}#pipaya`);
+		unprovisionProfile("agy", cfg);
+		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
+		unlinkSync(link);
+		mkdirSync(link);
+		const leaf = join(link, "mcp_config.json");
+		symlinkSync(target, leaf);
+		expect(provisionProfile(input).kept).toContain(`${leaf}#pipaya`);
+		unprovisionProfile("agy", cfg);
+		expect(readlinkSync(leaf)).toBe(target);
+		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
+	});
+
+	test("starting a CLI chat links the person's skills into its profile", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
+		await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "chat turn");
+		const cfg = join(dir, "acp-profiles", "claude1");
+		expect(readlinkSync(join(cfg, "skills", "demo"))).toBe(join(home, ".agents", "skills", "demo"));
+		expect(readlinkSync(join(cfg, "CLAUDE.md"))).toBe(join(home, ".agents", "AGENTS.md"));
+		await api("DELETE", `/sessions/${id}`);
+	});
+
+	test("the retired terminal mode's Antigravity hook is removed when unchanged, a person's edit of it stays", () => {
+		const bundle = "pipaya-conversation-resume";
+		const managed = (cmd: string) => Object.fromEntries(["SessionStart", "PreInvocation", "Stop"].map((e) => [e, [{ type: "command", command: `${cmd} ${e}`, timeout: 4 }]]));
+		const setup = (name: string, hooks: Record<string, unknown>) => {
+			const cfgDir = join(dir, name);
+			mkdirSync(join(cfgDir, ".gemini", "config"), { recursive: true });
+			writeFileSync(join(cfgDir, ".gemini", "config", "hooks.json"), JSON.stringify(hooks));
+			writeFileSync(join(cfgDir, MANIFEST), JSON.stringify({ version: 1, links: [], mcpServers: [], agyHook: "old" }));
+			return { cfgDir, file: join(cfgDir, ".gemini", "config", "hooks.json") };
+		};
+		const user = { myHook: { enabled: false } };
+		const a = setup("agy-hook-left", { ...user, [bundle]: managed("old") });
+		provisionProfile({ agent: "agy", configDir: a.cfgDir, home, skills: [] });
+		expect(JSON.parse(readFileSync(a.file, "utf8"))).toEqual(user);
+		expect(JSON.parse(readFileSync(join(a.cfgDir, MANIFEST), "utf8")).agyHook).toBeUndefined();
+		const edited = { ...user, [bundle]: { enabled: false } };
+		const b = setup("agy-hook-edited", edited);
+		provisionProfile({ agent: "agy", configDir: b.cfgDir, home, skills: [] });
+		expect(JSON.parse(readFileSync(b.file, "utf8"))).toEqual(edited);
+		// nothing is installed any more
+		const c = join(dir, "agy-hook-none");
+		provisionProfile({ agent: "agy", configDir: c, home, skills: [] });
+		expect(existsSync(join(c, ".gemini", "config", "hooks.json"))).toBe(false);
+	});
+});
+
+describe("agent CLIs as subagents", () => {
+	async function delegate(task: string, role = "cli") {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
+		await api("POST", `/sessions/${id}/messages`, { text: `!delegate ${JSON.stringify({ role, task })}` });
+		await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "delegate to finish", 15000);
+		const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages.map((m: any) => m.message);
+		return msgs.findLast((m: any) => m.role === "toolResult" && m.toolName === "delegate");
+	}
+	test("a CLI worker requires operator opt-in", async () => {
+		delete process.env.PIPAYA_CLI_DELEGATE;
+		try { expect((await delegate("say hello")).content[0].text).toContain("not available for headless delegation"); }
+		finally { process.env.PIPAYA_CLI_DELEGATE = "unmanaged-claude"; }
+	});
+	test("a restricted CLI worker uses its role's pipaya read tool, not the CLI's native tools", async () => {
+		mkdirSync(join(dir,"acp-profiles","claude1"), {recursive:true});
+		writeFileSync(join(dir,"acp-profiles","claude1",".fake-login"),"ok");
+		writeFileSync(join(ws, "sample.txt"), "worker-test-sentinel");
+		const r = await delegate("inspect sample.txt");
+		expect(r.isError).toBe(false);
+		expect(r.content[0].text).toContain("verified fixture");
+		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
+	});
+	test("abort releases the delegate even if a child keeps stdout open after its CLI exits", async () => {
+		if (process.platform === "win32") return;
+		const id = (await api("POST", "/sessions", {cwd:ws, provider:"echo", model:ECHO_MODEL.id})).json.id as string;
+		const marker = join(dir,"acp-profiles","claude1","orphan.pid");
+		await api("POST",`/sessions/${id}/messages`,{text: `!delegate ${JSON.stringify({role:"cli", task:"orphan-test"})}`});
+		await until(() => existsSync(marker), "child was started");
+		try {
+			await api("POST", `/sessions/${id}/abort`);
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "cancelled delegate");
+		} finally { try { process.kill(Number(readFileSync(marker,"utf8")), "SIGKILL"); } catch {} }
+	});
+	test("a signed-out CLI profile cannot run a worker", async () => {
+		const path = join(dir,"acp-profiles","claude1",".fake-login"); rmSync(path,{force:true});
+		try { expect((await delegate("inspect sample.txt")).content[0].text).toContain("not signed in"); }
+		finally { writeFileSync(path,"ok"); }
+	});
+	test("a forbidden CLI proposal is not dispatched", async () => {
+		const r = await delegate("forbidden-proposal");
+		expect(r.isError).toBe(true);
+		expect(r.content[0].text).toContain("unavailable role tool");
+	});
+	test("a CLI without enforceable restrictions is refused", async () => {
+		writeFileSync(join(home, ".agents", "subagents", "restricted.md"), "---\nmodel: acp-agy/agy1\n---\nBe brief");
+		const r = await delegate("say hello", "restricted");
+		expect(r.isError).toBe(true);
+		expect(r.content[0].text).toContain("not available for headless delegation");
+	});
+});
+

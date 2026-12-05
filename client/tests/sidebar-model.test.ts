@@ -209,18 +209,6 @@ describe("row menu", () => {
 		expect(entries.map((e) => e.icon)).toEqual(["pencil", "unlink", "x"]);
 		expect(entries.map((e) => e.label)).not.toContain("그룹 해제");
 	});
-	test("an agent CLI conversation offers the other view before handing off; a terminal never does", () => {
-		calls.length = 0;
-		const sw = (to: "chat" | "terminal") => ({ to, run: (id: string) => calls.push(`switch ${to} ${id}`) });
-		const toTerm = rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, { ...act, switchRuntime: sw("terminal"), handoff: () => {} });
-		expect(toTerm.map((e) => e.icon)).toEqual(["pencil", "columns", "terminal", "bot", "x"]);
-		toTerm[2]!.run();
-		const toChat = rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, { ...act, switchRuntime: sw("chat") });
-		expect(toChat[2]!.label).toBe("채팅으로 보기");
-		toChat[2]!.run();
-		expect(calls).toEqual(["switch terminal s1", "switch chat s1"]);
-		expect(rowMenuEntries({ kind: "terminal", x: { id: "t1", title: "sh" } }, { ...act, switchRuntime: sw("chat") }).map((e) => e.icon)).toEqual(["pencil", "columns", "x"]);
-	});
 	test("the target id is the group's own, else the tab's", () => {
 		expect(targetId({ kind: "group", g: { id: "g1", name: "" } })).toBe("g1");
 		expect(targetId({ kind: "session", x: { id: "s1", title: "" } })).toBe("s1");

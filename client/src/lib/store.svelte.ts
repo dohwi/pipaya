@@ -55,9 +55,8 @@ import { K, read, remove, write } from "./persist";
 import { Preferences } from "./prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
-import { buzz } from "./press-menu";
 import { watchWake } from "./store/wake";
-import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, isCliSession, nextCliRuntime, sameAgentFamily } from "./agent-family";
+import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs, type LaunchRef } from "./session-launch";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
@@ -957,37 +956,6 @@ class AppStore {
     return id ? this.link?.sessionById.get(id) : undefined;
   }
 
-  /**
-   * An agent CLI in TTY mode has no transcript or composer. Messages for it wait in its inbox (`cliInbox`).
-   */
-  isCliSession(id: string | null | undefined): boolean {
-    return isCliSession(this.session(id));
-  }
-
-  /** Messages waiting for each CLI session (another session's message, a handoff note): the person pastes them. */
-  cliInbox = $state<Record<string, { id: string; text: string; from: string; at: number }[]>>({});
-
-  async loadCliInbox(id: string): Promise<void> {
-    const api = this.api;
-    if (!api || !this.isCliSession(id)) return;
-    try {
-      const r = await api.cliInbox(id);
-      if (this.api !== api || !this.isCliSession(id)) return;
-      this.cliInbox = { ...this.cliInbox, [id]: r.items };
-    } catch { /* shown again with the next event */ }
-  }
-
-  async dismissCliInbox(id: string, itemId: string): Promise<void> {
-    const api = this.api;
-    if (!api) return;
-    try {
-      await api.dismissCliInbox(id, itemId);
-      this.cliInbox = { ...this.cliInbox, [id]: (this.cliInbox[id] ?? []).filter((x) => x.id !== itemId) };
-    } catch (e) {
-      this.fail(e, t("메시지를 버리지 못했습니다"));
-    }
-  }
-
   /** Look up either an open or cached closed session on the given server (defaults to the open server). */
   sessionAny(id: string | null | undefined, serverId?: string | null): Session | undefined {
     if (!id) return undefined;
@@ -1760,9 +1728,6 @@ class AppStore {
     }
     if ((e.type === "session_updated" || e.type === "session_created") && !(e.data as Session).closed) {
       this.closedHistory.remove(link.id, (e.data as Session).id);
-    }
-    if (e.type === "tty_inbox" && e.sessionId) {
-      this.cliInbox = { ...this.cliInbox, [e.sessionId]: (e.data as { items: { id: string; text: string; from: string; at: number }[] }).items };
     }
     handleOpenServerEvent(
       {
@@ -2839,7 +2804,7 @@ class AppStore {
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
-    if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id) || this.isCliSession(id))) {
+    if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id))) {
       // already open: only make sure its row can be seen (it may sit under a fold the user made since)
       if (reveal) this.revealRow(id);
       this.sidebar.open = false;
@@ -2864,7 +2829,6 @@ class AppStore {
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
     if (isTerminalId(id)) return;
-    if (this.isCliSession(id)) return; // the mounted terminal loads its inbox
     await this.ensureChat(id, force);
   }
 
@@ -2874,7 +2838,7 @@ class AppStore {
    * cache is trimmed (it was never seen).
    */
   prefetchChat(serverId: string, id: string) {
-    if (serverId !== this.serverId || isTerminalId(id) || this.chats[id] || !this.session(id) || this.isCliSession(id)) return;
+    if (serverId !== this.serverId || isTerminalId(id) || this.chats[id] || !this.session(id)) return;
     void this.ensureChat(id);
   }
 
@@ -2899,8 +2863,7 @@ class AppStore {
     const api = this.api;
     const link = this.link;
     if (!api || !link) return;
-    if (this.chats[id] && !fresh) return;
-    if (this.isCliSession(id)) return; // its terminal is the whole session: no transcript
+    if (needsCliChatUpdate(this.session(id)) || (this.chats[id] && !fresh)) return;
     // Coming back to a conversation already on screen: reload it in place so the old transcript stays visible
     // (no skeleton) until the new one replaces it.
     const shown = this.chats[id];
@@ -2943,7 +2906,7 @@ class AppStore {
       .slice(0, KEEP_CHATS);
     const kept = new Set([...keep, ...spare]);
     for (const id of this.chatUsed.keys()) if (!kept.has(id)) this.chatUsed.delete(id);
-    const stale = Object.keys(this.chats).filter((id) => !kept.has(id) || this.isCliSession(id));
+    const stale = Object.keys(this.chats).filter((id) => !kept.has(id));
     // A cached transcript coming back on screen shows at once; while the event stream stayed online it only needs a
     // lightweight catchUp() (status/context/usage) instead of reloading up to 5000 messages on every tab switch.
     for (const id of ids) {
@@ -3038,6 +3001,7 @@ class AppStore {
     const link = this.link;
     const api = link?.api;
     if (!api || !link) return false;
+    if (needsCliChatUpdate(this.session(to))) return void this.toast(t("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요."), "info", to), false;
     if (this.isSending(to)) return void this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", to), false;
     text = promptInputText(text, verbatim);
     if (!text && !images.length && !files.length) return false;
@@ -3067,11 +3031,12 @@ class AppStore {
         if (this.api !== api || this.link !== link) return false;
         this.saveLaunchPrefs(link.id, { ...this.launchPrefsOf(link.id), recent: launchConnection(s) });
         if (!this.sessions.some((x) => x.id === s.id)) this.sessions.unshift(s);
+        if (needsCliChatUpdate(s)) { await this.openSession(s.id); return false; }
         // Load the new chat off-screen and put the prompt in it first, so the pane goes from the welcome screen
         // straight to the sent message instead of flashing a skeleton and an empty transcript in between.
         const fresh = new ChatState(s.id, api, (c, kind) => this.syncChatStatus(link, c, kind));
         await fresh.load();
-        if (tx.abort.signal.aborted || this.api !== api || this.link !== link || !this.session(s.id) || this.isCliSession(s.id)) {
+        if (tx.abort.signal.aborted || this.api !== api || this.link !== link || !this.session(s.id)) {
           fresh.dispose();
           return false;
         }
@@ -3452,42 +3417,6 @@ class AppStore {
   /** Record that a server does not support `Session.scheduled` so UI entry points stay hidden for it. */
   markScheduledUnsupported(serverId: string) {
     this.scheduledUnsupported = { ...this.scheduledUnsupported, [serverId]: true };
-  }
-
-  /** Agent CLI sessions whose chat ↔ terminal switch is on its way (a second press waits for it). */
-  private runtimeSwitching = new Set<string>();
-
-  /**
-   * Shows an agent CLI session the other way: its chat becomes the CLI's own terminal, or the terminal a chat. The CLI's
-   * conversation goes on in both (the server hands its id over); the session's tab is where a long press asks for it.
-   */
-  async switchCliRuntime(id: string, serverId?: string | null): Promise<boolean> {
-    const link = this.linkOf(serverId);
-    const s = link?.sessionById.get(id);
-    const mode = nextCliRuntime(s);
-    if (!link || !mode) return false;
-    const key = `${link.id}\0${id}`;
-    if (this.runtimeSwitching.has(key)) return false;
-    const sid = link.id === this.serverId ? id : null;
-    this.runtimeSwitching.add(key);
-    try {
-      const updated = await link.api.setSessionRuntime(id, mode);
-      if (this.links[link.id] !== link) return false;
-      const i = link.data.sessions.findIndex((x) => x.id === id);
-      if (i >= 0) link.data.sessions[i] = { ...link.data.sessions[i], ...updated, updatedAt: link.data.sessions[i].updatedAt };
-      // the pane itself changing is the answer; a toast would cover the CLI's first lines
-      buzz();
-      return true;
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) this.toast(t("응답이 끝난 뒤에 전환할 수 있습니다"), "info", sid);
-      else {
-        this.probeIfNetwork(link, e);
-        this.fail(e, t("화면을 전환하지 못했습니다"), sid);
-      }
-      return false;
-    } finally {
-      this.runtimeSwitching.delete(key);
-    }
   }
 
   /**

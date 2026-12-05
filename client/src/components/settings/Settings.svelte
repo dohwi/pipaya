@@ -12,7 +12,6 @@
 	import VoicePane from "./VoicePane.svelte";
 	import SchedulesPane from "./SchedulesPane.svelte";
 	import GuardPane from "./GuardPane.svelte";
-	import AcpSessionModeField from "./AcpSessionModeField.svelte";
 	import AgentProfilesPane from "./AgentProfilesPane.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
@@ -355,7 +354,6 @@
 					</Segmented>
 				</div>
 				{#if modelSubShown.startsWith("acp:")}
-					{#key server.id}<AcpSessionModeField serverId={server.id} />{/key}
 					{#key `${server.id}:${modelSubShown}`}<AgentProfilesPane serverId={server.id} agent={modelSubShown.slice(4)} />{/key}
 				{:else if modelSubShown === "acp"}
 					<EmptyState loading />

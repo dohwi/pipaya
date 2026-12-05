@@ -54,21 +54,13 @@ import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS
 import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
-import { ACP_AGENT_KINDS, acpProviderId, isAcpProvider } from "./acp/profiles.ts";
+import { isAcpProvider } from "./acp/profiles.ts";
 import { agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
-import type { AcpTtySessions } from "./acp/tty-sessions.ts";
-import type { AcpSessionMode } from "./acp/session-mode.ts";
-import type { AcpAgentKind } from "./acp/profiles.ts";
+import type { LegacyResume } from "./acp/legacy-tty.ts";
 import { newTurns, promptText, replayTurns } from "./acp/transcript.ts";
 
-/** Which way agent CLI sessions show: the server-wide default and the mode a person picked for one session. */
-export interface AcpModePrefs {
-	globalTerminal(): boolean;
-	session(id: string): AcpSessionMode | undefined;
-	setSession(id: string, mode: AcpSessionMode): void;
-}
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
 import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
@@ -300,151 +292,54 @@ export class SessionManager {
 		this.acp = deps;
 	}
 
-	/** The terminals of agent CLI sessions: an `acp-*` session runs the CLI's own TUI, not pipaya's chat. */
-	private ttys?: AcpTtySessions;
-	private modes?: AcpModePrefs;
-	attachTtys(ttys: AcpTtySessions, modes: AcpModePrefs): void {
-		this.ttys = ttys;
-		this.modes = modes;
-	}
-
-	/** The mode picked for this session from its tab, else the server-wide default (`global`, the saved one when omitted). */
-	private terminalPreferred(id: string, global = this.modes?.globalTerminal() ?? false): boolean {
-		const own = this.modes?.session(id);
-		return own === undefined ? global : own === "terminal";
-	}
-
-	private ttyMode(record: SessionRecord, preferred = this.terminalPreferred(record.id)): boolean {
-		if (!isAcpProvider(record.provider)) return false;
-		if (this.ttys?.isOpen(record.id)) return true;
-		// A settings edit never takes over a chat while its current send/turn is underway.
-		return !this.live.get(record.id)?.running && !this.activeSends.has(record.id) && !this.terminalImports.has(record.id) && preferred;
-	}
-
-	acpSessionModeChanged(previousTerminal: boolean): void {
-		for (const record of this.store.sessionsForProviders(["acp", ...ACP_AGENT_KINDS.map(acpProviderId)])) {
-			const terminal = this.ttyMode(record);
-			if (this.ttyMode(record, this.terminalPreferred(record.id, previousTerminal)) === terminal) continue;
-			// the conversation goes along, as with the tab's switch (an open terminal stays one and hands over on exit)
-			// many sessions at once: their CLIs are not all started now, each loads the terminal's turns on its next send
-			this.handOver(record, terminal ? "terminal" : "chat", false);
-			this.publishRuntime(record);
-		}
-	}
-
-	private handOver(record: SessionRecord, to: AcpSessionMode, importNow = true): void {
-		if (!this.acp) return;
-		let profile;
-		try { profile = this.acp.profiles.resolveModel(record.model).profile; } catch { return; }
-		if (to === "terminal") this.handToTerminal(record.id, profile.id, profile.agent);
-		else this.handToChat(record.id, profile.id, profile.agent, importNow);
-	}
-
-	private switching = new Set<string>();
-
 	/**
-	 * Shows one agent CLI session as a chat or as the CLI's own terminal, from now on (the tab's switch). The CLI keeps
-	 * its conversation across the switch: the id one runtime resumes is handed to the other (Claude's session id and
-	 * Codex's thread id are the same in both). Leaving the terminal ends the TUI; a chat turn underway refuses the switch.
+	 * Agent CLI sessions last shown in the retired terminal mode (see AcpLegacyTty): the first send reopens the CLI's
+	 * conversation strictly with `session/load` (never a quiet `session/new`) and adds what was said in the terminal to
+	 * the transcript before its own turn. A failure fails that send; the next one tries again. One job per session.
 	 */
-	async switchRuntime(id: string, mode: AcpSessionMode): Promise<SessionRecord> {
-		const record = this.get(id);
-		if (!isAcpProvider(record.provider)) throw badRequest("only agent CLI sessions switch between chat and terminal");
-		if (!this.ttys || !this.modes || !this.acp) throw badRequest("agent CLI sessions are not available on this server");
-		if (this.switching.has(id)) throw conflict("this session is already switching");
-		const want = mode === "terminal";
-		const shown = this.ttyMode(record);
-		// already shown that way: only the pick is kept (a repeated press must not hand an older conversation over again)
-		if (shown === want) {
-			this.modes.setSession(id, mode);
-			return this.get(id);
-		}
-		if (want && this.terminalImports.has(id)) throw conflict("the chat is still loading the terminal conversation; wait, then switch");
-		if (want && (this.live.get(id)?.running || this.activeSends.has(id))) throw conflict("the chat is still answering; stop it or wait, then switch");
-		this.switching.add(id);
-		try {
-			const profile = this.acp.profiles.resolveModel(record.model).profile;
-			const profileId = profile.id;
-			if (want) {
-				this.handToTerminal(id, profileId, profile.agent);
-				this.modes.setSession(id, mode);
-				this.publishRuntime(this.get(id));
-			} else {
-				// Wait for startup, then check and stop in the same synchronous step.
-				await this.ttys.stopForHandover(id);
-				const fresh = this.get(id);
-				if (fresh.closed || this.closing || fresh.model !== record.model || fresh.provider !== record.provider) throw conflict("the session changed during the switch; try again");
-				this.modes.setSession(id, mode);
-				this.handToChat(id, profileId, profile.agent);
-				// the TUI's exit may have published already; once more after the handover is harmless
-				this.bus.publish(id, "session_updated", this.get(id));
-			}
-			return this.get(id);
-		} finally {
-			this.switching.delete(id);
-		}
-	}
-
-	/** The conversation the chat holds goes on in the terminal (when the chat ever prompted in it). */
-	private handToTerminal(id: string, profileId: string, agent: AcpAgentKind): void {
-		if (!this.ttys || !this.acp) return;
-		// an id the chat opened but never prompted has no saved conversation to resume yet
-		const chatId = this.store.lastMessages(id, 1).length ? this.acp.ids.get(id, profileId) : undefined;
-		if (chatId) this.ttys.adopt(id, profileId, agent, chatId);
-	}
-
-	/**
-	 * The conversation the terminal held goes on in the chat, and what was said in the terminal is added to the transcript
-	 * from the CLI's own record of it (in the background; a send waits for it). Nothing to hand over keeps the chat's own.
-	 */
-	private handToChat(id: string, profileId: string, agent: AcpAgentKind, importNow = true): void {
-		if (!this.ttys || !this.acp) return;
-		const conversation = this.ttys.resumable(id, profileId, agent, workDirOf(this.get(id)));
-		if (!conversation) return;
-		const same = this.acp.ids.get(id, profileId) === conversation;
-		if (!same) {
-			this.acp.ids.set(id, profileId, conversation);
-			// a chat process still open holds the other conversation
-			if (this.live.get(id)?.acp && !this.live.get(id)?.running) this.dispose(id);
-		}
-		if (importNow) this.importTerminalTurns(id, same);
-		else this.pendingImports.set(id, same);
-	}
-
-	/** Terminal turns being added to the transcript, per session: a send waits so its turn lands after them. */
 	private terminalImports = new Map<string, Promise<void>>();
-	/** Sessions whose terminal turns load on their next send (handed over in bulk); the value: the same conversation. */
-	private pendingImports = new Map<string, boolean>();
 
-	private importTerminalTurns(id: string, sameConversation: boolean): void {
-		this.pendingImports.delete(id);
-		if (this.terminalImports.has(id)) return;
+	private resumeLegacy(id: string, sameConversation: boolean): Promise<void> {
+		const running = this.terminalImports.get(id);
+		if (running) return running;
 		const job = this.importTerminalTurnsNow(id, sameConversation)
-			// the CLI could not open the conversation: the next send opens it again, and reports why if it still cannot
-			.catch((e: unknown) => console.warn(`[acp] session=${id} terminal turns not imported: ${e instanceof Error ? e.message : String(e)}`))
+			.then((opened) => { if (opened) this.acp?.legacy?.done(id); })
 			.finally(() => {
-				if (this.terminalImports.get(id) !== job) return;
-				this.terminalImports.delete(id);
-				const fresh = this.store.get(id);
-				if (!this.closing && fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
+				if (this.terminalImports.get(id) === job) this.terminalImports.delete(id);
 			});
 		this.terminalImports.set(id, job);
+		return job;
 	}
 
-	private async importTerminalTurnsNow(id: string, sameConversation: boolean): Promise<void> {
+	private legacyResume(record: SessionRecord): LegacyResume | undefined {
+		if (!isAcpProvider(record.provider) || !this.acp?.legacy?.has(record.id)) return undefined;
+		try { return this.acp.legacy.pending(record.id, this.acp.profiles.resolveModel(record.model).profile.id); }
+		catch { return undefined; }
+	}
+
+	/** True once the CLI reopened the conversation (whatever it replayed); false when it was not tried. */
+	private async importTerminalTurnsNow(id: string, sameConversation: boolean): Promise<boolean> {
 		await this.refreshChatModels();
 		const record = this.store.get(id);
-		if (this.closing || !record || record.closed || this.ttyMode(record) || !this.acp) return;
+		if (this.closing || !record || record.closed || !this.acp) return false;
 		const model = this.registry.models.getModel(record.provider, record.model);
-		if (!model) return;
+		if (!model) return false;
 		const live = this.ensureLive(record);
-		const replay = await live.acp?.open();
-		if (!replay?.length || this.live.get(id) !== live || live.running || this.closing || this.store.get(id)?.closed) return;
+		let replay: Awaited<ReturnType<NonNullable<typeof live.acp>["open"]>>;
+		try { replay = await live.acp?.open(); }
+		catch (e) {
+			// the next send builds a fresh CLI process and tries the same conversation again
+			if (this.live.get(id) === live && !live.running) this.dispose(id);
+			throw conflict(e instanceof Error ? e.message : String(e), { reason: "resume_failed" });
+		}
+		if (this.live.get(id) !== live) return false;
+		if (live.running || this.closing || this.store.get(id)?.closed) return false;
+		if (!replay?.length) return true;
 		const turns = replayTurns(replay, { provider: record.provider, model: record.model });
 		const stored = this.store.projection(id).messages.map((m) => promptText(m.message as { role: string; content?: unknown })).filter(Boolean);
 		// the chat's own conversation holds its prompts first; one the terminal began holds none of them
 		const fresh = newTurns(turns, stored, sameConversation ? stored.length : 0);
-		if (!fresh.length) return;
+		if (!fresh.length) return true;
 		for (const turn of fresh) {
 			for (const msg of turn.messages) {
 				const seq = live.nextSeq++;
@@ -455,56 +350,12 @@ export class SessionManager {
 				this.ext?.notify("message_end", { sessionId: id, message: msg, seq }, id);
 			}
 		}
-	}
-
-	ttyExited(id: string): void {
-		const record = this.store.get(id);
-		if (!record || !isAcpProvider(record.provider) || this.ttyMode(record)) return;
-		// a switch hands over itself once the TUI is gone; any other exit into the chat (the default changed) does it here
-		if (!this.switching.has(id)) this.handOver(record, "chat");
-		this.publishRuntime(record);
-	}
-
-	private publishRuntime(record: SessionRecord): void {
-		if (this.ttyMode(record) && this.live.get(record.id)?.acp) this.dispose(record.id);
-		this.bus.publish(record.id, "session_updated", this.view(record));
+		return true;
 	}
 
 	view(record: SessionRecord): SessionRecord {
-		return isAcpProvider(record.provider) ? { ...record, runtime: this.ttyMode(record) ? "acp-tty" : "acp" } : record;
-	}
-
-	async prepareTty(id: string): Promise<void> {
-		const record = this.get(id);
-		if (record.runtime !== "acp-tty") throw conflict("this session is not in terminal mode");
-		if (record.closed) throw conflict("session is closed");
-		if (this.switching.has(id)) throw conflict("this session is already switching");
-		this.dispose(id);
-		while (this.acpClosingById.has(id)) await this.acpClosingById.get(id);
-		const fresh = this.get(id);
-		if (fresh.closed || fresh.runtime !== "acp-tty" || this.closing || this.switching.has(id)) throw conflict("the session can no longer open a terminal");
-	}
-
-	/** The first prompt typed in a terminal session names it, as a chat's first message does. */
-	titleFromTerminal(id: string, text: string): void {
-		const rec = this.store.get(id);
-		if (rec && rec.title === "New session") this.update(id, { title: autoTitle(text) }, { automatic: true });
-	}
-
-	/**
-	 * A message for a terminal session (another session's peer message, a watcher report, the apps' send): it waits in the
-	 * session's inbox for the person to copy. Nothing is typed into the CLI's screen: that screen may be a
-	 * login, a trust or approval prompt, or a password field.
-	 */
-	private sendToTty(id: string, record: SessionRecord, input: { text: string; origin?: RunOrigin; onAccepted?: () => void }): { accepted: "follow_up"; deferred: true } {
-		if (!this.ttys) throw badRequest("agent CLI sessions are not available on this server");
-		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
-		if (input.origin === "schedule") throw badRequest("scheduled tasks cannot run on an agent CLI profile; give the task's session an API model");
-		if (input.origin === "goal") throw badRequest("automatic goal continuation needs a chat session; an agent CLI session works in its terminal");
-		this.ttys.deliver(id, input.text, input.origin ?? "user");
-		input.onAccepted?.();
-		this.bus.publish(id, "message_queued", { mode: "follow_up", text: input.text, deferred: true });
-		return { accepted: "follow_up", deferred: true };
+		// agent CLI sessions are chats only; `runtime` stays for clients that read it
+		return isAcpProvider(record.provider) ? { ...record, runtime: "acp" } : record;
 	}
 
 	private goalOps(selfId: string): ToolContext["goals"] {
@@ -870,13 +721,12 @@ export class SessionManager {
 			!live?.running && !live?.compacting && pendingQuestions === 0
 				? this.suggester.get(id, this.store.nextSeq(id) - 1)
 				: [];
-		const tty = this.ttys?.status(id);
 		const acp = record.runtime === "acp" && !record.closed ? live?.acp?.acpState : undefined;
 		return {
 			...(acp ? { acp } : {}),
-			running: (live?.running ?? false) || (this.ttys?.isRunning(id) ?? false),
+			running: live?.running ?? false,
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
-			pendingQuestions: pendingQuestions + (tty === "needs-input" ? 1 : 0),
+			pendingQuestions,
 			streamingMessage: (live?.running && live.agent.state.streamingMessage) || null,
 			queued: (live?.agent.hasQueuedMessages() ?? false) || !!live?.deferred?.length,
 			queuedMessages: this.queuedOf(id),
@@ -1257,11 +1107,6 @@ export class SessionManager {
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
 			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
-		// A terminal session's CLI ends with the session; another model or strength starts it again (resuming its conversation)
-		if (this.ttys?.isOpen(id) && (patch.closed || updated.model !== current.model || updated.provider !== current.provider
-			|| (clean.thinkingLevel && clean.thinkingLevel !== current.thinkingLevel))) {
-			void this.ttys.stop(id);
-		}
 		const view = this.view(updated);
 		this.bus.publish(id, "session_updated", view);
 		return view;
@@ -1302,14 +1147,14 @@ export class SessionManager {
 	}
 
 	isRunning(id: string): boolean {
-		return (this.live.get(id)?.running ?? false) || (this.ttys?.isRunning(id) ?? false);
+		return this.live.get(id)?.running ?? false;
 	}
 
 	/** True when the session has no messages, no saved context, no goal or scheduled tasks, and no active/pending run. */
 	isEmpty(id: string): boolean {
 		this.get(id);
 		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
-		if (this.ttys?.used(id)) return false;
+		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
 		if (this.scheduler?.list(id).length) return false;
 		const live = this.live.get(id);
@@ -1340,7 +1185,6 @@ export class SessionManager {
 		this.stopPreparingAcpSends(id);
 		this.bgBash.stopSession(id, { permanent: true });
 		this.dispose(id);
-		this.ttys?.forget(id);
 		this.clearSessionMemory(id, true);
 		this.handoffNotes.forget(id);
 		const spillDir = this.spillDir(id);
@@ -1426,8 +1270,7 @@ export class SessionManager {
 			now.id,
 		);
 		// a terminal session gets the note in its inbox: the person pastes it as the first input (nothing types on its own)
-		if (this.ttyMode(copy)) this.ttys?.deliver(copy.id, note, "handoff");
-		else this.handoffNotes.set(copy.id, note);
+		this.handoffNotes.set(copy.id, note);
 		if (now.activeDir) this.store.setActiveDir(copy.id, now.activeDir); // the work goes on in the worktree it moved to
 		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: null, messages: 0 });
 		this.ext?.notify("session_fork", { sessionId: copy.id, from: id }, copy.id);
@@ -1622,12 +1465,7 @@ export class SessionManager {
 			const inflight = this.inflightSends.get(key);
 			if (inflight) return inflight;
 		}
-		let task: ReturnType<SessionManager["send"]>;
-		if (this.ttyMode(record)) {
-			if (input.command) throw badRequest("the agent CLI manages its own context; /compact is not available here");
-			if (input.images?.length || input.files?.length) throw badRequest("attach files in the agent CLI's own terminal");
-			task = Promise.resolve(this.sendToTty(id, record, input));
-		} else task = this.sendInner(id, record, input);
+		const task = this.sendInner(id, record, input);
 		if (!key) return task;
 		const tracked = task.then((res) => {
 			if (!this.recalledRequestKeys.delete(key)) {
@@ -1672,10 +1510,9 @@ export class SessionManager {
 			this.preparingAcpSends.set(id, sends);
 		}
 		try {
-			// what was said in the terminal goes into the transcript first, so this turn follows it
-			const pending = this.pendingImports.get(id);
-			if (pending !== undefined && isAcpProvider(record.provider)) this.importTerminalTurns(id, pending);
-			const importing = this.terminalImports.get(id);
+			// what was said in the retired terminal goes into the transcript first, so this turn follows it
+			const legacy = this.legacyResume(record);
+			const importing = legacy ? this.resumeLegacy(id, legacy.sameConversation) : this.terminalImports.get(id);
 			if (importing) await raceAbort(importing, preparing?.signal);
 			return await this.sendInnerBody(id, record, input, preparing?.signal);
 		} finally {
@@ -1684,8 +1521,6 @@ export class SessionManager {
 			const n = (this.activeSends.get(id) ?? 1) - 1;
 			if (n <= 0) {
 				this.activeSends.delete(id);
-				const fresh = this.store.get(id);
-				if (!this.closing && fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
 			} else this.activeSends.set(id, n);
 		}
 	}
@@ -2036,16 +1871,12 @@ export class SessionManager {
 
 	/** Keep the synchronous server-extension API: true means a stop was requested. */
 	abort(id: string): boolean {
-		if (!this.ttys?.isRunning(id)) return this.abortChat(id);
-		const request = this.ttys.abort(id);
-		void request?.catch(() => {});
-		return !!request;
+		return this.abortChat(id);
 	}
 
-	/** REST, WS and peers can wait for the PTY to confirm there is still a turn to interrupt. */
+	/** REST, WS and peers (kept async for their callers). */
 	async abortAndWait(id: string): Promise<boolean> {
-		const record = this.get(id);
-		if (record.runtime === "acp-tty") return await this.ttys?.abort(id) ?? false;
+		this.get(id);
 		return this.abortChat(id);
 	}
 
@@ -2085,8 +1916,6 @@ export class SessionManager {
 			this.dropQueued(id, live);
 			this.dispose(id);
 			live.cutLoose?.();
-			const fresh = live.acp && !this.closing ? this.store.get(id) : null;
-			if (fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
 			if (effectiveCause === "shutdown") {
 				const rec = this.store.get(id);
 				if (rec) this.finalizeErrorTurn(id, rec, live, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR);
@@ -2205,16 +2034,11 @@ export class SessionManager {
 		};
 		for (const [sessionId, l] of this.live) if (l.running || l.compacting) row(sessionId).running = true;
 		for (const r of this.questions?.list() ?? []) row(r.sessionId).pendingQuestions++;
-		for (const t of this.ttys?.activity() ?? []) {
-			const r = row(t.sessionId);
-			r.running ||= t.running;
-			r.pendingQuestions += t.pendingQuestions;
-		}
 		return [...out.values()];
 	}
 
 	get runningCount(): number {
-		return [...this.live.values()].filter((l) => l.running).length + (this.ttys?.activity().filter((t) => t.running).length ?? 0);
+		return [...this.live.values()].filter((l) => l.running).length;
 	}
 
 	/** Wait until every active run has settled (used on shutdown and in tests). */
@@ -2416,8 +2240,6 @@ export class SessionManager {
 				if (this.closing) this.dispose(id);
 			} finally {
 				live.recallCandidate = undefined;
-				const fresh = live.acp && !live.forceStopped && (!this.live.has(id) || this.live.get(id) === live) ? this.store.get(id) : null;
-				if (!this.closing && fresh && this.ttyMode(fresh)) this.publishRuntime(fresh);
 				releaseCutLoose();
 			}
 		})();
@@ -2686,7 +2508,6 @@ export class SessionManager {
 	}
 
 	private ensureLive(record: SessionRecord): Live {
-		if (this.ttyMode(record)) throw conflict("this session is in terminal mode");
 		// a worktree removed since the last run sends the session home before its tools are built
 		if (isGone(record.activeDir) && !this.live.get(record.id)?.running) { this.workdirOps.homeIfGone(record.id); record = this.store.get(record.id) ?? record; }
 		let existing = this.live.get(record.id);
@@ -2879,7 +2700,7 @@ export class SessionManager {
 
 	private bridgeToolNames(id: string): string[] {
 		const record = this.store.get(id);
-		if (!record || record.closed || !isAcpProvider(record.provider) || !(this.live.get(id)?.acp || this.ttys?.has(id))) return [];
+		if (!record || record.closed || !isAcpProvider(record.provider) || !this.live.get(id)?.acp) return [];
 		const image = this.imageModel?.resolve();
 		return enabledTools(this.toolPlan(record.tools, id)).filter((name) => ACP_BRIDGE_TOOLS.has(name) && (name !== IMAGE_TOOL || image));
 	}
@@ -2891,7 +2712,7 @@ export class SessionManager {
 
 	bridgeTools(id: string) {
 		const live = this.live.get(id);
-		if (!live?.acp && !this.ttys?.has(id)) return [];
+		if (!live?.acp) return [];
 		return this.buildBridgeTools(id, this.bridgeToolNames(id), live?.acp ? live : undefined).map((tool) => ({
 			name: tool.name, description: ACP_BRIDGE_TOOLS.get(tool.name), inputSchema: tool.parameters,
 		}));
@@ -2899,17 +2720,12 @@ export class SessionManager {
 
 	async callBridgeTool(id: string, toolCallId: string, name: string, args: unknown, signal: AbortSignal) {
 		const chat = this.live.get(id);
-		// a terminal session's tools live as long as its CLI (the lease is revoked when it ends); a chat's only during a turn
+		// a chat's tools live only during a turn
 		const live = chat?.acp ? chat : undefined;
-		if ((!live && !this.ttys?.has(id)) || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
-		if (live) {
-			const runSignal = live.acp!.turnSignal;
-			if (!live.running || !runSignal || runSignal.aborted) throw conflict("Tool calls require an active agent turn");
-			signal = AbortSignal.any([signal, runSignal]);
-		} else {
-			const runSignal = this.ttys?.turnSignal(id);
-			if (runSignal) signal = AbortSignal.any([signal, runSignal]);
-		}
+		if (!live || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		const runSignal = live.acp!.turnSignal;
+		if (!live.running || !runSignal || runSignal.aborted) throw conflict("Tool calls require an active agent turn");
+		signal = AbortSignal.any([signal, runSignal]);
 		signal.throwIfAborted();
 		const [tool] = this.buildBridgeTools(id, [name], live);
 		if (!tool) throw badRequest("Tool is not available in this session");
@@ -3712,7 +3528,6 @@ export class SessionManager {
 			this.peers.forget(id);
 			this.loadedMcpTools.delete(id);
 			this.guidedMcpServers.delete(id);
-			this.pendingImports.delete(id);
 			const prefix = `${id}\0`;
 			for (const k of this.recentSends.keys()) if (k.startsWith(prefix)) this.recentSends.delete(k);
 		}

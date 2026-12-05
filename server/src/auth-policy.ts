@@ -1,5 +1,4 @@
-import { ACP_BRIDGE_HOOK_PATH, ACP_BRIDGE_PATH } from "./acp/bridge.ts";
-import { TTY_SOCKET } from "./routes/acp-tty-routes.ts";
+import { ACP_BRIDGE_PATH } from "./acp/bridge.ts";
 import { TERMINAL_SOCKET } from "./routes/terminal-routes.ts";
 import { REALTIME_SOCKET } from "./voice-realtime.ts";
 
@@ -47,7 +46,6 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	isAdminOnlyRoute(method, path) ||
 	path === PUBLIC_PAIRING_PATH ||
 	path === ACP_BRIDGE_PATH ||
-	path === ACP_BRIDGE_HOOK_PATH ||
 	path === "/x/*" ||
 	path.startsWith("/x/") ||
 	path === "/extensions/settings" ||
@@ -86,10 +84,6 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/terminals" ||
 	path.startsWith("/terminals/") ||
 	TERMINAL_SOCKET.test(path) ||
-	// an agent CLI session's terminal types into a program on the server, like a shell
-	TTY_SOCKET.test(path) ||
-	path === "/sessions/:id/tty/ws" ||
-	path === "/sessions/:id/tty/inbox/:item" ||
 	path === "/sessions/:id/runtime" ||
 	path === "/stream-tickets" ||
 	path === "/notifications" ||
@@ -108,5 +102,4 @@ export const isStreamPath = (path: string): boolean =>
 	path === "/events" ||
 	path === REALTIME_SOCKET ||
 	TERMINAL_SOCKET.test(path) ||
-	TTY_SOCKET.test(path) ||
 	/^\/sessions\/[^/]+\/(?:events|btw)$/.test(path);

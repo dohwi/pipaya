@@ -77,7 +77,7 @@ class Api:
 
     def call(self, method, path, body=None):
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": f"Bearer {self.token}", "content-type": "application/json"})
+                                     headers={"Authorization": f"Bearer {self.token}", **({"content-type": "application/json"} if body is not None else {})})
         with urllib.request.urlopen(req, timeout=15) as r:
             raw = r.read()
         return json.loads(raw) if raw else None
@@ -249,7 +249,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     before = row.evaluate(labels)
                     codex.click()
                     expect(row.get_by_role("tab", selected=True)).to_have_text("Codex")
-                    expect(settings.get_by_role("button", name="채팅 (기본)", exact=True)).to_be_visible()
+                    expect(settings.get_by_role("button", name="계정 추가", exact=True)).to_be_visible()
+                    expect(settings.get_by_text("세션 표시 방식", exact=True)).to_have_count(0)
                     assert row.evaluate(labels) == before, "model tab labels moved when the panel height changed"
                     codex.press("Home")
                     row.get_by_role("tab", name="PI SDK").press("ArrowRight")
@@ -676,7 +677,6 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             adapter.parent.mkdir(parents=True, exist_ok=True)
             adapter.write_text("import " + json.dumps((ROOT / "server/test/fixtures/fake-acp-agent.ts").as_uri()) + ";")
             api.call("PUT", "/acp/profiles", {"profiles": [{"id": "demo", "label": "Demo", "agent": "claude", "enabled": True}]})
-            api.call("PUT", "/acp/settings", {"sessionMode": "terminal"})
             cli = api.call("POST", "/sessions", {"provider": "acp-claude", "model": "demo", "title": "CLI demo"})["id"]
             other = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "API demo"})["id"]
             api.call("POST", "/groups", {"name":"Demo group", "layout": {"type":"split", "dir":"row", "ratio":0.5,
@@ -687,21 +687,49 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             chip.click(button="right")  # not the focused session
             menu = page.get_by_role("menu")
             expect(menu.get_by_role("menuitem", name="다른 에이전트로 이어가기…")).to_be_visible()
-            menu.screenshot(path=str(out / "group-chip.png"))
-            menu.get_by_role("menuitem", name="채팅으로 보기").click()
-            header = page.locator(f'[data-pane="{cli}"] header.bar')
+            expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
+            page.keyboard.press("Escape")
+            pane = page.locator(f'[data-pane="{cli}"]')
+            header = pane.locator("header.bar")
             header.click(button="right")
             expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
-            expect(menu.get_by_role("menuitem", name="터미널로 보기")).to_be_visible()
-            menu.screenshot(path=str(out / "pane-title.png"))
-            menu.get_by_role("menuitem", name="터미널로 보기").click()
-            chip.click(button="right")
-            expect(menu.get_by_role("menuitem", name="채팅으로 보기")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
+            entry = pane.get_by_role("textbox", name="에이전트에게 메시지 보내기 · / 명령")
+            entry.fill("which model")
+            pane.get_by_role("button", name="보내기", exact=True).click()
+            expect(pane.locator('[data-part="message.assistant"]')).to_be_visible()
+            expect(pane.locator("[data-terminal]")).to_have_count(0)
+            expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
+            pane.screenshot(path=str(out / "acp-chat.png"))
             chips.get_by_role("button", name=re.compile("API demo$")).click(button="right")
             expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="터미널로 보기")).to_have_count(0)
             page.keyboard.press("Escape")
+
+            assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests), "ACP chat must not attach to a PTY"
+            # A separately created ordinary shell still owns its terminal socket and xterm view.
+            shell = api.call("POST", "/terminals", {"title":"Smoke shell"})["id"]
+            page.locator(f'[data-tab="{shell}"]').click()
+            expect(page.locator(f'[data-terminal="{shell}"] .xterm')).to_be_visible()
+            api.call("DELETE", "/terminals/" + shell)
+
+            # A client updated before its server must not attach a terminal or send a prompt to an old TUI.
+            def legacy_list(route):
+                response = route.fetch()
+                body = response.json()
+                for session in body["sessions"]:
+                    if session["id"] == cli:
+                        session["runtime"] = "acp-tty"
+                route.fulfill(response=response, json=body)
+            page.route("**/sessions?*", legacy_list)
+            page.reload()
+            chip.click()
+            expect(pane.get_by_text("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.")).to_be_visible()
+            expect(entry).to_have_count(0)
+            assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests)
+            page.unroute("**/sessions?*", legacy_list)
 
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
@@ -719,7 +747,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
             step("e. phone settings: list -> section -> back", e_phone_settings)
-            step("e2. switch a grouped CLI from its chip and pane title", group_cli_menus)
+            step("e2. grouped CLI uses chat without view switches", group_cli_menus)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

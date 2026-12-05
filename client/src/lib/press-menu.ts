@@ -45,29 +45,21 @@ export const buzz = () => navigator.vibrate?.(12);
 /** Turns the click that ends a long press into nothing (it is not a tap on the element). */
 export function swallowClick() {
 	const stop = (ev: Event) => (ev.stopPropagation(), ev.preventDefault());
-	const win = window; // the timer may outlive a test's stubbed `window`
+	const win = window; // the timer may outlive a test’s stubbed window
 	win.addEventListener("click", stop, { capture: true, once: true });
 	setTimeout(() => win.removeEventListener("click", stop, true), 120);
 }
 
-/** A menu plus what a touch long press does instead of opening it (a right click still opens the menu). */
-export interface PressOpts {
-	menu: MenuOpener | undefined;
-	hold?: () => void;
-}
-const split = (o: MenuOpener | PressOpts | undefined) => (typeof o === "function" || !o ? { menu: o, hold: undefined } : o);
-
 /** `use:pressMenu={open}`: right click and long press open a menu for an element that is not dragged. */
-export function pressMenu(node: HTMLElement, initial: MenuOpener | PressOpts | undefined) {
-	let { menu: open, hold } = split(initial);
+export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
+	let open = initial;
 	let st: { pid: number; x: number; y: number; timer: number; held: boolean } | null = null;
 	const down = (e: PointerEvent) => {
-		if ((!open && !hold) || e.pointerType !== "touch" || !e.isPrimary || st) return;
+		if (!open || e.pointerType !== "touch" || !e.isPrimary || st) return;
 		st = { pid: e.pointerId, x: e.clientX, y: e.clientY, timer: 0, held: false };
 		st.timer = window.setTimeout(() => {
-			if (!st || (!open && !hold)) return;
+			if (!st || !open) return;
 			st.held = true;
-			if (hold) node.dataset.held = "";
 			buzz();
 		}, HOLD_MS);
 		window.addEventListener("pointermove", move);
@@ -80,16 +72,13 @@ export function pressMenu(node: HTMLElement, initial: MenuOpener | PressOpts | u
 	const up = (e: PointerEvent) => {
 		if (!st || e.pointerId !== st.pid) return;
 		const at = st.held ? { x: st.x, y: st.y } : null;
-		const act = hold;
 		if (at) swallowClick();
 		end();
 		// a hold opens its menu once the finger lifts, so it is not under it
-		if (at && act) act();
-		else if (at) open?.(at);
+		if (at) open?.(at);
 	};
 	function end() {
 		if (st) clearTimeout(st.timer);
-		delete node.dataset.held;
 		st = null;
 		window.removeEventListener("pointermove", move);
 		window.removeEventListener("pointerup", up);
@@ -100,8 +89,8 @@ export function pressMenu(node: HTMLElement, initial: MenuOpener | PressOpts | u
 	node.addEventListener("contextmenu", ctx);
 	node.style.setProperty("-webkit-touch-callout", "none");
 	return {
-		update(next: MenuOpener | PressOpts | undefined) {
-			({ menu: open, hold } = split(next));
+		update(next: MenuOpener | undefined) {
+			open = next;
 		},
 		destroy() {
 			end();
