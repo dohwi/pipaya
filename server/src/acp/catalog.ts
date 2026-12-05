@@ -19,6 +19,8 @@ export interface AcpCatalog {
 	currentModel?: string;
 	/** Default seen in a fresh probe; a running session’s selection must not replace it. */
 	defaultModel?: string;
+	/** When the default was queried independently of any conversation, even if the CLI omitted it. */
+	defaultCheckedAt?: number;
 	effortOption?: string;
 	efforts: AcpModelOption[];
 }
@@ -107,12 +109,15 @@ export class AcpCatalogs {
 	}
 
 	set(profileId: string, catalog: Omit<AcpCatalog, "fetchedAt">, fromProbe = false): AcpCatalog {
-		const full = { ...catalog, defaultModel: fromProbe ? catalog.currentModel : this.get(profileId)?.defaultModel, fetchedAt: Date.now() };
+		const previous = fromProbe ? undefined : this.get(profileId);
+		const now = Date.now();
+		const full = { ...catalog, defaultModel: fromProbe ? catalog.currentModel : previous?.defaultModel, defaultCheckedAt: fromProbe ? now : previous?.defaultCheckedAt, fetchedAt: now };
 		this.db.query("INSERT INTO settings (key, data) VALUES ($k, $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ k: key(profileId), d: JSON.stringify(full) });
 		return full;
 	}
 
 	delete(profileId: string): void {
+		this.probes.delete(profileId); // discard a late answer for a removed or rebound account
 		this.db.query("DELETE FROM settings WHERE key = $k").run({ k: key(profileId) });
 	}
 
@@ -126,12 +131,14 @@ export class AcpCatalogs {
 		const running = this.probes.get(profileId);
 		if (running) return running;
 		if (this.closed) return Promise.resolve(null);
-		const run = (async () => {
+		const run: Promise<AcpCatalog | null> = Promise.resolve().then(async () => {
+			if (this.closed || this.probes.get(profileId) !== run) return null;
+			const health = (h: AcpProbeHealth) => { if (!this.closed && this.probes.get(profileId) === run) onHealth?.(h); };
 			let rpc: AcpRpc;
 			// a missing or unrunnable binary throws while spawning, before there is a connection to close
 			try { rpc = new AcpRpc(launch, cwd, () => {}, async () => { throw new RpcError(-32601, "Method not found"); }); }
 			catch (e) {
-				if (!this.closed) onHealth?.({ kind: "fault", message: `the agent CLI could not start: ${e instanceof Error ? e.message : String(e)}` });
+				health({ kind: "fault", message: `the agent CLI could not start: ${e instanceof Error ? e.message : String(e)}` });
 				return null;
 			}
 			this.rpcs.add(rpc);
@@ -143,23 +150,23 @@ export class AcpCatalogs {
 				try { res = await rpc.request("session/new", { cwd, mcpServers: [] }); }
 				catch (e) {
 					// the CLI started and answered: only the login is missing
-					if (isAuthError(e)) { onHealth?.({ kind: "auth" }); return null; }
+					if (isAuthError(e)) { health({ kind: "auth" }); return null; }
 					throw e;
 				}
-				onHealth?.({ kind: "ok" });
+				health({ kind: "ok" });
 				const read = readCatalog(res);
 				if (typeof res?.sessionId === "string") await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
-				return !this.closed && (read.models.length || read.efforts.length) ? this.set(profileId, read, true) : null;
+				return !this.closed && this.probes.get(profileId) === run && (read.models.length || read.efforts.length) ? this.set(profileId, read, true) : null;
 			} catch (e) {
 				// shutting down closes running reads: that is not the CLI's fault
-				if (!this.closed) onHealth?.({ kind: "fault", message: timedOut ? `the agent CLI did not answer within ${PROBE_TIMEOUT_MS / 1000}s` : e instanceof Error ? e.message : String(e) });
+				health({ kind: "fault", message: timedOut ? `the agent CLI did not answer within ${PROBE_TIMEOUT_MS / 1000}s` : e instanceof Error ? e.message : String(e) });
 				return null;
 			} finally {
 				clearTimeout(timer);
 				this.rpcs.delete(rpc);
 				await rpc.close();
 			}
-		})().finally(() => this.probes.delete(profileId));
+		}).finally(() => { if (this.probes.get(profileId) === run) this.probes.delete(profileId); });
 		this.probes.set(profileId, run);
 		return run;
 	}
