@@ -292,6 +292,9 @@
 					{/if}
 				</div>
 			{/if}
+			{#if !activeFile && s && app.isCliSession(s.id) && app.running[s.id]}
+				<Button title={t("진행 중인 작업 중지")} onpointerdown={(e) => e.preventDefault()} onclick={() => void app.abort(s.id)}>{t("중지")}</Button>
+			{/if}
 			<NavbarItems />
 			<ExtensionMount slot="header.end" />
 		{/if}
