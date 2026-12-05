@@ -944,10 +944,10 @@
 
 	function editImage(id: string): NonNullable<ViewerImage["onEdit"]> {
 		const scope = draftScope;
-		return (source, image) => {
+		return (source, image, annotation) => {
 			// Never update a different draft or an attachment already being sent from this one.
 			if (!scope || scope !== draftScope || pane.id !== draftKey || paneSending) return false;
-			if (!attached.replaceImage(id, source, image)) return false;
+			if (!attached.replaceImage(id, source, image, annotation)) return false;
 			// Even an edit with the same byte count is no longer a retry of the old payload.
 			retryKey = null;
 			return true;

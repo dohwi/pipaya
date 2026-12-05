@@ -6,7 +6,7 @@ import type { SettingsFocus } from "../settings-focus";
 import type { SettingsSectionAlias, SettingsTabId } from "../settings-search";
 import type { PaletteSpec } from "../store-model";
 import type { ThinkingLevel } from "../types";
-import type { ImageEncoding } from "../images";
+import type { AnnotationDraft, ImageEncoding } from "../images";
 
 /** What a video player carries from one surface to another (inline <-> viewer) so playback continues seamlessly. */
 export interface VideoPlaybackState {
@@ -24,7 +24,8 @@ export interface ViewerImage {
   name?: string;
   loadFull?: (signal?: AbortSignal) => Promise<string>;
   /** A draft attachment can accept a replacement if its source is still current. */
-  onEdit?: (source: string, image: ImageEncoding) => boolean;
+  annotation?: AnnotationDraft;
+  onEdit?: (source: string, image: ImageEncoding, annotation?: AnnotationDraft) => boolean;
   /** `"video"` slides play in the viewer's own player (default `"image"`). */
   kind?: "image" | "video";
   /** Video: snapshot the inline player's state and pause it. */
