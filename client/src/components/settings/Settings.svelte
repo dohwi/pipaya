@@ -449,6 +449,7 @@
 		min-width: 0;
 		padding: var(--dlg-body-t) var(--dlg-px) var(--dlg-body-b);
 		overflow-y: auto;
+		scrollbar-gutter: stable; /* Short, loading and tall panes must give the tab labels the same width. */
 		overflow-x: clip; /* the incoming pane starts a few px to the side */
 		scroll-padding-block: 12px; /* Tab scrolls the focused control in with its focus ring, not flush with the edge */
 	}
