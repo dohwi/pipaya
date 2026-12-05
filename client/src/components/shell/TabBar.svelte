@@ -20,6 +20,7 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { chooseGroup } from "../../lib/group-picker";
 	import { chooseGroupLayout } from "../../lib/layout-picker";
+	import { chooseWorkdir } from "../../lib/workdir-picker";
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import { drag, dragSource, dropTarget, type Point } from "../../lib/dnd.svelte";
 	import { dragScroll } from "../../lib/drag-scroll";
@@ -195,6 +196,7 @@
 			toggleScheduled: x.kind === "session" && (x.session.scheduled || canScheduleSession(x.session)) && app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
 			handoff: (x) => app.askHandoff(x.id),
 			switchRuntime: x.kind === "session" && switchable(x) ? { to: app.isCliSession(x.id) ? "chat" : "terminal", run: (id) => void app.switchCliRuntime(id) } : undefined,
+			moveWorkdir: (x) => void chooseWorkdir(x),
 		});
 	/** An agent CLI session the server can show either way: the front tab's long press switches chat ↔ terminal. */
 	const switchable = (x: Tab) => x.kind === "session" && isAcpProvider(x.session.provider) && x.session.runtime !== undefined && !x.session.closed;
