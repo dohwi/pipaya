@@ -19,6 +19,20 @@ if (process.argv.includes("--print")) {
 	console.log(JSON.stringify({ result: JSON.stringify(reply), usage: { input_tokens: 8, output_tokens: 4 } }));
 	process.exit(0);
 }
+// `--cli -p --input-format stream-json`: the Claude CLI's SDK mode, as the usage read drives it (`get_usage`).
+if (process.argv.includes("--cli") && process.argv.includes("stream-json")) {
+	const { existsSync } = await import("node:fs");
+	const signedIn = existsSync(`${process.env.CLAUDE_CONFIG_DIR}/.fake-login`);
+	for await (const line of createInterface({ input: process.stdin })) {
+		const m = JSON.parse(line);
+		const reply = (response: object) => console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } }));
+		if (m.request?.subtype === "initialize") reply({ commands: [] });
+		if (m.request?.subtype === "get_usage") reply(signedIn
+			? { subscription_type: "max", rate_limits_available: true, rate_limits: { five_hour: { utilization: 25, resets_at: "2099-01-01T00:00:00Z" }, seven_day: { utilization: 90, resets_at: null } } }
+			: { subscription_type: null, rate_limits_available: false, rate_limits: null });
+	}
+	process.exit(0);
+}
 // `--cli auth login|status`: the Claude adapter's own login, as the real one behaves (a link, then a pasted code).
 // `--cli` without `auth`: the CLI's interactive TUI. Prints its argv and env facts, then echoes stdin (raw bytes, as a PTY
 // gives them) so tests can see pasted text; "exit" on a line ends it. Writes FAKE_TUI_LOG lines for the tests.

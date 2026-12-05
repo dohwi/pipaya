@@ -389,6 +389,28 @@ export class AcpProfiles {
 		}
 	}
 
+	/**
+	 * The CLI command that reports this profile's plan usage (see quota.ts): Claude Code's SDK stream mode (`get_usage`),
+	 * `codex app-server` (`account/rateLimits/read`), `agy usage --json`. The CLI signs the request with its own login.
+	 */
+	quotaCommand(id: string): { agent: AcpAgentKind; cwd: string; cmd: AcpLoginCommand } | { error: "auth" | "error"; message: string } {
+		const p = this.get(id);
+		if (!p) return { error: "error", message: "unknown agent profile" };
+		const dir = this.configDir(p);
+		if (!existsSync(dir)) return { error: "auth", message: "not signed in" };
+		const launch = this.resolve(p.agent, dir);
+		if (!launch) return { error: "error", message: `${AGENT_SPECS[p.agent].name} is not installed yet` };
+		switch (p.agent) {
+			case "claude": return { agent: p.agent, cwd: dir, cmd: { ...launch, args: [...launch.args, "--cli", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] } };
+			case "codex": {
+				const codex = this.tools.codexBinary() ?? findBinary("codex", this.binDirs);
+				if (!codex) return { error: "error", message: "the Codex CLI is not installed yet" };
+				return { agent: p.agent, cwd: dir, cmd: { command: codex, args: ["app-server"], env: agentEnv(AGENT_SPECS.codex, dir) } };
+			}
+			case "agy": return { agent: p.agent, cwd: dir, cmd: { ...launch, args: ["usage", "--json"] } };
+		}
+	}
+
 	/** The CLI's own "am I logged in" check; null when it has none (Antigravity: the marker an in-app login leaves). */
 	private statusCommand(p: AcpProfile): AcpLoginCommand | null {
 		const dir = this.configDir(p);

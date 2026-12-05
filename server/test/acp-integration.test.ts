@@ -296,6 +296,27 @@ describe("set up from the apps", () => {
 	});
 });
 
+describe("plan usage", () => {
+	test("each signed-in account's limits come from its CLI; extensions read them without errors or forcing a run", async () => {
+		// claude1 signed in above (the fake login); codex1 never did; off1 is switched off
+		const res = await api("GET", "/acp/usage");
+		expect(res.status).toBe(200);
+		const claude = res.json.quotas.find((q: any) => q.profileId === "claude1");
+		expect(claude).toMatchObject({ agent: "claude", label: "Claude 1", status: "ok", plan: "max" });
+		expect(claude.windows.map((w: any) => [w.id, w.usedPercent, w.windowMinutes])).toEqual([["five_hour", 25, 300], ["seven_day", 90, 10_080]]);
+		expect(claude.windows[0].resetsAt).toBe(Date.parse("2099-01-01T00:00:00Z"));
+		expect(res.json.quotas.map((q: any) => q.profileId)).not.toContain("off1");
+		expect(res.json.quotas.map((q: any) => q.profileId)).not.toContain("codex1");
+		// cached: a second read answers the same reading
+		expect((await api("GET", "/acp/usage?id=claude1")).json.quotas[0].checkedAt).toBe(claude.checkedAt);
+		const ext = await api("GET", "/acp/usage?refresh=1", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" });
+		expect(ext.status).toBe(200);
+		expect(ext.json.quotas.find((q: any) => q.profileId === "claude1").checkedAt).toBe(claude.checkedAt);
+		expect((await api("GET", "/acp/usage?id=nope")).status).toBe(404);
+		expect((await api("GET", "/acp/usage?refresh=yes")).status).toBe(400);
+	});
+});
+
 describe("agent CLI sessions", () => {
 	test("publishes ephemeral ACP state, changes mode and sends a known slash command verbatim", async () => {
 		const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" });

@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
 import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
 import { AcpSessionMode, type AcpSessionSettings } from "../acp/session-mode.ts";
 import { badRequest, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
@@ -16,7 +17,7 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, settings: AcpSessionSettings, onModeChange: (previous: AcpSessionMode) => void, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, settings: AcpSessionSettings, onModeChange: (previous: AcpSessionMode) => void, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	const result = Type.Object({ ...AcpProfilesResult.properties, sessionMode: AcpSessionMode });
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
@@ -57,7 +58,10 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			const after = new Map(profiles.set(req.body.profiles).map((p) => [p.id, p]));
 			for (const old of before) {
 				const p = after.get(old.id);
-				if (!p || p.agent !== old.agent || profiles.configDir(p) !== profiles.configDir(old)) logins.invalidate(old.id);
+				if (!p || p.agent !== old.agent || profiles.configDir(p) !== profiles.configDir(old)) {
+					logins.invalidate(old.id);
+					quotas?.forget(old.id);
+				}
 			}
 			installMissing();
 			changed();
@@ -81,6 +85,35 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			if (!p) throw notFound("agent profile");
 			if (!profiles.refreshModels(p.id, changed)) throw badRequest("the profile is off or its CLI is not installed");
 			return view();
+		},
+	});
+	/**
+	 * How much of each signed-in account's plan limit is left, asked from its CLI (cached for a couple of minutes, see
+	 * quota.ts). `refresh=1` reads again now; `id` limits the answer to one profile. Profiles that are off or signed out
+	 * are left out.
+	 */
+	if (quotas) app.get("/acp/usage", {
+		schema: {
+			querystring: Type.Object({ id: Type.Optional(Type.String({ maxLength: 40 })), refresh: Type.Optional(Type.Union([Type.Literal("1"), Type.Literal("0")])) }),
+			response: { 200: Type.Object({ quotas: Type.Array(AcpQuotaView) }), ...errors(400, 401, 404) },
+		},
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			const { id, refresh } = req.query;
+			if (id && !profiles.get(id)) throw notFound("agent profile");
+			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
+			const wanted = profiles.list().filter((p) => (id ? p.id === id : true) && p.enabled && profiles.view(p, undefined, false).setup.loggedIn !== false);
+			// an extension reads what the cache holds (or a stale reading once its time is up), never forces a CLI run
+			const force = refresh === "1" && !extensionCallerOf.has(req.raw);
+			const showAccount = !extensionCallerOf.has(req.raw) && !deviceOf.has(req.raw);
+			const list = await Promise.all(wanted.map(async (p) => {
+				const q = await quotas.read(p.id, force);
+				const v = profiles.view(p, undefined, showAccount);
+				// a CLI's error text can name the account: only the owner's apps see it
+				const { error, ...rest } = q;
+				return { ...rest, ...(showAccount && error ? { error } : {}), agent: p.agent, label: v.label };
+			}));
+			return { quotas: list };
 		},
 	});
 	app.post("/acp/profiles/:id/check", {
