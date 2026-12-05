@@ -109,6 +109,8 @@ export interface RowActions {
 	arrangeGroup?(id: string): void;
 	/** Formatted shortcut hint for auto-arrange (e.g. "Ctrl+B+Space"). */
 	arrangeShortcut?: string;
+	/** The id of the split tab a pane belongs to, so a `member`'s menu can auto-arrange its whole tab. */
+	groupIdOf?(id: string): string | undefined;
 	/** Take a pane out of its split tab (only offered for a `member`) */
 	leaveGroup?(id: string): void;
 	/** Pin or unpin a tab (a conversation, terminal or whole split tab; the panes of a split tab follow it); `isPinned` says which the entry offers */
@@ -138,10 +140,10 @@ export const targetId = (target: RowTarget) => (target.kind === "group" ? target
  * terminal can be grouped, renamed and closed, and a pane of a split tab (`member`) taken out of it.
  */
 export function rowMenuEntries(target: RowTarget, act: RowActions, member = false): MenuEntry[] {
+	const arrangeBase = t("창 개수에 맞는 레이아웃을 골라 정렬합니다");
+	const arrangeTitle = act.arrangeShortcut ? `${arrangeBase} · ${act.arrangeShortcut}` : arrangeBase;
 	if (target.kind === "group") {
 		const g = target.g;
-		const arrangeBase = t("창 개수에 맞는 레이아웃을 골라 정렬합니다");
-		const arrangeTitle = act.arrangeShortcut ? `${arrangeBase} · ${act.arrangeShortcut}` : arrangeBase;
 		return [
 			...pinEntry(g.id, act),
 			{ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => act.renameGroup(g) },
@@ -155,6 +157,9 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 			? { icon: "x", label: t("터미널 닫기"), title: t("셸을 종료합니다"), run: () => act.closeTerminal(x.id) }
 			: { icon: "x", label: t("닫기"), title: t("닫기 (/resume 으로 다시 열기)"), run: () => act.closeSession(x.id) };
 	const leave = act.leaveGroup;
+	// a pane arranges the split tab it sits in, the same picker as the tab's own menu
+	const arrange = act.arrangeGroup;
+	const gid = member ? act.groupIdOf?.(x.id) : undefined;
 	const scheduled = target.kind === "session" && Boolean(target.x.scheduled);
 	const toggleSched: MenuEntry[] =
 		target.kind === "session" && !member && act.toggleScheduled
@@ -169,10 +174,12 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
-		...(!scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
+		// a pane is already grouped: it changes groups by dragging, or by leaving first
+		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
 		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
+		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
 	];

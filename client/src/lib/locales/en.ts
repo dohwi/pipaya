@@ -2473,6 +2473,7 @@ export const en: Record<string, string> = {
 	"분할 창 자동 정렬": "Auto-arrange split panes",
 	"현재 그룹의 창 개수에 맞는 레이아웃을 선택해 정렬합니다": "Choose a layout for the current group's pane count to arrange panes",
 	"자동 정렬": "Auto-arrange",
+	"그룹 자동 정렬": "Auto-arrange group",
 	"창 개수에 맞는 레이아웃을 골라 정렬합니다": "Choose a layout suited to the pane count to arrange panes",
 	"파일 뷰어": "File viewer",
 	"파일 뷰어 너비 조절": "Resize file viewer",
