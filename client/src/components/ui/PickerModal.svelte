@@ -24,6 +24,7 @@
 		query = $bindable(""),
 		placeholder,
 		width = "m",
+		maxHeight,
 		layer = 4,
 		minList = "120px",
 		list,
@@ -37,6 +38,8 @@
 		query?: string;
 		placeholder?: string;
 		width?: string;
+		/** the dialog's height cap (Modal's default otherwise) */
+		maxHeight?: string;
 		layer?: 1 | 2 | 3 | 4;
 		/** the list never shrinks below this, so a filter with few hits does not collapse the dialog */
 		minList?: string;
@@ -81,7 +84,7 @@
 	}
 </script>
 
-<Modal {closeShortcut} {onclose} {title} compact {width} {layer} elevated portal>
+<Modal {closeShortcut} {onclose} {title} compact {width} {maxHeight} {layer} elevated portal>
 	<div class="pk-body">
 		<div class="pk-search-wrap">
 			<Icon name="search" />
