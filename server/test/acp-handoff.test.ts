@@ -250,6 +250,13 @@ describe("continue in another agent", () => {
 		await api("POST", `/sessions/${src}/messages`, { text: "hang" });
 		await untilRunning(src);
 		expect((await api("POST", `/sessions/${src}/handoff`, { provider: "acp-codex", model: "codex1" })).status).toBe(409);
+		const fast = await api("POST", `/sessions/${src}/handoff`, { provider: "acp-codex", model: "codex1", snapshot: true });
+		expect(fast.status).toBe(201);
+		expect((await api("GET", `/sessions/${src}/status`)).json.running).toBe(true);
+		expect((await api("POST", `/sessions/${fast.json.id}/messages`, {text: "new target only"})).status).toBe(202);
+		await untilIdle(fast.json.id);
+		expect(textOf((await transcript(fast.json.id))[0])).toContain("new target only");
+		expect((await transcript(src)).some(m => textOf(m).includes("new target only"))).toBe(false);
 		await api("POST", `/sessions/${src}/abort`);
 		await untilIdle(src);
 	});

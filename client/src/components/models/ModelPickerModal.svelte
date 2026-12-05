@@ -27,7 +27,7 @@
 	 * `allowUnset` adds a first row that reports `null` ("use the default"), with `unsetLabel` as its text.
 	 */
 	let {
-		concreteOnly = false, nextTurn = false,
+		concreteOnly = false, nextTurn = false, nextConnection = false,
 		models,
 		providers = [],
 		value,
@@ -42,12 +42,11 @@
 		onfav,
 		onmove,
 		onmanage,
-		onhandoff,
 		conn = null,
 		closeShortcut,
 		onclose,
 	}: {
-		concreteOnly?: boolean; nextTurn?: boolean;
+		concreteOnly?: boolean; nextTurn?: boolean; nextConnection?: boolean;
 		models: ModelInfo[];
 		providers?: ProviderInfo[];
 		value: { provider: string; model: string } | null;
@@ -64,7 +63,6 @@
 		/** Move a starred model up (`-1`) or down (`1`) past the next shown favorite (`visibleKeys`); omit to hide the arrows */
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
 		onmanage?: () => void;
-		onhandoff?: () => void;
 		conn?: { baseUrl: string; token: string } | null;
 		closeShortcut?: ActionId;
 		onclose: () => void;
@@ -233,6 +231,7 @@
 
 	{#snippet after()}
 		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
+		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
 		{#if reasoning}
 		<div class="sec" in:collapseIn out:collapseOut>
@@ -246,8 +245,7 @@
 	{/snippet}
 
 	{#snippet footerStart()}
-		{#if onhandoff}<button type="button" class="manage" onclick={() => { onclose(); onhandoff(); }}><Icon name="fork" /> {t("다른 연결로 이어가기")}</button>
-		{:else if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
+		{#if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
 	{/snippet}
 </PickerModal>
 

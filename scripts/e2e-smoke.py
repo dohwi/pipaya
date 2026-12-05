@@ -700,7 +700,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             entry = pane.get_by_role("textbox", name="에이전트에게 메시지 보내기 · / 명령")
-            trigger = pane.locator('button[title="이 계정의 모델 선택"]')
+            trigger = pane.locator('button[title="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
             trigger.click()
             expect(page.get_by_role("dialog").last.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
@@ -712,7 +712,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(pane.locator('[data-part="message.assistant"]')).to_be_visible()
             expect(pane.locator("[data-terminal]")).to_have_count(0)
             expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
-            trigger = pane.locator('button[title="이 계정의 모델 선택"]')
+            trigger = pane.locator('button[title="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
             trigger.click()
             picker = page.get_by_role("dialog").last
@@ -745,6 +745,47 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="터미널로 보기")).to_have_count(0)
             page.keyboard.press("Escape")
+
+            # Picking another endpoint must neither navigate nor transfer the draft/context before Send.
+            original = api.call("GET", f"/sessions/{cli}/messages")["messages"]
+            entry.click()
+            entry.fill("use the selected endpoint")
+            trigger.click()
+            picker = page.get_by_role("dialog").last
+            echo = picker.locator("button.pk-opt").filter(has=page.get_by_text("Echo", exact=True))
+            expect(big).to_be_visible()
+            expect(echo).to_be_visible()
+            picker.screenshot(path=str(out / "all-chat-models.png"))
+            echo.click()
+            expect(echo).to_have_attribute("aria-pressed", "true")
+            picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(entry).to_have_text("use the selected endpoint")
+            assert api.call("GET", f"/sessions/{cli}")["model"] == "demo/big"
+            page.reload()
+            expect(trigger).to_contain_text("Echo")
+            expect(entry).to_have_text("use the selected endpoint")
+            endpoint = "**/sessions/*/messages"
+            def deny_send(route):
+                if route.request.method == "POST":
+                    route.fulfill(status=409, json={"error": "synthetic refused send"})
+                else:
+                    route.continue_()
+            page.route(endpoint, deny_send)
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/messages") and r.status == 409):
+                pane.get_by_role("button", name="보내기", exact=True).click()
+            page.unroute(endpoint, deny_send)
+            expect(entry).to_have_text("use the selected endpoint")
+            failed_child = next(s for s in api.call("GET", "/sessions?limit=200")["sessions"] if s.get("parentId") == cli)
+            if expected_resource_error in errors:
+                errors.remove(expected_resource_error)
+            pane.get_by_role("button", name="보내기", exact=True).click()
+            sent = page.locator('[data-part="message.assistant"]').filter(has_text="use the selected endpoint")
+            expect(sent.first).to_be_visible()
+            assert len(api.call("GET", f"/sessions/{cli}/messages")["messages"]) == len(original)
+            child = next(s for s in api.call("GET", "/sessions?limit=200")["sessions"] if s.get("parentId") == cli)
+            assert child["id"] == failed_child["id"]
+            assert child["provider"] == "echo" and child["model"] == "echo-model"
+            assert len([m for m in api.call("GET", f"/sessions/{child['id']}/messages")["messages"] if m.get("role") == "user"]) == 1
 
             assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests), "ACP chat must not attach to a PTY"
             # A separately created ordinary shell still owns its terminal socket and xterm view.

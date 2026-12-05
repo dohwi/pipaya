@@ -1,4 +1,4 @@
-import type { ModelInfo, Session, ThinkingLevel } from "./types";
+import type { ModelInfo, ServiceTier, Session, ThinkingLevel } from "./types";
 
 /**
  * Which agent keeps a conversation's memory. The server names it on every model (`ModelInfo.agentFamily`): "pi" for
@@ -44,7 +44,7 @@ export const isAgentLocked = (e: unknown): boolean =>
 export const isEmptyHandoffSource = (e: unknown): boolean =>
 	!!e && typeof e === "object" && (e as { code?: unknown }).code === "empty_source";
 
-type Target = { provider: string; model: string; thinkingLevel?: ThinkingLevel; requestId?: string };
+type Target = { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean; requestId?: string };
 
 /**
  * "Continue in another agent", as one decision: a conversation with messages gets a new session (`handedOff`); one
@@ -59,7 +59,7 @@ export async function handoffOrSwitch<S>(
 		return { kind: "handedOff", session: await api.handoffSession(id, target) };
 	} catch (e) {
 		if (!isEmptyHandoffSource(e)) throw e;
-		const { requestId: _drop, ...model } = target;
+		const { requestId: _drop, snapshot: _snapshot, ...model } = target;
 		return { kind: "switched", session: await api.patchSession(id, model) };
 	}
 }

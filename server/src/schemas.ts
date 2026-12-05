@@ -278,6 +278,8 @@ export const ForkBody = Type.Object({
 });
 
 export const HandoffBody = Type.Object({
+	snapshot: Type.Optional(Type.Boolean({ description: "Use already recorded context immediately, including while the source is working" })),
+	serviceTier: OptionalTier,
 	provider: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
 	model: Type.String({ minLength: 1, maxLength: 400, description: "Model of another agent family (an API model, or an agent CLI profile)" }),
 	thinkingLevel: Type.Optional(Thinking),
