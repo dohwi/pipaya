@@ -85,7 +85,7 @@ async function cycleModel() {
   if (!m) return;
   // A model and its starting strength travel together (like the model picker): the target's own default, else "medium".
   const lvl = m.reasoning ? (m.defaultThinkingLevel ?? "medium") : undefined;
-  await app.configure({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) });
+  await app.chooseChatModel({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) });
 }
 
 async function cycleThinking() {
@@ -95,7 +95,7 @@ async function cycleThinking() {
   // Only the strengths this model accepts.
   const own = model.thinkingLevels.length ? LEVELS.filter((x) => model.thinkingLevels.includes(x)) : LEVELS;
   const l = next(own, (x) => x === app.effective.thinkingLevel);
-  if (l) await app.configure({ thinkingLevel: l });
+  if (l) await app.chooseChatModel({ thinkingLevel: l });
 }
 
 /** Every server as the sidebar lists it, for stepping across them. */

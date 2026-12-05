@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chatModelOptions, composerModelScope } from "../src/lib/chat-model-options";
+import { chatModelOptions } from "../src/lib/chat-model-options";
 import type { ModelInfo } from "../src/lib/types";
 
 const m = (provider: string, id: string, name: string, extra: Partial<ModelInfo> = {}) => ({ provider, id, name, configured: true, ...extra }) as ModelInfo;
@@ -18,21 +18,6 @@ test("two accounts offering the same named model remain distinct", () => {
 	expect(rows.map(r=>r.group)).toEqual(["Antigravity · work (a)","Antigravity · work (b)"]);
 });
 
-test("an existing CLI chat sees only its account, even for starred models, nested ids and overlapping names", () => {
-	const catalog = [cli("a", "Work"), cli("a/vendor/x", "Work · X"), cli("aa/vendor/x", "Work · X"), m("acp-codex", "b/x", "X"), m("api", "vendor/x", "X")];
-	for (const model of ["a", "a/vendor/x", "a/no-longer-listed"]) {
-		const scoped = composerModelScope(catalog, {provider:"acp-agy", model});
-		expect(scoped.scoped && scoped.canHandoff).toBe(true);
-		expect(list(scoped.models).map(o=>o.model.id)).toEqual(["a/vendor/x"]);
-	}
-	expect(list(composerModelScope(catalog, null).models)).toHaveLength(4);
-	expect(list(composerModelScope(catalog, {provider:"api", model:"vendor/x"}).models)).toHaveLength(4);
-});
-test("a removed CLI account never falls back to other accounts in the switch list", () => {
-	const disabled = {...cli("b/x","Other"),available:false};
-	const scope = composerModelScope([disabled,m("api","im","Image",{imageGeneration:true})],{provider:"acp-agy",model:"a/x"});
-	expect(scope.models).toEqual([]); expect(scope.canHandoff).toBe(false);
-});
 test("an account-named model is grouped as '<CLI> - <account>'", () => {
 	const rows = list([cli("agy-1", "me@x.test"), {...cli("agy-1/h", "Hydrogen"), account: "Antigravity - me@x.test"} as ModelInfo]);
 	expect(rows.map(r => [r.name, r.group])).toEqual([["Hydrogen", "Antigravity - me@x.test"]]);

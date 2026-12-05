@@ -1042,7 +1042,38 @@ class AppStore {
     return this.effectiveOf(this.activeId);
   }
 
+  // A model chosen for another connection is a draft choice, not a mutation of the CLI that owns the current chat.
+  private nextConnections = $state(read<Record<string, { choice: Draft; requestId: string; destination?: string }>>(K.nextConnections, {}) ?? {});
+  private forgetNext(key: string) {
+    if (!Object.hasOwn(this.nextConnections, key)) return;
+    delete this.nextConnections[key];
+    write(K.nextConnections, this.nextConnections);
+  }
+  nextConnection(id: string | null) {
+    return id ? this.nextConnections[this.sendKey(this.serverId, id)] : undefined;
+  }
+
+  async chooseChatModel(patch: Partial<Draft>, id = this.activeId): Promise<boolean> {
+    const source = this.session(id);
+    if (!id || !source || !this.link) return this.configure(patch, id);
+    if (this.isSending(id)) return false;
+    const previous = this.effectiveOf(id);
+    const choice = { ...previous, ...patch };
+    if (choice.provider !== previous.provider || choice.model !== previous.model) choice.serviceTier = patch.serviceTier;
+    const key = this.sendKey(this.serverId, id);
+    if (!sameAgentFamily(source, choice, this.models)) {
+      this.nextConnections[key] = { choice, requestId: uid() };
+      write(K.nextConnections, this.nextConnections);
+      return true;
+    }
+    const ok = await this.configure(patch, id);
+    if (ok) this.forgetNext(key);
+    return ok;
+  }
+
   effectiveOf(id: string | null): Draft {
+    const pending = this.nextConnection(id);
+    if (pending) return pending.choice;
     const s = this.session(id);
     return s
       ? {
@@ -1333,6 +1364,7 @@ class AppStore {
   removeServer(id: string) {
     const removed = this.servers.find((s) => s.id === id);
     if (!removed || removed.local) return;
+    for (const key of Object.keys(this.nextConnections)) if (key.startsWith(`${id}\0`)) this.forgetNext(key);
     this.sessionClosing.cancelServer(id);
     this.closedHistory.forgetServer(id);
     // Discard any idle extension editor before syncLinks() so it does not flush settings-sync back into localStorage.
@@ -2308,6 +2340,7 @@ class AppStore {
   cleanupClosedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
     this.feedback.dismissSessionNotices(id, serverId);
+    this.forgetNext(this.sendKey(serverId, id));
     this.sessionClosing.cancelTarget(serverId, id);
     const changed = this.sidebar.unpinTab(serverId, id, remote);
     forgetGraphPin(serverId, id);
@@ -2317,6 +2350,7 @@ class AppStore {
   /** Drop every persisted and in-memory trace of a permanently deleted session. */
   cleanupDeletedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
+    this.forgetNext(this.sendKey(serverId, id));
     this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
     this.closedHistory.remove(serverId, id);
@@ -3011,8 +3045,30 @@ class AppStore {
       images.reduce((n, img) => n + img.data.length, 0) +
       files.reduce((n, f) => n + f.data.length, 0);
     const tx = this.beginSend(link.id, to, hasAttachments, estimatedTotal);
+    const sourceId = to;
+    const pending = this.nextConnection(to);
+    let destination: string | undefined;
     let seeded = false;
     try {
+      if (sourceId && pending) {
+        const { session, kind } = pending.destination
+          ? { session: await api.getSession(pending.destination), kind: "handedOff" }
+          : await handoffOrSwitch(api, sourceId, { ...pending.choice, requestId: pending.requestId, snapshot: true });
+        if (tx.abort.signal.aborted || this.link !== link || this.nextConnection(sourceId) !== pending) return false;
+        if (session.provider !== pending.choice.provider || session.model !== pending.choice.model) throw new Error(t("변경하지 못했습니다"));
+        const i = this.sessions.findIndex(s => s.id === session.id);
+        if (i >= 0) this.sessions[i] = session; else this.sessions.unshift(session);
+        to = session.id;
+        if (kind === "handedOff") {
+          destination = to;
+          pending.destination = to; // retry the same conversation after a failed upload, even across a reload
+          write(K.nextConnections, this.nextConnections);
+          const cached = this.chatOf(to);
+          await this.ensureChat(to, !!cached && !cached.ready);
+          if (tx.abort.signal.aborted || this.link !== link) return false;
+          if (!this.chatOf(to)?.ready) throw new Error(this.chatOf(to)?.loadError || t("불러오지 못했습니다"));
+        }
+      }
       if (!to) {
         const d = this.draft;
         if (!d.model) {
@@ -3098,11 +3154,15 @@ class AppStore {
         if (mode === "prompt") chat.dropOptimisticUser();
         throw e;
       }
+      if (sourceId && pending) {
+        this.forgetNext(this.sendKey(link.id, sourceId));
+        if (destination && this.link === link && this.focusedSessionId === sourceId) await this.openSession(destination);
+      }
       return true;
     } catch (e) {
       if (tx.abort.signal.aborted && (e as Error)?.name === "AbortError") return false;
       this.probeIfNetwork(link, e);
-      this.fail(e, t("보내지 못했습니다"), to);
+      this.fail(e, t("보내지 못했습니다"), sourceId ?? to);
       return false;
     } finally {
       tx.dispose();
@@ -3142,6 +3202,7 @@ class AppStore {
     onRecalled?: () => void,
     verbatim = false,
   ): Promise<boolean> {
+    if (this.nextConnection(to)) return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
     const chat = this.chatOf(to);
     const link = this.link;
     const api = link?.api;

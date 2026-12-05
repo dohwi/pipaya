@@ -29,7 +29,7 @@
 		unsetLabel,
 		disabled = false,
 		placeholder,
-		shownName, nextTurn = false,
+		shownName, nextTurn = false, nextConnection = false,
 		label,
 		variant = "field",
 		open = $bindable(false),
@@ -37,7 +37,6 @@
 		onfav,
 		onmove,
 		onmanage,
-		onhandoff,
 		conn = null,
 		invalid = false,
 	}: {
@@ -52,7 +51,7 @@
 		unsetLabel?: string;
 		disabled?: boolean;
 		placeholder?: string;
-		shownName?: string; nextTurn?: boolean;
+		shownName?: string; nextTurn?: boolean; nextConnection?: boolean;
 		/** the dialog's title, and the button's accessible name in a form */
 		label: string;
 		variant?: "field" | "inline";
@@ -61,7 +60,6 @@
 		onfav?: (provider: string, id: string) => void;
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
 		onmanage?: () => void;
-		onhandoff?: () => void;
 		/** The server whose models these are (uploaded icon images live there); the open server when left out. */
 		conn?: { baseUrl: string; token: string } | null;
 		/** The saved model can no longer be used (removed, or its connection lost its key): show a warning mark. */
@@ -93,7 +91,7 @@
 
 {#if open}
 	<ModelPickerModal
-		{nextTurn}
+		{nextTurn} {nextConnection}
 		concreteOnly={variant === "inline"}
 		closeShortcut={variant === "inline" ? "modelPicker" : undefined}
 		{models}
@@ -110,7 +108,6 @@
 		{onfav}
 		{onmove}
 		{onmanage}
-		{onhandoff}
 		{conn}
 		onclose={() => (open = false)}
 	/>

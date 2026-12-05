@@ -1235,7 +1235,7 @@ export class SessionManager {
 	 * session in the same place, whose first message carries a summary of this one (or, without a system model, the end
 	 * of its transcript). The source stays as it is.
 	 */
-	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; requestId?: string }): Promise<SessionRecord> {
+	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean; requestId?: string }): Promise<SessionRecord> {
 		// The same request (a double click, a retry after a lost reply) gets the session the first one made.
 		const key = target.requestId ? `${id}\0${target.requestId}` : undefined;
 		const known = key ? this.handoffRequests.get(key) : undefined;
@@ -1252,11 +1252,11 @@ export class SessionManager {
 		}
 	}
 
-	private async handoffInner(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel }): Promise<string> {
+	private async handoffInner(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean }): Promise<string> {
 		const src = this.get(id);
 		const assertIdle = () => {
 			if (this.rewinding.has(id)) throw conflict("cannot hand off while the session is rewinding");
-			if (this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
+			if (!target.snapshot && this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
 		};
 		assertIdle();
 		const { provider, model } = await this.resolveModel(target.provider, target.model);
@@ -1265,14 +1265,14 @@ export class SessionManager {
 		// code empty_source: nothing to carry over, so a client switches the model of this session instead
 		if (this.store.nextSeq(id) === 0) throw new HttpError(400, "empty_source", "the session has no messages yet; switch its model instead");
 		const revision = this.historyRevision(id);
-		const note = await this.handoffNoteFor(src);
+		const note = await this.handoffNoteFor(src, target.snapshot);
 		// The summary took a while: the source must still be there, idle, and say what was summarized.
 		const now = this.store.get(id);
 		if (!now) throw notFound("session");
 		assertIdle();
-		if (this.historyRevision(id) !== revision) throw conflict("the conversation changed while it was summarized; hand it off again", { reason: "changed" });
+		if (!target.snapshot && this.historyRevision(id) !== revision) throw conflict("the conversation changed while it was summarized; hand it off again", { reason: "changed" });
 		const copy = await this.create(
-			{ title: now.title, cwd: now.cwd, provider, model, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}) },
+			{ title: now.title, cwd: now.cwd, provider, model, serviceTier: target.serviceTier, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}) },
 			now.id,
 		);
 		// a terminal session gets the note in its inbox: the person pastes it as the first input (nothing types on its own)
@@ -1300,11 +1300,11 @@ export class SessionManager {
 		return `${this.store.nextSeq(id)}:${last?.seq ?? -1}:${last?.createdAt ?? 0}:${this.store.latestCompaction(id)?.uptoSeq ?? -1}`;
 	}
 
-	private async handoffNoteFor(src: SessionRecord): Promise<string> {
+	private async handoffNoteFor(src: SessionRecord, snapshot = false): Promise<string> {
 		const compaction = this.store.latestCompaction(src.id);
 		const after = compaction?.uptoSeq ?? -1;
 		const summary = compaction?.summary ?? null;
-		const system = this.systemModel?.resolve() ? this.systemModel : undefined;
+		const system = !snapshot && this.systemModel?.resolve() ? this.systemModel : undefined;
 		const budget = system ? 4 * HANDOFF_MAX_CHARS : HANDOFF_MAX_CHARS;
 		// Read from the end a page at a time: a long conversation (tool output, pictures) is never loaded whole.
 		const messages = recentMessages((before) => this.store.messages(src.id, { tail: 50, before, after }), budget);

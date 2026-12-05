@@ -1,5 +1,5 @@
-import { composerModelScope } from "./chat-model-options";
-import { isAcpChat, isAcpProvider } from "./agent-family";
+import { chatModelOptions } from "./chat-model-options";
+import { isAcpChat } from "./agent-family";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
 import { btw } from "./btw.svelte";
@@ -100,7 +100,7 @@ export async function findChat() {
 }
 
 /** Session targeted by slash commands: the chat peek modal when open, otherwise `activeId`. */
-const commandModels = (id: string | null) => composerModelScope(app.models, id ? app.session(id) : null).models.filter(m => m.configured && m.available !== false && (!isAcpProvider(m.provider) || m.id.includes("/")));
+const commandModels = () => chatModelOptions(app.models, id => id).map(o => o.model);
 const focusedId = (): string | null => app.focusedSessionId ?? app.activeId;
 
 /** Parent/child forks as an indented tree, across active and closed sessions. */
@@ -200,7 +200,7 @@ const DEFINITIONS: SlashCommand[] = [
 		args: "[model]",
 		desc: msg("모델 선택"),
 		argumentOptions: () => {
-			const usable = commandModels(focusedId());
+			const usable = commandModels();
 			const cur = app.effectiveModelOf(focusedId());
 			return usable.map((m) => ({
 				value: usable.some((o) => o !== m && o.id === m.id) ? `${m.provider}/${m.id}` : m.id,
@@ -213,14 +213,14 @@ const DEFINITIONS: SlashCommand[] = [
 			const id = focusedId();
 			const q = a.trim().toLowerCase();
 			if (!q) return void app.modelPickerTick++;
-			const usable = commandModels(id);
+			const usable = commandModels();
 			const hit =
 				usable.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
 				usable.filter((m) => m.id.toLowerCase() === q || m.name.toLowerCase() === q)[0];
 			if (!hit) return void app.toast(t("모델을 찾을 수 없습니다: {name}", { name: a.trim() }), "error", id);
 			// A model and its starting strength travel together (like the model picker): the target's own default, else "medium".
 			const lvl = hit.reasoning ? (hit.defaultThinkingLevel ?? "medium") : undefined;
-			if (await app.configure({ provider: hit.provider, model: hit.id, ...(lvl ? { thinkingLevel: lvl } : {}) }, id))
+			if (await app.chooseChatModel({ provider: hit.provider, model: hit.id, ...(lvl ? { thinkingLevel: lvl } : {}) }, id))
 				app.toast(t("모델을 {name}(으)로 바꿨습니다", { name: hit.name }), "ok", id);
 		},
 	},
