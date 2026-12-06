@@ -746,7 +746,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(real_limits).to_contain_text("10%", timeout=20000)
             real_limits.tap()
             expect(mobile_settings.locator(".card-limits .expanded")).to_contain_text("75%")
-            right_edges = mobile_settings.locator(".card-limits").evaluate("el => [...el.querySelectorAll('.percent, .expanded > div > :last-child')].map(n => n.getBoundingClientRect().right)")
+            right_edges = mobile_settings.locator(".card-limits").evaluate("el => [...el.querySelectorAll('summary .windows, .expanded > div > :last-child')].map(n => n.getBoundingClientRect().right)")
             assert len(right_edges) == 3 and max(right_edges) - min(right_edges) <= 1
             mobile_settings.screenshot(path=str(out / "phone-settings-limits.png"))
             mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
@@ -775,10 +775,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 if not picker.is_visible():
                     page.locator('button[title="모델 선택"]').last.click()
                 expect(toggle).to_be_checked()
-                # Only the tightest remaining percentage is visible, regardless of viewport or number of pools.
-                expect(quota.locator(".percent")).to_have_text("0%")
-                expect(quota.locator(".percent")).to_have_attribute("title", "주간 · 0%")
-                name_box, number_box = quota.evaluate("""el => ['.name', '.percent'].map(s => el.querySelector(s).getBoundingClientRect().toJSON())""")
+                # Every window side by side in the header, on one line at every viewport.
+                expect(quota.locator(".windows")).to_have_text("5시간 73%·주간 0%")
+                expect(quota.locator(".window").last).to_have_attribute("title", "주간 · 0%")
+                name_box, number_box = quota.evaluate("""el => ['.name', '.windows'].map(s => el.querySelector(s).getBoundingClientRect().toJSON())""")
                 assert name_box["x"] + name_box["width"] <= number_box["x"] + 1, (w, name_box, number_box)
                 assert abs((name_box["y"]+name_box["height"]/2) - (number_box["y"]+number_box["height"]/2)) <= 1, (w, name_box, number_box)
                 for theme in ("light", "dark"):

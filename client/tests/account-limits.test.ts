@@ -37,3 +37,22 @@ test("reset label counts down close times, names far ones, and is null once past
 	expect(resetLabel(now + 3 * 86_400_000, now, "en-US")).toMatch(/^[A-Z][a-z]{2} \d{1,2}:\d{2}\s?[AP]M$/);
 	expect(resetLabel(now + 10 * 86_400_000, now, "en-US")).toBe("Dec 16");
 });
+import { windowSummary } from "../src/lib/account-limits";
+
+test("header summary keeps one entry per window, the tightest pool's, in first-seen order", () => {
+	const limits = remainingLimits({ ...row, windows: [
+		{ group: "Claude", label: "5-hour", usedPercent: 20, windowMinutes: 300 },
+		{ group: "Claude", label: "Weekly", usedPercent: 50, windowMinutes: 10080 },
+		{ group: "Gemini", label: "5-hour", usedPercent: 90, windowMinutes: 300 },
+		{ group: "Gemini", label: "Weekly", usedPercent: 0, windowMinutes: 10080 },
+	] });
+	expect(windowSummary(limits).map(w => [w.window, w.percent, w.group])).toEqual([["5 h", "10%", "Gemini"], ["Weekly", "50%", "Claude"]]);
+	const models = remainingLimits({ ...row, windows: [
+		{ label: "Weekly", usedPercent: 40, windowMinutes: 10080 },
+		{ label: "Weekly · Opus", usedPercent: 80, windowMinutes: 10080 },
+	] });
+	expect(windowSummary(models).map(w => [w.window, w.label, w.percent])).toEqual([["Weekly", "Weekly · Opus", "20%"]]);
+	expect(windowSummary([])).toEqual([]);
+	const one = remainingLimits({ ...row, windows: [{ label: "Weekly", usedPercent: 100, windowMinutes: 10080 }] });
+	expect(windowSummary(one).map(w => w.percent)).toEqual(["0%"]);
+});
