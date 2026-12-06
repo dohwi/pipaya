@@ -211,7 +211,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(composer()).to_be_visible()
 
         def composer():
-            return page.get_by_role("textbox", name="에이전트에게 메시지 보내기 · / 명령")
+            return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
 
         def b_send():
             composer().fill("hello smoke")

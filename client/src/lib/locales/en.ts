@@ -224,7 +224,7 @@ export const en: Record<string, string> = {
 	"대기 중인 메시지가 없습니다": "No waiting messages",
 	"작업 중 · Enter 끼워 넣기 / {key} 대기열 · / 명령": "Working · Enter to steer / {key} to queue · / for commands",
 	"작업 중 · Enter 끼워 넣기 · / 명령": "Working · Enter to steer · / for commands",
-	"에이전트에게 메시지 보내기 · / 명령": "Message the agent · / for commands",
+	"메시지 보내기 · / 명령 · @ 파일": "Message the agent · / commands · @ files",
 	"압축 중": "Compacting",
 	"압축 취소": "Cancel compaction",
 	"컨텍스트 압축 취소": "Cancel context compaction",
