@@ -15,7 +15,11 @@
 			{#snippet action()}<button type="button" class="tap" onclick={() => app.openSettings("agent")}>{t("모델 연결")}</button>{/snippet}
 		</Notice>
 	{/if}
-	<p class="hint">{t("/ 로 명령, @ 로 파일을 불러옵니다")}</p>
+	<!-- no ↑ here: the input's history walks this conversation's own prompts, and an empty one has none -->
+	<p class="keys">
+		<span><kbd>/</kbd>{t("명령")}</span>
+		<span><kbd>@</kbd>{t("파일")}</span>
+	</p>
 </div>
 
 <style>
@@ -26,24 +30,38 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 12px;
-		margin-top: 16px;
+		margin-top: 12px;
 		pointer-events: auto;
+		animation: rise var(--motion-slow) var(--ease) 120ms both;
+	}
+	@keyframes rise {
+		from {
+			opacity: 0;
+			transform: translateY(8px);
+		}
 	}
 	.start :global(.notice) {
 		text-align: left;
 		max-width: 100%;
 	}
-	.hint {
+	.keys {
 		margin: 0;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 4px 16px;
 		font-size: var(--fs-xs);
+		line-height: 20px; /* the 19px key cap (app.css kbd) sits inside one 20px line */
 		color: var(--text-faint);
-		line-height: 16px;
-		word-break: keep-all;
-		text-wrap: balance;
+	}
+	.keys span {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 	}
 	/* a phone on its side: the composer's own placeholder already says "/ 명령"; the line only ran under the workdir chip */
 	@media (max-height: 480px) {
-		.hint {
+		.keys {
 			display: none;
 		}
 	}

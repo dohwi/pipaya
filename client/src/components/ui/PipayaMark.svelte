@@ -1,10 +1,10 @@
 <script lang="ts">
 	/**
 	 * pipaya mark for the sidebar / rail / empty states: the papaya tree with a square crown (5 fronds drooping to the sides,
-	 * 2 big fruit) on a short, thick trunk, so it fills a 1:1 box and stays readable when small. No eyes, no animation.
+	 * 2 big fruit) on a short, thick trunk, so it fills a 1:1 box and stays readable when small. No eyes, no animation (the empty screens' sway is HeroMark's).
 	 * Geometry matches logo/build_mark.py (the app icon uses the same crown).
-	 *  - `tone`: `color` two-tone, `solid` one brand colour, `watermark` the faint mark of the empty screens (all three in
-	 *    the brand's colours, which no theme changes), `current` the colour of where it sits, like an icon (default).
+	 *  - `tone`: `color` two-tone, `solid` one brand colour (both in the brand's colours, which no theme
+	 *    changes), `current` the colour of where it sits, like an icon (default).
 	 * Drawn in a closed shadow root so no extension can change it (lib/pipaya-logo.ts).
 	 */
 	import { logo, markMarkup, type MarkTone } from "../../lib/pipaya-logo";
