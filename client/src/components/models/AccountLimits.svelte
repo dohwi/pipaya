@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
+	import Icon from "../ui/Icon.svelte";
 	import { fullTime } from "../../lib/format";
 	import { limitPools, remainingLimits, resetLabel, windowSummary, type AccountLimits } from "../../lib/account-limits";
 
 	/**
 	 * One account's plan limits: a header row with every window side by side ("5시간 73% · 주간 0%", the tightest pool per
-	 * window), opened into one plain text line per window and pool with when it fills up again. No bars: in a model list
-	 * the numbers are enough, and colour is kept for the windows running low.
+	 * window) and a chevron that says it opens, opened into a small table: one row per window and pool, the window on the
+	 * left, when it fills up again and the percentage in two right-aligned columns. No bars: in a model list the numbers
+	 * are enough, and colour is kept for the windows running low.
 	 */
 	let { name, reading, loading, problem = "", onretry, card = false }: { name: string; reading?: AccountLimits; loading: boolean; problem?: string; onretry?: () => void; card?: boolean } = $props();
 	const limits = $derived(remainingLimits(reading));
@@ -29,6 +31,7 @@
 			<span class="windows">
 				{#each summary as w, i}{#if i}<span class="sep" aria-hidden="true">·</span>{/if}<span class="window" title={`${w.label} · ${w.percent}`}>{w.window} <span class="percent" data-tone={w.tone}>{w.percent}</span></span>{/each}
 			</span>
+			<span class="chev" aria-hidden="true"><Icon name="chevron-down" /></span>
 		</summary>
 		<div class="expanded">
 			{#each pools as pool}
@@ -37,7 +40,7 @@
 					{@const reset = resetLabel(item.resetsAt, now)}
 					<div class="line" role="meter" aria-label={`${item.label} ${t("잔량")}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={item.remaining} aria-valuetext={item.percent}>
 						<span class="label">{pools.length > 1 ? item.window : item.label}</span>
-						{#if reset && item.resetsAt}<span class="reset" title={fullTime(item.resetsAt)}>{t("{when} 초기화", { when: reset })}</span>{/if}
+						<span class="reset" title={item.resetsAt ? fullTime(item.resetsAt) : undefined}>{reset && item.resetsAt ? t("{when} 초기화", { when: reset }) : ""}</span>
 						<span class="value" data-tone={item.tone}>{item.percent}</span>
 					</div>
 				{/each}
@@ -60,13 +63,33 @@
 	.percent { font-variant-numeric: tabular-nums; }
 	.value[data-tone="warn"], .percent[data-tone="warn"] { color: var(--warn); }
 	.value[data-tone="danger"], .percent[data-tone="danger"] { color: var(--danger); }
-	.expanded { display: flex; flex-direction: column; padding: 0 12px 4px; color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
-	.card + .expanded { padding-right: 0; }
-	.pool { margin-top: 4px; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
-	.pool:first-child { margin-top: 0; }
-	.line { display: flex; align-items: baseline; gap: 8px; line-height: 20px; min-width: 0; }
-	.label { min-width: 0; overflow-wrap: anywhere; }
-	.reset { margin-left: auto; flex: none; font-size: var(--fs-2xs); color: var(--text-faint); }
-	.value { flex: none; min-width: 40px; text-align: right; color: var(--text); }
-	.label + .value { margin-left: auto; }
+	/* the header says it opens: a 12px chevron after the numbers, turned while open (the summary's own marker is hidden) */
+	.chev { flex: none; display: inline-flex; color: var(--text-faint); transition: transform var(--motion-fast) var(--ease-exit); }
+	.chev :global(svg) { width: 12px; height: 12px; stroke-width: 2; }
+	.account[open] .chev { transform: rotate(180deg); transition: transform var(--motion-normal) var(--ease); }
+	@media (hover: hover) {
+		summary:hover .windows, summary:hover .chev { color: var(--text-dim); }
+	}
+	/* a small table under the header: window | reset | percent, the two right columns lined up across rows and pools */
+	.expanded {
+		display: grid;
+		/* the last 8px track + the 12px gap before it = the header's 8px gap + 12px chevron: percentages sit under the header's */
+		grid-template-columns: minmax(0, 1fr) auto 40px 8px;
+		column-gap: 12px;
+		margin: 0 12px 8px;
+		padding-top: 4px;
+		border-top: 1px solid var(--border);
+		color: var(--text-dim);
+		font-size: var(--fs-xs);
+		font-variant-numeric: tabular-nums;
+	}
+	.card + .expanded { margin-inline: 0; }
+	.pool { grid-column: 1 / -1; margin-top: 4px; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
+	.line { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; } /* a real box (keeps role=meter), on the table's columns */
+	.line > span { line-height: 24px; } /* 24px rows: the old 20px lines read cramped once the bars were gone */
+	.value { grid-column: 3; }
+	.label { min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+	.reset { text-align: right; font-size: var(--fs-2xs); color: var(--text-faint); white-space: nowrap; }
+	.value { text-align: right; color: var(--text); }
+	@media (prefers-reduced-motion: reduce) { .chev, .account[open] .chev { transition: none; } }
 </style>
