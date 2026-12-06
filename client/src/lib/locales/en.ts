@@ -47,7 +47,6 @@ export const en: Record<string, string> = {
 	"Windows 앱 + 서버": "Windows app + server",
 	"접근 토큰은 서버를 설치한 컴퓨터에서 확인합니다.": "Find the access token on the computer where the server is installed.",
 	"토큰 확인": "Show the token",
-	"/ 로 명령, @ 로 파일을 불러옵니다": "Type / for commands, @ to mention a file",
 	/* ---- model retry notice ---- */
 	"{who} 모델이 응답하지 않아 다시 시도 중": "{who} is not responding, retrying",
 	"모델이 응답하지 않아 다시 시도 중": "The model is not responding, retrying",
@@ -1360,6 +1359,7 @@ export const en: Record<string, string> = {
 	"일치 없음": "No matches",
 	"비어 있음": "Empty",
 	"무엇을 함께 작업할까요?": "What shall we work on?",
+	"무엇을 해볼까요?": "What shall we do?",
 	"파일을 읽고, 수정하고, 명령을 실행합니다.": "Reads and edits files, and runs commands.",
 	"사용할 수 있는 모델이 아직 없습니다.": "No models are available yet.",
 	"준비 중…": "Preparing…",

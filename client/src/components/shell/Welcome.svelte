@@ -1,45 +1,12 @@
 <script lang="ts">
 	import StartActions from "../chat/StartActions.svelte";
 	import { t } from "../../lib/i18n";
-	import PipayaMark from "../ui/PipayaMark.svelte";
-	import Backdrop, { arrival, type Burst } from "../ui/Backdrop.svelte";
+	import HeroMark from "../ui/HeroMark.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
-
-	const GLOW = 1500; // ms, matches @keyframes glow
-	let bursts: Burst[] = $state([]);
-	let face: HTMLElement | undefined = $state();
-	/** One colour mark per click, started for the moment its wave front reaches the mark (same as EmptyHero). */
-	let glows: { id: number; delay: number }[] = $state([]);
-	const seen = new Set<number>();
-
-	$effect(() => {
-		for (const b of bursts) {
-			if (seen.has(b.id) || !face) continue;
-			seen.add(b.id);
-			const host = face.closest(".welcome")?.parentElement;
-			const f = face.getBoundingClientRect();
-			const h = host?.getBoundingClientRect();
-			const cx = f.left + f.width / 2 - (h?.left ?? 0);
-			const cy = f.top + f.height / 2 - (h?.top ?? 0);
-			const delay = Math.round(arrival(b.reach, Math.hypot(b.x - cx, b.y - cy), b.dur));
-			glows.push({ id: b.id, delay });
-			setTimeout(() => {
-				glows = glows.filter((g) => g.id !== b.id);
-				seen.delete(b.id);
-			}, delay + GLOW + 100);
-		}
-	});
-
 </script>
 
-<Backdrop bind:bursts />
 <div class="welcome" data-part="welcome">
-	<div class="face" data-logo-frame aria-hidden="true" bind:this={face}>
-		<div class="base"><PipayaMark tone="watermark" size={72} /></div>
-		{#each glows as g (g.id)}
-			<div class="tint" style="animation-delay:{g.delay}ms"><PipayaMark tone="color" size={72} /></div>
-		{/each}
-	</div>
+	<div class="face" data-logo-frame aria-hidden="true"><HeroMark size={56} /></div>
 	<!-- an extension may replace what is under the mark (`pane.welcome`), never the mark itself (lib/pipaya-logo.ts) -->
 	<ExtensionPart part="pane.welcome">
 		<div class="copy">
@@ -74,33 +41,9 @@
 	}
 	.face {
 		position: relative;
-		margin-bottom: 12px;
-		color: var(--text-faint);
+		margin-bottom: 16px;
 		display: grid;
 		user-select: none;
-	}
-	.face > * {
-		grid-area: 1 / 1;
-	}
-	.tint {
-		opacity: 0;
-		animation: glow 1500ms both;
-	}
-	@keyframes glow {
-		0% {
-			opacity: 0;
-			animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1);
-		}
-		25% {
-			opacity: 1;
-		}
-		60% {
-			opacity: 1;
-			animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
-		}
-		100% {
-			opacity: 0;
-		}
 	}
 	.copy {
 		position: relative;
@@ -122,7 +65,7 @@
 		color: var(--text-dim);
 		text-wrap: balance;
 	}
-	/* a phone on its side leaves ~135px above the composer: the 72px mark pushed the title and the "model" notice out of
+	/* a phone on its side leaves ~135px above the composer: the mark pushed the title and the "model" notice out of
 	   view, so there the words come first and the mark steps aside */
 	@media (max-height: 480px) {
 		.face {

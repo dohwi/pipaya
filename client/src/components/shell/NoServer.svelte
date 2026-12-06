@@ -7,7 +7,6 @@
 	import Wordmark from "../ui/Wordmark.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
-	import Backdrop from "../ui/Backdrop.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { isTauri } from "../../lib/tauri";
 	import { notificationPlatform } from "../../lib/notifications";
@@ -74,7 +73,6 @@
 {/snippet}
 
 <div class="screen">
-	<Backdrop />
 	<div class="card">
 		<div class="logo" data-logo-frame><PipayaMark tone="color" size={52} /></div>
 		<h1 data-logo-frame><Wordmark size={34} /></h1>
