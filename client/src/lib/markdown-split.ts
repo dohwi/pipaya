@@ -2,6 +2,7 @@
  * Splitting a streaming markdown answer (no DOM needed, so it is unit-tested on its own). See renderStreaming in markdown.ts.
  */
 import { Marked, Tokenizer, type MarkedExtension, type Token, type Tokens } from "marked";
+import { FAST_SETEXT, createStreamLexer } from "./markdown-stream-lex";
 
 /** The renderer's options (markdown.ts builds its Marked from these): block boundaries depend on them. */
 export const MARKED_OPTIONS = { gfm: true, breaks: true } as const;
@@ -76,8 +77,13 @@ export const BARE_URL_END: MarkedExtension = {
 };
 
 /** Same options and extension as the renderer, so the blocks split here are the blocks it draws. */
-const splitter = new Marked(MARKED_OPTIONS, NO_INDENTED_CODE, BARE_URL_END);
-const lex = (src: string) => splitter.lexer(src);
+const splitter = new Marked(MARKED_OPTIONS, NO_INDENTED_CODE, BARE_URL_END, FAST_SETEXT);
+/**
+ * Block structure only (types and raw text): the helpers below run on every frame of a growing answer, so a settled
+ * prefix is not lexed again. Inline tokens of kept blocks may be stale (a reference definition arriving later); none of
+ * the helpers read them.
+ */
+const lex = createStreamLexer((src) => splitter.lexer(src));
 
 /**
  * Where a streaming answer can be cut into a settled head and a tail that is still being written: the start of its
