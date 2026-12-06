@@ -204,7 +204,7 @@
 				{#each paired as p (p.id)}
 					<li animate:reflow in:rowIn out:rowOut>
 						<span class="kind"><Icon name="phone" /></span>
-						<div class="meta">
+						<div class="meta inline">
 							<span class="name">{p.name}</span>
 							<span class="sub">{p.lastUsedAt ? t("마지막 사용 {ago}", { ago: livePast(p.lastUsedAt) }) : t("아직 사용하지 않음")}</span>
 						</div>
@@ -309,6 +309,13 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
+	}
+	/* a paired phone has only a name and one short fact: one line, wrapping only when narrow */
+	.meta.inline {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0 8px;
 	}
 	.name {
 		display: flex;

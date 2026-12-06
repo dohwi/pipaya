@@ -26,7 +26,6 @@
 	<div class="card">
 		<div class="item">
 			<div class="meta">
-				<span class="name">{t("앱")}</span>
 				{#if updater.current}
 					<span class="ver">{updater.current}{#if appNew && updater.version} → {updater.version}{/if}</span>
 				{:else if appNew && updater.version}
@@ -64,10 +63,10 @@
 <style>
 	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ServerUpdate and ListItem) */
 	.card { margin-top: 12px; background: var(--item-bg, var(--bg)); border-radius: var(--radius-sm); overflow: hidden; }
-	.item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px; min-height: 56px; }
-	.meta { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; flex: 1 1 120px; min-width: 0; }
-	.name { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; }
-	.ver { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+	.item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px; }
+	/* version and status badge share one line; they wrap only when the row is too narrow */
+	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: 1 1 120px; min-width: 0; }
+	.ver { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-sm); line-height: 20px; color: var(--text); font-variant-numeric: tabular-nums; }
 	.actions { display: flex; justify-content: flex-end; margin-left: auto; }
 	.actions :global(.btn) { flex: none; white-space: nowrap; }
 	.actions :global(.btn svg) { width: 14px; height: 14px; }
