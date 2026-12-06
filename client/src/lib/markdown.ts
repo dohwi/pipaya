@@ -5,9 +5,10 @@ import { remoteImageHost } from "./remote-image";
 import { filePathOf, fileRefOfHref, formatFileLine, isImagePath, isLocalFilePath, isWorkdirPath, mediaKindOf, splitFilePath } from "./files";
 import { groupPictures } from "./gallery";
 import { BARE_URL_END, MARKED_OPTIONS, NO_INDENTED_CODE, blocksOf, hideFenceTail, hideMarkerTail, streamSplit } from "./markdown-split";
+import { FAST_SETEXT } from "./markdown-stream-lex";
 import { highlightCode } from "./code-highlight";
 
-const md = new Marked(MARKED_OPTIONS, NO_INDENTED_CODE, BARE_URL_END);
+const md = new Marked(MARKED_OPTIONS, NO_INDENTED_CODE, BARE_URL_END, FAST_SETEXT);
 
 /** Off while the block being streamed is drawn: it is parsed again every frame, so it gets its colours once it is done. */
 let colourCode = true;
