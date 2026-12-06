@@ -735,6 +735,8 @@ export const en: Record<string, string> = {
 	"OpenRouter 목록을 불러오지 못했습니다: {error} · {ago} 목록": "Could not load OpenRouter's list: {error} · list from {ago}",
 	"OpenRouter 목록을 불러오지 못했습니다: {error} · 서버에 포함된 목록": "Could not load OpenRouter's list: {error} · list bundled with the server",
 	"목록을 불러오지 못했습니다": "Could not load the list",
+	"{name} OpenRouter 페이지 열기": "Open {name} on OpenRouter",
+	"OpenRouter에서 보기": "View on OpenRouter",
 	"서버에 포함된 목록": "List bundled with the server",
 	"검색어를 더 입력해 좁혀 보세요 ({n}개 더 있음)": "Type more to narrow down ({n} more)",
 	"업스트림이 제공하는 ID입니다. 요청에 그대로 쓰이므로 OpenRouter 선택으로 바뀌지 않습니다.": "The ID the upstream provides. It is sent as-is and never changed by the OpenRouter choice.",

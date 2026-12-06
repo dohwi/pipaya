@@ -4,6 +4,7 @@
 	import { t } from "../../lib/i18n";
 	import { compact } from "../../lib/format";
 	import { livePast } from "../../lib/minute-clock.svelte";
+	import { openExternal } from "../../lib/tauri";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import PickerModal from "../ui/PickerModal.svelte";
 	import CapTags from "./CapTags.svelte";
@@ -55,6 +56,9 @@
 			: t("OpenRouter 목록을 불러오지 못했습니다: {error} · 서버에 포함된 목록", { error: info.error });
 	});
 
+	/** The model's own page on openrouter.ai (pricing, providers, description); ids are `vendor/model[:variant]`. */
+	const pageUrl = (id: string) => `https://openrouter.ai/${encodeURI(id)}`;
+
 	const LIMIT = 150;
 	let filter = $state("");
 
@@ -73,6 +77,11 @@
 	<PickerOption selected={value === c.id} onclick={() => onpick(c)} aside={recommended ? recBadge : undefined}>
 		{#snippet name()}{c.name.replace(/^[^:]+:\s*/, "")}{/snippet}
 		{#snippet meta()}<span class="mono">{c.id}</span> · <CapTags model={{ reasoning: c.reasoning, vision: c.vision, imageGeneration: c.image }} ctx={c.image ? undefined : compact(c.contextWindow)} />{/snippet}
+		{#snippet trailing()}
+			<button type="button" class="web tap" tabindex="-1" onclick={() => void openExternal(pageUrl(c.id))} aria-label={t("{name} OpenRouter 페이지 열기", { name: c.name })} title={t("OpenRouter에서 보기")}>
+				<Icon name="globe" />
+			</button>
+		{/snippet}
 	</PickerOption>
 {/snippet}
 
@@ -91,6 +100,8 @@
 		<PickerOption selected={value === null} onclick={() => onpick(null)}>
 			{#snippet name()}{t("수동 입력")}{/snippet}
 			{#snippet meta()}{t("OpenRouter 정보 없이 한도와 기능을 직접 정합니다")}{/snippet}
+			<!-- the globe's width, so this row's check lines up with the model rows' -->
+			{#snippet trailing()}<span class="webslot" aria-hidden="true"></span>{/snippet}
 		</PickerOption>
 		{#if showSuggested && suggested}
 			<div class="pk-group">{t("추천")}</div>
@@ -138,6 +149,46 @@
 		flex: none;
 		width: 14px;
 		height: 14px;
+	}
+	/* the row's link to openrouter.ai: revealed on hover like the model picker's star, always shown on touch */
+	.webslot,
+	.web {
+		flex: none;
+		width: 34px;
+		height: 34px;
+	}
+	.web {
+		display: grid;
+		place-items: center;
+		border-radius: 50%;
+		color: var(--text-faint);
+		opacity: 0;
+		transition:
+			opacity var(--motion-fast) var(--ease-std),
+			color var(--motion-fast) var(--ease-std),
+			scale var(--motion-fast) var(--ease);
+	}
+	:global(.pk-row:hover) .web,
+	:global(.pk-row:focus-within) .web {
+		opacity: 1;
+	}
+	@media (pointer: coarse) {
+		.web {
+			opacity: 1;
+		}
+	}
+	@media (hover: hover) {
+		.web:hover {
+			color: var(--text);
+		}
+	}
+	.web:active {
+		scale: 0.85;
+	}
+	.web :global(svg) {
+		width: 16px;
+		height: 16px;
+		stroke-width: 1.8;
 	}
 	.src span {
 		overflow: hidden;
