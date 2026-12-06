@@ -4,6 +4,7 @@ import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { badRequest, HttpError } from "./errors.ts";
+import { gateModels } from "./concurrency-gate.ts";
 
 /** Match the actual transport destination, not the provider name (custom connections can shadow built-ins). */
 export const isOpenRouterChat = (m: Pick<Model<Api>, "api" | "baseUrl"> | undefined) => !!m && /^https:\/\/(?:us\.|eu\.)?openrouter\.ai\/api(?:\/v1)?\/?$/.test(m.baseUrl) && ["openai-completions", "openai-responses", "anthropic-messages"].includes(m.api);
@@ -132,11 +133,14 @@ export function builtinProviders(): Provider[] {
 	return sdkProviders().flatMap((p) => (p.auth.apiKey ? [{ ...p, auth: { apiKey: p.auth.apiKey } }] : []));
 }
 
-/** Starts with every built-in provider (OpenAI, Anthropic, Google, OpenRouter …, API keys only); Configuration adds the user's own endpoints on top. */
+/**
+ * Starts with every built-in provider (OpenAI, Anthropic, Google, OpenRouter …, API keys only); Configuration adds the user's own endpoints on top.
+ * Every request goes through the concurrency gate, so a connection's request limit holds across all sessions and helpers.
+ */
 export function createModelRegistry(credentials: CredentialStore): ModelRegistry {
 	const models = createModels({ credentials });
 	for (const p of builtinProviders()) models.setProvider(p);
-	return { models };
+	return { models: gateModels(models) };
 }
 
 /** A fresh copy of the built-in provider with this id, if there is one (a custom endpoint may have replaced it). */

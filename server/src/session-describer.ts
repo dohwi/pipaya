@@ -1,6 +1,7 @@
 import { codenamePrefixOf } from "./member-names.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
 import { reasoningOption, type ModelRegistry } from "./models.ts";
+import { inBackground } from "./concurrency-gate.ts";
 import type { SessionDescribeState, SessionPatch, SessionRecord, SessionStore } from "./store.ts";
 import {
 	autoTitle,
@@ -142,7 +143,7 @@ export class SessionDescriber {
 					messages: [{ role: "user" as const, content: describeRequest(record.cwd, firstText, first === undefined ? latest : undefined), timestamp: Date.now() }],
 				};
 				const reply = await completeWithUpstreamRetry(
-					(ctx) => this.deps.registry.models.completeSimple(model, ctx, describeOpts),
+					(ctx) => this.deps.registry.models.completeSimple(model, ctx, inBackground(describeOpts)),
 					describeCtx,
 					COMPLETION_RETRY,
 					controller.signal,
@@ -285,7 +286,7 @@ export class SessionDescriber {
 					],
 				};
 				const reply = await completeWithUpstreamRetry(
-					(ctx) => this.deps.registry.models.completeSimple(model, ctx, describeOpts),
+					(ctx) => this.deps.registry.models.completeSimple(model, ctx, inBackground(describeOpts)),
 					describeCtx,
 					COMPLETION_RETRY,
 					controller.signal,

@@ -22,6 +22,26 @@ export function parseRetrying(d: Record<string, unknown>, at: number): RetryStat
 	};
 }
 
+/** The "waiting for a free request slot" state the server announces with `run_queued` (the connection is at its limit). */
+export interface QueuedState {
+	/** Requests already running on the connection (or model) */
+	active: number;
+	limit: number;
+	scope: "provider" | "model";
+}
+
+/** Reads a `run_queued` payload: a state while it waits, null once it got its slot (or for a malformed payload). */
+export function parseQueued(d: Record<string, unknown>): QueuedState | null {
+	if (d.queued !== true) return null;
+	const limit = Number(d.limit);
+	const active = Number(d.active);
+	return {
+		active: Number.isFinite(active) && active >= 0 ? Math.floor(active) : 0,
+		limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0,
+		scope: d.scope === "model" ? "model" : "provider",
+	};
+}
+
 /** Whole seconds until the next try, rounded up; 0 once it is due (or when the delay is unknown). */
 export function secondsLeft(r: Pick<RetryState, "delayMs" | "at">, now: number): number {
 	return Math.max(0, Math.ceil((r.at + r.delayMs - now) / 1000));

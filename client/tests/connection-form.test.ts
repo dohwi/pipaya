@@ -232,3 +232,38 @@ test("a matched proxy model follows the catalog's speeds until a list of its own
 	expect(render()).not.toHaveProperty("defaultServiceTier");
 	expect(formFromProvider({ ...f, models: [render()] } as unknown as CustomProvider).rows[0]?.serviceTiers).toEqual([]);
 });
+
+describe("request limits (maxConcurrent)", () => {
+	test("parseLimit: empty = none, 1..64 whole numbers ok, anything else invalid", async () => {
+		const { parseLimit, MAX_CONCURRENT } = await import("../src/lib/connection-form");
+		expect(parseLimit("")).toBeUndefined();
+		expect(parseLimit("  ")).toBeUndefined();
+		expect(parseLimit("1")).toBe(1);
+		expect(parseLimit(" 2 ")).toBe(2);
+		expect(parseLimit(String(MAX_CONCURRENT))).toBe(MAX_CONCURRENT);
+		for (const bad of ["0", "-1", "1.5", "65", "abc", "1e1", "0x2"]) expect(parseLimit(bad)).toBeNull();
+	});
+	test("an invalid connection limit is a header error; empty or valid is fine", () => {
+		expect(headerError(filled({ maxConcurrent: "" }))).toBeNull();
+		expect(headerError(filled({ maxConcurrent: "2" }))).toBeNull();
+		expect(headerError(filled({ maxConcurrent: "0" }))).toContain("동시 요청 수");
+	});
+	test("a model limit is sent only when set, and an invalid one points at its row", () => {
+		const f = filled({ rows: [row({ maxConcurrent: "1" }), row({ id: "m2" })] });
+		const out = (collectModels(f, true, none, false) as any).out;
+		expect(out[0].maxConcurrent).toBe(1);
+		expect("maxConcurrent" in out[1]).toBe(false);
+		expect(collectModels(filled({ rows: [row(), row({ id: "m2", maxConcurrent: "0" })] }), true, none, false)).toMatchObject({ at: 1 });
+	});
+	test("round-trips through formFromProvider and makes the form dirty", () => {
+		const p = { id: "p", name: "P", baseUrl: "http://x/v1", api: "openai-completions", authRequired: false, maxConcurrent: 2, configured: true, hasStoredKey: false,
+			models: [{ id: "m", contextWindow: 1000, maxTokens: 100, reasoning: false, vision: false, maxConcurrent: 1 }] } as CustomProvider;
+		const f = formFromProvider(p);
+		expect(f.maxConcurrent).toBe("2");
+		expect(f.rows[0]!.maxConcurrent).toBe("1");
+		expect(formFromProvider({ ...p, maxConcurrent: undefined }).maxConcurrent).toBe("");
+		const before = snapshot(f);
+		f.maxConcurrent = "3";
+		expect(snapshot(f)).not.toBe(before);
+	});
+});
