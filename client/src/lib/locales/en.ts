@@ -2764,6 +2764,7 @@ export const en: Record<string, string> = {
 	"로그아웃": "Sign out",
 	"로그아웃하지 못했습니다: {error}": "Couldn't sign out: {error}",
 	"로그인 전": "Not signed in yet",
+	"5분 안에 로그인하지 않으면 이 계정은 사라집니다.": "This account goes away if nobody signs in within 5 minutes.",
 	"로그인 정보는 서버에만 저장됩니다. 시스템 모델, 압축, 폴백처럼 pipaya가 직접 부르는 기능은 PI SDK와 API 연결만 씁니다.": "The sign-in is kept on the server only. Features pipaya runs itself, like the system model, compaction and fallback, use PI SDK and API connections only.",
 	"로그인된 계정": "Signed-in accounts",
 	"로그인된 구독 계정이 없습니다.": "No subscription accounts signed in.",

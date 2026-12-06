@@ -142,6 +142,8 @@ export interface BuildOptions {
 	acpBridgeBaseUrl?: string;
 	/** Downloads of the Antigravity CLI (tests stub the release server). */
 	acpFetch?: typeof fetch;
+	/** How often accounts added in the apps and never signed in are looked at for removal (tests shorten it). */
+	acpPendingSweepMs?: number;
 }
 
 /** The closing text of the latest assistant message: what a person wants to see in a notification. */
@@ -245,13 +247,39 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const acpLogins = new AcpLogins((id, status) => {
 		acpProfiles.forgetStatus(id);
 		acpQuotas.forget(id);
-		if (status === "done") acpProfiles.clearFault(id);
+		if (status === "done") {
+			acpProfiles.clearFault(id);
+			acpProfiles.settle(id);
+		}
 		bus.publish(null, "configuration_updated", { scope: "acp" });
 		// a new login can see other models (another plan): read what the account offers now
 		if (status === "done") acpProfiles.refreshModels(id, () => bus.publish(null, "configuration_updated", { scope: "acp" }));
 	});
 	teardown.onClose(() => acpLogins.close());
 	teardown.onClose(() => acpProfiles.close());
+	// "계정 추가" left unsigned for five minutes goes away again (acp/profiles.ts addPending), also after a restart.
+	let sweeping = false;
+	const expirePending = async () => {
+		if (sweeping) return;
+		sweeping = true;
+		try {
+			// not while it signs in, nor while the server is still installing its CLI (the sign-in starts after that)
+			const gone = await acpProfiles.expirePending((p) => acpLogins.active(p.id) !== undefined || acpProfiles.tools.installing(p.agent));
+			if (!gone.length) return;
+			for (const id of gone) {
+				acpLogins.invalidate(id);
+				acpQuotas.forget(id);
+			}
+			bus.publish(null, "configuration_updated", { scope: "acp" });
+		} catch (e) {
+			server.log.warn(`could not remove accounts left unsigned: ${e instanceof Error ? e.message : String(e)}`);
+		} finally {
+			sweeping = false;
+		}
+	};
+	const pendingSweep = setInterval(() => void expirePending(), opts.acpPendingSweepMs ?? 20_000);
+	pendingSweep.unref?.();
+	teardown.onClose(() => clearInterval(pendingSweep));
 	const registerAcp = () => {
 		const hidden = acpProfiles.hiddenModelKeys();
 		registry.isModelHidden = (provider, model) => hidden.has(`${provider}/${model}`);

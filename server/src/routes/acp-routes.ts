@@ -73,6 +73,22 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return view();
 		},
 	});
+	/**
+	 * "계정 추가": an account of `agent` waiting for its first sign-in, removed again when nobody signs in for five minutes.
+	 * While one waits, adding again hands that one back (with its running sign-in), so repeated taps never pile accounts up.
+	 */
+	app.post("/acp/profiles/add", {
+		schema: {
+			body: Type.Object({ agent: Type.Union(ACP_AGENT_KINDS.map((k) => Type.Literal(k))) }, { additionalProperties: false }),
+			response: { 200: Type.Object({ ...result.properties, added: Type.String({ description: "Id of the account waiting for its sign-in" }) }), ...errors(400, 401, 409) },
+		},
+		handler: async (req) => {
+			const made = profiles.addPending(req.body.agent);
+			installMissing();
+			changed();
+			return { ...view(), added: made.id };
+		},
+	});
 	// Older apps still save the display mode: "chat" is accepted as is, the retired terminal mode is refused.
 	app.put("/acp/settings", {
 		schema: { body: Type.Object({ sessionMode: Type.Union([Type.Literal("chat"), Type.Literal("terminal")]) }), response: { 200: result, ...errors(400, 401, 403) } },
@@ -172,6 +188,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			if (!p) throw notFound("agent profile");
 			const active = logins.active(p.id);
 			if (active) return active;
+			profiles.touchPending(p.id);
 			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p));
 			changed(); // A pane reopened while the start request was in flight can discover it on the next list refresh.
 			return state;

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
@@ -37,8 +37,12 @@ export const AcpProfileSchema = Type.Object({
 	enabled: Type.Boolean(),
 	autoLabel: Type.Optional(Type.Boolean({ description: "The name follows the signed-in account (its email) until it is renamed; absent preserves the saved name" })),
 	hiddenModels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 200, description: "CLI model values left out of the model picker (the CLI's own default model always stays)" })),
+	pendingSince: Type.Optional(Type.Number({ description: "Kept by the server: an account added from the apps that has not signed in yet. A value sent by a client is ignored" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
+
+/** An account added from the apps that is not signed in this long after it was added (or last tried) is removed again. */
+export const PENDING_PROFILE_MS = 5 * 60_000;
 
 export const AcpProfilesBody = Type.Object({
 	profiles: Type.Array(AcpProfileSchema, { maxItems: 30 }),
@@ -79,6 +83,7 @@ export const AcpProfileView = Type.Object({
 		installError: Type.Optional(Type.String()),
 		loggedIn: Nullable(Type.Boolean({ description: "null: not known (the CLI has no status check)" })),
 		login: Type.Optional(Type.String({ description: "Id of a running in-app login" })),
+		pending: Type.Optional(Type.Boolean({ description: "Added from the apps and not signed in yet: removed again when nobody signs in for five minutes" })),
 		fault: Type.Optional(Type.Object({
 			message: Type.String(),
 			at: Type.Number(),
@@ -209,6 +214,8 @@ export class AcpProfiles {
 	private onHealth: (() => void) | undefined;
 
 	readonly catalogs: AcpCatalogs;
+	/** Wall clock for pending accounts (they outlive a restart); replaced in tests. */
+	now: () => number = () => Date.now();
 
 	constructor(private db: Database, private dataDir: string, private binDirs: string[] = [], readonly tools = new AcpTools(join(dataDir, "acp-tools"))) {
 		this.catalogs = new AcpCatalogs(db);
@@ -303,6 +310,11 @@ export class AcpProfiles {
 	}
 
 	set(profiles: AcpProfile[]): AcpProfile[] {
+		const previous = new Map(this.list().map((p) => [p.id, p]));
+		return this.save(profiles, previous);
+	}
+
+	private save(profiles: AcpProfile[], previous: ReadonlyMap<string, AcpProfile>): AcpProfile[] {
 		const seen = new Set<string>();
 		const clean = profiles.map((p) => {
 			if (!new RegExp(PROFILE_ID).test(p.id)) throw badRequest(`invalid profile id ${p.id}`);
@@ -314,10 +326,13 @@ export class AcpProfiles {
 			const configDir = p.configDir?.trim();
 			if (configDir && !isAbsolute(configDir)) throw badRequest(`configDir of ${p.id} must be an absolute path`);
 			const hidden = [...new Set((p.hiddenModels ?? []).map((v) => v.trim()).filter((v) => v && v !== "default"))];
+			// only the server marks an account pending: a saved list keeps the mark of an account that stays, never adds one
+			const pendingSince = previous.get(p.id)?.agent === p.agent ? previous.get(p.id)?.pendingSince : undefined;
 			return {
 				id: p.id, label, agent: p.agent, ...(configDir ? { configDir: resolve(configDir) } : {}), enabled: p.enabled,
 				...(p.autoLabel !== undefined ? { autoLabel: p.autoLabel } : {}),
 				...(hidden.length ? { hiddenModels: hidden } : {}),
+				...(pendingSince !== undefined ? { pendingSince } : {}),
 			};
 		});
 		const dirs = new Map<string, string>();
@@ -345,6 +360,85 @@ export class AcpProfiles {
 		}
 		this.onChange?.();
 		return clean;
+	}
+
+	/**
+	 * "계정 추가" in the apps: an account of `agent` waiting for its first sign-in, like a new chat that is reused while it
+	 * is still empty. One that is already waiting is handed back (with five fresh minutes) instead of adding another.
+	 */
+	addPending(agent: AcpAgentKind): AcpProfile {
+		const list = this.list();
+		const waiting = list.find((p) => p.agent === agent && p.pendingSince !== undefined);
+		if (waiting) {
+			this.mark(waiting.id, this.now());
+			return this.get(waiting.id) ?? waiting;
+		}
+		const taken = new Set(list.map((p) => p.id));
+		let n = 1;
+		while (taken.has(`${agent}-${n}`) || taken.has(`${agent}${n}`)) n++;
+		const made: AcpProfile = { id: `${agent}-${n}`, label: defaultLabel(agent, n), agent, enabled: true, autoLabel: true, pendingSince: this.now() };
+		const previous = new Map(list.map((p) => [p.id, p]));
+		previous.set(made.id, made);
+		return this.save([...list, made], previous).find((p) => p.id === made.id) ?? made;
+	}
+
+	/** A pending account starting a sign-in gets five fresh minutes (counted from now, not from when it was added). */
+	touchPending(id: string): void {
+		if (this.get(id)?.pendingSince !== undefined) this.mark(id, this.now());
+	}
+
+	/** Signed in: the account stays for good. */
+	settle(id: string): void {
+		if (this.get(id)?.pendingSince !== undefined) this.mark(id, undefined);
+	}
+
+	/**
+	 * Removes pending accounts nobody signed in within five minutes (`busy`: a sign-in is still running for it) and their
+	 * folders. Returns the removed ids.
+	 */
+	async expirePending(busy: (p: AcpProfile) => boolean): Promise<string[]> {
+		const due = (p: AcpProfile) => p.pendingSince !== undefined && p.pendingSince <= this.now() - PENDING_PROFILE_MS && !busy(p);
+		const candidates = this.list().filter(due);
+		if (!candidates.length) return [];
+		// the CLI's own check first: someone may have signed it in from a terminal
+		await Promise.all(candidates.map((p) => { this.forgetStatusOf(p); return this.loggedIn(p); }));
+		if (this.closed) return [];
+		const gone: AcpProfile[] = [];
+		// read again: the list may have changed (added again, signed in, deleted) while the CLI answered
+		for (const p of this.list().filter(due)) {
+			if (this.signedIn(p)) this.settle(p.id);
+			else gone.push(p);
+		}
+		if (!gone.length) return [];
+		const ids = new Set(gone.map((p) => p.id));
+		this.set(this.list().filter((p) => !ids.has(p.id)));
+		for (const p of gone) {
+			this.forgetStatusOf(p);
+			// only the server's own folder for it: a folder someone pointed the account at is theirs
+			if (!p.configDir) try { rmSync(this.configDir(p), { recursive: true, force: true }); } catch { /* removed next time it is reused */ }
+		}
+		return [...ids];
+	}
+
+	private signedIn(p: AcpProfile): boolean {
+		const dir = this.configDir(p);
+		return this.status.get(this.statusKey(p.agent, dir))?.loggedIn === true || existsSync(join(dir, LOGIN_MARK));
+	}
+
+	private forgetStatusOf(p: AcpProfile): void {
+		const key = this.statusKey(p.agent, this.configDir(p));
+		this.status.delete(key);
+		this.checking.delete(key);
+	}
+
+	private mark(id: string, since: number | undefined): void {
+		const list = this.list();
+		const next = list.map((p) => {
+			if (p.id !== id) return p;
+			const { pendingSince: _, ...rest } = p;
+			return since === undefined ? rest : { ...rest, pendingSince: since };
+		});
+		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(next) });
 	}
 
 	configDir(p: Pick<AcpProfile, "id" | "configDir">): string {
@@ -544,6 +638,7 @@ export class AcpProfiles {
 				...(installError ? { installError } : {}),
 				loggedIn: cached ? cached.loggedIn : null,
 				...(login ? { login } : {}),
+				...(p.pendingSince !== undefined ? { pending: true } : {}),
 				...(fault ? { fault: { message: fault.message, at: fault.at } } : {}),
 			},
 		};
