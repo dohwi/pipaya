@@ -191,6 +191,34 @@
 		}
 	}
 
+	/** Every connection with a key, one after another; one toast sums them up (each also refreshes on its own every 30 min). */
+	const ALL = "\0all";
+	async function refreshAll() {
+		const a = api();
+		if (!a || refreshingId || !cfg) return;
+		refreshingId = ALL;
+		let added = 0, gone = 0;
+		const failed: string[] = [];
+		try {
+			for (const p of cfg.providers.filter((x) => x.configured)) {
+				const before = new Set(p.models.map((m) => m.id));
+				try {
+					const r = await a.refreshCustomProvider(p.id);
+					added += r.models.filter((m) => !before.has(m.id)).length;
+					gone += r.models.filter((m) => m.unavailable).length;
+				} catch {
+					failed.push(p.name);
+				}
+			}
+			await reload();
+			const parts = [added ? t("새 모델 {n}개", { n: added }) : "", gone ? t("사용 불가 {n}개", { n: gone }) : ""].filter(Boolean);
+			if (failed.length) app.toast(t("모델 목록을 불러오지 못했습니다: {error}", { error: failed.join(", ") }), "error");
+			else app.toast(parts.length ? parts.join(" · ") : t("모델 목록이 최신입니다."), "ok");
+		} finally {
+			refreshingId = null;
+		}
+	}
+
 	async function saveKey(p: CustomProvider) {
 		const a = api();
 		if (!a || !keyValue.trim()) return;
@@ -242,7 +270,10 @@
 			</Notice>
 		{/if}
 		<section class="set-group" bind:this={sections.default} data-focus="connections">
-			<div class="section-label">{t("연결")}</div>
+			<div class="head">
+				<span class="section-label">{t("연결")}</span>
+				{#if cfg.providers.some((p) => p.configured)}<Button size="sm" variant="ghost" disabled={busy || refreshingId !== null} title={t("연결의 모델 목록은 서버가 30분마다 저절로 갱신합니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingId === ALL}><Icon name="retry" /></span> {refreshingId === ALL ? t("불러오는 중…") : t("모든 연결 새로고침")}</Button>{/if}
+			</div>
 			<ProviderAccounts {serverId} refresh={accountsTick} onchange={() => void load(serverId)} />
 			{#if cfg.providers.length}
 				<div class="plist">
@@ -346,6 +377,17 @@
 
 <style>
 
+	.set-group > .head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.set-group > .head > :global(.btn) {
+		margin-left: auto;
+	}
+	.spinwrap {
+		display: inline-flex;
+	}
 	.mc {
 		display: flex;
 		flex-direction: column;

@@ -576,6 +576,7 @@ export const EVENTS: EventDef[] = [
 		description: "Custom provider or default model settings changed (no secrets; refetch GET /configuration)",
 		data: Type.Object({ scope: Type.Union([Type.Literal("provider"), Type.Literal("defaults"), Type.Literal("endpoint-default"), Type.Literal("workdir"), Type.Literal("system-prompt"), Type.Literal("model-roles"), Type.Literal("compaction"), Type.Literal("system-model"), Type.Literal("fallback-model"), Type.Literal("retention"), Type.Literal("image-model")]), roles: Type.Optional(Type.Unknown()), id: Type.Optional(Type.String()), action: Type.Optional(Type.String()), defaults: Type.Optional(Type.Unknown()), effectiveDefaults: Type.Optional(Type.Unknown()), saved: Type.Optional(Type.Unknown()), effective: Type.Optional(Type.Unknown()), fallback: Type.Optional(Type.Unknown()) }),
 	},
+	{ type: "acp_usage_updated", persisted: false, description: "An agent-CLI account's plan limits were read again and changed (sessionId is null; refetch GET /acp/usage). Live only", data: Type.Object({ profileId: Type.String() }) },
 	{
 		type: "schedules_updated", persisted: false,
 		description: "A scheduled task was created, changed, deleted or ran (sessionId is null; refetch GET /schedules). Live only: a client that reconnects refetches anyway",

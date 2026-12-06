@@ -167,14 +167,32 @@
 		void save(next.map(inputOf));
 	}
 
+	/** One account's model list and limits, read again now (the limits only when they are shown). */
 	async function refreshModels(p: AcpProfile) {
 		const a = apiOf(serverId);
 		if (!a) return;
 		error = "";
 		try {
-			list = { id: serverId, data: await a.refreshAcpModels(p.id) };
+			list = { id: serverId, data: accountUsagePreference.enabled ? await a.refreshAcp(p.id) : await a.refreshAcpModels(p.id) };
 		} catch (e) {
 			error = errorText(e);
+		}
+	}
+
+	/** Every switched-on account of every CLI: model lists and limits read again now (they also refresh on their own). */
+	let refreshingAll = $state(false);
+	async function refreshAll() {
+		const a = apiOf(serverId);
+		if (!a || refreshingAll) return;
+		refreshingAll = true;
+		error = "";
+		try {
+			list = { id: serverId, data: await a.refreshAcp() };
+			if (accountUsagePreference.enabled) await usage.retry();
+		} catch (e) {
+			error = errorText(e);
+		} finally {
+			refreshingAll = false;
 		}
 	}
 
@@ -231,7 +249,15 @@
 	{#if !shown && !error}
 		<EmptyState loading />
 	{:else if shown}
-		{#if shown.length}<div class="limits-setting"><span>{t("계정 잔량")}</span><Switch label={t("계정 잔량 표시")} checked={accountUsagePreference.enabled} onchange={on => accountUsagePreference.enabled = on} /></div>{/if}
+		{#if shown.length}
+			<div class="limits">
+			<div class="limits-setting">
+				<span>{t("계정 잔량")}</span><Switch label={t("계정 잔량 표시")} checked={accountUsagePreference.enabled} onchange={on => accountUsagePreference.enabled = on} />
+				<Button size="sm" variant="ghost" disabled={refreshingAll || !hasEnabled} title={t("모델 목록과 잔량은 저절로도 갱신됩니다")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingAll}><Icon name="retry" /></span> {refreshingAll ? t("불러오는 중…") : accountUsagePreference.enabled ? t("모델·잔량 새로고침") : t("모델 새로고침")}</Button>
+			</div>
+			<p class="hint auto">{t("모델 목록은 몇 시간마다, 잔량은 쓰는 계정이면 몇 분마다 서버가 저절로 갱신합니다.")}</p>
+			</div>
+		{/if}
 		<ListGroup title={t("계정")} count={t("{n}개", { n: shown.length })}>
 			<ul class="list">
 				{#each shown as p, i (p.id)}
@@ -368,7 +394,11 @@
 </div>
 
 <style>
-	.limits-setting { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); }
+	.limits-setting { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); line-height: 20px; }
+	.limits-setting > :global(.btn) { margin-left: auto; }
+	.limits { display: flex; flex-direction: column; gap: 4px; }
+	.hint.auto { margin: 0; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
+	.spinwrap { display: inline-flex; }
 	.card-limits { margin-block: 8px; }
 	.body { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
