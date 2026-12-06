@@ -110,6 +110,7 @@ export { compareVersions };
 export const defaultRun: Run = async (cmd, cwd, timeoutMs) => {
 	try {
 		const proc = Bun.spawn(cmd, {
+			windowsHide: true,
 			cwd,
 			stdout: "pipe",
 			stderr: "pipe",

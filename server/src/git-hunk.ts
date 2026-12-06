@@ -189,6 +189,7 @@ async function runGitWithStdin(
 	let proc: ReturnType<typeof Bun.spawn>;
 	try {
 		proc = Bun.spawn(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", ...args], {
+			windowsHide: true,
 			cwd,
 			stdin: stdinText !== undefined ? new Blob([stdinText]) : "ignore",
 			stdout: "pipe",
