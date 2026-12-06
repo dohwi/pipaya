@@ -1,0 +1,44 @@
+# Agent CLI sessions (Claude Code, Codex, Antigravity)
+
+pipaya can run a chat on an official agent CLI instead of a model API. The CLI runs on the server under its own login, speaks ACP to pipaya, and its turns appear in the normal chat view. Each CLI is its own provider: `acp-claude`, `acp-codex`, `acp-agy`.
+
+## Accounts (profiles)
+
+An **agent profile** is one signed-in CLI account. Its `id` (slug `^[a-z0-9][a-z0-9-]{0,30}$`) is part of every model id:
+
+- `acp-claude/<profile>`: the CLI's own default model for that account.
+- `acp-claude/<profile>/<value>`: a specific model the CLI reports (each profile's `models.list[].id` is `<profile>/<value>`).
+
+Sign-ins happen in **Settings → Models**, in the tab for that CLI. The login flow shows URLs and codes, so send the user there; do not drive it from a chat. To see what is set up, read the profiles:
+
+```sh
+TOKEN="$(< "${PIPAYA_DATA_DIR:-$HOME/.pipaya}/token")"
+curl -sS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${PIPAYA_PORT:-8787}/acp/profiles"
+```
+
+| Method | Path | Body / notes |
+|---|---|---|
+| `GET` | `/acp/profiles` | Profiles with `provider`, `model` (the default-model id), `setup` (`installed`, `loggedIn`), `account` and `models` (`defaultModel`, `list`). Paired devices and extensions get no account details |
+| `PUT` | `/acp/profiles` | **Admin.** `{ profiles: [{ id, label, agent: "claude" \| "codex" \| "agy", enabled, configDir?, autoLabel?, hiddenModels? }] }` (max 30). Replaces the whole list: `GET` first and send every profile back. `configDir` must be absolute and unique per profile (default `<data>/acp-profiles/<id>`); `hiddenModels` are CLI model values left out of the picker |
+| `POST` | `/acp/profiles/:id/models` | **Admin.** Re-read that account's model list |
+| `POST` | `/acp/profiles/:id/check` | **Admin.** Re-check that the CLI starts and is signed in |
+| `POST` | `/acp/refresh` | **Admin.** `{ id? }`: re-read models (and limits) of every enabled account, or one |
+| `GET` | `/acp/usage` | `?id=&refresh=1`: remaining plan allowance per signed-in account, as the CLI itself reports it. `refresh=1` runs the CLI now instead of returning the cached reading |
+| `POST` | `/acp/tools/:agent/install` | **Admin.** Install that CLI on the server |
+| `PUT` | `/acp/settings` | `{ sessionMode: "chat" }`. CLIs only run as chats now; `"terminal"` is rejected (`400 terminal_mode_removed`) |
+
+**Admin** routes return `403` for paired devices. Client extensions can only `GET /acp/profiles` and `GET /acp/usage` (cached readings, no account details).
+
+## Using a CLI session
+
+- **Start one** like any session, with the CLI model: the model picker, `POST /sessions` with `provider: "acp-claude"` and `model: "<profile>"` or `"<profile>/<model>"`, or `peer` `create` with that `provider/model` (from `list_models`).
+- **Switch connections**: picking another connection (an API model, or another CLI account) in the model picker applies on the next message. pipaya starts a new session with a summary of this one; `POST /sessions/:id/handoff` `{ model, provider?, thinkingLevel?, snapshot? }` does the same directly.
+- **Permission mode**: the CLI's own modes (e.g. ask before edits / accept edits) are in the chat settings, or `POST /sessions/:id/acp/mode` `{ modeId }` (admin). Modes that skip approval warn first.
+- **Not available on a CLI session**: `/btw`, compaction, rewind and retry. The CLI keeps its own history and context; send the message again instead of retrying.
+- **Delegation**: `delegate` and subagents need a model API. A CLI model is accepted as a delegate only for `acp-claude` when the operator started the server with `PIPAYA_CLI_DELEGATE=unmanaged-claude`; otherwise use an API or PI SDK model for subagents.
+- **Speed**: pipaya starts the CLI before the first message (when a chat is created, opened or its model changes) and keeps a few idle ones warm, so the first reply mostly waits on the CLI and model themselves.
+- **Usage limits** count against the CLI account's own plan, not an API key; `GET /acp/usage` shows what is left.
+
+## Source map
+
+`server/src/acp/profiles.ts`, `server/src/acp/catalog.ts`, `server/src/acp/quota.ts`, `server/src/acp/delegate-capability.ts`, `server/src/routes/acp-routes.ts`, `server/src/routes/sessions-routes.ts`, `server/src/auth-policy.ts`.
