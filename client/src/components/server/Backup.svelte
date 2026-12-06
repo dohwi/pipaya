@@ -328,13 +328,16 @@
 		width: 24px;
 		height: 24px;
 	}
+	/* whole-pixel line boxes (rule 3) */
 	.dt {
 		font-size: var(--fs-md);
+		line-height: 20px;
 		color: var(--text);
 		font-weight: 500;
 	}
 	.ds {
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-faint);
 	}
 

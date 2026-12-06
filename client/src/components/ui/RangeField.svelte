@@ -55,6 +55,7 @@
 		gap: 8px;
 		min-height: 36px; /* same row height with or without a trailing button */
 		font-size: var(--fs-md);
+		line-height: 20px; /* whole pixels: 1.55 gave 21.69 */
 		transition: opacity var(--motion-normal) var(--ease-std);
 	}
 	.range.off {

@@ -298,13 +298,16 @@
 		min-height: 36px; /* a chip row (28px) + 8px below: the empty hint keeps the same height */
 		padding: 0 var(--dlg-px) var(--dlg-gap-sm);
 	}
+	/* whole-pixel line boxes (rule 3): the body's 1.55 made the empty-favourites hint 18.59px tall */
 	.hint {
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-faint);
 	}
 	.label {
 		font-family: var(--mono);
 		font-size: var(--fs-2xs);
+		line-height: 16px;
 		letter-spacing: 0.04em;
 		color: var(--text-faint);
 		flex: none;
@@ -417,6 +420,7 @@
 		color: var(--text-dim);
 	}
 	.flbl {
+		line-height: 16px; /* whole pixels inside the 28px chip (1.55 gave 18.59) */
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;

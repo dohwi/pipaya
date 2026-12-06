@@ -277,11 +277,14 @@
 			translate: -50% 0;
 			width: var(--vw);
 			max-height: calc(var(--dvh) * 0.9);
+			/* 90% of 844 is 759.6: a bottom-anchored sheet then starts at y 84.4 and all its text blurs. Whole pixels where round() exists. */
+			max-height: round(down, calc(var(--dvh) * 0.9), 1px);
 			border-bottom: 0;
 			border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 		}
 		.modal.sheet.fixed {
 			height: calc(var(--dvh) * 0.9);
+			height: round(down, calc(var(--dvh) * 0.9), 1px); /* whole pixels, as max-height above */
 		}
 		/* the whole screen: no gap above for the page behind, the status bar's inset inside instead */
 		.modal.sheet.full {
