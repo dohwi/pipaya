@@ -30,6 +30,7 @@
 	import AcpPlan from "./AcpPlan.svelte";
 	import { isAcpChat } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
+	import SlotWaitNotice from "./SlotWaitNotice.svelte";
 	import SendControls from "./SendControls.svelte";
 	import UploadProgress from "./UploadProgress.svelte";
 	import VoiceInput from "./VoiceInput.svelte";
@@ -1130,7 +1131,7 @@
 <div class="wrap" data-part="composer">
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
-	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{/if}
+	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
 	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
 		{#if canDropDraggedSession}
@@ -1167,8 +1168,8 @@
 			bind:text
 			{parts}
 			readonly={composerReadonly}
-			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("에이전트에게 메시지 보내기 · / 명령")}
-			ariaLabel={running ? runningHint : t("에이전트에게 메시지 보내기 · / 명령")}
+			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+			ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 			onkeydown={onKey}
 			oninput={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}

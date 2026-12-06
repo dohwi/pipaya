@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { parseRetrying, secondsLeft } from "../src/lib/retry-state";
 
 test("parses a full run_retrying payload", () => {
@@ -24,4 +24,16 @@ test("the countdown rounds up and stops at 0", () => {
 	expect(secondsLeft(r, 2100)).toBe(1);
 	expect(secondsLeft(r, 3000)).toBe(0);
 	expect(secondsLeft(r, 9000)).toBe(0);
+});
+
+describe("parseQueued", () => {
+	test("a wait reads its counts and scope; the end of a wait or junk is null", async () => {
+		const { parseQueued } = await import("../src/lib/retry-state");
+		expect(parseQueued({ queued: true, active: 2, limit: 2, scope: "provider" })).toEqual({ active: 2, limit: 2, scope: "provider" });
+		expect(parseQueued({ queued: true, active: 1, limit: 1, scope: "model" })?.scope).toBe("model");
+		expect(parseQueued({ queued: true })).toEqual({ active: 0, limit: 0, scope: "provider" });
+		expect(parseQueued({ queued: true, active: -3, limit: "x", scope: "?" })).toEqual({ active: 0, limit: 0, scope: "provider" });
+		expect(parseQueued({ queued: false, active: 2, limit: 2 })).toBeNull();
+		expect(parseQueued({})).toBeNull();
+	});
 });

@@ -652,6 +652,8 @@ export interface CustomModel {
 	/** Where a new chat with this model starts; absent = this device's last choice */
 	defaultThinkingLevel?: ThinkingLevel;
 	defaultServiceTier?: ServiceTier;
+	/** Most requests to this model at once, inside the connection's limit. Absent = only the connection's limit. */
+	maxConcurrent?: number;
 	/** Speeds besides standard a proxy passes on as `service_tier`. Absent: the matched OpenRouter model's; empty: none. */
 	serviceTiers?: Exclude<ServiceTier, "default">[];
 	/** Response only: the upstream's model list no longer contains this model */
@@ -692,6 +694,8 @@ export interface CustomProviderInput {
 	baseUrl: string;
 	api: ApiFormat;
 	authRequired: boolean;
+	/** Most requests this connection runs at once (every session, subagent and helper); more wait in line. Absent = no limit. */
+	maxConcurrent?: number;
 	models: CustomModel[];
 }
 

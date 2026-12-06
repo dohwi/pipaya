@@ -236,6 +236,11 @@
 				<input class="field mono" inputmode="numeric" bind:value={r.maxTokens} />
 			</label>
 		</div>
+		<label>
+			<span>{t("동시 요청 수")} <em>({tc("optional", "선택")})</em></span>
+			<input class="field mono" inputmode="numeric" bind:value={r.maxConcurrent} placeholder={t("연결 설정을 따름")} autocomplete="off" />
+		</label>
+		<p class="hint note">{t("이 모델에만 따로 거는 제한입니다. 연결의 동시 요청 수 안에서 적용됩니다.")}</p>
 	</section>
 	{/if}
 	{#if !locked}

@@ -211,7 +211,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(composer()).to_be_visible()
 
         def composer():
-            return page.get_by_role("textbox", name="에이전트에게 메시지 보내기 · / 명령")
+            return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
 
         def b_send():
             composer().fill("hello smoke")
@@ -705,7 +705,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
-            entry = pane.get_by_role("textbox", name="에이전트에게 메시지 보내기 · / 명령")
+            entry = pane.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
             trigger = pane.locator('button[title="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
             trigger.click()

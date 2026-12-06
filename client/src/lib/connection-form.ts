@@ -33,6 +33,8 @@ export interface Row {
 	thinkingSource?: CustomModel["thinkingSource"];
 	/** The upstream's model list no longer contains it */
 	unavailable?: boolean;
+	/** Most requests to this model at once, as typed; "" = only the connection's limit */
+	maxConcurrent: string;
 }
 
 export interface Form {
@@ -45,7 +47,20 @@ export interface Form {
 	authRequired: boolean;
 	/** Typed into a new connection; sent to the server only on save (never kept in the list). */
 	apiKey: string;
+	/** Most requests the connection runs at once, as typed; "" = no limit */
+	maxConcurrent: string;
 	rows: Row[];
+}
+
+/** Highest request limit the server accepts (MAX_CONCURRENT_LIMIT on the server). */
+export const MAX_CONCURRENT = 64;
+
+/** A typed request limit: undefined = none ("" or spaces), a number = valid, null = not a whole number from 1 to MAX_CONCURRENT. */
+export function parseLimit(s: string): number | undefined | null {
+	const v = s.trim();
+	if (!v) return undefined;
+	const n = Number(v);
+	return /^\d+$/.test(v) && n >= 1 && n <= MAX_CONCURRENT ? n : null;
 }
 
 export const ALL_LEVELS: ThinkingLevel[] = [...THINKING_LEVELS];
@@ -89,7 +104,7 @@ export const localPresets = [
 ];
 export type LocalPreset = (typeof localPresets)[number];
 
-export const newRow = (): Row => ({ id: "", name: "", contextWindow: "128000", maxTokens: "8192", reasoning: false, vision: false, imageGeneration: false, thinkingLevels: [] });
+export const newRow = (): Row => ({ id: "", name: "", contextWindow: "128000", maxTokens: "8192", reasoning: false, vision: false, imageGeneration: false, thinkingLevels: [], maxConcurrent: "" });
 
 /** A connection id suggested from its name: lowercase, starts with a letter, only `a-z 0-9 _ -`. */
 export const slug = (s: string) =>
@@ -112,6 +127,7 @@ export function newForm(preset?: LocalPreset): Form {
 		api: "openai-completions",
 		authRequired: false,
 		apiKey: "",
+		maxConcurrent: "",
 		rows: [],
 	};
 }
@@ -126,6 +142,7 @@ export function formFromProvider(p: CustomProvider): Form {
 		api: p.api,
 		authRequired: p.authRequired,
 		apiKey: "",
+		maxConcurrent: p.maxConcurrent ? String(p.maxConcurrent) : "",
 		rows: p.models.map((m) => ({
 			id: m.id,
 			name: m.name ?? "",
@@ -145,6 +162,7 @@ export function formFromProvider(p: CustomProvider): Form {
 			...(m.serviceTiers ? { serviceTiers: [...m.serviceTiers] } : {}),
 			thinkingSource: m.thinkingSource,
 			unavailable: m.unavailable,
+			maxConcurrent: m.maxConcurrent ? String(m.maxConcurrent) : "",
 		})),
 	};
 }
@@ -171,11 +189,12 @@ export function ctxLabel(r: Row): string {
 	return Number.isFinite(ctx) && ctx > 0 ? compact(ctx) : "";
 }
 
-/** The first problem with the connection's own fields (name, id, address), or null. */
-export function headerError(f: Pick<Form, "name" | "id" | "baseUrl">): string | null {
+/** The first problem with the connection's own fields (name, id, address, request limit), or null. */
+export function headerError(f: Pick<Form, "name" | "id" | "baseUrl"> & Partial<Pick<Form, "maxConcurrent">>): string | null {
 	if (!f.name.trim()) return t("이름을 입력하세요.");
 	if (!ID_PATTERN.test(f.id)) return t("ID는 영문 소문자로 시작하고 소문자·숫자·-·_ 만 쓸 수 있습니다.");
 	if (!f.baseUrl.trim()) return t("Endpoint URL을 입력하세요.");
+	if (parseLimit(f.maxConcurrent ?? "") === null) return t("동시 요청 수는 1부터 {max}까지의 정수여야 합니다.", { max: MAX_CONCURRENT });
 	return null;
 }
 
@@ -202,6 +221,8 @@ export function collectModels(
 		if (!Number.isInteger(ctx) || ctx < 128) return bad(t("{id}: 컨텍스트 크기는 128 이상의 정수여야 합니다.", { id: r.id }));
 		if (!Number.isInteger(max) || max < 1) return bad(t("{id}: 최대 출력은 1 이상의 정수여야 합니다.", { id: r.id }));
 		if (max > ctx) return bad(t("{id}: 최대 출력은 컨텍스트 크기를 넘을 수 없습니다.", { id: r.id }));
+		const limit = parseLimit(r.maxConcurrent ?? "");
+		if (limit === null) return bad(t("{id}: 동시 요청 수는 1부터 {max}까지의 정수여야 합니다.", { id: r.id, max: MAX_CONCURRENT }));
 		const hit = matchedId(r);
 		// A default the model does not offer would never be reachable, so it is dropped along with the strengths.
 		const def = r.reasoning && !r.imageGeneration && r.defaultThinkingLevel && (!r.thinkingLevels.length || r.thinkingLevels.includes(r.defaultThinkingLevel)) ? r.defaultThinkingLevel : undefined;
@@ -232,6 +253,7 @@ export function collectModels(
 			...(def ? { defaultThinkingLevel: def } : {}),
 			...(tiers ? { serviceTiers: tiers } : {}),
 			...(defTier ? { defaultServiceTier: defTier } : {}),
+			...(limit ? { maxConcurrent: limit } : {}),
 		} as CustomModel);
 	}
 	if (new Set(out.map((m) => m.id)).size !== out.length) return { error: t("모델 ID가 중복되었습니다.") };
@@ -239,4 +261,4 @@ export function collectModels(
 }
 
 /** Everything the user can change, as one string: the dialog is "dirty" when it differs from the one taken on open. */
-export const snapshot = (f: Form) => JSON.stringify([f.name, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.rows]);
+export const snapshot = (f: Form) => JSON.stringify([f.name, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.rows]);

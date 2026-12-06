@@ -16,6 +16,7 @@ import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./ro
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
+import { onQueue } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
@@ -2616,7 +2617,8 @@ export class SessionManager {
 			streamFn: withUpstreamRetry(async (m, ctx, opts) => {
 				const current = this.get(record.id);
 				const tier = current.provider === m.provider && current.model === m.id ? current.serviceTier ?? null : null;
-				return streamAtTier(this.registry, m, ctx, opts, tier);
+				// A connection at its request limit makes the call wait in line; the session says so instead of looking stuck.
+				return streamAtTier(this.registry, m, ctx, onQueue(opts, (n) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true })), tier);
 			}, {
 				...DEFAULT_UPSTREAM_RETRY,
 				onRetry: (attempt, maxRetries, delayMs, errorMessage) => this.bus.publish(record.id, "run_retrying", { attempt, maxRetries, delayMs, ...(retryReason(errorMessage) ? { reason: retryReason(errorMessage) } : {}) }, { ephemeral: true }),

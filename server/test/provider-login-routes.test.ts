@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,10 +68,14 @@ describe("provider login HTTP lifecycle", () => {
 		const original = models.checkAuth.bind(models);
 		const entered = Promise.withResolvers<void>();
 		const gate = Promise.withResolvers<void>();
-		const check = spyOn(models, "checkAuth").mockImplementation(async (provider, options) => {
+		// Assigned, not spyOn: the registry is the concurrency gate's Proxy, which spyOn does not reach through.
+		const had = Object.hasOwn(models, "checkAuth");
+		const prev = models.checkAuth;
+		models.checkAuth = async (provider, options) => {
 			if (provider === "anthropic") { entered.resolve(); await gate.promise; }
 			return original(provider, options);
-		});
+		};
+		const check = { mockRestore: () => { if (had) models.checkAuth = prev; else delete (models as Partial<typeof models>).checkAuth; } };
 		const response = providerInfo();
 		try {
 			await entered.promise;

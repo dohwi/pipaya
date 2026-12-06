@@ -41,7 +41,7 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 |---|---|---|
 | `GET` | `/providers` | Built-in and custom providers with auth status and login methods |
 | `POST` | `/configuration/discover` | `{ baseUrl, api, providerId?, apiKey? }` — query upstream `/models` (omit `apiKey` if stored on `providerId`) |
-| `PUT` | `/configuration/providers/:id` | `{ name, baseUrl, api, authRequired, models: [{ id, name?, contextWindow, maxTokens, reasoning, vision, imageGeneration?, imageApi?, icon?, disabled?, fromUpstream?, thinkingLevels?, catalogId?, defaultThinkingLevel?, defaultServiceTier?, serviceTiers? }] }` |
+| `PUT` | `/configuration/providers/:id` | `{ name, baseUrl, api, authRequired, maxConcurrent?, models: [{ id, name?, contextWindow, maxTokens, reasoning, vision, imageGeneration?, imageApi?, icon?, disabled?, fromUpstream?, thinkingLevels?, catalogId?, defaultThinkingLevel?, defaultServiceTier?, serviceTiers?, maxConcurrent? }] }`. `maxConcurrent` (1–64, optional): most requests at once for the connection / one model, server-wide; extra ones wait in line |
 | `POST` | `/configuration/providers/:id/refresh` | Refresh upstream model list for a custom provider |
 | `DELETE` | `/configuration/providers/:id` | Delete an unreferenced custom provider |
 | `DELETE` | `/providers/:id/credential` | Remove a stored provider credential (for adding keys or OAuth logins, direct the user to **Settings → Models** (PI SDK for subscription sign-ins, API for keys)) |

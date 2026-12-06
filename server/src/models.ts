@@ -6,6 +6,7 @@ import type { ServiceTier } from "./openrouter-catalog.ts";
 import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
+import { gateModels } from "./concurrency-gate.ts";
 
 /** Match the actual transport destination, not the provider name (custom connections can shadow built-ins). */
 export const isOpenRouterChat = (m: Pick<Model<Api>, "api" | "baseUrl"> | undefined) => !!m && /^https:\/\/(?:us\.|eu\.)?openrouter\.ai\/api(?:\/v1)?\/?$/.test(m.baseUrl) && ["openai-completions", "openai-responses", "anthropic-messages"].includes(m.api);
@@ -127,9 +128,12 @@ export function modelDefaultTier(m: Model<Api> | undefined): ServiceTier | undef
 	return takesServiceTier(m) ? (m as Model<Api> & { defaultServiceTier?: ServiceTier }).defaultServiceTier : undefined;
 }
 
-/** Starts with every pi-ai built-in provider (OpenAI, Anthropic, Google, OpenRouter, Copilot …); Configuration adds the user's own endpoints on top. */
+/**
+ * Starts with every pi-ai built-in provider (OpenAI, Anthropic, Google, OpenRouter, Copilot …); Configuration adds the user's own endpoints on top.
+ * Every request goes through the concurrency gate, so a connection's request limit holds across all sessions and helpers.
+ */
 export function createModelRegistry(credentials: CredentialStore): ModelRegistry {
-	return { models: builtinModels({ credentials }) };
+	return { models: gateModels(builtinModels({ credentials })) };
 }
 
 /** A fresh copy of the built-in provider with this id, if there is one (a custom endpoint may have replaced it). */

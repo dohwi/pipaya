@@ -19,6 +19,7 @@ export const EVENT_TYPES = [
 	"run_finished",
 	"run_limit",
 	"run_retrying",
+	"run_queued",
 	"compaction_started",
 	"compaction_finished",
 	"compaction_failed",

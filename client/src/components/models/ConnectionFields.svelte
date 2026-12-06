@@ -9,7 +9,7 @@
 
 	/**
 	 * The connection's own settings: its name and id, the endpoint, the API format, whether a key is needed (and, for a
-	 * new one, the key). Edits go straight into `form`; the id follows the name until the user types one (`onname`).
+	 * new one, the key), and how many requests it runs at once. Edits go straight into `form`; the id follows the name until the user types one (`onname`).
 	 */
 	let { form, onname }: { form: Form; onname: (name: string) => void } = $props();
 
@@ -45,6 +45,9 @@
 			</FormField>
 		</div>
 	{/if}
+	<FormField label={t("동시 요청 수")} hint={t("이 연결로 한 번에 보낼 수 있는 최대 요청 수입니다. 모든 대화·서브에이전트·보조 호출에 함께 적용되고, 넘치는 요청은 차례를 기다립니다. 비워 두면 제한하지 않습니다.")}>
+		<input class="field mono" inputmode="numeric" bind:value={form.maxConcurrent} placeholder={t("제한 없음")} autocomplete="off" />
+	</FormField>
 	<FormField label="ID">
 		<input
 			class="field mono"

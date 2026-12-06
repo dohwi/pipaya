@@ -13,15 +13,14 @@
  * The elements around a brand logo are guarded too: extension rules never match the logo or its frame, and an element
  * that holds one cannot be hidden, faded or transformed (extensions/style.ts).
  *
- * Tones of the mark: `color` channel artwork; `solid` and the wordmark in the brand ink; `watermark` the faint mark of the empty
- * screens. `current` takes the colour of where it sits, like an icon (the agent badge paints it in its state colour):
+ * Tones of the mark: `color` channel artwork; `solid` and the wordmark in the brand ink. `current` takes the colour of where it sits, like an icon (the agent badge paints it in its state colour):
  * it is not the logo there but a model's icon or a status glyph, so it follows the page like every other icon.
  */
 import { WORDMARK_PATH, WORDMARK_W } from "./wordmark-path";
 import { BRAND_ASSETS } from "./release-channel";
 
 // Geometry from logo/build_mark.py: the flat silhouette of the felt artwork (logo/felt), so the one-colour mark
-// (model icon, watermark, status glyph) has the same shape as the colour one: one filled silhouette, no gaps.
+// (model icon, status glyph) has the same shape as the colour one: one filled silhouette, no gaps.
 const TRUNK = "M52 62H76L86 108H42Z";
 const LEAF = "M0 0C-15.3 -10.4 -15.3 -28.8 0 -47.7C15.3 -28.8 15.3 -10.4 0 0Z";
 const LEAF_K = 1;
@@ -33,13 +32,13 @@ export const MARK_VIEWBOX = "14.15 11.3 99.7 99.7";
 
 /**
  * The brand's colours for a dark and for a light backdrop. Mark: logo/build_mark.py (DARK, LIGHT). Ink: the app's text
- * colour (app.css `--text`). Watermark: the empty screens' old `color-mix(--text-faint 35%, --bg)` of the default theme.
+ * colour (app.css `--text`).
  */
 export const BRAND = {
-	dark: { trunk: "#7a5b44", leaf: "#4a9443", fruit: "#f08a24", ink: "#ededed", watermark: "#424246" },
-	light: { trunk: "#5a4130", leaf: "#2f6d2d", fruit: "#f08a24", ink: "#0a0a0b", watermark: "#c8c8cc" },
+	dark: { trunk: "#7a5b44", leaf: "#4a9443", fruit: "#f08a24", ink: "#ededed" },
+	light: { trunk: "#5a4130", leaf: "#2f6d2d", fruit: "#f08a24", ink: "#0a0a0b" },
 } as const;
-export type MarkTone = "color" | "solid" | "watermark" | "current";
+export type MarkTone = "color" | "solid" | "current";
 /** Where the wordmark's baseline sits in its 1em box (logo/build_wordmark.py BASELINE), for inline alignment. */
 const WORDMARK_BASELINE = 0.86;
 
@@ -66,13 +65,6 @@ export function markMarkup({ size, tone, dark }: MarkOptions): string {
 			`<img alt="pipaya" src="${BRAND_ASSETS}/mark.png" draggable="false">`;
 	}
 	const c = BRAND[dark ? "dark" : "light"];
-	if (tone === "watermark") {
-		// The colour mark fades in over the watermark on the empty screens, so the watermark is the very same artwork's
-		// silhouette (its alpha as a mask), not the hand-fitted SVG below, whose outline differs by a few pixels.
-		const mask = `url("${BRAND_ASSETS}/mark.png") center/contain no-repeat`;
-		return `<style>${hostRule("block", size, size)}div{width:100%;height:100%;background:${c.watermark};` +
-			`-webkit-mask:${mask};mask:${mask}}</style><div role="img" aria-label="pipaya"></div>`;
-	}
 	const one = tone === "current" ? "currentColor" : c.ink;
 	const fronds = FRONDS.map(([a, k]) => `<path d="${LEAF}" transform="translate(64 62) rotate(${a}) scale(${LEAF_K} ${Math.round(LEAF_K * k * 1000) / 1000})"/>`).join("");
 	const fruits = FRUITS.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${R}" fill="${one}"/>`).join("");

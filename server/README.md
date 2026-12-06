@@ -188,6 +188,7 @@ Custom provider body:
 - Custom endpoint URLs must be HTTP(S), without embedded credentials, query or fragment.
 - Connection tests send real model requests: up to 32 output tokens, 30s timeout; charges may apply.
 - Endpoint edits apply on the next request. Default changes affect new sessions only.
+- Optional request limits (1–64): `maxConcurrent` on the connection caps how many requests it runs at once across every session, subagent and helper call; `maxConcurrent` on a model adds its own cap inside that. Extra requests wait in line (chats before helper calls) instead of being sent, and the waiting session gets an ephemeral `run_queued` event. Left out = no limit.
 - Deleting providers/models referenced by defaults or sessions returns `409`.
 - Custom pricing is not configured, so their recorded cost is zero, not necessarily free.
 

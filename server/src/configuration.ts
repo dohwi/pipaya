@@ -26,11 +26,15 @@ import { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 
+/** Upper bound of a connection's or model's request limit (a seat count, not a throughput knob). */
+export const MAX_CONCURRENT_LIMIT = 64;
+
 export const CustomProviderBody = Type.Object({
 	name: Type.String({ minLength: 1, maxLength: 100 }),
 	baseUrl: Type.String({ minLength: 1, maxLength: 2000, description: "HTTP(S) API base URL, e.g. http://host:11434/v1. Server-side requests; use only trusted endpoints." }),
 	api: Type.Union([Type.Literal("openai-completions"), Type.Literal("openai-responses"), Type.Literal("anthropic-messages")]),
 	authRequired: Type.Boolean(),
+	maxConcurrent: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT, description: "Most requests this connection runs at once, across every session, subagent and helper call; more wait in line instead of being sent. Left out = no limit." })),
 	models: Type.Array(Type.Object({
 		id: Type.String({ minLength: 1, maxLength: 200 }),
 		name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
@@ -47,6 +51,7 @@ export const CustomProviderBody = Type.Object({
 		catalogId: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 200 }), Type.Null()], { description: "The OpenRouter catalog model this upstream model corresponds to. null = deliberately none (manual values); left out = match by name." })),
 		defaultThinkingLevel: Type.Optional(Thinking),
 		defaultServiceTier: Type.Optional(Tier),
+		maxConcurrent: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT, description: "Most requests to this model at once (its own line, inside the connection's limit). Left out = only the connection's limit applies." })),
 		serviceTiers: Type.Optional(Type.Array(Type.Union([Type.Literal("flex"), Type.Literal("priority"), Type.Literal("ultrafast")]), { uniqueItems: true, description: "Speeds besides standard this model accepts as `service_tier`, on a proxy that passes it on (CLIProxyAPI: priority for GPT models). Left out: the speeds OpenRouter lists for the matched model; empty: none. Only for OpenAI-format connections that are not OpenRouter, whose speeds come from its catalog." })),
 	}), { maxItems: 100, description: "May be empty: a connection can be saved first and its models added afterwards." }),
 }, { additionalProperties: false });
@@ -825,8 +830,11 @@ export class Configuration {
 	}
 
 	private buildProvider(p: CustomProvider) {
-		const models: (Model<CustomProvider["api"]> & { defaultThinkingLevel?: ThinkingLevel; imageApi?: ImageApi; serviceTiers?: string[]; tierCatalogId?: string; streamReasoning?: true })[] = p.models.filter((m) => !m.disabled).map((m) => ({
+		const models: (Model<CustomProvider["api"]> & { defaultThinkingLevel?: ThinkingLevel; imageApi?: ImageApi; serviceTiers?: string[]; tierCatalogId?: string; streamReasoning?: true; maxConcurrent?: number; providerMaxConcurrent?: number })[] = p.models.filter((m) => !m.disabled).map((m) => ({
 			id: m.id, name: m.name ?? m.id, api: p.api, provider: p.id, baseUrl: p.baseUrl,
+			// read by the concurrency gate (concurrency-gate.ts) on every call, so a changed limit applies to the next waiter
+			...(p.maxConcurrent ? { providerMaxConcurrent: p.maxConcurrent } : {}),
+			...(m.maxConcurrent ? { maxConcurrent: m.maxConcurrent } : {}),
 			// read by showsReasoning (models.ts): the owner's own connection, so it may ask a proxy to stream its thinking
 			streamReasoning: true as const,
 			...(m.defaultServiceTier ? { defaultServiceTier: m.defaultServiceTier } : {}),
