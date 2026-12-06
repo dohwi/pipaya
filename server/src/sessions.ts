@@ -1119,6 +1119,7 @@ export class SessionManager {
 			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
 		// another model of an idle CLI chat (or a CLI picked for it): its CLI starts again on that model before the next prompt
+		if (modelChanged) this.acpWarmFailedAt.delete(id); // another account may start fine
 		if (modelChanged && !updated.closed && isAcpProvider(updated.provider) && !this.live.get(id)?.running) this.warmAcp(id);
 		const view = this.view(updated);
 		this.bus.publish(id, "session_updated", view);
@@ -2080,6 +2081,8 @@ export class SessionManager {
 		const record = this.store.get(id);
 		// scheduled chats never run on a CLI; a legacy terminal conversation is reopened by its own import on send
 		if (!record || record.closed || record.scheduled || !isAcpProvider(record.provider) || this.legacyResume(record)) return false;
+		// a removed worktree moves the chat home when it next runs; opening or typing in it must not do that
+		if (isGone(record.activeDir)) return false;
 		if (this.live.get(id)?.running) return false;
 		if (Date.now() - (this.acpWarmFailedAt.get(id) ?? 0) < ACP_WARM_RETRY_MS) return false;
 		if (!this.acp.profiles.warmable(record.provider, acpProfileOf(record.model))) return false;
@@ -2090,7 +2093,7 @@ export class SessionManager {
 		if (live.acp.warmed) return true;
 		this.trimWarmAcp(id);
 		const acp = live.acp;
-		void acp.warm().catch(() => {
+		void acp.warm().then(() => { this.acpWarmFailedAt.delete(id); }, () => {
 			if (this.live.get(id)?.acp === acp) this.acpWarmFailedAt.set(id, Date.now());
 		});
 		return true;
@@ -2098,8 +2101,8 @@ export class SessionManager {
 
 	/** Keeps at most ACP_WARM_MAX idle CLI processes (each holds a few hundred MB) by stopping the least recently used. */
 	private trimWarmAcp(keep: string): void {
-		const idle = [...this.live].filter(([id, l]) => id !== keep && l.acp?.warmed && !l.running && !l.deferred?.length
-			&& !(this.activeSends.get(id) ?? 0) && !this.terminalImports.has(id));
+		const idle = [...this.live].filter(([id, l]) => id !== keep && l.acp?.warmed && !l.running && !l.compacting && !l.pendingPrompt
+			&& !l.deferred?.length && !(this.activeSends.get(id) ?? 0) && !this.terminalImports.has(id));
 		const over = idle.length - (ACP_WARM_MAX - 1);
 		if (over <= 0) return;
 		idle.sort(([, a], [, b]) => a.lastActive - b.lastActive);
@@ -3575,6 +3578,7 @@ export class SessionManager {
 		this.describer.clear(id);
 		this.suggester.clear(id, { forgetBackoff: all });
 		this.workdirOps.clearNote(id);
+		this.acpWarmFailedAt.delete(id);
 		if (all) {
 			this.delegates.forget(id);
 			this.peers.forget(id);
