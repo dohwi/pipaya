@@ -28,6 +28,7 @@
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import RetryNotice from "./RetryNotice.svelte";
+	import SlotWaitNotice from "./SlotWaitNotice.svelte";
 	import SendControls from "./SendControls.svelte";
 	import UploadProgress from "./UploadProgress.svelte";
 	import VoiceInput from "./VoiceInput.svelte";
@@ -1112,7 +1113,7 @@
 <div class="wrap" data-part="composer">
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
-	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{/if}
+	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">

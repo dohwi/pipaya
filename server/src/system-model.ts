@@ -4,6 +4,7 @@ import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
 import { codenamePrefixOf, nameKey, SESSION_NAME_RE } from "./member-names.ts";
 import { reasoningOption, type ModelRegistry } from "./models.ts";
+import { inBackground } from "./concurrency-gate.ts";
 import { ModelChoice, type ModelChoiceValue } from "./model-choice.ts";
 import { COMPLETION_RETRY, completeWithUpstreamRetry } from "./upstream-retry.ts";
 
@@ -365,7 +366,7 @@ export class SystemModelSettings {
 			const model = this.registry.models.getModel(target.provider, target.model);
 			if (!model || !(await this.registry.models.checkAuth(target.provider))) return null;
 			const reply = await completeWithUpstreamRetry(
-				(ctx) => this.registry.models.completeSimple(model, ctx, { maxTokens, signal, ...reasoningOption(target.thinkingLevel, model) }),
+				(ctx) => this.registry.models.completeSimple(model, ctx, inBackground({ maxTokens, signal, ...reasoningOption(target.thinkingLevel, model) })),
 				{ systemPrompt: system, messages: [{ role: "user", content: user, timestamp: Date.now() }] },
 				COMPLETION_RETRY,
 				signal,

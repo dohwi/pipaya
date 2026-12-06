@@ -1,4 +1,5 @@
 import { reasoningOption, type ModelRegistry } from "./models.ts";
+import { inBackground } from "./concurrency-gate.ts";
 import type { SessionStore } from "./store.ts";
 import {
 	followUpMaxTokens,
@@ -112,7 +113,7 @@ export class SessionSuggester {
 					messages: [{ role: "user" as const, content: followUpRequest(pair), timestamp: Date.now() }],
 				};
 				const reply = await completeWithUpstreamRetry(
-					(c) => this.deps.registry.models.completeSimple(model, c, opts),
+					(c) => this.deps.registry.models.completeSimple(model, c, inBackground(opts)),
 					ctx,
 					COMPLETION_RETRY,
 					controller.signal,

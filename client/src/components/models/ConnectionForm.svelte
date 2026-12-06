@@ -21,7 +21,7 @@
 	import ModelPage from "./ModelPage.svelte";
 	import type { CatalogInfo, CatalogModel, ConnectionResult, CustomProvider } from "../../lib/types";
 	import { directRouter, proxyTierApi } from "../../lib/service-tier";
-	import { applyMatch, collectModels, formFromProvider, headerError, newForm, newRow, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
+	import { applyMatch, collectModels, formFromProvider, headerError, newForm, newRow, parseLimit, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
 
 	/**
 	 * The add / edit dialog for one custom (OpenAI- or Anthropic-compatible) connection: its address and format, and
@@ -265,7 +265,7 @@
 		const out = res.out;
 		busy = true;
 		try {
-			await a.saveCustomProvider(f.id, { name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired, models: out });
+			await a.saveCustomProvider(f.id, { name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired, ...(parseLimit(f.maxConcurrent) ? { maxConcurrent: parseLimit(f.maxConcurrent)! } : {}), models: out });
 			if (f.isNew && f.authRequired && f.apiKey.trim()) {
 				try {
 					await a.setCredential(f.id, f.apiKey.trim());
