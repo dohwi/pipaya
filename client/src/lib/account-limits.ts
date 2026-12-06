@@ -49,6 +49,21 @@ export function limitPools(limits: RemainingLimit[]): { group?: string; items: R
 }
 
 /**
+ * One entry per window kind ("5시간", "주간"), the tightest pool's reading for it, in first-seen order: the account header
+ * shows these side by side so both windows read at a glance without opening it. Per-model weekly windows ("주간 · Opus")
+ * fold into their kind; `window` is the kind alone, `label` still names the pool or model that is tightest.
+ */
+export function windowSummary(limits: RemainingLimit[]): RemainingLimit[] {
+	const byKind = new Map<string, RemainingLimit>();
+	for (const l of limits) {
+		const kind = l.window.split(" · ")[0];
+		const seen = byKind.get(kind);
+		if (!seen || l.remaining < seen.remaining) byKind.set(kind, { ...l, window: kind });
+	}
+	return [...byKind.values()];
+}
+
+/**
  * When a window fills up again, short: "37분 후", "3시간 후", then the weekday and time ("토 오후 2:05"), then the date.
  * Null once it is past (the next reading carries the new time).
  */
