@@ -1,12 +1,9 @@
-import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { ACP_BRIDGE_PROXY_FLAG, ACP_TTY_HOOK_FLAG } from "./acp/bridge.ts";
-import { runAcpBridgeProxy } from "./acp/bridge-proxy.ts";
-import { buildApp } from "./app.ts";
-import { isLoopback } from "./auth-throttle.ts";
-import { loadConfig } from "./config.ts";
-import { installCrashGuard } from "./crash-guard.ts";
 
+// An agent CLI starts the MCP bridge helper (this binary with a flag) each time it opens a chat: load only what the
+// helper needs. Importing the whole server first made every CLI start wait ~250ms longer.
 if (process.argv[2] === ACP_BRIDGE_PROXY_FLAG) {
+	const { runAcpBridgeProxy } = await import("./acp/bridge-proxy.ts");
 	await runAcpBridgeProxy(process.argv[3]);
 } else if (process.argv[2] === ACP_TTY_HOOK_FLAG) {
 	// a leftover hook of the retired terminal mode: nothing to report to
@@ -15,8 +12,11 @@ if (process.argv[2] === ACP_BRIDGE_PROXY_FLAG) {
 }
 
 async function startServer() {
+	const [{ registerBunOAuthFlows }, { buildApp }, { isLoopback }, { loadConfig }, { installCrashGuard }] = await Promise.all([
+		import("@earendil-works/pi-ai/bun-oauth"), import("./app.ts"), import("./auth-throttle.ts"), import("./config.ts"), import("./crash-guard.ts"),
+	]);
 	// pi-ai loads its OAuth flows with a dynamic import, which a compiled single binary (the desktop sidecar) cannot resolve.
-	// Registering them statically embeds the flows; it is harmless when running from source.
+	// Registering them (a literal import the bundler embeds) is harmless when running from source.
 	registerBunOAuthFlows();
 	const cfg = loadConfig();
 	const app = await buildApp(cfg);

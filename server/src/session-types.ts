@@ -17,6 +17,11 @@ During long work, between tool calls, give a one-line progress note in plain wor
 Files the user attaches are saved in the working directory and listed in the message. To hand a file back (a report, image, export), write it into the working directory and cite its relative path once as a markdown link, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png); the user sees a preview, and a link to an image already renders inline (don't write both \`![](...)\` and \`[...](...)\` for the same image).`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
+/**
+ * Idle agent CLI processes kept running so the next prompt skips the cold start (Antigravity spends ~2.5s there). Each
+ * holds a few hundred MB: past this many, warming another chat stops the least recently used idle one.
+ */
+export const ACP_WARM_MAX = 4;
 
 /** A follow-up the server keeps itself: a command (the model never sees it), or a message queued behind one. */
 export type Deferred =

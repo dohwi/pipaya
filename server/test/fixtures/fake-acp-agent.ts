@@ -106,6 +106,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			const opt = configOptions().find((o) => o.id === params.configId);
 			if (!opt || !opt.options.some((o) => "value" in o ? o.value === params.value : o.options.some(x => x.value === params.value))) { send({ id, error: { code: -32602, message: "Invalid params" } }); break; }
 			config[params.configId as keyof typeof config] = params.value;
+			if (process.env.FAKE_ACP_LIFECYCLE) (await import("node:fs")).appendFileSync(process.env.FAKE_ACP_LIFECYCLE, `set ${params.configId}=${params.value} ${process.pid}\n`);
 			send({ id, result: { configOptions: configOptions() } }); break;
 		}
 		case "session/load":

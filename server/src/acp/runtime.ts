@@ -70,10 +70,11 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? deps.ids.get(input.sessionId, profileId),
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
 		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId),
-		// what the CLI reports when a session opens is the freshest list: keep it for the picker
-		onCatalog: (c) => {
+		// what the CLI reports when a session opens is the freshest list: keep it for the picker. A new conversation, read
+		// before any choice was sent, shows the CLI's own default as a probe would, so it also counts as one.
+		onCatalog: (c, fresh) => {
 			const before = deps.profiles.catalogs.get(profileId);
-			deps.profiles.catalogs.set(profileId, c);
+			deps.profiles.catalogs.set(profileId, c, fresh === true);
 			if (JSON.stringify([c.models, c.efforts]) !== JSON.stringify([before?.models, before?.efforts])) deps.onCatalogChange?.();
 		},
 		// a CLI that fails to start or dies shows as broken in the settings until it works again

@@ -1171,10 +1171,10 @@
 			ariaLabel={running ? runningHint : t("에이전트에게 메시지 보내기 · / 명령")}
 			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 			onkeydown={onKey}
-			oninput={() => { voiceEnter = false; syncCaret(); }}
+			oninput={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
 			onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}
 			onclick={syncCaret}
-			onfocus={() => { voiceEnter = false; syncCaret(); }}
+			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
 			onpaste={onPaste}
 			oncompositionstart={() => ime.start()}
 			oncompositionend={onCompositionEnd}
