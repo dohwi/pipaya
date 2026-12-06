@@ -2,16 +2,17 @@
 	import { accountUsage, accountUsagePreference } from "../../lib/account-limit-view.svelte";
 	import AccountLimits from "../models/AccountLimits.svelte";
 	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
+	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
+	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
-	import ListGroup from "../ui/ListGroup.svelte";
-	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
+	import SettingRow from "../ui/SettingRow.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { Api, ApiError, errorText } from "../../lib/api";
@@ -30,6 +31,10 @@
 	 * signs in, here: the server runs the CLI's own login and this shows its link and code. Each account keeps its own
 	 * login folder and lists the models its CLI offers. Order is priority: it is the order in the model picker. A session
 	 * keeps the account it was started with: nothing switches accounts on its own.
+	 *
+	 * Laid out like the API tab's connections: one bordered section ("계정", refresh-all on its header) holding a card per
+	 * account (name, account line and state badge on top, the default model, then one row of labelled action buttons),
+	 * the model switches folded away under the card, and the limits preference as a setting row of its own section.
 	 */
 	let { serverId, agent }: { serverId: string; agent: string } = $props();
 
@@ -199,6 +204,9 @@
 		}
 	}
 
+	/** Accounts whose model list is unfolded (folded by default, like a connection's models behind 수정). */
+	let modelsOpen = $state<Record<string, boolean>>({});
+
 	/** Every switched-on account of every CLI: model lists and limits read again now (they also refresh on their own). */
 	let refreshingAll = $state(false);
 	async function refreshAll() {
@@ -269,22 +277,21 @@
 	{#if !shown && !error}
 		<EmptyState loading />
 	{:else if shown}
-		{#if shown.length}
-			<div class="limits">
-			<div class="limits-setting">
-				<span>{t("계정 잔량")}</span><Switch label={t("계정 잔량 표시")} checked={accountUsagePreference.enabled} onchange={on => accountUsagePreference.enabled = on} />
-				<Button size="sm" variant="ghost" disabled={refreshingAll || !hasEnabled} title={t("모델 목록과 잔량은 저절로도 갱신됩니다")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingAll}><Icon name="retry" /></span> {refreshingAll ? t("불러오는 중…") : accountUsagePreference.enabled ? t("모델·잔량 새로고침") : t("모델 새로고침")}</Button>
+		<section class="set-group">
+			<div class="head">
+				<span class="section-label">{t("계정")}</span>
+				{#if shown.length}<span class="count">{t("{n}개", { n: shown.length })}</span>{/if}
+				{#if hasEnabled}<Button size="sm" variant="ghost" disabled={refreshingAll} title={t("모델 목록은 몇 시간마다, 잔량은 쓰는 계정이면 몇 분마다 서버가 저절로 갱신합니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingAll}><Icon name="retry" /></span> {refreshingAll ? t("불러오는 중…") : t("모든 계정 새로고침")}</Button>{/if}
 			</div>
-			<p class="hint auto">{t("모델 목록은 몇 시간마다, 잔량은 쓰는 계정이면 몇 분마다 서버가 저절로 갱신합니다.")}</p>
-			</div>
-		{/if}
-		<ListGroup title={t("계정")} count={t("{n}개", { n: shown.length })}>
-			<ul class="list">
+			{#if shown.length}
+			<ul class="plist" aria-label={t("계정")}>
 				{#each shown as p, i (p.id)}
-					<li>
-						<ListItem off={!p.enabled}>
-							{#snippet lead()}<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />{/snippet}
-							{#snippet title()}
+					{@const request = loginViews[p.id]}
+					{@const l = request?.state}
+					<li class="acct" class:off={!p.enabled} data-profile={p.id}>
+						<div class="phead">
+							<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />
+							<div class="pname">
 								{#if renaming?.id === p.id}
 									<InlineRenameField
 										variant="inline"
@@ -296,175 +303,182 @@
 										oncancel={() => (renaming = null)}
 									/>
 								{:else}
-									<span class="name">{p.label}</span>
-									{#if planLabel(p.account?.plan)}<Badge size="sm" variant="outline">{planLabel(p.account?.plan)}</Badge>{/if}
-									{#if p.setup.installing}<Badge size="sm" tone="info">{t("설치 중")}</Badge>
-									{:else if !p.setup.installed}<Badge size="sm" tone="warn">{t("설치 필요")}</Badge>
-									{:else if p.setup.fault}<Badge size="sm" tone="danger">{t("오류")}</Badge>
-									{:else if p.setup.loggedIn === true}<Badge size="sm" tone="ok">{t("사용 가능")}</Badge>
-									{:else if p.setup.loggedIn === false}<Badge size="sm" tone="warn">{t("로그인 필요")}</Badge>{/if}
+									<span class="ptitle">{p.label}</span>
+									{#if accountLine(p)}<span class="pid">{accountLine(p)}</span>{/if}
 								{/if}
-							{/snippet}
-							{#snippet actions()}
-								<IconButton size="sm" icon="pencil" label={t("이름 바꾸기")} disabled={busy} onclick={() => (renaming = { id: p.id, value: p.label })} />
-								<IconButton size="sm" icon="arrow-up" label={t("위로")} disabled={busy || i === 0} onclick={() => move(p, -1)} />
-								<IconButton size="sm" icon="arrow-down" label={t("아래로")} disabled={busy || i === shown.length - 1} onclick={() => move(p, 1)} />
-								<Button size="sm" variant="danger" onclick={() => remove(p)} disabled={busy}>{t("삭제")}</Button>
-							{/snippet}
-							{@const request = loginViews[p.id]}
-							{@const l = request?.state}
-							{#if accountLine(p)}<p class="meta">{accountLine(p)}</p>{/if}
-							{#if p.setup.pending && p.setup.loggedIn !== true}<p class="meta">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
-							{#if accountUsagePreference.enabled && p.enabled}
-								<div class="card-limits"><AccountLimits card name={t("잔량")} reading={usage.readings.get(`${p.provider}\0${p.id}`)} loading={usage.loading} problem={p.setup.loggedIn === false ? t("로그인 필요") : usage.problem} onretry={usage.retry} /></div>
-							{/if}
-							{#if p.sameAccountAs.length}
-								<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
-							{/if}
-							{#if p.account && !p.autoLabel && p.label !== p.account.email}
-								<div class="row"><Button size="sm" variant="ghost" disabled={busy} onclick={() => followAccount(p)}>{t("계정 이메일을 이름으로 사용")}</Button></div>
-							{/if}
-							{#if p.setup.installing}
-								<p class="meta status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>
-							{:else if !p.setup.installed}
-								{#if p.setup.installError}<Notice tone="danger" size="sm">{p.setup.installError}</Notice>{/if}
-								<div class="row"><Button size="sm" variant="primary" onclick={() => install(p)}>{t("설치")}</Button></div>
-								<details class="manual">
-									<summary>{t("직접 설치")}</summary>
-									<div class="cmd">
-										<code>{p.binary.install}</code>
-										<IconButton size="sm" icon="copy" label={t("설치 명령 복사")} onclick={() => copy(p.binary.install)} />
-									</div>
-								</details>
-							{:else if l?.status === "running" || request?.pending}
-								<div class="flow" role="status" aria-live="polite">
-									{#if l?.url}
-										<p class="meta">{l.userCode ? t("아래 링크를 열고 코드를 입력하세요.") : t("아래 링크를 열어 로그인하세요.")}</p>
-										<div class="row">
-											<Button size="sm" variant="primary" onclick={() => openExternal(l.url!)}><Icon name="globe" /> {t("로그인 페이지 열기")}</Button>
-											<IconButton size="sm" icon="copy" label={t("링크 복사")} onclick={() => copy(l.url!)} />
-										</div>
-										{#if l.userCode}<code class="device">{l.userCode}</code>{/if}
-										{#if l.needsCode}
-											<form class="row" onsubmit={(e) => { e.preventDefault(); void watches?.answer(p.id, codes[p.id] ?? ""); }}>
-												<input class="field" bind:value={codes[p.id]} placeholder={t("코드 붙여넣기")} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
-												<Button size="sm" variant="primary" type="submit" disabled={request?.pending || !codes[p.id]?.trim()}>{t("확인")}</Button>
-											</form>
-										{:else}
-											<p class="meta status"><Spinner size={12} tone="muted" /> {t("로그인을 마치면 자동으로 완료됩니다.")}</p>
-										{/if}
-									{:else}
-										<p class="meta status"><Spinner size={12} tone="muted" /> {t("로그인을 준비하고 있습니다.")}</p>
-									{/if}
-									{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
+							</div>
+							{#if planLabel(p.account?.plan)}<Badge variant="outline">{planLabel(p.account?.plan)}</Badge>{/if}
+							{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
+							{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
+							{:else if p.setup.fault}<Badge tone="danger">{t("오류")}</Badge>
+							{:else if p.setup.loggedIn === true}<Badge tone="ok">{t("사용 가능")}</Badge>
+							{:else if p.setup.loggedIn === false}<Badge tone="warn">{t("로그인 필요")}</Badge>{/if}
+						</div>
+						{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
+						<!-- signed out there is nothing to read: the badge already says 로그인 필요 -->
+						{#if accountUsagePreference.enabled && p.enabled && p.setup.loggedIn !== false}
+							<div class="card-limits"><AccountLimits card name={t("잔량")} reading={usage.readings.get(`${p.provider}\0${p.id}`)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} /></div>
+						{/if}
+						{#if p.sameAccountAs.length}
+							<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
+						{/if}
+						{#if p.setup.installing}
+							<p class="note status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>
+						{:else if !p.setup.installed}
+							{#if p.setup.installError}<Notice tone="danger" size="sm">{p.setup.installError}</Notice>{/if}
+							<details class="manual">
+								<summary>{t("직접 설치")}</summary>
+								<div class="cmd">
+									<code>{p.binary.install}</code>
+									<IconButton size="sm" icon="copy" label={t("설치 명령 복사")} onclick={() => copy(p.binary.install)} />
 								</div>
-							{:else}
-								{#if p.setup.fault}
-									<Notice tone="danger" size="sm" onretry={checking[p.id] ? undefined : () => check(p)}>
-										{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
-									</Notice>
-								{/if}
-								{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
-								{#if p.setup.loggedIn !== true}
-									<div class="row"><Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button></div>
-								{/if}
-								<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
-								{#if p.setup.loggedIn === true || p.models.list.length}
-									<div class="models">
-										<EndpointDefaultField {serverId} endpoint={{provider:p.provider, profile:p.id}} />
-										<div class="mhead">
-											<span class="mlabel">{t("모델")}{#if p.models.list.length}<span class="count">{p.models.list.length}</span>{/if}</span>
-											{#if p.models.loading}
-												<Spinner size={12} tone="muted" label={t("모델 목록을 불러오는 중")} />
-											{:else}
-												<IconButton size="sm" icon="retry" label={t("모델 목록 새로고침")} disabled={!p.enabled} onclick={() => refreshModels(p)} />
-											{/if}
-										</div>
-										{#if p.models.list.length}
-											<p class="meta">{t("끈 모델은 모델 선택에 나오지 않습니다. 이 계정의 기본 모델은 늘 나옵니다.")}</p>
-											<ul class="mlist">
-												<li class="mrow"><span class="mname">{t("기본 모델 (CLI가 선택)")}</span><Switch checked disabled label={t("기본 모델 (CLI가 선택)")} onchange={() => {}} /></li>
-												{#each p.models.list as m (m.id)}
-													<li class="mrow" class:off={m.hidden}>
-														<span class="mname" title={m.description}>{m.name}{#if m.description}<span class="mdesc">{m.description}</span>{/if}</span>
-														<Switch checked={!m.hidden} disabled={busy} label={t("{name} 표시", { name: m.name })} onchange={(on) => showModel(p, m.value, on)} />
-													</li>
-												{/each}
-											</ul>
-											{#if p.models.efforts.length}<p class="meta">{t("추론 강도: {list}", { list: p.models.efforts.join(" · ") })}</p>{/if}
-										{:else if p.models.loading}
-											<p class="meta">{t("이 계정에서 쓸 수 있는 모델을 CLI에 묻고 있습니다.")}</p>
-										{:else}
-											<p class="meta">{t("아직 모델 목록이 없습니다. 새로고침하면 이 계정에서 쓸 수 있는 모델을 불러옵니다.")}</p>
-										{/if}
+							</details>
+						{:else if l?.status === "running" || request?.pending}
+							<div class="flow" role="status" aria-live="polite">
+								{#if l?.url}
+									<p class="note">{l.userCode ? t("아래 링크를 열고 코드를 입력하세요.") : t("아래 링크를 열어 로그인하세요.")}</p>
+									<div class="row">
+										<Button size="sm" variant="primary" onclick={() => openExternal(l.url!)}><Icon name="globe" /> {t("로그인 페이지 열기")}</Button>
+										<IconButton size="sm" icon="copy" label={t("링크 복사")} onclick={() => copy(l.url!)} />
 									</div>
+									{#if l.userCode}<code class="device">{l.userCode}</code>{/if}
+									{#if l.needsCode}
+										<form class="row" onsubmit={(e) => { e.preventDefault(); void watches?.answer(p.id, codes[p.id] ?? ""); }}>
+											<input class="field" bind:value={codes[p.id]} placeholder={t("코드 붙여넣기")} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
+											<Button size="sm" variant="primary" type="submit" disabled={request?.pending || !codes[p.id]?.trim()}>{t("확인")}</Button>
+										</form>
+									{:else}
+										<p class="note status"><Spinner size={12} tone="muted" /> {t("로그인을 마치면 자동으로 완료됩니다.")}</p>
+									{/if}
+								{:else}
+									<p class="note status"><Spinner size={12} tone="muted" /> {t("로그인을 준비하고 있습니다.")}</p>
+								{/if}
+								{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
+							</div>
+						{:else}
+							{#if p.setup.fault}
+								<Notice tone="danger" size="sm" onretry={checking[p.id] ? undefined : () => check(p)}>
+									{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
+								</Notice>
+							{/if}
+							{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
+							<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
+							{#if p.setup.loggedIn === true || p.models.list.length}
+								<EndpointDefaultField {serverId} endpoint={{provider:p.provider, profile:p.id}} />
+								<Accordion variant="text" bind:open={() => !!modelsOpen[p.id], (v) => (modelsOpen[p.id] = v)}>
+									{#snippet head()}
+										<span class="msummary">
+											{#if p.models.loading && !p.models.list.length}<Spinner size={12} tone="muted" label={t("모델 목록을 불러오는 중")} /> {t("모델 목록을 불러오는 중")}
+											{:else}{t("모델 {n}개", { n: p.models.list.filter((m) => !m.hidden).length + 1 })}{#if p.models.list.some((m) => m.hidden)}<span class="gone">{t("꺼짐 {n}개", { n: p.models.list.filter((m) => m.hidden).length })}</span>{/if}{/if}
+										</span>
+									{/snippet}
+									{#if p.models.list.length}
+										<p class="note">{t("끈 모델은 모델 선택에 나오지 않습니다. 이 계정의 기본 모델은 늘 나옵니다.")}</p>
+										<ul class="mlist">
+											<li class="mrow"><span class="mname">{t("기본 모델 (CLI가 선택)")}</span><Switch checked disabled label={t("기본 모델 (CLI가 선택)")} onchange={() => {}} /></li>
+											{#each p.models.list as m (m.id)}
+												<li class="mrow" class:off={m.hidden}>
+													<span class="mname" title={m.description}>{m.name}{#if m.description}<span class="mdesc">{m.description}</span>{/if}</span>
+													<Switch checked={!m.hidden} disabled={busy} label={t("{name} 표시", { name: m.name })} onchange={(on) => showModel(p, m.value, on)} />
+												</li>
+											{/each}
+										</ul>
+										{#if p.models.efforts.length}<p class="note">{t("추론 강도: {list}", { list: p.models.efforts.join(" · ") })}</p>{/if}
+									{:else if p.models.loading}
+										<p class="note">{t("이 계정에서 쓸 수 있는 모델을 CLI에 묻고 있습니다.")}</p>
+									{:else}
+										<p class="note">{t("아직 모델 목록이 없습니다. 새로고침하면 이 계정에서 쓸 수 있는 모델을 불러옵니다.")}</p>
+									{/if}
+								</Accordion>
+							{/if}
+						{/if}
+						<!-- one row of labelled actions, like a connection card: the main step first, then the routine ones, delete last -->
+						<div class="actions">
+							{#if p.setup.installing}
+								<!-- nothing to press while the server installs -->
+							{:else if !p.setup.installed}
+								<Button size="sm" variant="primary" onclick={() => install(p)}>{t("설치")}</Button>
+							{:else if !(l?.status === "running" || request?.pending)}
+								{#if p.setup.loggedIn !== true}
+									<Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button>
+								{/if}
+								{#if p.setup.loggedIn === true || p.models.list.length}
+									<Button size="sm" disabled={!p.enabled || p.models.loading} onclick={() => refreshModels(p)}><span class="spinwrap" class:spin={p.models.loading}><Icon name="retry" /></span> {p.models.loading ? t("불러오는 중…") : t("모델 새로고침")}</Button>
 								{/if}
 								{#if p.setup.loggedIn === true}
-									<div class="row"><Button size="sm" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button></div>
+									<Button size="sm" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button>
 								{/if}
 							{/if}
-						</ListItem>
+							{#if p.account && !p.autoLabel && p.label !== p.account.email}
+								<Button size="sm" variant="ghost" disabled={busy} onclick={() => followAccount(p)}>{t("계정 이메일을 이름으로 사용")}</Button>
+							{/if}
+							<!-- the account's own housekeeping, kept small on the right so the steps above read first -->
+							<span class="manage">
+								<IconButton size="sm" icon="pencil" label={t("이름 바꾸기")} disabled={busy} onclick={() => (renaming = { id: p.id, value: p.label })} />
+								{#if shown.length > 1}
+									<IconButton size="sm" icon="arrow-up" label={t("위로")} disabled={busy || i === 0} onclick={() => move(p, -1)} />
+									<IconButton size="sm" icon="arrow-down" label={t("아래로")} disabled={busy || i === shown.length - 1} onclick={() => move(p, 1)} />
+								{/if}
+								<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={() => remove(p)}>{t("삭제")}</ConfirmButton>
+							</span>
+						</div>
 					</li>
-				{:else}
-					<EmptyState as="li">{t("{name} 계정이 없습니다.", { name: agentName })}</EmptyState>
 				{/each}
 			</ul>
-		</ListGroup>
-		<Button variant="dashed" onclick={add} disabled={busy}><Icon name="plus" /> {t("계정 추가")}</Button>
+			{:else}
+				<EmptyState>{t("{name} 계정이 없습니다.", { name: agentName })}</EmptyState>
+			{/if}
+			<Button variant="dashed" onclick={add} disabled={busy}><Icon name="plus" /> {t("계정 추가")}</Button>
+		</section>
+
+		{#if shown.length}
+			<section class="set-group">
+				<div class="section-label">{t("계정 잔량")}</div>
+				<SettingRow label={t("잔량 보기")} hint={t("모델 선택과 이 목록에 계정마다 5시간·주간 잔량을 보여 줍니다. 쓰는 계정이면 서버가 몇 분마다 갱신합니다.")}>
+					<Switch label={t("계정 잔량 표시")} checked={accountUsagePreference.enabled} onchange={on => accountUsagePreference.enabled = on} />
+				</SettingRow>
+			</section>
+		{/if}
 	{/if}
 </div>
 
 <style>
-	.limits-setting { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); line-height: 20px; }
-	.limits-setting > :global(.btn) { margin-left: auto; }
-	.limits { display: flex; flex-direction: column; gap: 4px; }
-	.hint.auto { margin: 0; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
+	.body { display: flex; flex-direction: column; gap: 24px; } /* sections 24 apart, like the API tab */
+	section { display: flex; flex-direction: column; gap: 8px; }
+	.set-group > .head { display: flex; align-items: center; gap: 8px; }
+	.set-group > .head > :global(.btn) { margin-left: auto; }
+	.head .count { font-size: var(--fs-xs); line-height: 20px; color: var(--text-faint); }
 	.spinwrap { display: inline-flex; }
-	.card-limits { margin-block: 8px; }
-	.body { display: flex; flex-direction: column; gap: var(--dlg-gap); }
-	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-	/* the card's own blocks sit 8 under the model id line */
-	.meta + .row, .meta + .flow, .meta + :global(.notice) { margin-top: 8px; }
-	.flow .meta + .row, .flow .row + .row { margin-top: 0; } /* inside the flow only its gap spaces the rows */
-	.row + .manual { margin-top: 8px; }
-	.row .field { flex: 1; min-width: 0; }
-	/* stacked rows (a notice, then a sign-in button) keep the card's 8 apart */
-	.row + .row, .row + :global(.notice) { margin-top: 8px; }
-	.flow { display: flex; flex-direction: column; gap: 8px; }
-	.flow .meta { margin: 0; } /* the flex gap spaces the rows; ListItem's own .meta margin would add 4 more */
+	/* the account cards: one page-tinted surface with hairlines between cards, as the API tab's connection list */
+	.plist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; background: var(--item-bg, var(--bg)); border-radius: var(--radius-sm); overflow: hidden; }
+	.acct { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
+	.acct:last-child { border-bottom: 0; }
+	.phead { display: flex; align-items: center; gap: 8px; min-height: 22px; } /* the 22px switch sets the row */
+	.phead > :global(.badge) { flex: none; }
+	/* name and account share one line; a long email wraps under the name */
+	.pname { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+	.ptitle { font-weight: 550; font-size: var(--fs-md); line-height: 20px; overflow-wrap: anywhere; }
+	.pid { font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
+	.acct.off .ptitle, .acct.off .pid { color: var(--text-faint); }
+	.note { margin: 0; font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
 	.status { display: flex; align-items: center; gap: 8px; }
-	.models { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
-	.models + .row, .row + .models { margin-top: 8px; }
-	.models .meta { margin: 0; }
-	.mhead { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-	.mlabel { font-size: var(--fs-xs); line-height: 16px; font-weight: 600; color: var(--text-dim); }
-	.mlabel .count { margin-left: 4px; font-weight: 400; } /* the template's space between label and count collapses at the span edge */
+	.msummary { display: inline-flex; align-items: center; gap: 8px; line-height: 20px; }
+	.msummary .gone { color: var(--text-faint); }
+	.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+	.manage { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	.row .field { flex: 1; min-width: 0; }
+	.flow { display: flex; flex-direction: column; gap: 8px; }
 	/* one row per model with its switch on the right, like a connection's model list */
-	.mlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+	.mlist { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+	.mlist + .note { margin-top: 8px; }
 	.mrow { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 	.mrow.off .mname { color: var(--text-faint); }
 	.mname { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--fs-sm); line-height: 20px; }
 	.mdesc { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.device { align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
-	.manual summary { cursor: pointer; font-size: var(--fs-xs); color: var(--text-dim); }
+	.manual summary { cursor: pointer; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); }
 	.manual .cmd { margin-top: 8px; }
-	.cmd {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		min-width: 0;
-	}
-	.cmd code {
-		flex: 1;
-		min-width: 0;
-		overflow-x: auto;
-		white-space: nowrap;
-		padding: 4px 8px;
-		border-radius: var(--radius-xs);
-		background: var(--bg-code);
-		font-family: var(--mono);
-		font-size: var(--fs-xs);
-		line-height: 20px;
-	}
+	.cmd { display: flex; align-items: center; gap: 8px; min-width: 0; }
+	.cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-xs); line-height: 20px; }
 </style>
