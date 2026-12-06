@@ -37,7 +37,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
-      - run: bun test test/acp-windows-console.test.ts test/windows-hide-spawns.test.ts
+      - run: bun test test/acp-windows-console.test.ts test/windows-hide-spawns.test.ts test/windows-console.test.ts
       - name: Compile and check the sidecar that AGY launches on Windows
         working-directory: client
         env:

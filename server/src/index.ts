@@ -12,6 +12,8 @@ if (process.argv[2] === ACP_BRIDGE_PROXY_FLAG) {
 }
 
 async function startServer() {
+	// Before anything spawns: lets every descendant share one hidden console instead of flashing its own.
+	const hiddenConsole = (await import("./windows-console.ts")).adoptHiddenConsole();
 	const [{ registerBunOAuthFlows }, { buildApp }, { isLoopback }, { loadConfig }, { installCrashGuard }] = await Promise.all([
 		import("@earendil-works/pi-ai/bun-oauth"), import("./app.ts"), import("./auth-throttle.ts"), import("./config.ts"), import("./crash-guard.ts"),
 	]);
@@ -32,7 +34,14 @@ async function startServer() {
 		await app.close();
 		process.exit(0);
 	};
-	process.on("SIGINT", () => void stop("SIGINT"));
+	if (hiddenConsole) {
+		// Nobody types into the hidden console: a Ctrl+C or Ctrl+Break there is a child signalling the whole console
+		// (its own process group), not a request to stop the server. The desktop app ends the server by terminating it.
+		process.on("SIGINT", () => {});
+		process.on("SIGBREAK", () => {});
+	} else {
+		process.on("SIGINT", () => void stop("SIGINT"));
+	}
 	process.on("SIGTERM", () => void stop("SIGTERM"));
 
 	await app.server.listen({ host: cfg.host, port: cfg.port });
