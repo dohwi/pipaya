@@ -50,12 +50,12 @@ import type { GuardSettings } from "./guard.ts";
 import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
-import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider } from "./acp/profiles.ts";
-import { agentLocked, sameAgentFamily } from "./agent-family.ts";
+import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { LegacyResume } from "./acp/legacy-tty.ts";
@@ -67,6 +67,8 @@ export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 export { GOAL_OPEN, NOTE_OPEN, noteBlock, SCHEDULE_OPEN } from "./session-helpers.ts";
 export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus } from "./session-types.ts";
 
+/** After warming a chat's CLI failed, how long until it is tried again ahead of a prompt (a send still tries at once). */
+const ACP_WARM_RETRY_MS = 60_000;
 /** Minimum context size before repeated zero-output failures trigger an automatic compaction pass. */
 const ZERO_OUTPUT_COMPACT_MIN_TOKENS = 32_000;
 
@@ -568,7 +570,7 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		const { provider, model } = await this.resolveModel(input.provider, input.model);
@@ -602,7 +604,10 @@ export class SessionManager {
 		const view = this.view(record);
 		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
-		if (!opts?.extensionCaller && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
+		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
+		// a chat the person just made starts its CLI now, so the first prompt (seconds away) does not wait for it; that start
+		// also reads the CLI's models. Not for forks or handoffs: their history is copied in after this returns.
+		if (opts?.warm && !this.warmAcp(id) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
 		return view;
 	}
 
@@ -1113,6 +1118,9 @@ export class SessionManager {
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
 			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
+		// another model of an idle CLI chat (or a CLI picked for it): its CLI starts again on that model before the next prompt
+		if (modelChanged) this.acpWarmFailedAt.delete(id); // another account may start fine
+		if (modelChanged && !updated.closed && isAcpProvider(updated.provider) && !this.live.get(id)?.running) this.warmAcp(id);
 		const view = this.view(updated);
 		this.bus.publish(id, "session_updated", view);
 		return view;
@@ -2059,6 +2067,47 @@ export class SessionManager {
 
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
 	private acpClosingById = new Map<string, Promise<void>>();
+	/** When warming a session's CLI last failed: the next tries wait, so a broken start is not retried on every keystroke. */
+	private acpWarmFailedAt = new Map<string, number>();
+
+	/**
+	 * Starts the agent CLI of an idle ACP chat before its next prompt: the person opened or typed in it, it was just made,
+	 * or its model changed. Starting a CLI and opening its conversation takes seconds (Antigravity ~2.5s, Claude Code
+	 * longer), which the first prompt otherwise waits through. Nothing is prompted, and a failure here is left to the next
+	 * send, which starts the CLI again and reports why. Returns whether a CLI is starting or already running.
+	 */
+	warmAcp(id: string): boolean {
+		if (!this.acp || this.closing || this.rewinding.has(id) || this.terminalImports.has(id)) return false;
+		const record = this.store.get(id);
+		// scheduled chats never run on a CLI; a legacy terminal conversation is reopened by its own import on send
+		if (!record || record.closed || record.scheduled || !isAcpProvider(record.provider) || this.legacyResume(record)) return false;
+		// a removed worktree moves the chat home when it next runs; opening or typing in it must not do that
+		if (isGone(record.activeDir)) return false;
+		if (this.live.get(id)?.running) return false;
+		if (Date.now() - (this.acpWarmFailedAt.get(id) ?? 0) < ACP_WARM_RETRY_MS) return false;
+		if (!this.acp.profiles.warmable(record.provider, acpProfileOf(record.model))) return false;
+		let live: Live;
+		try { live = this.ensureLive(record); } catch { return false; }
+		if (!live.acp || live.running) return false;
+		live.lastActive = Date.now();
+		if (live.acp.warmed) return true;
+		this.trimWarmAcp(id);
+		const acp = live.acp;
+		void acp.warm().then(() => { this.acpWarmFailedAt.delete(id); }, () => {
+			if (this.live.get(id)?.acp === acp) this.acpWarmFailedAt.set(id, Date.now());
+		});
+		return true;
+	}
+
+	/** Keeps at most ACP_WARM_MAX idle CLI processes (each holds a few hundred MB) by stopping the least recently used. */
+	private trimWarmAcp(keep: string): void {
+		const idle = [...this.live].filter(([id, l]) => id !== keep && l.acp?.warmed && !l.running && !l.compacting && !l.pendingPrompt
+			&& !l.deferred?.length && !(this.activeSends.get(id) ?? 0) && !this.terminalImports.has(id));
+		const over = idle.length - (ACP_WARM_MAX - 1);
+		if (over <= 0) return;
+		idle.sort(([, a], [, b]) => a.lastActive - b.lastActive);
+		for (const [id] of idle.slice(0, over)) this.dispose(id);
+	}
 
 	// ── Internals ───────────────────────────────────────────────────────────
 
@@ -3529,6 +3578,7 @@ export class SessionManager {
 		this.describer.clear(id);
 		this.suggester.clear(id, { forgetBackoff: all });
 		this.workdirOps.clearNote(id);
+		this.acpWarmFailedAt.delete(id);
 		if (all) {
 			this.delegates.forget(id);
 			this.peers.forget(id);

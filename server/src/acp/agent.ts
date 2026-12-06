@@ -36,7 +36,8 @@ export interface AcpAgentOptions {
 	/** What the CLI offered when the session opened (models, efforts). */
 	onState?: (acp: AcpState) => void;
 	onToolCallChanged?: (message: AssistantMessage) => void;
-	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">) => void;
+	/** `fresh`: read from a new conversation before any choice was sent, so `currentModel` is the CLI's own default. */
+	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">, fresh?: boolean) => void;
 	/** Whether the CLI started and answered (ok), says it is not logged in (auth), or failed to start or died (fault). */
 	onHealth?: (health: AcpProbeHealth) => void;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
@@ -370,6 +371,24 @@ export class AcpAgent {
 		if (this.ready && this.rpc && !this.rpc.dead) return undefined;
 		return (await this.connectShared()).replay;
 	}
+	/** The CLI process is up (or starting) for this session: a prompt now goes out without a cold start. */
+	get warmed() { return !!this.connecting || (this.ready && !!this.rpc && !this.rpc.dead); }
+	/**
+	 * Starts the CLI and opens the conversation ahead of the first prompt (the person opened the chat or is typing), and
+	 * sends the model and effort choices the first turn would send: the prompt then reaches a running CLI. Nothing is
+	 * prompted; a failure is left for the next prompt, which starts the CLI again and reports it.
+	 */
+	async warm(): Promise<void> {
+		if (this.disposed || this.state.isStreaming) return;
+		const { rpc } = this.ready && this.rpc && !this.rpc.dead ? { rpc: this.rpc } : await this.connectShared();
+		// a turn that began meanwhile applies its own choices; two writers would race the `sent` bookkeeping
+		if (this.disposed || this.state.isStreaming || rpc.dead || this.choosing) return;
+		const choosing = this.applyChoices(rpc, this.nextModel?.value ?? this.opts.modelValue);
+		this.choosing = choosing;
+		try { await choosing; } finally { if (this.choosing === choosing) this.choosing = undefined; }
+	}
+	/** Choices a warm-up is sending; the first turn waits for them so each change goes out once. */
+	private choosing?: Promise<void>;
 	private async connect(): Promise<AcpRpc> {
 		if (this.ready && this.rpc && !this.rpc.dead) return this.rpc;
 		return (await this.connectShared()).rpc;
@@ -430,7 +449,7 @@ export class AcpAgent {
 			}
 			this.options = readCatalog(opened);
 			this.sent = {};
-			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options);
+			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options, !replay);
 			this.opts.onSessionId?.(this.id!); this.ready = true;
 			this.health({ kind: "ok" });
 			this.patchState(this.modesFrom(opened));
@@ -500,6 +519,7 @@ export class AcpAgent {
 				: message.content.map(b => b.type === "image" ? { type: "image", data: b.data, mimeType: b.mimeType } : { type: "text", text: b.text });
 			this.controller!.signal.throwIfAborted();
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
+			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
 			const note = this.opts.promptNote?.();
 			// Automatic continuations must carry the objective even when it has not changed.

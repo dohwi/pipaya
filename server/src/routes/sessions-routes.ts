@@ -63,7 +63,8 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions", {
 		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 502) } },
 		handler: async (req, reply) => {
-			return reply.status(201).send(await sessions.create(req.body, null, { extensionCaller: Boolean(extensionCallerOf?.has(req.raw)) }));
+			const extensionCaller = Boolean(extensionCallerOf?.has(req.raw));
+			return reply.status(201).send(await sessions.create(req.body, null, { extensionCaller, warm: !extensionCaller }));
 		},
 	});
 	app.get("/sessions", {
@@ -186,6 +187,14 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			await sessions.setAcpMode(req.params.id, req.body.modeId);
 			req.log.info({ modeId: req.body.modeId }, "ACP mode changed");
 			return { ok: true as const };
+		},
+	});
+	// the app calls this when a CLI chat is opened or typed in: its CLI starts before the prompt instead of after it
+	app.post("/sessions/:id/acp/warm", {
+		schema: { params: S.IdParams, response: { 200: Type.Object({ warm: Type.Boolean() }), ...S.errors(401, 404) } },
+		handler: async (req) => {
+			sessions.get(req.params.id);
+			return { warm: sessions.warmAcp(req.params.id) };
 		},
 	});
 	app.get("/sessions/:id/status", {

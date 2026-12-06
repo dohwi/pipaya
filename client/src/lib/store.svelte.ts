@@ -58,6 +58,7 @@ import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-p
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
+import { AcpWarmer } from "./acp-warm";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs, type LaunchRef } from "./session-launch";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
@@ -2865,7 +2866,26 @@ class AppStore {
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
     if (isTerminalId(id)) return;
+    this.warmChat(id);
     await this.ensureChat(id, force);
+  }
+
+  /** Asks the server for each CLI chat at most every 20s; keyed by server so two servers' ids never share a wait. */
+  private acpWarmer = new AcpWarmer((key) => {
+    const [sid, id] = key.split("\0") as [string, string];
+    const link = this.links[sid];
+    return link ? link.api.warmAcp(id) : Promise.resolve();
+  });
+
+  /**
+   * A CLI chat was opened, or its composer focused or typed in: its agent CLI starts now (seconds), so the prompt does not
+   * wait for it. Nothing for API chats, a chat that is busy, or one the server cannot serve as a chat.
+   */
+  warmChat(id: string | null | undefined) {
+    const sid = this.serverId;
+    const s = this.session(id);
+    if (!sid || !s || s.closed || s.scheduled || !isAcpChat(s) || this.chats[s.id]?.running || this.nextConnection(s.id)) return;
+    this.acpWarmer.poke(`${sid}\0${s.id}`);
   }
 
   /**

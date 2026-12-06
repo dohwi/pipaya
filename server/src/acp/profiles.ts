@@ -593,6 +593,11 @@ export class AcpProfiles {
 		return Boolean(this.resolve(p.agent, dir)) && this.status.get(this.statusKey(p.agent, dir))?.loggedIn !== false;
 	}
 
+	/** Whether starting this profile's CLI ahead of a prompt can help: it launches, and is not known to be broken right now. */
+	warmable(provider: string, id: string): boolean {
+		return !this.closed && !this.faults.has(id) && this.canLaunch(provider, id);
+	}
+
 	/** The profile and the CLI model value behind a model id `<profile>` or `<profile>/<value>`. */
 	resolveModel(modelId: string): { profile: AcpProfile; value?: string; catalog?: AcpCatalog } {
 		const cut = modelId.indexOf("/");

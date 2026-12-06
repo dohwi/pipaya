@@ -740,11 +740,47 @@ describe("agent CLI sessions", () => {
 			app.sessions.update(id, { model: "claude1/small" });
 			await app.sessions.send(id, { text: "say hello" });
 			await untilIdle(id);
-			const lines = readFileSync(logFile, "utf8").trim().split("\n");
+			const lines = readFileSync(logFile, "utf8").trim().split("\n").filter((line) => !line.startsWith("set "));
 			expect(lines.map((line) => line.split(" ")[0])).toEqual(["open", "close", "open"]);
 			expect(lines[0]?.slice(5)).toBe(lines[1]?.slice(6));
 			expect(app.bus.history({ sessionId: id, after: 0, limit: 100 }).filter((e) => e.type === "run_finished").map((e) => e.data)).toMatchObject([{ status: "ok" }, { status: "ok" }]);
 		} finally { delete process.env.FAKE_ACP_LIFECYCLE; await api("DELETE", path); }
+	});
+
+	if (process.platform !== "win32") test("a new chat starts its CLI before the first prompt, which reuses it; warming is limited and never for extensions", async () => {
+		const logFile = join(dir, "acp-warm.log");
+		process.env.FAKE_ACP_LIFECYCLE = logFile;
+		const opens = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").filter((l) => l.startsWith("open")).length : 0);
+		const made: string[] = [];
+		const create = async () => { const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string; made.push(id); return id; };
+		const until = async (n: number) => { for (let i = 0; i < 200 && opens() < n; i++) await Bun.sleep(15); return opens(); };
+		try {
+			const id = await create();
+			expect(await until(1)).toBe(1); // started on create, before any prompt
+			expect((await api("POST", `/sessions/${id}/acp/warm`)).json).toEqual({ warm: true });
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "default/default" }]);
+			expect(opens()).toBe(1); // the prompt went to the process the warm-up started
+			// the app can warm again (opening the chat, typing); an extension cannot start processes this way
+			expect((await api("POST", `/sessions/${id}/acp/warm`, undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+			expect((await api("POST", "/sessions/nonexistent/acp/warm")).status).toBe(404);
+			// a closed chat is not started again
+			const closed = await create();
+			await api("PATCH", `/sessions/${closed}`, { closed: true });
+			expect((await api("POST", `/sessions/${closed}/acp/warm`)).json).toEqual({ warm: false });
+			for (let i = 0; i < 100 && (app.sessions as any).live.get(closed); i++) await Bun.sleep(10);
+			expect((app.sessions as any).live.get(closed)).toBeUndefined();
+			// at most a few idle CLIs stay up: warming more stops the least recently used one
+			for (let i = 0; i < 4; i++) { await create(); await until(opens() + 1); }
+			for (let i = 0; i < 100 && (app.sessions as any).live.get(id); i++) await Bun.sleep(10);
+			expect((app.sessions as any).live.get(id)).toBeUndefined();
+			const warm = [...(app.sessions as any).live.values()].filter((l: any) => l.acp?.warmed);
+			expect(warm.length).toBeLessThanOrEqual(4);
+		} finally {
+			delete process.env.FAKE_ACP_LIFECYCLE;
+			for (const id of made) await api("DELETE", `/sessions/${id}`);
+		}
 	});
 
 	test("a native cancelled reply publishes aborted even without a server abort", async () => {
@@ -834,7 +870,7 @@ describe("agent CLI sessions", () => {
 });
 
 describe("each account's models", () => {
-	test("opening empty chats reads the selected account's default once, even with a pre-upgrade catalog", async () => {
+	test("opening empty chats reads the selected account's default from the first chat's own CLI start, even with a pre-upgrade catalog", async () => {
 		const profiles = (app.sessions as any).acp.profiles;
 		const model = "cold-start";
 		const list = [...PROFILES, { id: model, label: "New account", agent: "claude", enabled: true }];
@@ -848,7 +884,8 @@ describe("each account's models", () => {
 			expect(profiles.catalogs.get(model)?.defaultModel).toBe("default"); // not the old session's "big"
 			const c = await create();
 			for (const session of [a, b, c]) expect(await transcript(session.json.id)).toEqual([]);
-			expect(refresh.mock.calls.filter(([id]) => id === model)).toHaveLength(1);
+			// each new chat starts its own CLI ahead of the first prompt, and that start reads the default: no extra probe process
+			expect(refresh.mock.calls.filter(([id]) => id === model)).toHaveLength(0);
 		} finally { refresh.mockRestore(); await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
 	});
 	test("refresh reads the CLI's models; each becomes a model, with the CLI's efforts as strengths", async () => {

@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AcpAgent, type AcpAgentOptions } from "../src/acp/agent.ts";
@@ -102,6 +105,40 @@ test("picking another model while answering applies to the queued turn, not the 
 	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).model)).toEqual(["agy1", "agy1/big"]);
 	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
 	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
+});
+test("warming starts the CLI and sends the model once; the prompt reuses that process without a second start", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "acp-warm-")), log = join(dir, "life");
+	try {
+		const { agent, last } = setup({ modelValue: "big", launch: { ...launch, env: { FAKE_ACP_LIFECYCLE: log } } });
+		expect(agent.warmed).toBe(false);
+		const warming = agent.warm();
+		expect(agent.warmed).toBe(true);
+		// a prompt sent while the warm-up is still opening waits for that same start and the choices it sends
+		const prompting = agent.prompt("which model");
+		await warming; await prompting;
+		expect(last().content).toEqual([{ type: "text", text: "big/default" }]);
+		await agent.warm(); // already running: nothing new
+		const lines = readFileSync(log, "utf8").trim().split("\n");
+		expect(lines.filter(l => l.startsWith("open"))).toHaveLength(1);
+		expect(lines.filter(l => l.startsWith("set model=big"))).toHaveLength(1);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test("a failed warm-up leaves the next prompt to start the CLI again and report why", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_AUTH: "1" } } });
+	await expect(agent.warm()).rejects.toThrow(/not logged in/);
+	expect(agent.warmed).toBe(false);
+	await agent.prompt("say hello");
+	expect(last().errorMessage).toMatch(/not logged in/);
+});
+test("warming a disposed or running agent does nothing", async () => {
+	const { agent } = setup();
+	const asked = Promise.withResolvers<void>();
+	const running = setup({ askPermission: () => { asked.resolve(); return new Promise(() => {}); } }).agent;
+	const run = running.prompt("ask permission"); await asked.promise;
+	await running.warm(); // a turn is under way: no second writer of the model choices
+	running.abort(); await run;
+	await agent.dispose(); await agent.warm();
+	expect(agent.warmed).toBe(false);
 });
 test("an explicit model is never silently ignored when the CLI offers no selector", async () => {
 	const { agent, last } = setup({ modelValue:"big", launch:{ ...launch, env:{FAKE_ACP_NO_MODELS:"1"} } });
