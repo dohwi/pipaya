@@ -85,12 +85,11 @@
 		align-items: center;
 		gap: 8px 12px;
 		padding: 12px;
-		min-height: 56px;
 		background: var(--item-bg, var(--bg));
 		border-radius: var(--radius-sm);
 	}
-	/* 120px: fits "0.10.5 → 0.10.6" beside the single update button on one line on phones */
-	.meta { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; flex: 1 1 120px; min-width: 0; }
+	/* version and status badge share one line and wrap only when narrow; 120px fits "0.10.5 → 0.10.6" beside the button on phones */
+	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: 1 1 120px; min-width: 0; }
 	.ver { max-width: 100%; font-size: var(--fs-sm); line-height: 20px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 	.actions :global(.btn) { flex: none; white-space: nowrap; }

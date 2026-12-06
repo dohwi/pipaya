@@ -83,8 +83,9 @@
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
 	li { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 12px; border-radius: var(--radius-sm); background: var(--item-bg, var(--bg)); }
-	.meta { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-	.pname { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; display: flex; flex-direction: column; }
+	/* name and tags share one line; they wrap only when the row is too narrow */
+	.meta { flex: 1 1 160px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+	.pname { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; }
 	.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 	li :global(.act) { flex: none; margin-left: auto; white-space: nowrap; }
 	@media (max-width: 640px) {
