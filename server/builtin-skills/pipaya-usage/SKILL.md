@@ -1,6 +1,6 @@
 ---
 name: pipaya-usage
-description: Read this when the user asks to configure, inspect, or change pipaya itself (the server and client they are chatting through) — global/project AGENTS.md, skills, subagent roles, prompt templates, MCP servers, default/helper/fallback/image/role models, toggleable tools, compaction, execution guard, retention, voice input, or server extensions. Not for changing pipaya source code, and not for writing client/server extensions (use pipaya-client-extensions or pipaya-server-extensions).
+description: Read this when the user asks to configure, inspect, or change pipaya itself (the server and client they are chatting through) — global/project AGENTS.md, skills, subagent roles, prompt templates, MCP servers, default/helper/fallback/image/role models, connection concurrency limits, agent CLI accounts (Claude Code, Codex, Antigravity), toggleable tools, compaction, execution guard, retention, voice input, or server extensions. Not for changing pipaya source code, and not for writing client/server extensions (use pipaya-client-extensions or pipaya-server-extensions).
 ---
 
 # Using and configuring pipaya
@@ -12,6 +12,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 | `AGENTS.md`, skills, subagent roles (`subagents/`), prompt templates (`templates/`) | `references/agents-md.md` |
 | MCP servers: adding, updating, removing, troubleshooting stdio/http | `references/mcp.md` |
 | Server settings & HTTP API: models, tools, delegate policy, compaction, guard, retention, extensions | `references/server-settings.md` |
+| Agent CLI sessions (Claude Code, Codex, Antigravity): accounts, models, usage limits, what works on them | `references/agent-cli.md` |
 | Voice input (dictation): file and realtime modes, `/voice` API, microphone button and shortcut | `references/voice-input.md` |
 
 ## Rules
