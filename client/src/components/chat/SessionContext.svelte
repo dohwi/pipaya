@@ -262,14 +262,16 @@
 	@media (hover: hover) { .fold:hover { background: var(--bg-hover); } }
 	/* a full-width row must not shrink when pressed (the global 0.97 press scale is meant for small buttons): feedback is a tint */
 	.fold:active { scale: none; background: var(--bg-active); }
-	.label { min-width: 0; }
+	/* name and its facts share one line; a long path pushes the facts under it */
+	.label { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+	.label > .when-line { flex-basis: 100%; }
 	/* the arrow turns in step with the body: same duration and curve as collapseIn (open) / collapseOut (close) */
 	.chev { flex: none; display: grid; color: var(--text-faint); transition: transform var(--motion-fast) var(--ease-exit); }
 	.chev.open { transition: transform var(--motion-normal) var(--ease); }
 	.chev.open { transform: rotate(90deg); }
 	.chev :global(svg) { width: 16px; height: 16px; stroke-width: 2; }
 	.source-name { display: block; font-size: var(--fs-xs); line-height: 20px; }
-	.meta { display: block; margin-top: 4px; color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
+	.meta { display: block; color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
 	pre { border-top: 1px solid var(--border); margin: 0; padding: 12px; max-height: 360px; overflow-x: hidden; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.7 var(--mono); background: var(--bg); user-select: text; }
 
 	.gap { margin-bottom: 8px; }

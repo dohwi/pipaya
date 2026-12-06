@@ -351,10 +351,12 @@
 		grid-template-columns: 220px minmax(0, 1fr);
 		border-top: 1px solid var(--border);
 	}
+	/* the pane's one-line summary sits beside its title, wrapping under it only when it does not fit */
 	.phead {
 		display: flex;
-		flex-direction: column;
-		gap: 4px;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 4px 12px;
 	}
 	.phead h3 {
 		margin: 0;

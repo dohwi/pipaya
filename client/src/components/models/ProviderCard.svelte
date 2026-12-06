@@ -129,11 +129,14 @@
 		align-items: center;
 		gap: 8px;
 	}
+	/* name and address share one line; a long address wraps under the name */
 	.pname {
 		flex: 1;
 		min-width: 0;
 		display: flex;
-		flex-direction: column;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: 8px;
 	}
 	.pid {
 		font-size: var(--fs-2xs);

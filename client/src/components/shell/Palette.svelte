@@ -320,9 +320,15 @@
 	.main {
 		flex: 1;
 		min-width: 0;
+		/* folder and time sit beside the title; a long title pushes them under it */
 		display: flex;
-		flex-direction: column;
-		gap: 1px;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: 8px;
+	}
+	.main > .t,
+	.main > .s {
+		max-width: 100%;
 	}
 	/* whole-pixel lines: 20 + 1 + 16 + the row's 16px padding = 53px rows (the body's 1.55 gave 55.73) */
 	.t {
