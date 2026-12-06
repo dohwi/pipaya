@@ -14,7 +14,7 @@
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 	import Switch from "../ui/Switch.svelte";
-	import { Api, errorText } from "../../lib/api";
+	import { Api, ApiError, errorText } from "../../lib/api";
 	import { AcpLoginWatches, type LoginView } from "../../lib/acp-login";
 	import { copyText } from "../../lib/clipboard";
 	import { t } from "../../lib/i18n";
@@ -122,14 +122,34 @@
 	}
 
 	/**
-	 * A new account takes the next free id and a default name; signing in names it after the account (its email). Adding
-	 * one starts its sign-in at once when the CLI is there (the server installs a missing one first).
+	 * Like a new chat: the server keeps one account per CLI waiting for its first sign-in and hands it back while it waits,
+	 * so tapping again resumes that sign-in instead of adding another. Nobody signing in for five minutes removes it again.
+	 * Signing in names it after the account (its email). The sign-in starts at once when the CLI is there (the server
+	 * installs a missing one first).
 	 */
 	async function add() {
-		if (!all) return;
-		const next = nextProfile(agent, agentName, all.map((p) => p.id));
-		if (!(await save([...all.map(inputOf), next]))) return;
-		const made = shown?.find((p) => p.id === next.id);
+		const a = apiOf(serverId);
+		if (!all || !a || busy) return;
+		busy = true;
+		error = "";
+		let id: string | undefined;
+		try {
+			const { added, ...data } = await a.addAcpProfile(agent);
+			list = { id: serverId, data };
+			id = added;
+		} catch (e) {
+			if (!(e instanceof ApiError && e.status === 404)) error = errorText(e);
+		} finally {
+			busy = false;
+		}
+		if (id === undefined) {
+			if (error || !all) return;
+			// a server from before pending accounts: save a new one the old way
+			const next = nextProfile(agent, agentName, all.map((p) => p.id));
+			if (!(await save([...all.map(inputOf), next]))) return;
+			id = next.id;
+		}
+		const made = shown?.find((p) => p.id === id);
 		if (made?.setup.installed) void watches?.start(made.id);
 	}
 
@@ -294,6 +314,7 @@
 							{@const request = loginViews[p.id]}
 							{@const l = request?.state}
 							{#if accountLine(p)}<p class="meta">{accountLine(p)}</p>{/if}
+							{#if p.setup.pending && p.setup.loggedIn !== true}<p class="meta">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
 							{#if accountUsagePreference.enabled && p.enabled}
 								<div class="card-limits"><AccountLimits card name={t("잔량")} reading={usage.readings.get(`${p.provider}\0${p.id}`)} loading={usage.loading} problem={p.setup.loggedIn === false ? t("로그인 필요") : usage.problem} onretry={usage.retry} /></div>
 							{/if}
