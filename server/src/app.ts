@@ -24,8 +24,10 @@ import { FallbackModelSettings } from "./fallback-model.ts";
 import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
 import { registerAcpRoutes } from "./routes/acp-routes.ts";
 import { AcpQuotas } from "./acp/quota.ts";
+import { AcpRefresher } from "./acp/refresh.ts";
+import { acpProfileOf } from "./agent-family.ts";
 import { AcpLogins } from "./acp/login.ts";
-import { AcpProfiles } from "./acp/profiles.ts";
+import { AcpProfiles, isAcpProvider } from "./acp/profiles.ts";
 import { AcpTools } from "./acp/tools.ts";
 import { AcpBridge, acpBridgeBaseUrl } from "./acp/bridge.ts";
 import { registerAcpBridgeRoutes } from "./routes/acp-bridge-routes.ts";
@@ -613,7 +615,28 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	registerAcpRoutes(server, acpProfiles, acpLogins, bus, { extensionCallerOf, deviceOf }, acpQuotas);
+	// Agent-CLI limits and model lists kept fresh in the background (acp/refresh.ts); apps hear of a changed limit live.
+	const acpRefresher = new AcpRefresher({
+		profiles: async () => {
+			await Promise.race([acpProfiles.refreshStatus(), Bun.sleep(5_000)]);
+			return acpProfiles.list().map((p) => {
+				const v = acpProfiles.view(p, undefined, false);
+				return { id: p.id, enabled: p.enabled, loggedIn: v.setup.loggedIn, fault: !!v.setup.fault, modelsFetchedAt: v.models.fetchedAt, modelsLoading: v.models.loading };
+			});
+		},
+		refreshModels: (id) => { acpProfiles.refreshModels(id); },
+		quotas: acpQuotas,
+		refreshConnections: () => { void configuration.refreshStale(); },
+	});
+	acpQuotas.listen((profileId) => bus.publish(null, "acp_usage_updated", { profileId }, { ephemeral: true }));
+	bus.subscribe((e) => {
+		if ((e.type !== "run_started" && e.type !== "run_finished") || !e.sessionId) return;
+		const r = store.get(e.sessionId);
+		if (r && isAcpProvider(r.provider)) acpRefresher.noteRun(acpProfileOf(r.model), e.type === "run_finished");
+	});
+	acpRefresher.start();
+	teardown.onClose(() => acpRefresher.stop());
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus, { extensionCallerOf, deviceOf }, acpQuotas, acpRefresher);
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

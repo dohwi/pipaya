@@ -3,6 +3,7 @@ import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
 import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
+import type { AcpRefresher } from "../acp/refresh.ts";
 import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import type { HttpAuthContext } from "../http-hooks.ts";
@@ -20,7 +21,7 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas, refresher?: Pick<AcpRefresher, "noteInterest">): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	// `sessionMode` is always "chat": agent CLIs run only as chats now; kept for apps that still read it
 	const result = Type.Object({ ...AcpProfilesResult.properties, sessionMode: Type.Literal("chat") });
@@ -102,6 +103,8 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		handler: async (req, reply) => {
 			reply.header("cache-control", "no-store");
 			const { id, refresh } = req.query;
+			// someone looks at limits: the background keeps them fresh from now on (acp/refresh.ts)
+			refresher?.noteInterest();
 			if (id && !profiles.get(id)) throw notFound("agent profile");
 			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
 			const wanted = profiles.list().filter((p) => (id ? p.id === id : true) && p.enabled && profiles.view(p, undefined, false).setup.loggedIn !== false);
@@ -116,6 +119,28 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 				return { ...rest, ...(showAccount && error ? { error } : {}), agent: p.agent, label: v.label };
 			}));
 			return { quotas: list };
+		},
+	});
+	/**
+	 * The settings' "새로고침": every switched-on account (or only `id`) reads its model list and, when limits are read
+	 * here, its plan limits again now, in the background. The apps hear of new models (configuration_updated) and changed
+	 * limits (acp_usage_updated) when the CLIs answer.
+	 */
+	app.post("/acp/refresh", {
+		schema: { body: Type.Optional(Type.Object({ id: Type.Optional(Type.String({ maxLength: 40 })) })), response: { 200: result, ...errors(400, 401, 404) } },
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			const id = req.body?.id;
+			if (id && !profiles.get(id)) throw notFound("agent profile");
+			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
+			for (const p of profiles.list()) {
+				if ((id && p.id !== id) || !p.enabled) continue;
+				const v = profiles.view(p, undefined, false);
+				if (v.setup.loggedIn === false) continue;
+				profiles.refreshModels(p.id, changed);
+				if (quotas) { refresher?.noteInterest(); void quotas.read(p.id, true).catch(() => {}); }
+			}
+			return view();
 		},
 	});
 	app.post("/acp/profiles/:id/check", {

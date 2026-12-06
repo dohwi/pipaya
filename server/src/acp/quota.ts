@@ -300,6 +300,9 @@ export interface AcpQuotaSource {
 type Reader = (cmd: AcpQuotaCommand, cwd: string) => Promise<ReadOut>;
 const READERS: Record<AcpAgentKind, Reader> = { claude: readClaudeQuota, codex: readCodexQuota, agy: readAgyQuota };
 
+const shape = (q: AcpQuotaReading) => JSON.stringify([q.status, q.plan, q.windows.map((w) => [w.id, w.usedPercent, w.resetsAt])]);
+const sameReading = (a: AcpQuotaReading | undefined, b: AcpQuotaReading) => !!a && shape(a) === shape(b);
+
 /** Readings per profile, cached; concurrent asks for one profile share one CLI run. */
 export class AcpQuotas {
 	private cache = new Map<string, AcpQuotaReading>();
@@ -321,6 +324,13 @@ export class AcpQuotas {
 	constructor(private source: AcpQuotaSource, private readers: Record<AcpAgentKind, Reader> = READERS, private now = () => Date.now()) {}
 
 	cached(profileId: string): AcpQuotaReading | undefined { return this.cache.get(profileId); }
+
+	private listeners = new Set<(profileId: string) => void>();
+	/** Hears when a profile's reading changed (status, windows or their reset times), not when it was only read again. */
+	listen(fn: (profileId: string) => void): () => void {
+		this.listeners.add(fn);
+		return () => this.listeners.delete(fn);
+	}
 
 	/** Drops a profile's reading (signed out, deleted, or its folder changed). */
 	forget(profileId: string): void {
@@ -356,7 +366,11 @@ export class AcpQuotas {
 			}
 			return { profileId, ...out, checkedAt: this.now() };
 		})().then((v) => {
-			if (this.running.get(profileId) === job) this.cache.set(profileId, v);
+			if (this.running.get(profileId) === job) {
+				const before = this.cache.get(profileId);
+				this.cache.set(profileId, v);
+				if (!sameReading(before, v)) for (const fn of this.listeners) { try { fn(profileId); } catch { /* a listener never breaks a read */ } }
+			}
 			return v;
 		}).finally(() => { if (this.running.get(profileId) === job) this.running.delete(profileId); });
 		this.running.set(profileId, job);

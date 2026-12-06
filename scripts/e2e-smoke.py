@@ -759,7 +759,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             def quota_fixture(route):
                 quota_calls.append(1)
                 route.fulfill(json={"quotas": [{"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
-                    {"label":"5-hour","usedPercent":27,"windowMinutes":300}, {"label":"Weekly","usedPercent":100,"windowMinutes":10080}]}]})
+                    {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}, {"label":"Weekly","usedPercent":100,"windowMinutes":10080}]}]})
             page.route("**/acp/usage", quota_fixture)
             toggle = picker.get_by_role("switch", name="계정 잔량 표시")
             expect(toggle).not_to_be_checked()
@@ -788,6 +788,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             quota.press("Enter")
             expect(picker.locator("details[open] .expanded")).to_contain_text("73%")
             expect(picker.locator("details[open] .expanded")).to_contain_text("0%")
+            expect(picker.locator("details[open] .expanded")).to_contain_text("초기화")  # the 5-hour window says when it fills up again
+            expect(picker.locator("details[open] .expanded [role=meter]")).to_have_count(2)
+            picker.screenshot(path=str(out / "picker-limits-open.png"))
             quota.press("Enter")
             page.set_viewport_size(desktop_size)
             page.wait_for_timeout(350)

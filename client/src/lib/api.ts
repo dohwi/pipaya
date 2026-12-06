@@ -866,6 +866,8 @@ export class Api {
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
+	/** Every switched-on account (or one) reads its models and limits again now; the answers arrive as events. */
+	refreshAcp = (profileId?: string) => this.req<AcpProfilesInfo>("POST", "/acp/refresh", profileId ? { id: profileId } : {});
 	refreshAcpModels = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/models`);
 	/** Checks a profile's CLI again now (its login, then a start like a session's) and clears an old fault. */
 	checkAcpProfile = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/check`);

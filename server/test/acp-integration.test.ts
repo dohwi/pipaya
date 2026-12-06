@@ -322,6 +322,18 @@ describe("plan usage", () => {
 		expect((await api("GET", "/acp/usage?id=nope")).status).toBe(404);
 		expect((await api("GET", "/acp/usage?refresh=yes")).status).toBe(400);
 	});
+
+	test("POST /acp/refresh reads models and limits again; owner only, unknown ids are 404", async () => {
+		const res = await api("POST", "/acp/refresh", {});
+		expect(res.status).toBe(200);
+		expect(Array.isArray(res.json.profiles)).toBe(true);
+		expect((await api("POST", "/acp/refresh", { id: "claude1" })).status).toBe(200);
+		expect((await api("POST", "/acp/refresh", { id: "nope" })).status).toBe(404);
+		const pair = await api("POST", "/pairing");
+		const phone = (await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } })).json().token;
+		expect((await api("POST", "/acp/refresh", {}, phone)).status).toBe(403);
+		expect((await api("POST", "/acp/refresh", {}, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+	});
 });
 
 describe("agent CLI sessions", () => {

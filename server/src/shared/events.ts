@@ -39,6 +39,7 @@ export const EVENT_TYPES = [
 	"message_dequeued",
 	"provider_updated",
 	"configuration_updated",
+	"acp_usage_updated",
 	"skills_updated",
 	"mcp_updated",
 	"schedules_updated",
