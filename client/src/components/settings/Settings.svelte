@@ -314,8 +314,12 @@
 		gap: var(--dlg-gap-sm);
 		padding: var(--dlg-gap-sm) var(--dlg-px) var(--dlg-foot-t);
 	}
+	/* the scroller clips at its padding box: 1px of room keeps the track's border off that edge, where a fractional zoom (125%)
+	   rounded it away; the negative margin keeps the track where it was */
 	.srvseg {
 		min-width: 0;
+		padding: 1px;
+		margin: -1px;
 		overflow-x: auto;
 		overflow-y: hidden;
 		scrollbar-width: none;
