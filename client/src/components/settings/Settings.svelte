@@ -387,8 +387,12 @@
 		gap: var(--dlg-gap-sm);
 		padding: var(--dlg-gap-sm) var(--dlg-px) var(--dlg-foot-t);
 	}
+	/* the scroller clips at its padding box: 1px of room keeps the track's border off that edge, where a fractional zoom (125%)
+	   rounded it away; the negative margin keeps the track where it was */
 	.srvseg {
 		min-width: 0;
+		padding: 1px;
+		margin: -1px;
 		overflow-x: auto;
 		overflow-y: hidden;
 		scrollbar-width: none;
@@ -429,18 +433,23 @@
 		grid-template-columns: 220px minmax(0, 1fr);
 		border-top: 1px solid var(--border);
 	}
+	/* the pane's one-line summary sits beside its title, wrapping under it only when it does not fit */
 	.phead {
 		display: flex;
-		flex-direction: column;
-		gap: 4px;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 4px 12px;
 	}
+	/* whole-pixel line boxes: the body's 1.55 made the head 27.89px and every row under it sat on a fractional y */
 	.phead h3 {
 		margin: 0;
 		font-size: var(--fs-xl);
+		line-height: 28px;
 	}
 	.phead p {
 		margin: 0;
 		font-size: var(--fs-sm);
+		line-height: 20px;
 		color: var(--text-faint);
 	}
 	.body {

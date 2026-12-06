@@ -441,6 +441,7 @@
 	}
 	.fsub {
 		font-size: var(--fs-xs);
+		line-height: 16px; /* whole pixels beside the title (1.55 gave 18.59 and a 0.3px offset) */
 		color: var(--text-faint);
 		overflow: hidden;
 		text-overflow: ellipsis;

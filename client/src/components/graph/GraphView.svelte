@@ -1317,8 +1317,14 @@
 		min-width: 0;
 		flex: 1;
 		margin-right: 8px;
+		/* the summary sits beside the title, wrapping under it only when the header is too narrow */
 		display: flex;
-		flex-direction: column;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: 8px;
+	}
+	.ttl > .sub {
+		max-width: 100%;
 	}
 	.ttl .t {
 		font-size: var(--fs-md);

@@ -253,23 +253,25 @@
 	.source + .source { margin-top: 8px; }
 	.group + .group { margin-top: 8px; }
 	/* a paragraph of its own: what the system adds, apart from the AGENTS.md the user writes */
-	.part { margin: 0 0 8px 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+	.part { margin: 0 0 8px 0; font-size: var(--fs-sm); line-height: 20px; font-weight: 600; color: var(--text); } /* whole pixels: 1.55 made it 20.14 and every card below sat on a fraction */
 	.rest { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }
-	h3 { margin: 0 0 8px 0; font-size: var(--fs-xs); font-weight: 600; color: var(--text-faint); }
+	h3 { margin: 0 0 8px 0; font-size: var(--fs-xs); line-height: 16px; font-weight: 600; color: var(--text-faint); }
 	.fold:focus-visible { outline-offset: -2px; border-radius: inherit; } /* the fold fills its rounded, clipped source card */
 	.fold { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 12px; text-align: left; overflow-wrap: anywhere; }
 	/* hover only where a pointer hovers: on touch it stuck on the last tapped row and read as selected */
 	@media (hover: hover) { .fold:hover { background: var(--bg-hover); } }
 	/* a full-width row must not shrink when pressed (the global 0.97 press scale is meant for small buttons): feedback is a tint */
 	.fold:active { scale: none; background: var(--bg-active); }
-	.label { min-width: 0; }
+	/* name and its facts share one line; a long path pushes the facts under it */
+	.label { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+	.label > .when-line { flex-basis: 100%; }
 	/* the arrow turns in step with the body: same duration and curve as collapseIn (open) / collapseOut (close) */
 	.chev { flex: none; display: grid; color: var(--text-faint); transition: transform var(--motion-fast) var(--ease-exit); }
 	.chev.open { transition: transform var(--motion-normal) var(--ease); }
 	.chev.open { transform: rotate(90deg); }
 	.chev :global(svg) { width: 16px; height: 16px; stroke-width: 2; }
 	.source-name { display: block; font-size: var(--fs-xs); line-height: 20px; }
-	.meta { display: block; margin-top: 4px; color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
+	.meta { display: block; color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
 	pre { border-top: 1px solid var(--border); margin: 0; padding: 12px; max-height: 360px; overflow-x: hidden; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.7 var(--mono); background: var(--bg); user-select: text; }
 
 	.gap { margin-bottom: 8px; }

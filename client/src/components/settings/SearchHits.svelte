@@ -41,13 +41,16 @@
 			background: var(--bg-hover);
 		}
 	}
+	/* whole-pixel line boxes: with the body's 1.55 each hit was 37.69px and the list drifted off the pixel grid */
 	.ht {
 		font-size: var(--fs-md);
+		line-height: 20px;
 	}
 	.hw {
 		flex: 1;
 		min-width: 0;
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-faint);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -57,6 +60,7 @@
 		flex: none;
 		font-family: var(--mono);
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-dim);
 	}
 </style>

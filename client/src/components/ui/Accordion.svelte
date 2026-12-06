@@ -81,7 +81,7 @@
 	.body { overflow: hidden; padding: 4px; margin: -4px; }
 
 	.line { border-top: 1px solid var(--border); }
-	.line .head { padding: 8px 4px; font-size: var(--fs-sm); font-weight: 500; }
+	.line .head { padding: 8px 4px; font-size: var(--fs-sm); line-height: 20px; font-weight: 500; } /* 8 + 20 + 8 = 36: the body's 1.55 made it 36.14 and blurred every row under it */
 	.line .inner { padding: 0 4px 4px; }
 
 	.box { border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); overflow: hidden; }

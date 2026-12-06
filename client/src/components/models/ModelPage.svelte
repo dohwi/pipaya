@@ -249,6 +249,7 @@
 
 <style>
 	.idlabel {
+		line-height: 16px;
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -272,6 +273,7 @@
 	}
 	.mlabel {
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		font-weight: 600;
 		color: var(--text-dim);
 	}
@@ -465,6 +467,7 @@
 	}
 	label > span {
 		font-size: var(--fs-xs);
+		line-height: 16px; /* whole pixels: 1.55 gave 18.59 and put the field under it on a fraction */
 		font-weight: 600;
 		color: var(--text-dim);
 	}

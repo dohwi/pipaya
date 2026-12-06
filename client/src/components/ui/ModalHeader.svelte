@@ -94,11 +94,18 @@
 		place-items: center;
 		margin-right: 4px; /* 8 (the header's gap) + 4 = 12 from the title, as a list card's mark sits from its text */
 	}
+	/* a short subtitle (server name, count) sits on the title's line; one that does not fit wraps under it and ellipsizes there */
 	.mh-title {
 		flex: 1;
 		min-width: 0;
 		display: flex;
-		flex-direction: column;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: 8px;
+	}
+	.mh-title > h2,
+	.mh-title > .mh-sub {
+		max-width: 100%;
 	}
 	/* Whole-pixel line boxes. The body's 1.55 made the title 27.9px and the subtitle 18.6px, so a dialog was 564.81px tall and, centred
 	   with translate, sat on a fraction: its text blurred and the badges inside were rounded up in one row and down in the next

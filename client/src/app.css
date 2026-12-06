@@ -1063,9 +1063,11 @@ kbd {
 	color: var(--text-dim);
 }
 
-/* Secondary helper text under a control or section. Components add their own margin / line-height on top. */
+/* Secondary helper text under a control or section. Components add their own margin / line-height on top.
+   18px, not the body's 1.55 (18.59px): a hint under a field put every control below it on a fractional y and blurred it. */
 .hint {
 	font-size: var(--fs-xs);
+	line-height: 18px;
 	color: var(--text-faint);
 }
 .hint.danger {

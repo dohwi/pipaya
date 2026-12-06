@@ -57,11 +57,12 @@
 		font-size: clamp(18px, 4vw, 22px);
 		font-weight: 650;
 		letter-spacing: -0.03em;
-		line-height: 1.15;
+		line-height: 28px; /* whole pixels: 1.15 of a 4vw size put the mark and copy on fractional y */
 	}
 	.sub {
 		margin: 4px 0 0;
 		font-size: var(--fs-sm);
+		line-height: 20px; /* whole pixels (rule 3) */
 		color: var(--text-dim);
 		text-wrap: balance;
 	}

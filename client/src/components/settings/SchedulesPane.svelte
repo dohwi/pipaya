@@ -461,14 +461,8 @@
 								<Button size="sm" variant="danger" onclick={() => removeOne(s)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
 							<p class="desc">{s.prompt}</p>
-							{#if sessionOf(s.sessionId)}
-								<p class="meta">
-									<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>
-								</p>
-							{:else}
-								<p class="meta">{t("닫힌 대화")}</p>
-							{/if}
 							<p class="meta">
+								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{" · "}
 								{#if s.enabled && s.nextRunAt}<span title={fullTime(s.nextRunAt)}>{t("다음 실행 {when}", { when: liveNext(s.nextRunAt) })}</span>
 								{:else}{t("꺼져 있음")}{/if}
 								{#if s.lastRunAt}{" · "}<span title={fullTime(s.lastRunAt)}>{t("마지막 {when}", { when: livePast(s.lastRunAt) })}</span>{/if}
@@ -521,14 +515,8 @@
 										<Button size="sm" variant="danger" onclick={() => removeOne(s)} disabled={busy}>{t("삭제")}</Button>
 									{/snippet}
 									<p class="desc">{s.prompt}</p>
-									{#if sessionOf(s.sessionId)}
-										<p class="meta">
-											<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>
-										</p>
-									{:else}
-										<p class="meta">{t("닫힌 대화")}</p>
-									{/if}
 									<p class="meta">
+										{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{#if historyDays > 0 || s.lastRunAt}{" · "}{/if}
 										{#if historyDays > 0}
 											{#if s.lastRunAt}<span title={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) }) : t("{when} 실행 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) })}</span>
 											{:else}{t("{day}에 지워짐", { day: shortDate(purgeAt(s, historyKeepMs)) })}{/if}
@@ -587,7 +575,6 @@
 		background: none;
 		color: inherit;
 		font: inherit;
-		line-height: 20px;
 		text-align: left;
 		cursor: pointer;
 		text-decoration: underline;

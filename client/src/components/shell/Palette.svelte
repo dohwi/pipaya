@@ -183,6 +183,7 @@
 		translate: -50% 0;
 		width: min(var(--modal-w-l), calc(var(--vw) - var(--modal-gutter)));
 		max-height: min(560px, calc(var(--dvh) * 0.76));
+		max-height: round(down, min(560px, calc(var(--dvh) * 0.76)), 1px); /* whole pixels: 76% of 900 is 684 but of 844 641.44, and the list took the fraction */
 		display: flex;
 		flex-direction: column;
 		background: var(--bg-elev);
@@ -191,6 +192,7 @@
 		overflow: hidden;
 	}
 	.head {
+		flex: none;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -198,6 +200,7 @@
 	}
 	.ttl {
 		font-size: var(--fs-sm);
+		line-height: 20px; /* whole pixels: 1.55 made the head 20.14 and the list under it sat on a fraction */
 		font-weight: 600;
 	}
 	.sw :global(svg),
@@ -214,6 +217,7 @@
 		margin: 8px 16px;
 		padding: 0 12px;
 		height: var(--control-h-sm);
+		flex: none; /* the column of a short dialog must not squeeze the box below its 34px (it measured 25.69) */
 		border: 1px solid var(--border);
 		border-radius: var(--radius-control);
 		color: var(--text-faint);
@@ -227,6 +231,7 @@
 		outline: 0;
 		background: transparent;
 		font-size: var(--fs-md);
+		line-height: 20px; /* whole pixels: 1.55 grew the 34px box to a fractional 25.69 + border */
 		color: var(--text);
 	}
 	@media (max-width: 640px) {
@@ -235,6 +240,7 @@
 			bottom: 0;
 			width: var(--vw);
 			max-height: calc(var(--dvh) * 0.9);
+			max-height: round(down, calc(var(--dvh) * 0.9), 1px); /* whole pixels: 759.6 put the sheet's top on y 84.4 and blurred its text */
 			border-bottom: 0;
 			border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 			padding-bottom: var(--sab);
@@ -242,9 +248,10 @@
 		.head {
 			padding: 16px 8px 4px 16px; /* room above the title for the 4px grabber bar (.sheet-handle::before) */
 		}
-		/* prevent iOS Safari auto-zoom on focus (design-system.md) */
+		/* prevent iOS Safari auto-zoom on focus (design-system.md); the box keeps its height (16px text grew it to 28.8 and put the list on a fraction) */
 		.sw input {
 			font-size: var(--fs-lg);
+			line-height: 20px;
 		}
 	}
 	.listwrap {
@@ -320,9 +327,15 @@
 	.main {
 		flex: 1;
 		min-width: 0;
+		/* folder and time sit beside the title; a long title pushes them under it */
 		display: flex;
-		flex-direction: column;
-		gap: 1px;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: 8px;
+	}
+	.main > .t,
+	.main > .s {
+		max-width: 100%;
 	}
 	/* whole-pixel lines: 20 + 1 + 16 + the row's 16px padding = 53px rows (the body's 1.55 gave 55.73) */
 	.t {
@@ -360,11 +373,13 @@
 		stroke: var(--text-dim);
 	}
 	.foot {
+		flex: none;
 		display: flex;
 		gap: 12px;
 		padding: 8px 16px;
 		border-top: 1px solid var(--border);
 		font-size: var(--fs-2xs);
+		line-height: 16px;
 		color: var(--text-faint);
 	}
 	@media (pointer: coarse) {

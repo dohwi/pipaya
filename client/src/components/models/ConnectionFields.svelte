@@ -81,13 +81,16 @@
 		gap: 4px;
 		min-width: 0;
 	}
+	/* whole-pixel line boxes (rule 3): 1.55 gave 20.14 + 18.59 */
 	.swtext b {
 		font-size: var(--fs-sm);
+		line-height: 20px;
 		font-weight: 600;
 		color: var(--text);
 	}
 	.swtext small {
 		font-size: var(--fs-xs);
+		line-height: 16px;
 		color: var(--text-faint);
 	}
 	.note {

@@ -69,10 +69,12 @@
 		{#each connected as p (p.id)}
 			<li data-provider={p.id}>
 				<div class="meta">
-					<span class="pname">{p.name}</span>
-					<div class="tags">
-						<Badge variant="outline" size="sm" mono>API KEY</Badge>
-						{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
+					<div class="head">
+						<span class="pname">{p.name}</span>
+						<div class="tags">
+							<Badge variant="outline" size="sm" mono>API KEY</Badge>
+							{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
+						</div>
 					</div>
 					<EndpointDefaultField {serverId} endpoint={{provider:p.id}} />
 				</div>
@@ -87,6 +89,8 @@
 	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
 	li { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 12px; border-radius: var(--radius-sm); background: var(--item-bg, var(--bg)); }
 	.meta { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+	/* name and tags share one line; they wrap only when the row is too narrow */
+	.head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 	.pname { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; }
 	.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 	li :global(.act) { flex: none; margin-left: auto; white-space: nowrap; }
