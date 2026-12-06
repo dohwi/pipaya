@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AcpAgentKind } from "./profiles.ts";
+import { ATTACH_PARENT_CONSOLE } from "../windows-console.ts";
 import { redactSecrets } from "./rpc.ts";
 
 /**
@@ -28,9 +29,10 @@ const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : na
  * Preloaded into every JS adapter. `BUN_BE_BUN` makes the compiled server act as `bun` for the adapter, but Bun hands its
  * own start-up environment to a child that is spawned without an explicit `env`, so deleting the variable alone is not
  * enough: the spawn functions are wrapped to pass the current environment. Without this, a compiled program the agent
- * runs (a Bun-built CLI) would turn into `bun` too.
+ * runs (a Bun-built CLI) would turn into `bun` too. On Windows it also joins the server's hidden console (see
+ * windows-console.ts), which the GUI-subsystem binary does not get on its own.
  */
-const PRELOAD = `delete process.env.BUN_BE_BUN;
+const PRELOAD = `${ATTACH_PARENT_CONSOLE}delete process.env.BUN_BE_BUN;
 const cp = require("node:child_process");
 const opts = (o) => ({ windowsHide: true, ...o, env: o?.env ?? process.env });
 for (const name of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
