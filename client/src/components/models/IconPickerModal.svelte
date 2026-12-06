@@ -112,7 +112,9 @@
 		font-size: var(--fs-2xs);
 		transition: background var(--motion-fast) var(--ease-std);
 	}
+	/* whole pixels: the "normal" 17.05px label put the 26px logo above it at y +12.47 */
 	.cell span {
+		line-height: 16px;
 		max-width: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -141,7 +143,9 @@
 		height: 22px;
 		stroke-width: 1.9;
 	}
+	/* on the search field's and the grid's left edge (it sat 4px inside them) */
 	.hint {
-		margin: 4px 4px 0;
+		margin: 4px 0 0;
+		line-height: 20px;
 	}
 </style>

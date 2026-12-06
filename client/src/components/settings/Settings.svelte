@@ -362,13 +362,16 @@
 		align-items: baseline;
 		gap: 4px 12px;
 	}
+	/* whole-pixel line boxes: the body's 1.55 made the head 27.89px and every row under it sat on a fractional y */
 	.phead h3 {
 		margin: 0;
 		font-size: var(--fs-xl);
+		line-height: 28px;
 	}
 	.phead p {
 		margin: 0;
 		font-size: var(--fs-sm);
+		line-height: 20px;
 		color: var(--text-faint);
 	}
 	.body {

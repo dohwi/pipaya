@@ -311,12 +311,12 @@
 		/* non-form views have no footer of their own, so clear the home indicator directly */
 		.body:not(.form) { padding-bottom: calc(var(--dlg-body-b) + var(--sab)); }
 	}
-	.hint { margin: 0; line-height: 1.55; word-break: keep-all; }
+	.hint { margin: 0; line-height: 18px; word-break: keep-all; } /* whole pixels: 1.55 made the two-line lead 37.19px */
 	.hint.lead { margin-top: -4px; } /* the lead line sits 8 under the title, not the body's 12 gap */
 	.search { position: relative; display: flex; align-items: center; }
 	.search :global(svg) { position: absolute; left: 12px; width: 16px; height: 16px; stroke: var(--text-faint); stroke-width: 2; pointer-events: none; }
 	.search .field { width: 100%; padding-left: 36px; }
-	.group { margin-top: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim); }
+	.group { margin-top: 4px; font-size: var(--fs-xs); line-height: 16px; font-weight: 600; color: var(--text-dim); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.tabpane { display: flex; flex-direction: column; gap: 12px; }
 	.item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 12px; line-height: 20px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev, var(--bg)); color: var(--text); }
