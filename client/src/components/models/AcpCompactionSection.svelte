@@ -10,7 +10,7 @@
 	/**
 	 * How one agent CLI compacts its own context, for every account of it. pipaya does not compact a CLI chat: the server
 	 * hands these to the CLI through its own switches when it starts, so they reach the next CLI started. The server says
-	 * which settings the CLI has (`caps`); a CLI with none gets no section.
+	 * which settings the CLI has (`caps`); a CLI with none gets a note that it compacts on its own.
 	 */
 	let { name, caps, value, busy, onsave }: { name: string; caps: AcpCompactionCaps; value: AcpCompactionEntry; busy: boolean; onsave: (patch: Partial<AcpCompactionEntry>) => Promise<boolean> } = $props();
 
@@ -68,6 +68,12 @@
 			{#if tokensError}<p class="hint danger" role="alert">{tokensError}</p>{/if}
 		{/if}
 		<p class="hint">{t("새로 시작하는 CLI부터 적용됩니다. 이미 열린 대화는 CLI가 다시 시작될 때 바뀝니다.")}</p>
+	</section>
+{:else}
+	<!-- every CLI compacts on its own; say so even when it offers nothing to tune, so it does not look unsupported -->
+	<section class="set-group">
+		<div class="section-label">{t("컨텍스트 압축")}</div>
+		<p class="hint">{t("{name}은(는) 컨텍스트가 가득 차면 스스로 압축합니다. 압축 시점을 바꾸는 설정은 제공하지 않습니다.", { name })}</p>
 	</section>
 {/if}
 

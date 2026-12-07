@@ -1,6 +1,6 @@
 # Agent CLI sessions
 
-In **Settings → Models**, use **PI SDK** to sign in with a supported subscription or **API** to connect with an API key or a compatible endpoint. Both use pipaya's chat. Internal model roles (such as the system model, compaction, and fallback) use these connections, not agent CLI profiles.
+In **Settings → Models**, use **PI SDK** to sign in with a supported subscription or **API** to connect with an API key or a compatible endpoint. Both use pipaya's chat. The server-wide model choices (default model for new chats, compaction, system, fallback and image model) are on the **Default models** tab. Internal model roles (system model, compaction, fallback) run on these connections, not agent CLI profiles.
 
 **Claude Code**, **Codex**, and **Antigravity** each have their own tab. Each enabled profile has a separate login directory. Profiles created through the app can use the account email as their name when the CLI makes it available. The app shows each account by its name (the signed-in email once available, or the name you give it): the model picker groups its models as `Antigravity - me@example.com`, and two accounts with one name are numbered (`me@example.com (2)`). The profile ID is an internal key and is not shown. Paired devices and extensions see the public name instead (a manually chosen non-email name, or the internal ID). Neither sign-in nor renaming changes a profile ID, its credential folder, or existing conversation bindings.
 

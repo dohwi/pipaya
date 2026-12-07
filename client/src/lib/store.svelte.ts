@@ -3024,7 +3024,7 @@ class AppStore {
       t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요."),
       "error",
       undefined,
-      { label: t("연결 추가"), run: () => this.openSettings("models") },
+      { label: t("연결 추가"), run: () => this.openSettings("api") },
     );
   }
 

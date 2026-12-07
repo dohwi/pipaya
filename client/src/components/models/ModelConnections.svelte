@@ -30,8 +30,14 @@
 		ThinkingLevel,
 	} from "../../lib/types";
 
-	/** Model connection settings live on each server, so this talks to the chosen server directly, not only the open one. */
-	let { serverId }: { serverId: string } = $props();
+	/**
+	 * Model connection settings live on each server, so this talks to the chosen server directly, not only the open one.
+	 * `part` picks what to show: "connections" (the API connections), "defaults" (the server-wide model choices: new
+	 * chats, compaction, system, fallback, image, which take any model: API, PI SDK or an agent CLI), or "all" (both).
+	 */
+	let { serverId, part = "all" }: { serverId: string; part?: "all" | "connections" | "defaults" } = $props();
+	const showConnections = $derived(part !== "defaults");
+	const showDefaults = $derived(part !== "connections");
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const problems = $derived(app.problemsOf(serverId));
 	/** Agent CLI accounts whose CLI is broken: listed with the problems, fixed (or retried) on the CLI's own tab. */
@@ -101,7 +107,7 @@
 	});
 
 	// Another client (or this one) changed the open server's configuration: keep the list current.
-	let lastTick = app.modelPickerTick;
+	let lastTick = app.configTick;
 	$effect(() => {
 		const tick = app.configTick;
 		if (tick !== lastTick && !busy && !form && serverId === app.serverId) void load(serverId, true);
@@ -264,20 +270,23 @@
 	{:else if loadError}
 		<Notice tone="danger" onretry={() => load(serverId)}>{loadError}</Notice>
 	{:else if cfg}
-		{#if problems.length || cliFaults.length}
+		{@const shownProblems = showDefaults ? problems : []}
+		{@const shownFaults = showConnections ? cliFaults : []}
+		{#if shownProblems.length || shownFaults.length}
 			<Notice tone="danger">
-				<strong>{t("설정 문제 {n}", { n: problems.length + cliFaults.length })}</strong>
+				<strong>{t("설정 문제 {n}", { n: shownProblems.length + shownFaults.length })}</strong>
 				<ul class="problems">
-					{#each problems as p (p.role)}
-						<li><button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button></li>
+					{#each shownProblems as p (p.role)}
+						<li><button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button>{#if p.kind === "no-key" && part === "defaults"} <button type="button" class="tap" onclick={() => app.openSettings("api", serverId)}>{t("키 설정")}</button>{/if}</li>
 					{/each}
-					{#each cliFaults as f (f.id)}
+					{#each shownFaults as f (f.id)}
 						<li><button type="button" class="jump" onclick={() => app.openSettings(`acp:${f.agent}`, serverId)}>{f.agentName}: {t("CLI에 연결하지 못함")}</button></li>
 					{/each}
 				</ul>
 			</Notice>
 		{/if}
-		<section class="set-group" bind:this={sections.default} data-focus="connections">
+		{#if showConnections}
+		<section class="set-group" data-focus="connections">
 			<div class="head">
 				<span class="section-label">{t("연결")}</span>
 				{#if cfg.providers.some((p) => p.configured)}<Button size="sm" variant="ghost" disabled={busy || refreshingId !== null} title={t("연결의 모델 목록은 서버가 30분마다 저절로 갱신합니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingId === ALL}><Icon name="retry" /></span> {refreshingId === ALL ? t("불러오는 중…") : t("모든 연결 새로고침")}</Button>{/if}
@@ -311,8 +320,10 @@
 				<Button variant="dashed" onclick={() => (picking = true)}><Icon name="plus" /> {t("연결 추가")}</Button>
 			{/if}
 		</section>
+		{/if}
 
-		<section class="set-group">
+		{#if showDefaults}
+		<section class="set-group" bind:this={sections.default} data-focus="defaults">
 			<div class="section-label">{t("새 대화 기본 모델")}</div>
 			<ModelField
 				conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
@@ -363,6 +374,7 @@
 		<div bind:this={sections.fallback}><FallbackModelSection {serverId} models={chatModels} providers={providerList} /></div>
 
 		<ImageModelSection {serverId} {models} providers={providerList} />
+		{/if}
 
 		{#if picking}
 			<ConnectModal

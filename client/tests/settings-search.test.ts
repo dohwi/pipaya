@@ -145,7 +145,8 @@ describe("offline server", () => {
 });
 
 describe("모델 sub-tabs", () => {
-	test("deep links land on PI SDK, API or one CLI's accounts", () => {
+	test("deep links land on the default models, PI SDK, API or one CLI's accounts", () => {
+		expect(resolveSettingsTab("defaults")).toEqual({ tab: "models", sub: "defaults" });
 		expect(resolveSettingsTab("pisdk")).toEqual({ tab: "models", sub: "pisdk" });
 		expect(resolveSettingsTab("api")).toEqual({ tab: "models", sub: "api" });
 		expect(resolveSettingsTab("acp")).toEqual({ tab: "models", sub: "acp" });
@@ -168,7 +169,9 @@ describe("모델 sub-tabs", () => {
 	test("search finds the PI SDK sign-ins and the agent CLI accounts on their own tabs", () => {
 		for (const q of ["oauth", "pi sdk", "구독 로그인"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "pisdk"), q).toBe(true);
 		for (const q of ["agy", "codex", "모델 숨기기"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "acp"), q).toBe(true);
-		expect(find("fallback").find((h) => h.title === "폴백 모델")?.target).toEqual({ tab: "models", sub: "api" });
+		expect(find("fallback").find((h) => h.title === "폴백 모델")?.target).toEqual({ tab: "models", sub: "defaults" });
+		for (const q of ["시스템 모델", "이미지 모델", "컨텍스트 압축 모델", "새 대화 기본 모델"]) expect(find(q).find((h) => h.title === q)?.target, q).toEqual({ tab: "models", sub: "defaults" });
+		expect(find("모델 연결").find((h) => h.title === "모델 연결")?.target).toEqual({ tab: "models", sub: "api" });
 	});
 });
 
