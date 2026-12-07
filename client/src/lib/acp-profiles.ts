@@ -56,3 +56,24 @@ export function planLabel(plan: string | undefined): string | null {
 	const words = plan.split(/[_\s-]+/).filter(Boolean);
 	return words.length ? words.map((w, i) => (i === 0 ? w[0]!.toUpperCase() + w.slice(1) : w)).join(" ") : null;
 }
+
+/**
+ * The limits of the CLIs' compaction settings (the server checks the same). The percent slider runs one step past the
+ * highest percent it takes: that far end (`percentDefault`) is "the CLI's own threshold" (saved as null).
+ */
+export const ACP_COMPACT = { minPercent: 30, maxPercent: 95, percentDefault: 100, minTokens: 20_000, maxTokens: 2_000_000 } as const;
+/** Where the slider sits for a saved threshold (null = the far end). */
+export const compactPercentOf = (saved: number | null): number => saved ?? ACP_COMPACT.percentDefault;
+/** What a slider position saves: the far end (or anything past the highest percent) is the CLI's own threshold. */
+export const percentToCompact = (v: number): number | null => (v > ACP_COMPACT.maxPercent ? null : Math.max(ACP_COMPACT.minPercent, Math.round(v)));
+/**
+ * The token limit typed in a field: empty is the CLI's own (null); a whole number in range is kept (separators and
+ * spaces ignored); anything else is undefined (refused, the field goes back).
+ */
+export function tokenLimitOf(text: string): number | null | undefined {
+	const clean = text.replace(/[\s,_]/g, "");
+	if (!clean) return null;
+	if (!/^\d+$/.test(clean)) return undefined;
+	const n = Number(clean);
+	return n >= ACP_COMPACT.minTokens && n <= ACP_COMPACT.maxTokens ? n : undefined;
+}

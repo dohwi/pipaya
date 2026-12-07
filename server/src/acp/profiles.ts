@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
+import Value from "typebox/value";
 import { badRequest } from "../errors.ts";
 import { Nullable } from "../schemas.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
@@ -45,6 +46,65 @@ export const AcpProfileSchema = Type.Object({
 	pendingSince: Type.Optional(Type.Number({ description: "Kept by the server: an account added from the apps that has not signed in yet. A value sent by a client is ignored" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
+
+/**
+ * How each CLI compacts its own context, for every account of that CLI. pipaya does not compact a CLI chat itself: these
+ * reach the CLI through its own switches when it starts (see `compactionEnv`), so they apply from the next CLI started.
+ *
+ * The settings are kept per CLI in one shape; each CLI takes only those it has a switch for (`AgentSpec.compaction`, sent
+ * to the apps with the CLI list, so they carry no knowledge of their own about any CLI):
+ *
+ * - Claude Code: `auto` off sets `DISABLE_AUTO_COMPACT` (also stops the adapter's idle compaction before the prompt cache
+ *   expires); `thresholdPercent` sets `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, which can only make it compact earlier than its
+ *   own threshold (the window minus its summary reserve).
+ * - Codex: `tokenLimit` is its `model_auto_compact_token_limit`, passed per thread through codex-acp's `CODEX_CONFIG`.
+ * - Antigravity has no switch for it.
+ *
+ * null = the CLI's own default.
+ */
+export const ACP_COMPACT_MIN_PERCENT = 30;
+export const ACP_COMPACT_MAX_PERCENT = 95;
+export const ACP_COMPACT_MIN_TOKENS = 20_000;
+export const ACP_COMPACT_MAX_TOKENS = 2_000_000;
+/** One CLI's settings. Each CLI takes only the ones its `compaction` caps name; the rest stay at their defaults. */
+const CompactionEntry = Type.Object({
+	auto: Type.Boolean({ description: "Compact on its own when the context fills (caps.auto)" }),
+	thresholdPercent: Nullable(Type.Integer({ minimum: ACP_COMPACT_MIN_PERCENT, maximum: ACP_COMPACT_MAX_PERCENT, description: "Compact once the context reaches this percent of the window, never later than the CLI's own threshold (caps.percent); null = the CLI's own" })),
+	tokenLimit: Nullable(Type.Integer({ minimum: ACP_COMPACT_MIN_TOKENS, maximum: ACP_COMPACT_MAX_TOKENS, description: "Compact once the context holds this many tokens (caps.tokens); null = the CLI's own" })),
+}, { additionalProperties: false });
+export type AcpCompactionEntry = Static<typeof CompactionEntry>;
+export const AcpCompactionSchema = Type.Object({ claude: CompactionEntry, codex: CompactionEntry, agy: CompactionEntry }, { additionalProperties: false });
+export type AcpCompaction = Record<AcpAgentKind, AcpCompactionEntry>;
+const CompactionPatch = Type.Optional(Type.Partial(CompactionEntry));
+/** A save names only the CLIs it changes, and of those only the fields it changes. */
+export const AcpCompactionBody = Type.Object({ claude: CompactionPatch, codex: CompactionPatch, agy: CompactionPatch }, { additionalProperties: false });
+export type AcpCompactionPatch = Partial<Record<AcpAgentKind, Partial<AcpCompactionEntry>>>;
+const DEFAULT_ENTRY = (): AcpCompactionEntry => ({ auto: true, thresholdPercent: null, tokenLimit: null });
+export const DEFAULT_ACP_COMPACTION = (): AcpCompaction => Object.fromEntries(ACP_AGENT_KINDS.map((a) => [a, DEFAULT_ENTRY()])) as AcpCompaction;
+/** Which settings a CLI has a switch for (the apps show only these). */
+export const AcpCompactionCaps = Type.Object({ auto: Type.Boolean(), percent: Type.Boolean(), tokens: Type.Boolean() });
+export type AcpCompactionCaps = Static<typeof AcpCompactionCaps>;
+
+/** The CLI's own switches for its compaction settings, on top of the environment it would start with. */
+export function compactionEnv(agent: AcpAgentKind, c: AcpCompaction, env: Record<string, string>): Record<string, string> {
+	const out = { ...env };
+	const own = c[agent];
+	if (agent === "claude") {
+		// the switch says what happens: an inherited DISABLE_AUTO_COMPACT does not keep it off behind an "on"
+		for (const k of Object.keys(out)) if (k.toUpperCase() === "DISABLE_AUTO_COMPACT" || k.toUpperCase() === "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE") delete out[k];
+		if (!own.auto) out.DISABLE_AUTO_COMPACT = "1";
+		else if (own.thresholdPercent !== null) out.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(own.thresholdPercent);
+	} else if (agent === "codex" && own.tokenLimit !== null) {
+		// codex-acp hands CODEX_CONFIG to every thread it starts or resumes; keep what the server's own environment set there
+		let config: Record<string, unknown> = {};
+		try {
+			const parsed: unknown = out.CODEX_CONFIG ? JSON.parse(out.CODEX_CONFIG) : {};
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed as Record<string, unknown>;
+		} catch { /* not JSON: codex-acp would refuse it anyway, so it is replaced */ }
+		out.CODEX_CONFIG = JSON.stringify({ ...config, model_auto_compact_token_limit: own.tokenLimit });
+	}
+	return out;
+}
 
 /** An account added from the apps that is not signed in this long after it was added (or last tried) is removed again. */
 export const PENDING_PROFILE_MS = 5 * 60_000;
@@ -106,11 +166,12 @@ export const AcpProfileView = Type.Object({
 });
 export const AcpProfilesResult = Type.Object({
 	profiles: Type.Array(AcpProfileView),
+	compaction: AcpCompactionSchema,
 	/** The agent CLIs a profile can use, with their display names (the apps carry no product names of their own). */
-	agents: Type.Array(Type.Object({ id: Type.String(), name: Type.String(), provider: Type.String(), icon: Type.String() })),
+	agents: Type.Array(Type.Object({ id: Type.String(), name: Type.String(), provider: Type.String(), icon: Type.String(), compaction: AcpCompactionCaps })),
 });
 
-export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon }));
+export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon, compaction: AGENT_SPECS[id].compaction }));
 
 interface AgentSpec {
 	name: string;
@@ -128,6 +189,8 @@ interface AgentSpec {
 	/** What to run by hand when the server cannot install it (shown in the settings). */
 	install: string;
 	login: (configDir: string) => string;
+	/** Which compaction settings the CLI has a switch for (`compactionEnv` sets them). */
+	compaction: AcpCompactionCaps;
 }
 
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -141,6 +204,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		args: () => [],
 		env: (dir) => ({ CLAUDE_CONFIG_DIR: dir }),
 		install: "npm i -g @agentclientprotocol/claude-agent-acp @anthropic-ai/claude-code",
+		compaction: { auto: true, percent: true, tokens: false },
 		login: (dir) => `CLAUDE_CONFIG_DIR=${q(dir)} claude auth login`,
 	},
 	codex: {
@@ -151,6 +215,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		args: () => [],
 		env: (dir) => ({ CODEX_HOME: dir }),
 		install: "npm i -g @agentclientprotocol/codex-acp @openai/codex",
+		compaction: { auto: false, percent: false, tokens: true },
 		login: (dir) => `CODEX_HOME=${q(dir)} codex login --device-auth`,
 	},
 	agy: {
@@ -167,6 +232,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		env: (dir) => ({ HOME: dir, USERPROFILE: dir, SSH_CONNECTION: process.env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_ACP_FORCE_FILE_STORAGE: "1" }),
 		scrub: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GEMINI_HOME", "GEMINI_DIR"],
 		install: "curl -fsSL https://antigravity.google/cli/install.sh | sh",
+		compaction: { auto: false, percent: false, tokens: false },
 		login: (dir) => `HOME=${q(dir)} agy acp --login`,
 	},
 };
@@ -321,6 +387,45 @@ export class AcpProfiles {
 
 	get(id: string): AcpProfile | undefined {
 		return this.list().find((p) => p.id === id);
+	}
+
+	/** How each CLI compacts its context (defaults for what was never saved, or saved by an older server). */
+	compaction(): AcpCompaction {
+		const out = DEFAULT_ACP_COMPACTION();
+		const row = this.db.query("SELECT data FROM settings WHERE key = 'acp_compaction'").get() as { data: string } | null;
+		if (!row) return out;
+		let saved: unknown;
+		try { saved = JSON.parse(row.data); } catch { return out; }
+		if (!saved || typeof saved !== "object" || Array.isArray(saved)) return out;
+		// each CLI on its own: one broken entry does not reset the others
+		for (const a of ACP_AGENT_KINDS) {
+			const entry = (saved as Record<string, unknown>)[a];
+			if (Value.Check(CompactionEntry, entry)) out[a] = entry;
+		}
+		return out;
+	}
+
+	/**
+	 * Saves the fields named in `patch`, per CLI; the next CLI started reads them (a running one keeps what it started
+	 * with). A setting the CLI has no switch for is refused, so nothing is stored that would never reach it.
+	 */
+	setCompaction(patch: AcpCompactionPatch): AcpCompaction {
+		const next = this.compaction();
+		const defaults = DEFAULT_ENTRY();
+		for (const a of ACP_AGENT_KINDS) {
+			const change = patch[a];
+			if (!change) continue;
+			const caps = AGENT_SPECS[a].compaction;
+			const merged = { ...next[a], ...Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined)) } as AcpCompactionEntry;
+			const unsupported = ([["auto", caps.auto], ["thresholdPercent", caps.percent], ["tokenLimit", caps.tokens]] as const)
+				.filter(([k, has]) => !has && merged[k] !== defaults[k]).map(([k]) => k);
+			if (unsupported.length) throw badRequest(`${AGENT_SPECS[a].name} has no setting for ${unsupported.join(", ")}`);
+			next[a] = merged;
+		}
+		if (!Value.Check(AcpCompactionSchema, next)) throw badRequest("invalid compaction settings");
+		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_compaction', $data) ON CONFLICT(key) DO UPDATE SET data = $data")
+			.run({ data: JSON.stringify(next) });
+		return next;
 	}
 
 	set(profiles: AcpProfile[]): AcpProfile[] {
@@ -757,7 +862,7 @@ export class AcpProfiles {
 		const launch = this.resolve(p.agent, dir);
 		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
 		if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-		return { profile: p, ...launch };
+		return { profile: p, ...launch, env: compactionEnv(p.agent, this.compaction(), launch.env) };
 	}
 
 	/** Model icons for `describeModels`: each model shows its CLI's maker mark. */

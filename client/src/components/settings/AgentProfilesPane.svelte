@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { accountUsage } from "../../lib/account-limit-view.svelte";
 	import AccountLimits from "../models/AccountLimits.svelte";
+	import AcpCompactionSection from "../models/AcpCompactionSection.svelte";
 	import AcpModelSheet from "../models/AcpModelSheet.svelte";
 	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
 	import Accordion from "../ui/Accordion.svelte";
@@ -23,7 +24,7 @@
 	import { openExternal } from "../../lib/tauri";
 	import { capsFor, nextProfile, planLabel, profileInput as inputOf, withModelOptions, withModelShown } from "../../lib/acp-profiles";
 	import { tierLabel } from "../../lib/service-tier";
-	import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
+	import type { AcpCompactionPatch, AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 	import { untrack } from "svelte";
 
 	/**
@@ -157,6 +158,23 @@
 		}
 		const made = shown?.find((p) => p.id === id);
 		if (made?.setup.installed) void watches?.start(made.id);
+	}
+
+	/** The CLI's compaction settings (every account of it); the answer is the whole list again. */
+	async function saveCompaction(patch: AcpCompactionPatch): Promise<boolean> {
+		const a = apiOf(serverId);
+		if (!a || busy) return false;
+		busy = true;
+		error = "";
+		try {
+			list = { id: serverId, data: await a.setAcpCompaction(patch) };
+			return true;
+		} catch (e) {
+			error = errorText(e);
+			return false;
+		} finally {
+			busy = false;
+		}
 	}
 
 	const edit = (p: AcpProfile, change: Partial<AcpProfileInput>) => all && save(all.map((x) => (x.id === p.id ? { ...inputOf(x), ...change } : inputOf(x))));
@@ -455,6 +473,10 @@
 			{/if}
 			<Button variant="dashed" onclick={add} disabled={busy}><Icon name="plus" /> {t("계정 추가")}</Button>
 		</section>
+		<!-- a server from before CLI compaction settings sends none: the section is left out -->
+		{#if agentInfo?.compaction && info?.compaction?.[agent]}
+			<AcpCompactionSection name={agentName} caps={agentInfo.compaction} value={info.compaction[agent]} {busy} onsave={(change) => saveCompaction({ [agent]: change })} />
+		{/if}
 
 	{/if}
 </div>

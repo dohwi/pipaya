@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
-import { ACP_AGENT_KINDS, acpAgentList, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { ACP_AGENT_KINDS, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
 import type { AcpRefresher } from "../acp/refresh.ts";
 import { badRequest, HttpError, notFound } from "../errors.ts";
@@ -28,6 +28,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
 	const view = (showAccount = true) => ({
 		profiles: profiles.list().map((p) => profiles.view(p, showAccount ? logins.active(p.id)?.id : undefined, showAccount)),
+		compaction: profiles.compaction(),
 		agents: acpAgentList(),
 		sessionMode: "chat" as const,
 	});
@@ -87,6 +88,18 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			installMissing();
 			changed();
 			return { ...view(), added: made.id };
+		},
+	});
+	/**
+	 * How each CLI compacts its own context (every account of it). Applies to CLIs started from now on: a chat whose CLI
+	 * is already running keeps what it started with until that CLI stops.
+	 */
+	app.put("/acp/compaction", {
+		schema: { body: AcpCompactionBody, response: { 200: result, ...errors(400, 401, 403) } },
+		handler: async (req) => {
+			profiles.setCompaction(req.body);
+			changed();
+			return view();
 		},
 	});
 	// Older apps still save the display mode: "chat" is accepted as is, the retired terminal mode is refused.
