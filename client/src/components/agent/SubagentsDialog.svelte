@@ -24,6 +24,6 @@
 		<IconButton icon="retry" label={t("새로고침")} tip onclick={() => refresh++} />
 	{/snippet}
 	<DialogBody gap>
-		{#if app.serverId}<SubagentsPanel serverId={app.serverId} {models} cwd={target.cwd} {refresh} bind:count bare />{/if}
+		{#if app.serverId}<SubagentsPanel serverId={app.serverId} {models} providers={app.providers} cwd={target.cwd} {refresh} bind:count bare />{/if}
 	</DialogBody>
 </Modal>

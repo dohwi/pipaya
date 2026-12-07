@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { accountNamedModels, DEFAULT_LAUNCH_PREFS, launchChoices, launchConnection, launchKey, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
+import { accountNamedModels, DEFAULT_LAUNCH_PREFS, fetchNamedModels, launchChoices, launchConnection, launchKey, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
 import { newMenuEntries } from "../src/lib/sidebar-model";
-import type { ModelInfo } from "../src/lib/types";
+import type { AcpProfile, ModelInfo } from "../src/lib/types";
 
 const model = (provider: string, id: string, more: Partial<ModelInfo> = {}): ModelInfo => ({
 	provider, id, name: id, api: "openai-completions", reasoning: false, thinkingLevels: [],
@@ -74,6 +74,23 @@ describe("account-named models", () => {
 			["agy-2", "me@x.test (2)", "Antigravity - me@x.test (2)"], ["agy-2/fast", "Fast", "Antigravity - me@x.test (2)"], ["gone", "gone", undefined],
 		]);
 		expect(accountNamedModels(list, [])).toBe(list);
+	});
+
+	// settings read another server directly, not through its link: the same names, never "agy1 · Gemini"
+	test("a directly read catalog is named by account; no profile read without CLI models; a failed read keeps names", async () => {
+		const list = [model("studio", "x"), model(cli.provider, "agy1", { api: "acp", name: "agy1" }), model(cli.provider, "agy1/neon", { api: "acp", name: "agy1 · Gemini Neon" })];
+		const profile = { ...account("agy1", "agy1"), label: "me@x.test", account: { email: "me@x.test" }, models: { defaultModel: { id: "neon", name: "Gemini Neon" } } } as unknown as AcpProfile;
+		let reads = 0;
+		const server = (models: ModelInfo[], profiles: () => Promise<{ profiles: AcpProfile[] }>) => ({ models: async () => models, acpProfiles: () => (reads++, profiles()) });
+		const named = await fetchNamedModels(server(list, async () => ({ profiles: [profile] })));
+		expect(named.map((m) => [m.name, m.account])).toEqual([["x", undefined], ["me@x.test", "Antigravity - me@x.test"], ["Gemini Neon", "Antigravity - me@x.test"]]);
+		expect(named[1]!.cliDefaultModel).toEqual({ id: "neon", name: "Gemini Neon" });
+		reads = 0;
+		const apiOnly = [model("studio", "x")];
+		expect(await fetchNamedModels(server(apiOnly, async () => ({ profiles: [] })))).toBe(apiOnly);
+		expect(reads).toBe(0);
+		expect(await fetchNamedModels(server(list, () => Promise.reject(new Error("down"))))).toBe(list);
+		expect(await fetchNamedModels(server([], async () => ({ profiles: [] })))).toEqual([]);
 	});
 });
 

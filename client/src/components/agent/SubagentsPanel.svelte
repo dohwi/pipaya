@@ -22,8 +22,8 @@
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
-	import { modelRefName } from "../../lib/model-name";
-	import type { ModelInfo, SubagentInfo, SubagentList, ThinkingLevel } from "../../lib/types";
+	import { modelRefName, splitModelRef } from "../../lib/model-name";
+	import type { ModelInfo, ProviderInfo, SubagentInfo, SubagentList, ThinkingLevel } from "../../lib/types";
 
 	/**
 	 * The subagent roles `delegate` can start: the files in `~/.agents/subagents` (global) and the default working folder's
@@ -31,9 +31,14 @@
 	 * by hand on disk shows up here by itself. Shown in the settings (project scope = the default working folder) and in the
 	 * footer's dialog (`cwd` = that conversation's folder). `bare` drops the settings-card chrome for use inside a dialog. `globalOnly` (the settings) shows and saves only global roles.
 	 */
-	let { serverId, models, cwd, bare = false, globalOnly = false, refresh = 0, count = $bindable(null) }: { serverId: string; models: ModelInfo[]; cwd?: string; bare?: boolean; globalOnly?: boolean; refresh?: number; count?: { on: number; total: number } | null } = $props();
+	let { serverId, models, providers = [], cwd, bare = false, globalOnly = false, refresh = 0, count = $bindable(null) }: { serverId: string; models: ModelInfo[]; providers?: ProviderInfo[]; cwd?: string; bare?: boolean; globalOnly?: boolean; refresh?: number; count?: { on: number; total: number } | null } = $props();
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
+	/** The account an agent CLI model runs on ("<CLI> - me@x.com"): its ref holds the internal profile id, never shown. */
+	const accountOf = (ref: string) => {
+		const { provider, id } = splitModelRef(ref);
+		return models.find((m) => m.provider === provider && m.id === id)?.account;
+	};
 	const api = $derived(server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 
 	let data = $state<{ id: string; list: SubagentList } | null>(null);
@@ -182,6 +187,7 @@
 				<ModelField
 					conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
 					{models}
+					{providers}
 					value={splitModel(form.model)}
 					level={form.thinking}
 					favs={serverId === app.serverId ? app.favModels : []}
@@ -235,7 +241,7 @@
 									<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(r)} disabled={busy}>{t("삭제")}</ConfirmButton>
 								{/snippet}
 								{#if r.description}<p class="desc">{r.description}</p>{/if}
-								<p class="meta mono" title={r.model && modelRefName(models, r.model) !== r.model ? r.model : undefined}>{r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}{r.thinking ? ` · ${r.thinking}` : ""} · {t("도구 {n}개", { n: r.tools.length })} · {t("최대 {n}회", { n: r.maxTurns })}</p>
+								<p class="meta mono" title={r.model && modelRefName(models, r.model) !== r.model ? accountOf(r.model) ?? r.model : undefined}>{r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}{r.thinking ? ` · ${r.thinking}` : ""} · {t("도구 {n}개", { n: r.tools.length })} · {t("최대 {n}회", { n: r.maxTurns })}</p>
 							</ListItem>
 						</li>
 					{:else}

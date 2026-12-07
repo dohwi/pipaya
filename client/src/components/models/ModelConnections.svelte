@@ -18,6 +18,7 @@
 	import ConnectModal from "../server/ConnectModal.svelte";
 	import { takesTier, tierLabel } from "../../lib/service-tier";
 	import { modelDisplayName } from "../../lib/model-name";
+	import { fetchNamedModels } from "../../lib/session-launch";
 	import { flash } from "../../lib/settings-focus";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import type {
@@ -44,6 +45,8 @@
 
 	let cfg = $state<ConfigurationInfo | null>(null);
 	let models = $state<ModelInfo[]>([]);
+	/** Every connection the server runs (built-in, custom, agent CLIs), for their names; `cfg.providers` holds only custom ones. */
+	let listed = $state<ProviderInfo[]>([]);
 	/** Image models never run a chat: they are offered only as the image model. */
 	const chatModels = $derived(models.filter((m) => !m.imageGeneration));
 	let loading = $state(false);
@@ -69,6 +72,7 @@
 		if (!quiet) {
 			cfg = null;
 			models = [];
+			listed = [];
 			form = null;
 			keyFor = null;
 		}
@@ -78,10 +82,12 @@
 		loading = !quiet;
 		try {
 			const api = new Api({ baseUrl: s.baseUrl, token: s.token });
-			const [c, m] = await Promise.all([api.configuration(), api.models()]);
+			// CLI models named by their account, never the internal profile id; every connection by its name (group headers)
+			const [c, m, p] = await Promise.all([api.configuration(), fetchNamedModels(api), api.providers().catch(() => [])]);
 			if (seq !== loadSeq) return;
 			cfg = c;
 			models = m;
+			listed = p;
 		} catch (e) {
 			if (seq !== loadSeq) return;
 			loadError = errorText(e);
@@ -112,9 +118,11 @@
 
 	/* ---------- defaults ---------- */
 
-	const providerList = $derived<ProviderInfo[]>(
-		(cfg?.providers ?? []).map((p) => ({ id: p.id, name: p.name, configured: p.configured, storedCredential: null })),
-	);
+	const providerList = $derived.by<ProviderInfo[]>(() => {
+		const custom = (cfg?.providers ?? []).map((p) => ({ id: p.id, name: p.name, configured: p.configured, storedCredential: null }));
+		const ids = new Set(custom.map((p) => p.id));
+		return [...custom, ...listed.filter((p) => !ids.has(p.id))];
+	});
 	const saved = $derived(cfg?.defaults ?? null);
 	/** The model the chooser shows: the saved default, else the one new chats really get (the startup default), if any. */
 	const shownModel = $derived(saved ?? cfg?.effectiveDefaults ?? null);
