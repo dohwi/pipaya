@@ -555,6 +555,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		configuration,
 		registry,
 		corsPolicy,
+		acpOwnerNames: () => acpProfiles.ownerModelNames(),
 	});
 	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf });
 	teardown.onClose(() => providerLogins.close());

@@ -152,6 +152,9 @@ describe("the session lock", () => {
 		expect(refused.json.error.code).toBe("agent_locked");
 		expect(refused.json.error.message).toStartWith("agent_locked:");
 		expect(refused.json.error.message).toContain("handoff");
+		// the CLI by name, never the account's internal id
+		expect(refused.json.error.message).toContain("one Claude Code account");
+		expect(refused.json.error.message).not.toContain("claude1");
 		expect((await api("GET", `/sessions/${id}`)).json).toMatchObject({ provider: "echo", model: SECOND.id });
 		// a thinking-only change is no model change
 		expect((await api("PATCH", `/sessions/${id}`, { thinkingLevel: "low" })).status).toBe(200);

@@ -1127,26 +1127,36 @@ describe("each account's models", () => {
 		const res = await api("GET", "/acp/profiles");
 		expect(JSON.stringify(res.json)).not.toContain("sk-ant-oat-secret");
 		const byId = (id: string) => res.json.profiles.find((p: any) => p.id === id);
-		expect(byId("claude1")).toMatchObject({ label: "me@example.com", publicLabel: "claude1", autoLabel: true, account: { email: "me@example.com", organization: "Acme", plan: "max_5x" } });
+		expect(byId("claude1")).toMatchObject({ label: "me@example.com", publicLabel: "Claude 1", autoLabel: true, account: { email: "me@example.com", organization: "Acme", plan: "max_5x" } });
 		expect(byId("named")).toMatchObject({ label: "Work", publicLabel: "Work", autoLabel: false, account: { email: "work@example.com" } });
 		// two profiles on one account are pointed out
 		expect(byId("claude1").sameAccountAs).toEqual(["claude2"]);
 		expect(byId("claude2").sameAccountAs).toEqual(["claude1"]);
 		expect(byId("named").sameAccountAs).toEqual([]);
 		expect(byId("claude2")).toMatchObject({ label: "Claude 2", autoLabel: false });
-		// Account-derived names are private settings data, not catalog metadata.
-		const models = await api("GET", "/models");
-		expect(models.json.models.find((m: any) => m.provider === "acp-claude" && m.id === "claude1").name).toBe("claude1");
-		expect(JSON.stringify(models.json)).not.toContain("me@example.com");
+		// The owner's catalog names an account the way its settings do (its email); never by the internal id.
+		const cliNames = (json: any) => json.models.filter((m: any) => m.provider === "acp-claude").map((m: any) => [m.id, m.name]);
+		const owner = await api("GET", "/models");
+		expect(cliNames(owner.json)).toContainEqual(["claude1", "me@example.com"]);
+		expect(cliNames(owner.json)).toContainEqual(["named", "Work"]);
+		// Account-derived names stay private to the owner: extensions and paired devices get "<CLI> <n>", not the id either.
+		const extModels = await api("GET", "/models", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" });
+		expect(cliNames(extModels.json)).toContainEqual(["claude1", "Claude 1"]);
+		expect(cliNames(extModels.json)).toContainEqual(["named", "Work"]);
+		expect(JSON.stringify(extModels.json)).not.toContain("me@example.com");
 		const ext = await api("GET", "/acp/profiles", undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" });
 		expect(ext.status).toBe(200);
-		expect(ext.json.profiles.find((p: any) => p.id === "claude1")).toMatchObject({ label: "claude1", account: null, sameAccountAs: [] });
+		expect(ext.json.profiles.find((p: any) => p.id === "claude1")).toMatchObject({ label: "Claude 1", account: null, sameAccountAs: [] });
 		expect(JSON.stringify(ext.json)).not.toMatch(/example\.com|Acme/);
 		const pair = await api("POST", "/pairing");
 		const paired = await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } });
 		const device = await api("GET", "/acp/profiles", undefined, paired.json().token);
 		expect(device.status).toBe(200);
 		expect(JSON.stringify(device.json)).not.toMatch(/example\.com|Acme/);
+		const deviceModels = await api("GET", "/models", undefined, paired.json().token);
+		expect(cliNames(deviceModels.json)).toContainEqual(["claude1", "Claude 1"]);
+		expect(JSON.stringify(deviceModels.json)).not.toMatch(/example\.com/);
+		for (const json of [owner.json, extModels.json, deviceModels.json]) for (const [, name] of cliNames(json)) expect(name).not.toMatch(/^(claude1|claude2|named)\b/);
 		// a rename sticks, even after the account changes
 		const renamed = res.json.profiles.map((p: any) => ({ id: p.id, label: p.id === "claude1" ? "Mine" : p.label, agent: p.agent, enabled: p.enabled, autoLabel: p.id === "claude1" ? false : p.autoLabel }));
 		expect((await api("PUT", "/acp/profiles", { profiles: renamed })).status).toBe(200);

@@ -273,9 +273,15 @@ export function followsAccount(p: Pick<AcpProfile, "agent" | "label" | "autoLabe
 	return p.autoLabel === true;
 }
 
-/** Account-derived names belong in the private settings view, not in tool/catalog metadata. */
-function publicLabel(p: Pick<AcpProfile, "id" | "label" | "autoLabel">): string {
-	return p.autoLabel || p.label.includes("@") ? p.id : p.label;
+/**
+ * The name of an account for whoever may not see account details (extensions, paired devices, catalog metadata): its
+ * own name unless that came from the account (an email), else "<CLI> <n>" ("Antigravity 1") from the number in its id.
+ * Never the internal id, which only routes: the app shows one name per account and the id is not it.
+ */
+export function publicLabel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLabel">): string {
+	if (!p.autoLabel && !p.label.includes("@")) return p.label;
+	const n = /(\d+)$/.exec(p.id)?.[1];
+	return n ? defaultLabel(p.agent, Number(n)) : AGENT_SPECS[p.agent].name;
 }
 
 export interface AcpLaunch { command: string; args: string[]; env: Record<string, string> }
@@ -365,7 +371,7 @@ export class AcpProfiles {
 	 */
 	async recheck(id: string, onDone: () => void = () => {}): Promise<void> {
 		const p = this.get(id);
-		if (!p) throw badRequest(`agent profile ${id} does not exist`);
+		if (!p) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
 		this.faults.delete(id);
 		this.forgetStatus(id);
 		const loggedIn = await this.loggedIn(p);
@@ -850,15 +856,15 @@ export class AcpProfiles {
 		const cut = modelId.indexOf("/");
 		const id = cut < 0 ? modelId : modelId.slice(0, cut);
 		const profile = this.get(id);
-		if (!profile) throw badRequest(`agent profile ${id} does not exist`);
+		if (!profile) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
 		return { profile, ...(cut < 0 ? {} : { value: modelId.slice(cut + 1) }), catalog: this.catalogs.get(id) };
 	}
 
 	/** How to start the profile's agent. Creates its folder (the CLIs refuse a missing one). */
 	launch(id: string): AcpLaunch & { profile: AcpProfile } {
 		const p = this.get(id);
-		if (!p) throw badRequest(`agent profile ${id} does not exist`);
-		if (!p.enabled) throw badRequest(`agent profile ${publicLabel(p)} is switched off`);
+		if (!p) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
+		if (!p.enabled) throw badRequest(`this ${AGENT_SPECS[p.agent].name} account is switched off in the settings`);
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
 		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
@@ -879,15 +885,25 @@ export class AcpProfiles {
 	}
 
 	/** Keep the full catalog in the registry for existing sessions, including models hidden from the picker. */
-	private models(p: AcpProfile): Model<typeof ACP_API>[] {
+	private models(p: AcpProfile, label?: string): Model<typeof ACP_API>[] {
 		const c = this.catalogs.get(p.id);
 		const opts = p.modelOptions ?? {};
 		const of = (value: string | undefined, name?: string) => {
 			const caps = capsOf(c, value);
 			const o = Object.hasOwn(opts, value ?? "default") ? opts[value ?? "default"] : undefined;
-			return acpModel(p, { ...(value ? { value, name: o?.name || name } : {}), levels: levelsOf(caps.efforts), fast: caps.fast, defaultThinkingLevel: o?.defaultThinkingLevel, defaultServiceTier: o?.defaultServiceTier });
+			return acpModel(p, { ...(value ? { value, name: o?.name || name } : {}), levels: levelsOf(caps.efforts), fast: caps.fast, defaultThinkingLevel: o?.defaultThinkingLevel, defaultServiceTier: o?.defaultServiceTier }, label);
 		};
 		return [of(undefined), ...(c?.models ?? []).filter((m) => m.value !== "default").map((m) => of(m.value, m.name))];
+	}
+
+	/**
+	 * The names the owner's apps show (`GET /models` with the admin token): each account by its own name (its email once
+	 * signed in), as in the settings. The registry keeps `publicLabel` names for everyone else. Keyed `provider/id`.
+	 */
+	ownerModelNames(): Map<string, string> {
+		const out = new Map<string, string>();
+		for (const p of this.list()) for (const m of this.models(p, p.label.trim() || undefined)) out.set(`${m.provider}/${m.id}`, m.name);
+		return out;
 	}
 
 	/** One provider per CLI (in profile order, so the order in Settings is the order in the picker). */
@@ -904,7 +920,7 @@ export class AcpProfiles {
 }
 
 /** A model of an account: its CLI's default (`<profile>`), or one the CLI offered (`<profile>/<value>`). */
-export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLabel">, m: { value?: string; name?: string; levels?: ThinkingLevel[]; fast?: boolean; defaultThinkingLevel?: ThinkingLevel; defaultServiceTier?: "default" | "priority" } = {}): Model<typeof ACP_API> {
+export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLabel">, m: { value?: string; name?: string; levels?: ThinkingLevel[]; fast?: boolean; defaultThinkingLevel?: ThinkingLevel; defaultServiceTier?: "default" | "priority" } = {}, label = publicLabel(p)): Model<typeof ACP_API> {
 	const levels = m.levels ?? [];
 	const map: Partial<Record<ThinkingLevel, string | null>> = {};
 	for (const l of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) map[l] = levels.includes(l) ? l : null;
@@ -917,7 +933,7 @@ export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLab
 		...(m.fast ? { acpFast: true } : {}),
 		...(tier ? { defaultServiceTier: tier } : {}),
 		id: m.value ? `${p.id}/${m.value}` : p.id,
-		name: m.value ? `${publicLabel(p)} · ${m.name ?? m.value}` : publicLabel(p),
+		name: m.value ? `${label} · ${m.name ?? m.value}` : label,
 		api: ACP_API, provider: acpProviderId(p.agent), baseUrl: "",
 		reasoning: levels.length > 0, ...(levels.length ? { thinkingLevelMap: map } : {}),
 		input: ["text", "image"], contextWindow: 200_000, maxTokens: 32_000,
