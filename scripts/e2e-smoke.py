@@ -234,35 +234,49 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     settings = page.get_by_role("dialog", name="설정")
                     settings.get_by_role("tab", name="모델", exact=True).click()
                     row = settings.get_by_role("tablist", name="모델 세부 구역")
-                    codex = row.get_by_role("tab", name="Codex", exact=True)
-                    expect(codex).to_be_visible()
+                    # Top row: 일반 · PI SDK · API · CLI. The agent CLIs share one "CLI" tab with its own row inside.
+                    defaults_tab = row.get_by_role("tab", name="일반", exact=True)
+                    cli_tab = row.get_by_role("tab", name="CLI", exact=True)
+                    api_tab = row.get_by_role("tab", name="API", exact=True)
+                    expect(cli_tab).to_be_visible()
+                    expect(row.get_by_role("tab")).to_have_count(4)
                     # The first sub-tab holds the server-wide model choices (they take any model, not only API ones).
-                    defaults_tab = row.get_by_role("tab", name="기본 모델", exact=True)
                     expect(defaults_tab).to_have_attribute("aria-selected", "true")
+                    expect(settings.get_by_role("tablist", name="CLI 선택")).to_have_count(0)
                     # Follow label ink boxes (not the moving underline) from the long default-model pane to a short CLI pane
                     # and back. Compare in scroll-content coordinates so intentional horizontal scrolling is allowed.
                     labels = """row => Array.from(row.querySelectorAll('button'), button => {
                         const r = document.createRange(); r.selectNodeContents(button.querySelector('.subopt'));
                         return r.getBoundingClientRect().left + row.scrollLeft;
                     })"""
-                    api_tab = row.get_by_role("tab", name="API", exact=True)
                     expect(settings.get_by_role("button", name="기본 모델", exact=True)).to_be_visible()
                     # Wait for the settings pane entrance, not for a tab switch (the defect occurs during switching).
                     row.evaluate("row => Promise.all(row.closest('[role=tabpanel]').getAnimations().map(a => a.finished.catch(() => {})))")
                     before = row.evaluate(labels)
+                    cli_tab.click()
+                    expect(cli_tab).to_have_attribute("aria-selected", "true")
+                    clis = settings.get_by_role("tablist", name="CLI 선택")
+                    expect(clis.get_by_role("tab", selected=True)).to_have_text("Claude Code")
+                    codex = clis.get_by_role("tab", name="Codex", exact=True)
                     codex.click()
-                    expect(row.get_by_role("tab", selected=True)).to_have_text("Codex")
+                    expect(clis.get_by_role("tab", selected=True)).to_have_text("Codex")
                     expect(settings.get_by_role("button", name="계정 추가", exact=True)).to_be_visible()
                     expect(settings.get_by_text("세션 표시 방식", exact=True)).to_have_count(0)
                     assert row.evaluate(labels) == before, "model tab labels moved when the panel height changed"
-                    codex.press("Home")
+                    # Leaving CLI and coming back reopens the CLI last shown, not the first one.
+                    api_tab.click()
+                    expect(api_tab).to_have_attribute("aria-selected", "true")
+                    expect(clis).to_have_count(0)
+                    # The API tab keeps only the connections; the default model is on its own tab.
+                    expect(settings.get_by_role("button", name="연결 추가", exact=True)).to_be_visible()
+                    expect(settings.get_by_role("button", name="기본 모델", exact=True)).to_have_count(0)
+                    cli_tab.click()
+                    expect(clis.get_by_role("tab", selected=True)).to_have_text("Codex")
+                    cli_tab.press("Home")
                     expect(defaults_tab).to_be_focused()
                     row.get_by_role("tab", name="PI SDK").press("ArrowRight")
                     expect(api_tab).to_be_focused()
                     expect(api_tab).to_have_attribute("aria-selected", "true")
-                    # The API tab keeps only the connections; the default model is on its own tab.
-                    expect(settings.get_by_role("button", name="연결 추가", exact=True)).to_be_visible()
-                    expect(settings.get_by_role("button", name="기본 모델", exact=True)).to_have_count(0)
                     api_tab.press("Home")
                     expect(defaults_tab).to_have_attribute("aria-selected", "true")
                     settings.get_by_role("button", name="기본 모델", exact=True).click()
@@ -744,7 +758,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             pp.route("**/acp/usage", old_server)
             mobile_settings.get_by_role("button", name="뒤로").tap()
             mobile_settings.get_by_role("tab", name="모델", exact=True).tap()
-            mobile_settings.get_by_role("tab", name="Claude Code", exact=True).tap()
+            mobile_settings.get_by_role("tab", name="CLI", exact=True).tap()
+            mobile_settings.get_by_role("tablist", name="CLI 선택").get_by_role("tab", name="Claude Code", exact=True).tap()
             # no switch any more: limits show on their own
             expect(mobile_settings.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
             expect(mobile_settings.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
