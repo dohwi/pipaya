@@ -173,10 +173,17 @@ describe("MCP server instructions across reconnects (gate bound to the dispatche
 			expect(patched.content[0].text).toContain(third);
 			expect(t.remote.callCount).toBe(1);
 
+			expect(patched.details).toEqual({ mcpInstructionsHeld: true });
+
 			// Reload with unchanged instructions: no hold.
 			t.sessions.mcp.reload("stateful");
 			expect(await t.sessions.mcpInstructionsGate(TOOL, { step: 4 }, state)).toBeUndefined();
 			expect((await tool.execute("c5", { text: "w" })).content[0].text).toBe("W");
+			expect(t.remote.callCount).toBe(2);
+
+			// No context to check against (session left memory mid-call): fail closed when there are instructions.
+			const orphan = t.sessions.mcp.toolDefs()[TOOL].create(t.root, [], { mcpInstructionsAtDispatch: t.sessions.mcpInstructionsAtDispatch(() => undefined) });
+			expect((await orphan.execute("c6", { text: "o" })).content[0].text).toContain("could not be checked");
 			expect(t.remote.callCount).toBe(2);
 		} finally {
 			await t.close();

@@ -1511,13 +1511,18 @@ export class McpManager {
 	 * invoke `callTool` synchronously right after, so no reconnect/reload can slip in between). A hold is returned to
 	 * the model as a non-executed result.
 	 */
-	private heldForInstructions(server: string, conn: Conn, atDispatch: McpInstructionsAtDispatch | undefined): AgentToolResult<any> | undefined {
+	private heldForInstructions(server: string, conn: Conn, atDispatch: McpInstructionsAtDispatch | undefined, firstAttemptMayHaveRun = false): AgentToolResult<any> | undefined {
 		if (!atDispatch) return undefined;
 		const state = connInstructions(server, conn);
 		// Never reached for an unknown state (callers only dispatch on ready, initialized connections); fail closed anyway.
 		if (state === "unknown") throw new Error(`MCP server "${server}" is not connected`);
 		const reason = atDispatch(server, state === "none" ? undefined : state);
-		return reason === undefined ? undefined : { content: [{ type: "text", text: reason }], details: { notExecuted: true }, isError: true };
+		if (reason === undefined) return undefined;
+		// A first attempt cut off by another caller's reconnect (not a session-expiry 404) may have reached the server.
+		const note = firstAttemptMayHaveRun
+			? "\n\nNote: the first attempt of this call was interrupted by a reconnect and may or may not have run on the server; check before calling it again."
+			: "";
+		return { content: [{ type: "text", text: reason + note }], details: { mcpInstructionsHeld: true }, isError: true };
 	}
 
 	private async call(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, atDispatch?: McpInstructionsAtDispatch): Promise<AgentToolResult<any>> {
@@ -1552,7 +1557,7 @@ export class McpManager {
 			const next = await this.reconnectHttp(server, conn, err, signal);
 			// The new connection's initialize may carry other instructions than the ones the call was checked against.
 			if (!next.instructionsKnown) throw new Error(`MCP server "${server}" is not connected`, { cause: err });
-			const heldNext = this.heldForInstructions(server, next, atDispatch);
+			const heldNext = this.heldForInstructions(server, next, atDispatch, !isHttpSessionExpiredError(err));
 			if (heldNext) return heldNext;
 			res = await next.client!.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
 		}

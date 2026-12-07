@@ -565,7 +565,9 @@ export class SessionManager {
 		return (server, hit) => {
 			if (!hit) return undefined;
 			const state = getState();
-			return state ? this.mcpInstructionsHold(server, hit, state) : undefined;
+			// Fail closed: nothing to check against (the session left memory while the call waited on a connection).
+			if (!state) return `Not executed: MCP server "${server}" sent usage instructions that could not be checked against this conversation. Call the tool again if it is still appropriate.`;
+			return this.mcpInstructionsHold(server, hit, state);
 		};
 	}
 
@@ -3246,6 +3248,9 @@ export class SessionManager {
 	/** `tool_result` hooks: each extension sees what the previous one returned. */
 	private async extensionToolResult(sessionId: string, { toolCall, args, result, isError }: { toolCall: { id: string; name: string }; args: unknown; result: { content: unknown; details?: unknown }; isError: boolean }) {
 		if (!this.ext?.has("tool_result")) return undefined;
+		// An MCP call held for unseen server instructions (marked seen already) reaches the model unchanged; the marker is
+		// set by McpManager only (remote results always carry `{ server, tool }`), so it counts only for an MCP tool.
+		if ((result.details as { mcpInstructionsHeld?: unknown } | undefined)?.mcpInstructionsHeld === true && this.mcp?.serverOfTool(toolCall.name)) return undefined;
 		let out: { content?: any[]; details?: unknown; isError?: boolean } | undefined;
 		let content = result.content as any[];
 		let details = result.details as unknown;
