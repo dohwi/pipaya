@@ -1,12 +1,12 @@
 <script lang="ts">
 	import StartActions from "../chat/StartActions.svelte";
 	import { t } from "../../lib/i18n";
-	import HeroMark from "../ui/HeroMark.svelte";
+	import PipayaMark from "../ui/PipayaMark.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 </script>
 
 <div class="welcome" data-part="welcome">
-	<div class="face" data-logo-frame aria-hidden="true"><HeroMark size={56} /></div>
+	<div class="face" data-logo-frame aria-hidden="true"><PipayaMark tone="color" size={56} /></div>
 	<!-- an extension may replace what is under the mark (`pane.welcome`), never the mark itself (lib/pipaya-logo.ts) -->
 	<ExtensionPart part="pane.welcome">
 		<div class="copy">
@@ -31,13 +31,6 @@
 		align-items: center;
 		justify-content: center;
 		text-align: center;
-		animation: fade var(--motion-slow) var(--ease) both;
-	}
-	@keyframes fade {
-		from {
-			opacity: 0;
-			transform: translateY(10px);
-		}
 	}
 	.face {
 		position: relative;

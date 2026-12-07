@@ -1,5 +1,5 @@
 <script lang="ts">
-	import HeroMark from "../ui/HeroMark.svelte";
+	import PipayaMark from "../ui/PipayaMark.svelte";
 	import StartActions from "./StartActions.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import { t } from "../../lib/i18n";
@@ -8,7 +8,7 @@
 </script>
 
 <div class="hello">
-	<div class="face" data-logo-frame aria-hidden="true"><HeroMark size={56} /></div>
+	<div class="face" data-logo-frame aria-hidden="true"><PipayaMark tone="color" size={56} /></div>
 	<!-- an extension may replace what is under the mark (`pane.empty`), never the mark itself (lib/pipaya-logo.ts) -->
 	<div class="under">
 		<ExtensionPart part="pane.empty" props={{ paneId }}>
@@ -33,6 +33,7 @@
 	}
 	.face {
 		display: grid;
+		pointer-events: auto; /* the protected brand host must remain hit-testable even though the greeting is not */
 	}
 	/* what an extension draws under the mark (pane.empty) can be clicked; the empty area around it lets clicks through */
 	.under {
@@ -48,13 +49,6 @@
 		color: var(--text);
 		text-wrap: balance;
 		word-break: keep-all;
-		animation: rise var(--motion-slow) var(--ease) 60ms both;
-	}
-	@keyframes rise {
-		from {
-			opacity: 0;
-			transform: translateY(8px);
-		}
 	}
 	/* a phone on its side: the mark would push the start actions out of the short area above the composer (Welcome.svelte) */
 	@media (max-height: 480px) {

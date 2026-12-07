@@ -209,6 +209,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
+            check_still_mark(".welcome")
+
+        def check_still_mark(screen):
+            logo = page.locator(screen + " [data-logo-frame] [data-pipaya-logo]").first
+            expect(logo).to_be_visible()
+            expect(logo).to_have_css("pointer-events", "auto")  # keep the brand cover check possible
+            logo.dispatch_event("pointerdown", {"button": 0, "bubbles": True})
+            assert logo.evaluate("el => !el.closest('[data-logo-frame]').getAnimations({subtree: true}).length"), "empty logo moved"
 
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
@@ -390,6 +398,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
             page.mouse.move(700, 400)
             expect(composer()).to_be_empty()
+            check_still_mark(".hello")
             page.locator('input[type="file"]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
