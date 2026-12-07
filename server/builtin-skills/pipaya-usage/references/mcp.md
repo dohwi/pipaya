@@ -37,7 +37,7 @@ When `add`, `update`, `enable`, or `reload` succeeds, the server connects immedi
 - Kept in memory for the current connection only (cleared on reconnect/error, never written to the DB, tool cache or logs).
 - **Deferred mode**: shown in the `mcp_search` result the first time a session loads that server's tools; later loads show a one-line pointer; `mcp_search(loadServer: "<name>")` re-shows them.
 - **Non-deferred mode**: inlined in the system prompt for servers that have at least one tool offered (respects `allowTools`/`denyTools` and switched-off tools).
-- **Before first use**: if a tool is called before its server's instructions were seen in the current context (lazy stdio start, changed after reconnect, after compaction, cut by the size cap), that call is **not executed**; the result shows the instructions and the model calls again.
+- **Before first use**: if a tool is called before its server's instructions were seen in the current context (lazy stdio start, changed after reconnect, after compaction, cut by the size cap), that call is **not executed**; the result shows the instructions and the model calls again. This is checked again on the exact connection the call is sent on, so a reconnect between the check and the call (HTTP session expiry, reload, config change) that brings new or changed instructions also holds the call; the automatic retry after an HTTP session expiry still runs when the instructions are unchanged (or absent on both sides). If the server cannot connect, the call reports the connection error.
 - **No dedicated off switch**: to stop a server's instructions, disable the server or hide all of its tools (`allowTools: []`). Fix bad instructions on the server side.
 
 ### Secrets hygiene

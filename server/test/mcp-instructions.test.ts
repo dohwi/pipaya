@@ -244,10 +244,11 @@ describe("MCP server instructions (InitializeResult.instructions)", () => {
 			expect(mcp.serverOfTool("read")).toBeUndefined();
 			expect(mcp.serverInstructions("alpha")).toBeUndefined();
 			const hit = await mcp.instructionsBeforeCall("alpha");
-			expect(hit?.key).toBe(mcpInstructionsKey("alpha", HINT));
-			expect(hit?.block).toContain(HINT);
+			if (typeof hit !== "object") throw new Error(`expected instructions, got ${hit}`);
+			expect(hit.key).toBe(mcpInstructionsKey("alpha", HINT));
+			expect(hit.block).toContain(HINT);
 			expect(existsSync(callLog)).toBe(false); // started, but no tool executed
-			expect(await mcp.instructionsBeforeCall("nope")).toBeUndefined();
+			expect(await mcp.instructionsBeforeCall("nope")).toBe("unknown");
 		} finally {
 			await mcp.close();
 			db.close();
