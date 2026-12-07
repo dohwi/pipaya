@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { accountUsage, accountUsagePreference } from "../../lib/account-limit-view.svelte";
 	import AccountLimits from "../models/AccountLimits.svelte";
+	import AcpModelSheet from "../models/AcpModelSheet.svelte";
 	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -21,8 +22,9 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
-	import { nextProfile, planLabel, profileInput as inputOf, withModelShown } from "../../lib/acp-profiles";
-	import type { AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
+	import { capsFor, nextProfile, planLabel, profileInput as inputOf, withModelOptions, withModelShown } from "../../lib/acp-profiles";
+	import { tierLabel } from "../../lib/service-tier";
+	import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 	import { untrack } from "svelte";
 
 	/**
@@ -175,6 +177,19 @@
 	const followAccount = (p: AcpProfile) => edit(p, { label: p.account?.email ?? p.label, autoLabel: true });
 
 	const showModel = (p: AcpProfile, value: string, on: boolean) => edit(p, { hiddenModels: withModelShown(p.hiddenModels, value, on) });
+
+	/** The model whose settings sheet is open: its CLI value (`default` = the account's own entry), name and offer. */
+	let sheet = $state<{ profile: string; value: string; cliName: string; description?: string; caps: AcpModelCaps } | null>(null);
+	const sheetProfile = $derived(sheet ? shown?.find((p) => p.id === sheet!.profile) : undefined);
+	async function saveModelOptions(next: AcpModelOptions) {
+		const p = sheetProfile;
+		if (!p || !sheet) return;
+		if (await edit(p, { modelOptions: withModelOptions(p.modelOptions, sheet.value, next, sheet.caps) })) sheet = null;
+	}
+	/** What a model row says it takes: its strengths and fast mode, or that it has neither. */
+	const offerLine = (c: AcpModelCaps) => [c.levels.length ? c.levels.join(" · ") : t("강도 없음"), ...(c.fast ? ["fast"] : [])].join(" · ");
+	/** The chosen starting strength and speed, when there are any. */
+	const choiceLine = (o: AcpModelOptions | undefined) => [o?.defaultThinkingLevel ? t("기본 {level}", { level: o.defaultThinkingLevel }) : "", o?.defaultServiceTier ? tierLabel(o.defaultServiceTier) : ""].filter(Boolean).join(" · ");
 
 	/**
 	 * Moves an account one place up or down among this CLI's accounts. The saved list holds every CLI's accounts: the
@@ -373,17 +388,28 @@
 										</span>
 									{/snippet}
 									{#if p.models.list.length}
-										<p class="note">{t("끈 모델은 모델 선택에 나오지 않습니다. 이 계정의 기본 모델은 늘 나옵니다.")}</p>
+										<p class="note">{t("끈 모델은 모델 선택에 나오지 않습니다. 이 계정의 기본 모델은 늘 나옵니다. 모델마다 이름과 새 대화의 강도·속도를 정할 수 있습니다.")}</p>
+										{@const baseCaps = capsFor(p, p.models.base)}
+										{@const baseOpts = p.modelOptions?.default}
 										<ul class="mlist">
-											<li class="mrow"><span class="mname">{t("기본 모델 (CLI가 선택)")}</span><Switch checked disabled label={t("기본 모델 (CLI가 선택)")} onchange={() => {}} /></li>
+											<li class="mrow">
+												<span class="mname">{t("기본 모델 (CLI가 선택)")}<span class="mdesc">{offerLine(baseCaps)}</span>{#if choiceLine(baseOpts)}<span class="mchoice">{choiceLine(baseOpts)}</span>{/if}</span>
+												<IconButton size="sm" icon="settings" label={t("{name} 설정", { name: t("기본 모델 (CLI가 선택)") })} disabled={busy} onclick={() => (sheet = { profile: p.id, value: "default", cliName: p.models.defaultModel?.name ?? t("기본 모델 (CLI가 선택)"), caps: baseCaps })} />
+												<Switch checked disabled label={t("기본 모델 (CLI가 선택)")} onchange={() => {}} />
+											</li>
 											{#each p.models.list as m (m.id)}
+												{@const caps = capsFor(p, m)}
+												{@const o = p.modelOptions?.[m.value]}
 												<li class="mrow" class:off={m.hidden}>
-													<span class="mname" title={m.description}>{m.name}{#if m.description}<span class="mdesc">{m.description}</span>{/if}</span>
-													<Switch checked={!m.hidden} disabled={busy} label={t("{name} 표시", { name: m.name })} onchange={(on) => showModel(p, m.value, on)} />
+													<span class="mname" title={m.description}>
+														<span class="mtitle">{o?.name || m.name}{#if o?.name}<span class="malias">{m.name}</span>{/if}</span>
+														<span class="mdesc">{offerLine(caps)}</span>{#if choiceLine(o)}<span class="mchoice">{choiceLine(o)}</span>{/if}
+													</span>
+													<IconButton size="sm" icon="settings" label={t("{name} 설정", { name: o?.name || m.name })} disabled={busy} onclick={() => (sheet = { profile: p.id, value: m.value, cliName: m.name, description: m.description, caps })} />
+													<Switch checked={!m.hidden} disabled={busy} label={t("{name} 표시", { name: o?.name || m.name })} onchange={(on) => showModel(p, m.value, on)} />
 												</li>
 											{/each}
 										</ul>
-										{#if p.models.efforts.length}<p class="note">{t("추론 강도: {list}", { list: p.models.efforts.join(" · ") })}</p>{/if}
 									{:else if p.models.loading}
 										<p class="note">{t("이 계정에서 쓸 수 있는 모델을 CLI에 묻고 있습니다.")}</p>
 									{:else}
@@ -442,6 +468,13 @@
 	{/if}
 </div>
 
+{#if sheet && sheetProfile}
+	{#key `${sheet.profile}:${sheet.value}`}
+		<AcpModelSheet value={sheet.value} cliName={sheet.cliName} description={sheet.description} caps={sheet.caps}
+			options={sheetProfile.modelOptions?.[sheet.value] ?? {}} {busy} {error} onsave={saveModelOptions} onclose={() => (sheet = null)} />
+	{/key}
+{/if}
+
 <style>
 	.body { display: flex; flex-direction: column; gap: 24px; } /* sections 24 apart, like the API tab */
 	section { display: flex; flex-direction: column; gap: 8px; }
@@ -471,10 +504,14 @@
 	.flow { display: flex; flex-direction: column; gap: 8px; }
 	/* one row per model with its switch on the right, like a connection's model list */
 	.mlist { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
-	.mlist + .note { margin-top: 8px; }
 	.mrow { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 	.mrow.off .mname { color: var(--text-faint); }
 	.mname { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--fs-sm); line-height: 20px; }
+	.mtitle { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+	/* what a new chat on it starts with, under what it offers */
+	.mchoice { font-size: var(--fs-xs); line-height: 16px; color: var(--text); }
+	/* the CLI's own name beside an alias, so the model stays recognisable */
+	.malias { font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.mdesc { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.device { align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
 	.manual summary { cursor: pointer; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); }

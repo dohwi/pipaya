@@ -10,8 +10,10 @@
 	 * `model`: the OpenRouter catalog id whose speeds are looked up. `offered`: a proxy model's own speeds (its owner listed
 	 * them), so nothing is looked up. `proxy`: the speed goes to a proxy, not OpenRouter (only the hint changes).
 	 */
-	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, label = t("응답 속도"), onchange }: {
+	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, label = t("응답 속도"), onchange }: {
 		api: Api; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
+		/** An agent CLI model: fast is the CLI's own fast mode, switched on the CLI (nothing goes to a proxy). */
+		cli?: boolean;
 	} = $props();
 	let tiers = $state<ServiceTier[]>([]);
 	let failed = $state(false);
@@ -42,7 +44,7 @@
 		<Ladder {label} value={value ?? "auto"}
 			options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
 			onchange={id => onchange?.(id === "auto" ? null : id)} />
-		<small class="hint">{proxy ? t("자동은 속도를 보내지 않아 프록시 기본을 따르고, 표준은 가속을 끕니다.") : t("자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.")}{#if choices.some(paid)}{" "}{t("고속 등급은 추가 요금이 들 수 있습니다.")}{/if}</small>
+		<small class="hint">{cli ? t("fast는 CLI의 고속 모드를 켜고 표준은 끕니다. 자동은 CLI 설정을 그대로 둡니다.") : proxy ? t("자동은 속도를 보내지 않아 프록시 기본을 따르고, 표준은 가속을 끕니다.") : t("자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.")}{#if cli}{" "}{t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.")}{:else if choices.some(paid)}{" "}{t("고속 등급은 추가 요금이 들 수 있습니다.")}{/if}</small>
 		</div>
 	</div>
 {:else if !onchange && tiers.length}

@@ -10,6 +10,14 @@ import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
  */
 
 export interface AcpModelOption { value: string; name: string; description?: string }
+/**
+ * What one model of the CLI offers, read while that model was selected: both official adapters (Claude Code, Codex)
+ * list efforts per model (a model without effort support has no effort option at all) and show their fast switch only
+ * on a model that has it.
+ */
+export interface AcpModelCaps { efforts: AcpModelOption[]; fast: boolean }
+/** The CLI's speed switch (`fast` / `fast-mode`, category `speed`): a boolean option, or an `on`/`off` select. */
+export interface AcpFastOption { id: string; boolean: boolean }
 export interface AcpCatalog {
 	fetchedAt: number;
 	/** The CLI's own config option that picks the model (`model` for most), or "set_model" for the older field. */
@@ -22,7 +30,12 @@ export interface AcpCatalog {
 	/** When the default was queried independently of any conversation, even if the CLI omitted it. */
 	defaultCheckedAt?: number;
 	effortOption?: string;
+	/** The efforts of the model that was selected when this was read (older catalogs only have this list). */
 	efforts: AcpModelOption[];
+	/** The speed switch of the model that was selected when this was read, when it has one. */
+	fastOption?: AcpFastOption;
+	/** Each model's own efforts and speed, by CLI model value (`default` included), as far as they were seen. */
+	perModel?: Record<string, AcpModelCaps>;
 }
 
 /** Reads models and efforts out of a `session/new` (or `session/load`) result. */
@@ -51,8 +64,12 @@ export function readCatalog(res: Wire): Omit<AcpCatalog, "fetchedAt"> {
 		out.effortOption = effort.id;
 		out.efforts = values(effort);
 	}
+	const speed = options.find((o) => o?.category === "speed" && typeof o.id === "string"
+		&& (o.type === "boolean" || (select(o) && ["on", "off"].every((v) => flat(o.options).some((x: Wire) => x?.value === v)))));
+	if (speed) out.fastOption = { id: speed.id, boolean: speed.type === "boolean" };
 	out.models = dedupe(out.models).slice(0, 100);
 	out.efforts = dedupe(out.efforts).slice(0, 20);
+	if (out.currentModel) out.perModel = { [out.currentModel]: { efforts: out.efforts, fast: !!out.fastOption } };
 	return out;
 }
 
@@ -80,6 +97,26 @@ export function effortFor(level: ThinkingLevel | undefined, efforts: AcpModelOpt
 export function levelsOf(efforts: AcpModelOption[]): ThinkingLevel[] {
 	const levels: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 	return levels.filter((l) => effortFor(l, efforts) !== undefined);
+}
+
+/**
+ * One model's own efforts and speed: what was read while it was selected, else (for a catalog read before models were
+ * told apart) the account-wide list. `known` says whether this model was seen itself.
+ */
+export function capsOf(c: AcpCatalog | undefined, value: string | undefined): AcpModelCaps & { known: boolean } {
+	const key = value ?? c?.defaultModel ?? c?.currentModel ?? "default";
+	const has = (k: string) => !!c?.perModel && Object.hasOwn(c.perModel, k);
+	const own = has(key) ? c!.perModel![key] : !value && has("default") ? c!.perModel!.default : undefined;
+	if (own) return { ...own, known: true };
+	return { efforts: c?.efforts ?? [], fast: false, known: false };
+}
+
+/** A new reading on top of what was known: models seen again replace their entry, the rest stay while still listed. */
+export function mergePerModel(before: AcpCatalog | undefined, next: Omit<AcpCatalog, "fetchedAt">): Record<string, AcpModelCaps> | undefined {
+	const merged = { ...before?.perModel, ...next.perModel };
+	const listed = new Set(["default", ...next.models.map((m) => m.value)]);
+	for (const k of Object.keys(merged)) if (next.models.length && !listed.has(k)) delete merged[k];
+	return Object.keys(merged).length ? merged : undefined;
 }
 
 /** One catalog per profile, kept in the settings table so the picker lists models without starting the CLI. */
@@ -111,7 +148,9 @@ export class AcpCatalogs {
 	set(profileId: string, catalog: Omit<AcpCatalog, "fetchedAt">, fromProbe = false): AcpCatalog {
 		const previous = fromProbe ? undefined : this.get(profileId);
 		const now = Date.now();
-		const full = { ...catalog, defaultModel: fromProbe ? catalog.currentModel : previous?.defaultModel, defaultCheckedAt: fromProbe ? now : previous?.defaultCheckedAt, fetchedAt: now };
+		const before = this.get(profileId);
+		const perModel = mergePerModel(before, catalog);
+		const full = { ...catalog, ...(perModel ? { perModel } : {}), defaultModel: fromProbe ? catalog.currentModel : previous?.defaultModel, defaultCheckedAt: fromProbe ? now : previous?.defaultCheckedAt, fetchedAt: now };
 		this.db.query("INSERT INTO settings (key, data) VALUES ($k, $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ k: key(profileId), d: JSON.stringify(full) });
 		return full;
 	}
@@ -156,7 +195,10 @@ export class AcpCatalogs {
 				}
 				health({ kind: "ok" });
 				read = readCatalog(res);
-				if (typeof res?.sessionId === "string") await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
+				if (typeof res?.sessionId === "string") {
+					await readEachModel(rpc, res.sessionId, read, () => timedOut || this.closed);
+					await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
+				}
 			} catch (e) {
 				// shutting down closes running reads: that is not the CLI's fault
 				health({ kind: "fault", message: timedOut ? `the agent CLI did not answer within ${PROBE_TIMEOUT_MS / 1000}s` : e instanceof Error ? e.message : String(e) });
@@ -174,8 +216,36 @@ export class AcpCatalogs {
 	}
 }
 
+/**
+ * Selects each model in the throwaway probe session once, so every model's own efforts and speed are known before a
+ * chat picks it (the CLI answers a model change with its options for that model). Nothing is sent to a model; a model
+ * the CLI refuses keeps no entry, and the walk stops at its time budget, leaving the rest to be learnt from chats.
+ */
+async function readEachModel(rpc: AcpRpc, sessionId: string, read: Omit<AcpCatalog, "fetchedAt">, stopped: () => boolean): Promise<void> {
+	if (!read.modelOption || read.modelOption === "set_model" || read.models.length < 2) return;
+	const until = Date.now() + EACH_MODEL_BUDGET_MS;
+	const perModel = { ...read.perModel };
+	let fastOption = read.fastOption;
+	for (const m of read.models) {
+		if (stopped() || Date.now() > until) break;
+		if (m.value === read.currentModel || Object.hasOwn(perModel, m.value)) continue;
+		try {
+			const r = readCatalog(await rpc.request("session/set_config_option", { sessionId, configId: read.modelOption, value: m.value }));
+			perModel[m.value] = { efforts: r.efforts, fast: !!r.fastOption };
+			fastOption ??= r.fastOption;
+			if (!read.effortOption && r.effortOption) read.effortOption = r.effortOption;
+		} catch { /* the CLI would not switch to it: its options stay unknown */ }
+	}
+	read.perModel = perModel;
+	if (fastOption) read.fastOption ??= fastOption;
+	// leave the CLI on the model it started with, in case it remembers the last selection for the account
+	if (read.currentModel && !stopped()) await rpc.request("session/set_config_option", { sessionId, configId: read.modelOption, value: read.currentModel }).catch(() => {});
+}
+
 const key = (profileId: string) => `acp_catalog:${profileId}`;
 const PROBE_TIMEOUT_MS = 45_000;
+/** How long a probe may spend reading each model's options (inside the probe's own timeout). */
+const EACH_MODEL_BUDGET_MS = 20_000;
 
 export type AcpProbeHealth = { kind: "ok" } | { kind: "auth" } | { kind: "fault"; message: string };
 

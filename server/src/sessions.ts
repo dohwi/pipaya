@@ -1117,6 +1117,7 @@ export class SessionManager {
 				if (m && !live.acp && !isAcpProvider(updated.provider)) live.agent.state.model = m;
 			}
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
+			if (live.acp && "serviceTier" in clean) live.acp.serviceTier = updated.serviceTier ?? null;
 			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
 		// another model of an idle CLI chat (or a CLI picked for it): its CLI starts again on that model before the next prompt
@@ -2690,6 +2691,8 @@ export class SessionManager {
 		}
 		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
 		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
+		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
+		acp.serviceTier = record.serviceTier ?? null;
 		const live: Live = {
 			agent: acp as unknown as Agent,
 			acp,

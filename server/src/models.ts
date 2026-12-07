@@ -35,8 +35,14 @@ export function tierCatalogId(m: TierTarget): string | undefined {
 	return typeof v === "string" && v ? v : undefined;
 }
 
-/** A model a speed can be sent to: a direct OpenRouter chat, or a proxy model with its own speeds or an OpenRouter match. */
-export const takesServiceTier = (m: TierTarget) => isOpenRouterChat(m) || !!ownTiers(m)?.length || !!tierCatalogId(m);
+/**
+ * An agent CLI model whose CLI offers its fast mode on it (Claude Code `fast`, Codex `fast-mode`): `priority` turns it
+ * on, standard off. The CLI keeps the speed itself; pipaya only switches it before a turn, so no request carries a tier.
+ */
+export const acpFast = (m: TierTarget) => !!m && m.api === "acp" && (m as { acpFast?: unknown }).acpFast === true;
+
+/** A model a speed can be sent to: a direct OpenRouter chat, a proxy model with its own speeds or an OpenRouter match, or a CLI's fast mode. */
+export const takesServiceTier = (m: TierTarget) => isOpenRouterChat(m) || !!ownTiers(m)?.length || !!tierCatalogId(m) || acpFast(m);
 
 const NO_TIER = "service tier requires an OpenRouter connection, or a proxy model matched to OpenRouter or with listed speeds";
 
@@ -79,6 +85,11 @@ export function withVisibleReasoning(opts: SimpleStreamOptions | undefined, m: M
 export async function checkServiceTier(reg: ModelRegistry, provider: string, id: string, tier: ServiceTier) {
 	const m = reg.models.getModel(provider, id);
 	if (isOpenRouterChat(m)) return checkAdvertisedTier(reg.serviceTiers, id, tier);
+	if (m?.api === "acp") {
+		if (!acpFast(m)) throw badRequest("this agent CLI model has no fast mode");
+		if (tier !== "default" && tier !== "priority") throw badRequest("an agent CLI's fast mode is on (priority) or off (default)");
+		return;
+	}
 	if (!takesServiceTier(m)) throw badRequest(NO_TIER);
 	const own = ownTiers(m);
 	if (own) {
@@ -180,7 +191,7 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		name: m.name,
 		api: m.api,
 		...(isOpenRouterChat(m) ? { openRouterTiers: true, defaultServiceTier: modelDefaultTier(m) } : {}),
-		...(ownTiers(m)?.length ? { serviceTiers: ownTiers(m) } : {}),
+		...(ownTiers(m)?.length ? { serviceTiers: ownTiers(m) } : acpFast(m) ? { serviceTiers: ["priority" as const] } : {}),
 		...(tierCatalogId(m) ? { tierCatalogId: tierCatalogId(m) } : {}),
 		...(!isOpenRouterChat(m) && modelDefaultTier(m) ? { defaultServiceTier: modelDefaultTier(m) } : {}),
 		reasoning: m.reasoning,

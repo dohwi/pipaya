@@ -75,7 +75,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		onCatalog: (c, fresh) => {
 			const before = deps.profiles.catalogs.get(profileId);
 			deps.profiles.catalogs.set(profileId, c, fresh === true);
-			if (JSON.stringify([c.models, c.efforts]) !== JSON.stringify([before?.models, before?.efforts])) deps.onCatalogChange?.();
+			const after = deps.profiles.catalogs.get(profileId);
+			// what a model offers is learnt as chats select it: a new model, strength list or fast switch re-registers the models
+			if (JSON.stringify([after?.models, after?.efforts, after?.perModel]) !== JSON.stringify([before?.models, before?.efforts, before?.perModel])) deps.onCatalogChange?.();
 		},
 		// a CLI that fails to start or dies shows as broken in the settings until it works again
 		onHealth: (h) => deps.profiles.report(profileId, h),
