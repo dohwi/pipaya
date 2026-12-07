@@ -181,3 +181,10 @@ export interface McpInstructionsStep {
 	message: unknown;
 	shown: Set<string>;
 }
+
+/** What the MCP server-instructions gate knows of one context (a session's or a subagent's). */
+export interface McpInstructionsGateState {
+	seen(key: string): boolean;
+	markSeen(key: string): void;
+	step: { current?: McpInstructionsStep };
+}

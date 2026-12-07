@@ -51,7 +51,8 @@ const textOf = (content: unknown): string => {
 	return "";
 };
 
-type Plan = { text: string; tool?: { name: string; args: string }; cut?: boolean };
+/** `tools`: several calls in one assistant message (sibling calls); `tool` is the single-call shorthand. */
+export type Plan = { text: string; tool?: { name: string; args: string }; tools?: { name: string; args: string }[]; cut?: boolean };
 
 function plan(messages: any[]): Plan {
 	const last = messages[messages.length - 1];
@@ -85,11 +86,13 @@ function chunks(p: Plan, callId: string): object[] {
 	const out: object[] = [];
 	const pieces = p.text.match(/[\s\S]{1,8}/g) ?? [""];
 	pieces.forEach((text, i) => out.push({ ...base, choices: [{ index: 0, delta: i === 0 ? { role: "assistant", content: text } : { content: text }, finish_reason: null }] }));
-	if (p.tool) {
-		out.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: callId, type: "function", function: { name: p.tool.name, arguments: "" } }] }, finish_reason: null }] });
-		out.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: p.tool.args } }] }, finish_reason: null }] });
-	}
-	out.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: p.tool ? "tool_calls" : p.cut ? "length" : "stop" }], usage: { prompt_tokens: 4, completion_tokens: pieces.length, total_tokens: 4 + pieces.length } });
+	const tools = p.tools ?? (p.tool ? [p.tool] : []);
+	tools.forEach((t, index) => {
+		const id = tools.length > 1 ? `${callId}_${index}` : callId;
+		out.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index, id, type: "function", function: { name: t.name, arguments: "" } }] }, finish_reason: null }] });
+		out.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index, function: { arguments: t.args } }] }, finish_reason: null }] });
+	});
+	out.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: tools.length ? "tool_calls" : p.cut ? "length" : "stop" }], usage: { prompt_tokens: 4, completion_tokens: pieces.length, total_tokens: 4 + pieces.length } });
 	return out;
 }
 

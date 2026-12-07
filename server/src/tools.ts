@@ -11,6 +11,7 @@ import { commandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
 import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
+import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
 import {
 	BG_BASH_JOB_TOOL,
@@ -96,6 +97,12 @@ export interface ToolContext {
 	goals?: GoalOps;
 	/** MCP servers (`mcp`). */
 	mcp?: McpOps;
+	/**
+	 * Last check of an MCP tool call against the exact connection it is about to be sent on (also after an automatic
+	 * reconnect): returns the text to give the model instead of executing when that connection's server instructions
+	 * were not seen in this context. Missing = no check (previews, direct calls).
+	 */
+	mcpInstructionsAtDispatch?: McpInstructionsAtDispatch;
 	/** The session's working folder (`workdir`): where it works now, and moving it to another working tree of its repository. */
 	workdir?: {
 		show(): string;

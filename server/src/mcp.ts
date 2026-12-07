@@ -329,6 +329,26 @@ export function formatMcpGuidesPrompt(
 	blocks.push("</mcp_guides>");
 	return blocks.join("\n");
 }
+/** Server instructions of one MCP connection, as the before-call gate and the dispatch check show them. */
+export interface McpCallInstructions {
+	key: string;
+	block: string;
+}
+
+/**
+ * Dispatch-time check of a session's MCP server instructions: `hit` is what the exact connection a call is about to be
+ * sent on carries (`undefined` = it sent none). Returns the text to give the model instead of executing, or
+ * `undefined` to send the call.
+ */
+export type McpInstructionsAtDispatch = (server: string, hit: McpCallInstructions | undefined) => string | undefined;
+
+/** Instructions state of one connection: unknown unless it is ready and its initialize completed. */
+function connInstructions(server: string, conn: Conn): McpCallInstructions | "none" | "unknown" {
+	if (conn.status !== "ready" || !conn.instructionsKnown) return "unknown";
+	if (!conn.instructions) return "none";
+	return { key: mcpInstructionsKey(server, conn.instructions), block: formatMcpServerInstructions(server, conn.instructions) };
+}
+
 interface Conn {
 	status: Status;
 	error?: string;
@@ -341,6 +361,11 @@ interface Conn {
 	config: McpServerConfig;
 	/** Sanitized `InitializeResult.instructions` from the last successful initialize (or the tool cache). */
 	instructions?: string;
+	/**
+	 * True once this connection's initialize completed, so `instructions === undefined` means "the server sent none".
+	 * False while connecting, for a cached lazy stdio server not started yet, and after a failure (state unknown).
+	 */
+	instructionsKnown?: boolean;
 	replacedByReconnect?: boolean;
 	lazyStarting?: Promise<void>;
 }
@@ -850,6 +875,7 @@ export class McpManager {
 					conn.error = formatConnectError("Connection closed", conn.stderrTail, c);
 					conn.tools = [];
 					conn.instructions = undefined;
+					conn.instructionsKnown = false;
 					this.onChange();
 				}
 			};
@@ -862,6 +888,7 @@ export class McpManager {
 			conn.tools = buildRemoteTools(c, listed.tools);
 			// Memory-only and scoped to this connection: never persisted (cache/db) or logged; a new Conn starts empty.
 			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
+			conn.instructionsKnown = true;
 			conn.status = "ready";
 			this.saveToolCache(c, conn.tools);
 		} catch (e) {
@@ -871,6 +898,7 @@ export class McpManager {
 			conn.error = formatConnectError(e instanceof Error ? e.message : String(e), conn.stderrTail, c);
 			conn.tools = [];
 			conn.instructions = undefined;
+			conn.instructionsKnown = false;
 			if (c.transport === "stdio") this.deleteToolCache(c.name);
 		} finally {
 			conn.resolveReady();
@@ -898,6 +926,7 @@ export class McpManager {
 					conn.error = formatConnectError("Connection closed", conn.stderrTail, c);
 					conn.tools = [];
 					conn.instructions = undefined;
+					conn.instructionsKnown = false;
 					conn.client = undefined;
 					this.onChange();
 				}
@@ -913,6 +942,7 @@ export class McpManager {
 			const prevInstructions = conn.instructions;
 			conn.tools = buildRemoteTools(c, listed.tools);
 			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
+			conn.instructionsKnown = true;
 			this.saveToolCache(c, conn.tools);
 			if (JSON.stringify(conn.tools) !== prevJson || conn.instructions !== prevInstructions) this.onChange();
 		} catch (e) {
@@ -923,6 +953,7 @@ export class McpManager {
 			conn.error = formatConnectError(e instanceof Error ? e.message : String(e), conn.stderrTail, c);
 			conn.tools = [];
 			conn.instructions = undefined;
+			conn.instructionsKnown = false;
 			this.deleteToolCache(c.name);
 			this.onChange();
 		}
@@ -1000,12 +1031,12 @@ export class McpManager {
 			defs[e.name] = {
 				name: e.name,
 				description: e.fullDescription,
-				create: () => ({
+				create: (_cwd, _roots, ctx) => ({
 					name: e.name,
 					label: `${e.server}: ${e.tool}`,
 					description: e.fullDescription,
 					parameters: e.schema as any,
-					execute: (_id, params, signal) => this.call(e.server, e.tool, params as Record<string, unknown>, signal),
+					execute: (_id, params, signal) => this.call(e.server, e.tool, params as Record<string, unknown>, signal, ctx?.mcpInstructionsAtDispatch),
 				}) as AgentTool<any>,
 			};
 		}
@@ -1437,21 +1468,20 @@ export class McpManager {
 
 	/**
 	 * Server instructions for a tool about to be called, starting a lazily cached stdio server first (the call would
-	 * start it anyway) so its initialize response is known before anything executes. Failures yield `undefined`; the
-	 * call itself then reports the error.
+	 * start it anyway) so its initialize response is known before anything executes. `"none"`: this connection
+	 * completed initialize without instructions. `"unknown"`: not connected (connecting, failed, lazy start failed);
+	 * the call itself then waits or reports the error, and `call()` checks the connection it actually uses again.
 	 */
-	async instructionsBeforeCall(server: string, signal?: AbortSignal): Promise<{ key: string; block: string } | undefined> {
-		const conn = this.conns.get(server);
+	async instructionsBeforeCall(server: string, signal?: AbortSignal): Promise<McpCallInstructions | "none" | "unknown"> {
+		let conn = this.conns.get(server);
 		if (conn && conn.status === "ready" && (conn.lazyStarting || (!conn.client && conn.config.transport === "stdio"))) {
 			try {
-				await this.ensureLazyConnected(server, conn, signal);
+				conn = (await this.ensureLazyConnected(server, conn, signal)) ?? undefined;
 			} catch {
-				return undefined;
+				return "unknown";
 			}
 		}
-		const text = this.serverInstructions(server);
-		if (!text) return undefined;
-		return { key: mcpInstructionsKey(server, text), block: formatMcpServerInstructions(server, text) };
+		return conn ? connInstructions(server, conn) : "unknown";
 	}
 
 	private async reconnectHttp(server: string, stale: Conn, originalError: unknown, signal?: AbortSignal): Promise<Conn> {
@@ -1476,7 +1506,26 @@ export class McpManager {
 		return target;
 	}
 
-	private async call(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<AgentToolResult<any>> {
+	/**
+	 * Runs the dispatch-time instructions check against the exact connection a call is about to be sent on (callers
+	 * invoke `callTool` synchronously right after, so no reconnect/reload can slip in between). A hold is returned to
+	 * the model as a non-executed result.
+	 */
+	private heldForInstructions(server: string, conn: Conn, atDispatch: McpInstructionsAtDispatch | undefined, firstAttemptMayHaveRun = false): AgentToolResult<any> | undefined {
+		if (!atDispatch) return undefined;
+		const state = connInstructions(server, conn);
+		// Never reached for an unknown state (callers only dispatch on ready, initialized connections); fail closed anyway.
+		if (state === "unknown") throw new Error(`MCP server "${server}" is not connected`);
+		const reason = atDispatch(server, state === "none" ? undefined : state);
+		if (reason === undefined) return undefined;
+		// A first attempt cut off by another caller's reconnect (not a session-expiry 404) may have reached the server.
+		const note = firstAttemptMayHaveRun
+			? "\n\nNote: the first attempt of this call was interrupted by a reconnect and may or may not have run on the server; check before calling it again."
+			: "";
+		return { content: [{ type: "text", text: reason + note }], details: { mcpInstructionsHeld: true }, isError: true };
+	}
+
+	private async call(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, atDispatch?: McpInstructionsAtDispatch): Promise<AgentToolResult<any>> {
 		if (signal?.aborted) throw abortError(signal);
 		let conn: Conn | undefined;
 		for (let hop = 0; hop < 8; hop++) {
@@ -1495,7 +1544,9 @@ export class McpManager {
 			}
 			break;
 		}
-		if (!conn?.client || conn.status !== "ready") throw new Error(`MCP server "${server}" is not connected`);
+		if (!conn?.client || conn.status !== "ready" || !conn.instructionsKnown) throw new Error(`MCP server "${server}" is not connected`);
+		const held = this.heldForInstructions(server, conn, atDispatch);
+		if (held) return held;
 		let res: unknown;
 		try {
 			res = await conn.client.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
@@ -1504,6 +1555,10 @@ export class McpManager {
 				throw err;
 			}
 			const next = await this.reconnectHttp(server, conn, err, signal);
+			// The new connection's initialize may carry other instructions than the ones the call was checked against.
+			if (!next.instructionsKnown) throw new Error(`MCP server "${server}" is not connected`, { cause: err });
+			const heldNext = this.heldForInstructions(server, next, atDispatch, !isHttpSessionExpiredError(err));
+			if (heldNext) return heldNext;
 			res = await next.client!.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
 		}
 		return formatMcpToolResult(server, tool, res as { content?: unknown; structuredContent?: unknown; isError?: unknown }, signal);
