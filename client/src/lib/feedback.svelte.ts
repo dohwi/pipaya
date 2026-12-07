@@ -18,6 +18,10 @@ export interface Toast {
   ms: number;
   /** A link beside the message (e.g. "fix it in Settings"); running it also closes the toast. */
   action?: { label: string; run: () => void };
+  /** Times the same message arrived while this toast was up (2+ shows a count); left out = once. */
+  count?: number;
+  /** Stack order: newest on top. Starts as `id`; a repeat raises it so the toast comes back to the front. */
+  rank?: number;
 }
 
 /** A floating toast-deck alert about a session (finished, asking, or restored); a tap jumps to it. */
@@ -95,8 +99,21 @@ export class Feedback {
 
   /** `sid`: the session the message is about, so it appears inside that session's pane (see SessionToasts). */
   toast(text: string, tone: Toast["tone"] = "info", sid?: string | null, action?: Toast["action"], icon?: IconName) {
-    const id = seq++;
     const ms = tone === "error" || tone === "warn" ? 6000 : 4000; // a warning is a whole sentence: as long to read as an error
+    // The same message again (a retry loop, a double click): one toast that counts and restarts its time, not a growing pile.
+    // A toast with an action is kept apart, since each one's action may close over different state.
+    const same = action ? undefined : this.toasts.find((x) => x.text === text && x.tone === tone && (x.sid ?? null) === (sid ?? null) && !x.action);
+    if (same) {
+      same.count = (same.count ?? 1) + 1;
+      same.rank = seq++;
+      const entry = this.toastTimers.get(same.id);
+      const wasPaused = entry?.paused ?? false;
+      clearTimeout(entry?.timer);
+      this.startTimer(this.toastTimers, same.id, ms, () => this.dismissToast(same.id));
+      if (wasPaused) this.pauseToast(same.id);
+      return;
+    }
+    const id = seq++;
     this.toasts.push({ id, text, tone, ms, ...(icon ? { icon } : {}), ...(sid ? { sid } : {}), ...(action ? { action } : {}) });
     this.startTimer(this.toastTimers, id, ms, () => this.dismissToast(id));
   }
