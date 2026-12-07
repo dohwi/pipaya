@@ -43,10 +43,10 @@ jobs:
           CHANNEL: ${{ inputs.channel || 'stable' }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Stable ships from main only; canary from main or the long-lived `canary/*` branches.
+          # Stable ships from main only; canary from the `dev` integration branch (or main).
           case "$CHANNEL:$GITHUB_REF" in
-            stable:refs/heads/main | canary:refs/heads/main | canary:refs/heads/canary/*) ;;
-            *) echo "::error::$CHANNEL builds only from main$([ "$CHANNEL" = canary ] && echo ' or canary/*'), not $GITHUB_REF"; exit 1 ;;
+            stable:refs/heads/main | canary:refs/heads/main | canary:refs/heads/dev) ;;
+            *) echo "::error::$CHANNEL builds only from main$([ "$CHANNEL" = canary ] && echo ' or dev'), not $GITHUB_REF"; exit 1 ;;
           esac
           [ "$CHANNEL" = canary ] || exit 0
           # Installed canaries update only to a higher version: the base must not fall behind stable.
