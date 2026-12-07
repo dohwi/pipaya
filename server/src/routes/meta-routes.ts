@@ -27,6 +27,8 @@ export interface MetaRoutesDeps {
 	configuration: Configuration;
 	registry: ModelRegistry;
 	corsPolicy: CorsPolicy;
+	/** Agent CLI model names with each account's own name (its email), `provider/id` keyed: only for the owner's token. */
+	acpOwnerNames?: () => ReadonlyMap<string, string>;
 }
 
 const parseTypes = (raw?: string) => (raw ? new Set(raw.split(",").map((s) => s.trim()).filter(Boolean)) : undefined);
@@ -76,10 +78,15 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 	});
 	app.get("/models", {
 		schema: { querystring: S.ModelsQuery, response: { 200: S.ModelList, ...S.errors(400, 401) } },
-		handler: async (req) => {
+		handler: async (req, reply) => {
 			configuration.refreshStale();
 			const all = await describeModels(registry, req.query.provider, (p, id) => configuration.isUnavailable(p, id), configuration.icons());
-			return { models: req.query.configured ? all.filter((m) => m.configured) : all };
+			// the owner's apps name an account by its email, like its settings; extensions and paired devices keep the public names
+			const owner = !auth.extensionCallerOf.has(req.raw) && !auth.deviceOf.has(req.raw) ? deps.acpOwnerNames?.() : undefined;
+			// the body differs per caller (the owner's carries account names): never reuse it from a cache
+			reply.header("cache-control", "no-store");
+			const named = owner?.size ? all.map((m) => { const n = owner.get(`${m.provider}/${m.id}`); return n ? { ...m, name: n } : m; }) : all;
+			return { models: req.query.configured ? named.filter((m) => m.configured) : named };
 		},
 	});
 

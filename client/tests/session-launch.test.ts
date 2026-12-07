@@ -35,14 +35,14 @@ describe("launch choices", () => {
 		for (const p of [undefined, account("agy-1", "x", { enabled: false }), account("agy-1", "x", { setup: { installed: false, loggedIn: null } }), account("agy-1", "x", { setup: { installed: true, loggedIn: false } })]) {
 			expect(launchChoices([...bad, ...onlyCli], providers, p ? [p] : [])).toEqual([]);
 		}
-		expect(launchChoices(onlyCli, providers, [account("agy-1", " ")])[0]?.label).toBe("agy-1");
+		expect(launchChoices(onlyCli, providers, [account("agy-1", " ")])[0]?.label).toBe("Antigravity");
 	});
 
-	test("names an account by its name (its email), else the public label, never the id unless nothing else is known", () => {
+	test("names an account by its name (its email), else the public label, else its CLI; never the id", () => {
 		const named = { ...account("agy-1", "Custom profile"), label: "owner@example.test", accountAlias: "agy-personal" };
 		expect(launchChoices(models, providers, [named]).at(-1)?.label).toBe("owner@example.test");
 		expect(launchChoices(models, providers, [{ ...named, label: undefined }]).at(-1)?.label).toBe("Custom profile");
-		expect(launchChoices(models, providers, [{ ...named, label: " ", publicLabel: undefined }]).at(-1)?.label).toBe("agy-1");
+		expect(launchChoices(models, providers, [{ ...named, label: " ", publicLabel: undefined }]).at(-1)?.label).toBe("Antigravity");
 	});
 
 	test("duplicate names are numbered in order and remain distinct menu actions", () => {

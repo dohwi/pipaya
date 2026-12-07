@@ -69,7 +69,7 @@ export async function fetchNamedModels(api: { models(): Promise<ModelInfo[]>; ac
 }
 
 /** What an agent CLI account is called everywhere in the app: its name (the signed-in email), never the internal id. */
-export const accountName = (p: Pick<LaunchProfile, "id" | "label" | "publicLabel">): string => p.label?.trim() || p.publicLabel?.trim() || p.id;
+export const accountName = (p: Pick<LaunchProfile, "id" | "label" | "publicLabel" | "agentName">): string => p.label?.trim() || p.publicLabel?.trim() || p.agentName;
 
 /**
  * The catalog with agent CLI accounts named by their account: the account's own model is "<account>", each other
@@ -89,7 +89,9 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 	}
 	const defaults = new Map(profiles.map(p => [`${p.provider}\0${p.id}`, p.defaultModel]));
 	const agents = new Map(profiles.map((p) => [p.provider, p.agentName]));
-	const old = new Map(profiles.map((p) => [`${p.provider}\0${p.id}`, p.publicLabel?.trim() || p.id]));
+	// what the server put in front of a model's name: the account's name (the owner's catalog), its public name (a paired
+	// device), or its id (older servers); whichever it is, it goes, as the account shows in the group
+	const prefixes = new Map(profiles.map((p) => [`${p.provider}\0${p.id}`, [p.label, p.publicLabel, p.id].map((x) => x?.trim()).filter((x): x is string => !!x).map((x) => `${x} · `)]));
 	return models.map((m) => {
 		if (!cliModel(m)) return m;
 		const cut = m.id.indexOf("/");
@@ -97,10 +99,10 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 		const name = names.get(`${m.provider}\0${id}`);
 		if (!name) return m;
 		const account = `${agents.get(m.provider)} - ${name}`;
-		if (cut < 0) return { ...m, name, account, cliDefaultModel: defaults.get(`${m.provider}\0${id}`) };
-		const prefix = `${old.get(`${m.provider}\0${id}`)} · `;
-		const own = (m.name.startsWith(prefix) ? m.name.slice(prefix.length) : m.name) || m.id.slice(cut + 1);
-		return { ...m, name: own, account };
+		if (cut < 0) return { ...m, name, account, accountName: name, cliDefaultModel: defaults.get(`${m.provider}\0${id}`) };
+		const prefix = prefixes.get(`${m.provider}\0${id}`)?.find((x) => m.name.startsWith(x));
+		const own = (prefix ? m.name.slice(prefix.length) : m.name) || m.id.slice(cut + 1);
+		return { ...m, name: own, account, accountName: name };
 	});
 }
 

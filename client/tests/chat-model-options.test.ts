@@ -8,17 +8,24 @@ const list = (models: ModelInfo[]) => chatModelOptions(models, id => id === "acp
 
 test("shows all concrete CLI model types and no automatic profile row, retaining dispatch IDs", () => {
 	const rows = list([cli("agy-1", "agy-1"), cli("agy-1/hydrogen", "agy-1 · Gemini Hydrogen"), cli("agy-1/vendor/neon", "agy-1 · Gemini Neon"), m("proxy", "model", "API model")]);
-	expect(rows.map(r => [r.name, r.group, r.model.id])).toEqual([["Gemini Hydrogen", "Antigravity · agy-1", "agy-1/hydrogen"], ["Gemini Neon", "Antigravity · agy-1", "agy-1/vendor/neon"], ["API model", "proxy", "model"]]);
+	// an older server names the account by its internal id: that never shows, the models sit under the CLI
+	expect(rows.map(r => [r.name, r.group, r.model.id])).toEqual([["Gemini Hydrogen", "Antigravity", "agy-1/hydrogen"], ["Gemini Neon", "Antigravity", "agy-1/vendor/neon"], ["API model", "proxy", "model"]]);
 });
 test("empty catalogs, unusable and image models contribute no choices", () => {
 	expect(list([cli("base", "Only an account"), m("proxy", "p", "", {configured:false}),m("proxy", "q", "gone", {available:false}),m("proxy", "i", "image", {imageGeneration:true})])).toEqual([]);
 });
 test("two accounts offering the same named model remain distinct", () => {
 	const rows = list([cli("a", "work"), cli("b", "work"), cli("a/x", "work · X"), cli("b/x", "work · X")]);
-	expect(rows.map(r=>r.group)).toEqual(["Antigravity · work (a)","Antigravity · work (b)"]);
+	// still two groups (by account), each named by the account, never by its id
+	expect(rows.map(r => [r.name, r.group, r.groupId])).toEqual([["X", "Antigravity - work", "acp-agy\0a"], ["X", "Antigravity - work", "acp-agy\0b"]]);
 });
 
 test("an account-named model is grouped as '<CLI> - <account>'", () => {
 	const rows = list([cli("agy-1", "me@x.test"), {...cli("agy-1/h", "Hydrogen"), account: "Antigravity - me@x.test"} as ModelInfo]);
 	expect(rows.map(r => [r.name, r.group])).toEqual([["Hydrogen", "Antigravity - me@x.test"]]);
+});
+
+test("the owner's catalog (accounts by email) groups under '<CLI> - <email>' before the accounts are read", () => {
+	const rows = list([cli("agy-1", "me@x.test"), cli("agy-1/neon", "me@x.test · Gemini Neon")]);
+	expect(rows.map(r => [r.name, r.group])).toEqual([["Gemini Neon", "Antigravity - me@x.test"]]);
 });

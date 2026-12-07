@@ -1,4 +1,4 @@
-import { isAcpProvider } from "./acp/profiles.ts";
+import { ACP_AGENT_KINDS, acpProviderId, AGENT_SPECS, isAcpProvider } from "./acp/profiles.ts";
 import { HttpError } from "./errors.ts";
 
 /**
@@ -29,12 +29,17 @@ export function agentLocked(from: { provider: string; model: string }, to: { pro
 	return new HttpError(
 		400,
 		"agent_locked",
-		`agent_locked: this conversation runs on ${describe(from)} and keeps its memory there; ${describe(to)} would start without it. Continue in a new session instead (POST /sessions/:id/handoff), which carries a summary over`,
+		`agent_locked: this conversation runs on ${describe(from)} and keeps its memory there; ${describe(to, isAcpProvider(from.provider) && isAcpProvider(to.provider) ? "another" : "one")} would start without it. Continue in a new session instead (POST /sessions/:id/handoff), which carries a summary over`,
 		{ from: agentFamily(from.provider, from.model), to: agentFamily(to.provider, to.model) },
 	);
 }
 
-const describe = (m: { provider: string; model: string }) => (isAcpProvider(m.provider) ? `the agent CLI profile ${m.model.split("/")[0]}` : "API models");
+// the CLI by name, never the account's internal id (the app names accounts by their email, which this text may not carry)
+const describe = (m: { provider: string; model: string }, which = "one") => {
+	if (!isAcpProvider(m.provider)) return "API models";
+	const agent = ACP_AGENT_KINDS.find((a) => acpProviderId(a) === m.provider);
+	return `${which} ${agent ? AGENT_SPECS[agent].name : "agent CLI"} account`;
+};
 
 /**
  * A profile's agent (Claude Code, Codex, …) and login folder are part of its family: sessions bound to the profile keep
@@ -57,8 +62,9 @@ export function assertProfileAgentsKept(
 		if (was.agent === p.agent && was.dir === p.dir) continue;
 		const n = sessionsWithMemory(p.id);
 		if (n > 0) {
-			const what = was.agent !== p.agent ? `runs ${was.agent}` : `keeps its login in ${was.dir}`;
-			throw new HttpError(409, "conflict", `profile ${p.id} ${what} for ${n} conversation(s) that keep their memory there; add a new profile instead`, { reason: "profile_in_use", profile: p.id });
+			const cli = (agent: string) => AGENT_SPECS[agent as keyof typeof AGENT_SPECS]?.name ?? agent;
+			const what = was.agent !== p.agent ? `runs ${cli(was.agent)}` : `keeps its login in ${was.dir}`;
+			throw new HttpError(409, "conflict", `this account ${what} for ${n} conversation(s) that keep their memory there; add a new profile instead`, { reason: "profile_in_use", profile: p.id });
 		}
 	}
 }

@@ -1,5 +1,6 @@
 import { chatModelOptions } from "./chat-model-options";
 import { isAcpChat } from "./agent-family";
+import { modelArgument } from "./model-name";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
 import { btw } from "./btw.svelte";
@@ -203,8 +204,8 @@ const DEFINITIONS: SlashCommand[] = [
 			const usable = commandModels();
 			const cur = app.effectiveModelOf(focusedId());
 			return usable.map((m) => ({
-				value: usable.some((o) => o !== m && o.id === m.id) ? `${m.provider}/${m.id}` : m.id,
-				desc: m.name,
+				value: modelArgument(m, usable),
+				desc: m.account ?? m.name,
 				current: !!cur && cur.provider === m.provider && cur.id === m.id,
 			}));
 		},
@@ -215,6 +216,7 @@ const DEFINITIONS: SlashCommand[] = [
 			if (!q) return void app.modelPickerTick++;
 			const usable = commandModels();
 			const hit =
+				usable.find((m) => modelArgument(m, usable).toLowerCase() === q) ??
 				usable.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
 				usable.filter((m) => m.id.toLowerCase() === q || m.name.toLowerCase() === q)[0];
 			if (!hit) return void app.toast(t("모델을 찾을 수 없습니다: {name}", { name: a.trim() }), "error", id);

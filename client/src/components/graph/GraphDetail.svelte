@@ -9,7 +9,8 @@
 	import { BRAND_LABEL } from "../../lib/brand";
 	import { connectionState } from "../../lib/sidebar-model";
 	import type { Card, DelegateRun, Graph } from "../../lib/graph";
-	import { modelDisplayName, modelIcon, providerDisplayName, splitModelRef } from "../../lib/model-name";
+	import { bareModelId, modelDisplayName, modelIcon, modelRefHintOf, providerDisplayName, splitModelRef } from "../../lib/model-name";
+	import { isAcpProvider } from "../../lib/agent-family";
 	import { callState, roleStats, settingsTarget, splitLive, under, type CallState } from "../../lib/graph-detail";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { activityOf } from "../../lib/activity";
@@ -184,6 +185,9 @@
 	const title = $derived(card?.name ?? "");
 	/** A model's provider by the connection's name, a model or a call's model by the name the owner gave it. */
 	const providerName = (id: string | undefined) => providerDisplayName(link?.providers ?? [], id);
+	/** A model card of an agent CLI, and the CLI's own value of it ("model-x"; "CLI 기본 모델" for the account's default). */
+	const cliCard = $derived(card?.kind === "model" && isAcpProvider(card.provider));
+	const cliValue = $derived(cliCard && card ? bareModelId(card.provider, card.label) : "");
 	const refName = (ref: string) => { const r = splitModelRef(ref); return modelDisplayName(link?.models ?? [], r.provider, r.id); };
 	const iconOf = (provider: string | undefined, id: string) => {
 		const hit = modelIcon(link?.models ?? [], provider, id);
@@ -198,7 +202,7 @@
 		if (!card) return "";
 		if (card.kind === "server") return card.host ?? "";
 		if (card.kind === "provider") return cardServers.map(serverDisplayName).join(", ");
-		if (card.kind === "model") return [providerName(card.provider), cardServers.map(serverDisplayName).join(", ")].join(" · ");
+		if (card.kind === "model") return [providerName(card.provider), card.account, cardServers.map(serverDisplayName).join(", ")].filter(Boolean).join(" · ");
 		return [t("서브에이전트"), card.model?.name, serverName].filter(Boolean).join(" · ");
 	});
 	const serverChatCount = (c: Card) => (card?.kind === "server" ? under(graph, c.id, "session").filter((s) => s.server === card.server).length : c.count);
@@ -248,7 +252,7 @@
 		<button class="row" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={app.prefs.graphClick === "open" && !caller?.closed ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={r.sessionId} {server} state={act} size={20} /></span>
 			<span class="nm {act}" class:who={!!chatOf(server, r.sessionId)?.name}>{chatName(server, r.sessionId)}</span>
-			<span class="sub model" title={r.model}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={mn === ref.id}>{mn}</span></span>
+			<span class="sub model" title={modelRefHintOf(r.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={mn === ref.id}>{mn}</span></span>
 			<span class="end">
 				<span class="st {st}">{CALL_TEXT[st]()}</span>
 				{#if r.doneAt !== null && !r.running}<i>·</i><span class="mono">{duration(Math.max(0, r.doneAt - r.at))}</span>{/if}
@@ -269,7 +273,7 @@
 			{#if c.kind === "subagent" && c.model}
 				{@const ref = splitModelRef(c.model.model)}
 				<!-- a role card is one role on one model: the row says which -->
-				<span class="sub model" title={c.model.model}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={c.model.name === ref.id}>{c.model.name}</span></span>
+				<span class="sub model" title={modelRefHintOf(c.model.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={c.model.name === ref.id}>{c.model.name}</span></span>
 			{/if}
 			<span class="end">{end}</span>
 			<span class="chev"><Icon name="chevron-right" /></span>
@@ -301,8 +305,8 @@
 						<dd>{t("호출 {n}회", { n: serverRoleCalls })}{#if serverRoleRunning}<span class="run">{" · "}{t("실행 중 {n}", { n: serverRoleRunning })}</span>{/if}</dd>
 					{/if}
 				{:else if card.kind === "provider"}
-					<dt>ID</dt>
-					<dd><span class="mono">{card.label}</span></dd>
+					{#if !isAcpProvider(card.label)}<dt>ID</dt>
+					<dd><span class="mono">{card.label}</span></dd>{/if}
 					<dt>{t("종류")}</dt>
 					<dd>{custom ? t("직접 추가한 연결") : t("내장")}</dd>
 					{#if custom}
@@ -320,9 +324,16 @@
 					<dt>{t("대화")}</dt>
 					<dd>{t("대화 {n}개", { n: card.count })}</dd>
 				{:else if card.kind === "model"}
-					{#if card.name !== card.label}<dt>{t("모델 ID")}</dt><dd><span class="mono">{card.label}</span></dd>{/if}
-					<dt>{t("프로바이더")}</dt>
-					<dd>{providerName(card.provider)}{#if providerName(card.provider) !== card.provider}<span class="faint mono">{" · "}{card.provider}</span>{/if}{#if card.brand}<span class="faint">{" · "}{BRAND_LABEL[card.brand]}</span>{/if}</dd>
+					{#if cliCard}
+						<!-- an agent CLI model: the CLI's own value and the account by its name; the internal account id never shows -->
+						{#if card.name !== cliValue}<dt>{t("모델 ID")}</dt><dd><span class="mono">{cliValue}</span></dd>{/if}
+						<dt>{t("프로바이더")}</dt>
+						<dd>{providerName(card.provider)}{#if card.account}{" · "}{card.account}{/if}{#if card.brand}<span class="faint">{" · "}{BRAND_LABEL[card.brand]}</span>{/if}</dd>
+					{:else}
+						{#if card.name !== card.label}<dt>{t("모델 ID")}</dt><dd><span class="mono">{card.label}</span></dd>{/if}
+						<dt>{t("프로바이더")}</dt>
+						<dd>{providerName(card.provider)}{#if providerName(card.provider) !== card.provider}<span class="faint mono">{" · "}{card.provider}</span>{/if}{#if card.brand}<span class="faint">{" · "}{BRAND_LABEL[card.brand]}</span>{/if}</dd>
+					{/if}
 					{#if modelInfo}
 						<dt>{t("컨텍스트 창")}</dt>
 						<dd><span class="mono">{compact(modelInfo.contextWindow)}</span></dd>
@@ -362,7 +373,7 @@
 						{@const ref = splitModelRef(m.model)}
 						<dt>{t("실행한 모델")}</dt>
 						<dd>
-							<span class="model" title={m.name !== ref.id ? m.model : undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={m.name === ref.id}>{m.name}</span></span>
+							<span class="model" title={m.name !== ref.id ? modelRefHintOf(m.model) || undefined : undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={m.name === ref.id}>{m.name}</span></span>
 							{#if card.asked}<span class="faint">{t("에이전트가 모델을 직접 골랐습니다 ({n}회)", { n: card.asked })}</span>{/if}
 						</dd>
 					{/if}

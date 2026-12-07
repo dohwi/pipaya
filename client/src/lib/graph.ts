@@ -12,6 +12,7 @@
  */
 import type { Activity } from "./activity";
 import { brandOf, type Brand } from "./brand";
+import { bareModelId, providerDisplayName } from "./model-name";
 import type { Session } from "./types";
 
 /** One `delegate` call, as `GET /delegates` lists it. */
@@ -52,6 +53,8 @@ export interface GraphServer {
 	/** What the app calls a model (its display name from the connection settings) and a connection; the id when left out. */
 	modelName?: (provider: string, id: string) => string;
 	providerName?: (id: string) => string;
+	/** The agent CLI account a model runs on, by its name ("me@x.com"); none for an API model. */
+	accountName?: (provider: string, id: string) => string | undefined;
 	/** Endpoint details for a provider id on this server, so matching endpoints merge across servers. */
 	endpoint?: (id: string) => GraphEndpoint | undefined;
 	/** Optional peer groups on this server (`name` and member session ids), shown on cards and focus highlights. */
@@ -137,6 +140,8 @@ export interface Card {
 	host?: string;
 	online?: boolean;
 	provider?: string;
+	/** A model card of an agent CLI: the account it runs on, by its name (its id is never shown). */
+	account?: string;
 	brand?: Brand | null;
 	ep?: CardEndpoint;
 	session?: Session;
@@ -261,7 +266,7 @@ export function isVisibleDelegateRun(
 /** Collects one subagent card per `(server, role, model)` across `openById` sessions (without layout coordinates). */
 function collectServerRoles(v: GraphServer, openById: Map<string, Session>): Map<string, Card> {
 	const out = new Map<string, Card>();
-	const nameOf = (provider: string, id: string) => v.modelName?.(provider, id) || id;
+	const nameOf = (provider: string, id: string) => v.modelName?.(provider, id) || bareModelId(provider, id);
 	for (const r of v.runs ?? []) {
 		if (!openById.has(r.sessionId)) continue;
 		const rid = roleCardId(v.id, r.role, r.model);
@@ -343,7 +348,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 	const activeServers: GraphServer[] = [];
 	for (const v of servers) {
 		const vid = `v:${v.id}`;
-		const nameOf = (provider: string, id: string) => v.modelName?.(provider, id) || id;
+		const nameOf = (provider: string, id: string) => v.modelName?.(provider, id) || bareModelId(provider, id);
 		const allOpen = v.sessions.filter((s) => !s.closed);
 		let open = allOpen;
 		if (opts.activeOnly) {
@@ -387,7 +392,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 			sessionEpKey.set(s.id, ek);
 			const pid = providerCardId(ek);
 			const mid = modelCardId(ek, s.model);
-			const pName = ep?.name?.trim() || v.providerName?.(s.provider) || s.provider;
+			const pName = ep?.name?.trim() || v.providerName?.(s.provider) || providerDisplayName([], s.provider);
 
 			const existingP = cards.get(pid);
 			if (!existingP) {
@@ -436,6 +441,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 					w: CARD_W.model,
 					h: CARD_H,
 					provider: s.provider,
+					account: v.accountName?.(s.provider, s.model),
 					brand: brandOf(s.provider, s.model),
 				});
 				link(pid, mid);
@@ -445,6 +451,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 					existingM.server = v.id;
 					existingM.provider = s.provider;
 					existingM.name = nameOf(s.provider, s.model);
+					existingM.account = v.accountName?.(s.provider, s.model);
 					existingM.brand = brandOf(s.provider, s.model);
 				}
 			}

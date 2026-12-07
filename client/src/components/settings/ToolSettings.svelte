@@ -7,6 +7,7 @@
 	import { toolLabel } from "../../lib/settings-search";
 	import { Api, errorText } from "../../lib/api";
 	import { fetchNamedModels } from "../../lib/session-launch";
+	import { modelRefHintOf, modelRefName } from "../../lib/model-name";
 	import { app } from "../../lib/store.svelte";
 	import type { DelegateMode, DelegatePolicy, DelegateRoles, ModelInfo, ProviderInfo, SubagentInfo, ToolsInfo } from "../../lib/types";
 	import SubagentsPanel from "../agent/SubagentsPanel.svelte";
@@ -180,7 +181,8 @@
 		const known = new Set(present.map((r) => r.key));
 		const missing: AllowlistRow[] = d.models
 			.filter((key) => !known.has(key))
-			.map((key) => ({ key, label: key, switchLabel: key, hint: t("연결에서 사라진 모델"), on: true, missing: true }));
+			// an agent CLI model's key holds the account's internal id: it is named by what is left of it
+			.map((key) => { const label = modelRefHintOf(key) || modelRefName([], key); return { key, label, switchLabel: label, hint: t("연결에서 사라진 모델"), on: true, missing: true }; });
 		return sortActiveFirst([...present, ...missing], (r) => (!r.on ? 2 : r.missing ? 1 : 0));
 	});
 </script>

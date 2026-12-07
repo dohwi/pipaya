@@ -30,7 +30,7 @@
 		const dir = workDir(s);
 		const branch = link?.repos[dir]?.branch ?? null;
 		const dirShort = dir.split(/[\\/]/).slice(-2).join("/");
-		const model = link ? modelDisplayName(link.models, s.provider, s.model) : s.model;
+		const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
 		const isRemote = serverId !== app.serverId;
 		const srv = isRemote ? app.servers.find((x) => x.id === serverId) : undefined;
 		const serverName = srv ? app.serverLabel(srv) : isRemote ? serverId : "";

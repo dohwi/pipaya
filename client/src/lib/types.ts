@@ -615,6 +615,8 @@ export interface ModelInfo {
 	configured: boolean;
 	/** Client-side: the agent CLI account a model runs on, as the picker groups it ("<CLI> - me@x.com"). */
 	account?: string;
+	/** Client-side: that account's own name alone ("me@x.com", "me@x.com (2)"), for places that show the CLI apart. */
+	accountName?: string;
 	cliDefaultModel?: { id: string; name: string };
 	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
 	agentFamily?: string;

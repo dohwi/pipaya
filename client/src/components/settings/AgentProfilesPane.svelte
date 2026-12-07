@@ -103,7 +103,17 @@
 		if (profiles) untrack(() => controller?.sync(profiles));
 	});
 
-	const labelOf = (id: string) => all?.find((x) => x.id === id)?.label ?? id;
+	/** An account by its name (its email once signed in), never its internal id. */
+	const labelOf = (id: string) => all?.find((x) => x.id === id)?.label?.trim() || agentName;
+	/**
+	 * The account this one repeats: one signed in as the same account that was added before it. The email is the account,
+	 * so the later one is the extra (pickers call it "me@x.com (2)" until it is removed); the first one keeps quiet.
+	 */
+	const repeatOf = (p: AcpProfile): string | undefined => {
+		const order = all?.map((x) => x.id) ?? [];
+		const at = order.indexOf(p.id);
+		return p.sameAccountAs.find((id) => order.indexOf(id) >= 0 && order.indexOf(id) < at);
+	};
 	/** The line under the name: the account (its email only when the name is not already it) and its organization. */
 	function accountLine(p: AcpProfile): string {
 		const parts = p.account
@@ -320,6 +330,7 @@
 				{#each shown as p, i (p.id)}
 					{@const request = loginViews[p.id]}
 					{@const l = request?.state}
+					{@const repeat = repeatOf(p)}
 					<li class="acct" class:off={!p.enabled} data-profile={p.id}>
 						<div class="phead">
 							<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />
@@ -351,8 +362,11 @@
 						{#if p.enabled && p.setup.loggedIn !== false}
 							<div class="card-limits"><AccountLimits card name={t("잔량")} reading={usage.readings.get(`${p.provider}\0${p.id}`)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} /></div>
 						{/if}
-						{#if p.sameAccountAs.length}
-							<Notice tone="warn" size="sm">{t("같은 계정으로 보이는 항목: {names}. 같은 계정이면 사용량 한도를 공유합니다.", { names: p.sameAccountAs.map(labelOf).join(", ") })}</Notice>
+						{#if repeat}
+							<Notice tone="warn" size="sm">
+								{t("같은 계정이 이미 추가되어 있습니다: {name}. 사용량 한도를 함께 쓰니 이 항목은 지워도 됩니다.", { name: labelOf(repeat) })}
+								{#snippet action()}<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={() => remove(p)}>{t("이 항목 삭제")}</ConfirmButton>{/snippet}
+							</Notice>
 						{/if}
 						{#if p.setup.installing}
 							<p class="note status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>

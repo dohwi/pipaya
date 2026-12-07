@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accountDisplayAlias, agyAccount, claudeAccount, claudePlan, codexAccount, jwtClaims, readAccount, sameAccount } from "../src/acp/account.ts";
-import { agentEnv, AGENT_SPECS, AcpProfiles, defaultLabel, followsAccount } from "../src/acp/profiles.ts";
+import { acpModel, agentEnv, AGENT_SPECS, AcpProfiles, defaultLabel, followsAccount, publicLabel } from "../src/acp/profiles.ts";
 
 const root = mkdtempSync(join(tmpdir(), "pipaya-acp-account-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -185,6 +185,16 @@ describe("helpers", () => {
 		expect(readAccount("claude", dir)?.email).toBe("first@example.com");
 		writeFileSync(join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "second-longer@example.com" } }));
 		expect(readAccount("claude", dir)?.email).toBe("second-longer@example.com");
+	});
+	test("the public name is never the internal id: an account-derived name becomes '<CLI> <n>'", () => {
+		expect(publicLabel({ id: "agy-1", label: "me@x.test", agent: "agy", autoLabel: true })).toBe("Antigravity 1");
+		expect(publicLabel({ id: "claude12", label: "Claude 12", agent: "claude", autoLabel: true })).toBe("Claude 12");
+		expect(publicLabel({ id: "work", label: "me@x.test", agent: "codex" })).toBe("Codex");
+		expect(publicLabel({ id: "work", label: "Work", agent: "codex", autoLabel: false })).toBe("Work");
+		// the catalog name: the public one by default, the owner's (email) only when given
+		const p = { id: "agy-1", label: "me@x.test", agent: "agy" as const, autoLabel: true };
+		expect([acpModel(p).name, acpModel(p, { value: "neon", name: "Neon" }).name]).toEqual(["Antigravity 1", "Antigravity 1 · Neon"]);
+		expect(acpModel(p, { value: "neon", name: "Neon" }, p.label)).toMatchObject({ id: "agy-1/neon", name: "me@x.test · Neon" });
 	});
 	test("default names, and which names follow the account", () => {
 		expect(defaultLabel("claude", 1)).toBe("Claude 1");

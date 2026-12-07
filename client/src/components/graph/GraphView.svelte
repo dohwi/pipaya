@@ -27,7 +27,8 @@
 	import NavbarItems from "../extensions/NavbarItems.svelte";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import { released } from "../../lib/pointer";
-	import { splitModelRef } from "../../lib/model-name";
+	import { isAcpProvider } from "../../lib/agent-family";
+	import { bareModelId, modelRefHint, modelRefHintOf, providerDisplayName, splitModelRef } from "../../lib/model-name";
 	import { panesOf } from "../../lib/layout";
 	import { resolveSessionOpen } from "../../lib/ux-prefs";
 
@@ -54,8 +55,9 @@
 				queued: (id: string) => d?.queued[id]?.length ?? 0,
 				runs: graphRuns.runs[s.id] ?? null,
 				// the names the owner gave models and connections (the ids when none)
-				modelName: (provider: string, id: string) => link?.modelByKey.get(`${provider}\u0000${id}`)?.name?.trim() || id,
-				providerName: (id: string) => link?.providerById.get(id)?.name?.trim() || id,
+				modelName: (provider: string, id: string) => link?.modelByKey.get(`${provider}\u0000${id}`)?.name?.trim() || bareModelId(provider, id),
+				providerName: (id: string) => providerDisplayName(link?.providers ?? [], id),
+				accountName: (provider: string, id: string) => link?.modelByKey.get(`${provider}\u0000${id}`)?.accountName,
 				endpoint: (id: string) => {
 					const custom = link?.customProviderById.get(id);
 					if (custom) return { id: custom.id, name: custom.name, baseUrl: custom.baseUrl, api: custom.api, builtin: false };
@@ -932,8 +934,8 @@
 	/** Cards at rest step back with the lines into them (`quietCards`), unless the pointer is on them or what they belong to. */
 	const quiet = $derived(quietCards(graph, now));
 	const faded = (id: string) => quiet.has(id) && !focus?.has(id) && selected !== id;
-	/** What a model card says it comes from: its maker, else its connection's name. */
-	const modelSource = (c: Card) => (c.brand ? BRAND_LABEL[c.brand] : (c.provider ? app.links[c.server]?.providerById.get(c.provider)?.name?.trim() || c.provider : "")); // not `graph`: widths are measured while it is built
+	/** What a model card says it comes from: its account for an agent CLI ("me@x.com"; the CLI is the card above), else its maker, else its connection's name. */
+	const modelSource = (c: Card) => c.account ?? (c.brand ? BRAND_LABEL[c.brand] : (c.provider ? providerDisplayName(app.links[c.server]?.providers ?? [], c.provider) : "")); // not `graph`: widths are measured while it is built
 	const linkOf = (c: Card) => {
 		if (app.links[c.server]?.conn) return app.links[c.server];
 		const id = c.servers?.find((s) => app.links[s]?.conn);
@@ -1137,12 +1139,13 @@
 						<span class="meta"><span class="give fl mid" title={c.host}>{@render flow(c.host ?? "", true)}</span><i>·</i>{#if c.online}<span>{t("대화 {n}개", { n: c.count })}</span>{:else}<em class="bad">{t("연결 안 됨")}</em>{/if}</span>
 					{:else if c.kind === "provider"}
 						<span class="lead"><Icon name="plug" /></span>
-						<span class="nm fl" title={c.name !== c.label ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
+						<span class="nm fl" title={c.name !== c.label && !isAcpProvider(c.label) ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
 						<span class="meta">{#if c.servers && c.servers.length > 1}<span>{t("서버 {n}개", { n: c.servers.length })}</span><i>·</i>{/if}<span>{t("모델 {n}개", { n: c.children.length })}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
 					{:else if c.kind === "model"}
 						<span class="lead"><ModelLogo conn={linkOf(c)?.conn} icon={iconOf(c.server, c.provider, c.label, c.servers)} provider={c.provider} model={c.label} size={24} colored /></span>
+						{@const hint = modelRefHint(c.provider, c.label)}
 						{#if c.name === c.label}<span class="nm mono fl mid" title={c.name}>{@render flow(c.name, true)}</span>
-						{:else}<span class="nm fl" title={`${c.name} · ${c.provider}/${c.label}`}>{@render flow(c.name)}</span>{/if}
+						{:else}<span class="nm fl" title={hint ? `${c.name} · ${hint}` : c.account ? `${c.name} · ${c.account}` : c.name}>{@render flow(c.name)}</span>{/if}
 						<span class="meta"><span class="give fl">{@render flow(modelSource(c))}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
 					{:else if c.kind === "subagent"}
 						{@const m = c.model}
@@ -1151,7 +1154,7 @@
 						<span class="nm fl mid" title={c.label}>{@render flow(c.label, true)}</span>
 						<span class="meta">
 							{#if m}
-								<span class="model" title={m.name !== ref?.id ? m.model : undefined}>
+								<span class="model" title={m.name !== ref?.id ? modelRefHintOf(m.model) || undefined : undefined}>
 									<ModelLogo conn={app.links[c.server]?.conn} icon={iconOf(c.server, ref?.provider, ref?.id ?? "")} provider={ref?.provider} model={ref?.id} size={14} colored />
 									<span class="mn fl" class:mono={m.name === ref?.id} class:mid={m.name === ref?.id}>{@render flow(m.name, m.name === ref?.id)}</span>
 								</span><i>·</i>
