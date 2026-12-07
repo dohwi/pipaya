@@ -31,6 +31,15 @@ When `add`, `update`, `enable`, or `reload` succeeds, the server connects immedi
 - **Non-deferred mode (≤ 15 total MCP tools)**: attached skills are listed in `<mcp_guides>` in the system prompt so the agent reads them before first use.
 - **Tip**: mark dedicated MCP guide skills with `disable-model-invocation: true` (manual-only) so they don't clutter `<available_skills>` in unrelated chats, while still auto-delivering whenever their attached MCP server is used.
 
+### Server-sent instructions (`InitializeResult.instructions`)
+
+- When an MCP server sends `instructions` in its initialize response, pipaya shows them to the model as **untrusted usage hints** scoped to that server's tools: escaped, wrapped in `<mcp_server_instructions server=".." trust="untrusted">`, capped (4k chars per server, 8k total in the system prompt). They never override the user, system/developer instructions, AGENTS.md, policies or tool permissions. Attached guide skills (above) are separate and unchanged.
+- Kept in memory for the current connection only (cleared on reconnect/error, never written to the DB, tool cache or logs).
+- **Deferred mode**: shown in the `mcp_search` result the first time a session loads that server's tools; later loads show a one-line pointer; `mcp_search(loadServer: "<name>")` re-shows them.
+- **Non-deferred mode**: inlined in the system prompt for servers that have at least one tool offered (respects `allowTools`/`denyTools` and switched-off tools).
+- **Before first use**: if a tool is called before its server's instructions were seen in the current context (lazy stdio start, changed after reconnect, after compaction, cut by the size cap), that call is **not executed**; the result shows the instructions and the model calls again.
+- **No dedicated off switch**: to stop a server's instructions, disable the server or hide all of its tools (`allowTools: []`). Fix bad instructions on the server side.
+
 ### Secrets hygiene
 
 - `GET /mcp` and the `mcp` tool never return `env` or `headers` values (`••••••••` masked on read, and matched values are redacted from connection errors).
