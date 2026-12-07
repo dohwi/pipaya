@@ -37,3 +37,24 @@ describe("plan label", () => {
 		expect(planLabel("___")).toBeNull();
 	});
 });
+
+import { capsFor, withModelOptions } from "../src/lib/acp-profiles";
+
+describe("per-model settings of a CLI account", () => {
+	const caps = { levels: ["low", "high"] as const, fast: true, known: true };
+	test("a choice the model cannot take is dropped, an empty entry leaves, the account's own entry has no alias", () => {
+		const all = { big: { name: "Old" }, other: { defaultThinkingLevel: "low" as const } };
+		expect(withModelOptions(all, "big", { name: "  Opus ", defaultThinkingLevel: "high", defaultServiceTier: "priority" }, { ...caps, levels: [...caps.levels] }))
+			.toEqual({ other: { defaultThinkingLevel: "low" }, big: { name: "Opus", defaultThinkingLevel: "high", defaultServiceTier: "priority" } });
+		expect(withModelOptions(all, "big", { defaultThinkingLevel: "max", defaultServiceTier: "priority" }, { levels: [], fast: false, known: true })).toEqual({ other: { defaultThinkingLevel: "low" } });
+		expect(withModelOptions(all, "big", { name: "   " }, { ...caps, levels: [...caps.levels] })).toEqual({ other: { defaultThinkingLevel: "low" } });
+		expect(withModelOptions(undefined, "default", { name: "x", defaultThinkingLevel: "low" }, { ...caps, levels: [...caps.levels] })).toEqual({ default: { defaultThinkingLevel: "low" } });
+		// a model not read yet keeps what was asked: the server checks it again once it knows
+		expect(withModelOptions({}, "new", { defaultThinkingLevel: "max", defaultServiceTier: "priority" }, { levels: [], fast: false, known: false })).toEqual({ new: { defaultThinkingLevel: "max", defaultServiceTier: "priority" } });
+	});
+	test("an older server without per-model offers falls back to the account's efforts and no fast mode", () => {
+		const p = { models: { list: [], efforts: ["low", "high", "none", "default"], fetchedAt: 1, loading: false } };
+		expect(capsFor(p, undefined)).toEqual({ levels: ["off", "low", "high"], fast: false, known: false });
+		expect(capsFor(p, { levels: [], fast: true, known: true })).toEqual({ levels: [], fast: true, known: true });
+	});
+});

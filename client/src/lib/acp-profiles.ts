@@ -1,4 +1,4 @@
-import type { AcpProfile, AcpProfileInput } from "./types";
+import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput } from "./types";
 
 /** What a save sends back for a listed profile: everything the person set, nothing the server worked out. */
 export const profileInput = (p: AcpProfile): AcpProfileInput => ({
@@ -9,7 +9,30 @@ export const profileInput = (p: AcpProfile): AcpProfileInput => ({
 	enabled: p.enabled,
 	autoLabel: p.autoLabel,
 	...(p.hiddenModels.length ? { hiddenModels: p.hiddenModels } : {}),
+	...(p.modelOptions && Object.keys(p.modelOptions).length ? { modelOptions: p.modelOptions } : {}),
 });
+
+/**
+ * The settings after one model's are changed: an empty alias or an unset choice leaves the entry, and a choice the
+ * model cannot take (a strength it lacks, fast mode it has not) is dropped, so a save never carries what the server
+ * refuses. `value` is the CLI's model value, `default` for the account's own entry (it takes no alias).
+ */
+export function withModelOptions(all: Readonly<Record<string, AcpModelOptions>> | undefined, value: string, next: AcpModelOptions, caps: AcpModelCaps): Record<string, AcpModelOptions> {
+	const rest = { ...all };
+	delete rest[value];
+	const name = value === "default" ? undefined : next.name?.trim() || undefined;
+	const level = next.defaultThinkingLevel && (!caps.known || caps.levels.includes(next.defaultThinkingLevel)) ? next.defaultThinkingLevel : undefined;
+	const tier = next.defaultServiceTier && (!caps.known || caps.fast) ? next.defaultServiceTier : undefined;
+	const entry: AcpModelOptions = { ...(name ? { name } : {}), ...(level ? { defaultThinkingLevel: level } : {}), ...(tier ? { defaultServiceTier: tier } : {}) };
+	return Object.keys(entry).length ? { ...rest, [value]: entry } : rest;
+}
+
+/** A model's own offer; an older server sends none per model, so the account-wide strengths stand in (no fast mode). */
+export function capsFor(p: Pick<AcpProfile, "models">, m: Partial<AcpModelCaps> | undefined): AcpModelCaps {
+	if (m?.levels) return { levels: m.levels, fast: !!m.fast, known: !!m.known };
+	const levels = (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).filter((l) => p.models.efforts.includes(l) || (l === "off" && (p.models.efforts.includes("none") || p.models.efforts.includes("minimal"))));
+	return { levels: [...levels], fast: false, known: false };
+}
 
 /**
  * A new account of a CLI: the next free id `<agent>-<n>` (ids are unique across every CLI) and the default name

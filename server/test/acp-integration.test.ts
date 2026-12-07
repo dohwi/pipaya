@@ -901,10 +901,67 @@ describe("each account's models", () => {
 		const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider === "acp-claude");
 		// the CLI's "default" entry is the account's own model (no suffix), not a second copy
 		expect(models.map((m: any) => [m.id, m.name])).toEqual([["claude1", "Claude 1"], ["claude1/big", "Claude 1 · Big 1"], ["claude1/small", "Claude 1 · Small 1"]]);
-		expect(models[1]).toMatchObject({ reasoning: true, thinkingLevels: ["low", "high", "max"], icon: "claude" });
+		expect(models[1]).toMatchObject({ reasoning: true, thinkingLevels: ["low", "high", "max"], icon: "claude", serviceTiers: ["priority"] });
+		// the probe selected every model once: "small" has no effort option and no fast switch, like the real adapters' lighter models
+		expect(models[2].reasoning).toBe(false);
+		expect(models[2].thinkingLevels).toEqual([]);
+		expect(models[2].serviceTiers).toBeUndefined();
+		expect(claude.models.list.map((m: any) => [m.value, m.levels, m.fast, m.known])).toEqual([["big", ["low", "high", "max"], true, true], ["small", [], false, true]]);
 		// a switched-off or unknown profile is not asked
 		expect((await api("POST", "/acp/profiles/off1/models")).status).toBe(400);
 		expect((await api("POST", "/acp/profiles/nope/models")).status).toBe(404);
+	});
+
+	test("per-model alias, starting strength and fast mode, with what the CLI lacks refused", async () => {
+		expect((await api("POST", "/acp/profiles/claude1/models")).status).toBe(200);
+		for (let i = 0; i < 200; i++) {
+			const c = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "claude1");
+			if (c.models.fetchedAt && !c.models.loading && c.models.list.every((m: any) => m.known)) break;
+			await Bun.sleep(20);
+		}
+		const put = (modelOptions: unknown) => api("PUT", "/acp/profiles", { profiles: PROFILES.map((p) => (p.id === "claude1" ? { ...p, modelOptions } : p)) });
+		try {
+			// what the CLI does not offer on a model cannot be saved: a strength on "small", a missing one, fast on "small"
+			expect((await put({ small: { defaultThinkingLevel: "high" } })).status).toBe(400);
+			expect((await put({ big: { defaultThinkingLevel: "medium" } })).status).toBe(400);
+			expect((await put({ small: { defaultServiceTier: "priority" } })).status).toBe(400);
+			expect((await put({ big: { defaultServiceTier: "flex" } })).status).toBe(400);
+			expect((await put({ big: { name: "x".repeat(81) } })).status).toBe(400);
+			expect((await put({ ["m".repeat(201)]: { name: "long" } })).status).toBe(400);
+			// an alias is trimmed, an empty one is dropped, the account's own entry takes none
+			const ok = await put({ big: { name: "  Opus  ", defaultThinkingLevel: "high", defaultServiceTier: "priority" }, small: { name: "  " }, default: { name: "ignored" } });
+			expect(ok.status).toBe(200);
+			expect(ok.json.profiles.find((p: any) => p.id === "claude1").modelOptions).toEqual({ big: { name: "Opus", defaultThinkingLevel: "high", defaultServiceTier: "priority" } });
+			const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider === "acp-claude" && m.id.startsWith("claude1"));
+			expect(models.map((m: any) => m.name)).toEqual(["Claude 1", "Claude 1 · Opus", "Claude 1 · Small 1"]);
+			expect(models[1]).toMatchObject({ defaultThinkingLevel: "high", defaultServiceTier: "priority", serviceTiers: ["priority"] });
+			// a new chat starts where the model says, and the CLI is switched to it before the first turn
+			const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1/big" });
+			expect(created.status).toBe(201);
+			expect(created.json).toMatchObject({ thinkingLevel: "high", serviceTier: "priority" });
+			const id = created.json.id as string;
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "which speed" })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text).toBe("big/fast");
+			// standard turns it off again; "small" takes no speed at all
+			expect((await api("PATCH", `/sessions/${id}`, { serviceTier: "default" })).status).toBe(200);
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "which speed" })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text).toBe("big/standard");
+			expect((await api("PATCH", `/sessions/${id}`, { model: "claude1/small", serviceTier: "priority" })).status).toBe(400);
+			const small = await api("PATCH", `/sessions/${id}`, { model: "claude1/small" });
+			expect(small.status).toBe(200);
+			expect(small.json.serviceTier ?? null).toBeNull();
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text).toBe("small/default");
+			// a session made on "small" never sends a strength the CLI lacks there
+			const plain = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1/small", thinkingLevel: "max" });
+			expect(plain.status).toBe(201);
+			expect((await api("POST", `/sessions/${plain.json.id}/messages`, { text: "which model" })).status).toBe(202);
+			await untilIdle(plain.json.id);
+			expect((await transcript(plain.json.id)).at(-1).content[0].text).toBe("small/default");
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
 	});
 
 	test("endpoint defaults are scoped to one CLI and base profile, including variants", async () => {

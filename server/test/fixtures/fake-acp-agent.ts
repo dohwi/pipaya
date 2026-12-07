@@ -48,7 +48,7 @@ if (process.argv.includes("--cli")) {
 const send = (msg: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 let sessionId = "fake-1", hanging: number | undefined;
 // what a real CLI offers when a session opens (category model / thought_level), and what was asked for since
-const config = { model: "default", effort: "default", mode: "normal", collaboration_mode: "default" };
+const config: Record<string, string | boolean> = { model: "default", effort: "default", mode: "normal", collaboration_mode: "default", fast: false };
 const modeList = [{ id: "normal", name: "Normal" }, { id: "review", name: "Review", description: "Review only" },
 	...(process.env.FAKE_ACP_COLLAB ? [{ id: "agent-full-access", name: "Full access" }] : [])];
 const modes = () => ({ availableModes: modeList, currentModeId: config.mode });
@@ -62,9 +62,12 @@ const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 	{ id: "model", name: "Model", category: "model", type: "select", currentValue: config.model, options: [
 		{ value: "default", name: "Default (recommended)" }, { value: "big", name: "Big 1", description: "the large one" }, { value: "small", name: "Small 1" },
 	] },
-	{ id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: config.effort, options: [
+	// like the official adapters, efforts and fast mode belong to the selected model: "small" has no effort option
+	// (FAKE_ACP_SMALL_EFFORT keeps one for older tests), only "big" has the fast switch
+	...(config.model === "small" && !process.env.FAKE_ACP_SMALL_EFFORT ? [] : [{ id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: config.effort, options: [
 		{ value: "default", name: "Default" }, { value: "low", name: "Low" }, { value: "high", name: "High" }, ...(reducedEfforts ? [] : [{ value: "max", name: "Max" }]),
-	] },
+	] }]),
+	...(config.model === "big" ? [{ id: "fast", name: "Fast mode", category: "speed", type: "boolean", currentValue: config.fast }] : []),
 ];
 let openedBy: "new" | "load" | undefined;
 let pipaya: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
@@ -103,9 +106,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 			send({ id, result: {} }); break;
 		case "session/close": send({ id, result: {} }); break;
 		case "session/set_config_option": {
-			const opt = configOptions().find((o) => o.id === params.configId);
-			if (!opt || !opt.options.some((o) => "value" in o ? o.value === params.value : o.options.some(x => x.value === params.value))) { send({ id, error: { code: -32602, message: "Invalid params" } }); break; }
-			config[params.configId as keyof typeof config] = params.value;
+			const opt = configOptions().find((o) => o.id === params.configId) as { type: string; options?: any[] } | undefined;
+			const ok = opt && (opt.type === "boolean" ? typeof params.value === "boolean" : opt.options!.some((o) => "value" in o ? o.value === params.value : o.options.some((x: any) => x.value === params.value)));
+			if (!ok) { send({ id, error: { code: -32602, message: "Invalid params" } }); break; }
+			config[params.configId] = params.value;
+			// a model without the chosen effort falls back to its default, as the adapters do
+			if (params.configId === "model") { if (params.value === "small") config.effort = "default"; if (params.value !== "big") config.fast = false; }
 			if (process.env.FAKE_ACP_LIFECYCLE) (await import("node:fs")).appendFileSync(process.env.FAKE_ACP_LIFECYCLE, `set ${params.configId}=${params.value} ${process.pid}\n`);
 			send({ id, result: { configOptions: configOptions() } }); break;
 		}
@@ -168,7 +174,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					continue;
 				}
 				case "show MCP names": text(serverNames.join(",")); break;
-				case "which mode": text(config.mode); break;
+				case "which mode": text(String(config.mode)); break;
 				case "publish CLI state": {
 					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }, ...["local", "prompt:local", "skill:review"].map(name => ({ name, description: "Local collision" }))] });
 					update("current_mode_update", { currentModeId: "review" });
@@ -232,6 +238,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "hang": hanging = id; text("waiting"); continue;
 				case "pid": text(String(process.pid)); break;
 				case "which model": text(`${config.model}/${config.effort}`); break;
+				case "which speed": text(`${config.model}/${config.fast ? "fast" : "standard"}`); break;
 				case "usage": update("usage_update", { used: 31, size: 100 }); break;
 				case "too large": process.stdout.write("x".repeat(8 * 1024 * 1024 + 1)); continue;
 				default: text(input ?? "");

@@ -7,7 +7,7 @@ import { badRequest } from "../errors.ts";
 import { Nullable } from "../schemas.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
-import { AcpCatalogs, levelsOf, type AcpCatalog } from "./catalog.ts";
+import { AcpCatalogs, capsOf, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
 import { AcpTools, cleanEnv } from "./tools.ts";
 
@@ -37,6 +37,11 @@ export const AcpProfileSchema = Type.Object({
 	enabled: Type.Boolean(),
 	autoLabel: Type.Optional(Type.Boolean({ description: "The name follows the signed-in account (its email) until it is renamed; absent preserves the saved name" })),
 	hiddenModels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 200, description: "CLI model values left out of the model picker (the CLI's own default model always stays)" })),
+	modelOptions: Type.Optional(Type.Record(Type.String({ minLength: 1, maxLength: 200 }), Type.Object({
+		name: Type.Optional(Type.String({ maxLength: 80, description: "Shown instead of the CLI's own model name (not for `default`, the account's own entry)" })),
+		defaultThinkingLevel: Type.Optional(Type.Union(["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((l) => Type.Literal(l)), { description: "Where a new chat on this model starts; only a strength the CLI offers for this model" })),
+		defaultServiceTier: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("priority")], { description: "Fast mode a new chat on this model starts with (`priority` = on, `default` = off); only for a model the CLI offers fast mode on" })),
+	}, { additionalProperties: false }), { maxProperties: 200, description: "Per-model settings by CLI model value (`default` = the CLI's own default model)" })),
 	pendingSince: Type.Optional(Type.Number({ description: "Kept by the server: an account added from the apps that has not signed in yet. A value sent by a client is ignored" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
@@ -47,6 +52,13 @@ export const PENDING_PROFILE_MS = 5 * 60_000;
 export const AcpProfilesBody = Type.Object({
 	profiles: Type.Array(AcpProfileSchema, { maxItems: 30 }),
 }, { additionalProperties: false });
+
+/** What one model offers, as the CLI reported it while that model was selected (`known` false = not read yet). */
+const MODEL_CAPS = {
+	levels: Type.Array(Type.String(), { description: "pipaya strengths the CLI offers for this model; empty = no reasoning effort to choose" }),
+	fast: Type.Boolean({ description: "The CLI offers its fast mode on this model" }),
+	known: Type.Boolean({ description: "Read from this very model (false: the account-wide list stands in until a chat or refresh reads it)" }),
+};
 
 export const AcpProfileView = Type.Object({
 	id: Type.String(),
@@ -60,6 +72,7 @@ export const AcpProfileView = Type.Object({
 	enabled: Type.Boolean(),
 	autoLabel: Type.Boolean({ description: "The name follows the signed-in account" }),
 	hiddenModels: Type.Array(Type.String()),
+	modelOptions: Type.Record(Type.String(), Type.Object({ name: Type.Optional(Type.String()), defaultThinkingLevel: Type.Optional(Type.String()), defaultServiceTier: Type.Optional(Type.String()) })),
 	account: Nullable(Type.Object({
 		email: Type.String(),
 		organization: Type.Optional(Type.String()),
@@ -69,8 +82,9 @@ export const AcpProfileView = Type.Object({
 	provider: Type.String({ description: "The CLI's provider id (acp-claude, acp-codex, acp-agy)" }),
 	model: Type.String({ description: "Model id that runs on the CLI's own default model: <provider>/<id>" }),
 	models: Type.Object({
-		defaultModel: Type.Optional(Type.Object({id: Type.String(), name: Type.String()})),
-		list: Type.Array(Type.Object({ id: Type.String({ description: "Model id to pick: <id>/<value>" }), value: Type.String({ description: "The CLI's own model value" }), name: Type.String(), description: Type.Optional(Type.String()), hidden: Type.Boolean({ description: "Left out of the model picker (hiddenModels)" }) })),
+		defaultModel: Type.Optional(Type.Object({id: Type.String(), name: Type.String(), ...MODEL_CAPS})),
+		list: Type.Array(Type.Object({ id: Type.String({ description: "Model id to pick: <id>/<value>" }), value: Type.String({ description: "The CLI's own model value" }), name: Type.String({ description: "The CLI's own name (an alias is in modelOptions)" }), description: Type.Optional(Type.String()), hidden: Type.Boolean({ description: "Left out of the model picker (hiddenModels)" }), ...MODEL_CAPS })),
+		base: Type.Object(MODEL_CAPS, { description: "What the account's own entry (the CLI's default model) offers" }),
 		efforts: Type.Array(Type.String()),
 		fetchedAt: Nullable(Type.Number()),
 		loading: Type.Boolean(),
@@ -326,12 +340,14 @@ export class AcpProfiles {
 			const configDir = p.configDir?.trim();
 			if (configDir && !isAbsolute(configDir)) throw badRequest(`configDir of ${p.id} must be an absolute path`);
 			const hidden = [...new Set((p.hiddenModels ?? []).map((v) => v.trim()).filter((v) => v && v !== "default"))];
+			const modelOptions = this.cleanModelOptions(p, previous.get(p.id));
 			// only the server marks an account pending: a saved list keeps the mark of an account that stays, never adds one
 			const pendingSince = previous.get(p.id)?.agent === p.agent ? previous.get(p.id)?.pendingSince : undefined;
 			return {
 				id: p.id, label, agent: p.agent, ...(configDir ? { configDir: resolve(configDir) } : {}), enabled: p.enabled,
 				...(p.autoLabel !== undefined ? { autoLabel: p.autoLabel } : {}),
 				...(hidden.length ? { hiddenModels: hidden } : {}),
+				...(modelOptions ? { modelOptions } : {}),
 				...(pendingSince !== undefined ? { pendingSince } : {}),
 			};
 		});
@@ -360,6 +376,33 @@ export class AcpProfiles {
 		}
 		this.onChange?.();
 		return clean;
+	}
+
+	/**
+	 * Per-model settings as saved: empty entries dropped, an alias trimmed (none for the account's own entry, whose name
+	 * is the account's), and a strength or fast mode the CLI is known not to offer on that model refused, so nothing
+	 * unreachable is stored. A model not read yet keeps what was asked; it is checked again when a chat starts.
+	 */
+	private cleanModelOptions(p: AcpProfile, before: AcpProfile | undefined): AcpProfile["modelOptions"] {
+		const c = before?.agent === p.agent ? this.catalogs.get(p.id) : undefined;
+		const out: NonNullable<AcpProfile["modelOptions"]> = Object.create(null);
+		for (const [rawKey, o] of Object.entries(p.modelOptions ?? {})) {
+			const key = rawKey.trim();
+			if (!key) continue;
+			// the schema's key limits are not enforced on a record's keys: a model value is checked here
+			if (key.length > 200) throw badRequest("a model value is at most 200 characters");
+			const name = key === "default" ? undefined : o.name?.trim() || undefined;
+			const caps = capsOf(c, key === "default" ? undefined : key);
+			const levels = levelsOf(caps.efforts);
+			const label = name ?? key;
+			if (o.defaultThinkingLevel && caps.known && !levels.includes(o.defaultThinkingLevel)) {
+				throw badRequest(levels.length ? `${label}: the default strength must be one of ${levels.join(", ")}` : `${label} has no reasoning strength to choose`);
+			}
+			if (o.defaultServiceTier && caps.known && !caps.fast) throw badRequest(`${label} has no fast mode`);
+			const entry = { ...(name ? { name } : {}), ...(o.defaultThinkingLevel ? { defaultThinkingLevel: o.defaultThinkingLevel } : {}), ...(o.defaultServiceTier ? { defaultServiceTier: o.defaultServiceTier } : {}) };
+			if (Object.keys(entry).length) out[key] = entry;
+		}
+		return Object.keys(out).length ? { ...out } : undefined;
 	}
 
 	/**
@@ -626,6 +669,7 @@ export class AcpProfiles {
 			...(accountAlias ? { accountAlias } : {}),
 			autoLabel: followsAccount(p),
 			hiddenModels: p.hiddenModels ?? [],
+			modelOptions: p.modelOptions ?? {},
 			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
 			sameAccountAs,
 			provider: acpProviderId(p.agent),
@@ -647,9 +691,11 @@ export class AcpProfiles {
 	private modelsView(p: AcpProfile) {
 		const c = this.catalogs.get(p.id);
 		const hidden = new Set(p.hiddenModels ?? []);
+		const caps = (value?: string) => { const k = capsOf(c, value); return { levels: levelsOf(k.efforts), fast: k.fast, known: k.known }; };
 		return {
-			...(c?.defaultModel ? {defaultModel: {id: c.defaultModel, name: c.models.find(m => m.value === c.defaultModel)?.name || c.defaultModel}} : {}),
-			list: (c?.models ?? []).filter((m) => m.value !== "default").map((m) => ({ id: `${p.id}/${m.value}`, value: m.value, name: m.name, ...(m.description ? { description: m.description } : {}), hidden: hidden.has(m.value) })),
+			...(c?.defaultModel ? {defaultModel: {id: c.defaultModel, name: c.models.find(m => m.value === c.defaultModel)?.name || c.defaultModel, ...caps(c.defaultModel)}} : {}),
+			list: (c?.models ?? []).filter((m) => m.value !== "default").map((m) => ({ id: `${p.id}/${m.value}`, value: m.value, name: m.name, ...(m.description ? { description: m.description } : {}), hidden: hidden.has(m.value), ...caps(m.value) })),
+			base: caps(undefined),
 			efforts: (c?.efforts ?? []).map((e) => e.value).filter((v) => v !== "default"),
 			fetchedAt: c?.fetchedAt ?? null,
 			loading: this.catalogs.probing(p.id),
@@ -729,9 +775,13 @@ export class AcpProfiles {
 	/** Keep the full catalog in the registry for existing sessions, including models hidden from the picker. */
 	private models(p: AcpProfile): Model<typeof ACP_API>[] {
 		const c = this.catalogs.get(p.id);
-		const levels = levelsOf(c?.efforts ?? []);
-		const base = acpModel(p, { levels });
-		return [base, ...(c?.models ?? []).filter((m) => m.value !== "default").map((m) => acpModel(p, { value: m.value, name: m.name, levels }))];
+		const opts = p.modelOptions ?? {};
+		const of = (value: string | undefined, name?: string) => {
+			const caps = capsOf(c, value);
+			const o = Object.hasOwn(opts, value ?? "default") ? opts[value ?? "default"] : undefined;
+			return acpModel(p, { ...(value ? { value, name: o?.name || name } : {}), levels: levelsOf(caps.efforts), fast: caps.fast, defaultThinkingLevel: o?.defaultThinkingLevel, defaultServiceTier: o?.defaultServiceTier });
+		};
+		return [of(undefined), ...(c?.models ?? []).filter((m) => m.value !== "default").map((m) => of(m.value, m.name))];
 	}
 
 	/** One provider per CLI (in profile order, so the order in Settings is the order in the picker). */
@@ -748,11 +798,18 @@ export class AcpProfiles {
 }
 
 /** A model of an account: its CLI's default (`<profile>`), or one the CLI offered (`<profile>/<value>`). */
-export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLabel">, m: { value?: string; name?: string; levels?: ThinkingLevel[] } = {}): Model<typeof ACP_API> {
+export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLabel">, m: { value?: string; name?: string; levels?: ThinkingLevel[]; fast?: boolean; defaultThinkingLevel?: ThinkingLevel; defaultServiceTier?: "default" | "priority" } = {}): Model<typeof ACP_API> {
 	const levels = m.levels ?? [];
 	const map: Partial<Record<ThinkingLevel, string | null>> = {};
 	for (const l of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) map[l] = levels.includes(l) ? l : null;
+	// only what this model offers: a saved start the CLI dropped since is left out, not shown as a choice
+	const level = m.defaultThinkingLevel && levels.includes(m.defaultThinkingLevel) ? m.defaultThinkingLevel : undefined;
+	const tier = m.fast && m.defaultServiceTier ? m.defaultServiceTier : undefined;
 	return {
+		...(level ? { defaultThinkingLevel: level } : {}),
+		// the CLI's fast mode, as the one speed above standard (see `acpFast` in models.ts)
+		...(m.fast ? { acpFast: true } : {}),
+		...(tier ? { defaultServiceTier: tier } : {}),
 		id: m.value ? `${p.id}/${m.value}` : p.id,
 		name: m.value ? `${publicLabel(p)} · ${m.name ?? m.value}` : publicLabel(p),
 		api: ACP_API, provider: acpProviderId(p.agent), baseUrl: "",

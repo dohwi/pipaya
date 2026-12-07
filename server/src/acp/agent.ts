@@ -117,7 +117,9 @@ export class AcpAgent {
 		const id = this.options?.currentModel;
 		this.patchState({ model: id ? { id, name: this.options?.models.find(m => m.value === id)?.name || id } : undefined });
 	}
-	private sent: { model?: string; effort?: string } = {};
+	private sent: { model?: string; effort?: string; fast?: boolean } = {};
+	/** The session's speed: `priority` turns the CLI's fast mode on, `default` off, null leaves the CLI's own setting. */
+	serviceTier: string | null = null;
 
 	constructor(private readonly opts: AcpAgentOptions) {
 		this.state = new State(opts.model, opts.messages); this.id = opts.resumeSessionId;
@@ -484,11 +486,21 @@ export class AcpAgent {
 			this.options!.currentModel = model;
 			this.reportModel();
 			this.sent.model = model;
+			// another model may keep its own effort and speed: send the session's again
+			this.sent.effort = undefined;
+			this.sent.fast = undefined;
 		}
 		const effort = effortFor(this.state.thinkingLevel, this.options?.efforts ?? []);
 		if (effort && effort !== this.sent.effort && this.options?.effortOption) {
 			this.absorb(await rpc.request("session/set_config_option", { sessionId: this.id, configId: this.options.effortOption, value: effort }));
 			this.sent.effort = effort;
+		}
+		// the CLI shows its fast switch only on a model that has it: a speed kept from another model is not sent
+		const fast = this.serviceTier === "priority" ? true : this.serviceTier === "default" ? false : undefined;
+		const fo = this.options?.fastOption;
+		if (fast !== undefined && fo && fast !== this.sent.fast) {
+			this.absorb(await rpc.request("session/set_config_option", { sessionId: this.id, configId: fo.id, value: fo.boolean ? fast : fast ? "on" : "off" }));
+			this.sent.fast = fast;
 		}
 	}
 	/** A model change can change the efforts on offer: the CLI answers with its options again. */

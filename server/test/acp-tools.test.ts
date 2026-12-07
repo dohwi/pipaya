@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { effortFor, levelsOf, readCatalog } from "../src/acp/catalog.ts";
+import { capsOf, effortFor, levelsOf, mergePerModel, readCatalog } from "../src/acp/catalog.ts";
 import { AcpProfiles } from "../src/acp/profiles.ts";
 import { AcpTools, cleanEnv } from "../src/acp/tools.ts";
 
@@ -111,11 +111,36 @@ describe("model lists", () => {
 			{ id: "reasoning_effort", category: "thought_level", type: "select", options: [{ value: "low" }, { value: "high", name: "High" }] },
 			{ id: "mode", category: "mode", type: "select", options: [{ value: "plan" }] },
 		] });
-		expect(c).toEqual({ modelOption: "model", currentModel: "default", models: [{ value: "default", name: "Default" }, { value: "big", name: "Big", description: "d" }], effortOption: "reasoning_effort", efforts: [{ value: "low", name: "low" }, { value: "high", name: "High" }] });
+		expect(c).toEqual({ modelOption: "model", currentModel: "default", models: [{ value: "default", name: "Default" }, { value: "big", name: "Big", description: "d" }], effortOption: "reasoning_effort", efforts: [{ value: "low", name: "low" }, { value: "high", name: "High" }],
+			perModel: { default: { efforts: [{ value: "low", name: "low" }, { value: "high", name: "High" }], fast: false } } });
 		const old = readCatalog({ models: { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "One" }, { modelId: "" }, { name: "x" }] } });
-		expect(old).toEqual({ modelOption: "set_model", currentModel: "m1", models: [{ value: "m1", name: "One" }], efforts: [] });
+		expect(old).toEqual({ modelOption: "set_model", currentModel: "m1", models: [{ value: "m1", name: "One" }], efforts: [], perModel: { m1: { efforts: [], fast: false } } });
 		expect(readCatalog({})).toEqual({ models: [], efforts: [] });
 		expect(readCatalog(null as never)).toEqual({ models: [], efforts: [] });
+	});
+
+	test("the fast switch is read as a boolean or an on/off select, and nothing else counts", () => {
+		const base = { id: "model", category: "model", type: "select", currentValue: "m", options: [{ value: "m" }] };
+		expect(readCatalog({ configOptions: [base, { id: "fast", category: "speed", type: "boolean", currentValue: false }] }).fastOption).toEqual({ id: "fast", boolean: true });
+		expect(readCatalog({ configOptions: [base, { id: "fast-mode", category: "speed", type: "select", options: [{ value: "off" }, { value: "on" }] }] }).fastOption).toEqual({ id: "fast-mode", boolean: false });
+		// a speed list that is not a plain switch, or another category, is not a fast mode pipaya can drive
+		expect(readCatalog({ configOptions: [base, { id: "tier", category: "speed", type: "select", options: [{ value: "slow" }, { value: "fast" }] }] }).fastOption).toBeUndefined();
+		expect(readCatalog({ configOptions: [base, { id: "fast", category: "model_config", type: "boolean" }] }).fastOption).toBeUndefined();
+		expect(readCatalog({ configOptions: [base, { id: "fast", category: "speed", type: "boolean" }] }).perModel).toEqual({ m: { efforts: [], fast: true } });
+	});
+
+	test("each model keeps its own efforts and speed; an old catalog falls back to the account-wide list", () => {
+		const low = [{ value: "low", name: "Low" }], high = [{ value: "high", name: "High" }];
+		const c = { fetchedAt: 1, models: [{ value: "a", name: "A" }, { value: "b", name: "B" }], efforts: low, defaultModel: "a", perModel: { a: { efforts: low, fast: false }, b: { efforts: [], fast: true } } };
+		expect(capsOf(c, "b")).toEqual({ efforts: [], fast: true, known: true });
+		expect(capsOf(c, undefined)).toEqual({ efforts: low, fast: false, known: true }); // the account's entry runs its default model
+		expect(capsOf(c, "zz")).toEqual({ efforts: low, fast: false, known: false });
+		expect(capsOf({ fetchedAt: 1, models: [], efforts: high }, "a")).toEqual({ efforts: high, fast: false, known: false });
+		expect(capsOf(undefined, "a")).toEqual({ efforts: [], fast: false, known: false });
+		// a new reading replaces what it saw, keeps the rest that is still listed, and forgets models that are gone
+		expect(mergePerModel(c, { models: [{ value: "a", name: "A" }], efforts: high, perModel: { a: { efforts: high, fast: false } } })).toEqual({ a: { efforts: high, fast: false } });
+		expect(mergePerModel(c, { models: c.models, efforts: [], perModel: { b: { efforts: high, fast: false } } })).toEqual({ a: { efforts: low, fast: false }, b: { efforts: high, fast: false } });
+		expect(mergePerModel(undefined, { models: [], efforts: [] })).toBeUndefined();
 	});
 
 	test("pipaya strengths map to the efforts a CLI offers, and nothing else", () => {

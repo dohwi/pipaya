@@ -421,6 +421,26 @@ export interface AcpProfileInput {
 	autoLabel?: boolean;
 	/** CLI model values left out of the model picker (the account's own default always stays). */
 	hiddenModels?: string[];
+	/** Per-model settings by CLI model value (`default` = the account's own entry, which takes no alias). */
+	modelOptions?: Record<string, AcpModelOptions>;
+}
+/** One CLI model's own settings, as the connection page keeps them for an API model. */
+export interface AcpModelOptions {
+	/** Shown instead of the CLI's own name. */
+	name?: string;
+	/** Where a new chat on this model starts (only a strength the CLI offers for it). */
+	defaultThinkingLevel?: ThinkingLevel;
+	/** Fast mode a new chat starts with: `priority` on, `default` off (only on a model the CLI offers it for). */
+	defaultServiceTier?: "default" | "priority";
+}
+/** What one CLI model offers, as the CLI reported it while that model was selected. */
+export interface AcpModelCaps {
+	/** pipaya strengths the CLI offers for it; empty = no strength to choose. */
+	levels: ThinkingLevel[];
+	/** The CLI has its fast mode on this model. */
+	fast: boolean;
+	/** Read from this very model (false: the account-wide list stands in until a chat or refresh reads it). */
+	known: boolean;
 }
 export interface AcpProfile extends AcpProfileInput {
 	/** Safe menu/catalog name. Older servers omit it; use `id`, not the private `label`. */
@@ -435,9 +455,11 @@ export interface AcpProfile extends AcpProfileInput {
 	provider: string;
 	model: string;
 	/** The models this account's CLI offered when last asked; `efforts` are its reasoning strengths. */
-	models: { defaultModel?: { id: string; name: string }; list: { id: string; value: string; name: string; description?: string; hidden: boolean }[]; efforts: string[]; fetchedAt: number | null; loading: boolean };
+	models: { defaultModel?: { id: string; name: string } & Partial<AcpModelCaps>; list: ({ id: string; value: string; name: string; description?: string; hidden: boolean } & Partial<AcpModelCaps>)[]; base?: AcpModelCaps; efforts: string[]; fetchedAt: number | null; loading: boolean };
 	autoLabel: boolean;
 	hiddenModels: string[];
+	/** Older servers omit it. */
+	modelOptions?: Record<string, AcpModelOptions>;
 	/** Who the profile's folder is signed in as (read from the CLI's own files); null = not known yet. */
 	account: { email: string; organization?: string; plan?: string } | null;
 	/** Other profiles of the same CLI signed in as this account. */
