@@ -655,6 +655,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		refreshModels: (id) => { acpProfiles.refreshModels(id); },
 		quotas: acpQuotas,
 		refreshConnections: () => { void configuration.refreshStale(); },
+		updateTools: () => { void acpProfiles.tools.updateAgy(); },
 	});
 	acpQuotas.listen((profileId) => bus.publish(null, "acp_usage_updated", { profileId }, { ephemeral: true }));
 	bus.subscribe((e) => {

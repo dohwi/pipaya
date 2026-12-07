@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { capsOf, effortFor, levelsOf, mergePerModel, readCatalog } from "../src/acp/catalog.ts";
 import { AcpProfiles } from "../src/acp/profiles.ts";
-import { AcpTools, cleanEnv } from "../src/acp/tools.ts";
+import { AcpTools, AGY_UPDATE_MS, cleanEnv } from "../src/acp/tools.ts";
 
 let dir: string;
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "pipaya-acp-tools-")); });
@@ -77,6 +77,36 @@ process.stdout.write(spawnSync(sh[0], sh.slice(1)).stdout.toString() + "," + Bun
 		const proc = Bun.spawnSync([r.command, ...r.prefix, script], { env: { ...process.env, ...r.env } });
 		expect(proc.stdout.toString()).toBe("unset,unset");
 		expect(cleanEnv({ PIPAYA_TOKEN: "x", BUN_BE_BUN: "1", HOME: "/h" })).toEqual({ HOME: "/h" });
+	});
+
+	test.skipIf(process.platform === "win32")("the installed Antigravity is updated by the server, at most once a day, with its own updater off", async () => {
+		const root = join(dir, "update");
+		const bin = join(root, "bin");
+		mkdirSync(bin, { recursive: true });
+		const log = join(root, "calls.log");
+		// records each run's arguments and whether agy's own updater was off; slow enough to overlap
+		writeFileSync(join(bin, "agy"), `#!/bin/sh\nsleep 0.2\necho "$* $AGY_CLI_DISABLE_AUTO_UPDATE" >> ${JSON.stringify(log)}\n`, { mode: 0o755 });
+		const tools = new AcpTools(root);
+		const t0 = Date.now();
+		const [a, b] = await Promise.all([tools.updateAgy(t0), tools.updateAgy(t0)]);
+		expect([a, b]).toEqual([true, true]);
+		expect(readFileSync(log, "utf8")).toBe("update true\n");
+		// within a day: nothing runs, also for a new server (the stamp is on disk)
+		expect(await new AcpTools(root).updateAgy(t0 + AGY_UPDATE_MS - 60_000)).toBe(false);
+		expect(await tools.updateAgy(t0 + AGY_UPDATE_MS + 1000)).toBe(true);
+		expect(readFileSync(log, "utf8")).toBe("update true\nupdate true\n");
+	});
+
+	test("no update runs without a server-installed Antigravity, and a failing one is not retried at once", async () => {
+		expect(await new AcpTools(join(dir, "none")).updateAgy()).toBe(false);
+		const root = join(dir, "broken");
+		mkdirSync(join(root, "bin"), { recursive: true });
+		// not executable: the spawn throws
+		writeFileSync(join(root, "bin", process.platform === "win32" ? "agy.exe" : "agy"), "");
+		const tools = new AcpTools(root);
+		expect(await tools.updateAgy()).toBe(false);
+		expect(await tools.updateAgy()).toBe(false);
+		expect(existsSync(join(root, "agy-update-checked"))).toBe(true);
 	});
 });
 
