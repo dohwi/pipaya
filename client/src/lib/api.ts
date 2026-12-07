@@ -872,7 +872,6 @@ export class Api {
 	addAcpProfile = (agent: string) => this.req<AcpProfilesInfo & { added: string }>("POST", "/acp/profiles/add", { agent });
 	/** Every switched-on account (or one) reads its models and limits again now; the answers arrive as events. */
 	refreshAcp = (profileId?: string) => this.req<AcpProfilesInfo>("POST", "/acp/refresh", profileId ? { id: profileId } : {});
-	refreshAcpModels = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/models`);
 	/** Checks a profile's CLI again now (its login, then a start like a session's) and clears an old fault. */
 	checkAcpProfile = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/check`);
 	installAcpTool = (agent: string) => this.req<AcpProfilesInfo>("POST", `/acp/tools/${encodeURIComponent(agent)}/install`);

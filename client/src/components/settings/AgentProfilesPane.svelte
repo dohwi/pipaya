@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { accountUsage, accountUsagePreference } from "../../lib/account-limit-view.svelte";
+	import { accountUsage } from "../../lib/account-limit-view.svelte";
 	import AccountLimits from "../models/AccountLimits.svelte";
 	import AcpModelSheet from "../models/AcpModelSheet.svelte";
 	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
@@ -13,7 +13,6 @@
 	import IconButton from "../ui/IconButton.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
-	import SettingRow from "../ui/SettingRow.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { Api, ApiError, errorText } from "../../lib/api";
@@ -213,7 +212,7 @@
 		if (!a) return;
 		error = "";
 		try {
-			list = { id: serverId, data: accountUsagePreference.enabled ? await a.refreshAcp(p.id) : await a.refreshAcpModels(p.id) };
+			list = { id: serverId, data: await a.refreshAcp(p.id) };
 		} catch (e) {
 			error = errorText(e);
 		}
@@ -231,7 +230,7 @@
 		error = "";
 		try {
 			list = { id: serverId, data: await a.refreshAcp() };
-			if (accountUsagePreference.enabled) await usage.retry();
+			await usage.retry();
 		} catch (e) {
 			error = errorText(e);
 		} finally {
@@ -331,7 +330,7 @@
 						</div>
 						{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
 						<!-- signed out there is nothing to read: the badge already says 로그인 필요 -->
-						{#if accountUsagePreference.enabled && p.enabled && p.setup.loggedIn !== false}
+						{#if p.enabled && p.setup.loggedIn !== false}
 							<div class="card-limits"><AccountLimits card name={t("잔량")} reading={usage.readings.get(`${p.provider}\0${p.id}`)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} /></div>
 						{/if}
 						{#if p.sameAccountAs.length}
@@ -457,14 +456,6 @@
 			<Button variant="dashed" onclick={add} disabled={busy}><Icon name="plus" /> {t("계정 추가")}</Button>
 		</section>
 
-		{#if shown.length}
-			<section class="set-group">
-				<div class="section-label">{t("계정 잔량")}</div>
-				<SettingRow label={t("잔량 보기")} hint={t("모델 선택과 이 목록에 계정마다 5시간·주간 잔량을 보여 줍니다. 쓰는 계정이면 서버가 몇 분마다 갱신합니다.")}>
-					<Switch label={t("계정 잔량 표시")} checked={accountUsagePreference.enabled} onchange={on => accountUsagePreference.enabled = on} />
-				</SettingRow>
-			</section>
-		{/if}
 	{/if}
 </div>
 
