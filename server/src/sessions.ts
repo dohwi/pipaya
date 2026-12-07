@@ -20,7 +20,7 @@ import { onQueue } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
-import { formatMcpGuidesPrompt, MCP_SEARCH_TOOL, type McpManager } from "./mcp.ts";
+import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
@@ -51,7 +51,7 @@ import type { GuardSettings } from "./guard.ts";
 import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
-import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsStep, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
@@ -461,9 +461,10 @@ export class SessionManager {
 		const compactionSeq = this.store.latestCompaction(sessionId)?.uptoSeq ?? 0;
 		for (const row of this.store.toolResults(sessionId, MCP_SEARCH_TOOL)) {
 			if (row.seq <= compactionSeq) continue;
-			const details = (row.message as { details?: { guided?: unknown } }).details;
-			if (Array.isArray(details?.guided)) {
-				for (const srv of details.guided) {
+			const details = (row.message as { details?: { guided?: unknown; instructed?: unknown } }).details;
+			for (const list of [details?.guided, details?.instructed]) {
+				if (!Array.isArray(list)) continue;
+				for (const srv of list) {
 					if (typeof srv === "string" && srv) set.add(srv);
 				}
 			}
@@ -483,10 +484,14 @@ export class SessionManager {
 	 * Uses enabled server config (not transient connection state) so reconnects don't churn the system prompt cache.
 	 * Empty in deferred mode (where guides are delivered on demand inside `mcp_search` results to keep prompts small).
 	 */
-	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">): string {
-		if (!this.mcp || !this.skills || this.mcp.isDeferred()) return "";
-		const configured = this.mcp.enabledServerSkills();
-		if (!configured.length) return "";
+	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
+		if (out) out.instructionKeys = undefined;
+		if (!this.mcp || this.mcp.isDeferred()) return "";
+		const rendered = this.promptMcpInstructions();
+		if (out && rendered.keys.length) out.instructionKeys = new Set(rendered.keys);
+		const serverInstructions = rendered.text;
+		const configured = this.skills ? this.mcp.enabledServerSkills() : [];
+		if (!configured.length) return serverInstructions;
 		const hasReadTool = snapshot.tools.includes("read");
 		const entries = configured.map(({ server, skills }) => ({
 			server,
@@ -495,7 +500,63 @@ export class SessionManager {
 				includeBody: !hasReadTool,
 			}),
 		}));
-		return formatMcpGuidesPrompt(entries, { hasReadTool });
+		return [formatMcpGuidesPrompt(entries, { hasReadTool }), serverInstructions].filter(Boolean).join("\n\n");
+	}
+
+	/**
+	 * Untrusted server-sent `InitializeResult.instructions` for the non-deferred system prompt (scoped, escaped, capped),
+	 * only for servers with at least one tool sessions are actually offered (switched-off tools excluded).
+	 */
+	private promptMcpInstructions(): { text: string; keys: string[] } {
+		if (!this.mcp || this.mcp.isDeferred()) return { text: "", keys: [] };
+		const disabled = new Set(this.disabledTools());
+		const exposed = new Set([...this.mcp.toolServers()].filter(([n]) => !disabled.has(n)).map(([, srv]) => srv));
+		return formatMcpInstructionsPrompt(this.mcp.enabledServerInstructions().filter((e) => exposed.has(e.server)));
+	}
+
+	/**
+	 * Before-use gate for server instructions: the first call of a server's tool in the active context window whose
+	 * (untrusted) instructions the model has not seen, i.e. not in the system prompt (non-deferred) nor in an
+	 * `mcp_search` load result, is not executed; it returns the instructions and asks the model to retry. Covers lazily
+	 * started stdio servers, reconnects that change the text, compaction, and tools that stayed loaded across them.
+	 * Sibling calls to the same server in the same assistant message are held back too.
+	 */
+	private async mcpInstructionsGate(
+		toolName: string,
+		assistantMessage: unknown,
+		state: { seen(key: string): boolean; markSeen(key: string): void; step: { current?: McpInstructionsStep } },
+		signal?: AbortSignal,
+	): Promise<{ block: true; reason: string } | undefined> {
+		if (!this.mcp) return undefined;
+		const server = this.mcp.serverOfTool(toolName);
+		if (!server) return undefined;
+		const hit = await this.mcp.instructionsBeforeCall(server, signal);
+		if (!hit) return undefined;
+		// Step-scoped: a new assistant message drops the previous step's markers.
+		if (state.step.current?.message !== assistantMessage) state.step.current = assistantMessage ? { message: assistantMessage, shown: new Set() } : undefined;
+		const step = state.step.current;
+		if (step?.shown.has(hit.key)) {
+			return { block: true, reason: `Not executed: the server instructions for "${server}" were just shown with another call in this step; read them, then call the tool again if it is still appropriate.` };
+		}
+		if (state.seen(hit.key)) return undefined;
+		state.markSeen(hit.key);
+		step?.shown.add(hit.key);
+		return {
+			block: true,
+			reason: `Not executed yet: MCP server "${server}" sent usage instructions you have not seen in this conversation. Read them, then call the tool again if it is still appropriate.\n\n${hit.block}`,
+		};
+	}
+
+	/** Gate state of a top-level session: seen = in its current system prompt (in full) or delivered in the active context window. */
+	private sessionInstructionsGate(sessionId: string): Parameters<SessionManager["mcpInstructionsGate"]>[2] | undefined {
+		const live = this.live.get(sessionId);
+		if (!live || sessionId === "preview") return undefined;
+		return {
+			// An extension that replaces this run's system prompt also drops the instructions rendered in it.
+			seen: (key) => (live.runSystem?.replace === undefined && !!live.promptInstructionKeys?.has(key)) || this.getGuidedMcpServers(sessionId).has(key),
+			markSeen: (key) => this.markGuidedMcpServers(sessionId, [key]),
+			step: { get current() { return live.instructionsGate; }, set current(v) { live.instructionsGate = v; } },
+		};
 	}
 
 	/** What `schedule` may do, on behalf of session `selfId`. */
@@ -2604,7 +2665,8 @@ export class SessionManager {
 		});
 		const skills = this.currentSkills(record.id, snapshot);
 		const { instructions } = this.currentInstructions(snapshot);
-		const mcpGuides = this.currentMcpGuides(record.id, snapshot);
+		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
+		const mcpGuides = this.currentMcpGuides(record.id, snapshot, rendered);
 		const readTracker = new Map<string, ReadTrackEntry>();
 		const agent = new Agent({
 			initialState: {
@@ -2631,7 +2693,7 @@ export class SessionManager {
 				const tools = this.retargetTools(record.id);
 				return tools ? { ...out, context: { messages: out?.context.messages ?? turn.context.messages, tools } } : out;
 			},
-			beforeToolCall: async (c) => this.extensionToolCall(record.id, c),
+			beforeToolCall: async (c, signal) => this.extensionToolCall(record.id, c, signal),
 			afterToolCall: async (c) => this.afterSessionTool(record.id, c),
 		});
 
@@ -2645,6 +2707,7 @@ export class SessionManager {
 			lastActive: Date.now(),
 			unsubscribe: () => {},
 			promptKey: promptKey(skills, instructions, mcpGuides),
+			promptInstructionKeys: rendered.instructionKeys,
 			readTracker,
 			pruneState: createContextPruneState(),
 			cacheStats: { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, hitRate: 0 },
@@ -2739,7 +2802,8 @@ export class SessionManager {
 		if (!snapshot) return;
 		const skills = this.currentSkills(id, snapshot);
 		const { instructions } = this.currentInstructions(snapshot);
-		const mcpGuides = this.currentMcpGuides(id, snapshot);
+		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
+		const mcpGuides = this.currentMcpGuides(id, snapshot, rendered);
 		const key = promptKey(skills, instructions, mcpGuides);
 		if (key === live.promptKey) return;
 		const prompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
@@ -2751,6 +2815,7 @@ export class SessionManager {
 			if (sys) live.agent.state.messages = [sys, ...live.agent.state.messages];
 		}
 		live.promptKey = key;
+		live.promptInstructionKeys = rendered.instructionKeys;
 	}
 
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
@@ -3003,6 +3068,9 @@ export class SessionManager {
 		let turns = 0, repeatCount = 0;
 		let lastRead: string | undefined, limit: SubagentLimit | undefined;
 		let startedAt = 0, stopping = false;
+		// MCP server instructions this subagent has seen in its own context (the parent session's state does not apply).
+		const seenInstructions = new Set<string>();
+		const instructionsGate: Parameters<SessionManager["mcpInstructionsGate"]>[2] = { seen: (k) => seenInstructions.has(k), markSeen: (k) => seenInstructions.add(k), step: {} };
 		const agent = new Agent({
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
 			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
@@ -3026,7 +3094,7 @@ export class SessionManager {
 				repeatCount = !read ? 0 : read === lastRead ? repeatCount + 1 : 1;
 				lastRead = read;
 			},
-			beforeToolCall: async (c) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c),
+			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate }),
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
 		agent.subscribe((e) => {
@@ -3133,7 +3201,7 @@ export class SessionManager {
 	}
 
 	/** `tool_call` hooks + built-in bash guard. Shared by the session agent and its subagents so a policy cannot be sidestepped. */
-	private async extensionToolCall(sessionId: string, { toolCall, args }: { toolCall: { id: string; name: string }; args: unknown }): Promise<{ block: true; reason: string } | undefined> {
+	private async extensionToolCall(sessionId: string, { toolCall, args, assistantMessage }: { toolCall: { id: string; name: string }; args: unknown; assistantMessage?: unknown }, signal?: AbortSignal, opts: { instructionsGate?: Parameters<SessionManager["mcpInstructionsGate"]>[2] } = {}): Promise<{ block: true; reason: string } | undefined> {
 		if (this.ext?.has("tool_call")) {
 			let blocked: { block: true; reason: string } | undefined;
 			await this.ext.emit("tool_call", { sessionId, toolCallId: toolCall.id, toolName: toolCall.name, args }, sessionId, (r) => {
@@ -3146,7 +3214,9 @@ export class SessionManager {
 			const reason = cmd ? this.guard.check(cmd) : null;
 			if (reason) return { block: true, reason };
 		}
-		return undefined;
+		// Subagents pass their own gate state (their context is separate from the session's).
+		const gate = opts.instructionsGate ?? this.sessionInstructionsGate(sessionId);
+		return gate ? this.mcpInstructionsGate(toolCall.name, assistantMessage, gate, signal) : undefined;
 	}
 
 	/** `tool_result` hooks: each extension sees what the previous one returned. */
