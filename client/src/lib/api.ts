@@ -39,6 +39,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	GuardInfo,
 	AcpProfileInput,
 	AcpLoginState,
+	AcpCompactionPatch,
 	AcpProfilesInfo,
 	GuardSettings,
 	TemplateList,
@@ -868,6 +869,8 @@ export class Api {
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
 	warmAcp = (id: string) => this.req<{ warm: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/acp/warm`);
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
+	/** How each CLI compacts its own context; only the CLIs named change. */
+	setAcpCompaction = (patch: AcpCompactionPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/compaction", patch);
 	/** "계정 추가": the account waiting for its first sign-in (one already waiting is reused); 404 on servers from before it. */
 	addAcpProfile = (agent: string) => this.req<AcpProfilesInfo & { added: string }>("POST", "/acp/profiles/add", { agent });
 	/** Every switched-on account (or one) reads its models and limits again now; the answers arrive as events. */

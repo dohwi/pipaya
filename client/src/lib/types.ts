@@ -483,10 +483,28 @@ export interface AcpLoginState {
 	error?: string;
 }
 
+/** How one agent CLI compacts its own context (every account of it); null = the CLI's own default. */
+export interface AcpCompactionEntry {
+	/** Compacts on its own when the context fills. */
+	auto: boolean;
+	/** Compacts once the context reaches this percent of the window (only earlier than the CLI's own threshold). */
+	thresholdPercent: number | null;
+	/** Compacts once the context holds this many tokens. */
+	tokenLimit: number | null;
+}
+/** Which of those settings a CLI has a switch for (the server says; only these are shown). */
+export interface AcpCompactionCaps { auto: boolean; percent: boolean; tokens: boolean }
+/** By CLI id. */
+export type AcpCompaction = Record<string, AcpCompactionEntry>;
+/** A save names only the CLIs, and of those only the fields, it changes. */
+export type AcpCompactionPatch = Record<string, Partial<AcpCompactionEntry>>;
+
 export interface AcpProfilesInfo {
 	profiles: AcpProfile[];
+	/** Older servers omit it (no compaction settings for CLIs). */
+	compaction?: AcpCompaction;
 	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
-	agents: { id: string; name: string; provider: string; icon: string }[];
+	agents: { id: string; name: string; provider: string; icon: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
 }
 
 export type TemplateScope = "global" | "project";

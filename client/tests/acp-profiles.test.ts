@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { nextProfile, planLabel, profileInput, withModelShown } from "../src/lib/acp-profiles";
+import { ACP_COMPACT, compactPercentOf, nextProfile, percentToCompact, planLabel, profileInput, tokenLimitOf, withModelShown } from "../src/lib/acp-profiles";
 import type { AcpProfile } from "../src/lib/types";
 
 describe("new agent CLI account", () => {
@@ -56,5 +56,28 @@ describe("per-model settings of a CLI account", () => {
 		const p = { models: { list: [], efforts: ["low", "high", "none", "default"], fetchedAt: 1, loading: false } };
 		expect(capsFor(p, undefined)).toEqual({ levels: ["off", "low", "high"], fast: false, known: false });
 		expect(capsFor(p, { levels: [], fast: true, known: true })).toEqual({ levels: [], fast: true, known: true });
+	});
+});
+
+describe("CLI compaction settings", () => {
+	test("the Claude slider's far end is the CLI's own threshold, and a saved percent sits where it was", () => {
+		expect(compactPercentOf(null)).toBe(ACP_COMPACT.percentDefault);
+		expect(compactPercentOf(70)).toBe(70);
+		expect(percentToCompact(ACP_COMPACT.percentDefault)).toBeNull();
+		expect(percentToCompact(96)).toBeNull();
+		expect(percentToCompact(95)).toBe(95);
+		expect(percentToCompact(30)).toBe(30);
+		expect(percentToCompact(0)).toBe(30);
+		expect(percentToCompact(72.4)).toBe(72);
+	});
+
+	test("the Codex token field: empty is Codex's own, separators are ignored, anything else is refused", () => {
+		expect(tokenLimitOf("")).toBeNull();
+		expect(tokenLimitOf("   ")).toBeNull();
+		expect(tokenLimitOf("150000")).toBe(150_000);
+		expect(tokenLimitOf("150,000")).toBe(150_000);
+		expect(tokenLimitOf(" 20_000 ")).toBe(20_000);
+		expect(tokenLimitOf("2000000")).toBe(2_000_000);
+		for (const bad of ["0", "19999", "2000001", "1.5e5", "-150000", "150000.5", "abc", "1e5"]) expect(tokenLimitOf(bad)).toBeUndefined();
 	});
 });

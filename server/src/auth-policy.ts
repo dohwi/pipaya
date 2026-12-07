@@ -28,7 +28,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/guard" && method === "PUT") ||
 	// agent profiles pick which agent CLI the server starts and the folder that holds its login
 	(path === "/sessions/:id/acp/mode" && method === "POST") ||
-	((path === "/acp/profiles" || path === "/acp/settings") && method === "PUT") ||
+	((path === "/acp/profiles" || path === "/acp/settings" || path === "/acp/compaction") && method === "PUT") ||
 	// installing an agent CLI and logging a profile in run programs on the server and bind accounts to it
 	path === "/acp/tools/:agent/install" ||
 	path === "/acp/profiles/:id/login" ||
