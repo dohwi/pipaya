@@ -313,6 +313,7 @@ export const en: Record<string, string> = {
 	"저장하지 않고 닫기": "Close without saving",
 	"저장하지 않고 닫을까요?": "Close without saving?",
 	"알림 닫기": "Dismiss notification",
+	"같은 알림 {n}번": "Same notification {n} {n#time|times}",
 	"왼쪽에 놓기": "Drop on the left",
 	"오른쪽에 놓기": "Drop on the right",
 	"위에 놓기": "Drop above",

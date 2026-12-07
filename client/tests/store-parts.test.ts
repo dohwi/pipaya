@@ -397,6 +397,43 @@ describe("feedback", () => {
 		for (const x of [...f.toasts]) f.dismissToast(x.id);
 		expect(f.toasts).toEqual([]);
 	});
+	test("the same toast again counts up on one card, moves it to the front and restarts its time", async () => {
+		const f = new Feedback();
+		f.toast("saved", "ok");
+		f.toast("other", "info");
+		const first = f.toasts[0]!;
+		const rank = first.rank ?? first.id;
+		f.toast("saved", "ok");
+		f.toast("saved", "ok");
+		expect(f.toasts.map((x) => x.text)).toEqual(["saved", "other"]);
+		expect(f.toasts[0]!.count).toBe(3);
+		expect(f.toasts[0]!.rank).toBeGreaterThan(Math.max(rank, f.toasts[1]!.id));
+		// tone, session or an action make it a different toast
+		f.toast("saved", "error");
+		f.toast("saved", "ok", "s1");
+		f.toast("saved", "ok", null, { label: "undo", run: () => {} });
+		f.toast("saved", "ok", null, { label: "undo", run: () => {} });
+		expect(f.toasts.length).toBe(6);
+		expect(f.toasts.filter((x) => x.action).every((x) => x.count === undefined)).toBe(true);
+		// '' and other falsy-looking texts still merge only with themselves
+		f.toast("", "info");
+		f.toast("", "info");
+		expect(f.toasts.filter((x) => x.text === "").map((x) => x.count)).toEqual([2]);
+		for (const x of [...f.toasts]) f.dismissToast(x.id);
+	});
+	test("a repeat of a paused toast stays paused with the full time back", async () => {
+		const f = new Feedback();
+		f.toast("hold", "info");
+		const id = f.toasts[0]!.id;
+		f.pauseToast(id);
+		f.toast("hold", "info");
+		await new Promise((r) => setTimeout(r, 30));
+		expect(f.toasts.length).toBe(1);
+		f.resumeToast(id);
+		expect(f.toasts.length).toBe(1);
+		f.dismissToast(id);
+		expect(f.toasts).toEqual([]);
+	});
 	test("pauseToast and resumeToast are idempotent and safe on unknown or dismissed ids", () => {
 		const f = new Feedback();
 		f.toast("one", "info");

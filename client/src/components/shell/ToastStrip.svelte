@@ -3,9 +3,11 @@
 	import type { Notice, Toast } from "../../lib/feedback.svelte";
 	import { t } from "../../lib/i18n";
 	import type { IconName } from "../../lib/icons";
-	import { surfaceIn, surfaceOut } from "../../lib/motion";
+	import { surfaceIn, surfaceOut, swipeOut } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
 	import { layoutToastStack, STACK_DEFAULT_HEIGHT } from "../../lib/toast-stack";
+	import { swipeAxis, swipeOpacity, swipeRelease } from "../../lib/toast-swipe";
+	import Badge from "../ui/Badge.svelte";
 	import CountdownClose from "../ui/CountdownClose.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import AgentBadge from "./AgentBadge.svelte";
@@ -37,7 +39,7 @@
 
 	const ordered = $derived<DeckEntry[]>(
 		[...toasts.map((item): DeckEntry => ({ kind: "toast", item })), ...notices.map((item): DeckEntry => ({ kind: "notice", item }))].sort(
-			(a, b) => b.item.id - a.item.id,
+			(a, b) => rankOf(b) - rankOf(a),
 		),
 	);
 	const ids = $derived(ordered.map((e) => e.item.id));
@@ -52,9 +54,12 @@
 	let heights = $state<Record<number, number>>({});
 	let widths = $state<Record<number, number>>({});
 
+	/** The card under a finger (or mouse) being swiped sideways, and how far it has moved. */
+	let drag = $state<{ id: number; dx: number } | null>(null);
+
 	const revealFull = $derived(hovered || pinned || focused);
 	const expanded = $derived(ordered.length > 1 && revealFull);
-	const paused = $derived(ordered.length > 0 && revealFull);
+	const paused = $derived(ordered.length > 0 && (revealFull || drag !== null));
 	const layout = $derived(layoutToastStack(ids, heights, expanded, from, defaultH));
 	const slotById = $derived(new Map(layout.items.map((item) => [item.id, item])));
 
@@ -132,6 +137,81 @@
 				ro.disconnect();
 			},
 		};
+	}
+
+	function rankOf(e: DeckEntry): number {
+		return e.kind === "toast" ? (e.item.rank ?? e.item.id) : e.item.id;
+	}
+	function dismiss(entry: DeckEntry) {
+		if (entry.kind === "toast") app.feedback.dismissToast(entry.item.id);
+		else app.feedback.dismissNotice(entry.item.id);
+	}
+
+	/* ---------- swipe to dismiss: the card follows the pointer sideways; far or fast enough and it leaves that way ---------- */
+	/** Cards let go past the dismiss line: where they were and which way, so their exit carries on from there. */
+	const swiped = new Map<number, { from: number; dir: -1 | 1 }>();
+	let track: { id: number; x: number; y: number; t: number; vx: number; axis: "x" | "y" | null; pointer: number } | null = null;
+	/** A swipe ends in a click on whatever is under the pointer (the notice's button, the card): swallow a click until then. */
+	let swallowUntil = 0;
+
+	// The card under the finger can leave mid-drag (its time ran out, another one dismissed it): drop the gesture with it,
+	// or `drag` would keep every other countdown paused.
+	$effect(() => {
+		const live = new Set(ids);
+		if (track && !live.has(track.id)) track = null;
+		if (drag && !live.has(drag.id)) drag = null;
+		for (const id of swiped.keys()) if (!live.has(id)) swiped.delete(id);
+	});
+
+	function onSwipeDown(entry: DeckEntry, e: PointerEvent) {
+		// a new primary press always starts over: a gesture whose pointerup never came cannot block the next one
+		if (!e.isPrimary || e.button !== 0) return;
+		drag = null;
+		track = { id: entry.item.id, x: e.clientX, y: e.clientY, t: e.timeStamp, vx: 0, axis: null, pointer: e.pointerId };
+	}
+	function onSwipeMove(e: PointerEvent) {
+		if (!track || e.pointerId !== track.pointer) return;
+		const dx = e.clientX - track.x;
+		if (track.axis === null) {
+			track.axis = swipeAxis(dx, e.clientY - track.y);
+			if (track.axis === "y") return void (track = null);
+			if (track.axis === null) return;
+			(e.currentTarget as Element).setPointerCapture(e.pointerId);
+		}
+		const prev = drag?.id === track.id ? drag.dx : 0;
+		const dt = Math.max(1, e.timeStamp - track.t);
+		track.vx = 0.6 * ((dx - prev) / dt) + 0.4 * track.vx; // smoothed, so one jittery last event does not decide a flick
+		track.t = e.timeStamp;
+		drag = { id: track.id, dx };
+	}
+	function onSwipeEnd(entry: DeckEntry, e: PointerEvent) {
+		if (!track || e.pointerId !== track.pointer) return;
+		const moved = drag?.id === track.id ? drag.dx : 0;
+		const vx = e.type === "pointercancel" ? 0 : track.vx;
+		const wasSwipe = track.axis === "x";
+		track = null;
+		if (!wasSwipe) return;
+		swallowUntil = performance.now() + 300; // the click lands right after pointerup; a later one is a real click
+		const card = e.currentTarget as HTMLElement;
+		const dir = swipeRelease(moved, vx, card.offsetWidth);
+		if (dir !== 0 && ids.includes(entry.item.id)) {
+			swiped.set(entry.item.id, { from: moved, dir });
+			dismiss(entry);
+		}
+		drag = null; // a kept card springs back through the .card transform transition
+	}
+	function onClickCapture(e: MouseEvent) {
+		if (performance.now() > swallowUntil) return;
+		swallowUntil = 0;
+		e.stopPropagation();
+		e.preventDefault();
+	}
+	/** A card's exit: sideways from where a swipe let go, else the deck's usual lift-and-fade. */
+	function leave(node: Element, id: number) {
+		const s = swiped.get(id);
+		if (!s) return surfaceOut(node, { y: dyOut });
+		swiped.delete(id);
+		return swipeOut(node, s);
 	}
 
 	function onPointerEnter(e: PointerEvent) {
@@ -218,6 +298,7 @@
 	{#each ordered as entry (entry.item.id)}
 		{@const slot = slotById.get(entry.item.id)}
 		{@const tone = entry.kind === "toast" ? entry.item.tone : noticeCardTone(entry.item.tone)}
+		{@const dragX = drag?.id === entry.item.id ? drag.dx : null}
 		{#if slot}
 			<div
 				class="slot"
@@ -235,12 +316,21 @@
 					class:behind={slot.behind}
 					class:clickable={entry.kind === "notice" && !slot.behind}
 					class:expandable={ordered.length > 1 && !expanded && !slot.behind}
+					class:dragging={dragX !== null}
 					role={tone === "error" ? "alert" : "status"}
+					data-own-swipe
 					style:width={slot.behind && frontW ? `${frontW}px` : null}
 					style:min-width={slot.behind && frontW ? "0" : null}
 					style:height={slot.behind && frontH ? `${frontH}px` : null}
-					in:surfaceIn={{ y: dyIn }}
-					out:surfaceOut={{ y: dyOut }}
+					style:transform={dragX !== null ? `translateX(${dragX}px)` : null}
+					style:opacity={dragX !== null ? swipeOpacity(dragX, widths[entry.item.id] ?? 0) : null}
+					in:surfaceIn|global={{ y: dyIn }}
+					out:leave|global={entry.item.id}
+					onpointerdown={(e) => onSwipeDown(entry, e)}
+					onpointermove={onSwipeMove}
+					onpointerup={(e) => onSwipeEnd(entry, e)}
+					onpointercancel={(e) => onSwipeEnd(entry, e)}
+					onclickcapture={onClickCapture}
 					onclick={onCardClick}
 				>
 					{#if entry.kind === "toast"}
@@ -252,6 +342,14 @@
 							</span>
 							<div class="body">
 								<span class="msg" class:clamped={!revealFull}>{item.text}</span>
+								{#if (item.count ?? 1) > 1}
+									<!-- keyed on the count: each repeat lands with the same short drop as a new card, no shake -->
+									{#key item.count}
+										<span class="count" in:surfaceIn={{ y: -4 }}>
+											<Badge size="sm" mono tone={item.tone === "error" ? "danger" : item.tone} title={t("같은 알림 {n}번", { n: item.count ?? 1 })}>×{item.count}</Badge>
+										</span>
+									{/key}
+								{/if}
 								{#if act}
 									<button
 										type="button"
@@ -265,7 +363,10 @@
 									</button>
 								{/if}
 							</div>
-							<CountdownClose ms={item.ms} {paused} onclick={() => app.feedback.dismissToast(item.id)} />
+							<!-- a repeat restarts the time left, so the ring starts over with it -->
+							{#key item.rank}
+								<CountdownClose ms={item.ms} {paused} onclick={() => app.feedback.dismissToast(item.id)} />
+							{/key}
 						</div>
 					{:else}
 						{@const notice = entry.item}
@@ -341,10 +442,24 @@
 		color: var(--text);
 		font-size: var(--fs-sm);
 		line-height: 20px;
+		/* pan-y: a vertical scroll still scrolls the page; sideways moves come to the swipe handlers */
+		touch-action: pan-y;
 		transition:
 			width var(--motion-normal) var(--ease),
 			height var(--motion-normal) var(--ease),
-			border-color var(--motion-fast) var(--ease);
+			border-color var(--motion-fast) var(--ease),
+			transform var(--motion-normal) var(--ease),
+			opacity var(--motion-normal) var(--ease);
+	}
+	/* the card sits under the finger while dragged; letting go springs it back through the transition above */
+	.card.dragging {
+		transition: none;
+		user-select: none;
+		cursor: grabbing;
+	}
+	.count {
+		flex: none;
+		display: inline-flex;
 	}
 	/* Over a modal there is no composer to align to: stay compact for short notices (still full-width inside phone gutters)
 	   and cap at --content-w so long errors never stretch edge-to-edge across wide viewports. */
