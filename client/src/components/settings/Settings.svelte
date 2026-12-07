@@ -138,6 +138,20 @@
 	const cliTabs = $derived(server && cliAgents?.server === server.id ? cliAgents.list : []);
 	/** A CLI tab asked for before the server named its CLIs waits for them; "acp" alone opens the first one. */
 	const modelSubShown = $derived(shownModelsSub(modelsSub, cliKnown ? cliTabs.map((a) => a.id) : null));
+	/**
+	 * The top row groups the agent CLIs under one "CLI" tab (일반 · PI SDK · API · CLI); a second row inside it picks the
+	 * CLI. Sub ids stay `acp:<agent>` (deep links, search, the connection dialog's link to one CLI's accounts).
+	 */
+	const modelTop = $derived<"defaults" | "pisdk" | "api" | "acp">(modelSubShown.startsWith("acp") ? "acp" : (modelSubShown as "defaults" | "pisdk" | "api"));
+	/** The CLI last shown on this server: the "CLI" tab reopens it instead of always the first one. */
+	let lastCli = $state<string | null>(null);
+	$effect(() => {
+		if (modelSubShown.startsWith("acp:")) lastCli = modelSubShown;
+	});
+	const cliFaultTotal = $derived(server ? app.cliFaultsOf(server.id).length : 0);
+	const pickModelTop = (v: "defaults" | "pisdk" | "api" | "acp") => {
+		modelsSub = v === "acp" ? ((lastCli && cliTabs.some((a) => `acp:${a.id}` === lastCli) ? lastCli : "acp") as ModelsSub) : v;
+	};
 	/** Asked again while Settings is open (the connection dialog's link to one CLI's accounts). */
 	// svelte-ignore state_referenced_locally
 	let seenSeq = app.settingsSeq;
@@ -346,16 +360,34 @@
 						tabs
 						variant="underline"
 						label={t("모델 세부 구역")}
-						value={modelSubShown}
-						onchange={(v) => (modelsSub = v)}
-						options={[{ id: "defaults", label: tc("tab", "기본 모델") }, { id: "pisdk", label: "PI SDK" }, { id: "api", label: "API" }, ...cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))]}
+						value={modelTop}
+						onchange={pickModelTop}
+						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "pisdk" as const, label: "PI SDK" }, { id: "api" as const, label: "API" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }])]}
 					>
 						{#snippet option({ id, label })}
-							{@const broken = id.startsWith("acp:") ? cliFaultCount(id.slice(4)) : id === "defaults" && server ? app.problemsOf(server.id).length : 0}
+							{@const broken = id === "acp" ? cliFaultTotal : id === "defaults" && server ? app.problemsOf(server.id).length : 0}
 							<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={id === "defaults" ? t("설정 문제 {n}", { n: broken }) : t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
 						{/snippet}
 					</Segmented>
 				</div>
+				{#if modelTop === "acp" && cliTabs.length}
+					<div class="clitabs">
+						<Segmented
+							tabs
+							size="sm"
+							full={false}
+							label={t("CLI 선택")}
+							value={modelSubShown as `acp:${string}`}
+							onchange={(v) => (modelsSub = v)}
+							options={cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))}
+						>
+							{#snippet option({ id, label })}
+								{@const broken = cliFaultCount(id.slice(4))}
+								<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
+							{/snippet}
+						</Segmented>
+					</div>
+				{/if}
 				{#if modelSubShown.startsWith("acp:")}
 					{#key `${server.id}:${modelSubShown}`}<AgentProfilesPane serverId={server.id} agent={modelSubShown.slice(4)} />{/key}
 				{:else if modelSubShown === "acp"}
@@ -419,6 +451,10 @@
 	.subopt {
 		position: relative;
 		--pin-ring: var(--bg);
+	}
+	/* the CLI tab's own row: which CLI's accounts are shown below */
+	.clitabs {
+		margin-bottom: 16px;
 	}
 	.srvopt.off {
 		color: var(--text-faint);
