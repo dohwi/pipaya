@@ -16,7 +16,7 @@ export const SETTINGS_TABS = [
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "info", label: msg("서버"), icon: "server", sub: msg("연결 정보 · 버전 · 접속 기기"), server: true, cluster: "server" },
-	{ id: "models", label: msg("모델"), icon: "key", sub: msg("PI SDK · API · 에이전트 CLI 계정 · 기본 모델"), server: true, cluster: "agent" },
+	{ id: "models", label: msg("모델"), icon: "key", sub: msg("기본 모델 · PI SDK · API · 에이전트 CLI 계정"), server: true, cluster: "agent" },
 	{ id: "tools", label: msg("에이전트"), icon: "widgets", sub: msg("도구 · 서브에이전트 · 명령 보호"), server: true, cluster: "agent" },
 	{ id: "mcp", label: msg("MCP"), icon: "plug", sub: msg("MCP 서버 연결"), server: true, cluster: "agent" },
 	{ id: "sessions", label: msg("대화"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
@@ -26,14 +26,15 @@ export const SETTINGS_TABS = [
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 /**
- * Legacy / sub-tab ids accepted by `openSettings(...)` and routed into their parent section. Under "모델": `pisdk`
- * (subscription sign-ins through the PI SDK), `api`, `acp` (the first agent CLI) and `acp:<agent>` (one CLI's accounts).
+ * Legacy / sub-tab ids accepted by `openSettings(...)` and routed into their parent section. Under "모델": `defaults`
+ * (the server-wide model choices, which take any model), `pisdk` (subscription sign-ins through the PI SDK), `api`,
+ * `acp` (the first agent CLI) and `acp:<agent>` (one CLI's accounts).
  */
-export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "pisdk" | "api" | "acp" | `acp:${string}` | "templates" | "voice";
+export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "defaults" | "pisdk" | "api" | "acp" | `acp:${string}` | "templates" | "voice";
 
 /** The "모델" sub-tabs: PI SDK sign-ins, API connections, then one per agent CLI (`acp:<agent>`; "acp" = the first one). */
-export type ModelsSub = "pisdk" | "api" | "acp" | `acp:${string}`;
-export const isModelsSub = (v: string | undefined): v is ModelsSub => v === "pisdk" || v === "api" || v === "acp" || (!!v && /^acp:[a-z0-9-]+$/.test(v));
+export type ModelsSub = "defaults" | "pisdk" | "api" | "acp" | `acp:${string}`;
+export const isModelsSub = (v: string | undefined): v is ModelsSub => v === "defaults" || v === "pisdk" || v === "api" || v === "acp" || (!!v && /^acp:[a-z0-9-]+$/.test(v));
 
 /**
  * The "모델" sub-tab to show: a CLI id the server does not name (yet, or anymore) waits on "acp:<id>" while the list
@@ -46,7 +47,7 @@ export function shownModelsSub(want: ModelsSub, clis: readonly string[] | null):
 }
 
 export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: string } {
-	if (raw === "pisdk" || raw === "api" || raw === "acp" || isModelsSub(raw)) return { tab: "models", sub: raw };
+	if (isModelsSub(raw)) return { tab: "models", sub: raw };
 	switch (raw) {
 		case "servers": return { tab: "info" };
 		case "devices": return { tab: "info", sub: "devices" };
@@ -96,11 +97,12 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "keys", label: msg("입력창 기본 편집 단축키 우선"), words: "shortcut input terminal native cursor arrow cmd ctrl edit line start end 입력창 터미널 기본 편집 커서 화살표 단축키 네이티브 줄 처음 끝" }, // i18n-ok: search words in either language
 	{ tab: "info", sub: "devices", label: msg("접속 기기"), words: "device phone qr pair mobile 기기 폰 모바일 페어링 연결 링크" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "api", label: msg("모델 연결"), words: "model provider key api 모델 연결 키 프로바이더" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("새 대화 기본 모델"), words: "default model new chat start reasoning thinking speed 기본 모델 새 대화 시작 추론 강도 속도" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "pisdk", label: msg("PI SDK 로그인"), words: "pi sdk oauth subscription login sign in pro max plus 구독 로그인 계정" }, // i18n-ok: search words in either language
-	{ tab: "models", sub: "api", label: msg("컨텍스트 압축 모델"), words: "compaction compact summary auto threshold keep recent tokens max prompt style 컨텍스트 압축 모델 요약 자동 기준 보존 토큰 최대 길이 프롬프트 스타일 지침" }, // i18n-ok: search words in either language
-	{ tab: "models", sub: "api", label: msg("시스템 모델"), words: "system model title purpose session name group handle refresh periodic interval prompt style language follow-up suggestions 시스템 모델 대화 제목 역할 세션 이름 그룹 이름 코드네임 중간 자동 갱신 주기 간격 프롬프트 스타일 언어 지침 다음 질문 추천 개수" }, // i18n-ok: search words in either language
-	{ tab: "models", sub: "api", label: msg("폴백 모델"), words: "fallback retry zero output model 폴백 모델 대체 우회 재시도 무응답" }, // i18n-ok: search words in either language
-	{ tab: "models", sub: "api", label: msg("이미지 모델"), words: "image model picture draw generate 이미지 모델 그림 생성" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("컨텍스트 압축 모델"), words: "compaction compact summary auto threshold keep recent tokens max prompt style 컨텍스트 압축 모델 요약 자동 기준 보존 토큰 최대 길이 프롬프트 스타일 지침" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("시스템 모델"), words: "system model title purpose session name group handle refresh periodic interval prompt style language follow-up suggestions 시스템 모델 대화 제목 역할 세션 이름 그룹 이름 코드네임 중간 자동 갱신 주기 간격 프롬프트 스타일 언어 지침 다음 질문 추천 개수" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("폴백 모델"), words: "fallback retry zero output model 폴백 모델 대체 우회 재시도 무응답" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("이미지 모델"), words: "image model picture draw generate 이미지 모델 그림 생성" }, // i18n-ok: search words in either language
 	{ tab: "tools", label: msg("에이전트 도구"), words: "tools agent permission 도구 에이전트" }, // i18n-ok: search words in either language
 	{ tab: "tools", label: msg("서브에이전트 위임"), words: "subagent sub-agent delegate helper role 서브에이전트 위임 역할 도우미" }, // i18n-ok: search words in either language; "helper / 도우미" was the old name
 	{ tab: "tools", sub: "guard", label: msg("명령 보호"), words: "guard bash rm find delete mkfs wipefs blkdiscard sgdisk dd tee fork bomb chmod chown chgrp 명령 보호 차단 보안 안전 삭제 디스크 포크 권한" }, // i18n-ok: search words in either language

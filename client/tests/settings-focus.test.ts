@@ -9,15 +9,15 @@ describe("settingsTarget", () => {
 		expect(settingsTarget({ kind: "server", label: "a" }, {})).toEqual({ tab: "info", focus: null });
 	});
 	test("a provider lands on its own row when it has one, else on the connection list", () => {
-		expect(settingsTarget({ kind: "provider", label: "local" }, { custom })).toEqual({ tab: "models", focus: { kind: "provider", provider: "local" } });
-		expect(settingsTarget({ kind: "provider", label: "anthropic" }, { builtin: { storedCredential: "oauth" } })).toEqual({ tab: "models", focus: { kind: "provider", provider: "anthropic" } });
-		expect(settingsTarget({ kind: "provider", label: "openai" }, { builtin: { storedCredential: null } })).toEqual({ tab: "models", focus: { kind: "connections" } });
+		expect(settingsTarget({ kind: "provider", label: "local" }, { custom })).toEqual({ tab: "api", focus: { kind: "provider", provider: "local" } });
+		expect(settingsTarget({ kind: "provider", label: "anthropic" }, { builtin: { storedCredential: "oauth" } })).toEqual({ tab: "api", focus: { kind: "provider", provider: "anthropic" } });
+		expect(settingsTarget({ kind: "provider", label: "openai" }, { builtin: { storedCredential: null } })).toEqual({ tab: "api", focus: { kind: "connections" } });
 	});
 	test("a model lands on its row in an added connection's list, else on its connection", () => {
-		expect(settingsTarget({ kind: "model", label: "qwen", provider: "local" }, { custom })).toEqual({ tab: "models", focus: { kind: "model", provider: "local", model: "qwen" } });
-		expect(settingsTarget({ kind: "model", label: "gone", provider: "local" }, { custom })).toEqual({ tab: "models", focus: { kind: "provider", provider: "local" } });
-		expect(settingsTarget({ kind: "model", label: "opus", provider: "anthropic" }, { builtin: { storedCredential: "api_key" } })).toEqual({ tab: "models", focus: { kind: "provider", provider: "anthropic" } });
-		expect(settingsTarget({ kind: "model", label: "gpt", provider: "openai" }, {})).toEqual({ tab: "models", focus: { kind: "connections" } });
+		expect(settingsTarget({ kind: "model", label: "qwen", provider: "local" }, { custom })).toEqual({ tab: "api", focus: { kind: "model", provider: "local", model: "qwen" } });
+		expect(settingsTarget({ kind: "model", label: "gone", provider: "local" }, { custom })).toEqual({ tab: "api", focus: { kind: "provider", provider: "local" } });
+		expect(settingsTarget({ kind: "model", label: "opus", provider: "anthropic" }, { builtin: { storedCredential: "api_key" } })).toEqual({ tab: "api", focus: { kind: "provider", provider: "anthropic" } });
+		expect(settingsTarget({ kind: "model", label: "gpt", provider: "openai" }, {})).toEqual({ tab: "api", focus: { kind: "connections" } });
 	});
 	test("a role lands on its row; a project role on the list, a made-up one on the delegate settings", () => {
 		expect(settingsTarget({ kind: "subagent", label: "explore" }, { roleScope: "global" })).toEqual({ tab: "tools", focus: { kind: "role", name: "explore" } });

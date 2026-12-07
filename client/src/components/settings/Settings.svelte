@@ -29,7 +29,7 @@
 	import { serverUpdater } from "../../lib/server-update.svelte";
 	import { SETTINGS_TABS, isModelsSub, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
 	import PiSdkPane from "../models/PiSdkPane.svelte";
-	import { t } from "../../lib/i18n";
+	import { t, tc } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { phoneBack, phoneStart, touchOnly } from "../../lib/settings-phone";
@@ -42,8 +42,11 @@
 	/** Sub-tabs inside grouped sections ("info": info|devices, "tools": tools|guard, "sessions": sessions|templates|voice). */
 	let infoSub = $state<"info" | "devices">(initial.tab === "info" && initial.sub === "devices" ? "devices" : "info");
 	let toolsSub = $state<"tools" | "guard">(initial.tab === "tools" && initial.sub === "guard" ? "guard" : "tools");
-	/** "모델": "pisdk" (subscription sign-ins), "api" (model connections) or one agent CLI's accounts (`acp:<agent>`; the server names the CLIs). */
-	let modelsSub = $state<ModelsSub>(initial.tab === "models" && isModelsSub(initial.sub) ? initial.sub : "api");
+	/**
+	 * "모델": "defaults" (the server-wide model choices, which take any model), "pisdk" (subscription sign-ins), "api"
+	 * (model connections) or one agent CLI's accounts (`acp:<agent>`; the server names the CLIs).
+	 */
+	let modelsSub = $state<ModelsSub>(initial.tab === "models" && isModelsSub(initial.sub) ? initial.sub : "defaults");
 	let sessionsSub = $state<"sessions" | "templates" | "voice">(
 		initial.tab === "sessions" && (initial.sub === "templates" || initial.sub === "voice") ? initial.sub : "sessions",
 	);
@@ -188,7 +191,7 @@
 		} else if (h.target.tab === "tools") {
 			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
 		} else if (h.target.tab === "models") {
-			modelsSub = isModelsSub(h.target.sub) ? h.target.sub : "api";
+			modelsSub = isModelsSub(h.target.sub) ? h.target.sub : "defaults";
 		} else if (h.target.tab === "sessions") {
 			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
 		}
@@ -345,11 +348,11 @@
 						label={t("모델 세부 구역")}
 						value={modelSubShown}
 						onchange={(v) => (modelsSub = v)}
-						options={[{ id: "pisdk", label: "PI SDK" }, { id: "api", label: "API" }, ...cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))]}
+						options={[{ id: "defaults", label: tc("tab", "기본 모델") }, { id: "pisdk", label: "PI SDK" }, { id: "api", label: "API" }, ...cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))]}
 					>
 						{#snippet option({ id, label })}
-							{@const broken = id.startsWith("acp:") ? cliFaultCount(id.slice(4)) : 0}
-							<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
+							{@const broken = id.startsWith("acp:") ? cliFaultCount(id.slice(4)) : id === "defaults" && server ? app.problemsOf(server.id).length : 0}
+							<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={id === "defaults" ? t("설정 문제 {n}", { n: broken }) : t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
 						{/snippet}
 					</Segmented>
 				</div>
@@ -360,7 +363,7 @@
 				{:else if modelSubShown === "pisdk"}
 					{#key server.id}<PiSdkPane serverId={server.id} />{/key}
 				{:else}
-					{#key server.id}<ServerForm target={server.id} embedded section="models" />{/key}
+					{#key `${server.id}:${modelSubShown}`}<ServerForm target={server.id} embedded section="models" modelsPart={modelSubShown === "defaults" ? "defaults" : "connections"} />{/key}
 				{/if}
 			{:else if current.server && server}
 				{#key server.id}<ServerForm target={server.id} embedded section={current.id as "models" | "mcp"} only={current.id === "mcp" && extId?.startsWith("mcp:") ? extId.slice(4) : null} onselectmcp={(name) => (extId = name ? `mcp:${name}` : null)} />{/key}

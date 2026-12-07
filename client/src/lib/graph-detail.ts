@@ -91,7 +91,8 @@ export function roleStats(runs: DelegateRun[], role: string, open: (sessionId: s
 
 /** What the detail dialog's "설정 열기" opens for a card: the section, and the row in it to bring into view. */
 export interface SettingsTarget {
-	tab: SettingsTabId;
+	/** A section, or a "모델" sub-tab id (`api`: a connection's rows live on the API tab, not the default-model one). */
+	tab: SettingsTabId | "api";
 	focus: SettingsFocus | null;
 }
 
@@ -112,11 +113,11 @@ export function settingsTarget(
 		case "session":
 			return { tab: "info", focus: null };
 		case "provider":
-			return { tab: "models", focus: hasRow(card.label) ? { kind: "provider", provider: card.label } : { kind: "connections" } };
+			return { tab: "api", focus: hasRow(card.label) ? { kind: "provider", provider: card.label } : { kind: "connections" } };
 		case "model": {
 			const provider = card.provider ?? "";
-			if (ctx.custom?.id === provider && ctx.custom.models.some((m) => m.id === card.label)) return { tab: "models", focus: { kind: "model", provider, model: card.label } };
-			return { tab: "models", focus: hasRow(provider) ? { kind: "provider", provider } : { kind: "connections" } };
+			if (ctx.custom?.id === provider && ctx.custom.models.some((m) => m.id === card.label)) return { tab: "api", focus: { kind: "model", provider, model: card.label } };
+			return { tab: "api", focus: hasRow(provider) ? { kind: "provider", provider } : { kind: "connections" } };
 		}
 		case "subagent":
 			if (card.free) return { tab: "tools", focus: { kind: "delegate" } };

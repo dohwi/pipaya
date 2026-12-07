@@ -236,7 +236,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     row = settings.get_by_role("tablist", name="모델 세부 구역")
                     codex = row.get_by_role("tab", name="Codex", exact=True)
                     expect(codex).to_be_visible()
-                    # Follow label ink boxes (not the moving underline) from the long API pane to a short CLI pane
+                    # The first sub-tab holds the server-wide model choices (they take any model, not only API ones).
+                    defaults_tab = row.get_by_role("tab", name="기본 모델", exact=True)
+                    expect(defaults_tab).to_have_attribute("aria-selected", "true")
+                    # Follow label ink boxes (not the moving underline) from the long default-model pane to a short CLI pane
                     # and back. Compare in scroll-content coordinates so intentional horizontal scrolling is allowed.
                     labels = """row => Array.from(row.querySelectorAll('button'), button => {
                         const r = document.createRange(); r.selectNodeContents(button.querySelector('.subopt'));
@@ -253,9 +256,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(settings.get_by_text("세션 표시 방식", exact=True)).to_have_count(0)
                     assert row.evaluate(labels) == before, "model tab labels moved when the panel height changed"
                     codex.press("Home")
+                    expect(defaults_tab).to_be_focused()
                     row.get_by_role("tab", name="PI SDK").press("ArrowRight")
                     expect(api_tab).to_be_focused()
                     expect(api_tab).to_have_attribute("aria-selected", "true")
+                    # The API tab keeps only the connections; the default model is on its own tab.
+                    expect(settings.get_by_role("button", name="연결 추가", exact=True)).to_be_visible()
+                    expect(settings.get_by_role("button", name="기본 모델", exact=True)).to_have_count(0)
+                    api_tab.press("Home")
+                    expect(defaults_tab).to_have_attribute("aria-selected", "true")
                     settings.get_by_role("button", name="기본 모델", exact=True).click()
                     picker = page.get_by_role("dialog", name="기본 모델")
                     expect(picker).to_be_visible()

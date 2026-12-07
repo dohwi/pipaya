@@ -39,7 +39,8 @@
 	 */
 	type Section = "info" | "agent" | "models" | "tools" | "mcp" | "sessions" | "devices";
 	/** `section` pins one pane of an existing server (the settings window's sidebar picks it): no header, no tabs. */
-	let { target, embedded = false, onclose, section, only = null, onselectmcp }: { target: string | "new"; embedded?: boolean; onclose?: () => void; section?: Section; only?: string | null; onselectmcp?: (name: string | null) => void } = $props();
+	/** `modelsPart`: the settings window splits the model pane into its connections ("API") and the server-wide model choices ("기본 모델"). */
+	let { target, embedded = false, onclose, section, only = null, onselectmcp, modelsPart = "all" }: { target: string | "new"; embedded?: boolean; onclose?: () => void; section?: Section; only?: string | null; onselectmcp?: (name: string | null) => void; modelsPart?: "all" | "connections" | "defaults" } = $props();
 
 	// App.svelte re-mounts this component per target ({#key}), so reading `target` once is intended.
 	// svelte-ignore state_referenced_locally
@@ -285,7 +286,7 @@
 		</div>
 	{:else if editing && (tab === "agent" || tab === "models" || tab === "tools" || tab === "mcp")}
 		<!-- the modal keeps one "에이전트" tab with all three; the settings window pins one of them per section -->
-		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>{#key editing.id}{#if tab === "agent" || tab === "models"}<ModelConnections serverId={editing.id} />{/if}{#if tab === "agent" || tab === "tools"}<ToolSettings serverId={editing.id} />{/if}{#if tab === "agent" || tab === "mcp"}<McpSettings serverId={editing.id} {only} onselect={onselectmcp} />{/if}{/key}</div>
+		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>{#key editing.id}{#if tab === "agent" || tab === "models"}<ModelConnections serverId={editing.id} part={tab === "models" ? modelsPart : "all"} />{/if}{#if tab === "agent" || tab === "tools"}<ToolSettings serverId={editing.id} />{/if}{#if tab === "agent" || tab === "mcp"}<McpSettings serverId={editing.id} {only} onselect={onselectmcp} />{/if}{/key}</div>
 	{:else}
 		<form onsubmit={submit} in:paneIn={{ x: dir * 18 }}>
 			<div class="body">
