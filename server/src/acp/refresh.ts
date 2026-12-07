@@ -6,6 +6,7 @@
  *    every half hour. Limits are read only while some app or extension asked for them in the last day: a server whose
  *    users never look at limits starts no CLI for them.
  *  - Model lists are read again every few hours (one account per tick), and the API connections' lists with them.
+ *  - The CLIs the server installed itself are updated (Antigravity's own updater is off, see tools.ts).
  *
  * Each read starts a CLI process, so every interval here is minutes, never seconds.
  */
@@ -38,6 +39,8 @@ export interface AcpRefreshDeps {
 	quotas: { cached(id: string): AcpQuotaReading | undefined; read(id: string, force?: boolean): Promise<AcpQuotaReading> };
 	/** The API connections' model lists (refreshes only the stale ones itself). */
 	refreshConnections(): void;
+	/** Updates the agent CLIs the server installed itself (throttled by the callee; see AcpTools.updateAgy). */
+	updateTools?: () => void;
 	now?: () => number;
 }
 
@@ -118,6 +121,7 @@ export class AcpRefresher {
 			this.connectionsAt = now;
 			try { this.deps.refreshConnections(); } catch { /* the next pass tries again */ }
 		}
+		try { this.deps.updateTools?.(); } catch { /* the next pass tries again */ }
 		const list = (await this.deps.profiles()).filter((p) => p.enabled);
 		if (this.stopped) return;
 		if (this.interested()) {

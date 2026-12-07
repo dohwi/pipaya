@@ -198,6 +198,8 @@ describe("helpers", () => {
 	test("Antigravity runs in its own HOME with file-stored login, without Google keys of the server", () => {
 		const env = agentEnv(AGENT_SPECS.agy, "/p/agy1", { PATH: "/bin", GEMINI_API_KEY: "k", google_api_key: "k", GEMINI_HOME: "/x", HOME: "/home/me" });
 		expect(env).toMatchObject({ PATH: "/bin", HOME: "/p/agy1", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" });
+		// its own background updater flashes a console window on Windows: the server updates it instead
+		expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
 		expect(env.SSH_CONNECTION).toBeTruthy();
 		expect(env.GEMINI_API_KEY).toBeUndefined();
 		expect(env.google_api_key).toBeUndefined();

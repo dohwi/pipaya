@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AcpAgentKind } from "./profiles.ts";
 import { ATTACH_PARENT_CONSOLE } from "../windows-console.ts";
@@ -24,6 +24,18 @@ export const NPM_PACKAGES: Partial<Record<AcpAgentKind, string>> = {
 const AGY_MANIFEST = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
 const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
+
+/**
+ * Turns Antigravity's own background updater off (only the exact value `true` does). Unless it is off, every agy command
+ * (a limit read, a chat) starts `agy --bg-updater` at most every 15 minutes per HOME, and on Windows that one runs as a
+ * DETACHED_PROCESS: without a console, the `agy --version` it starts next gets a brand-new visible console, a flashing
+ * window the server's hidden console (windows-console.ts) cannot prevent. The server updates its own copy instead
+ * (`AcpTools.updateAgy`).
+ */
+export const AGY_NO_SELF_UPDATE = { AGY_CLI_DISABLE_AUTO_UPDATE: "true" } as const;
+/** How often the server runs `agy update` on the copy it installed. */
+export const AGY_UPDATE_MS = 24 * 3600_000;
+const AGY_UPDATE_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * Preloaded into every JS adapter. `BUN_BE_BUN` makes the compiled server act as `bun` for the adapter, but Bun hands its
@@ -60,6 +72,7 @@ export interface JsRunner { command: string; prefix: string[]; env: Record<strin
 
 export class AcpTools {
 	private installs = new Map<AcpAgentKind, Promise<void>>();
+	private updating: Promise<boolean> | null = null;
 	private errors = new Map<AcpAgentKind, string>();
 	private chain: Promise<unknown> = Promise.resolve();
 
@@ -153,6 +166,33 @@ export class AcpTools {
 			const tail = `${err}\n${out}`.trim().split("\n").filter(Boolean).slice(-3).join(" · ").slice(-400);
 			throw new Error(`installing ${pkg} failed${tail ? `: ${redactSecrets(tail)}` : ""}`);
 		}
+	}
+
+	/**
+	 * Runs `agy update` on the copy this server installed, at most once per `AGY_UPDATE_MS` (kept across restarts in a
+	 * stamp file), since its own updater is off (AGY_NO_SELF_UPDATE). A CLI found on PATH is left to whoever installed it.
+	 * The run gets no window of its own and shares the server's hidden console, like every other child. True when it ran.
+	 */
+	updateAgy(now = Date.now()): Promise<boolean> {
+		if (this.updating) return this.updating;
+		const bin = this.agyBinary();
+		if (!bin || this.installs.has("agy")) return Promise.resolve(false);
+		const stamp = join(this.dir, "agy-update-checked");
+		try { if (now - statSync(stamp).mtimeMs < AGY_UPDATE_MS) return Promise.resolve(false); } catch { /* never checked */ }
+		const run = (async () => {
+			// stamped first: a run that fails or hangs is not retried every minute
+			writeFileSync(stamp, "");
+			const home = join(this.dir, "agy-update");
+			mkdirSync(home, { recursive: true });
+			const env = { ...cleanEnv(), HOME: home, USERPROFILE: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", ...AGY_NO_SELF_UPDATE };
+			const proc = Bun.spawn([bin, "update"], { windowsHide: true, cwd: home, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+			const timer = setTimeout(() => proc.kill(), AGY_UPDATE_TIMEOUT_MS);
+			try { await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]); }
+			finally { clearTimeout(timer); }
+			return true;
+		})().catch(() => false).finally(() => { this.updating = null; });
+		this.updating = run;
+		return run;
 	}
 
 	private async installAgy(): Promise<void> {

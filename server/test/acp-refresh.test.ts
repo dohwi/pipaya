@@ -10,6 +10,7 @@ function rig(list: AcpRefreshProfile[], opts: { readThrows?: boolean } = {}) {
 	const reads: [string, boolean | undefined][] = [];
 	const models: string[] = [];
 	let connections = 0;
+	let updates = 0;
 	const r = new AcpRefresher({
 		profiles: async () => list,
 		refreshModels: (id) => { models.push(id); },
@@ -24,9 +25,10 @@ function rig(list: AcpRefreshProfile[], opts: { readThrows?: boolean } = {}) {
 			},
 		},
 		refreshConnections: () => { connections++; },
+		updateTools: () => { updates++; if (opts.readThrows) throw new Error("boom"); },
 		now: () => now,
 	});
-	return { r, reads, models, cache, connections: () => connections, advance: (ms: number) => { now += ms; }, at: () => now };
+	return { r, reads, models, cache, connections: () => connections, updates: () => updates, advance: (ms: number) => { now += ms; }, at: () => now };
 }
 
 describe("AcpRefresher", () => {
@@ -94,6 +96,16 @@ describe("AcpRefresher", () => {
 		x.r.noteInterest();
 		await x.r.tick();
 		expect(x.reads).toEqual([["unknown", true]]);
+		// a failing tool update does not break the pass either
+		expect(x.updates()).toBe(1);
+	});
+
+	test("every pass asks for a tool update (the tools throttle it themselves), also with nobody looking at limits", async () => {
+		const x = rig([]);
+		await Promise.all([x.r.tick(), x.r.tick()]);
+		expect(x.updates()).toBe(1);
+		await x.r.tick();
+		expect(x.updates()).toBe(2);
 	});
 
 	test("one stale model list per pass, oldest first; broken, loading, never-read or signed-out accounts are skipped", async () => {

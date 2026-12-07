@@ -9,7 +9,7 @@ import type { ThinkingLevel } from "../shared/thinking.ts";
 import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
 import { AcpCatalogs, capsOf, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
-import { AcpTools, cleanEnv } from "./tools.ts";
+import { AcpTools, AGY_NO_SELF_UPDATE, cleanEnv } from "./tools.ts";
 
 /**
  * Agent profiles: one official agent CLI (Claude Code, Codex, Antigravity) bound to its own config folder.
@@ -164,7 +164,8 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		// keyring entry; over SSH it keeps it in a file under HOME instead (Orca, T3 Code). The SSH marker and the file-
 		// storage switch keep each profile's login in `<dir>/.gemini/antigravity-cli/antigravity-oauth-token`.
 		args: () => ["acp"],
-		env: (dir) => ({ HOME: dir, USERPROFILE: dir, SSH_CONNECTION: process.env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_ACP_FORCE_FILE_STORAGE: "1" }),
+		// AGY_NO_SELF_UPDATE: its background updater flashes a console window on Windows (see tools.ts).
+		env: (dir) => ({ HOME: dir, USERPROFILE: dir, SSH_CONNECTION: process.env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_ACP_FORCE_FILE_STORAGE: "1", ...AGY_NO_SELF_UPDATE }),
 		scrub: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GEMINI_HOME", "GEMINI_DIR"],
 		install: "curl -fsSL https://antigravity.google/cli/install.sh | sh",
 		login: (dir) => `HOME=${q(dir)} agy acp --login`,
