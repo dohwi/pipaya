@@ -51,6 +51,23 @@ export function readLaunchPrefs(value: unknown): LaunchPrefs {
 	return { default: raw.default === "recent" ? "recent" : readRef(raw.default) ?? "server", ...(recent ? { recent } : {}) };
 }
 
+/** Only the display name, id and launch status of a profile; never other account or login metadata. */
+export const launchProfileOf = ({ id, label, publicLabel, provider, agentName, enabled, setup, models }: AcpProfile): LaunchProfile => ({
+	id, label, publicLabel, provider, agentName, enabled, defaultModel: models?.defaultModel, setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.fault ? { fault: setup.fault } : {}) },
+});
+
+/**
+ * A server's catalog named the way the app shows it (see `accountNamedModels`), for screens that read a server directly
+ * instead of through its link (settings of a server that is not the open one). No profile read when it has no CLI model;
+ * a failed read leaves the names as the server sent them.
+ */
+export async function fetchNamedModels(api: { models(): Promise<ModelInfo[]>; acpProfiles(): Promise<{ profiles: AcpProfile[] }> }): Promise<ModelInfo[]> {
+	const models = await api.models();
+	if (!models.some(cliModel)) return models;
+	const profiles = await api.acpProfiles().then((r) => r.profiles.map(launchProfileOf), () => []);
+	return accountNamedModels(models, profiles);
+}
+
 /** What an agent CLI account is called everywhere in the app: its name (the signed-in email), never the internal id. */
 export const accountName = (p: Pick<LaunchProfile, "id" | "label" | "publicLabel">): string => p.label?.trim() || p.publicLabel?.trim() || p.id;
 

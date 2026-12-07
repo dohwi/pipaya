@@ -84,7 +84,8 @@
 	const key = (p: string, id: string) => `${p}\u0000${id}`;
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
-	const options = $derived(concreteOnly ? chatModelOptions(models, providerName) : models.map(model => ({ model, name: model.name, groupId: model.provider, group: providerName(model.provider) })));
+	// an agent CLI account's models sit under the account ("<CLI> - me@x.com"), as in the composer, not under the bare CLI
+	const options = $derived(concreteOnly ? chatModelOptions(models, providerName) : models.map(model => ({ model, name: model.name, groupId: model.account ? `${model.provider}\0${model.account}` : model.provider, group: model.account ?? providerName(model.provider) })));
 	const hasAccountLimits = $derived(!!tierApi && concreteOnly && options.some(o => o.groupId.includes("\0")));
 	const usage = accountUsage(() => hasAccountLimits ? tierApi ?? null : null);
 	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));

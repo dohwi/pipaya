@@ -8,7 +8,7 @@ import { cliFaults, settingsProblems, type CliFault, type SettingsProblem } from
 import { emptyLinkData, type LinkData } from "./server-link-model";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
-import { accountNamedModels, launchChoices, type LaunchProfile } from "./session-launch";
+import { accountNamedModels, launchChoices, launchProfileOf, type LaunchProfile } from "./session-launch";
 import type { TerminalInfo, TerminalSupport } from "./terminal";
 import type {
 	CompactionSettings, CustomProvider, EndpointDefault, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
@@ -127,9 +127,7 @@ export class ServerLink {
 		if (!this.rawModels.some((m) => m.api === "acp") && !replace) return Promise.resolve();
 		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
 			if (this.launchProfilesRequest !== req || this.stopped) return;
-			this.launchProfiles = profiles.map(({ id, label, publicLabel, provider, agentName, enabled, setup, models }) => ({
-				id, label, publicLabel, provider, agentName, enabled, defaultModel: models?.defaultModel, setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.fault ? { fault: setup.fault } : {}) },
-			}));
+			this.launchProfiles = profiles.map(launchProfileOf);
 		}).catch(() => {
 			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];
 		}).finally(() => {

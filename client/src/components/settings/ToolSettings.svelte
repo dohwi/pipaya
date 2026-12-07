@@ -6,8 +6,9 @@
 	import { reflow } from "../../lib/motion";
 	import { toolLabel } from "../../lib/settings-search";
 	import { Api, errorText } from "../../lib/api";
+	import { fetchNamedModels } from "../../lib/session-launch";
 	import { app } from "../../lib/store.svelte";
-	import type { DelegateMode, DelegatePolicy, DelegateRoles, ModelInfo, SubagentInfo, ToolsInfo } from "../../lib/types";
+	import type { DelegateMode, DelegatePolicy, DelegateRoles, ModelInfo, ProviderInfo, SubagentInfo, ToolsInfo } from "../../lib/types";
 	import SubagentsPanel from "../agent/SubagentsPanel.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -49,12 +50,18 @@
 	/** A load that finished for another server is not this server's. */
 	const shown = $derived(cfg && cfg.id === serverId ? cfg : null);
 
-	let models = $state<{ id: string; list: ModelInfo[] } | null>(null);
+	let models = $state<{ id: string; list: ModelInfo[]; providers: ProviderInfo[] } | null>(null);
 	$effect(() => {
 		const id = serverId;
-		apiOf(id)?.models().then((list) => (models = { id, list: list.filter((m) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true)) })).catch(() => {});
+		const a = apiOf(id);
+		if (!a) return;
+		// CLI models named by their account, never the internal profile id; connections by name for the picker's groups
+		void Promise.all([fetchNamedModels(a), a.providers().catch(() => [])])
+			.then(([list, providers]) => (models = { id, providers, list: list.filter((m) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true)) }))
+			.catch(() => {});
 	});
 	const modelList = $derived(models && models.id === serverId ? models.list : []);
+	const providerList = $derived(models && models.id === serverId ? models.providers : []);
 
 	/** Compact global role summary + separate management modal (like ProviderCard -> ConnectionForm). */
 	let rolesOpen = $state(false);
@@ -167,7 +174,8 @@
 		if (!d || d.policy !== "allowlist") return [];
 		const present: AllowlistRow[] = modelList.map((m) => {
 			const key = `${m.provider}/${m.id}`;
-			return { key, label: m.name.trim() || m.id, switchLabel: m.name.trim() || key, hint: key, on: d.models.includes(key), missing: false };
+			// an agent CLI model is told apart by its account ("<CLI> - me@x.com"), not by its id, which holds the internal profile id
+			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : m.name.trim() || key, hint: m.account ?? key, on: d.models.includes(key), missing: false };
 		});
 		const known = new Set(present.map((r) => r.key));
 		const missing: AllowlistRow[] = d.models
@@ -263,7 +271,7 @@
 			<IconButton icon="retry" label={t("새로고침")} tip onclick={() => rolesRefresh++} />
 		{/snippet}
 		<DialogBody gap>
-			<SubagentsPanel {serverId} models={modelList} globalOnly refresh={rolesRefresh} bind:count={modalCount} bare />
+			<SubagentsPanel {serverId} models={modelList} providers={providerList} globalOnly refresh={rolesRefresh} bind:count={modalCount} bare />
 		</DialogBody>
 	</Modal>
 {/if}
