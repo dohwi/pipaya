@@ -151,6 +151,10 @@ export interface Live {
 	toolsDir: string;
 	/** Set when the session's tool set changed mid-run (e.g. MCP servers added/reloaded) so the next turn rebuilds tools. */
 	toolsDirty?: boolean;
+	/** MCP server-instruction keys rendered in full in the current system prompt (non-deferred mode). */
+	promptInstructionKeys?: ReadonlySet<string>;
+	/** The before-call gate's state for the current assistant step only: instruction keys it showed in that step. */
+	instructionsGate?: McpInstructionsStep;
 	/** Hints already given this run about working in another worktree without moving there (see work-tree.ts `stayHint`). */
 	hinted?: Set<string>;
 	/** Set by `before_agent_start` extensions; applies to the current run only. */
@@ -172,3 +176,8 @@ export const MAX_REPEATED_CALLS = 6;
 export const promptKey = (skills: SkillRef[], instructions: { path: string; content: string }[], mcpGuides = "") =>
 	JSON.stringify([skills.map((k) => [k.name, k.description, k.path]), instructions.map((i) => [i.path, i.content]), mcpGuides]);
 
+/** One assistant step of the MCP server-instructions gate: sibling calls of a server shown in this step wait. */
+export interface McpInstructionsStep {
+	message: unknown;
+	shown: Set<string>;
+}
