@@ -1,14 +1,6 @@
 import { ApiError, type Api } from "./api";
 import type { AccountLimits } from "./account-limits";
 import { t } from "./i18n";
-import { K, read, write } from "./persist";
-
-/** Shared device preference; readings themselves belong only to the current server/view. */
-let preference = $state<boolean | undefined>(undefined);
-export const accountUsagePreference = {
-	get enabled() { return preference ?? read<boolean>(K.pickerAccountLimits, false) === true; },
-	set enabled(on: boolean) { preference = on; write(K.pickerAccountLimits, on); },
-};
 
 export function usageRequestProblem(e: unknown): string {
 	if (e instanceof ApiError) {
@@ -73,15 +65,18 @@ export function usageFeedOf(api: Api): UsageFeed {
 
 /** The server said a limit changed: refresh its feed when someone already looks at limits there. */
 export function usageChanged(api: Api): void {
-	if (accountUsagePreference.enabled && feeds.has(api.baseUrl)) void usageFeedOf(api).fetch();
+	if (feeds.has(api.baseUrl)) void usageFeedOf(api).fetch();
 }
 
 const NONE = new Map<string, AccountLimits>();
 
-/** Limits for a component: read when it shows up, when the app comes back to the front, and when the server says so. */
+/**
+ * Limits for a component: read when it shows up, when the app comes back to the front, and when the server says so.
+ * Always on where there are CLI accounts (`source` gives null where there are none, so nothing is asked).
+ */
 export function accountUsage(source: () => Api | null) {
 	const feed = $derived.by(() => {
-		const api = accountUsagePreference.enabled ? source() : null;
+		const api = source();
 		return api ? usageFeedOf(api) : null;
 	});
 	$effect(() => {

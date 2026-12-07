@@ -724,24 +724,25 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
             trigger.click()
             picker = page.get_by_role("dialog").last
-            # Usage is opt-in; exercise per-login matching (never by display email) without touching real CLIs.
+            # Usage always shows where there are CLI accounts; exercise per-login matching (never by display email) without touching real CLIs.
             # Mobile settings and picker must use the actual server handler as well as the fixture below.
             pp = state["phone"]
             mobile_settings = pp.get_by_role("dialog", name="설정")
-            mobile_settings.get_by_role("button", name="뒤로").tap()
-            mobile_settings.get_by_role("tab", name="모델", exact=True).tap()
-            mobile_settings.get_by_role("tab", name="Claude Code", exact=True).tap()
-            setting_toggle = mobile_settings.get_by_role("switch", name="계정 잔량 표시")
-            expect(setting_toggle).not_to_be_checked()
+            # an outdated server answers the read with 404: the card says so. The route goes in before the tab opens, since
+            # limits are read on their own as soon as an account is on screen (the read is a GET a paired phone may make).
             def old_server(route):
                 route.fulfill(json={"message":"route not found"}, status=404)
             pp.route("**/acp/usage", old_server)
-            setting_toggle.tap()
+            mobile_settings.get_by_role("button", name="뒤로").tap()
+            mobile_settings.get_by_role("tab", name="모델", exact=True).tap()
+            mobile_settings.get_by_role("tab", name="Claude Code", exact=True).tap()
+            # no switch any more: limits show on their own
+            expect(mobile_settings.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
             expect(mobile_settings.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
             pp.unroute("**/acp/usage", old_server)
             mobile_settings.get_by_role("button", name="잔량 다시 조회").tap()
             expected_404 = "console.error(phone): Failed to load resource: the server responded with a status of 404 (Not Found)"
-            if expected_404 in errors: errors.remove(expected_404)  # synthetic outdated server response only
+            while expected_404 in errors: errors.remove(expected_404)  # synthetic outdated server responses only
             real_limits = mobile_settings.locator(".card-limits summary")
             expect(real_limits).to_contain_text("10%", timeout=20000)
             real_limits.tap()
@@ -752,7 +753,6 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
             pp.locator('button[title="모델 선택"]').last.tap()
             mobile_picker = pp.get_by_role("dialog").last
-            expect(mobile_picker.get_by_role("switch", name="계정 잔량 표시")).to_be_checked()
             expect(mobile_picker.locator("summary.pk-group").filter(has_text="demo")).to_contain_text("10%")
             mobile_picker.get_by_role("button", name="닫기", exact=True).last.tap()
             quota_calls = []
@@ -761,10 +761,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 route.fulfill(json={"quotas": [{"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
                     {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}, {"label":"Weekly","usedPercent":100,"windowMinutes":10080}]}]})
             page.route("**/acp/usage", quota_fixture)
-            toggle = picker.get_by_role("switch", name="계정 잔량 표시")
-            expect(toggle).not_to_be_checked()
-            assert not any(url.endswith("/acp/usage") for url in requests), "unexpected quota read before opt-in"
-            toggle.click()
+            expect(picker.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
+            # the picker was open before the fixture: reopen it so the limits are read through it
+            picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(picker).to_have_count(0)
+            trigger.click()
             quota = picker.locator("summary.pk-group").filter(has_text="demo")
             expect(quota).to_be_visible()
             desktop_size = page.viewport_size
@@ -774,7 +775,6 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 page.wait_for_timeout(350)  # resizing can remount a split pane as the mobile layout
                 if not picker.is_visible():
                     page.locator('button[title="모델 선택"]').last.click()
-                expect(toggle).to_be_checked()
                 # Every window side by side in the header, on one line at every viewport.
                 expect(quota.locator(".windows")).to_have_text("5시간 73%·주간 0%")
                 expect(quota.locator(".window").last).to_have_attribute("title", "주간 · 0%")
@@ -799,16 +799,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             picker.get_by_role("button", name="닫기", exact=True).last.click()
             expect(picker).to_have_count(0)
             trigger.click()
-            expect(toggle).to_be_checked()
-            expect(quota).to_be_visible()
-            toggle.click()
-            expect(quota).to_have_count(0)
-            calls_before_reopen = len(quota_calls)
-            picker.get_by_role("button", name="닫기", exact=True).last.click()
-            expect(picker).to_have_count(0)
-            trigger.click()
-            expect(toggle).not_to_be_checked()
-            assert len(quota_calls) == calls_before_reopen, "unexpected quota read when disabled"
+            expect(quota).to_be_visible()  # the last numbers at once on reopening
+            assert quota_calls, "the picker never read the limits"
             page.unroute("**/acp/usage", quota_fixture)
             big = picker.locator("button.pk-opt").filter(has_text="Big 1")
             endpoint = f"**/sessions/{cli}"

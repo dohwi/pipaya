@@ -13,11 +13,9 @@ async function load() {
 	const dir = await mkdtemp(join(resolve(import.meta.dir, "../node_modules/.cache"), "usage-feed-"));
 	const stubs = `
 		export class ApiError extends Error { constructor(status) { super("x"); this.status = status; } }
-		export const t = (s) => s;
-		export const K = { pickerAccountLimits: "k" };
-		let stored = true; export const read = () => stored; export const write = (_k, v) => { stored = v; };`;
+		export const t = (s) => s;`;
 	await writeFile(join(dir, "stubs.mjs"), stubs);
-	const code = compiled.replace(/from\s+["']\.\/(api|i18n|persist)["']/g, `from "${join(dir, "stubs.mjs")}"`).replace(/^import\s+(type\s+)?\{[^}]*\}\s+from\s+["']\.\/account-limits["'];?$/m, "");
+	const code = compiled.replace(/from\s+["']\.\/(api|i18n)["']/g, `from "${join(dir, "stubs.mjs")}"`).replace(/^import\s+(type\s+)?\{[^}]*\}\s+from\s+["']\.\/account-limits["'];?$/m, "");
 	await writeFile(join(dir, "feed.mjs"), code);
 	const mod = await import(join(dir, "feed.mjs"));
 	const stubMod = await import(join(dir, "stubs.mjs"));

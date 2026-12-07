@@ -1,9 +1,8 @@
 <script lang="ts">
 	import type { ActionId } from "../../lib/keys";
 	import type { Api } from "../../lib/api";
-	import { accountUsage, accountUsagePreference } from "../../lib/account-limit-view.svelte";
+	import { accountUsage } from "../../lib/account-limit-view.svelte";
 	import AccountLimits from "./AccountLimits.svelte";
-	import Switch from "../ui/Switch.svelte";
 	import TierOptions from "./TierOptions.svelte";
 	import { takesTier } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
@@ -227,7 +226,7 @@
 			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
 				{#each starred as m, i (key(m.provider, m.id))}
 					{@const o = labels.get(key(m.provider, m.id))}
-					{#if hasAccountLimits && accountUsagePreference.enabled && o?.groupId.includes("\0") && !shown.some(g => g.id === o.groupId) && !starred.slice(0, i).some(f => labels.get(key(f.provider, f.id))?.groupId === o.groupId)}
+					{#if hasAccountLimits && o?.groupId.includes("\0") && !shown.some(g => g.id === o.groupId) && !starred.slice(0, i).some(f => labels.get(key(f.provider, f.id))?.groupId === o.groupId)}
 						<AccountLimits name={o.group} reading={usage.readings.get(o.groupId)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} />
 					{/if}
 					{@render opt(m, true)}
@@ -235,7 +234,7 @@
 			</div>
 		{/if}
 		{#each shown as g (g.id)}
-			{#if hasAccountLimits && accountUsagePreference.enabled && g.configured && g.id.includes("\0")}
+			{#if hasAccountLimits && g.configured && g.id.includes("\0")}
 				<AccountLimits name={g.name} reading={usage.readings.get(g.id)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} />
 			{:else}<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>{/if}
 			{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
@@ -258,13 +257,11 @@
 	{/snippet}
 
 	{#snippet footerStart()}
-		{#if hasAccountLimits}<span class="limits-toggle">{t("계정 잔량")} <Switch label={t("계정 잔량 표시")} checked={accountUsagePreference.enabled} onchange={on => accountUsagePreference.enabled = on} /></span>{/if}
 		{#if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
 	{/snippet}
 </PickerModal>
 
 <style>
-	.limits-toggle { display: inline-flex; align-items: center; gap: 8px; margin-right: 8px; color: var(--text-dim); font-size: var(--fs-sm); }
 	.favslot {
 		flex: none;
 		width: 34px;
