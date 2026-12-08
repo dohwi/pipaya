@@ -14,6 +14,24 @@ const C40 = "a".repeat(40);
 const gitEntry = (id: string, source: unknown) => ({ id, kind: "server", name: id, version: "0.1.0", description: "d", source });
 
 describe("parseCatalog", () => {
+  test("a retired entry keeps its reason and an in-catalog replacement, and is listed after the live ones", () => {
+    const url = (id: string, more: Record<string, unknown> = {}) => ({ id, kind: "client", name: id, version: "1.0.0", description: "d", source: { type: "url", url: `https://e.test/${id}.json` }, ...more });
+    const c = parseCatalog({ name: "m", extensions: [
+      url("old", { deprecated: "  Use new  ", replacedBy: "new" }),
+      url("gone", { deprecated: "x", replacedBy: "missing" }),
+      url("self", { deprecated: "x", replacedBy: "self" }),
+      url("loose", { replacedBy: "new" }),
+      url("blank", { deprecated: " ", replacedBy: "new" }),
+      url("new"),
+    ] });
+    expect(c.extensions.map((e) => e.id)).toEqual(["loose", "blank", "new", "old", "gone", "self"]);
+    const by = Object.fromEntries(c.extensions.map((e) => [e.id, e]));
+    expect([by.old!.deprecated, by.old!.replacedBy]).toEqual(["Use new", "new"]);
+    expect(by.gone!.replacedBy).toBeUndefined();
+    expect(by.self!.replacedBy).toBeUndefined();
+    expect([by.loose!.deprecated, by.loose!.replacedBy]).toEqual([undefined, undefined]);
+    expect(by.blank!.deprecated).toBeUndefined();
+  });
   test("a server extension in its own repository is read with its pinned commit", () => {
     const c = parseCatalog({ name: "m", extensions: [gitEntry("solo", { type: "git", repo: "me/pipaya-extension-solo", ref: "v0.1.0", commit: C40.toUpperCase() })] });
     expect(c.extensions[0]?.source).toEqual({ type: "git", repo: "me/pipaya-extension-solo", ref: "v0.1.0", commit: C40 });

@@ -1366,6 +1366,8 @@ export const en: Record<string, string> = {
 	"이 서버가 열려 있지 않아 지금은 실행되지 않습니다. 켜 두면 서버를 열 때 시작됩니다.": "This server is not open, so it is not running now. If you turn it on, it starts when you open the server.",
 	"‘{name}’ 확장도 설치해야 동작합니다.": "The extension “{name}” must also be installed for this to work.",
 	"‘{name}’ 확장 필요": "Extension “{name}” required",
+	"‘{name}’ 확장으로 바꾸세요": "Switch to the “{name}” extension",
+	"지원 종료": "Deprecated",
 	"다른 확장과 함께 작동": "Works together with another extension",
 	"‘{name}’ 확장에 포함되어 있어 함께 설치되고 함께 작동합니다.": "Part of the extension “{name}”: installed and working together with it.",
 	"서버에 연결되어 있지 않습니다.": "Not connected to a server.",

@@ -24,6 +24,10 @@ export type MarketEntry = {
   homepage?: string;
   /** Server entries only: id of the client entry (same catalog) that must be installed on the device for this to work. */
   companion?: string;
+  /** Retired by the catalog: why, in a line. Still installable; listed after the live ones. */
+  deprecated?: string;
+  /** Id of the entry (same catalog) that takes a retired one's place. */
+  replacedBy?: string;
   source: MarketSource;
 };
 export type MarketCatalog = { name: string; description?: string; extensions: MarketEntry[] };
@@ -77,9 +81,15 @@ export function parseCatalog(input: unknown): MarketCatalog {
       ...(str(e.license, 40) ? { license: str(e.license, 40) } : {}),
       ...(typeof e.homepage === "string" && safeUrl(e.homepage) ? { homepage: e.homepage } : {}),
       ...(e.kind === "server" && typeof e.companion === "string" && e.companion.length <= 80 && ID.test(e.companion) ? { companion: e.companion } : {}),
+      ...(typeof e.deprecated === "string" && e.deprecated.trim() ? { deprecated: e.deprecated.trim().slice(0, 300) } : {}),
+      ...(typeof e.deprecated === "string" && e.deprecated.trim() && typeof e.replacedBy === "string" && e.replacedBy !== id && e.replacedBy.length <= 80 && ID.test(e.replacedBy) ? { replacedBy: e.replacedBy } : {}),
     });
   }
-  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions };
+  // a replacement must be in this catalog; the live entries come first, each group in catalog order
+  const ids = new Set(extensions.map(x => x.id));
+  for (const x of extensions) if (x.replacedBy && !ids.has(x.replacedBy)) delete x.replacedBy;
+  const ordered = [...extensions.filter(x => !x.deprecated), ...extensions.filter(x => x.deprecated)];
+  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions: ordered };
 }
 
 export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
