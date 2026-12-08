@@ -89,7 +89,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		onHealth: (h) => deps.profiles.report(profileId, h),
 		// a spent limit takes the account out of automatic switching until it resets (a lost login is known from its status)
 		onTurnFailure: (f) => {
-			if (f.kind === "quota") deps.failover?.mark(profileId, "quota", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
+			if (f.kind === "limit") deps.failover?.mark(profileId, "limit", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
 			input.onTurnFailure?.(f);
 		},
 		holdQueueOn: input.holdQueueOn,

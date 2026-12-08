@@ -157,6 +157,11 @@ describe("prompts", () => {
 		expect(lastPromptOf([{ kind: "user", text: " x \n y " }])).toBe("x y");
 		expect(lastPromptOf(undefined)).toBe("");
 	});
+	test("a message asked again on another account is not a new prompt of the person's", () => {
+		const again = [{ kind: "user", text: "q" }, { kind: "assistant" }, { kind: "user", text: "q", switched: { from: "A", to: "B", reason: "limit" } }];
+		expect(sentPrompts(again)).toEqual(["q"]);
+		expect(lastPromptOf([{ kind: "user", text: "first" }, { kind: "user", text: "again", switched: {} }])).toBe("first");
+	});
 });
 
 describe("menuAria", () => {

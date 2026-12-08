@@ -2,6 +2,8 @@
 	import { usageFeedOf } from "../../lib/account-limit-view.svelte";
 	import AcpCompactionSection from "../models/AcpCompactionSection.svelte";
 	import AcpModelSheet from "../models/AcpModelSheet.svelte";
+	import AcpNetworkSheet from "../models/AcpNetworkSheet.svelte";
+	import SettingRow from "../ui/SettingRow.svelte";
 	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -23,15 +25,16 @@
 	import { openExternal } from "../../lib/tauri";
 	import { capsFor, nextProfile, planLabel, profileInput as inputOf, withModelOptions, withModelShown } from "../../lib/acp-profiles";
 	import { tierLabel } from "../../lib/service-tier";
-	import type { AcpCompactionPatch, AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
+	import type { AcpCompactionPatch, AcpFailoverEntry, AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 	import { untrack } from "svelte";
 
 	/**
 	 * The accounts of one official agent CLI on a server (the server names the CLIs: the app carries no product names).
 	 * A session can run on an account instead of pipaya's own loop. The server installs the CLI itself; the person only
 	 * signs in, here: the server runs the CLI's own login and this shows its link and code. Each account keeps its own
-	 * login folder and lists the models its CLI offers. Order is priority: it is the order in the model picker. A session
-	 * keeps the account it was started with: nothing switches accounts on its own.
+	 * login folder and lists the models its CLI offers. Order is priority: it is the order in the model picker, and the
+	 * order automatic switching goes down (off by default, per CLI) when a chat's account spends its usage limit. Each
+	 * account can go out through its own proxy (the "네트워크" sheet).
 	 *
 	 * Laid out like the API tab's connections: one bordered section ("계정", refresh-all on its header) holding a card per
 	 * account (name, account line and state badge on top, the default model, then one row of labelled action buttons),
@@ -77,6 +80,10 @@
 	const hasEnabled = $derived(!!shown?.some(p => p.enabled));
 	const agentInfo = $derived(info?.agents.find((a) => a.id === agent));
 	const agentName = $derived(agentInfo?.name ?? agent);
+	/** This CLI's automatic switching (a server from before it sends none: the section is left out). */
+	const failover = $derived(info?.failover?.[agent]);
+	/** Accounts that switching can move a chat to: switched on, signed in and not left out. */
+	const switchable = $derived((shown ?? []).filter((p) => p.enabled && p.autoSwitch !== false && !p.setup.pending));
 
 	$effect(() => {
 		const api = apiOf(serverId);
@@ -167,6 +174,54 @@
 		if (made?.setup.installed) void watches?.start(made.id);
 	}
 
+	/** This CLI's automatic switching; the answer is the whole list again. */
+	async function saveFailover(change: Partial<AcpFailoverEntry>) {
+		const a = apiOf(serverId);
+		if (!a || busy) return;
+		busy = true;
+		error = "";
+		try {
+			list = { id: serverId, data: await a.setAcpFailover({ [agent]: change }) };
+		} catch (e) {
+			error = errorText(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** "자동 전환에 다시 포함": an account marked as spent takes part in switching again now. */
+	async function clearSpent(p: AcpProfile) {
+		const a = apiOf(serverId);
+		if (!a) return;
+		error = "";
+		try {
+			list = { id: serverId, data: await a.clearAcpSpent(p.id) };
+		} catch (e) {
+			error = errorText(e);
+		}
+	}
+
+	/** When a spent account is tried again, as a local clock time (today) or a date and time. */
+	function untilLabel(at: number): string {
+		const d = new Date(at);
+		const sameDay = d.toDateString() === new Date().toDateString();
+		return sameDay ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+	}
+
+	/** The account whose network sheet is open. */
+	let network = $state<string | null>(null);
+	const networkProfile = $derived(network ? shown?.find((p) => p.id === network) : undefined);
+	async function saveNetwork(next: { proxy: string; autoSwitch: boolean }) {
+		const p = networkProfile;
+		if (!p) return;
+		if (await edit(p, { proxy: next.proxy || undefined, autoSwitch: next.autoSwitch })) network = null;
+	}
+	async function checkProxy(proxy: string) {
+		const a = apiOf(serverId);
+		if (!a || !networkProfile) throw new Error(t("서버에 연결되어 있지 않습니다"));
+		return a.checkAcpProxy(networkProfile.id, proxy);
+	}
+
 	/** The CLI's compaction settings (every account of it); the answer is the whole list again. */
 	async function saveCompaction(patch: AcpCompactionPatch): Promise<boolean> {
 		const a = apiOf(serverId);
@@ -184,7 +239,9 @@
 		}
 	}
 
-	const edit = (p: AcpProfile, change: Partial<AcpProfileInput>) => all && save(all.map((x) => (x.id === p.id ? { ...inputOf(x), ...change } : inputOf(x))));
+	/** One account changed: every account is sent (a key set to undefined, like a cleared proxy, is left out). */
+	const edit = (p: AcpProfile, change: Partial<AcpProfileInput>) => all && save(all.map((x) => (x.id === p.id ? withoutUnset({ ...inputOf(x), ...change }) : inputOf(x))));
+	const withoutUnset = (o: AcpProfileInput): AcpProfileInput => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as unknown as AcpProfileInput;
 	const toggle = (p: AcpProfile, on: boolean) => edit(p, { enabled: on });
 	const remove = (p: AcpProfile) => all && save(all.filter((x) => x.id !== p.id).map(inputOf));
 
@@ -310,7 +367,7 @@
 <div class="body">
 	<ExtrasIntro
 		what={t("대화를 pipaya 자체 엔진 대신 {name} 공식 CLI로 실행합니다. 계정을 추가하면 서버가 CLI를 설치하고, 로그인하면 그 계정의 모델이 모델 선택에 나타납니다.", { name: agentName })}
-		how={t("계정마다 로그인이 따로 저장됩니다. 위에 있는 계정이 모델 선택에서도 먼저 나옵니다. 대화는 고른 계정을 계속 쓰고 저절로 바뀌지 않습니다. 예약 작업에는 쓸 수 없습니다.")}
+		how={t("로그인 정보는 계정별로 저장됩니다. 목록의 위쪽에 있는 계정일수록 모델 선택에 먼저 표시되고, 자동 전환도 이 순서를 따릅니다. 예약 작업에는 쓸 수 없습니다.")}
 	/>
 	{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
 
@@ -352,10 +409,24 @@
 							{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
 							{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
 							{:else if p.setup.fault}<Badge tone="danger">{t("오류")}</Badge>
+							{:else if p.spent}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
 							{:else if p.setup.loggedIn === true}<Badge tone="ok">{t("사용 가능")}</Badge>
 							{:else if p.setup.loggedIn === false}<Badge tone="warn">{t("로그인 필요")}</Badge>{/if}
 						</div>
 						{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
+						<!-- how the account goes out and whether switching may pick it: only when either is not the default -->
+						{#if p.proxy || p.autoSwitch === false || (failover?.enabled && shown.length > 1)}
+							<p class="facts">
+								{#if failover?.enabled && shown.length > 1}<span>{p.autoSwitch === false ? t("자동 전환 제외") : t("우선순위 {n}", { n: i + 1 })}</span>{/if}
+								{#if p.proxy}<span class="mono" title={p.proxy}><Icon name="globe" /> {p.proxy}</span>{/if}
+							</p>
+						{/if}
+						{#if p.spent}
+							<p class="note spent">
+								{p.spent.reason === "limit" ? t("대화 중 사용량 한도에 도달해 이 계정이 자동 전환 대상에서 잠시 제외됐습니다.") : t("대화 중 로그아웃되어 이 계정이 자동 전환 대상에서 잠시 제외됐습니다.")}
+								<Button size="sm" variant="ghost" onclick={() => clearSpent(p)}>{t("자동 전환에 다시 포함")}</Button>
+							</p>
+						{/if}
 						{#if repeat}
 							<Notice tone="warn" size="sm">
 								{t("같은 계정이 이미 추가되어 있습니다: {name}. 사용량 한도를 함께 쓰니 이 항목은 지워도 됩니다.", { name: labelOf(repeat) })}
@@ -465,10 +536,11 @@
 							{/if}
 							<!-- the account's own housekeeping, kept small on the right so the steps above read first -->
 							<span class="manage">
+								<IconButton size="sm" icon="globe" label={t("네트워크 · 전환 설정")} disabled={busy} onclick={() => (network = p.id)} />
 								<IconButton size="sm" icon="pencil" label={t("이름 바꾸기")} disabled={busy} onclick={() => (renaming = { id: p.id, value: p.label })} />
 								{#if shown.length > 1}
-									<IconButton size="sm" icon="arrow-up" label={t("위로")} disabled={busy || i === 0} onclick={() => move(p, -1)} />
-									<IconButton size="sm" icon="arrow-down" label={t("아래로")} disabled={busy || i === shown.length - 1} onclick={() => move(p, 1)} />
+									<IconButton size="sm" icon="arrow-up" label={t("우선순위 올리기")} disabled={busy || i === 0} onclick={() => move(p, -1)} />
+									<IconButton size="sm" icon="arrow-down" label={t("우선순위 내리기")} disabled={busy || i === shown.length - 1} onclick={() => move(p, 1)} />
 								{/if}
 								<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={() => remove(p)}>{t("삭제")}</ConfirmButton>
 							</span>
@@ -481,6 +553,21 @@
 			{/if}
 			<Button variant="dashed" onclick={add} disabled={busy}><Icon name="plus" /> {t("계정 추가")}</Button>
 		</section>
+		<!-- a server from before automatic switching sends none: the section is left out -->
+		{#if failover}
+			<section class="set-group">
+				<div class="section-label">{t("자동 계정 전환")}</div>
+				<SettingRow label={t("사용량 한도에 도달하면 전환")} hint={t("대화 중 사용량 한도에 도달하면 위 목록의 순서에 따라 다음 계정으로 전환합니다. 다음 계정은 이전 대화를 기억하지 못하므로 같은 메시지를 최근 대화 내용과 함께 다시 보냅니다.")}>
+					<Switch checked={failover.enabled} label={t("사용량 한도에 도달하면 전환")} disabled={busy} onchange={(v) => void saveFailover({ enabled: v })} />
+				</SettingRow>
+				<SettingRow label={t("로그아웃 시에도 전환")} dim={!failover.enabled} hint={t("현재 계정이 로그아웃된 상태일 때도 다음 계정으로 전환합니다.")}>
+					<Switch checked={failover.onSignedOut} label={t("로그아웃 시에도 전환")} disabled={busy || !failover.enabled} onchange={(v) => void saveFailover({ onSignedOut: v })} />
+				</SettingRow>
+				{#if failover.enabled && switchable.length < 2}
+					<p class="hint">{t("자동 전환에 사용할 수 있는 계정이 하나뿐입니다. 계정을 하나 더 추가해 로그인하면 자동 전환을 사용할 수 있습니다.")}</p>
+				{/if}
+			</section>
+		{/if}
 		<!-- a server from before CLI compaction settings sends none: the section is left out -->
 		{#if agentInfo?.compaction && info?.compaction?.[agent]}
 			<AcpCompactionSection name={agentName} caps={agentInfo.compaction} value={info.compaction[agent]} {busy} onsave={(change) => saveCompaction({ [agent]: change })} />
@@ -488,6 +575,13 @@
 
 	{/if}
 </div>
+
+{#if network && networkProfile}
+	{#key networkProfile.id}
+		<AcpNetworkSheet name={networkProfile.label} proxy={networkProfile.proxy ?? ""} autoSwitch={networkProfile.autoSwitch !== false} switching={!!failover?.enabled}
+			{busy} {error} oncheck={checkProxy} onsave={saveNetwork} onclose={() => (network = null)} />
+	{/key}
+{/if}
 
 {#if sheet && sheetProfile}
 	{#key `${sheet.profile}:${sheet.value}`}
@@ -515,6 +609,13 @@
 	.pid { font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
 	.acct.off .ptitle, .acct.off .pid { color: var(--text-faint); }
 	.note { margin: 0; font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
+	.note.spent { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	/* priority and proxy, one quiet line under the name */
+	.facts { margin: 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); min-width: 0; }
+	.facts > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+	.facts :global(.ic) { width: 12px; height: 12px; flex: none; }
+	.facts .mono { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	section > .hint { margin: 0; }
 	.status { display: flex; align-items: center; gap: 8px; }
 	.msummary { display: inline-flex; align-items: center; gap: 8px; line-height: 20px; }
 	.msummary .gone { color: var(--text-faint); }

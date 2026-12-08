@@ -37,7 +37,7 @@ const EXHAUSTED_MAX_MS = 8 * 24 * 60 * 60_000;
 export const SIGNED_OUT_MS = 10 * 60_000;
 
 /** Why a CLI turn failed, as far as switching accounts goes. */
-export type AcpFailure = { kind: "quota"; resetsAt?: number } | { kind: "auth" } | { kind: "other" };
+export type AcpFailure = { kind: "limit"; resetsAt?: number } | { kind: "auth" } | { kind: "other" };
 
 /**
  * What the CLIs say when the account's plan limit is spent: Claude Code (`rate_limit` error kind, "usage limit
@@ -81,12 +81,12 @@ export function classifyAcpFailure(input: { error?: unknown; message?: string; r
 	if (isRecord(data)) {
 		const kind = String(data.errorKind ?? data.category ?? "");
 		const codex = dataText(data.codexErrorInfo);
-		if (kind === "rate_limit" || kind === "quota_exhausted" || kind === "rate_limited" || /usageLimitExceeded|rateLimitExceeded/.test(codex)) return { kind: "quota", ...(resetOf(data) ? { resetsAt: resetOf(data) } : {}) };
+		if (kind === "rate_limit" || kind === "quota_exhausted" || kind === "rate_limited" || /usageLimitExceeded|rateLimitExceeded/.test(codex)) return { kind: "limit", ...(resetOf(data) ? { resetsAt: resetOf(data) } : {}) };
 	}
 	const text = `${input.message ?? ""}\n${e instanceof Error ? e.message : ""}\n${dataText(data)}`;
-	if (QUOTA_TEXT.test(text) && !(CAPACITY_TEXT.test(text) && !/quota|usage[ _-]?limit/i.test(text))) return { kind: "quota", ...(resetOf(data) ? { resetsAt: resetOf(data) } : {}) };
+	if (QUOTA_TEXT.test(text) && !(CAPACITY_TEXT.test(text) && !/quota|usage[ _-]?limit/i.test(text))) return { kind: "limit", ...(resetOf(data) ? { resetsAt: resetOf(data) } : {}) };
 	const reply = input.replyText?.trim();
-	if (reply && reply.length <= QUOTA_REPLY_MAX && QUOTA_REPLY.test(reply)) return { kind: "quota" };
+	if (reply && reply.length <= QUOTA_REPLY_MAX && QUOTA_REPLY.test(reply)) return { kind: "limit" };
 	return { kind: "other" };
 }
 
@@ -108,7 +108,7 @@ export interface FailoverCandidate { id: string; agent: string; enabled: boolean
 
 export class AcpFailover {
 	/** Accounts known to be spent (or signed out), until when (memory only: a restart tries them again). */
-	private spent = new Map<string, { until: number; why: "quota" | "auth" }>();
+	private spent = new Map<string, { until: number; why: "limit" | "auth" }>();
 	private onChange: (() => void) | undefined;
 	now: () => number = () => Date.now();
 
@@ -142,11 +142,11 @@ export class AcpFailover {
 	switches(agent: string, failure: AcpFailure): boolean {
 		const s = this.get()[agent as Kind];
 		if (!s?.enabled) return false;
-		return failure.kind === "quota" || (failure.kind === "auth" && s.onSignedOut);
+		return failure.kind === "limit" || (failure.kind === "auth" && s.onSignedOut);
 	}
 
 	/** Notes that an account is spent (or signed out) until `until` (a default wait when nobody knows). */
-	mark(id: string, why: "quota" | "auth", until?: number): void {
+	mark(id: string, why: "limit" | "auth", until?: number): void {
 		const now = this.now();
 		const fallback = now + (why === "auth" ? SIGNED_OUT_MS : EXHAUSTED_DEFAULT_MS);
 		const at = until && until > now ? Math.min(until, now + EXHAUSTED_MAX_MS) : fallback;
@@ -161,7 +161,7 @@ export class AcpFailover {
 	}
 
 	/** Until when an account counts as spent, or undefined when it does not (an expired mark is dropped). */
-	spentUntil(id: string): { until: number; why: "quota" | "auth" } | undefined {
+	spentUntil(id: string): { until: number; why: "limit" | "auth" } | undefined {
 		const hit = this.spent.get(id);
 		if (!hit) return undefined;
 		if (hit.until <= this.now()) {
@@ -173,7 +173,7 @@ export class AcpFailover {
 
 	/** A new limit reading: a spent account whose general windows all have room again is usable at once. */
 	noteReading(id: string, reading: AcpQuotaReading | undefined): void {
-		if (this.spent.get(id)?.why === "quota" && readingHasRoom(reading)) this.clear(id);
+		if (this.spent.get(id)?.why === "limit" && readingHasRoom(reading)) this.clear(id);
 	}
 
 	/**

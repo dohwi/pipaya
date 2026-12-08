@@ -194,6 +194,21 @@ describe("a prompt a schedule sent", () => {
 		expect(typed!.text).toBe("내가 쓴 글");
 		expect(typed!.scheduled).toBeUndefined();
 	});
+
+	test("a message asked again on another account reads as a switch line, its note and marker hidden", () => {
+		const chat = new ChatState("session", api as unknown as Api);
+		chat.apply(message(0, [
+			{ type: "text", text: '<pipaya-switch>{"from":"Claude A","to":"Claude B","reason":"limit"}</pipaya-switch>' },
+			{ type: "text", text: "<pipaya-hint>[pipaya] This chat continues on another account…</pipaya-hint>" },
+			{ type: "text", text: "두 번째 질문" },
+		]));
+		chat.apply(message(1, [{ type: "text", text: '<pipaya-switch>{"from":"A","reason":"auth"}</pipaya-switch>' }, { type: "text", text: "깨진 표시" }]));
+		const [switched, broken] = users(chat);
+		expect(switched).toMatchObject({ text: "두 번째 질문", switched: { from: "Claude A", to: "Claude B", reason: "limit" } });
+		// a marker it cannot read is still hidden, and the message stays a plain one
+		expect(broken!.text).toBe("깨진 표시");
+		expect(broken!.switched).toBeUndefined();
+	});
 });
 
 describe("summarizeSchedules", () => {

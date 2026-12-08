@@ -141,7 +141,7 @@ export const AcpProfileView = Type.Object({
 	autoSwitch: Type.Boolean({ description: "Takes part in automatic account switching" }),
 	spent: Type.Optional(Type.Object({
 		until: Type.Number({ description: "Epoch ms when it is tried again" }),
-		reason: Type.Union([Type.Literal("quota"), Type.Literal("auth")]),
+		reason: Type.Union([Type.Literal("limit"), Type.Literal("auth")]),
 	}, { description: "Left out of automatic switching for now: its usage limit was spent (or it was signed out) in a chat" })),
 	account: Nullable(Type.Object({
 		email: Type.String(),
@@ -310,7 +310,7 @@ export class AcpProfiles {
 	private faults = new Map<string, AcpFault>();
 	private onHealth: (() => void) | undefined;
 	/** Accounts left out of automatic switching for now (failover.ts), for the settings. */
-	spentOf: ((id: string) => { until: number; reason: "quota" | "auth" } | undefined) | undefined;
+	spentOf: ((id: string) => { until: number; reason: "limit" | "auth" } | undefined) | undefined;
 
 	readonly catalogs: AcpCatalogs;
 	/** Wall clock for pending accounts (they outlive a restart); replaced in tests. */

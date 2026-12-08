@@ -425,6 +425,13 @@ export interface AcpProfileInput {
 	hiddenModels?: string[];
 	/** Per-model settings by CLI model value (`default` = the account's own entry, which takes no alias). */
 	modelOptions?: Record<string, AcpModelOptions>;
+	/**
+	 * Outbound proxy the account's CLI goes out through (`http://`, `https://`, `socks5://`, `socks5h://`). The server
+	 * answers with the password masked; sending that back keeps the stored one. Empty = the server's own way out.
+	 */
+	proxy?: string;
+	/** Takes part in automatic account switching (absent = yes). */
+	autoSwitch?: boolean;
 }
 /** One CLI model's own settings, as the connection page keeps them for an API model. */
 export interface AcpModelOptions {
@@ -468,6 +475,10 @@ export interface AcpProfile extends AcpProfileInput {
 	sameAccountAs: string[];
 	binary: { found: boolean; command: string; path?: string; install: string };
 	loginCommand: string;
+	/** Older servers omit it (no automatic switching): read as true. */
+	autoSwitch?: boolean;
+	/** Left out of automatic switching until `until` (epoch ms): its usage limit was spent in a chat. */
+	spent?: { until: number; reason: "limit" | "auth" };
 	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
 	setup: { installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string; /** added in the apps and not signed in yet: removed when nobody signs in for five minutes */ pending?: boolean; /** the CLI failed to start or died the last time it was used; cleared once it works again */ fault?: { message: string; at: number } };
 }
@@ -501,10 +512,23 @@ export type AcpCompaction = Record<string, AcpCompactionEntry>;
 /** A save names only the CLIs, and of those only the fields, it changes. */
 export type AcpCompactionPatch = Record<string, Partial<AcpCompactionEntry>>;
 
+/** Automatic account switching of one CLI: a chat whose account spent its limit goes on with the next account. */
+export interface AcpFailoverEntry {
+	enabled: boolean;
+	/** Also switch when the chat's account turns out signed out. */
+	onSignedOut: boolean;
+}
+/** By CLI id; a save names only what it changes. */
+export type AcpFailoverPatch = Record<string, Partial<AcpFailoverEntry>>;
+/** An account's way out to the internet, as the server sees it from there. */
+export interface ProxyCheck { ok: boolean; ip?: string; error?: string; durationMs: number; via: "proxy" | "direct" }
+
 export interface AcpProfilesInfo {
 	profiles: AcpProfile[];
 	/** Older servers omit it (no compaction settings for CLIs). */
 	compaction?: AcpCompaction;
+	/** Older servers omit it (no automatic account switching). */
+	failover?: Record<string, AcpFailoverEntry>;
 	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
 	agents: { id: string; name: string; provider: string; icon: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
 }
@@ -1009,6 +1033,11 @@ export interface UserItem {
 	scheduled?: boolean;
 	/** Sent by the conversation's goal to keep working (the server stores a `pipaya-goal` block with it) */
 	goal?: boolean;
+	/**
+	 * The person's message asked again on another account of the same agent CLI after automatic switching (a
+	 * `pipaya-switch` block: the accounts' names and why). Shown as a line, not as a message the person wrote again.
+	 */
+	switched?: { from: string; to: string; reason: "limit" | "auth" };
 	ts: number;
 	fresh?: boolean;
 }

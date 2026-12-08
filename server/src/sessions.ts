@@ -3035,7 +3035,7 @@ export class SessionManager {
 			const fromName = this.accountName(from);
 			const toName = this.accountName(target.profile);
 			attempted = true;
-			this.bus.publish(id, "run_retrying", { attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "quota" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
+			this.bus.publish(id, "run_retrying", { attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "limit" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
 			// the session is on the other account from now on (the same model of the CLI when it offers it)
 			const updated = this.store.update(id, { provider: target.provider, model: target.model, serviceTier: this.startingTier(target.provider, target.model) });
 			if (!updated) break;

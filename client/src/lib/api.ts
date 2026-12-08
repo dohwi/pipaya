@@ -40,6 +40,8 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	AcpProfileInput,
 	AcpLoginState,
 	AcpCompactionPatch,
+	AcpFailoverPatch,
+	ProxyCheck,
 	AcpProfilesInfo,
 	GuardSettings,
 	TemplateList,
@@ -871,6 +873,12 @@ export class Api {
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
 	/** How each CLI compacts its own context; only the CLIs named change. */
 	setAcpCompaction = (patch: AcpCompactionPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/compaction", patch);
+	/** Automatic account switching per CLI; only the CLIs named change. */
+	setAcpFailover = (patch: AcpFailoverPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/failover", patch);
+	/** An account marked as having spent its limit takes part in automatic switching again now. */
+	clearAcpSpent = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/available`);
+	/** The public IP an account goes out from: through `proxy` when given (a masked password = the saved one), else its saved proxy. */
+	checkAcpProxy = (profileId: string, proxy?: string) => this.req<ProxyCheck>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/proxy-check`, proxy === undefined ? {} : { proxy }, undefined, 30_000);
 	/** "계정 추가": the account waiting for its first sign-in (one already waiting is reused); 404 on servers from before it. */
 	addAcpProfile = (agent: string) => this.req<AcpProfilesInfo & { added: string }>("POST", "/acp/profiles/add", { agent });
 	/** Every switched-on account (or one) reads its models and limits again now; the answers arrive as events. */

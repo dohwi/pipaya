@@ -108,13 +108,14 @@ function assistantFields(m: AssistantMessage) {
 
 const SKILL_HINT = /^<pipaya-hint>The user explicitly invoked the skill "([a-z0-9]+(?:-[a-z0-9]+)*)"/;
 
-function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string; images: ImageBlock[]; files: FileRef[]; skills?: string[]; note?: MessageNote; scheduled?: true; goal?: true } {
+function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string; images: ImageBlock[]; files: FileRef[]; skills?: string[]; note?: MessageNote; scheduled?: true; goal?: true; switched?: UserItem["switched"] } {
 	const images = Array.isArray(m.content) ? (m.content.filter((c) => c.type === "image") as ImageBlock[]) : [];
 	const files: FileRef[] = [];
 	const skills: string[] = [];
 	let note: MessageNote | undefined;
 	let scheduled = false;
 	let goal = false;
+	let switched: UserItem["switched"];
 	// Blocks the server or an extension adds (`<pipaya-…>`: attached files, hints for the model, notes) are not message text.
 	const shown = Array.isArray(m.content)
 		? m.content.filter((c) => {
@@ -129,6 +130,14 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 				}
 				if (s.startsWith("<pipaya-goal>")) {
 					goal = true; // a turn the goal started by itself: labelled "목표" on the message
+					return false;
+				}
+				if (s.startsWith("<pipaya-switch>")) {
+					// asked again on another account after automatic switching: drawn as a line naming both accounts
+					try {
+						const j = JSON.parse(s.slice("<pipaya-switch>".length, s.indexOf("</pipaya-switch>")));
+						if (j && typeof j.from === "string" && typeof j.to === "string") switched = { from: j.from.slice(0, 80), to: j.to.slice(0, 80), reason: j.reason === "auth" ? "auth" : "limit" };
+					} catch { /* an unreadable marker still hides the block */ }
 					return false;
 				}
 				if (s.startsWith("<pipaya-schedule>")) {
@@ -150,7 +159,7 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 				return !s.startsWith("<pipaya-");
 			})
 		: m.content;
-	return { text: textOf(shown), images, files, ...(skills.length ? { skills } : {}), ...(note ? { note } : {}), ...(scheduled ? { scheduled: true as const } : {}), ...(goal ? { goal: true as const } : {}) };
+	return { text: textOf(shown), images, files, ...(skills.length ? { skills } : {}), ...(note ? { note } : {}), ...(scheduled ? { scheduled: true as const } : {}), ...(goal ? { goal: true as const } : {}), ...(switched ? { switched } : {}) };
 }
 
 function toolRunFrom(m: Extract<AgentMessage, { role: "toolResult" }>): ToolRun {

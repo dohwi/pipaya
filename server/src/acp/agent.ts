@@ -580,7 +580,7 @@ export class AcpAgent {
 				const reply = this.state.streamingMessage?.content.every((b) => b.type === "text" || b.type === "thinking")
 					? this.state.streamingMessage.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("") : undefined;
 				const f = reply ? classifyAcpFailure({ replyText: reply }) : undefined;
-				if (f?.kind === "quota") { reason = "error"; error = reply!.trim().slice(0, 500); failure = f; }
+				if (f?.kind === "limit") { reason = "error"; error = reply!.trim().slice(0, 500); failure = f; }
 			}
 		} catch (e) {
 			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";

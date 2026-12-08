@@ -83,12 +83,12 @@ async function say(id: string, text: string) {
 
 describe("reading why a CLI turn failed", () => {
 	test("each CLI's way of saying the usage limit is spent counts as quota; capacity and other failures do not", () => {
-		expect(classifyAcpFailure({ error: new RpcError(-32603, "Claude AI usage limit reached", { errorKind: "rate_limit", rateLimit: { resetsAt: 1_900_000_000 } }) })).toEqual({ kind: "quota", resetsAt: 1_900_000_000_000 });
-		expect(classifyAcpFailure({ error: new RpcError(-32603, "x", { codexErrorInfo: "usageLimitExceeded" }) }).kind).toBe("quota");
-		expect(classifyAcpFailure({ error: new Error("RESOURCE_EXHAUSTED: You have exhausted your quota on this model.") }).kind).toBe("quota");
-		expect(classifyAcpFailure({ error: new Error("individual quota reached") }).kind).toBe("quota");
-		expect(classifyAcpFailure({ error: new Error("429 Too Many Requests") }).kind).toBe("quota");
-		expect(classifyAcpFailure({ replyText: "You have exhausted your quota on this model." }).kind).toBe("quota");
+		expect(classifyAcpFailure({ error: new RpcError(-32603, "Claude AI usage limit reached", { errorKind: "rate_limit", rateLimit: { resetsAt: 1_900_000_000 } }) })).toEqual({ kind: "limit", resetsAt: 1_900_000_000_000 });
+		expect(classifyAcpFailure({ error: new RpcError(-32603, "x", { codexErrorInfo: "usageLimitExceeded" }) }).kind).toBe("limit");
+		expect(classifyAcpFailure({ error: new Error("RESOURCE_EXHAUSTED: You have exhausted your quota on this model.") }).kind).toBe("limit");
+		expect(classifyAcpFailure({ error: new Error("individual quota reached") }).kind).toBe("limit");
+		expect(classifyAcpFailure({ error: new Error("429 Too Many Requests") }).kind).toBe("limit");
+		expect(classifyAcpFailure({ replyText: "You have exhausted your quota on this model." }).kind).toBe("limit");
 		// server capacity is everyone's: another account would meet it too
 		expect(classifyAcpFailure({ error: new Error("model_capacity_exhausted: overloaded") }).kind).toBe("other");
 		expect(classifyAcpFailure({ error: new Error("503 overloaded") }).kind).toBe("other");
@@ -104,13 +104,13 @@ describe("reading why a CLI turn failed", () => {
 		const f = new AcpFailover(new Database(":memory:"));
 		let now = 1_000_000;
 		f.now = () => now;
-		f.mark("a", "quota");
+		f.mark("a", "limit");
 		expect(f.spentUntil("a")?.until).toBe(now + EXHAUSTED_DEFAULT_MS);
-		f.mark("b", "quota", now + 3_600_000);
+		f.mark("b", "limit", now + 3_600_000);
 		expect(f.spentUntil("b")?.until).toBe(now + 3_600_000);
-		f.mark("c", "quota", now + 400 * 24 * 3_600_000); // a broken reset time does not keep it out for good
+		f.mark("c", "limit", now + 400 * 24 * 3_600_000); // a broken reset time does not keep it out for good
 		expect(f.spentUntil("c")!.until).toBeLessThan(now + 9 * 24 * 3_600_000);
-		f.mark("d", "quota", now - 5); // already past: the default wait
+		f.mark("d", "limit", now - 5); // already past: the default wait
 		expect(f.spentUntil("d")?.until).toBe(now + EXHAUSTED_DEFAULT_MS);
 		now += EXHAUSTED_DEFAULT_MS;
 		expect(f.spentUntil("a")).toBeUndefined();
@@ -136,7 +136,7 @@ describe("reading why a CLI turn failed", () => {
 		];
 		expect(f.next(list, "a", new Set())?.id).toBe("b");
 		expect(f.next(list, "b", new Set())?.id).toBe("a"); // the first usable one, not the one after
-		f.mark("a", "quota");
+		f.mark("a", "limit");
 		expect(f.next(list, "b", new Set())?.id).toBe("c");
 		expect(f.next(list, "b", new Set(["c"]))).toBeUndefined();
 		expect(f.next(list, "unknown", new Set())).toBeUndefined();
@@ -191,12 +191,12 @@ describe("automatic account switching in a chat", () => {
 		const retry = all.at(-2);
 		expect(retry.role).toBe("user");
 		expect(retry.content[0].text).toStartWith("<pipaya-switch>");
-		expect(JSON.parse(retry.content[0].text.replace(/<\/?pipaya-switch>/g, ""))).toEqual({ from: "Claude A", to: "Claude B", reason: "quota" });
+		expect(JSON.parse(retry.content[0].text.replace(/<\/?pipaya-switch>/g, ""))).toEqual({ from: "Claude A", to: "Claude B", reason: "limit" });
 		expect(all.at(-3).stopReason).toBe("error");
 		expect(all.filter((m: any) => m.role === "user").length).toBe(3);
 		// A is out of switching until its reset; the settings say so
 		const prof = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "c1");
-		expect(prof.spent.reason).toBe("quota");
+		expect(prof.spent.reason).toBe("limit");
 		expect(prof.spent.until).toBeGreaterThan(Date.now() + 50 * 60_000);
 		// the next prompt runs on B without switching again
 		await say(id, "carried note");
