@@ -139,6 +139,9 @@ describe("launch defaults", () => {
 		expect(resolve([{ ...apiEndpoint, model: api.model, thinkingLevel: "high" }])).toEqual(serverDefault);
 		// explicitly opening the endpoint whose default equals the server default uses the endpoint's strength
 		expect(resolve([{ ...apiEndpoint, model: api.model, thinkingLevel: "high" }], apiEndpoint)).toMatchObject({ model: api.model, thinkingLevel: "high" });
+		// its saved speed too, and without one the model's own speed, never the server default's
+		expect(resolve([{ ...apiEndpoint, model: "deep", serviceTier: "priority" }], apiEndpoint)).toMatchObject({ model: "deep", thinkingLevel: "low", serviceTier: "priority" });
+		expect(resolve([{ ...apiEndpoint, model: api.model, thinkingLevel: "high" }], apiEndpoint)?.serviceTier).toBeNull();
 		// a saved model that is gone falls back without carrying its strength over
 		expect(resolve([{ ...apiEndpoint, model: "gone", thinkingLevel: "high" }], apiEndpoint)).toEqual(serverDefault);
 	});

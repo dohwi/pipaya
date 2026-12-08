@@ -135,6 +135,10 @@ describe("settings", () => {
 			expect((await api("GET", "/configuration")).body.endpointDefaults).toEqual([{ provider, model: "think", thinkingLevel: "high" }]);
 			// Picking again without a strength clears it.
 			expect((await set({ provider, model: "think" })).body).toEqual({ endpointDefaults: [{ provider, model: "think" }] });
+			// a speed the model does not take is refused; "automatic" (null) saves no speed
+			expect((await set({ provider, model: "think", serviceTier: "priority" })).status).toBe(400);
+			expect((await set({ provider, model: "think", serviceTier: "fastest" })).status).toBe(400);
+			expect((await set({ provider, model: "think", thinkingLevel: "low", serviceTier: null })).body).toEqual({ endpointDefaults: [{ provider, model: "think", thinkingLevel: "low" }] });
 			expect((await set({ provider, model: null, thinkingLevel: "high" })).body).toEqual({ endpointDefaults: [] });
 		} finally {
 			await set({ provider, model: null });

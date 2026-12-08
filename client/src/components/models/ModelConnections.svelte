@@ -4,7 +4,7 @@
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Notice from "../ui/Notice.svelte";
-	import ModelField from "./ModelField.svelte";
+	import ServerModelField from "./ServerModelField.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { PROBLEM_ROLE_LABEL, type ProblemRole } from "../../lib/settings-problems";
 	import { Api, errorText } from "../../lib/api";
@@ -132,7 +132,6 @@
 	const saved = $derived(cfg?.defaults ?? null);
 	/** The model the chooser shows: the saved default, else the one new chats really get (the startup default), if any. */
 	const shownModel = $derived(saved ?? cfg?.effectiveDefaults ?? null);
-	const tierApi = $derived(server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 	const shownThinking = $derived<ThinkingLevel | null>(saved?.thinkingLevel ?? null);
 	const shownInfo = $derived(shownModel ? models.find((m) => m.provider === shownModel.provider && m.id === shownModel.model) : undefined);
 
@@ -325,23 +324,19 @@
 		{#if showDefaults}
 		<section class="set-group" bind:this={sections.default} data-focus="defaults">
 			<div class="section-label">{t("새 대화 기본 모델")}</div>
-			<ModelField
-				conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
+			<ServerModelField
+				{serverId}
 				models={chatModels}
 				providers={providerList}
 				value={shownModel}
 				level={shownThinking}
 				tier={cfg?.effectiveDefaults?.serviceTier}
-				{tierApi}
-				favs={serverId === app.serverId ? app.favModels : []}
-				onfav={serverId === app.serverId ? (p, id) => app.toggleFavModel(p, id) : undefined}
-				onmove={serverId === app.serverId ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
+				speed
 				allowUnset
 				unsetLabel={t("서버 기본값")}
 				placeholder={t("서버 기본값")}
 				disabled={busy}
-				invalid={Boolean(shownModel) && (shownNoKey || !shownInfo || !shownInfo.configured)}
-				label={t("기본 모델")}
+				label={t("새 대화 기본 모델")}
 				onpick={pickDefault}
 			/>
 			<p class="hint note">

@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
-	import { tierLabel } from "../../lib/service-tier";
 	import type { AcpModelCaps, AcpModelOptions, ThinkingLevel } from "../../lib/types";
 	import Button from "../ui/Button.svelte";
 	import DialogBody from "../ui/DialogBody.svelte";
@@ -9,6 +8,7 @@
 	import Ladder from "../ui/Ladder.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import Notice from "../ui/Notice.svelte";
+	import TierOptions from "./TierOptions.svelte";
 
 	/**
 	 * One agent CLI model's own settings, like a connection's model page: a display name, the strength and the speed a
@@ -81,13 +81,12 @@
 		</section>
 
 		<section class="fsec">
-			<div class="section-label">{t("새 대화 기본 속도")}</div>
 			{#if caps.fast}
-				<Ladder label={t("새 대화 기본 속도")} disabled={busy}
-					options={[{ id: "auto" as const, label: t("자동") }, { id: "default" as const, label: tierLabel("default") }, { id: "priority" as const, label: tierLabel("priority"), color: "var(--warn)" }]}
-					value={tier} onchange={(v) => (tier = v)} />
-				<small class="hint">{t("fast는 CLI의 고속 모드를 켭니다. 요금제에 따라 사용량이 더 빨리 줄 수 있습니다. 자동은 CLI 설정을 그대로 둡니다.")}</small>
+				<!-- the picker's own speed row (CLI mode): the same choices and wording as when picking the model for a chat -->
+				<TierOptions model={value} lookup={false} offered={["priority"]} cli label={t("새 대화 기본 속도")}
+					value={tier === "auto" ? null : tier} onchange={(v) => { if (!busy) tier = v === "priority" || v === "default" ? v : "auto"; }} />
 			{:else}
+				<div class="section-label">{t("새 대화 기본 속도")}</div>
 				<p class="hint">{caps.known ? t("이 모델은 CLI에 고속 모드가 없습니다.") : t("이 모델을 아직 읽지 않아 고속 모드가 있는지 모릅니다. 새로고침하면 확인합니다.")}</p>
 			{/if}
 		</section>
