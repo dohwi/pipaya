@@ -7,7 +7,7 @@ const store = new Map<string, string>();
 	removeItem: (k: string) => void store.delete(k),
 };
 
-const { parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberAccountOpen, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+const { familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberAccountOpen, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
 type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
 
 const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
@@ -114,4 +114,13 @@ test("view memory: per server, sanitized, bounded, the latest server kept last",
 	expect(Object.keys(all).length).toBe(20);
 	expect(all.srv29!.sheet).toBe(29);
 	expect(all.s1).toBeUndefined();
+});
+
+test("family label: CLI for the app's own, the shared tile prefix for an extension, else its name, else its id", () => {
+	expect(familyLabel("acp", ["Claude", "Codex"])).toBe("CLI");
+	expect(familyLabel("example.relay", ["Relay · Alpha", "Relay · Beta"], "Relay Feed")).toBe("Relay");
+	expect(familyLabel("x.relay", ["Relay · Alpha", "Other · Beta"], "Relay")).toBe("Relay");
+	expect(familyLabel("x.relay", ["Alpha"], "  ")).toBe("x.relay");
+	expect(familyLabel("x.relay", ["Alpha"])).toBe("x.relay");
+	expect(familyLabel("x.relay", [], "Relay")).toBe("Relay");
 });

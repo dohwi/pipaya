@@ -71,6 +71,18 @@ export const tileLabel = (a: Pick<LimitAccount, "tile" | "source" | "provider">,
 	a.source === "acp" ? names.get(`acp-${a.tile}`) || agentLabel(a.tile) : a.provider || a.tile;
 
 /**
+ * The name over one source's run of tiles: "CLI" for the app's own agent CLIs; for an extension, the prefix its tiles
+ * share ("Relay" for "Relay · Alpha", "Relay · Beta"), else the extension's name, else its id.
+ */
+export function familyLabel(source: string, labels: readonly string[], extName?: string): string {
+	if (source === "acp") return "CLI";
+	const heads = labels.map((l) => (l.includes(" · ") ? l.slice(0, l.indexOf(" · ")).trim() : ""));
+	const head = heads[0];
+	if (head && heads.every((h) => h === head)) return head;
+	return extName?.trim() || source;
+}
+
+/**
  * Windows that just crossed the alert line. `seen` remembers each window's last alert by its reset time, so one window
  * warns once until it fills up again; the caller keeps `seen` between readings. An account's first reading warns of nothing.
  */
