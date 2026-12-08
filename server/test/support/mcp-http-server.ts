@@ -30,6 +30,8 @@ export interface StatefulMcpHttp {
 	pauseInitialize(): { waitUntilStarted: Promise<void>; release: () => void };
 	/** `InitializeResult.instructions` of the sessions initialized from now on (`undefined` = none). */
 	setInstructions(text: string | undefined): void;
+	/** The next tools/call runs (counted, upper-cased) and then waits for `release` before it answers. */
+	holdNextCallAnswer(): { waitUntilRan: Promise<void>; release: () => void };
 }
 
 /** A stateful Streamable HTTP MCP server for tests: issues mcp-session-id and returns 404 for unknown/expired sessions. */
@@ -42,6 +44,7 @@ export function startStatefulMcpHttp(): StatefulMcpHttp {
 	let alwaysCallStatus: number | null = null;
 	let initGate: { started: () => void; wait: Promise<void> } | null = null;
 	let instructions: string | undefined;
+	let answerGate: { ran: () => void; wait: Promise<void> } | null = null;
 
 	const srv = Bun.serve({
 		port: 0,
@@ -117,6 +120,15 @@ export function startStatefulMcpHttp(): StatefulMcpHttp {
 				}
 			}
 
+			if (parsed?.method === "tools/call" && answerGate) {
+				const gate = answerGate;
+				answerGate = null;
+				const res = await transport.handleRequest(forwarded);
+				const body = await res.text();
+				gate.ran();
+				await gate.wait;
+				return new Response(body, { status: res.status, headers: res.headers });
+			}
 			return transport.handleRequest(forwarded);
 		},
 	});
@@ -152,6 +164,14 @@ export function startStatefulMcpHttp(): StatefulMcpHttp {
 		},
 		setInstructions(text) {
 			instructions = text;
+		},
+		holdNextCallAnswer() {
+			let ran!: () => void;
+			let release!: () => void;
+			const waitUntilRan = new Promise<void>((r) => { ran = r; });
+			const wait = new Promise<void>((r) => { release = r; });
+			answerGate = { ran, wait };
+			return { waitUntilRan, release };
 		},
 	};
 }
