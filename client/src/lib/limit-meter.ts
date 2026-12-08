@@ -117,6 +117,8 @@ export interface AccountEntry {
 	/** Why it has no numbers (signed out, failed), empty when it has some. */
 	status: LimitTile["accounts"][number]["status"];
 	lines: AccountLine[];
+	/** A window it shows is used up (0% left), so the account cannot take work until that window resets. */
+	exhausted: boolean;
 }
 
 const windowName = (w: Window): string =>
@@ -159,7 +161,10 @@ export function summaryRows(tile: LimitTile, mark: LimitMark | null = tileMark(t
 	return rows;
 }
 
-/** One entry per account for the popover's "계정별" list: its main windows as text, lowest first, broken ones last. */
+/**
+ * One entry per account for the popover's "계정별" list: its main windows as text. Usable accounts first (lowest
+ * first), then the used-up ones (any shown window at 0%), then the broken ones.
+ */
 export function accountEntries(tile: LimitTile, now: number = Date.now()): AccountEntry[] {
 	const pooled = new Set(tile.accounts.flatMap((a) => a.windows.map((w) => w.group ?? ""))).size > 1;
 	const entries = tile.accounts.map((a) => {
@@ -173,8 +178,9 @@ export function accountEntries(tile: LimitTile, now: number = Date.now()): Accou
 			const reset = when ? t("{when} 초기화", { when }) : at !== null ? t("초기화됨 · 갱신 대기") : remaining >= 100 ? t("사용 전 · 첫 사용 시 시작") : "";
 			return { label: pooled && w.group ? `${w.group} ${windowName(w)}` : windowName(w), remaining, tone: accountTone(remaining), reset };
 		});
-		return { key: a.key, name: a.name, status: a.status, lines };
+		return { key: a.key, name: a.name, status: a.status, lines, exhausted: lines.some((l) => l.remaining <= 0) };
 	});
 	const low = (e: AccountEntry) => (e.lines.length ? Math.min(...e.lines.map((l) => l.remaining)) : Infinity);
-	return entries.sort((x, y) => Number(!x.lines.length) - Number(!y.lines.length) || low(x) - low(y) || x.name.localeCompare(y.name));
+	const rank = (e: AccountEntry) => (!e.lines.length ? 2 : e.exhausted ? 1 : 0);
+	return entries.sort((x, y) => rank(x) - rank(y) || low(x) - low(y) || x.name.localeCompare(y.name));
 }

@@ -899,6 +899,8 @@ export const en: Record<string, string> = {
 	"{d}일 {h}시간 후": "in {d} d {h} h",
 	"{d}일 후": "in {d} d",
 	"계정별": "Per account",
+	"소진": "Used up",
+	"한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다": "One of its limits is at 0%, so this account can't be used until it resets",
 	"초기화됨 · 갱신 대기": "reset · waiting for the next reading",
 	"사용 전 · 첫 사용 시 시작": "unused · starts on first use",
 	"{h}시간 후": "in {h} h",
