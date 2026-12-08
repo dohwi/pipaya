@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lastChecked, meterColumns, poolColor, tileMark } from "../src/lib/limit-meter";
+import { accountEntries, accountTone, lastChecked, meterColumns, poolColor, resetIn, summaryRows, tileMark } from "../src/lib/limit-meter";
 import type { LimitAccount, LimitTile } from "../src/lib/limit-strip";
 
 type Win = LimitAccount["windows"][number];
@@ -62,4 +62,45 @@ test("bars of a black mark or no mark take the accent, never an unreadable text 
 test("lastChecked is the newest reading, null without any", () => {
 	expect(lastChecked(tile("Alpha", [acct("alpha", "a", [], { checkedAt: 5 }), acct("alpha", "b", [], { checkedAt: 9 })]))).toBe(9);
 	expect(lastChecked(tile("Alpha", [acct("alpha", "a", [])]))).toBeNull();
+});
+
+test("popover bars: one account shows every window, several show the mean of their main ones with the soonest reset", () => {
+	const now = 1_000_000;
+	const one = tile("Alpha", [acct("alpha", "a", [w5(20), wk(60), { label: "Weekly · Opus", usedPercent: 50, windowMinutes: 10080 }])]);
+	expect(summaryRows(one, null, now).map((r) => [r.label, r.remaining])).toEqual([["5 h", 80], ["Weekly", 40], ["Weekly · Opus", 50]]);
+	const two = tile("Alpha", [
+		acct("alpha", "a", [{ ...w5(20), resetsAt: now + 7_200_000 }, wk(60), { label: "Weekly · Opus", usedPercent: 50, windowMinutes: 10080 }]),
+		acct("alpha", "b", [{ ...w5(40), resetsAt: now + 3_600_000 }, wk(80)]),
+		acct("alpha", "c", [], { status: "auth" }),
+	]);
+	const rows = summaryRows(two, null, now);
+	expect(rows.map((r) => [r.label, r.remaining])).toEqual([["5 h", 70], ["Weekly", 30]]);
+	expect(rows[0]!.resetsAt).toBe(now + 3_600_000);
+	expect(summaryRows(tile("Alpha", [acct("alpha", "c", [], { status: "auth" })]))).toEqual([]);
+});
+
+test("account lines: lowest first, broken last, dashboard bands and reset text", () => {
+	const now = 1_000_000;
+	const list = accountEntries(tile("Alpha", [
+		acct("alpha", "full", [w5(0), wk(10, undefined)]),
+		acct("alpha", "broken", [], { status: "error" }),
+		acct("alpha", "low", [{ ...w5(100), resetsAt: now + 125 * 60_000 }, { ...wk(40), resetsAt: now - 1 }]),
+	]), now);
+	expect(list.map((e) => e.name)).toEqual(["low", "full", "broken"]);
+	expect(list[0]!.lines).toEqual([
+		{ label: "5 h", remaining: 0, tone: "low", reset: "resets in 2 h 5 min" },
+		{ label: "Weekly", remaining: 60, tone: "high", reset: "reset · waiting for the next reading" },
+	]);
+	expect(list[1]!.lines[0]!.reset).toBe("unused · starts on first use");
+	expect(list[2]!.lines).toEqual([]);
+	expect([59, 30, 29, 10, 9].map(accountTone)).toEqual(["med", "med", "warn", "warn", "low"]);
+});
+
+test("resetIn counts down in days, hours and minutes, and says nothing for a past or missing time", () => {
+	const now = 0;
+	expect(resetIn(null, now)).toBeNull();
+	expect(resetIn(now, now)).toBeNull();
+	expect(resetIn(12 * 60_000, now)).toBe("in 12 min");
+	expect(resetIn(3 * 3_600_000, now)).toBe("in 3 h");
+	expect(resetIn((2 * 1440 + 4 * 60 + 1) * 60_000, now)).toBe("in 2 d 4 h");
 });

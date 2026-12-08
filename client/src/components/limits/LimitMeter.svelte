@@ -67,7 +67,6 @@
 			</span>
 		{/each}
 	</span>
-	{#if tile.accounts[0]?.source !== "acp"}<span class="via" aria-hidden="true"></span>{/if}
 </button>
 
 <style>
@@ -78,9 +77,9 @@
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		gap: 4px;
-		height: 32px;
-		padding: 0 8px;
+		gap: 3px; /* the old strip tile: mark, 3px, bars */
+		height: 30px;
+		padding: 0 5px; /* the old strip tile inset, so the strip keeps the width people know */
 		border-radius: var(--radius-sm);
 		scroll-snap-align: start;
 		transition: background var(--motion-fast) var(--ease);
@@ -110,7 +109,7 @@
 	.bars {
 		display: inline-flex;
 		align-items: center;
-		gap: 4px;
+		gap: 3px; /* the old strip gap between two pool columns */
 		height: 8px;
 	}
 	.col {
@@ -150,16 +149,6 @@
 	}
 	.meter.none .glyph {
 		opacity: 0.6;
-	}
-	/* an extension's tile: a small dot in the corner tells it from the app's own CLI of the same maker */
-	.via {
-		position: absolute;
-		top: 4px;
-		right: 4px;
-		width: 4px;
-		height: 4px;
-		border-radius: 50%;
-		background: var(--text-faint);
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.fill {
