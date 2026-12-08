@@ -46,6 +46,11 @@ describe("agent CLI accounts are named by their account, never their id", () => 
 		expect(bareModelId("openrouter", "vendor/model")).toBe("vendor/model");
 		expect(modelDisplayName([], "acp-agy", "agy-1/neon")).toBe("neon");
 		expect(modelRefName([], "acp-agy/agy-1/neon")).toBe("neon");
+		// a reply on the account's own entry names the CLI's default model, never the account
+		const withDefault = named.map((m) => (m.id === "agy-1" ? { ...m, cliDefaultModel: { id: "neon", name: "Gemini Neon" } } : m));
+		expect(modelDisplayName(withDefault, "acp-agy", "agy-1")).toBe("Gemini Neon");
+		expect(modelDisplayName(named, "acp-agy", "agy-2")).toBe(bareModelId("acp-agy", "agy-2"));
+		expect(modelDisplayName(named, "acp-agy", "agy-1/neon")).toBe("Gemini Neon");
 		expect(providerDisplayName([], "acp-agy")).not.toContain("acp-");
 		expect(providerDisplayName([{ id: "acp-agy", name: "Antigravity CLI" }], "acp-agy")).toBe("Antigravity CLI");
 		// API models keep their id as the hint that tells two same-named ones apart; CLI models give none
