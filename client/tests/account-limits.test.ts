@@ -23,7 +23,7 @@ test("known windows are translated, pools kept apart in order, reset times kept 
 		{ group: "Gemini", label: "Weekly", usedPercent: 95, windowMinutes: 10_080, resetsAt: null },
 		{ label: "Weekly · Opus", usedPercent: 10, windowMinutes: 10_080 },
 	] });
-	expect(limits.map(l => [l.window, l.tone, l.resetsAt])).toEqual([["5 h", "ok", 5_000], ["Weekly", "warn", null], ["Weekly", "danger", null], ["Weekly · Opus", "ok", null]]);
+	expect(limits.map(l => [l.window, l.tone, l.resetsAt])).toEqual([["5 h", "ok", 5_000], ["Weekly", "danger", null], ["Weekly", "warn", null], ["Weekly · Opus", "ok", null]]);
 	expect(limitPools(limits).map(p => [p.group, p.items.length])).toEqual([["Gemini", 2], ["Claude", 1], [undefined, 1]]);
 });
 test("reset label counts down close times, names far ones, and is null once past", () => {
@@ -55,4 +55,17 @@ test("header summary keeps one entry per window, the tightest pool's, in first-s
 	expect(windowSummary([])).toEqual([]);
 	const one = remainingLimits({ ...row, windows: [{ label: "Weekly", usedPercent: 100, windowMinutes: 10080 }] });
 	expect(windowSummary(one).map(w => w.percent)).toEqual(["0%"]);
+});
+
+test("5-hour reads above weekly within each pool, pools keep their order", () => {
+	const limits = remainingLimits({ ...row, windows: [
+		{ label: "Weekly", group: "Gemini", usedPercent: 1, windowMinutes: 10080 },
+		{ label: "5-hour", group: "Gemini", usedPercent: 0, windowMinutes: 300 },
+		{ label: "Weekly · Opus", group: "Claude", usedPercent: 3, windowMinutes: 10080 },
+		{ label: "Monthly", group: "Claude", usedPercent: 4, windowMinutes: null },
+		{ label: "Weekly", group: "Claude", usedPercent: 5, windowMinutes: 10080 },
+		{ label: "5-hour", group: "Claude", usedPercent: 6, windowMinutes: 300 },
+	] });
+	expect(limits.map(l => `${l.group}:${l.remaining}`)).toEqual(["Gemini:100", "Gemini:99", "Claude:94", "Claude:97", "Claude:95", "Claude:96"]);
+	expect(windowSummary(limits).map(l => l.window)).toEqual(["5 h", "Weekly", "Monthly"]);
 });

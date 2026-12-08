@@ -1,4 +1,4 @@
-import { limitTone, remainingLimits, type AccountLimits, type LimitTone } from "./account-limits";
+import { limitTone, orderWindows, remainingLimits, type AccountLimits, type LimitTone } from "./account-limits";
 import { K, read, write } from "./persist";
 
 /**
@@ -90,7 +90,7 @@ export function limitAlerts(accounts: LimitAccount[], at: LimitAlertAt, seen: Ma
 		if (fresh) seen.set(a.key, null);
 		for (const [i, l] of limits.entries()) {
 			// keyed by the window as the server named it, not the translated label (a language switch is not a new window)
-			const w = a.windows.filter(x => Number.isFinite(x.usedPercent) && x.usedPercent >= 0 && x.usedPercent <= 100)[i];
+			const w = orderWindows(a.windows).filter(x => Number.isFinite(x.usedPercent) && x.usedPercent >= 0 && x.usedPercent <= 100)[i];
 			const id = `${a.key}\0${w?.group ?? ""}\0${w?.label ?? l.label}`;
 			if (l.remaining > at) {
 				// back above the line (reset or a fresh window): it may warn again next time

@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { accountUsage } from "../../lib/account-limit-view.svelte";
-	import AccountLimits from "../models/AccountLimits.svelte";
+	import { usageFeedOf } from "../../lib/account-limit-view.svelte";
 	import AcpCompactionSection from "../models/AcpCompactionSection.svelte";
 	import AcpModelSheet from "../models/AcpModelSheet.svelte";
 	import EndpointDefaultField from "../models/EndpointDefaultField.svelte";
@@ -76,8 +75,6 @@
 	const all = $derived(info?.profiles ?? null);
 	const shown = $derived(all ? all.filter((p) => p.agent === agent) : null);
 	const hasEnabled = $derived(!!shown?.some(p => p.enabled));
-	const usageApi = $derived(apiOf(serverId));
-	const usage = accountUsage(() => hasEnabled ? usageApi : null);
 	const agentInfo = $derived(info?.agents.find((a) => a.id === agent));
 	const agentName = $derived(agentInfo?.name ?? agent);
 
@@ -258,7 +255,8 @@
 		error = "";
 		try {
 			list = { id: serverId, data: await a.refreshAcp() };
-			await usage.retry();
+			// limits show in the header strip now; asking again here still refreshes what it reads
+			await usageFeedOf(a).fetch(true);
 		} catch (e) {
 			error = errorText(e);
 		} finally {
@@ -358,10 +356,6 @@
 							{:else if p.setup.loggedIn === false}<Badge tone="warn">{t("로그인 필요")}</Badge>{/if}
 						</div>
 						{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
-						<!-- signed out there is nothing to read: the badge already says 로그인 필요 -->
-						{#if p.enabled && p.setup.loggedIn !== false}
-							<div class="card-limits"><AccountLimits card name={t("잔량")} reading={usage.readings.get(`${p.provider}\0${p.id}`)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} /></div>
-						{/if}
 						{#if repeat}
 							<Notice tone="warn" size="sm">
 								{t("같은 계정이 이미 추가되어 있습니다: {name}. 사용량 한도를 함께 쓰니 이 항목은 지워도 됩니다.", { name: labelOf(repeat) })}

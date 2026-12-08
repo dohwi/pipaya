@@ -1,10 +1,6 @@
 <script lang="ts">
 	import type { ActionId } from "../../lib/keys";
 	import type { Api } from "../../lib/api";
-	import { accountUsage } from "../../lib/account-limit-view.svelte";
-	import { app } from "../../lib/store.svelte";
-	import { rememberAccountOpen, viewMemory } from "../../lib/limit-strip";
-	import AccountLimits from "./AccountLimits.svelte";
 	import TierOptions from "./TierOptions.svelte";
 	import { takesTier } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
@@ -88,22 +84,6 @@
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
 	// an agent CLI account's models sit under the account ("<CLI> - me@x.com"), as in the composer, not under the bare CLI
 	const options = $derived(concreteOnly ? chatModelOptions(models, providerName) : models.map(model => ({ model, name: model.name, groupId: model.account ? `${model.provider}\0${model.account}` : model.provider, group: model.account ?? providerName(model.provider) })));
-	const hasAccountLimits = $derived(!!tierApi && concreteOnly && options.some(o => o.groupId.includes("\0")));
-	const usage = accountUsage(() => hasAccountLimits ? tierApi ?? null : null);
-	// accounts opened here stay open next time (shared with the limit strip's sheet), on the server in view only
-	const memServer = $derived(tierApi && app.api && tierApi.baseUrl === app.api.baseUrl ? app.serverId : null);
-	// svelte-ignore state_referenced_locally
-	let openAccounts = $state(new Set(memServer ? viewMemory(memServer).open : []));
-	const accountOpen = (key: string) => ({
-		get: () => openAccounts.has(key),
-		set: (on: boolean) => {
-			if (openAccounts.has(key) === on) return;
-			const next = new Set(openAccounts);
-			if (on) next.add(key); else next.delete(key);
-			openAccounts = next;
-			if (memServer) rememberAccountOpen(memServer, key, on);
-		},
-	});
 	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
 	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
 	const matches = (m: ModelInfo) => !filter || `${labels.get(key(m.provider, m.id))?.group ?? providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
@@ -241,21 +221,13 @@
 			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
-				{#each starred as m, i (key(m.provider, m.id))}
-					{@const o = labels.get(key(m.provider, m.id))}
-					{#if hasAccountLimits && o?.groupId.includes("\0") && !shown.some(g => g.id === o.groupId) && !starred.slice(0, i).some(f => labels.get(key(f.provider, f.id))?.groupId === o.groupId)}
-						{@const ao = accountOpen(o.groupId)}
-						<AccountLimits name={o.group} reading={usage.readings.get(o.groupId)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} bind:open={ao.get, ao.set} />
-					{/if}
+				{#each starred as m (key(m.provider, m.id))}
 					{@render opt(m, true)}
 				{/each}
 			</div>
 		{/if}
 		{#each shown as g (g.id)}
-			{#if hasAccountLimits && g.configured && g.id.includes("\0")}
-				{@const ao = accountOpen(g.id)}
-				<AccountLimits name={g.name} reading={usage.readings.get(g.id)} loading={usage.loading} problem={usage.problem} onretry={usage.retry} bind:open={ao.get, ao.set} />
-			{:else}<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>{/if}
+			<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
 			{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
 		{/each}
 	{/snippet}

@@ -27,9 +27,24 @@ export interface RemainingLimit {
 	resetsAt: number | null;
 }
 
+type Window = AccountLimits["windows"][number];
+/** Within a pool the 5-hour window reads first and the weekly ones under it, whatever order the CLI gave them. */
+const windowRank = (w: Window): number =>
+	w.windowMinutes === 300 || w.label === "5-hour" ? 0 : w.windowMinutes === 10_080 || w.label === "Weekly" || w.label.startsWith("Weekly · ") ? 1 : 2;
+
+/** Pools keep the order the CLI gave them; inside each, 5-hour before weekly before the rest (stable otherwise). */
+export function orderWindows<W extends Window>(windows: readonly W[]): W[] {
+	const pools = new Map<string | undefined, number>();
+	for (const w of windows) if (!pools.has(w.group)) pools.set(w.group, pools.size);
+	return windows
+		.map((w, i) => ({ w, i }))
+		.sort((a, b) => pools.get(a.w.group)! - pools.get(b.w.group)! || windowRank(a.w) - windowRank(b.w) || a.i - b.i)
+		.map(x => x.w);
+}
+
 export function remainingLimits(q: AccountLimits | undefined): RemainingLimit[] {
 	if (q?.status !== "ok") return [];
-	return q.windows.flatMap(w => {
+	return orderWindows(q.windows).flatMap(w => {
 		if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return [];
 		const window = w.label === "Weekly" ? t("주간") : w.label === "5-hour" ? t("{n}시간", { n: 5 }) : w.label.startsWith("Weekly · ") ? `${t("주간")} · ${w.label.slice(9)}` : w.label;
 		const remaining = Number((100 - w.usedPercent).toFixed(1));
