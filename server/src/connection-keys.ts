@@ -322,7 +322,11 @@ export function withKeyFailover(base: ProviderStreams, src: FailoverSource): Pro
 				return out.end();
 			}
 			out.end();
-		})();
+		})().catch(() => {
+			const aborted = options?.signal?.aborted;
+			out.push({ type: "error", reason: aborted ? "aborted" : "error", error: errorMessageFor(model, aborted ? "Request aborted" : "The connection stream ended unexpectedly", aborted ? "aborted" : "error") });
+			out.end();
+		});
 		return out;
 	};
 	const wrapped: ProviderStreams = {
