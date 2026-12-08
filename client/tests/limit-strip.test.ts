@@ -1,0 +1,117 @@
+import { beforeEach, expect, test } from "bun:test";
+
+const store = new Map<string, string>();
+(globalThis as { localStorage?: unknown }).localStorage = {
+	getItem: (k: string) => store.get(k) ?? null,
+	setItem: (k: string, v: string) => void store.set(k, v),
+	removeItem: (k: string) => void store.delete(k),
+};
+
+const { parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberAccountOpen, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
+
+const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
+	key: `acp-${tile}\0${profileId}`,
+	name: profileId,
+	tile,
+	source: "acp",
+	agent: tile,
+	profileId,
+	status: "ok",
+	windows: used.map((u, i) => ({ label: i ? "Weekly" : "5-hour", usedPercent: u, windowMinutes: i ? 10080 : 300, resetsAt: 1000 + i })),
+	...extra,
+});
+
+beforeEach(() => store.clear());
+
+test("tiles: one per CLI in first-seen order, the tightest window of every account, hidden ones left out", () => {
+	const tiles = limitTiles([acct("codex", "a", [10, 50]), acct("alpha", "b", [0, 0]), acct("codex", "c", [95, 20])]);
+	expect(tiles.map((x) => [x.id, x.label, x.remaining, x.tone, x.accounts.length])).toEqual([
+		["codex", "Codex", 5, "danger", 2],
+		["alpha", "Alpha", 100, "ok", 1],
+	]);
+	expect(limitTiles([acct("codex", "a", [10])], ["codex"])).toEqual([]);
+});
+
+test("tiles: an account without numbers is a tile with no value, never 0%", () => {
+	const [tile] = limitTiles([acct("alpha", "a", [], { status: "error" })]);
+	expect(tile!.remaining).toBeNull();
+	expect(tile!.tone).toBe("none");
+});
+
+test("tiles: an extension source keeps its own label", () => {
+	const ext = acct("ext:example.relay\0Relay · Alpha", "x", [70], { source: "example.relay", provider: "Relay · Alpha", key: "ext:example.relay\0x" });
+	expect(limitTiles([ext])[0]!.label).toBe("Relay · Alpha");
+	// a CLI tile takes the server's name for it, else its id capitalised
+	expect(limitTiles([acct("alpha", "a", [1])], [], new Map([["acp-alpha", "Alpha CLI"]]))[0]!.label).toBe("Alpha CLI");
+	expect(tileIds([ext, acct("alpha", "a", [1])])).toEqual([{ id: "ext:example.relay\0Relay · Alpha", label: "Relay · Alpha" }, { id: "alpha", label: "Alpha" }]);
+	// an extension naming its provider like a CLI still gets its own tile, apart from the CLI's
+	const spoof = parseExtensionLimits("example.relay", [{ id: "s", provider: "alpha", windows: [{ label: "5-hour", usedPercent: 99 }] }]);
+	expect(limitTiles([acct("alpha", "a", [10]), ...spoof]).map((x) => [x.label, x.remaining])).toEqual([["Alpha", 90], ["alpha", 1]]);
+});
+
+test("alerts: once per window until it fills up again, never when off", () => {
+	const seen = new Map<string, number | null>();
+	const low = [acct("alpha", "a", [95])];
+	expect(limitAlerts(low, 0, seen)).toEqual([]);
+	expect(limitAlerts(low, 10, seen)).toEqual([]); // first reading of the account: already low is old news
+	expect(limitAlerts(low, 10, seen)).toEqual([]);
+	expect(limitAlerts([acct("alpha", "b", [10])], 10, seen)).toEqual([]); // a new account too
+	expect(limitAlerts([acct("alpha", "b", [92])], 10, seen).map((x) => x.remaining)).toEqual([8]); // crosses later: warns
+	expect(limitAlerts([acct("alpha", "a", [50])], 10, seen)).toEqual([]);
+	expect(limitAlerts(low, 10, seen).map((x) => x.remaining)).toEqual([5]);
+	expect(limitAlerts(low, 10, seen)).toEqual([]); // same window, same reset
+	const jitter = [acct("alpha", "a", [95])];
+	jitter[0]!.windows[0]!.resetsAt = 1000 + 30_000;
+	expect(limitAlerts(jitter, 10, seen)).toEqual([]); // the reset read a few seconds apart is the same window
+	// a new window (new reset time) that is low again warns again
+	const next = [acct("alpha", "a", [96])];
+	next[0]!.windows[0]!.resetsAt = 1000 + 5 * 3600_000;
+	expect(limitAlerts(next, 10, seen).length).toBe(1);
+	// back up (with margin) clears it; low again later warns again
+	expect(limitAlerts([acct("alpha", "a", [50])], 10, seen)).toEqual([]);
+	expect(limitAlerts([acct("alpha", "a", [95])], 10, seen).length).toBe(1);
+});
+
+test("alerts: an extension's readings never raise the app's toast", () => {
+	const seen = new Map<string, number | null>();
+	const ext = (used: number) => parseExtensionLimits("example.relay", [{ id: "s", provider: "P", windows: [{ label: "5-hour", usedPercent: used, resetsAt: Date.now() + used * 3600_000 }] }]);
+	limitAlerts(ext(10), 10, seen);
+	expect(limitAlerts(ext(95), 10, seen)).toEqual([]);
+	expect(limitAlerts(ext(99), 10, seen)).toEqual([]);
+});
+
+test("alerts: hovering right at the line does not re-arm (5-point margin)", () => {
+	const seen = new Map<string, number | null>();
+	limitAlerts([acct("alpha", "a", [50])], 10, seen);
+	expect(limitAlerts([acct("alpha", "a", [91])], 10, seen).length).toBe(1);
+	expect(limitAlerts([acct("alpha", "a", [88])], 10, seen)).toEqual([]); // 12% left: above the line, within the margin
+	expect(limitAlerts([acct("alpha", "a", [91])], 10, seen)).toEqual([]);
+});
+
+test("prefs parse falsy and junk values to the defaults", () => {
+	expect(parseLimitStripMode(undefined)).toBe("auto");
+	expect(parseLimitStripMode("off")).toBe("off");
+	expect(parseLimitStripMode(false)).toBe("auto");
+	expect(parseLimitAlertAt(0)).toBe(0);
+	expect(parseLimitAlertAt(null)).toBe(10);
+	expect(parseLimitAlertAt("20")).toBe(10);
+	expect(parseLimitAlertAt(30)).toBe(30);
+});
+
+test("view memory: per server, sanitized, bounded, the latest server kept last", () => {
+	expect(viewMemory("s1")).toEqual({ strip: 0, sheet: 0, open: [] });
+	rememberView("s1", { strip: 120.6 });
+	rememberAccountOpen("s1", "k1", true);
+	rememberAccountOpen("s1", "k2", true);
+	rememberAccountOpen("s1", "k1", false);
+	expect(viewMemory("s1")).toEqual({ strip: 121, sheet: 0, open: ["k2"] });
+	expect(viewMemory("s2").open).toEqual([]);
+	expect(sanitizeViewMemory({ a: { strip: -5, sheet: NaN, open: [1, "x", "y".repeat(300)] }, b: null, c: "z" })).toEqual({ a: { strip: 0, sheet: 0, open: ["x"] } });
+	expect(sanitizeViewMemory([1, 2])).toEqual({});
+	for (let i = 0; i < 30; i++) rememberView(`srv${i}`, { sheet: i });
+	const all = sanitizeViewMemory(JSON.parse(store.get("pipaya.limits.view")!));
+	expect(Object.keys(all).length).toBe(20);
+	expect(all.srv29!.sheet).toBe(29);
+	expect(all.s1).toBeUndefined();
+});

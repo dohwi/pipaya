@@ -120,6 +120,8 @@ export class ServerLink {
 	providers = $state<ProviderInfo[]>([]);
 	private launchProfilesRequest: Promise<void> | undefined;
 	launchChoices = $derived(launchChoices(this.models, this.providers, this.launchProfiles));
+	/** Each agent CLI's display name by its model-list provider (`acp-<agent>`), as the server names it. */
+	agentNames: Map<string, string> = $derived(new Map(this.launchProfiles.map((p) => [p.provider, p.agentName] as const)));
 
 	/** Only keep the display name, id and launch status; never cache other account or login metadata here. */
 	refreshLaunchProfiles(replace = false): Promise<void> {

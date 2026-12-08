@@ -14,6 +14,7 @@
 	import Switch from "../ui/Switch.svelte";
 	import NotificationSettings from "./NotificationSettings.svelte";
 	import FooterSettings from "./FooterSettings.svelte";
+	import LimitSettings from "./LimitSettings.svelte";
 	import TerminalSettings from "../terminal/TerminalSettings.svelte";
 	import UpdateSettings from "./UpdateSettings.svelte";
 
@@ -100,6 +101,8 @@
 		<Segmented size="sm" full={false} label={t("동작 줄이기")} value={app.prefs.reducedMotion} onchange={(id) => app.prefs.setReducedMotion(id)} options={reducedMotionOptions} />
 	</SettingRow>
 </section>
+
+<LimitSettings />
 
 <section class="set-group">
 	<div class="section-label">{t("대화 열기")}</div>

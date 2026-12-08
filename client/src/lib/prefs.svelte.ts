@@ -25,6 +25,13 @@ import {
   type SessionOpenMode,
 } from "./ux-prefs";
 
+import { parseLimitAlertAt, parseLimitStripMode, type LimitAlertAt, type LimitStripMode } from "./limit-strip";
+
+const readHiddenTiles = (): string[] => {
+  const raw = read<unknown>(K.limitHidden, []);
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x.length <= 80).slice(0, 50) : [];
+};
+
 export type ThemePref = "system" | "dark" | "light";
 
 /** Slider value, 0-MAX_VOLUME where 100 is the base loudness. */
@@ -97,6 +104,12 @@ export class Preferences {
   prefersReducedMotion = $state(typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
   /** Prefer OS text-editing shortcuts (e.g. ⌘←/→ line jump) inside focused text inputs over custom app shortcuts. */
   nativeInputKeys = $state(read<unknown>(K.nativeInputKeys, true) !== false);
+  /** The account limit strip: header right end (sidebar top on a phone), or off. */
+  limitStrip = $state<LimitStripMode>(parseLimitStripMode(read<unknown>(K.limitStrip, "auto")));
+  /** Remaining percent that raises a toast once per window; 0 never. */
+  limitAlert = $state<LimitAlertAt>(parseLimitAlertAt(read<unknown>(K.limitAlert, 10)));
+  /** Strip tiles the user left out. */
+  limitHidden = $state<string[]>(readHiddenTiles());
   /** The shortcut editor is capturing keys: global shortcuts stand down. */
   recordingKey = $state(false);
 
@@ -132,6 +145,9 @@ export class Preferences {
     this.runningEnter = parseRunningEnterMode(read<unknown>(K.runningEnter, "steer"));
     this.reducedMotion = parseReducedMotionPref(read<unknown>(K.reducedMotion, "system"));
     this.nativeInputKeys = read<unknown>(K.nativeInputKeys, true) !== false;
+    this.limitStrip = parseLimitStripMode(read<unknown>(K.limitStrip, "auto"));
+    this.limitAlert = parseLimitAlertAt(read<unknown>(K.limitAlert, 10));
+    this.limitHidden = readHiddenTiles();
     this.uiScale = clampScale(read<unknown>(K.uiScale, 100));
     applyUiScale(this.uiScale);
     this.applyTheme();
@@ -238,6 +254,23 @@ export class Preferences {
   setNoticeClick(mode: SessionOpenMode) {
     this.noticeClick = parseSessionOpenMode(mode, "open");
     write(K.noticeClick, this.noticeClick);
+  }
+
+  setLimitStrip(mode: LimitStripMode) {
+    this.limitStrip = parseLimitStripMode(mode);
+    write(K.limitStrip, this.limitStrip);
+  }
+
+  setLimitAlert(at: LimitAlertAt) {
+    this.limitAlert = parseLimitAlertAt(at);
+    write(K.limitAlert, this.limitAlert);
+  }
+
+  /** Show or leave out one strip tile. */
+  setLimitTileShown(id: string, shown: boolean) {
+    const rest = this.limitHidden.filter((x) => x !== id);
+    this.limitHidden = shown ? rest : [...rest, id].slice(-50);
+    write(K.limitHidden, this.limitHidden);
   }
 
   setMentionHover(on: boolean) {

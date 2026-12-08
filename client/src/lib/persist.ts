@@ -54,6 +54,10 @@ export const K = {
   dirOrder: "pipaya.dirorder", // sidebar directory order set by dragging: { <serverId>: [cwd, ...] }
   projects: "pipaya.projects", // hand-made sidebar projects: { <serverId>: [{ id, name, dirs: [cwd, ...] }, ...] }
   hints: "pipaya.hints.seen", // one-time touch hints already shown on this device: ["mic-hold", "steer-hold", ...]
+  limitStrip: "pipaya.limits.strip", // account limit strip in the header (sidebar top on a phone): "auto" | "off"
+  limitAlert: "pipaya.limits.alert", // toast when a window's remaining share drops to this percent: 0 (never) | 10 | 20 | 30
+  limitHidden: "pipaya.limits.hidden", // limit strip tiles left out: [tile id, ...] 
+  limitView: "pipaya.limits.view", // where the limit strip and sheet were: { <serverId>: { strip, sheet, open: [account key, ...] } }
   ungrouped: "pipaya.ungrouped", // folders taken out of their git repository's project: { <serverId>: [cwd, ...] }
 };
 

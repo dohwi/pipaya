@@ -239,6 +239,23 @@ export interface ExtensionSDK {
    */
   readonly sessionLabels: { set(labels: Record<string, { text: string; title?: string }>): Promise<void> };
   /**
+   * Needs `account-limits`: account allowances the app's limit strip shows beside the agent CLIs (one tile per `provider`, every
+   * account in its sheet). Each `set` replaces this extension's accounts (at most 50, 12 windows each); `clear` removes
+   * them, as does turning the extension off. `usedPercent` 0-100 per window, `resetsAt` epoch ms. A failed read should
+   * keep the last set (or send `status: "error"`), never 100% used.
+   */
+  readonly accountLimits: {
+    set(accounts: {
+      id: string;
+      provider: string;
+      name?: string;
+      status?: "ok" | "unavailable" | "auth" | "error";
+      checkedAt?: number;
+      windows?: { label: string; group?: string; usedPercent: number; windowMinutes?: number | null; resetsAt?: number | null }[];
+    }[]): Promise<void>;
+    clear(): Promise<void>;
+  };
+  /**
    * Needs `composer-mentions`: `@` completions in the composer. `insert` (`@token`, no spaces) is what lands in the text
    * and gets highlighted; `desc`, `group` (menu heading) and `keywords` (extra match text) are shown or searched;
    * `except` is a session id that does not get the item (usually itself). Each call replaces the list; at most 500.

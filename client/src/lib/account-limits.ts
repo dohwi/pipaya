@@ -5,6 +5,8 @@ import { fmt } from "./format";
 export interface AccountLimits {
 	profileId: string;
 	agent: string;
+	/** The account's display name (servers from before it omit it). */
+	label?: string;
 	status: "ok" | "unavailable" | "auth" | "error";
 	windows: { label: string; group?: string; usedPercent: number; windowMinutes: number | null; resetsAt?: number | null }[];
 	checkedAt?: number;

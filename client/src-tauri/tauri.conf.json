@@ -23,7 +23,7 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "script-src": "'self' 'unsafe-eval' blob: 'sha256-Eol8W0gAZLCK9EtYHcHPp+9futNDdyNU2qSjAt63qLw='",
+        "script-src": "'self' 'unsafe-eval' blob: 'sha256-RZyNbfgXGahpqfdILOONGsSsH7zKDMhEftR2cRqDO5I='",
         "worker-src": "blob:",
         "connect-src": "'self' blob: ipc: http://ipc.localhost http: https: ws: wss:",
         "img-src": "'self' data: blob: http: https: asset: http://asset.localhost",

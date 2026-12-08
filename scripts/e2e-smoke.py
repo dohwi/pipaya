@@ -771,8 +771,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             # Mobile settings and picker must use the actual server handler as well as the fixture below.
             pp = state["phone"]
             mobile_settings = pp.get_by_role("dialog", name="설정")
-            # an outdated server answers the read with 404: the card says so. The route goes in before the tab opens, since
-            # limits are read on their own as soon as an account is on screen (the read is a GET a paired phone may make).
+            # the limit strip already read the accounts (always on where there are CLI accounts): a later read that fails
+            # (an outdated server's 404) keeps the last numbers on the card instead of blanking them.
+            expect(page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"]')).to_contain_text("10%")
             def old_server(route):
                 route.fulfill(json={"message":"route not found"}, status=404)
             pp.route("**/acp/usage", old_server)
@@ -782,11 +783,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             mobile_settings.get_by_role("tablist", name="CLI 선택").get_by_role("tab", name="Claude Code", exact=True).tap()
             # no switch any more: limits show on their own
             expect(mobile_settings.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
-            expect(mobile_settings.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
+            expect(mobile_settings.locator(".card-limits summary")).to_contain_text("10%")
+            # asking again on purpose (the strip's sheet) says why it failed, over the numbers it keeps
+            picker.get_by_role("button", name="닫기", exact=True).last.click()  # the desktop picker covers the header
+            expect(picker).to_have_count(0)
+            tile = page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"] button').first
+            page.route("**/acp/usage*", old_server)
+            tile.click()
+            limits_sheet = page.get_by_role("dialog", name="계정 잔량")
+            limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
+            expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
+            expect(limits_sheet.locator("summary").first).to_contain_text("10%")
+            page.unroute("**/acp/usage*", old_server)
+            limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
+            expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
+            limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(limits_sheet).to_have_count(0)
             pp.unroute("**/acp/usage", old_server)
-            mobile_settings.get_by_role("button", name="잔량 다시 조회").tap()
             expected_404 = "console.error(phone): Failed to load resource: the server responded with a status of 404 (Not Found)"
-            while expected_404 in errors: errors.remove(expected_404)  # synthetic outdated server responses only
+            for expected in (expected_404, expected_404.replace("(phone)", "")):
+                while expected in errors: errors.remove(expected)  # synthetic outdated server responses only
             real_limits = mobile_settings.locator(".card-limits summary")
             expect(real_limits).to_contain_text("10%", timeout=20000)
             real_limits.tap()
@@ -806,9 +822,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}, {"label":"Weekly","usedPercent":100,"windowMinutes":10080}]}]})
             page.route("**/acp/usage", quota_fixture)
             expect(picker.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
-            # the picker was open before the fixture: reopen it so the limits are read through it
-            picker.get_by_role("button", name="닫기", exact=True).last.click()
-            expect(picker).to_have_count(0)
+            # open the picker after the fixture so the limits are read through it
             trigger.click()
             quota = picker.locator("summary.pk-group").filter(has_text="demo")
             expect(quota).to_be_visible()

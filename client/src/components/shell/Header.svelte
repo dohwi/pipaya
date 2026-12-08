@@ -13,6 +13,7 @@
 	import FileIcon from "../workspace/FileIcon.svelte";
 	import TabControls from "./TabControls.svelte";
 	import NavbarItems from "../extensions/NavbarItems.svelte";
+	import LimitStrip from "../limits/LimitStrip.svelte";
 	import ExtensionSlot from "../extensions/ExtensionSlot.svelte";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
@@ -283,6 +284,7 @@
 					{/if}
 				</div>
 			{/if}
+			{#if app.prefs.limitStrip !== "off" && !viewport.phone}<LimitStrip place="header" />{/if}
 			<NavbarItems />
 			<ExtensionMount slot="header.end" />
 		{/if}
