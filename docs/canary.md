@@ -19,6 +19,7 @@ The canary service uses port 8789, `~/.pipaya-canary` and a separate checkout. U
 For the macOS client use `bash install.sh client --channel canary`; for Windows use `.\install.ps1 --channel canary` (client only; use WSL for a separate server). Omitting the channel keeps the stable defaults.
 
 Notes:
+- The canary **client** uses the canary marketplace catalog (`canary-index.json`). It includes stable listings plus reviewed previews. Stable clients still use `index.json`, even when connected to a canary server. Installing a preview is opt-in; accepting it does not migrate settings or remove its predecessor.
 - `X.Y.Z-canary.N` sorts below stable `X.Y.Z` (semver). That is harmless: each app only reads its own channel's feed.
 - Connection links: a canary app shows `pipaya-canary://` links, and either app accepts both schemes when a link is pasted or scanned.
 - Canary runs are accepted only from `dev` or `main` and are signed with the release keys.

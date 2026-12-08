@@ -1,9 +1,10 @@
 import { LocalizedError, t } from "../i18n";
+import { RELEASE_TAG } from "../release-channel";
 import { sha256Bytes } from "./fingerprint";
 import { MAX_PACKAGE_BYTES, parsePackage, type ExtensionPackage } from "./schema";
 
-/** The public catalog the app reads (browse, updates, companion installs). */
-export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/index.json";
+/** Canary can offer packages that need an unreleased SDK. Browse, updates and companion installs share this URL. */
+export const DEFAULT_MARKETPLACE_URL = `https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${RELEASE_TAG === "canary" ? "canary-index.json" : "index.json"}`;
 export const MAX_CATALOG_BYTES = 512 * 1024;
 
 export type MarketSource =

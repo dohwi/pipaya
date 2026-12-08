@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { compareVersions, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
+import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
 
 const pkg = { manifest: { id: "demo", name: "Demo", version: "1.0.0", sdkVersion: 1, permissions: [] }, code: "// demo" };
 const body = JSON.stringify(pkg);
@@ -12,6 +12,11 @@ const serve = (text: string, status = 200) => { globalThis.fetch = (async () => 
 
 const C40 = "a".repeat(40);
 const gitEntry = (id: string, source: unknown) => ({ id, kind: "server", name: id, version: "0.1.0", description: "d", source });
+
+test("the app's build channel picks the public catalog, not the connected server", () => {
+  const file = process.env.VITE_PIPAYA_CHANNEL === "canary" ? "canary-index.json" : "index.json";
+  expect(DEFAULT_MARKETPLACE_URL).toBe(`https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${file}`);
+});
 
 describe("parseCatalog", () => {
   test("a retired entry keeps its reason and an in-catalog replacement, and is listed after the live ones", () => {

@@ -75,7 +75,7 @@ Global limits: 50 extensions, 1 MiB package, 512 KiB code, 16,000-char settings 
 | `labels.ts` | `permissionLabels` (consent text per permission; the type forces one for each) |
 | `http.ts` / `transport.ts` / `net.ts` | `http` (GET JSON) / `http-write` / `network` (`NetClient`, public URLs; `network-local` for this machine/LAN/tailnet, see `local-address.ts`) |
 | `configuration.ts` / `fingerprint.ts` | config export/import/backup/approval; canonical JSON + SHA-256 |
-| `marketplace.ts` | catalog parsing and install (`DEFAULT_MARKETPLACE_URL`) |
+| `marketplace.ts` | catalog parsing and install (`DEFAULT_MARKETPLACE_URL`): the canary client reads `canary-index.json`, stable reads `index.json`; previews use the same package and permission checks |
 | `panes.ts` | `paneAdapter` for `sdk.panes` |
 | `layout-spec.ts` | `parseLayout`: an extension's layout tree, validated (no app imports, so the host can use it) |
 | `workspace.ts` / `workspace-spec.ts` | `workspaceAdapter` for `sdk.workspace` / the settings tabs and dialogs it accepts |
