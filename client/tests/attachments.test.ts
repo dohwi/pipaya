@@ -78,6 +78,19 @@ describe("Attachments.add", () => {
 		expect(errors).toEqual(['이미지는 최대 {n}장까지 첨부할 수 있습니다{"n":2}']);
 		expect(a.files.map((x) => x.name)).toEqual(["n.txt"]);
 	});
+	test("workspace images return to the caller's path mention if they cannot be inlined; ordinary uploads never do", async () => {
+		const { h, errors, tokens } = host(true);
+		const a = new Attachments(h);
+		expect(await a.tryWorkspaceImage(file("old-pane.png", 10, "image/png"), () => false)).toBe(false);
+		expect(await a.tryWorkspaceImage(file("huge.png", 101, "image/png"))).toBe(false);
+		expect(await a.tryWorkspaceImage(file("text", 1))).toBe(false);
+		expect(await a.tryWorkspaceImage(file("a.png", 100, "image/png"))).toBe(true);
+		const concurrent = await Promise.all(["b.png", "c.png"].map(n => a.tryWorkspaceImage(file(n, 1, "image/png"))));
+		expect(concurrent.sort()).toEqual([false, true]);
+		expect(await a.tryWorkspaceImage(file("last.png", 1, "image/png"))).toBe(false);
+		expect(tokens).toEqual([1, 2]); expect(errors).toEqual([]); expect(a.files).toEqual([]);
+		await a.add([file("remote.bin", 101)]); expect(errors).toHaveLength(1); expect(a.files).toEqual([]);
+	});
 	test("a file over the size limit is refused, the next one is still tried", async () => {
 		const { h, errors } = host();
 		const a = new Attachments(h);

@@ -1077,19 +1077,23 @@
 		const path = typeof parsed.path === "string" ? parsed.path.trim() : "";
 		if (!path) return;
 		const dir = !!parsed.dir;
+		const scope = draftScope, api = app.api, id = pane.id;
+		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api;
 		// Images dropped onto a vision-capable model attach as real inline image thumbnails so the model can see them directly.
-		if (!dir && vision && app.api && pane.id && previewKind(baseName(path)) === "image") {
+		if (!dir && vision && attached.images.length < MAX_IMAGES && api && id && previewKind(baseName(path)) === "image") {
 			try {
-				const blob = await app.api.fetchFile(pane.id, path);
+				const blob = await api.fetchFile(id, path);
+				if (!current()) return;
 				const file = new File([blob], baseName(path), { type: blob.type || "image/png" });
-				await attached.add([file]);
-				queueMicrotask(() => editor?.focus());
-				return;
+				if (await attached.tryWorkspaceImage(file, current)) {
+					queueMicrotask(() => editor?.focus());
+					return;
+				}
 			} catch {
 				// Fall back to `#path` mention if the file could not be fetched as an image.
 			}
 		}
-		attachWorkspacePath(path, dir);
+		if (current()) attachWorkspacePath(path, dir);
 	}
 
 	function onDrop(e: DragEvent) {
