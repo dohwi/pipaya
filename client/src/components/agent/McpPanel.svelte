@@ -109,7 +109,7 @@
 	}
 
 	/* ---------- form ---------- */
-	type Form = { original: string | null; name: string; transport: "stdio" | "http"; command: string; args: string; env: string; inheritEnv: boolean; url: string; headers: string; denyTools: string; skills: string[] };
+	type Form = { original: string | null; name: string; transport: "stdio" | "http"; command: string; args: string; env: string; allowSkillsEdited?: boolean; allowSkills: boolean; inheritEnv: boolean; url: string; headers: string; denyTools: string; skills: string[] };
 	let form = $state<Form | null>(null);
 	// a half-filled add or edit form survives leaving the section or Settings (per server: the panel's own api)
 	keepDraft(() => `mcp:${api.baseUrl}`, () => form, (f) => (form = f ? { ...f, skills: Array.isArray(f.skills) ? f.skills : [] } : null));
@@ -126,7 +126,7 @@
 	const show = (r: Record<string, string> | undefined, sep: string) => Object.entries(r ?? {}).map(([k, v]) => `${k}${sep}${v}`).join("\n");
 
 	function add() {
-		form = { original: null, name: "", transport: "stdio", command: "", args: "", env: "", inheritEnv: false, url: "", headers: "", denyTools: "", skills: [] };
+		form = { original: null, name: "", transport: "stdio", command: "", args: "", env: "", allowSkills: false, inheritEnv: false, url: "", headers: "", denyTools: "", skills: [] };
 	}
 	function edit(s: McpServerInfo) {
 		form = {
@@ -136,6 +136,7 @@
 			command: s.command ?? "",
 			args: (s.args ?? []).join("\n"),
 			env: show(s.env, "="),
+			allowSkills: s.allowSkills === true,
 			inheritEnv: !!s.inheritEnv,
 			url: s.url ?? "",
 			headers: show(s.headers, ": "),
@@ -256,7 +257,7 @@
 				? { command: f.command.trim(), args: lines(f.args), env: pairs(f.env, "="), ...(f.inheritEnv ? { inheritEnv: true } : {}) }
 				: { url: f.url.trim(), headers: pairs(f.headers, ":") }),
 			...(old?.allowTools !== undefined ? { allowTools: old.allowTools } : {}),
-			...(old?.serverSkills === false ? { serverSkills: false } : {}),
+			...((f.allowSkillsEdited ? f.allowSkills : old?.allowSkills) === true ? { allowSkills: true } : {}),
 			...(denyTools.length ? { denyTools } : {}),
 			...(skills.length ? { skills } : {}),
 		};
@@ -331,6 +332,9 @@
 			{/if}
 			<FormField label={t("제외할 도구 (한 줄에 하나)")} hint={t("비워 두면 이 서버의 모든 도구를 에이전트에 보여 줍니다.")}>
 				<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.denyTools} rows="2" placeholder="delete_file" spellcheck="false"></textarea>
+			</FormField>
+			<FormField label={t("서버 제공 스킬 허용")} group hint={t("켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다.")}>
+				<Switch checked={!!form.allowSkills} disabled={busy} onchange={(on) => { if (form) { form.allowSkills = on; form.allowSkillsEdited = true; } }} label={t("서버 제공 스킬 허용")} />
 			</FormField>
 			<FormField label={t("첨부된 가이드 스킬")} group hint={t("이 MCP 서버의 도구를 불러오거나 사용할 때 에이전트에 자동으로 전달됩니다. 수동 전용 스킬도 첨부할 수 있습니다.")}>
 				<div class="skills-box">

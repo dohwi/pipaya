@@ -24,7 +24,7 @@ function manager() {
 	return { mcp, db, root, changes: () => changes, cleanup: async () => { await mcp.close(); db.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
-const http = (name: string, url: string, extra: Partial<McpServerConfig> = {}): McpServerConfig => ({ name, enabled: true, transport: "http", url, ...extra });
+const http = (name: string, url: string, extra: Partial<McpServerConfig> = {}): McpServerConfig => ({ name, enabled: true, transport: "http", url, allowSkills: true, ...extra });
 
 async function settle(mcp: McpManager, name?: string) {
 	await mcp.waitFor(name, 10_000);
@@ -42,8 +42,7 @@ describe("MCP server skills: entry validation", () => {
 		const s = parseSkillEntry(ok)!;
 		expect(s.name).toBe("alpha");
 		expect(s.uri).toBe("skill://s/alpha/SKILL.md");
-		expect(s.files).not.toBe("dynamic");
-		expect((s.files as Exclude<McpSkill["files"], "dynamic">)[0]!.path).toBe("SKILL.md");
+		expect(s.files[0]!.path).toBe("SKILL.md");
 		expect(JSON.stringify(s)).not.toContain("carefully"); // no body
 	});
 	test("invalid entries are skipped", () => {
@@ -64,13 +63,17 @@ describe("MCP server skills: entry validation", () => {
 			{ ...ok, resources: "nope" },
 		];
 		for (const b of bad) expect(parseSkillEntry(b)).toBeNull();
-		// Description at the limit (code points) is fine; "dynamic" resources are accepted.
+		// Description at the limit (code points) is fine; "dynamic" resources are rejected.
 		expect(parseSkillEntry({ ...ok, frontmatter: { name: "alpha", description: "가".repeat(1024) } })).not.toBeNull();
-		expect(parseSkillEntry({ ...ok, resources: "dynamic" })?.files).toBe("dynamic");
+		expect(parseSkillEntry({ ...ok, resources: "dynamic" })).toBeNull();
 	});
-	test("files outside the skill folder are ignored; duplicates and the cap apply", () => {
+	test("files outside the skill folder are rejected; duplicates and the cap apply", () => {
 		const s = parseSkillEntry({ ...ok, resources: [...ok.resources, { uri: "skill://s/other/x.md", digest: ok.resources[0]!.digest, size: 1 }, { uri: "skill://s/alpha/../x.md", digest: ok.resources[0]!.digest, size: 1 }] })!;
-		expect((s.files as { path: string }[]).map((f) => f.path)).toEqual(["SKILL.md"]);
+		expect(s).toBeNull();
+		for (const base of ["s/../alpha", "s/%2e/alpha", "s/./alpha", "s@other/alpha", "s/alpha\n"]) {
+			const uri = `skill://${base}/SKILL.md`;
+			expect(parseSkillEntry({ ...ok, uri, resources: [{ ...ok.resources[0], uri }] })).toBeNull();
+		}
 		const into: McpSkill[] = [];
 		const many = Array.from({ length: 40 }, (_, i) => skillEntry("s", guide(`s${i}`)));
 		const { skipped } = collectSkills(into, [ok, ok, ...many]);
@@ -87,7 +90,7 @@ describe("MCP server skills: entry validation", () => {
 		expect(formatMcpSkillsPrompt([])).toBe("");
 		const lots = Array.from({ length: 400 }, (_, i) => parseSkillEntry(skillEntry("s", { ...guide(`k${i}`), description: "d".repeat(200) }))!);
 		const big = formatMcpSkillsPrompt([{ server: "srv", skills: lots }]);
-		expect(big.length).toBeLessThan(8_300);
+		expect(big.length).toBeLessThanOrEqual(4_000);
 		expect(big).toContain("more omitted");
 	});
 });
@@ -146,14 +149,14 @@ describe("MCP server skills: real HTTP server", () => {
 			expect(m.mcp.serverSkillCatalog()[0]!.skills.map((s) => s.name)).toEqual(["delta"]);
 			// Opt-out does not reconnect and empties the catalog.
 			const inits = a.initializeCount;
-			m.mcp.patch("docs", { serverSkills: false });
+			m.mcp.patch("docs", { allowSkills: false });
 			await settle(m.mcp);
 			expect(m.mcp.serverSkillCatalog()).toEqual([]);
 			expect(a.initializeCount).toBe(inits);
-			expect(m.mcp.info().servers[0]!.serverSkills).toBe(false);
-			m.mcp.patch("docs", { serverSkills: null });
+			expect(m.mcp.info().servers[0]!.allowSkills).toBeUndefined();
+			m.mcp.patch("docs", { allowSkills: true });
 			await settle(m.mcp);
-			expect(m.mcp.info().servers[0]!.serverSkills).toBeUndefined();
+			expect(m.mcp.info().servers[0]!.allowSkills).toBe(true);
 			expect(m.mcp.serverSkillCatalog()[0]!.skills.map((s) => s.name)).toEqual(["delta"]);
 			// Disabled / removed: gone.
 			m.mcp.patch("docs", { enabled: false });
@@ -168,6 +171,63 @@ describe("MCP server skills: real HTTP server", () => {
 			await m.cleanup();
 		}
 	}, 30_000);
+
+	test("skills-only server is not probed until opted in; stale reads and incomplete refreshes fail closed", async () => {
+		const a = startSkillsMcpHttp("docs", [guide("alpha")]);
+		a.toolCount = 0;
+		const m = manager();
+		let release!: () => void;
+		try {
+			m.mcp.set([http("docs", a.url, { allowSkills: undefined })]);
+			await settle(m.mcp);
+			expect(a.listCalls).toBe(0);
+			m.mcp.patch("docs", { allowSkills: true });
+			await settle(m.mcp);
+			expect(a.listCalls).toBe(1);
+			a.expireRead = true;
+			expect(await m.mcp.readSkill("docs:alpha")).toContain("Use alpha carefully");
+			expect(a.initializeCount).toBe(2);
+			a.readError = true;
+			const message = await m.mcp.readSkill("docs:alpha").then(() => "", (e: Error) => e.message);
+			expect(message).toMatch(/^MCP skill read failed for "docs"(?: \(code -?\d+\))?$/);
+			a.readError = false;
+			a.wrongUri = true;
+			a.skills.push(guide("beta"), guide("gamma"));
+			a.failLaterPage = true;
+			await expect(m.mcp.readSkill("docs:alpha")).rejects.toThrow(/Refused/);
+			await m.mcp.waitSkills();
+			expect(m.mcp.serverSkillCatalog()[0]?.skills.map(s => s.name)).toEqual(["alpha"]);
+			a.wrongUri = false;
+			a.readGate = new Promise<void>(r => { release = r; });
+			const before = a.readCalls;
+			const result = m.mcp.readSkill("docs:alpha");
+			for (let i = 0; i < 100 && a.readCalls === before; i++) await Bun.sleep(10);
+			expect(a.readCalls).toBe(before + 1);
+			m.mcp.patch("docs", { allowSkills: null });
+			release();
+			await expect(result).rejects.toThrow(/discarded/);
+		} finally { release?.(); a.stop(); await m.cleanup(); }
+	}, 30_000);
+
+	test("revocation during HTTP recovery invalidates the original read even after re-enabling", async () => {
+		const a = startSkillsMcpHttp("docs", [guide("alpha")]);
+		const m = manager();
+		try {
+			m.mcp.set([http("docs", a.url)]);
+			await settle(m.mcp);
+			a.expireRead = true;
+			a.listMode = "hang";
+			const result = m.mcp.readSkill("docs:alpha");
+			for (let i = 0; i < 100 && a.listCalls < 2; i++) await Bun.sleep(10);
+			expect(a.listCalls).toBe(2);
+			m.mcp.patch("docs", { allowSkills: false });
+			m.mcp.patch("docs", { allowSkills: true });
+			a.listMode = "ok";
+			a.releaseHang();
+			await expect(result).rejects.toThrow(/reconnect failed/);
+			expect(a.readCalls).toBe(0);
+		} finally { a.stop(); await m.cleanup(); }
+	}, 10_000);
 
 	test("no capability, probe success, -32601, error, timeout and invalid entries never break tools", async () => {
 		const none = startSkillsMcpHttp("none", [guide("alpha")]);
@@ -236,12 +296,12 @@ describe("MCP server skills: list_changed and sessions", () => {
 		const m = manager();
 		try {
 			const script = writeNotifyingServer(m.root);
-			m.mcp.set([{ name: "n", enabled: true, transport: "stdio", command: process.execPath, args: [script] }]);
+			m.mcp.set([{ name: "n", enabled: true, transport: "stdio", allowSkills: true, command: process.execPath, args: [script] }]);
 			await settle(m.mcp);
 			expect(m.mcp.serverSkillCatalog()[0]!.skills.map((s) => s.name)).toEqual(["first"]);
 			const defs = m.mcp.toolDefs();
 			await defs.mcp_n_bump!.create("/", [], undefined as never).execute("1", {});
-			for (let i = 0; i < 100 && m.mcp.serverSkillCatalog()[0]?.skills[0]?.name !== "second"; i++) await Bun.sleep(20);
+			for (let i = 0; i < 200 && m.mcp.serverSkillCatalog()[0]?.skills[0]?.name !== "second"; i++) await Bun.sleep(20);
 			expect(m.mcp.serverSkillCatalog()[0]!.skills.map((s) => s.name)).toEqual(["second"]);
 		} finally {
 			await m.cleanup();
@@ -283,7 +343,7 @@ describe("MCP server skills: list_changed and sessions", () => {
 			expect(c.toolSpecs.find((t) => t.name === MCP_SKILL_TOOL)?.enabled).toBe(false);
 			expect((await api("PUT", "/configuration/tools", { disabled: [] })).status).toBe(200);
 			// Opt-out per server.
-			await api("PUT", "/mcp", { servers: [http("docs", a.url, { serverSkills: false })] });
+			await api("PUT", "/mcp", { servers: [http("docs", a.url, { allowSkills: false })] });
 			await settle(mcp);
 			c = await ctx();
 			expect(c.effectiveSystemPrompt).not.toContain("docs:alpha");

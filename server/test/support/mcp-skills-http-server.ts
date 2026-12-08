@@ -26,6 +26,11 @@ export interface SkillsMcpHttp {
 	listMode: "ok" | "error" | "missing" | "hang";
 	/** Entries per page (pagination). */
 	pageSize: number;
+	failLaterPage?: boolean;
+	readGate?: Promise<void>;
+	wrongUri?: boolean;
+	readError?: boolean;
+	expireRead?: boolean;
 	toolCount: number;
 	/** Served content overrides (uri -> text) that do not change the listing (digest mismatch tests). */
 	tamper: Map<string, string>;
@@ -76,7 +81,12 @@ export function startSkillsMcpHttp(label = "docs", initial: ServedSkill[] = []):
 		async fetch(req) {
 			const raw = await req.text();
 			try {
-				if ((JSON.parse(raw) as { method?: string }).method === "initialize") initializeCount++;
+				const method = (JSON.parse(raw) as { method?: string }).method;
+				if (method === "initialize") initializeCount++;
+				if (method === "resources/read" && state.expireRead) {
+					state.expireRead = false;
+					return new Response(null, { status: 404 });
+				}
 			} catch { /* not JSON: the transport answers */ }
 			const capabilities: Record<string, unknown> = {};
 			if (state.mode !== "none") capabilities.resources = { listChanged: true };
@@ -88,6 +98,7 @@ export function startSkillsMcpHttp(label = "docs", initial: ServedSkill[] = []):
 			if (state.mode !== "none" && state.listMode !== "missing") {
 				server.server.setRequestHandler(ListSkills, async (request) => {
 					listCalls++;
+					if (request.params?.cursor && state.failLaterPage) throw new Error("later page failed");
 					if (state.listMode === "error") throw new Error("skills listing broke");
 					if (state.listMode === "hang") {
 						if (!hang) {
@@ -107,6 +118,8 @@ export function startSkillsMcpHttp(label = "docs", initial: ServedSkill[] = []):
 			if (state.mode !== "none") {
 				server.server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
 					readCalls++;
+					await state.readGate;
+					if (state.readError) throw new Error("private server diagnostic");
 					const uri = request.params.uri;
 					const prefix = `skill://${label}/`;
 					if (!uri.startsWith(prefix)) throw new Error(`No resource at ${uri}`);
@@ -114,7 +127,7 @@ export function startSkillsMcpHttp(label = "docs", initial: ServedSkill[] = []):
 					const skill = state.skills.find((s) => s.name === folder);
 					const text = state.tamper.get(uri) ?? skill?.files[rest.join("/")];
 					if (text === undefined) throw new Error(`No resource at ${uri}`);
-					return { contents: [{ uri, mimeType: "text/markdown", text }] };
+					return { contents: [{ uri: state.wrongUri ? `${uri}-wrong` : uri, mimeType: "text/markdown", text }] };
 				});
 			}
 			const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
