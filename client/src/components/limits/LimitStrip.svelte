@@ -6,7 +6,7 @@
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { manifestName } from "../../lib/extensions/translations";
-	import { familyLabel, limitTiles, rememberView, viewMemory } from "../../lib/limit-strip";
+	import { agentLabel, familyLabel, limitTiles, rememberView, viewMemory } from "../../lib/limit-strip";
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
@@ -45,6 +45,13 @@
 	/** The popover's tile and where its meter is; `pinned` = opened by a click, so only a click elsewhere or Esc closes it. */
 	let pop = $state<{ id: string; rect: DOMRect; pinned: boolean } | null>(null);
 	const popTile = $derived(pop ? tiles.find((x) => x.id === pop!.id) : undefined);
+	/** Who reports the open tile, for the popover's "… 제공" line: the agent CLI, or the extension's family name. */
+	const popSource = $derived.by(() => {
+		if (!popTile) return "";
+		const fam = families.find((f) => f.tiles.some((x) => x.id === popTile.id));
+		if (!fam || fam.source === "acp") return `${app.link?.agentNames.get(`acp-${popTile.id}`) || agentLabel(popTile.id)} CLI`;
+		return fam.label;
+	});
 	let meters = $state<Record<string, HTMLButtonElement | null | undefined>>({});
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const clear = () => {
@@ -125,9 +132,8 @@
 	{#key server}
 		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each families as fam (fam.source)}
-				<!-- one source's tiles on a shared tint, named, when there are several sources, so a proxy's tiles read apart from the CLIs' -->
+				<!-- one source's tiles on a shared tint when there are several sources, so a proxy's tiles read apart from the CLIs'; the popover names the source -->
 				<div class="family" class:boxed={families.length > 1} data-source={fam.source} role={families.length > 1 ? "group" : undefined} aria-label={families.length > 1 ? fam.label : undefined}>
-					{#if families.length > 1}<span class="fam-name" aria-hidden="true" title={fam.label}>{fam.label}</span>{/if}
 					{#each fam.tiles as tile (tile.id)}
 						<LimitMeter
 							{tile}
@@ -144,7 +150,7 @@
 	{/key}
 {/if}
 {#if pop && popTile}
-	<LimitPopover tile={popTile} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
+	<LimitPopover tile={popTile} source={popSource} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
 {/if}
 {#if sheet && server}
 	<!-- a server switch closes it: what it remembers belongs to the server it opened on -->
@@ -180,19 +186,6 @@
 		.family.boxed :global(.meter:hover) {
 			background: color-mix(in srgb, var(--text) 10%, transparent);
 		}
-	}
-	/* the source's name at the run's start, one small line centred on the 30px meters */
-	.fam-name {
-		flex: none;
-		max-width: 72px;
-		padding: 0 4px 0 8px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: var(--fs-2xs);
-		line-height: 16px;
-		font-weight: 600;
-		color: var(--text-faint);
 	}
 	.strip::-webkit-scrollbar {
 		display: none;
