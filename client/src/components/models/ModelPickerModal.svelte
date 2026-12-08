@@ -147,6 +147,8 @@
 	const tipOf = (m: ModelInfo) => `${capsOf(m).map((c) => t(c.label)).join(" · ")}\n${limits(m)}`;
 	const same = (m: ModelInfo) => !!sel && sel.provider === m.provider && sel.model === m.id;
 	const selectedTier = $derived(sel?.provider === value?.provider && sel?.model === value?.model ? tier : null);
+	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
+	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
 	async function apply(speed = selectedTier, inherit = false) {
 		if (!sel) return onpick(null);
 		if (concreteOnly) { saving = true; failed = false; }
@@ -236,14 +238,19 @@
 		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
-		{#if reasoning}
-		<div class="sec" in:collapseIn out:collapseOut>
-			<div class="section-label">{t("추론 강도")}</div>
-			<Ladder label={t("추론 강도")} options={available.map((l) => ({ id: l, label: l, level: l }))} value={shownLvl} disabled={!sel} onchange={strength} />
+		{#if reasoning || showsTier}
+		<!-- one panel for the chosen model's options: each row's name beside its steps, so the two read as one block -->
+		<div class="opts" in:collapseIn out:collapseOut>
+			{#if reasoning}
+			<div class="opt-row">
+				<div class="opt-label">{t("추론 강도")}</div>
+				<Ladder bare label={t("추론 강도")} options={available.map((l) => ({ id: l, label: l, level: l }))} value={shownLvl} disabled={!sel} onchange={strength} />
+			</div>
+			{/if}
+			{#if showsTier && info}
+				{#key info.provider + ":" + info.id}<TierOptions inline api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={apply} />{/key}
+			{/if}
 		</div>
-		{/if}
-		{#if tierApi && info && (takesTier(info) || selectedTier) && !info.imageGeneration}
-			{#key info.provider + ":" + info.id}<TierOptions api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={apply} />{/key}
 		{/if}
 	{/snippet}
 
@@ -357,12 +364,46 @@
 		fill: currentColor;
 		stroke-width: 1.8;
 	}
-	.sec {
+	/* the options panel: one box for strength and speed, a hairline between the rows */
+	/* the rows share one name column as wide as the longest name ("Reasoning effort" in English), through subgrid */
+	.opts {
 		flex: none;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
+		display: grid;
+		grid-template-columns: max-content minmax(0, 1fr);
+		column-gap: 16px;
+		padding: 0 11px; /* + the 1px border = the list rows' 12px inset: the names start on the model names' line */
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
 		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	.opts :global(.opt-row) {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: start;
+		row-gap: 4px;
+		padding: 12px 0;
+	}
+	.opts :global(.opt-row + .opt-row) {
+		border-top: 1px solid var(--border);
+	}
+	.opts :global(.opt-label) {
+		padding-top: 2px; /* the 20px line box's centre on the ladder's node centre (4px step inset + half the 16px node) */
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		font-weight: 500;
+		color: var(--text-dim);
+		white-space: nowrap;
+	}
+	/* a phone has no room for a name column beside seven steps: the name goes above them */
+	@media (max-width: 640px) {
+		.opts {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.opts :global(.opt-label) {
+			padding-top: 0;
+		}
 	}
 	.manage {
 		display: inline-flex;
