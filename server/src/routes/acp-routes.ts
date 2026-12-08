@@ -2,7 +2,9 @@ import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
 import { ACP_AGENT_KINDS, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { AcpFailoverBody, AcpFailoverSchema, DEFAULT_ACP_FAILOVER, type AcpFailover } from "../acp/failover.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
+import { checkProxy, normalizeProxyUrl, ALL_PROXY_SCHEMES, restoreProxyPassword } from "../proxy-url.ts";
 import type { AcpRefresher } from "../acp/refresh.ts";
 import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
@@ -21,14 +23,15 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas, refresher?: Pick<AcpRefresher, "noteInterest">): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas, refresher?: Pick<AcpRefresher, "noteInterest">, failover?: AcpFailover, restartProfile?: (id: string) => void): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	// `sessionMode` is always "chat": agent CLIs run only as chats now; kept for apps that still read it
-	const result = Type.Object({ ...AcpProfilesResult.properties, sessionMode: Type.Literal("chat") });
+	const result = Type.Object({ ...AcpProfilesResult.properties, failover: AcpFailoverSchema, sessionMode: Type.Literal("chat") });
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
 	const view = (showAccount = true) => ({
 		profiles: profiles.list().map((p) => profiles.view(p, showAccount ? logins.active(p.id)?.id : undefined, showAccount)),
 		compaction: profiles.compaction(),
+		failover: failover?.get() ?? DEFAULT_ACP_FAILOVER(),
 		agents: acpAgentList(),
 		sessionMode: "chat" as const,
 	});
@@ -67,6 +70,12 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 				if (!p || p.agent !== old.agent || profiles.configDir(p) !== profiles.configDir(old)) {
 					logins.invalidate(old.id);
 					quotas?.forget(old.id);
+					failover?.forget(old.id);
+				}
+				// a CLI that runs takes its proxy when it starts: one whose account now goes out another way starts again
+				else if ((p.proxy ?? "") !== (old.proxy ?? "")) {
+					restartProfile?.(old.id);
+					quotas?.forget(old.id);
 				}
 			}
 			installMissing();
@@ -100,6 +109,49 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			profiles.setCompaction(req.body);
 			changed();
 			return view();
+		},
+	});
+	/**
+	 * Automatic account switching per CLI: a chat whose account spent its usage limit (or, when asked, was signed out)
+	 * goes on with the next account of that CLI, in the order of the accounts. A save names only what it changes.
+	 */
+	app.put("/acp/failover", {
+		schema: { body: AcpFailoverBody, response: { 200: result, ...errors(400, 401, 403) } },
+		handler: async (req) => {
+			if (!failover) throw badRequest("automatic account switching is not available on this server");
+			failover.set(req.body);
+			changed();
+			return view();
+		},
+	});
+	/** "다시 사용": an account marked as having spent its limit takes part in switching again now. */
+	app.post("/acp/profiles/:id/available", {
+		schema: { params: Type.Object({ id: Type.String() }), response: { 200: result, ...errors(400, 401, 404) } },
+		handler: async (req) => {
+			if (!profiles.get(req.params.id)) throw notFound("agent profile");
+			failover?.clear(req.params.id);
+			changed();
+			return view();
+		},
+	});
+	/**
+	 * The public IP the internet sees for an account: through `proxy` when the body names one (a masked password is the
+	 * saved one), else through the account's saved proxy, else the server's own. Checked by the server, not by the CLI.
+	 */
+	app.post("/acp/profiles/:id/proxy-check", {
+		schema: {
+			params: Type.Object({ id: Type.String() }),
+			body: Type.Optional(Type.Object({ proxy: Type.Optional(Type.String({ maxLength: 500 })) }, { additionalProperties: false })),
+			response: { 200: Type.Object({ ok: Type.Boolean(), ip: Type.Optional(Type.String()), error: Type.Optional(Type.String()), durationMs: Type.Number(), via: Type.Union([Type.Literal("proxy"), Type.Literal("direct")]) }), ...errors(400, 401, 404) },
+		},
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			const p = profiles.get(req.params.id);
+			if (!p) throw notFound("agent profile");
+			const asked = req.body?.proxy;
+			const url = asked === undefined ? p.proxy : restoreProxyPassword(normalizeProxyUrl(asked, ALL_PROXY_SCHEMES), p.proxy);
+			const r = await checkProxy(url);
+			return { ...r, via: url ? "proxy" as const : "direct" as const };
 		},
 	});
 	// Older apps still save the display mode: "chat" is accepted as is, the retired terminal mode is refused.

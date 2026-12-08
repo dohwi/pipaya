@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { ProviderLogins } from "../provider-login.ts";
-import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, EndpointDefaultBody, EndpointDefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
+import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, EndpointDefaultBody, EndpointDefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, ProxyCheckBody, ProxyCheckResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
 import { IdParams, Ok, Tier, errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { EventBus } from "../events.ts";
@@ -178,6 +178,13 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 			bus.publish(null, "configuration_updated", { scope: "provider", id: req.params.id, action: "saved" });
 			return refreshed;
 		},
+	});
+	app.post("/configuration/providers/:id/proxy-check", {
+		schema: {
+			description: "The public IP the connection's requests leave from: through `proxy` when given (not saved), else the key's own proxy or the connection's; without any, the server's own address",
+			params: IdParams, body: ProxyCheckBody, response: { 200: ProxyCheckResult, ...errors(400, 401, 404) },
+		},
+		handler: async (req) => config.proxyCheck(req.params.id, req.body),
 	});
 	app.delete("/configuration/providers/:id", {
 		schema: { params: IdParams, response: { 200: Ok, ...errors(401, 404, 409) } },

@@ -25,6 +25,13 @@ describe("model visibility", () => {
 		expect(profileInput({ ...p, hiddenModels: [] })).not.toHaveProperty("hiddenModels");
 		expect(profileInput({ ...p, configDirOverride: undefined })).not.toHaveProperty("configDir");
 	});
+	test("a save carries the proxy as shown (masked) and leaving switching out, nothing when they are the defaults", () => {
+		const p = { id: "c", label: "c", agent: "claude", enabled: true, autoLabel: false, hiddenModels: [], account: null, sameAccountAs: [] } as unknown as AcpProfile;
+		expect(profileInput(p)).not.toHaveProperty("proxy");
+		expect(profileInput(p)).not.toHaveProperty("autoSwitch");
+		expect(profileInput({ ...p, autoSwitch: true })).not.toHaveProperty("autoSwitch");
+		expect(profileInput({ ...p, proxy: "socks5://u:********@h:1", autoSwitch: false, spent: { until: 1, reason: "limit" } })).toEqual({ id: "c", label: "c", agent: "claude", enabled: true, autoLabel: false, proxy: "socks5://u:********@h:1", autoSwitch: false });
+	});
 });
 
 describe("plan label", () => {

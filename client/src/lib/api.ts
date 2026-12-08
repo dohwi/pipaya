@@ -22,6 +22,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	CustomProvider,
 	ApiFormat,
 	CustomProviderInput,
+	ProxyCheckResult,
 	ModelSelection,
 	PipayaEvent,
 	RewindMode,
@@ -40,6 +41,8 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	AcpProfileInput,
 	AcpLoginState,
 	AcpCompactionPatch,
+	AcpFailoverPatch,
+	ProxyCheck,
 	AcpProfilesInfo,
 	GuardSettings,
 	TemplateList,
@@ -748,13 +751,16 @@ export class Api {
 	/** The OpenRouter catalog the model picker autocompletes from; `refresh` asks OpenRouter again now. */
 	catalogTiers = (model: string) => this.req<{ tiers: ServiceTier[] }>("GET", `/configuration/catalog/tiers?model=${encodeURIComponent(model)}`);
 	catalog = (refresh = false) => this.req<CatalogInfo>("GET", `/configuration/catalog${refresh ? "?refresh=1" : ""}`, undefined, undefined, 60_000);
-	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string }) =>
+	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string; proxy?: string; keyProxy?: string }) =>
 		this.req<{ models: { id: string; name?: string }[] }>("POST", "/configuration/discover", input, undefined, 60_000);
 	saveCustomProvider = (id: string, input: CustomProviderInput) =>
 		this.req<CustomProvider>("PUT", `/configuration/providers/${encodeURIComponent(id)}`, input);
 	/** Re-read the connection's model list from its upstream now; resolves with the updated connection. */
 	refreshCustomProvider = (id: string) =>
 		this.req<CustomProvider>("POST", `/configuration/providers/${encodeURIComponent(id)}/refresh`, undefined, undefined, 60_000);
+	/** The public IP the connection (or one of its keys) leaves from; `proxy` checks a typed, unsaved address instead. */
+	checkConnectionProxy = (id: string, input: { keyId?: string; proxy?: string }) =>
+		this.req<ProxyCheckResult>("POST", `/configuration/providers/${encodeURIComponent(id)}/proxy-check`, input, undefined, 30_000);
 	deleteCustomProvider = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/configuration/providers/${encodeURIComponent(id)}`);
 	setEndpointDefault = (ref: {provider: string; profile?: string}, model: string | null) =>
@@ -871,6 +877,12 @@ export class Api {
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
 	/** How each CLI compacts its own context; only the CLIs named change. */
 	setAcpCompaction = (patch: AcpCompactionPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/compaction", patch);
+	/** Automatic account switching per CLI; only the CLIs named change. */
+	setAcpFailover = (patch: AcpFailoverPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/failover", patch);
+	/** An account marked as having spent its limit takes part in automatic switching again now. */
+	clearAcpSpent = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/available`);
+	/** The public IP an account goes out from: through `proxy` when given (a masked password = the saved one), else its saved proxy. */
+	checkAcpProxy = (profileId: string, proxy?: string) => this.req<ProxyCheck>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/proxy-check`, proxy === undefined ? {} : { proxy }, undefined, 30_000);
 	/** "계정 추가": the account waiting for its first sign-in (one already waiting is reused); 404 on servers from before it. */
 	addAcpProfile = (agent: string) => this.req<AcpProfilesInfo & { added: string }>("POST", "/acp/profiles/add", { agent });
 	/** Every switched-on account (or one) reads its models and limits again now; the answers arrive as events. */

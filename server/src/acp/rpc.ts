@@ -2,7 +2,8 @@ import { forceKillProcess, isProcessGroupAlive } from "../bg-bash.ts";
 
 export type Wire = Record<string, any>; // JSON parsed only at the stdio boundary
 export class RpcError extends Error {
-	constructor(readonly code: number, message: string) { super(message); }
+	/** The error's `data` as the CLI sent it (Claude Code `errorKind`, Codex `codexErrorInfo` …), read to tell a spent quota apart. */
+	constructor(readonly code: number, message: string, readonly data?: unknown) { super(message); }
 }
 const MAX_LINE = 8 * 1024 * 1024;
 
@@ -99,7 +100,7 @@ export class AcpRpc {
 			if (!p) return;
 			this.pending.delete(msg.id);
 			p.onReply?.();
-			if (msg.error) p.reject(new RpcError(msg.error.code, msg.error.message));
+			if (msg.error) p.reject(new RpcError(msg.error.code, redactSecrets(String(msg.error.message)), msg.error.data));
 			else p.resolve(msg.result ?? {});
 		}
 	}
@@ -141,6 +142,7 @@ export class AcpRpc {
  */
 export function redactSecrets(text: string): string {
 	return text
+		.replace(/((?:https?|socks5h?):\/\/)[^\s/@]+@/gi, "$1[redacted]@")
 		.replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]")
 		.replace(/\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|authorization|code)["']?\s*[:=]\s*["']?)[^\s"'&,;]{4,}/gi, "$1[redacted]")
 		.replace(/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "[redacted-jwt]")

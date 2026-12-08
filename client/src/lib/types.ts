@@ -425,6 +425,13 @@ export interface AcpProfileInput {
 	hiddenModels?: string[];
 	/** Per-model settings by CLI model value (`default` = the account's own entry, which takes no alias). */
 	modelOptions?: Record<string, AcpModelOptions>;
+	/**
+	 * Outbound proxy the account's CLI goes out through (`http://`, `https://`, `socks5://`, `socks5h://`). The server
+	 * answers with the password masked; sending that back keeps the stored one. Empty = the server's own way out.
+	 */
+	proxy?: string;
+	/** Takes part in automatic account switching (absent = yes). */
+	autoSwitch?: boolean;
 }
 /** One CLI model's own settings, as the connection page keeps them for an API model. */
 export interface AcpModelOptions {
@@ -468,6 +475,10 @@ export interface AcpProfile extends AcpProfileInput {
 	sameAccountAs: string[];
 	binary: { found: boolean; command: string; path?: string; install: string };
 	loginCommand: string;
+	/** Older servers omit it (no automatic switching): read as true. */
+	autoSwitch?: boolean;
+	/** Left out of automatic switching until `until` (epoch ms): its usage limit was spent in a chat. */
+	spent?: { until: number; reason: "limit" | "auth" };
 	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
 	setup: { installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string; /** added in the apps and not signed in yet: removed when nobody signs in for five minutes */ pending?: boolean; /** the CLI failed to start or died the last time it was used; cleared once it works again */ fault?: { message: string; at: number } };
 }
@@ -501,10 +512,23 @@ export type AcpCompaction = Record<string, AcpCompactionEntry>;
 /** A save names only the CLIs, and of those only the fields, it changes. */
 export type AcpCompactionPatch = Record<string, Partial<AcpCompactionEntry>>;
 
+/** Automatic account switching of one CLI: a chat whose account spent its limit goes on with the next account. */
+export interface AcpFailoverEntry {
+	enabled: boolean;
+	/** Also switch when the chat's account turns out signed out. */
+	onSignedOut: boolean;
+}
+/** By CLI id; a save names only what it changes. */
+export type AcpFailoverPatch = Record<string, Partial<AcpFailoverEntry>>;
+/** An account's way out to the internet, as the server sees it from there. */
+export interface ProxyCheck { ok: boolean; ip?: string; error?: string; durationMs: number; via: "proxy" | "direct" }
+
 export interface AcpProfilesInfo {
 	profiles: AcpProfile[];
 	/** Older servers omit it (no compaction settings for CLIs). */
 	compaction?: AcpCompaction;
+	/** Older servers omit it (no automatic account switching). */
+	failover?: Record<string, AcpFailoverEntry>;
 	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
 	agents: { id: string; name: string; provider: string; icon: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
 }
@@ -740,14 +764,53 @@ export interface CustomProviderInput {
 	authRequired: boolean;
 	/** Most requests this connection runs at once (every session, subagent and helper); more wait in line. Absent = no limit. */
 	maxConcurrent?: number;
+	/** Outbound proxy for every request of the connection (http/https). "" = none; absent = keep the saved one. The mask keeps the saved password. */
+	proxy?: string;
+	/** The API keys in priority order (absent = keep the saved ones). Saved keys go by `id`; a new one carries its `key`. */
+	keys?: CustomProviderKeyInput[];
 	models: CustomModel[];
 }
 
-export interface CustomProvider extends CustomProviderInput {
+/** One key in a save: a saved key by `id` (its secret kept unless `key` is typed), or a new one with its `key`. */
+export interface CustomProviderKeyInput {
+	id?: string;
+	label?: string;
+	key?: string;
+	/** The key's own proxy, which wins over the connection's. "" = none. */
+	proxy?: string;
+}
+
+/** One saved key as the server shows it: never the secret. */
+export interface CustomProviderKey {
+	id: string;
+	label?: string;
+	/** The key's last four characters ("…a1b2") */
+	hint: string;
+	/** The key's own proxy, password masked */
+	proxy?: string;
+	/** Skipped until then (ms since the epoch) after a rate limit, used-up credit or rejected key */
+	coolingUntil?: number;
+	/** The key saved the old way (PUT /providers/:id/credential) */
+	primary?: true;
+}
+
+export interface CustomProvider extends Omit<CustomProviderInput, "keys"> {
 	id: string;
 	/** A usable credential exists (or none is required) */
 	configured: boolean;
 	hasStoredKey: boolean;
+	/** Usable keys in priority order (absent on older servers) */
+	keys?: CustomProviderKey[];
+}
+
+/** The public IP a connection's requests leave from (POST /configuration/providers/:id/proxy-check). */
+export interface ProxyCheckResult {
+	ok: boolean;
+	durationMs: number;
+	ip?: string;
+	error?: string;
+	/** The check went through a proxy (false = the server's own way out) */
+	proxied: boolean;
 }
 
 export interface ModelSelection {
@@ -904,6 +967,7 @@ export interface ToolCallBlock {
 }
 
 export interface UserMessage {
+	pipayaAccountSwitch?: UserItem["switched"];
 	role: "user";
 	content: string | (TextBlock | ImageBlock)[];
 	timestamp: number;
@@ -1009,6 +1073,11 @@ export interface UserItem {
 	scheduled?: boolean;
 	/** Sent by the conversation's goal to keep working (the server stores a `pipaya-goal` block with it) */
 	goal?: boolean;
+	/**
+	 * The person's message asked again on another account of the same agent CLI after automatic switching (a
+	 * `pipaya-switch` block: the accounts' names and why). Shown as a line, not as a message the person wrote again.
+	 */
+	switched?: { from: string; to: string; reason: "limit" | "auth" };
 	ts: number;
 	fresh?: boolean;
 }

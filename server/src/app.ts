@@ -24,6 +24,7 @@ import { FallbackModelSettings } from "./fallback-model.ts";
 import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
 import { registerAcpRoutes } from "./routes/acp-routes.ts";
 import { AcpQuotas } from "./acp/quota.ts";
+import { AcpFailover } from "./acp/failover.ts";
 import { AcpRefresher } from "./acp/refresh.ts";
 import { acpProfileOf } from "./agent-family.ts";
 import { AcpLogins } from "./acp/login.ts";
@@ -246,12 +247,19 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
 	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
 	const acpQuotas = new AcpQuotas({ command: (id) => acpProfiles.quotaCommand(id) });
+	// Automatic account switching per CLI (acp/failover.ts): which accounts spent their limit, shown in the settings.
+	const acpFailover = new AcpFailover(db);
+	acpProfiles.spentOf = (id) => {
+		const s = acpFailover.spentUntil(id);
+		return s ? { until: s.until, reason: s.why } : undefined;
+	};
 	const acpLogins = new AcpLogins((id, status) => {
 		acpProfiles.forgetStatus(id);
 		acpQuotas.forget(id);
 		if (status === "done") {
 			acpProfiles.clearFault(id);
 			acpProfiles.settle(id);
+			acpFailover.clear(id); // signed in anew: maybe another account, with its own limit
 		}
 		bus.publish(null, "configuration_updated", { scope: "acp" });
 		// a new login can see other models (another plan): read what the account offers now
@@ -314,6 +322,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		mcpServers: () => mcp.acpServers(),
 		onCatalogChange: registerAcp,
 		legacy: acpLegacy,
+		failover: acpFailover,
+		quotaReading: (id) => acpQuotas.cached(id),
 		log: (m) => server.log.warn(m),
 	});
 	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
@@ -670,15 +680,27 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		refreshConnections: () => { void configuration.refreshStale(); },
 		updateTools: () => { void acpProfiles.tools.updateAgy(); },
 	});
-	acpQuotas.listen((profileId) => bus.publish(null, "acp_usage_updated", { profileId }, { ephemeral: true }));
+	acpQuotas.listen((profileId) => {
+		// a reading with room again on every window brings a spent account back into automatic switching
+		acpFailover.noteReading(profileId, acpQuotas.cached(profileId));
+		bus.publish(null, "acp_usage_updated", { profileId }, { ephemeral: true });
+	});
+	acpFailover.listen(() => bus.publish(null, "configuration_updated", { scope: "acp" }));
+	const runningAccounts = new Map<string, string>();
 	bus.subscribe((e) => {
-		if ((e.type !== "run_started" && e.type !== "run_finished") || !e.sessionId) return;
-		const r = store.get(e.sessionId);
-		if (r && isAcpProvider(r.provider)) acpRefresher.noteRun(acpProfileOf(r.model), e.type === "run_finished");
+		if (!e.sessionId || (e.type !== "run_started" && e.type !== "run_finished" && e.type !== "session_updated")) return;
+		const prev = runningAccounts.get(e.sessionId);
+		if (!prev && e.type !== "run_started") return;
+		const r = e.type === "run_finished" ? undefined : store.get(e.sessionId);
+		const next = r && isAcpProvider(r.provider) ? acpProfileOf(r.model) : undefined;
+		if (next === prev) return;
+		if (next) runningAccounts.set(e.sessionId, next); else runningAccounts.delete(e.sessionId);
+		if (prev && ![...runningAccounts.values()].includes(prev)) acpRefresher.noteRun(prev, true);
+		if (next) acpRefresher.noteRun(next, false);
 	});
 	acpRefresher.start();
 	teardown.onClose(() => acpRefresher.stop());
-	registerAcpRoutes(server, acpProfiles, acpLogins, bus, { extensionCallerOf, deviceOf }, acpQuotas, acpRefresher);
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus, { extensionCallerOf, deviceOf }, acpQuotas, acpRefresher, acpFailover, (id) => sessions.restartAcpProfile(id));
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {

@@ -450,6 +450,11 @@
 						{:else if u.kind === "user" && u.item.goal}
 							<!-- a turn the goal started by itself: no bubble (the person did not write it), a line like the day heading -->
 							<div class="cont" role="separator" aria-label={t("목표를 이어서 진행")} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{t("목표를 이어서 진행")}</span></div>
+						{:else if u.kind === "user" && u.item.switched}
+							<!-- the same message asked again on another account after automatic switching: a line naming both accounts -->
+							{@const sw = u.item.switched}
+							{@const why = sw.reason === "auth" ? t("로그아웃되어 다른 계정으로 전환했습니다.") : t("사용량 한도에 도달해 다른 계정으로 전환했습니다.")}
+							<div class="cont" role="separator" aria-label={`${t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}. ${why}`} title={`${why} ${fullTime(u.item.ts)}`}><span class="cl"><Icon name="arrow-right" />{t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}</span></div>
 						{:else if u.kind === "user"}
 							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={elapsedOf[n]} />
 						{:else}

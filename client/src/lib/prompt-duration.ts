@@ -1,7 +1,7 @@
 import type { AssistantItem, ToolRun, UserItem } from "./types";
 
 export type TranscriptUnit =
-	| { kind: "user"; item: Pick<UserItem, "ts" | "goal"> }
+	| { kind: "user"; item: Pick<UserItem, "ts" | "goal" | "switched"> }
 	| { kind: "turn"; items: Pick<AssistantItem, "ts" | "durationMs" | "streaming" | "blocks">[] }
 	| { kind: "notice" | "entry" };
 
@@ -28,7 +28,7 @@ export function promptDurations(
 	const out: (PromptDuration | undefined)[] = new Array(units.length);
 	for (let i = 0; i < units.length; i++) {
 		const u = units[i]!;
-		if (u.kind !== "user" || u.item.goal) continue;
+		if (u.kind !== "user" || u.item.goal || u.item.switched) continue;
 		const startTs = u.item.ts;
 		if (!startTs || startTs <= 0) continue;
 
@@ -39,7 +39,7 @@ export function promptDurations(
 
 		for (; j < units.length; j++) {
 			const next = units[j]!;
-			if (next.kind === "user" && !next.item.goal) break;
+			if (next.kind === "user" && !next.item.goal && !next.item.switched) break;
 			if (next.kind !== "turn") continue;
 			hasTurn = true;
 			for (const part of next.items) {

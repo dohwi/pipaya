@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 import { directRouter, proxyTierApi } from "./service-tier";
 import { compact } from "./format";
-import { THINKING_LEVELS, type ApiFormat, type CatalogModel, type CustomModel, type CustomProvider, type ThinkingLevel } from "./types";
+import { THINKING_LEVELS, type ApiFormat, type CatalogModel, type CustomModel, type CustomProvider, type CustomProviderKeyInput, type ThinkingLevel } from "./types";
 
 /** One model line of the connection dialog, as typed (numbers are strings until validated). */
 export interface Row {
@@ -37,6 +37,37 @@ export interface Row {
 	maxConcurrent: string;
 }
 
+/** One API key line of the connection dialog. A saved key has `id` and its `hint`; a new one only what was typed. */
+export interface KeyRow {
+	/** The saved key's id; undefined = typed in this dialog, not saved yet */
+	id?: string;
+	label: string;
+	/** A new key's secret (sent once on save, never shown again) */
+	key: string;
+	/** As typed; a saved one carries the server's mask in place of its password */
+	proxy: string;
+	/** "…a1b2" of a saved key */
+	hint?: string;
+	/** Skipped until then (ms since the epoch) */
+	coolingUntil?: number;
+	/** Stable identity for the list (keyed each block) */
+	uid: number;
+}
+
+let nextUid = 0;
+export const newKeyRow = (): KeyRow => ({ label: "", key: "", proxy: "", uid: ++nextUid });
+
+/** The first problem with a typed proxy address, or null ("" = none is fine). The server checks it again. */
+export function proxyError(raw: string): string | null {
+	const v = raw.trim();
+	if (!v) return null;
+	if (/^socks/i.test(v)) return t("API 연결 프록시는 http:// 또는 https:// 만 쓸 수 있습니다.");
+	let u: URL | null = null;
+	try { u = new URL(v); } catch { /* reported below */ }
+	const ok = !!u && /^https?:$/.test(u.protocol) && !!u.hostname && (u.pathname === "/" || u.pathname === "") && !u.search && !u.hash && !/\s/.test(v);
+	return ok ? null : t("프록시 주소는 http://host:port 형식이어야 합니다 (로그인이 필요하면 user:password@host:port).");
+}
+
 export interface Form {
 	isNew: boolean;
 	id: string;
@@ -49,6 +80,10 @@ export interface Form {
 	apiKey: string;
 	/** Most requests the connection runs at once, as typed; "" = no limit */
 	maxConcurrent: string;
+	/** The connection's outbound proxy as typed; "" = none */
+	proxy: string;
+	/** An existing connection's keys in priority order (a new connection uses `apiKey`) */
+	keys: KeyRow[];
 	rows: Row[];
 }
 
@@ -128,6 +163,8 @@ export function newForm(preset?: LocalPreset): Form {
 		authRequired: false,
 		apiKey: "",
 		maxConcurrent: "",
+		proxy: "",
+		keys: [],
 		rows: [],
 	};
 }
@@ -143,6 +180,8 @@ export function formFromProvider(p: CustomProvider): Form {
 		authRequired: p.authRequired,
 		apiKey: "",
 		maxConcurrent: p.maxConcurrent ? String(p.maxConcurrent) : "",
+		proxy: p.proxy ?? "",
+		keys: (p.keys ?? []).map((k) => ({ id: k.id, label: k.label ?? "", key: "", proxy: k.proxy ?? "", hint: k.hint, coolingUntil: k.coolingUntil, uid: ++nextUid })),
 		rows: p.models.map((m) => ({
 			id: m.id,
 			name: m.name ?? "",
@@ -196,6 +235,36 @@ export function headerError(f: Pick<Form, "name" | "id" | "baseUrl"> & Partial<P
 	if (!f.baseUrl.trim()) return t("Endpoint URL을 입력하세요.");
 	if (parseLimit(f.maxConcurrent ?? "") === null) return t("동시 요청 수는 1부터 {max}까지의 정수여야 합니다.", { max: MAX_CONCURRENT });
 	return null;
+}
+
+/** The first problem with the proxies and keys, or null. */
+export function keysError(f: Pick<Form, "proxy" | "keys">): string | null {
+	const p = proxyError(f.proxy);
+	if (p) return p;
+	for (const [i, k] of f.keys.entries()) {
+		if (!k.id && !k.key.trim()) return t("{n}번째 API 키를 입력하세요.", { n: i + 1 });
+		const e = proxyError(k.proxy);
+		if (e) return t("{n}번째 API 키: {error}", { n: i + 1, error: e });
+	}
+	return null;
+}
+
+/** The keys part of a save: the order, labels and proxies of saved keys (by id) and the secrets of new ones. */
+export function keysPayload(f: Pick<Form, "keys">): CustomProviderKeyInput[] {
+	return f.keys.map((k) => ({
+		...(k.id ? { id: k.id } : {}),
+		...(k.label.trim() ? { label: k.label.trim() } : {}),
+		...(k.key.trim() ? { key: k.key.trim() } : {}),
+		proxy: k.proxy.trim(),
+	}));
+}
+
+/** Move a key up (-1) or down (+1) in the priority order; out of range does nothing. */
+export function moveKey(f: Pick<Form, "keys">, i: number, by: -1 | 1) {
+	const j = i + by;
+	if (i < 0 || j < 0 || i >= f.keys.length || j >= f.keys.length) return;
+	const [k] = f.keys.splice(i, 1);
+	f.keys.splice(j, 0, k!);
 }
 
 /**
@@ -261,4 +330,4 @@ export function collectModels(
 }
 
 /** Everything the user can change, as one string: the dialog is "dirty" when it differs from the one taken on open. */
-export const snapshot = (f: Form) => JSON.stringify([f.name, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.rows]);
+export const snapshot = (f: Form) => JSON.stringify([f.name, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.proxy, f.keys.map(({ uid: _uid, coolingUntil: _c, ...k }) => k), f.rows]);
