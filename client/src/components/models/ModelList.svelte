@@ -82,7 +82,14 @@
 				<div class="mrow">
 					<button type="button" class="mopen" onclick={() => onopen(i)}>
 						<span class="mlogo"><ModelLogo conn={connection} icon={r.icon} provider={form.id} model={r.id} size={18} /></span>
-						<span class="mname" title={r.name.trim() || id}>{r.name.trim() || id || t("새 모델")}{#if r.fromUpstream && !r.unavailable}<span class="lockic" title={t("업스트림 제공")}><Icon name="server" /></span>{/if}{#if matchedOf(r)}<span class="mchk" title={matchedOf(r)?.id}><Icon name="check" /></span>{/if}</span>
+						<span class="mname" title={r.name.trim() || id}>{r.name.trim() || id || t("새 모델")}</span>
+						{#if (r.fromUpstream && !r.unavailable) || matchedOf(r)}
+							<!-- fixed slots: the server glyph sits at one x on every row, and a truncated name never clips it -->
+							<span class="mmeta">
+								<span class="mslot">{#if r.fromUpstream && !r.unavailable}<span class="lockic" title={t("업스트림 제공")}><Icon name="server" /></span>{/if}</span>
+								<span class="mslot">{#if matchedOf(r)}<span class="mchk" title={matchedOf(r)?.id}><Icon name="check" /></span>{/if}</span>
+							</span>
+						{/if}
 						{#if r.unavailable}
 							<Badge tone="neutral" size="sm"><Icon name="alert" />{t("불러오지 못함")}</Badge>
 						{:else if !id}
@@ -124,9 +131,22 @@
 		height: 14px;
 		stroke-width: 2;
 	}
-	.lockic {
+	.mmeta {
 		flex: none;
-		display: inline-flex;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.mslot {
+		width: 16px;
+		height: 16px;
+		display: grid;
+		place-items: center;
+	}
+	.lockic,
+	.mchk {
+		display: grid;
+		place-items: center;
 	}
 	.mpick {
 		display: flex;
@@ -202,22 +222,12 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.mname :global(.lockic) {
-		margin-left: 4px;
-		vertical-align: -2px; /* measured: centres the 14px glyph on the 20px model name line */
-		display: inline-flex;
-	}
-	.mname :global(.lockic svg) {
+	.mitem :global(.lockic svg:not(.model):not(.logo)) {
 		width: 14px;
 		height: 14px;
 		opacity: 0.7;
 	}
-	.mname :global(.mchk) {
-		margin-left: 4px;
-		vertical-align: -2px; /* measured: centres the 14px glyph on the 20px model name line */
-		display: inline-flex;
-	}
-	.mname :global(.mchk svg) {
+	.mitem :global(.mchk svg:not(.model):not(.logo)) {
 		width: 14px;
 		height: 14px;
 		stroke: var(--ok);
