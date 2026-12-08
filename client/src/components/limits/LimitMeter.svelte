@@ -11,6 +11,7 @@
 	let {
 		tile,
 		account,
+		inUse = false,
 		open = false,
 		onpick,
 		onhover,
@@ -20,6 +21,8 @@
 		tile: LimitTile;
 		/** The account it stands for, when its CLI has several (each gets a meter of its own). */
 		account?: string;
+		/** That account is the one its CLI works on now (said to screen readers; it already sits first). */
+		inUse?: boolean;
 		open?: boolean;
 		onpick: (e: MouseEvent) => void;
 		onhover: (e: PointerEvent) => void;
@@ -34,9 +37,10 @@
 	/** A one-account meter whose account is used up (the popover's "소진"): grey mark, faded bars. */
 	const off = $derived(tile.accounts.length === 1 && usedUp(tile.accounts[0]!));
 	const aria = $derived(
-		tile.remaining === null
+		(inUse ? `${t("사용 중")} · ` : "") +
+		(tile.remaining === null
 			? `${who} ${t("잔량 정보 없음")}`
-			: `${who} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${off ? ` · ${t("소진")}` : tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`,
+			: `${who} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${off ? ` · ${t("소진")}` : tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`),
 	);
 </script>
 
@@ -157,13 +161,12 @@
 	.meter.none .glyph {
 		opacity: 0.6;
 	}
-	/* used up: a grey mark and faded bars, like the popover's greyed account; it sits after the usable ones */
-	.meter.off .glyph {
-		opacity: 0.35;
+	/* used up: switched off, mark and bars in grey (red included), like its card in the popover and the sheet; it sits
+	   after the usable ones */
+	.meter.off .glyph,
+	.meter.off .bars {
+		opacity: 0.4;
 		filter: grayscale(1);
-	}
-	.meter.off .track {
-		opacity: 0.6;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.fill {

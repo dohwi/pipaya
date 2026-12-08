@@ -808,11 +808,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.route("**/acp/usage*", quota_fixture)
             limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
             expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
-            # the sheet draws each account like the popover: a bar per window, 5-hour first, a used-up account marked
+            # the sheet draws each account like the popover: a bar per window, 5-hour first, a used-up account greyed
             demo_sheet = limits_sheet.locator(".acct").first
             expect(demo_sheet.locator("[role=meter] .label")).to_have_text(["5시간", "주간"])
             expect(demo_sheet.locator("[role=meter] .value")).to_have_text(["73%", "0%"])
-            expect(demo_sheet.get_by_text("소진", exact=True)).to_be_visible()
+            # used up: the card is switched off (greyed), and says so to a screen reader
+            expect(demo_sheet).to_have_class(re.compile(r"\boff\b"))
+            expect(demo_sheet.locator(".sr-only")).to_contain_text("소진")
             assert quota_calls, "the sheet never read the limits"
             limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
             expect(limits_sheet).to_have_count(0)

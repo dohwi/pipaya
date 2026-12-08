@@ -6,7 +6,7 @@
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { manifestName } from "../../lib/extensions/translations";
-	import { accountTiles, agentLabel, familyLabel, limitTiles, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
+	import { accountTiles, activeAccounts, agentLabel, familyLabel, limitTiles, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
@@ -45,7 +45,9 @@
 	/** The popover's tile and where its meter is; `pinned` = opened by a click, so only a click elsewhere or Esc closes it. */
 	let pop = $state<{ id: string; rect: DOMRect; pinned: boolean } | null>(null);
 	/** Every meter the strip draws, by its id: a one-account tile itself, or one account of a tile with several. */
-	const meterList = $derived(tiles.flatMap((tile) => accountTiles(tile).map((one, i, all) => ({ one, tile, index: i, total: all.length }))));
+	/** The account each CLI is working on now (the open chat's, else the latest chat's): first among its meters. */
+	const active = $derived(activeAccounts(app.sessions, app.activeId));
+	const meterList = $derived(tiles.flatMap((tile) => accountTiles(tile, active).map((one, i, all) => ({ one, tile, index: i, total: all.length }))));
 	const popMeter = $derived(pop ? meterList.find((m) => m.one.id === pop!.id) : undefined);
 	const popTile = $derived(popMeter?.one);
 	/** Who reports the open tile, for the popover's "… 제공" line: the agent CLI, or the extension's family name. */
@@ -148,6 +150,7 @@
 								<LimitMeter
 									tile={m.one}
 									account={m.total > 1 ? m.one.accounts[0]?.name : undefined}
+									inUse={m.total > 1 && active.has(m.one.id)}
 									open={pop?.id === m.one.id}
 									bind:el={meters[m.one.id]}
 									onpick={() => pick(m.one.id)}
@@ -163,11 +166,11 @@
 	{/key}
 {/if}
 {#if pop && popTile}
-	<LimitPopover tile={popTile} source={popSource} index={popMeter && popMeter.total > 1 ? popMeter.index : undefined} total={popMeter?.total ?? 1} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
+	<LimitPopover tile={popTile} source={popSource} inUse={!!popMeter && popMeter.total > 1 && active.has(popMeter.one.id)} index={popMeter && popMeter.total > 1 ? popMeter.index : undefined} total={popMeter?.total ?? 1} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
 {/if}
 {#if sheet && server}
 	<!-- a server switch closes it: what it remembers belongs to the server it opened on -->
-	{#key server}<LimitSheet {tiles} {server} focus={sheet.focus} onclose={() => (sheet = null)} />{/key}
+	{#key server}<LimitSheet {tiles} {server} {active} focus={sheet.focus} onclose={() => (sheet = null)} />{/key}
 {/if}
 
 <style>

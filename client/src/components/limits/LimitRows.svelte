@@ -7,8 +7,9 @@
 	 * One account's windows as bars: the window, a bar in the maker's colour (warn / danger when low), the percentage, and
 	 * when it fills up again under it; a pool's name over its rows. The strip's popover and the "전체 보기" sheet both draw
 	 * these, so an account reads the same in both. `wide`: the bar takes the spare width (the sheet) instead of 76px.
+	 * `off`: a used-up account, switched off: every row in grey (its red too) until it resets.
 	 */
-	let { rows, now, wide = false }: { rows: SummaryRow[]; now: number; wide?: boolean } = $props();
+	let { rows, now, wide = false, off = false }: { rows: SummaryRow[]; now: number; wide?: boolean; off?: boolean } = $props();
 
 	/** When it fills up again; a past reset waits for the next reading; a full window with none has not started its clock. */
 	const resetText = (row: SummaryRow) => {
@@ -20,7 +21,7 @@
 	const pct = (n: number) => `${Math.round(n)}%`;
 </script>
 
-<div class="lrows" class:wide>
+<div class="lrows" class:wide class:off>
 	{#each rows as row, i}
 		{#if row.pool && row.pool !== rows[i - 1]?.pool}<div class="pool" class:divider={i > 0} title={row.pool}>{row.pool}</div>{/if}
 		{@const when = resetText(row)}
@@ -131,5 +132,14 @@
 		font-size: var(--fs-2xs);
 		line-height: 16px;
 		color: var(--text-dim);
+	}
+	/* switched off: no colour left (the maker's, warn, danger), the text in the faint grey */
+	.off .label,
+	.off .value,
+	.off .reset {
+		color: var(--text-faint);
+	}
+	.off .fill {
+		background: var(--text-faint);
 	}
 </style>
