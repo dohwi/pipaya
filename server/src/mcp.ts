@@ -1481,7 +1481,7 @@ export class McpManager {
 				return "unknown";
 			}
 		}
-		return conn ? connInstructions(server, conn) : "unknown";
+		return conn && this.conns.get(server) === conn ? connInstructions(server, conn) : "unknown";
 	}
 
 	private async reconnectHttp(server: string, stale: Conn, originalError: unknown, signal?: AbortSignal): Promise<Conn> {
@@ -1493,7 +1493,10 @@ export class McpManager {
 			// stale.client.onclose sees current() === false and concurrent callers share `target.ready`.
 			stale.replacedByReconnect = true;
 			target = this.connect(stale.config);
-			if (stale.client) void stale.client.close().catch(() => {});
+			// Closed once the replacement settled, not now: sibling calls still in flight on the expired session then get
+			// their own 404 (known not to have run, retried once) instead of a cut-off whose outcome is unknown.
+			const old = stale.client;
+			if (old) void target.ready.then(() => old.close()).catch(() => {});
 		}
 		await waitForPromise(target.ready, signal);
 		if (signal?.aborted) throw abortError(signal);
@@ -1511,18 +1514,42 @@ export class McpManager {
 	 * invoke `callTool` synchronously right after, so no reconnect/reload can slip in between). A hold is returned to
 	 * the model as a non-executed result.
 	 */
-	private heldForInstructions(server: string, conn: Conn, atDispatch: McpInstructionsAtDispatch | undefined, firstAttemptMayHaveRun = false): AgentToolResult<any> | undefined {
+	private heldForInstructions(server: string, conn: Conn, atDispatch: McpInstructionsAtDispatch | undefined): AgentToolResult<any> | undefined {
 		if (!atDispatch) return undefined;
 		const state = connInstructions(server, conn);
 		// Never reached for an unknown state (callers only dispatch on ready, initialized connections); fail closed anyway.
 		if (state === "unknown") throw new Error(`MCP server "${server}" is not connected`);
 		const reason = atDispatch(server, state === "none" ? undefined : state);
 		if (reason === undefined) return undefined;
-		// A first attempt cut off by another caller's reconnect (not a session-expiry 404) may have reached the server.
-		const note = firstAttemptMayHaveRun
-			? "\n\nNote: the first attempt of this call was interrupted by a reconnect and may or may not have run on the server; check before calling it again."
-			: "";
-		return { content: [{ type: "text", text: reason + note }], details: { mcpInstructionsHeld: true }, isError: true };
+		return { content: [{ type: "text", text: reason }], details: { mcpInstructionsHeld: true }, isError: true };
+	}
+
+	/**
+	 * Everything checked right before a send, synchronously (the send follows without an await): the connection is the
+	 * current, live, initialized one; it lists the tool under the current allow/deny filters (a server restarted after
+	 * a close may no longer offer it); its instructions pass the dispatch gate. Returns a hold result, or throws.
+	 */
+	private checkDispatch(server: string, conn: Conn, tool: string, atDispatch: McpInstructionsAtDispatch | undefined): AgentToolResult<any> | undefined {
+		if (this.conns.get(server) !== conn || !conn.client || conn.status !== "ready" || !conn.instructionsKnown) throw new Error(`MCP server "${server}" is not connected`);
+		if (!conn.tools.some((t) => t.tool === tool)) throw new Error(`MCP server "${server}" no longer offers the tool "${tool}"`);
+		return this.heldForInstructions(server, conn, atDispatch);
+	}
+
+	private async send(server: string, conn: Conn, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+		try {
+			return await conn.client!.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
+		} catch (err) {
+			if (signal?.aborted) throw err;
+			// Closed mid-call (process exit, another caller's reconnect, reload): the call may already have run on the server.
+			// A 404 "session expired" answer means it never ran; a JSON-RPC error is the server's own answer.
+			const cutOff = err instanceof McpError
+				? err.code === ErrorCode.ConnectionClosed
+				: !isHttpSessionExpiredError(err) && (conn.replacedByReconnect || this.conns.get(server) !== conn);
+			if (cutOff) {
+				throw new Error(`MCP server "${server}": the connection closed during the call; it was not retried and may or may not have run on the server.`, { cause: err });
+			}
+			throw err;
+		}
 	}
 
 	private async call(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, atDispatch?: McpInstructionsAtDispatch): Promise<AgentToolResult<any>> {
@@ -1539,34 +1566,27 @@ export class McpManager {
 			}
 			if (conn && this.needsStart(conn)) {
 				const readyConn = await this.ensureLazyConnected(server, conn, signal);
-				if (!readyConn) continue; // Replaced by reload/patch while lazy-starting; retry against replacement conn.
+				// Replaced by reload/patch while (re)starting: retry against the replacement conn.
+				if (!readyConn || this.conns.get(server) !== readyConn) continue;
 				conn = readyConn;
 			}
 			break;
 		}
-		if (!conn?.client || conn.status !== "ready" || !conn.instructionsKnown) throw new Error(`MCP server "${server}" is not connected`);
-		// The connection (re)listed its tools under the current allow/deny filters: never send a tool it no longer offers.
-		if (!conn.tools.some((t) => t.tool === tool)) throw new Error(`MCP server "${server}" no longer offers the tool "${tool}"`);
-		const held = this.heldForInstructions(server, conn, atDispatch);
+		if (!conn) throw new Error(`MCP server "${server}" is not connected`);
+		const held = this.checkDispatch(server, conn, tool, atDispatch);
 		if (held) return held;
 		let res: unknown;
-		const client = conn.client;
 		try {
-			res = await client.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
+			res = await this.send(server, conn, tool, args, signal);
 		} catch (err) {
-			if (!signal?.aborted && !conn.replacedByReconnect && err instanceof McpError && err.code === ErrorCode.ConnectionClosed) {
-				// Not replayed: the call may already have run on the server (a write would happen twice).
-				throw new Error(`MCP server "${server}": the connection closed during the call; it was not retried and may or may not have run on the server.`, { cause: err });
-			}
-			if (signal?.aborted || conn.config.transport !== "http" || (!isHttpSessionExpiredError(err) && !conn.replacedByReconnect)) {
-				throw err;
-			}
+			// Only a call the server itself answered with "session expired" (404) is known not to have run: retry that one
+			// once on a new session. A call cut off by a close (its own or another caller's reconnect) is never replayed.
+			if (signal?.aborted || conn.config.transport !== "http" || !isHttpSessionExpiredError(err)) throw err;
 			const next = await this.reconnectHttp(server, conn, err, signal);
-			// The new connection's initialize may carry other instructions than the ones the call was checked against.
-			if (!next.instructionsKnown) throw new Error(`MCP server "${server}" is not connected`, { cause: err });
-			const heldNext = this.heldForInstructions(server, next, atDispatch, !isHttpSessionExpiredError(err));
+			// The new connection's initialize may carry other instructions, and its listing other tools.
+			const heldNext = this.checkDispatch(server, next, tool, atDispatch);
 			if (heldNext) return heldNext;
-			res = await next.client!.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
+			res = await this.send(server, next, tool, args, signal);
 		}
 		return formatMcpToolResult(server, tool, res as { content?: unknown; structuredContent?: unknown; isError?: unknown }, signal);
 	}

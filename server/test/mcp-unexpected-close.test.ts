@@ -302,6 +302,32 @@ describe("MCP: closes over Streamable HTTP (SDK 1.32 fires onclose only on a loc
 		}
 	}, 15_000);
 
+	test("a call that already ran is not replayed when another call's 404 replaces the session; the 404 call retries once", async () => {
+		const remote = startStatefulMcpHttp();
+		const db = openDb(":memory:");
+		const mgr = new McpManager(db);
+		try {
+			mgr.add({ name: "stateful", enabled: true, transport: "http", url: remote.url });
+			await mgr.waitFor("stateful", 10_000);
+			const tool = mgr.toolDefs().mcp_stateful_shout!.create("/", [], {});
+			const gate = remote.holdNextCallAnswer();
+			const first = tool.execute("a", { text: "written" }).then((r) => r, (e: Error) => e);
+			await gate.waitUntilRan; // ran on the server, the answer is still on its way
+			remote.expireAllSessions();
+			expect((await tool.execute("b", { text: "expired" })).content[0]).toEqual({ type: "text", text: "EXPIRED" });
+			const a = await first;
+			gate.release();
+			expect(a).toBeInstanceOf(Error);
+			expect((a as Error).message).toMatch(/not retried and may or may not have run/);
+			expect(remote.callCount).toBe(2); // "written" once, "expired" once on the new session
+			expect(remote.initializeCount).toBe(2);
+		} finally {
+			await mgr.close();
+			db.close();
+			remote.stop();
+		}
+	}, 15_000);
+
 	test("drop, reload and the 404 reconnect close their own clients without triggering a restart", async () => {
 		const remote = startStatefulMcpHttp();
 		const db = openDb(":memory:");
