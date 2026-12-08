@@ -79,6 +79,20 @@ describe("ACP chat state", () => {
 		expect(chat.acp).toBeUndefined();
 	});
 
+	test("only plain argument objects reach tool cards from final messages, stream deltas or partial updates", () => {
+		for (const raw of [undefined, null, false, 0, "", "{bad}", [1], new Date(), { n: 0, flagged: false }, Object.assign(Object.create(null), { a: 1 })]) {
+			const chat = setup(); const expected = raw && typeof raw === "object" && !(raw instanceof Date) && !Array.isArray(raw) ? raw : {};
+			const call = { type: "toolCall", id: "x", name: "read", arguments: raw };
+			chat.apply(event("message_update", { event: { type: "toolcall_end", contentIndex: 0, toolCall: call } }));
+			const first = () => { const item = chat.items[0]; return item?.kind === "assistant" ? item.blocks[0] : null; };
+			expect(first()).toMatchObject({ type: "tool", args: expected });
+			chat.apply(event("message_end", { seq: 1, message: { role: "assistant", content: [call] } }));
+			expect(first()).toMatchObject({ type: "tool", args: expected });
+			chat.apply(event("tool_execution_update", { toolCallId: "x", args: raw }));
+			expect(chat.tools.x?.args).toEqual(raw === undefined ? undefined : expected);
+		}
+	});
+
 	test("uses the latest ACP tool name, args and details without losing partial output", () => {
 		const chat = setup();
 		const toolCallId = "t";

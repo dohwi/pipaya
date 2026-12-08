@@ -55,6 +55,13 @@ export function imagesOf(content: unknown): ImageBlock[] {
 	return content.filter((c): c is ImageBlock => !!c && c.type === "image" && typeof c.data === "string" && typeof c.mimeType === "string");
 }
 
+/** Provider and ACP input is JSON, but not every provider actually sends an object for a tool call. */
+function toolArgs(value: unknown): Record<string, unknown> {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+	const proto = Object.getPrototypeOf(value);
+	return proto === null || proto === Object.prototype ? value as Record<string, unknown> : {};
+}
+
 function blocksOf(m: AssistantMessage): AssistantBlock[] {
 	const out: AssistantBlock[] = [];
 	for (const c of m.content ?? []) {
@@ -63,7 +70,7 @@ function blocksOf(m: AssistantMessage): AssistantBlock[] {
 		} else if (c.type === "thinking") {
 			out.push({ type: "thinking", text: c.redacted ? "(redacted)" : c.thinking, done: true });
 		} else if (c.type === "toolCall") {
-			out.push({ type: "tool", id: c.id, name: c.name, args: c.arguments ?? {} });
+			out.push({ type: "tool", id: c.id, name: c.name, args: toolArgs(c.arguments) });
 		}
 	}
 	return out;
@@ -878,7 +885,7 @@ export class ChatState {
 				break;
 			case "toolcall_end":
 				if (ev.toolCall) {
-					item.blocks[i] = { type: "tool", id: ev.toolCall.id, name: ev.toolCall.name, args: ev.toolCall.arguments ?? {} };
+					item.blocks[i] = { type: "tool", id: ev.toolCall.id, name: ev.toolCall.name, args: toolArgs(ev.toolCall.arguments) };
 				}
 				break;
 		}
@@ -1127,7 +1134,7 @@ export class ChatState {
 					prev.output = textOf(d.partialResult.content);
 					if (d.partialResult.details) prev.details = d.partialResult.details;
 				}
-				if (d.args) prev.args = d.args;
+				if (d.args !== undefined) prev.args = toolArgs(d.args);
 				if (d.toolName) prev.toolName = d.toolName;
 				break;
 			}
