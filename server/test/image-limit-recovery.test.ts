@@ -176,13 +176,35 @@ test("a picture-count 400 that persists keeps the original error and does not co
 	try {
 		const id = await sessionWithPictures(2);
 		maxImages = 0;
-		refusal = () => Response.json({ error: { message: "Too many images in request. Max is 0.", type: "invalid_request_error" } }, { status: 400 });
+		refusal = () => Response.json({ error: { message: "Invalid request: number of images exceeds the limit of 20", type: "invalid_request_error" } }, { status: 400 });
 		await send(id, "picture 3");
 		const types = app.bus.history({ sessionId: id, after: 0, limit: 500 }).map((e) => e.type);
 		expect(types).not.toContain("compaction_started");
 		const history = await stored(id);
-		expect(history[history.length - 1].errorMessage).toContain("Too many images");
+		expect(history[history.length - 1].errorMessage).toContain("number of images exceeds the limit");
 	} finally {
 		await api("PUT", "/compaction", { auto: false, model: null });
 	}
+});
+
+test("a different error on the resend ends the turn with it and puts the pictures back for later requests", async () => {
+	const id = await sessionWithPictures(2);
+	let n = 0;
+	const big = () => new Response("Request Entity Too Large", { status: 413 });
+	const other = () => Response.json({ error: { message: "Invalid value for 'temperature'", type: "invalid_request_error" } }, { status: 400 });
+	refusal = () => (++n === 1 ? big() : other());
+	compactedGate = (body) => JSON.stringify(body?.messages?.at(-1)?.content ?? "").includes("picture 3");
+	try {
+		const from = upstream.requests.length;
+		await send(id, "picture 3");
+		expect(upstream.requests.slice(from).map((r) => imagesIn(r.body))).toEqual([3, 2]); // one step, then a non-picture error
+		const history = await stored(id);
+		expect(history[history.length - 1].errorMessage).toContain("temperature");
+		expect(history.filter((m) => m.role === "assistant" && m.stopReason === "error")).toHaveLength(1);
+	} finally {
+		compactedGate = undefined;
+	}
+	const next = upstream.requests.length;
+	await send(id, "again", false);
+	expect(upstream.requests.slice(next).map((r) => imagesIn(r.body))).toEqual([3]);
 });

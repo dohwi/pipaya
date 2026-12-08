@@ -2527,8 +2527,14 @@ export class SessionManager {
 		const last = messages[messages.length - 1];
 		if (last?.role !== "assistant" || last.stopReason !== "error") return false;
 		const window = live.agent.state.model?.contextWindow;
-		// A body still too large after old pictures were left out (recoverFromImageLimit) is shrunk the same way.
-		if (!isContextOverflow(last, window) && !isPayloadTooLargeError(last)) return false;
+		// A refusal of the pictures themselves (too many, too large) is not fixed by a summary: every old picture was
+		// already left out (recoverFromImageLimit). pi-ai's generic "exceeds the limit of N" would match it otherwise.
+		if (isImageLimitError(last) && !isPayloadTooLargeError(last)) return false;
+		// A body still too large after old pictures were left out is shrunk like a token overflow, but never by dropping a
+		// reply that already holds a tool call (continue() would run it again).
+		const payload = isPayloadTooLargeError(last);
+		if (payload && last.content.some((b) => b?.type === "toolCall")) return false;
+		if (!isContextOverflow(last, window) && !payload) return false;
 		return this.compactAndDropFailedReply(id, live);
 	}
 
@@ -2580,11 +2586,12 @@ export class SessionManager {
 				break;
 			}
 		}
-		// Refused again at the very same point (or the resend threw): leaving the pictures out did not help, so later
-		// requests carry them again and the original refusal stands.
+		// Failed again at the very same point (refused, another error, stopped, or the resend threw): leaving the pictures
+		// out did not get the turn through, so later requests carry them again and the refusal stands.
 		const after = live.agent.state.messages;
 		const tail = after[after.length - 1];
-		if (tried && (error !== null || (after.length === startLength && tail?.role === "assistant" && isImageLimitError(tail)))) {
+		const stuck = after.length === startLength && tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted");
+		if (tried && (error !== null || stuck)) {
 			live.omittedImages = before?.size ? before : undefined;
 		}
 		return { error };

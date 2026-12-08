@@ -116,6 +116,7 @@ const IMAGE_LIMIT_ERROR = new RegExp(
 		"too many (?:total )?images",
 		"(?:number of images|image count)\\b.{0,40}(?:exceed|limit|maximum|at most)",
 		"maximum of \\d+ (?:images|image inputs)",
+		"at most \\d+ images",
 		"image dimensions exceed",
 		"\\bimage\\b.{0,40}(?:exceeds?|too large|larger than).{0,30}(?:\\d+\\s*(?:MB|KB|bytes|pixels|px)|max(?:imum)?|limit|allowed size)",
 	].join("|"),
@@ -123,6 +124,8 @@ const IMAGE_LIMIT_ERROR = new RegExp(
 );
 
 const RATE_LIMIT = /rate.?limit|too many requests|throttl/i;
+/** The outer status says rate limit or gateway trouble: whatever the body quotes ("… 413 Payload Too Large"), it is not ours to fix. */
+const OUTER_TRANSIENT = /^(?:[\w -]+ API error \()?(?:429|5\d\d)\b|\b(?:bad gateway|service unavailable|gateway time-?out)\b/i;
 
 /**
  * True when a failed reply says the request was rejected for its size or its pictures (413 payload, or an explicit
@@ -132,7 +135,7 @@ const RATE_LIMIT = /rate.?limit|too many requests|throttl/i;
 export function isImageLimitError(message: { stopReason?: string; errorMessage?: string } | undefined): boolean {
 	if (message?.stopReason !== "error" || !message.errorMessage) return false;
 	const text = message.errorMessage;
-	if (RATE_LIMIT.test(text)) return false;
+	if (RATE_LIMIT.test(text) || OUTER_TRANSIENT.test(text)) return false;
 	return PAYLOAD_TOO_LARGE_ERROR.test(text) || IMAGE_LIMIT_ERROR.test(text);
 }
 
@@ -142,7 +145,8 @@ export function isImageLimitError(message: { stopReason?: string; errorMessage?:
  */
 export function isPayloadTooLargeError(message: { stopReason?: string; errorMessage?: string } | undefined): boolean {
 	if (message?.stopReason !== "error" || !message.errorMessage) return false;
-	return !RATE_LIMIT.test(message.errorMessage) && PAYLOAD_TOO_LARGE_ERROR.test(message.errorMessage);
+	const text = message.errorMessage;
+	return !RATE_LIMIT.test(text) && !OUTER_TRANSIENT.test(text) && PAYLOAD_TOO_LARGE_ERROR.test(text);
 }
 
 /** True when the failure is a transient empty/malformed upstream generation rather than a pure network drop or permanent error. */
