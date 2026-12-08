@@ -6,8 +6,8 @@
 	/**
 	 * One account's windows as bars: the window, a bar in the maker's colour (warn / danger when low), the percentage, and
 	 * when it fills up again under it; a pool's name over its rows. The strip's popover and the "전체 보기" sheet both draw
-	 * these, so an account reads the same in both. `wide`: the bar takes the spare width (the sheet) instead of 76px.
-	 * `off`: a used-up account, switched off: every row in grey (its red too) until it resets.
+	 * these, so an account reads the same in both. `wide`: inside the sheet's card (pools part by space, not a rule).
+	 * `off`: a used-up account, switched off: grey text and pale bars until it resets.
 	 */
 	let { rows, now, wide = false, off = false }: { rows: SummaryRow[]; now: number; wide?: boolean; off?: boolean } = $props();
 
@@ -37,7 +37,24 @@
 </div>
 
 <style>
-	/* rows as the old strip popover had them: bold window name, 76px bar, bold percent */
+	/* one table per account in both the popover and the sheet: the window names sized to the longest (up to half), the
+	   bars taking the rest and starting on one line across the account's rows and pools, the percent in a 40px column.
+	   When it resets sits under its bar, so the label column stays a clean list of windows. */
+	.lrows {
+		display: grid;
+		grid-template-columns: fit-content(50%) minmax(0, 1fr) 40px;
+		column-gap: 12px;
+	}
+	.pool,
+	.row-wrap,
+	.row {
+		grid-column: 1 / -1;
+	}
+	.row-wrap,
+	.row {
+		display: grid;
+		grid-template-columns: subgrid;
+	}
 	.row-wrap + .row-wrap {
 		margin-top: 4px;
 	}
@@ -56,33 +73,15 @@
 		padding-top: 8px;
 		border-top: 1px solid var(--border);
 	}
+	/* the sheet's card already frames the account: the next pool needs only room and its name, not another rule */
+	.wide .pool.divider {
+		margin-top: 12px;
+		padding-top: 0;
+		border-top: 0;
+	}
 	.row {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) 76px 40px;
 		align-items: center;
-		gap: 8px;
 		line-height: 20px;
-	}
-	/* the sheet: one table per account, the window names sized to the longest (up to half), the bars taking the rest and
-	   starting on one line across the account's rows and pools */
-	.wide {
-		display: grid;
-		grid-template-columns: fit-content(50%) minmax(0, 1fr) 40px;
-		column-gap: 12px;
-	}
-	.wide > .pool,
-	.wide > .row-wrap,
-	.wide .row {
-		grid-column: 1 / -1;
-	}
-	.wide > .row-wrap,
-	.wide .row {
-		display: grid;
-		grid-template-columns: subgrid;
-		column-gap: 12px;
-	}
-	.wide .reset {
-		grid-column: 1 / -1;
 	}
 	.label {
 		min-width: 0;
@@ -93,13 +92,10 @@
 	}
 	.track {
 		display: block;
-		height: 5px; /* the old strip popover bar */
+		height: 5px;
 		border-radius: var(--radius-pill);
 		background: var(--border-strong);
 		overflow: hidden;
-	}
-	.wide .track {
-		height: 6px; /* a longer bar reads thin at 5px; still under the 20px line */
 	}
 	.track.unknown {
 		opacity: 0.45;
@@ -129,17 +125,23 @@
 		color: var(--danger);
 	}
 	.reset {
+		grid-column: 2 / -1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-size: var(--fs-2xs);
 		line-height: 16px;
 		color: var(--text-dim);
 	}
-	/* switched off: no colour left (the maker's, warn, danger), the text in the faint grey */
+	/* switched off: the text in the faint grey and the bars a pale wash of what they were, lighter than any live bar, so
+	   a used-up account's full 5-hour window does not outweigh the accounts that can work (warn / danger included) */
 	.off .label,
 	.off .value,
 	.off .reset {
 		color: var(--text-faint);
 	}
 	.off .fill {
-		background: var(--text-faint);
+		opacity: 0.3;
 	}
 </style>

@@ -54,7 +54,14 @@
 		// the sheet's own scroller only (scrollIntoView would move the page behind it too)
 		if (el) body.scrollTop = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
 	});
-	const sub = $derived(t("계정 {n}개", { n: tiles.reduce((n, tile) => n + tile.accounts.length, 0) }));
+	/** The newest reading, said once in the title line; a card names its own time only when it lags that by over 10 minutes. */
+	const newest = $derived(Math.max(0, ...groups.flatMap((g) => g.accounts.map((a) => a.checked ?? 0))));
+	const STALE_MS = 10 * 60_000;
+	const sub = $derived(
+		[t("계정 {n}개", { n: tiles.reduce((n, tile) => n + tile.accounts.length, 0) }), newest ? t("{when} 업데이트", { when: pastLabel(newest, now) }) : ""]
+			.filter(Boolean)
+			.join(" · "),
+	);
 </script>
 
 <Modal {onclose} title={t("계정 잔량")} {sub} width="s" portal>
@@ -83,7 +90,7 @@
 								<span class="name" title={a.name}>{a.name}</span>
 								{#if a.inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}
 								{#if a.off}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
-								{#if a.checked}<span class="when">{t("{when} 업데이트", { when: pastLabel(a.checked, now) })}</span>{/if}
+								{#if a.checked && newest - a.checked > STALE_MS}<span class="when">{t("{when} 업데이트", { when: pastLabel(a.checked, now) })}</span>{/if}
 							</div>
 							{#if a.rows.length}
 								<LimitRows rows={a.rows} {now} wide off={a.off} />
@@ -188,10 +195,8 @@
 		font-size: var(--fs-sm);
 		font-weight: 600;
 	}
-	/* used up: the card switched off (no tint, name and bars in grey, red included) and sorted under the usable ones */
-	.acct.off {
-		background: transparent;
-	}
+	/* used up: switched off (name and bars in grey, red included) and sorted under the usable ones. It keeps the card's
+	   tint: a bare card read brighter than the live ones on a light theme. */
 	.acct.off .name {
 		color: var(--text-faint);
 	}
