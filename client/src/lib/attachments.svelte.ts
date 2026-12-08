@@ -75,6 +75,17 @@ export class Attachments {
 		if (blind) this.host.notice?.(t("이 모델은 이미지를 직접 보지 못해 파일로 첨부했습니다"));
 	}
 
+	/** A file already in the server workspace needs no copy. Inline it only when it fits;
+	 * false tells the composer to insert the original workspace path. Never used for OS uploads. */
+	async tryWorkspaceImage(file: File, current: () => boolean = () => true): Promise<boolean> {
+		if (file.size > MAX_FILE_BYTES || !isInlineImage(file, this.host.vision()) || this.images.length >= MAX_IMAGES) return false;
+		const image = await fileToAttachment(file);
+		if (!current() || this.images.length >= MAX_IMAGES) return false; // pane changed or another drop finished during conversion
+		this.images.push(image);
+		this.host.imageAdded(this.images.length);
+		return true;
+	}
+
 	/** Remove an image; returns its 1-based number so the caller can drop the `#imageN` token. */
 	removeImage(id: string): number | null {
 		const i = this.images.findIndex((x) => x.id === id);
