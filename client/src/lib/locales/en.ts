@@ -2566,6 +2566,7 @@ export const en: Record<string, string> = {
 	"토큰 예산": "Token budget",
 	"목표와 토큰 예산 고치기": "Edit the goal and token budget",
 	"세션 목표 조회·설정·완료 판정 (goal)": "Inspect, set and finish a session goal (goal)",
+	"사이드바 정리: 폴더를 프로젝트로 묶기·풀기·이름·고정·순서 (sidebar)": "Arrange the sidebar: group folders into projects, ungroup, rename, pin, order (sidebar)",
 	"좌우 {n}분할": "Horizontal {n}-split",
 	"창 {n}개를 가로로 균등 배치": "Arrange {n} panes evenly side by side",
 	"상하 {n}분할": "Vertical {n}-split",

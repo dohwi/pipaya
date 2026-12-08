@@ -13,6 +13,7 @@ import { goalTool, type GoalOps } from "./goal-tool.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
 import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
+import { sidebarTool, type SidebarOps } from "./sidebar-tool.ts";
 import {
 	BG_BASH_JOB_TOOL,
 	BG_RING_BUFFER_BYTES,
@@ -93,6 +94,8 @@ export interface ToolContext {
 	};
 	/** Scheduled tasks (`schedule`). */
 	schedules?: ScheduleOps;
+	/** The shared sidebar arrangement (`sidebar`): projects, pins, names, order. */
+	sidebar?: SidebarOps;
 	/** Per-session goal (`goal`). */
 	goals?: GoalOps;
 	/** MCP servers (`mcp`). */
@@ -2018,14 +2021,14 @@ const workdirTool: ToolDef = {
 
 const PEER_DEFS = [peerTool];
 /** Built-in tools the user may switch off in the settings; every other built-in tool is locked on. */
-export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name];
+export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name];
 /** Tools every session gets whatever list it was created with (the other sessions must always be reachable). */
 export const PEER_TOOLS = PEER_DEFS.map((t) => t.name);
 /** Tools every session gets, locked on: moving between working trees is part of how the session works, not an option. */
 export const ALWAYS_TOOLS = [WORKDIR_TOOL];
 
 export const TOOL_DEFS: Record<string, ToolDef> = Object.fromEntries(
-	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, workdirTool].map((t) => [t.name, t]),
+	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, workdirTool].map((t) => [t.name, t]),
 );
 export const DEFAULT_TOOLS = Object.keys(TOOL_DEFS);
 

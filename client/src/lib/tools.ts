@@ -48,6 +48,7 @@ export const toolIcon = (name: string, args: Record<string, unknown> = {}): Tool
 	if (name === "schedule") return "clock";
 	if (name === "goal") return "target";
 	if (name === "workdir") return "fork";
+	if (name === "sidebar") return "folder";
 	if (/search|fetch|web|browse/i.test(name)) return "globe";
 	return LOOK.other.icon;
 };
@@ -233,6 +234,11 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		}
 		case "workdir":
 			return clip([str(args.action), str(args.path)].filter(Boolean).join(" · "), 90);
+		case "sidebar": {
+			const tail = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? p;
+			const dirs = Array.isArray(args.dirs) ? args.dirs.map((d) => tail(str(d))).filter(Boolean).join(", ") : "";
+			return clip([str(args.action), str(args.project), str(args.name), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
+		}
 		default:
 			return summarizeGenericArgs(args);
 	}

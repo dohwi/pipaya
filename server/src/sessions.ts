@@ -31,6 +31,8 @@ import { GOAL_TOOL } from "./goal-tool.ts";
 import type { GoalManager } from "./goals.ts";
 import { MCP_TOOL } from "./mcp-tool.ts";
 import { SCHEDULE_TOOL } from "./schedule-tool.ts";
+import { SIDEBAR_TOOL, type SidebarOps } from "./sidebar-tool.ts";
+import { repoOf } from "./git-info.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { sameName } from "./member-names.ts";
 import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
@@ -282,6 +284,25 @@ export class SessionManager {
 
 	setScheduler(s: Scheduler): void {
 		this.scheduler = s;
+	}
+
+	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
+	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
+
+	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "allowedDir">): void {
+		this.sidebarStore = ops;
+	}
+
+	private sidebarOps(): ToolContext["sidebar"] {
+		const s = this.sidebarStore;
+		if (!s) return undefined;
+		const restrict = this.cfg.restrictWorkspace;
+		return {
+			read: () => s.read(),
+			write: (v) => s.write(v),
+			repoRoot: (dir) => repoOf(dir)?.root ?? null,
+			allowedDir: restrict ? (dir) => isInside(this.cfg.workspaceRoot, dir) : undefined,
+		};
 	}
 
 	setGoals(g: GoalManager): void {
@@ -2893,7 +2914,7 @@ export class SessionManager {
 	}
 
 	private toolPlan(names: string[], sessionId?: string) {
-		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId)], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId)], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -2994,6 +3015,7 @@ export class SessionManager {
 			schedules: this.scheduleOps(sessionId),
 			goals: this.goalOps(sessionId),
 			mcp: this.mcpOps(),
+			sidebar: this.sidebarOps(),
 			workdir: {
 				show: () => this.workdirOps.show(sessionId),
 				move: (path) => this.moveWorkdir(sessionId, path, "agent").note,

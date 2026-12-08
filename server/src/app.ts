@@ -44,6 +44,7 @@ import { probeRealtime, registerRealtimeVoice, type RealtimeTarget } from "./voi
 import { ExtensionSettings } from "./extension-settings.ts";
 import { registerExtensionSettingsRoutes } from "./routes/extension-settings-routes.ts";
 import { ClientSettings } from "./client-settings.ts";
+import type { SidebarValue } from "./sidebar-tool.ts";
 import { registerClientSettingsRoutes } from "./routes/client-settings-routes.ts";
 import { DeviceTokens } from "./device-tokens.ts";
 import { Pairing } from "./pairing.ts";
@@ -636,6 +637,16 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	bus.subscribe((e) => { if (e.type === "session_deleted") goals.onSessionDeleted((e.data as { id: string }).id); });
 	registerGoalRoutes(server, goals);
 	sessions.setGoals(goals);
+	sessions.setSidebar({
+		read: () => {
+			const v = clientSettings.get("sidebar")?.value;
+			return v && typeof v === "object" && !Array.isArray(v) ? (v as SidebarValue) : {};
+		},
+		write: (value) => {
+			const res = clientSettings.put("sidebar", value, undefined);
+			if (res.applied) bus.publish(null, "client_settings_updated", { key: "sidebar", updatedAt: res.updatedAt, origin: "agent" });
+		},
+	});
 	registerSystemModelRoutes(
 		server,
 		systemModel,
