@@ -3,6 +3,7 @@ import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model,
 import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE } from "../session-helpers.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
+import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
 import { contentText, mapTool } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
@@ -40,6 +41,10 @@ export interface AcpAgentOptions {
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">, fresh?: boolean) => void;
 	/** Whether the CLI started and answered (ok), says it is not logged in (auth), or failed to start or died (fault). */
 	onHealth?: (health: AcpProbeHealth) => void;
+	/** A turn failed: why, as far as switching accounts goes (a spent usage limit, a lost login, anything else). */
+	onTurnFailure?: (failure: AcpFailure) => void;
+	/** A turn failed this way: keep the messages queued behind it (true) for the account the chat switches to, instead of dropping them. */
+	holdQueueOn?: (failure: AcpFailure) => boolean;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
 	log?: (msg: string) => void;
 }
@@ -122,6 +127,10 @@ export class AcpAgent {
 	private sent: { model?: string; effort?: string; fast?: boolean } = {};
 	/** The session's speed: `priority` turns the CLI's fast mode on, `default` off, null leaves the CLI's own setting. */
 	serviceTier: string | null = null;
+
+	/** Why the last turn failed, when it did (cleared by a turn that did not fail). */
+	private lastFailure?: AcpFailure;
+	get kind(): AcpAgentKind { return this.opts.kind; }
 
 	constructor(private readonly opts: AcpAgentOptions) {
 		this.state = new State(opts.model, opts.messages); this.id = opts.resumeSessionId;
@@ -546,7 +555,7 @@ export class AcpAgent {
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
-		let reason: StopReason = "error", error: string | undefined;
+		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
 			if (message.role !== "user") throw new Error("ACP prompts require a user message");
 			const prompt = typeof message.content === "string" ? [{ type: "text", text: message.content }]
@@ -566,14 +575,25 @@ export class AcpAgent {
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			reason = stops[res.stopReason] ?? "error";
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
+			// a CLI that ends the turn normally with only "you have exhausted your quota" as its reply (no tools, no other text)
+			else if (reason === "stop" && !this.previous && !this.calls.size) {
+				const reply = this.state.streamingMessage?.content.every((b) => b.type === "text" || b.type === "thinking")
+					? this.state.streamingMessage.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("") : undefined;
+				const f = reply ? classifyAcpFailure({ replyText: reply }) : undefined;
+				if (f?.kind === "quota") { reason = "error"; error = reply!.trim().slice(0, 500); failure = f; }
+			}
 		} catch (e) {
 			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
+			// a login refused while the CLI started comes as the plain "not logged in" error connectOnce throws
+			if (!this.controller!.signal.aborted) failure = classifyAcpFailure({ error: e, signedOut: isAuthError(e) || (e instanceof Error && e.message === notLoggedIn(this.opts.kind)) });
 			if (isAuthError(e)) this.health({ kind: "auth" });
 			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}
 		finally { this.closeTurn(); }
-		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; }
+		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
+		this.lastFailure = reason === "error" ? failure : undefined;
+		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure); } catch { /* a listener never breaks the turn */ } }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {
 			// a call only known from an allowed permission question that the CLI never reported: allowed, not interrupted
@@ -598,7 +618,11 @@ export class AcpAgent {
 				while (initial.length || this.queue.length) {
 					const reason = await this.turn((initial.shift() ?? this.queue.shift())!);
 					if (reason === "aborted" || reason === "error" || this.controller!.signal.aborted) {
-						this.ending = true; this.opts.onDropQueued?.(); this.clearAllQueues(); break;
+						this.ending = true;
+						// the chat goes on with another account: what waits behind this turn goes over with it
+						const hold = reason === "error" && !this.controller!.signal.aborted && !!this.lastFailure && this.lastFailure.kind !== "other" && (this.opts.holdQueueOn?.(this.lastFailure) ?? false);
+						if (!hold) { this.opts.onDropQueued?.(); this.clearAllQueues(); }
+						break;
 					}
 				}
 				this.ending = true;

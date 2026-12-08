@@ -19,8 +19,8 @@ import { streamAtTier } from "./served-tier.ts";
 import { onQueue } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
-import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
+import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
@@ -58,9 +58,10 @@ import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_
 import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
-import { isAcpProvider } from "./acp/profiles.ts";
+import { isAcpProvider, publicLabel } from "./acp/profiles.ts";
+import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
-import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
+import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { LegacyResume } from "./acp/legacy-tty.ts";
 import { newTurns, promptText, replayTurns } from "./acp/transcript.ts";
@@ -84,6 +85,32 @@ const IMAGE_MODEL_IN_CHAT = "this is an image model: it does not chat. Pick a ch
 
 /** Errors compact() has already published as compaction_failed. */
 const reported = new WeakSet<object>();
+
+/** Most accounts one run moves through by automatic switching (each account at most once). */
+const MAX_ACCOUNT_SWITCHES = 10;
+/**
+ * Marks a prompt asked again on another account after automatic switching: `{from, to, reason}` (account names). The
+ * apps draw it as a line ("계정 전환"), not as a message the person wrote.
+ */
+const SWITCH_OPEN = "<pipaya-switch>";
+const SWITCH_CLOSE = "</pipaya-switch>";
+const SWITCH_HINT_HEAD = "[pipaya] This chat continues on another account of the same agent CLI: the previous account could not go on (its usage limit was reached or it was signed out), so none of the earlier conversation is in your own memory. Answer the user's message below.";
+/** Room for what the previous account did on the message before it stopped. */
+const SWITCH_PARTIAL_MAX = 6000;
+
+const isSwitchPrompt = (m: AgentMessage | StoredMessage["message"]): boolean => {
+	const c = (m as { role?: string; content?: unknown }).content;
+	return (m as { role?: string }).role === "user" && Array.isArray(c) && c.some((b) => b?.type === "text" && typeof b.text === "string" && b.text.startsWith(SWITCH_OPEN));
+};
+
+/** The user message that started the last turn of a run (the prompt a failed turn answered). */
+function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { role: "user" }> | undefined {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i]!;
+		if (m.role === "user") return m as Extract<AgentMessage, { role: "user" }>;
+	}
+	return undefined;
+}
 
 /** A `delegate` call as the graph view shows it (see `SessionManager.delegateRuns`). */
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
@@ -2265,6 +2292,8 @@ export class SessionManager {
 		live.runGoalNote = initialGoalNote ? { note: initialGoalNote, userTimestamp: pendingPrompt?.timestamp } : undefined;
 		live.stopCause = undefined;
 		live.acpStart = live.acp ? new AbortController() : undefined;
+		live.acpFailure = undefined;
+		live.acpTried = undefined;
 		live.limitReason = undefined;
 		live.forceStopped = false;
 		live.pendingPrompt = pendingPrompt;
@@ -2285,7 +2314,8 @@ export class SessionManager {
 				} catch (e) {
 					error = e instanceof Error ? e.message : String(e);
 				}
-				// An agent CLI owns its context, retries and model: none of pipaya's recoveries below apply to it.
+				// An agent CLI owns its context, retries and model: none of pipaya's recoveries below apply to it, only going on
+				// with another account of the same CLI when this one spent its usage limit (automatic switching, when on).
 				const ownLoop = !live.acp;
 				// The provider refused the request's size (413) or its pictures (count/size 400): leave old pictures out of the
 				// request, oldest first, before anything heavier. What is still refused afterwards falls through to compaction.
@@ -2293,6 +2323,13 @@ export class SessionManager {
 					const res = await this.recoverFromImageLimit(id, live);
 					if (res.error !== null) error = res.error;
 				}
+				if (live.acp && live.acpFailure && !live.forceStopped && !live.stopCause) {
+					const switched = await this.recoverOnOtherAccount(id, live);
+					if (live.forceStopped) return;
+					if (switched.interrupted) interrupted = true;
+					if (switched.attempted) error = switched.error ?? null;
+				}
+				live.acpFailure = undefined;
 				// The provider rejected the request because the context is too big: compact once and carry on.
 				if (ownLoop && !error && !live.forceStopped && !live.stopCause && (await this.recoverFromOverflow(id, live))) {
 					try {
@@ -2870,37 +2907,7 @@ export class SessionManager {
 	 */
 	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
 		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
-		const history = this.projectedMessages(record.id);
-		const closing = this.acpClosingById.get(record.id);
-		const bridge = this.acp.bridge?.open(record.id);
-		let acp: ReturnType<typeof createAcpAgent>;
-		try {
-			acp = createAcpAgent(this.acp, {
-				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
-				waitForClose: () => closing ?? Promise.resolve(),
-				onDropQueued: () => this.dropQueued(record.id, live),
-				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
-				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
-				onToolCallChanged: (message) => {
-					const saved = this.acpToolMessages.get(message);
-					if (!saved) return;
-					const { seq, eventId } = saved;
-					this.store.replaceMessage(record.id, seq, message);
-					this.bus.replaceMessageEnd(eventId, { seq, message });
-				},
-			});
-		} catch (error) {
-			bridge?.revoke();
-			throw error;
-		}
-		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
-		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
-		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
-		acp.serviceTier = record.serviceTier ?? null;
-		const live: Live = {
-			agent: acp as unknown as Agent,
-			acp,
-			revokeAcpBridge: bridge?.revoke,
+		const live = {
 			nextSeq: this.store.nextSeq(record.id),
 			currentTurnSeq: this.store.lastUserSeq(record.id),
 			running: false,
@@ -2917,7 +2924,52 @@ export class SessionManager {
 			recentCalls: [],
 			cycleWindow: [],
 			recentErrors: [],
-		};
+		} as unknown as Live;
+		this.attachAcpAgent(record, model, live);
+		this.live.set(record.id, live);
+		return live;
+	}
+
+	/**
+	 * Starts the agent CLI of `record`'s account for `live` (a new runtime, or a run going on with another account after
+	 * automatic switching): its own bridge lease, events and process, ended by `live.unsubscribe`.
+	 */
+	private attachAcpAgent(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, live: Live): void {
+		const deps = this.acp!;
+		const history = this.projectedMessages(record.id);
+		const closing = this.acpClosingById.get(record.id);
+		const bridge = deps.bridge?.open(record.id);
+		let acp: ReturnType<typeof createAcpAgent>;
+		try {
+			acp = createAcpAgent(deps, {
+				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
+				waitForClose: () => closing ?? Promise.resolve(),
+				onDropQueued: () => this.dropQueued(record.id, live),
+				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
+				onToolCallChanged: (message) => {
+					const saved = this.acpToolMessages.get(message);
+					if (!saved) return;
+					const { seq, eventId } = saved;
+					this.store.replaceMessage(record.id, seq, message);
+					this.bus.replaceMessageEnd(eventId, { seq, message });
+				},
+				onTurnFailure: (f) => { live.acpFailure = f; },
+				// the queue waits for the next account only when there is one to switch to
+				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
+			});
+		} catch (error) {
+			bridge?.revoke();
+			throw error;
+		}
+		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
+		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
+		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
+		acp.serviceTier = record.serviceTier ?? null;
+		live.agent = acp as unknown as Agent;
+		live.acp = acp;
+		live.revokeAcpBridge = bridge?.revoke;
+		live.retireAcp = false;
 		const off = acp.subscribe((event) => this.onAgentEvent(record.id, live, event));
 		// Dropping the live session (delete, close, idle eviction, shutdown, model change) also ends the CLI process.
 		live.unsubscribe = () => {
@@ -2929,8 +2981,136 @@ export class SessionManager {
 			this.acpClosingById.set(record.id, all);
 			void all.finally(() => { if (this.acpClosingById.get(record.id) === all) this.acpClosingById.delete(record.id); });
 		};
-		this.live.set(record.id, live);
-		return live;
+	}
+
+	/**
+	 * The account a chat whose CLI turn failed with `failure` goes on with: only when that CLI's automatic switching is on
+	 * for this kind of failure, the chat runs on an account (not a terminal conversation carried over), and another
+	 * account can run. Its model id keeps the CLI model when the other account offers it.
+	 */
+	private failoverTarget(id: string, live: Live, failure: AcpFailure): { provider: string; model: string; profile: string } | undefined {
+		const deps = this.acp;
+		const failover = deps?.failover;
+		const record = this.store.get(id);
+		if (!deps || !failover || !record || !live.acp || record.closed || !isAcpProvider(record.provider)) return undefined;
+		const current = acpProfileOf(record.model);
+		if (deps.legacy?.pending(id, current)) return undefined;
+		if (!failover.switches(live.acp.kind, failure)) return undefined;
+		const tried = new Set([...(live.acpTried ?? []), current]);
+		const next = failover.next(deps.profiles.failoverCandidates(), current, tried);
+		if (!next) return undefined;
+		const offered = deps.profiles.catalogs.get(next.id)?.models.map((m) => m.value);
+		const model = modelOnAccount(record.model, next.id, offered);
+		if (!this.registry.models.getModel(record.provider, model)) return undefined;
+		return { provider: record.provider, model, profile: next.id };
+	}
+
+	/**
+	 * After a CLI turn that failed because the account spent its usage limit (or lost its login), with that CLI's
+	 * automatic switching on: moves the chat to the next account in priority order and asks the same prompt again there,
+	 * with the recent transcript (the other account's CLI keeps no memory of this chat). The failed reply stays in the
+	 * transcript as it happened; the new attempt is a turn marked as a switch (`<pipaya-switch>`), which the apps show as
+	 * a line, not as a message the person wrote. Repeats while accounts are left, never going back to one this run used.
+	 * The session stays on the new account afterwards.
+	 */
+	private async recoverOnOtherAccount(id: string, live: Live): Promise<{ attempted: boolean; error?: string | null; interrupted?: boolean }> {
+		let attempted = false;
+		for (let hop = 0; hop < MAX_ACCOUNT_SWITCHES; hop++) {
+			const failure = live.acpFailure;
+			live.acpFailure = undefined;
+			if (!failure || failure.kind === "other" || live.forceStopped || live.stopCause) break;
+			const messages = live.agent.state.messages;
+			const last = messages[messages.length - 1];
+			if (last?.role !== "assistant" || last.stopReason !== "error") break;
+			const prompt = promptOfLastTurn(messages);
+			if (!prompt) break;
+			const target = this.failoverTarget(id, live, failure);
+			if (!target) break;
+			const record = this.store.get(id);
+			const model = this.registry.models.getModel(target.provider, target.model);
+			if (!record || !model) break;
+			const from = acpProfileOf(record.model);
+			live.acpTried = new Set([...(live.acpTried ?? []), from, target.profile]);
+			const queued = [...(live.acp?.followUpQueue.messages ?? [])];
+			const fromName = this.accountName(from);
+			const toName = this.accountName(target.profile);
+			attempted = true;
+			this.bus.publish(id, "run_retrying", { attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "quota" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
+			// the session is on the other account from now on (the same model of the CLI when it offers it)
+			const updated = this.store.update(id, { provider: target.provider, model: target.model, serviceTier: this.startingTier(target.provider, target.model) });
+			if (!updated) break;
+			this.bus.publish(id, "session_updated", this.view(updated));
+			this.acpWarmFailedAt.delete(id);
+			// the spent account's CLI ends; the next one starts now
+			live.unsubscribe();
+			try {
+				this.attachAcpAgent(updated, model, live);
+			} catch (e) {
+				return { attempted, error: e instanceof Error ? e.message : String(e) };
+			}
+			for (const q of queued) live.agent.followUp(q);
+			const marker = `${SWITCH_OPEN}${JSON.stringify({ from: fromName, to: toName, reason: failure.kind })}${SWITCH_CLOSE}`;
+			const carried = this.accountSwitchNote(id);
+			// the message as the person sent it (an earlier switch's marker and note left out)
+			const body = (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
+				.filter((b) => !(b.type === "text" && (b.text.startsWith(SWITCH_OPEN) || b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`))));
+			const content = [{ type: "text" as const, text: marker }, ...(carried ? [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }] : []), ...body];
+			const retry: AgentMessage = { role: "user", content, timestamp: Date.now() };
+			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
+			try {
+				await live.agent.prompt(retry);
+			} catch (e) {
+				return { attempted, error: e instanceof Error ? e.message : String(e) };
+			}
+		}
+		return { attempted, error: null };
+	}
+
+	/**
+	 * An account's CLI must start again (its outbound proxy changed): idle chats on it end their CLI now, running ones
+	 * when their run ends (`retireAcp`); the next prompt starts it with the new settings. Returns how many chats it touched.
+	 */
+	restartAcpProfile(profileId: string): number {
+		let n = 0;
+		for (const [id, live] of this.live) {
+			if (!live.acp) continue;
+			const record = this.store.get(id);
+			if (!record || !isAcpProvider(record.provider) || acpProfileOf(record.model) !== profileId) continue;
+			n++;
+			if (live.running) {
+				live.retireAcp = true;
+				continue;
+			}
+			this.dispose(id);
+		}
+		return n;
+	}
+
+	/** An account's name for a notice: its own (never the internal id). */
+	private accountName(profileId: string): string {
+		const p = this.acp?.profiles.get(profileId);
+		return p ? publicLabel(p) : "another account";
+	}
+
+	/**
+	 * What the account a chat switched to is told: that it continues a conversation another account of the same CLI
+	 * started, and the transcript before the prompt it is asked again (the summary of an earlier compaction first).
+	 */
+	private accountSwitchNote(id: string): string | null {
+		const compaction = this.store.latestCompaction(id);
+		const after = compaction?.uptoSeq ?? -1;
+		const messages = recentMessages((before) => this.store.messages(id, { tail: 50, before, after }), HANDOFF_MAX_CHARS * 2);
+		// everything from the prompt being asked again on (it goes along itself) is left out
+		const asked = messages.findLastIndex((m) => (m.message as { role?: string }).role === "user" && !isSwitchPrompt(m.message));
+		const earlier = asked >= 0 ? messages.slice(0, asked) : messages;
+		const body = handoffContext(compaction?.summary ?? null, earlier, HANDOFF_MAX_CHARS);
+		// what the previous account already did on this message before it stopped (files it changed are still changed)
+		const started = asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX) : "";
+		return [
+			SWITCH_HINT_HEAD,
+			...(body.trim() ? ["The conversation so far (older messages left out):", body] : []),
+			...(started.trim() ? ["What the previous account had already done on this message before it stopped:", started] : []),
+		].join("\n\n");
 	}
 
 	/**

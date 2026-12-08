@@ -4,6 +4,7 @@ import type { QuestionManager } from "../questions.ts";
 import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
 import type { AcpBridge, AcpBridgeOpen } from "./bridge.ts";
+import { resetFromReading, type AcpFailover } from "./failover.ts";
 import { LEASE_ENV } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
@@ -23,6 +24,10 @@ export interface AcpRuntimeDeps {
 	bridge?: AcpBridge;
 	/** Conversations carried over from the retired terminal mode: reopened strictly, never replaced by a new one. */
 	legacy?: AcpLegacyTty;
+	/** Automatic account switching (settings and which accounts are spent); without it a chat stays on its account. */
+	failover?: AcpFailover;
+	/** Last limit reading of an account (when it comes back after its limit was spent). */
+	quotaReading?: (profileId: string) => import("./quota.ts").AcpQuotaReading | undefined;
 	log?: (msg: string) => void;
 }
 
@@ -33,9 +38,10 @@ const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-
 
 /**
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
- * session's: switching to another profile is a person's choice (a new model pick), never something pipaya does on its own.
+ * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
+ * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -81,6 +87,12 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		},
 		// a CLI that fails to start or dies shows as broken in the settings until it works again
 		onHealth: (h) => deps.profiles.report(profileId, h),
+		// a spent limit takes the account out of automatic switching until it resets (a lost login is known from its status)
+		onTurnFailure: (f) => {
+			if (f.kind === "quota") deps.failover?.mark(profileId, "quota", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
+			input.onTurnFailure?.(f);
+		},
+		holdQueueOn: input.holdQueueOn,
 		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
 		log: deps.log,
 	});

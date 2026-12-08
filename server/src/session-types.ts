@@ -1,5 +1,6 @@
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AcpAgent } from "./acp/agent.ts";
+import type { AcpFailure } from "./acp/failover.ts";
 import type { AcpState } from "./acp/live-state.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
 import type { RunStopCause } from "./run-guard.ts";
@@ -103,6 +104,10 @@ export interface Live {
 	retireAcp?: boolean;
 	/** Ends the wait for pre-prompt hooks when an ACP run is stopped. */
 	acpStart?: AbortController;
+	/** Why the CLI's last turn failed, when it was a spent usage limit or a lost login (reset at each run start). */
+	acpFailure?: AcpFailure;
+	/** Accounts this run already ran on, so automatic switching never goes back to one (reset at each run start). */
+	acpTried?: Set<string>;
 	nextSeq: number;
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;

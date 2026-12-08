@@ -5,6 +5,7 @@ import { createAssistantMessageEventStream, createProvider, type AssistantMessag
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 import { badRequest } from "../errors.ts";
+import { ALL_PROXY_SCHEMES, maskProxyUrl, normalizeProxyUrl, PROXY_URL_MAX, proxyEnv, restoreProxyPassword } from "../proxy-url.ts";
 import { Nullable } from "../schemas.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
@@ -17,7 +18,8 @@ import { AcpTools, AGY_NO_SELF_UPDATE, cleanEnv } from "./tools.ts";
  *
  * pipaya reads only account metadata, and never stores the CLI's credentials. The person logs in once with the official CLI inside that folder
  * (the command is shown in the settings), and every session bound to the profile runs that unmodified CLI over ACP.
- * A session keeps the profile it was started with: nothing here switches accounts automatically.
+ * A session keeps the profile it was started with unless its CLI's automatic account switching is on (failover.ts):
+ * then a chat whose account spent its usage limit goes on with the next account of that CLI, in the order of this list.
  */
 
 export const ACP_API = "acp";
@@ -44,6 +46,8 @@ export const AcpProfileSchema = Type.Object({
 		defaultServiceTier: Type.Optional(Type.Union([Type.Literal("default"), Type.Literal("priority")], { description: "Fast mode a new chat on this model starts with (`priority` = on, `default` = off); only for a model the CLI offers fast mode on" })),
 	}, { additionalProperties: false }), { maxProperties: 200, description: "Per-model settings by CLI model value (`default` = the CLI's own default model)" })),
 	pendingSince: Type.Optional(Type.Number({ description: "Kept by the server: an account added from the apps that has not signed in yet. A value sent by a client is ignored" })),
+	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "Outbound proxy the account's CLI goes out through (http://, https://, socks5://, socks5h://; user:password@ before the host). Its password reads as ******** in every answer; sending that mask back keeps the stored one. Empty or absent = the server's own way out" })),
+	autoSwitch: Type.Optional(Type.Boolean({ description: "Takes part in automatic account switching (absent = yes): false leaves this account out as a switch target" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
 
@@ -133,6 +137,12 @@ export const AcpProfileView = Type.Object({
 	autoLabel: Type.Boolean({ description: "The name follows the signed-in account" }),
 	hiddenModels: Type.Array(Type.String()),
 	modelOptions: Type.Record(Type.String(), Type.Object({ name: Type.Optional(Type.String()), defaultThinkingLevel: Type.Optional(Type.String()), defaultServiceTier: Type.Optional(Type.String()) })),
+	proxy: Type.Optional(Type.String({ description: "The account's outbound proxy, password masked (owner only)" })),
+	autoSwitch: Type.Boolean({ description: "Takes part in automatic account switching" }),
+	spent: Type.Optional(Type.Object({
+		until: Type.Number({ description: "Epoch ms when it is tried again" }),
+		reason: Type.Union([Type.Literal("quota"), Type.Literal("auth")]),
+	}, { description: "Left out of automatic switching for now: its usage limit was spent (or it was signed out) in a chat" })),
 	account: Nullable(Type.Object({
 		email: Type.String(),
 		organization: Type.Optional(Type.String()),
@@ -299,6 +309,8 @@ export class AcpProfiles {
 	/** The last time a profile's CLI failed to start or answer, per profile id (memory only: a restart checks again). */
 	private faults = new Map<string, AcpFault>();
 	private onHealth: (() => void) | undefined;
+	/** Accounts left out of automatic switching for now (failover.ts), for the settings. */
+	spentOf: ((id: string) => { until: number; reason: "quota" | "auth" } | undefined) | undefined;
 
 	readonly catalogs: AcpCatalogs;
 	/** Wall clock for pending accounts (they outlive a restart); replaced in tests. */
@@ -455,12 +467,20 @@ export class AcpProfiles {
 			const modelOptions = this.cleanModelOptions(p, previous.get(p.id));
 			// only the server marks an account pending: a saved list keeps the mark of an account that stays, never adds one
 			const pendingSince = previous.get(p.id)?.agent === p.agent ? previous.get(p.id)?.pendingSince : undefined;
+			let proxy: string | undefined;
+			try {
+				proxy = restoreProxyPassword(normalizeProxyUrl(p.proxy, ALL_PROXY_SCHEMES), previous.get(p.id)?.proxy);
+			} catch (e) {
+				throw badRequest(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+			}
 			return {
 				id: p.id, label, agent: p.agent, ...(configDir ? { configDir: resolve(configDir) } : {}), enabled: p.enabled,
 				...(p.autoLabel !== undefined ? { autoLabel: p.autoLabel } : {}),
 				...(hidden.length ? { hiddenModels: hidden } : {}),
 				...(modelOptions ? { modelOptions } : {}),
 				...(pendingSince !== undefined ? { pendingSince } : {}),
+				...(proxy ? { proxy } : {}),
+				...(p.autoSwitch === false ? { autoSwitch: false } : {}),
 			};
 		});
 		const dirs = new Map<string, string>();
@@ -621,8 +641,20 @@ export class AcpProfiles {
 		return path ? { command: path, args: spec.args(dir), env: agentEnv(spec, dir) } : undefined;
 	}
 
+	/**
+	 * Every process started for an account (sign-in, login check, limit reading, model read, chat) goes out through the
+	 * account's own proxy, so the account is always seen from the same address.
+	 */
+	private viaProxy<T extends { env: Record<string, string> }>(p: Pick<AcpProfile, "proxy">, cmd: T): T {
+		return p.proxy ? { ...cmd, env: proxyEnv(p.proxy, cmd.env) } : cmd;
+	}
+
 	/** The official CLI's own login command for this profile, run by the server for an in-app login. */
 	loginCommand(p: AcpProfile): AcpLoginCommand {
+		return this.viaProxy(p, this.loginCommandOf(p));
+	}
+
+	private loginCommandOf(p: AcpProfile): AcpLoginCommand {
 		const dir = this.configDir(p);
 		const spec = AGENT_SPECS[p.agent];
 		const launch = this.resolve(p.agent, dir);
@@ -646,6 +678,11 @@ export class AcpProfiles {
 	quotaCommand(id: string): { agent: AcpAgentKind; cwd: string; cmd: AcpLoginCommand } | { error: "auth" | "error"; message: string } {
 		const p = this.get(id);
 		if (!p) return { error: "error", message: "unknown agent profile" };
+		const out = this.quotaCommandOf(p);
+		return "cmd" in out ? { ...out, cmd: this.viaProxy(p, out.cmd) } : out;
+	}
+
+	private quotaCommandOf(p: AcpProfile): { agent: AcpAgentKind; cwd: string; cmd: AcpLoginCommand } | { error: "auth" | "error"; message: string } {
 		const dir = this.configDir(p);
 		if (!existsSync(dir)) return { error: "auth", message: "not signed in" };
 		const launch = this.resolve(p.agent, dir);
@@ -666,10 +703,10 @@ export class AcpProfiles {
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
 		if (!launch) return null;
-		if (p.agent === "claude") return { ...launch, args: [...launch.args, "--cli", "auth", "status"] };
+		if (p.agent === "claude") return this.viaProxy(p, { ...launch, args: [...launch.args, "--cli", "auth", "status"] });
 		if (p.agent === "codex") {
 			const codex = this.tools.codexBinary() ?? findBinary("codex", this.binDirs);
-			return codex ? { command: codex, args: ["login", "status"], env: agentEnv(AGENT_SPECS.codex, dir) } : null;
+			return codex ? this.viaProxy(p, { command: codex, args: ["login", "status"], env: agentEnv(AGENT_SPECS.codex, dir) }) : null;
 		}
 		return null;
 	}
@@ -782,6 +819,9 @@ export class AcpProfiles {
 			autoLabel: followsAccount(p),
 			hiddenModels: p.hiddenModels ?? [],
 			modelOptions: p.modelOptions ?? {},
+			...(showAccount && p.proxy ? { proxy: maskProxyUrl(p.proxy) } : {}),
+			autoSwitch: p.autoSwitch !== false,
+			...(this.spentOf?.(p.id) ? { spent: this.spentOf(p.id)! } : {}),
 			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
 			sameAccountAs,
 			provider: acpProviderId(p.agent),
@@ -846,6 +886,21 @@ export class AcpProfiles {
 		return Boolean(this.resolve(p.agent, dir)) && this.status.get(this.statusKey(p.agent, dir))?.loggedIn !== false;
 	}
 
+	/**
+	 * The accounts automatic switching may move a chat to, in priority (settings) order, with what is known about each
+	 * without starting a process: switched on, signed in (not known false), CLI installed and not broken right now.
+	 */
+	failoverCandidates(): { id: string; agent: string; enabled: boolean; pending: boolean; autoSwitch: boolean; signedOut: boolean; broken: boolean }[] {
+		return this.list().map((p) => {
+			const dir = this.configDir(p);
+			return {
+				id: p.id, agent: p.agent, enabled: p.enabled, pending: p.pendingSince !== undefined, autoSwitch: p.autoSwitch !== false,
+				signedOut: this.status.get(this.statusKey(p.agent, dir))?.loggedIn === false,
+				broken: !this.resolve(p.agent, dir) || this.faults.has(p.id),
+			};
+		});
+	}
+
 	/** Whether starting this profile's CLI ahead of a prompt can help: it launches, and is not known to be broken right now. */
 	warmable(provider: string, id: string): boolean {
 		return !this.closed && !this.faults.has(id) && this.canLaunch(provider, id);
@@ -869,7 +924,7 @@ export class AcpProfiles {
 		const launch = this.resolve(p.agent, dir);
 		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
 		if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-		return { profile: p, ...launch, env: compactionEnv(p.agent, this.compaction(), launch.env) };
+		return { profile: p, ...launch, env: proxyEnv(p.proxy, compactionEnv(p.agent, this.compaction(), launch.env)) };
 	}
 
 	/** Model icons for `describeModels`: each model shows its CLI's maker mark. */

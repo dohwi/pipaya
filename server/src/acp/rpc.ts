@@ -2,7 +2,8 @@ import { forceKillProcess, isProcessGroupAlive } from "../bg-bash.ts";
 
 export type Wire = Record<string, any>; // JSON parsed only at the stdio boundary
 export class RpcError extends Error {
-	constructor(readonly code: number, message: string) { super(message); }
+	/** The error's `data` as the CLI sent it (Claude Code `errorKind`, Codex `codexErrorInfo` …), read to tell a spent quota apart. */
+	constructor(readonly code: number, message: string, readonly data?: unknown) { super(message); }
 }
 const MAX_LINE = 8 * 1024 * 1024;
 
@@ -99,7 +100,7 @@ export class AcpRpc {
 			if (!p) return;
 			this.pending.delete(msg.id);
 			p.onReply?.();
-			if (msg.error) p.reject(new RpcError(msg.error.code, msg.error.message));
+			if (msg.error) p.reject(new RpcError(msg.error.code, msg.error.message, msg.error.data));
 			else p.resolve(msg.result ?? {});
 		}
 	}
