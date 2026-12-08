@@ -8,18 +8,22 @@
 	import Badge from "../ui/Badge.svelte";
 
 	/**
-	 * A tile's details next to it, laid out as the old strip drew them: the tile's name and account count, one bar per
+	 * A tile's details next to it, laid out as the old strip drew them: the tile's name, who reports it ("Relay 제공",
+	 * "Alpha CLI 제공") and account count, one bar per
 	 * window (the mean over the accounts, when the soonest one fills up again under it), then "계정별" with each account's
 	 * own windows as coloured text (a used-up account greyed out with a "소진" badge, under the usable ones), and how old the reading is. Hover shows it with a mouse; a click pins it (touch, keyboard). "전체 보기" opens the full sheet.
 	 */
 	let {
 		tile,
+		source = "",
 		anchor,
 		onenter,
 		onleave,
 		onall,
 	}: {
 		tile: LimitTile;
+		/** Who reports the tile (an agent CLI or an extension); its prefix is dropped from the title. */
+		source?: string;
 		anchor: DOMRect;
 		onenter: () => void;
 		onleave: (e: PointerEvent) => void;
@@ -39,6 +43,8 @@
 	const summary = $derived(summaryRows(tile, mark, now));
 	const accounts = $derived(tile.accounts.length > 1 ? accountEntries(tile, now) : []);
 	const pct = (n: number) => `${Math.round(n)}%`;
+	/** "Relay · Alpha" under "Relay" reads as "Alpha": the source line says the rest. */
+	const name = $derived(source && tile.label.startsWith(`${source} · `) ? tile.label.slice(source.length + 3) : tile.label);
 
 	let el = $state<HTMLElement | null>(null);
 	let pos = $state<{ left: number; top: number; max: number; above: boolean }>({ left: -9999, top: 0, max: 400, above: false });
@@ -66,7 +72,7 @@
 	use:portal
 	role="dialog"
 	tabindex="-1"
-	aria-label={t("{name} 잔량", { name: tile.label })}
+	aria-label={source ? `${t("{name} 잔량", { name: tile.label })}, ${t("{name} 제공", { name: source })}` : t("{name} 잔량", { name: tile.label })}
 	style:left="{pos.left}px"
 	style:top="{pos.top}px"
 	style:max-height="{pos.max}px"
@@ -76,7 +82,10 @@
 	onpointerleave={onleave}
 >
 	<div class="head">
-		<span class="title">{t("{name} 잔량", { name: tile.label })}</span>
+		<div class="titles">
+			<span class="title" title={tile.label}>{t("{name} 잔량", { name })}</span>
+			{#if source}<span class="source" title={source}>{t("{name} 제공", { name: source })}</span>{/if}
+		</div>
 		<span class="count">{t("계정 {n}개", { n: tile.accounts.length })}</span>
 	</div>
 	<div class="body">
@@ -142,6 +151,18 @@
 		gap: 8px;
 		padding: 8px 12px;
 		border-bottom: 1px solid var(--border);
+	}
+	.titles {
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.source {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
 	}
 	.title {
 		min-width: 0;

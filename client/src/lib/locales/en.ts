@@ -30,6 +30,7 @@ export const en: Record<string, string> = {
 	"잔량 정보 없음": "Allowance unavailable",
 	"{when} 초기화": "resets {when}",
 	"{name} 잔량": "{name} allowance",
+	"{name} 제공": "via {name}",
 	"{when} 업데이트": "Updated {when}",
 	"모든 계정 새로고침": "Refresh all accounts",
 	"컨텍스트가 가득 차면 CLI가 스스로 압축합니다": "The CLI compacts on its own when the context fills up",
