@@ -6,7 +6,7 @@
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { manifestName } from "../../lib/extensions/translations";
-	import { agentLabel, familyLabel, limitTiles, rememberView, viewMemory } from "../../lib/limit-strip";
+	import { accountTiles, agentLabel, familyLabel, limitTiles, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
@@ -44,14 +44,19 @@
 	const CLOSE_MS = 140;
 	/** The popover's tile and where its meter is; `pinned` = opened by a click, so only a click elsewhere or Esc closes it. */
 	let pop = $state<{ id: string; rect: DOMRect; pinned: boolean } | null>(null);
-	const popTile = $derived(pop ? tiles.find((x) => x.id === pop!.id) : undefined);
+	/** Every meter the strip draws, by its id: a one-account tile itself, or one account of a tile with several. */
+	const meterList = $derived(tiles.flatMap((tile) => accountTiles(tile).map((one, i, all) => ({ one, tile, index: i, total: all.length }))));
+	const popMeter = $derived(pop ? meterList.find((m) => m.one.id === pop!.id) : undefined);
+	const popTile = $derived(popMeter?.one);
 	/** Who reports the open tile, for the popover's "… 제공" line: the agent CLI, or the extension's family name. */
 	const popSource = $derived.by(() => {
-		if (!popTile) return "";
-		const fam = families.find((f) => f.tiles.some((x) => x.id === popTile.id));
-		if (!fam || fam.source === "acp") return `${app.link?.agentNames.get(`acp-${popTile.id}`) || agentLabel(popTile.id)} CLI`;
+		if (!popMeter) return "";
+		const id = popMeter.tile.id;
+		const fam = families.find((f) => f.tiles.some((x) => x.id === id));
+		if (!fam || fam.source === "acp") return `${app.link?.agentNames.get(`acp-${id}`) || agentLabel(id)} CLI`;
 		return fam.label;
 	});
+	const metersOf = (tile: LimitTile) => meterList.filter((m) => m.tile.id === tile.id);
 	let meters = $state<Record<string, HTMLButtonElement | null | undefined>>({});
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const clear = () => {
@@ -85,7 +90,8 @@
 		if (rect) pop = { id, rect, pinned: true };
 	}
 	function all() {
-		const focus = pop?.id ?? null;
+		// the sheet lists tiles: an account's meter opens it on the tile the account belongs to
+		const focus = popMeter?.tile.id ?? null;
 		close();
 		sheet = { focus };
 	}
@@ -135,14 +141,21 @@
 				<!-- one source's tiles on a shared tint when there are several sources, so a proxy's tiles read apart from the CLIs'; the popover names the source -->
 				<div class="family" class:boxed={families.length > 1} data-source={fam.source} role={families.length > 1 ? "group" : undefined} aria-label={families.length > 1 ? fam.label : undefined}>
 					{#each fam.tiles as tile (tile.id)}
-						<LimitMeter
-							{tile}
-							open={pop?.id === tile.id}
-							bind:el={meters[tile.id]}
-							onpick={() => pick(tile.id)}
-							onhover={(e) => hover(tile.id, e)}
-							onleave={leave}
-						/>
+						{@const ms = metersOf(tile)}
+						<!-- several accounts of one CLI: a meter each (plans differ, so no mean), held together on a tint -->
+						<div class="accts" class:boxed={ms.length > 1} role={ms.length > 1 ? "group" : undefined} aria-label={ms.length > 1 ? t("{name} 계정 {n}개", { name: tile.label, n: ms.length }) : undefined}>
+							{#each ms as m (m.one.id)}
+								<LimitMeter
+									tile={m.one}
+									account={m.total > 1 ? m.one.accounts[0]?.name : undefined}
+									open={pop?.id === m.one.id}
+									bind:el={meters[m.one.id]}
+									onpick={() => pick(m.one.id)}
+									onhover={(e) => hover(m.one.id, e)}
+									onleave={leave}
+								/>
+							{/each}
+						</div>
 					{/each}
 				</div>
 			{/each}
@@ -150,7 +163,7 @@
 	{/key}
 {/if}
 {#if pop && popTile}
-	<LimitPopover tile={popTile} source={popSource} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
+	<LimitPopover tile={popTile} source={popSource} index={popMeter && popMeter.total > 1 ? popMeter.index : undefined} total={popMeter?.total ?? 1} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
 {/if}
 {#if sheet && server}
 	<!-- a server switch closes it: what it remembers belongs to the server it opened on -->
@@ -187,6 +200,35 @@
 			background: color-mix(in srgb, var(--text) 10%, transparent);
 		}
 	}
+	.accts {
+		flex: none;
+		display: flex;
+		align-items: center;
+	}
+	/* one CLI's accounts: the family box's tint and hairline, so they read as one tile split per account */
+	.accts.boxed {
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--border);
+		background: color-mix(in srgb, var(--text) 5%, transparent);
+	}
+	/* inside a source's box: a second tint step instead of a second hairline (no box in a box) */
+	.family.boxed .accts.boxed {
+		border-color: transparent;
+		background: color-mix(in srgb, var(--text) 6%, transparent);
+	}
+	.accts.boxed + .accts.boxed,
+	.accts + .accts.boxed,
+	.accts.boxed + .accts {
+		margin-left: 4px; /* the strip's own gap between groups */
+	}
+	.accts.boxed :global(.meter[aria-expanded="true"]) {
+		background: color-mix(in srgb, var(--text) 10%, transparent);
+	}
+	@media (hover: hover) {
+		.accts.boxed :global(.meter:hover) {
+			background: color-mix(in srgb, var(--text) 10%, transparent);
+		}
+	}
 	.strip::-webkit-scrollbar {
 		display: none;
 	}
@@ -203,7 +245,7 @@
 		border-bottom: 1px solid var(--border);
 	}
 	/* the first meter's mark on the gutter: its 8px padding bleeds out */
-	.sidebar > :global(.family:not(.boxed):first-child) {
-		margin-left: -5px; /* the meter's own 5px inset, so its bars start on the 12px gutter */
+	.sidebar > .family:not(.boxed):first-child > .accts:not(.boxed):first-child {
+		margin-left: -5px; /* the meter's own 5px inset, so its bars start on the 12px gutter (a box keeps its edge there) */
 	}
 </style>

@@ -90,10 +90,6 @@ export function resetIn(ts: number | null | undefined, now: number = Date.now())
 	return t("{n}분 후", { n: m });
 }
 
-/** A usage dashboard's bands for an account's own percentages: >=60 high, >=30 med, >=10 warn, else low. */
-export type AccountTone = "high" | "med" | "warn" | "low";
-export const accountTone = (remaining: number): AccountTone => (remaining >= 60 ? "high" : remaining >= 30 ? "med" : remaining >= 10 ? "warn" : "low");
-
 export interface SummaryRow {
 	/** The pool it belongs to (a heading above its rows), empty for the main windows. */
 	pool: string;
@@ -103,24 +99,9 @@ export interface SummaryRow {
 	color: string;
 	/** The soonest time one of the accounts gets this window back. */
 	resetsAt: number | null;
+	/** Its reset time has passed and no newer reading came yet (the bar still shows the old share). */
+	stale: boolean;
 }
-export interface AccountLine {
-	label: string;
-	remaining: number;
-	tone: AccountTone;
-	/** "2시간 4분 후 초기화", "초기화됨 · 갱신 대기", "사용 전 · 첫 사용 시 시작", or empty. */
-	reset: string;
-}
-export interface AccountEntry {
-	key: string;
-	name: string;
-	/** Why it has no numbers (signed out, failed), empty when it has some. */
-	status: LimitTile["accounts"][number]["status"];
-	lines: AccountLine[];
-	/** A window it shows is used up (0% left), so the account cannot take work until that window resets. */
-	exhausted: boolean;
-}
-
 const windowName = (w: Window): string =>
 	w.label === "5-hour" ? t("{n}시간", { n: 5 }) : w.label === "Weekly" ? t("주간") : w.label.startsWith("Weekly · ") ? `${t("주간")} · ${w.label.slice(9)}` : w.label;
 /** An account's main windows (5-hour and plain weekly) when it has any, else every window it reported. */
@@ -147,7 +128,8 @@ export function summaryRows(tile: LimitTile, mark: LimitMark | null = tileMark(t
 		for (const label of labels) {
 			const ws = per.map((list) => list.find((w) => w.label === label));
 			const remaining = mean(ws.map(left));
-			const resets = ws.map((w) => w?.resetsAt).filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x > now);
+			const known = ws.map((w) => w?.resetsAt).filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x > 0);
+			const resets = known.filter((x) => x > now);
 			rows.push({
 				pool: shownPools.length > 1 || (pool && !single) ? pool : "",
 				label: windowName(ws.find(Boolean)!),
@@ -155,32 +137,9 @@ export function summaryRows(tile: LimitTile, mark: LimitMark | null = tileMark(t
 				tone: remaining === null ? "none" : limitTone(remaining),
 				color: poolColor(mark, pool || undefined),
 				resetsAt: resets.length ? Math.min(...resets) : null,
+				stale: known.length > 0 && !resets.length,
 			});
 		}
 	}
 	return rows;
-}
-
-/**
- * One entry per account for the popover's "계정별" list: its main windows as text. Usable accounts first (lowest
- * first), then the used-up ones (any shown window at 0%), then the broken ones.
- */
-export function accountEntries(tile: LimitTile, now: number = Date.now()): AccountEntry[] {
-	const pooled = new Set(tile.accounts.flatMap((a) => a.windows.map((w) => w.group ?? ""))).size > 1;
-	const entries = tile.accounts.map((a) => {
-		const ws = a.status === "ok" ? orderWindows(a.windows).filter((w) => left(w) !== null) : [];
-		const byPool = [...new Set(ws.map((w) => w.group ?? ""))].flatMap((p) => mainOf(ws.filter((w) => (w.group ?? "") === p)));
-		const lines = byPool.map((w): AccountLine => {
-			const remaining = Math.round(left(w)!);
-			const at = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) && w.resetsAt > 0 ? w.resetsAt : null;
-			const when = resetIn(at, now);
-			// no reset time: an untouched window has not started its clock; a past one waits for the next reading
-			const reset = when ? t("{when} 초기화", { when }) : at !== null ? t("초기화됨 · 갱신 대기") : remaining >= 100 ? t("사용 전 · 첫 사용 시 시작") : "";
-			return { label: pooled && w.group ? `${w.group} ${windowName(w)}` : windowName(w), remaining, tone: accountTone(remaining), reset };
-		});
-		return { key: a.key, name: a.name, status: a.status, lines, exhausted: lines.some((l) => l.remaining <= 0) };
-	});
-	const low = (e: AccountEntry) => (e.lines.length ? Math.min(...e.lines.map((l) => l.remaining)) : Infinity);
-	const rank = (e: AccountEntry) => (!e.lines.length ? 2 : e.exhausted ? 1 : 0);
-	return entries.sort((x, y) => rank(x) - rank(y) || low(x) - low(y) || x.name.localeCompare(y.name));
 }

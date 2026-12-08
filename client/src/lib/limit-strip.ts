@@ -50,16 +50,35 @@ export function limitTiles(accounts: LimitAccount[], hidden: readonly string[] =
 		if (hidden.includes(a.tile)) continue;
 		let tile = tiles.get(a.tile);
 		if (!tile) tiles.set(a.tile, (tile = { id: a.tile, label: tileLabel(a, names), remaining: null, tone: "none", window: "", accounts: [] }));
-		tile.accounts.push(a);
-		for (const l of remainingLimits(a)) {
-			if (tile.remaining === null || l.remaining < tile.remaining) {
-				tile.remaining = l.remaining;
-				tile.window = l.label;
-			}
+		add(tile, a);
+	}
+	return [...tiles.values()];
+}
+
+/** Count one account into a tile: its tightest window when that is the lowest so far. */
+function add(tile: LimitTile, a: LimitAccount): void {
+	tile.accounts.push(a);
+	for (const l of remainingLimits(a)) {
+		if (tile.remaining === null || l.remaining < tile.remaining) {
+			tile.remaining = l.remaining;
+			tile.window = l.label;
 		}
 	}
-	for (const tile of tiles.values()) tile.tone = tile.remaining === null ? "none" : limitTone(tile.remaining);
-	return [...tiles.values()];
+	tile.tone = tile.remaining === null ? "none" : limitTone(tile.remaining);
+}
+
+/**
+ * What the strip draws for a tile: one meter per account (keyed by the account, in the server's order), or the tile
+ * itself when it has one. Plans give accounts different allowances and a CLI reports only shares, so a mean over the
+ * accounts would weigh a small plan like a large one: each account keeps its own bars.
+ */
+export function accountTiles(tile: LimitTile): LimitTile[] {
+	if (tile.accounts.length < 2) return [tile];
+	return tile.accounts.map((a) => {
+		const one: LimitTile = { id: a.key, label: tile.label, remaining: null, tone: "none", window: "", accounts: [] };
+		add(one, a);
+		return one;
+	});
 }
 
 /** Every tile id the accounts give, hidden or not (the settings list). */
