@@ -35,6 +35,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	path === "/acp/profiles/:id/proxy-check" ||
 	path === "/acp/profiles/:id/available" ||
 	// installing an agent CLI and logging a profile in run programs on the server and bind accounts to it
+	path === "/acp/profiles/add" ||
 	path === "/acp/tools/:agent/install" ||
 	path === "/acp/profiles/:id/login" ||
 	path === "/acp/profiles/:id/models" ||

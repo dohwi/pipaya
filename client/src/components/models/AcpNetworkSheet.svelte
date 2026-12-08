@@ -80,8 +80,8 @@
 	<DialogBody gap>
 		<section class="fsec">
 			<FormField label={t("프록시 주소")} hint={t("이 계정의 CLI는 로그인, 대화, 남은 사용량 확인에 이 프록시를 사용합니다. 비워 두면 서버의 기본 네트워크 경로를 사용합니다.")}>
-				<input class="field mono" bind:value={draft} maxlength={500} placeholder="socks5://user:pass@host:1080" autocomplete="off" autocapitalize="off" spellcheck="false" disabled={busy}
-					oninput={() => { result = null; checkError = ""; }} />
+				<textarea class="field mono" rows="2" bind:value={draft} maxlength={500} placeholder="socks5://user:pass@host:1080" autocomplete="off" autocapitalize="off" spellcheck="false" disabled={busy}
+					oninput={() => { result = null; checkError = ""; }}></textarea>
 			</FormField>
 			{#if problem}<p class="hint danger" role="alert">{problem}</p>{/if}
 			<div class="row">
@@ -116,7 +116,7 @@
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 32px; } /* the sm button's height */
 	.ip { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); }
 	.ip code { font-family: var(--mono); font-size: var(--fs-sm); line-height: 20px; color: var(--text); }
-	.mono { font-family: var(--mono); }
+	.mono { font-family: var(--mono); line-height: 20px; height: 60px; overflow-wrap: anywhere; resize: vertical; }
 	.hint { margin: 0; font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
 	.hint.danger { color: var(--danger); }
 </style>

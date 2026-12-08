@@ -47,10 +47,6 @@ export type AcpFailure = { kind: "limit"; resetsAt?: number } | { kind: "auth" }
  */
 const QUOTA_TEXT = /RESOURCE_EXHAUSTED|exhausted your quota|individual quota|quota (?:is )?(?:exceeded|exhausted|reached)|usage[ _-]?limit|rate[ _-]?limit|hit your (?:usage )?limit|limit (?:has been )?reached|too many requests|\b429\b|insufficient_quota|usageLimitExceeded|rateLimitExceeded|quota_exhausted|rate_limited/i;
 const CAPACITY_TEXT = /capacity|overloaded|\b529\b|\b503\b/i;
-/** Only these, when a CLI puts the failure in its reply text instead of failing the turn (a short reply that is just that). */
-const QUOTA_REPLY = /^\W*(?:you have exhausted your quota on this model|individual quota reached|RESOURCE_EXHAUSTED|you've hit your (?:usage )?limit|claude (?:ai )?usage limit reached)/i;
-const QUOTA_REPLY_MAX = 500;
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** A reset time in the error data (Claude Code `rateLimit.resetsAt`, Codex `resetsAt`, seconds or ms), if any. */
@@ -74,7 +70,7 @@ function dataText(data: unknown): string {
 }
 
 /** Reads a turn's failure: the error the CLI failed it with (its message and data), or the text of a reply that is only an error. */
-export function classifyAcpFailure(input: { error?: unknown; message?: string; replyText?: string; signedOut?: boolean }): AcpFailure {
+export function classifyAcpFailure(input: { error?: unknown; message?: string; signedOut?: boolean }): AcpFailure {
 	if (input.signedOut) return { kind: "auth" };
 	const e = input.error;
 	const data = e instanceof RpcError ? e.data : undefined;
@@ -85,8 +81,6 @@ export function classifyAcpFailure(input: { error?: unknown; message?: string; r
 	}
 	const text = `${input.message ?? ""}\n${e instanceof Error ? e.message : ""}\n${dataText(data)}`;
 	if (QUOTA_TEXT.test(text) && !(CAPACITY_TEXT.test(text) && !/quota|usage[ _-]?limit/i.test(text))) return { kind: "limit", ...(resetOf(data) ? { resetsAt: resetOf(data) } : {}) };
-	const reply = input.replyText?.trim();
-	if (reply && reply.length <= QUOTA_REPLY_MAX && QUOTA_REPLY.test(reply)) return { kind: "limit" };
 	return { kind: "other" };
 }
 

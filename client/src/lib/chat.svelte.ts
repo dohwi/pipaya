@@ -115,7 +115,7 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 	let note: MessageNote | undefined;
 	let scheduled = false;
 	let goal = false;
-	let switched: UserItem["switched"];
+	const switched = m.pipayaAccountSwitch;
 	// Blocks the server or an extension adds (`<pipaya-…>`: attached files, hints for the model, notes) are not message text.
 	const shown = Array.isArray(m.content)
 		? m.content.filter((c) => {
@@ -132,14 +132,7 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 					goal = true; // a turn the goal started by itself: labelled "목표" on the message
 					return false;
 				}
-				if (s.startsWith("<pipaya-switch>")) {
-					// asked again on another account after automatic switching: drawn as a line naming both accounts
-					try {
-						const j = JSON.parse(s.slice("<pipaya-switch>".length, s.indexOf("</pipaya-switch>")));
-						if (j && typeof j.from === "string" && typeof j.to === "string") switched = { from: j.from.slice(0, 80), to: j.to.slice(0, 80), reason: j.reason === "auth" ? "auth" : "limit" };
-					} catch { /* an unreadable marker still hides the block */ }
-					return false;
-				}
+				if (s.startsWith("<pipaya-switch>")) return true; // ordinary user text, never control data
 				if (s.startsWith("<pipaya-schedule>")) {
 					scheduled = true; // sent by a scheduled task: labelled "예약" on the message
 					return false;

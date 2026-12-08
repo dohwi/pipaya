@@ -39,8 +39,8 @@ const spend = (id: string, how = "claude") => { mkdirSync(folder(id), { recursiv
 const unspend = (id: string) => rmSync(join(folder(id), ".fake-spent"), { force: true });
 
 const PROFILES = [
-	{ id: "c1", label: "Claude A", agent: "claude", enabled: true },
-	{ id: "c2", label: "Claude B", agent: "claude", enabled: true },
+	{ id: "c1", proxy: "", autoSwitch: true, label: "Claude A", agent: "claude", enabled: true },
+	{ id: "c2", proxy: "", autoSwitch: true, label: "Claude B", agent: "claude", enabled: true },
 	{ id: "c3", label: "Claude C", agent: "claude", enabled: true },
 	{ id: "x1", label: "Codex A", agent: "codex", enabled: true },
 	{ id: "x2", label: "Codex B", agent: "codex", enabled: true },
@@ -53,7 +53,7 @@ beforeAll(async () => {
 	mkdirSync(ws, { recursive: true });
 	mkdirSync(bin, { recursive: true });
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
-	for (const name of ["claude-agent-acp", "codex-acp"]) {
+	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
 		writeFileSync(join(bin, name), `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
@@ -88,14 +88,11 @@ describe("reading why a CLI turn failed", () => {
 		expect(classifyAcpFailure({ error: new Error("RESOURCE_EXHAUSTED: You have exhausted your quota on this model.") }).kind).toBe("limit");
 		expect(classifyAcpFailure({ error: new Error("individual quota reached") }).kind).toBe("limit");
 		expect(classifyAcpFailure({ error: new Error("429 Too Many Requests") }).kind).toBe("limit");
-		expect(classifyAcpFailure({ replyText: "You have exhausted your quota on this model." }).kind).toBe("limit");
 		// server capacity is everyone's: another account would meet it too
 		expect(classifyAcpFailure({ error: new Error("model_capacity_exhausted: overloaded") }).kind).toBe("other");
 		expect(classifyAcpFailure({ error: new Error("503 overloaded") }).kind).toBe("other");
 		expect(classifyAcpFailure({ error: new Error("synthetic crash") }).kind).toBe("other");
 		// a long answer that only mentions quotas is an answer, not a failure
-		expect(classifyAcpFailure({ replyText: `Here is how quotas work: ${"x".repeat(600)}` }).kind).toBe("other");
-		expect(classifyAcpFailure({ replyText: "Your quota is exhausted, says the docs" }).kind).toBe("other");
 		expect(classifyAcpFailure({ signedOut: true }).kind).toBe("auth");
 		expect(classifyAcpFailure({}).kind).toBe("other");
 	});
@@ -190,8 +187,7 @@ describe("automatic account switching in a chat", () => {
 		expect(shown.at(-1)).toBe("second question");
 		const retry = all.at(-2);
 		expect(retry.role).toBe("user");
-		expect(retry.content[0].text).toStartWith("<pipaya-switch>");
-		expect(JSON.parse(retry.content[0].text.replace(/<\/?pipaya-switch>/g, ""))).toEqual({ from: "Claude A", to: "Claude B", reason: "limit" });
+		expect(retry.pipayaAccountSwitch).toEqual({ from: "Claude A", to: "Claude B", reason: "limit" });
 		expect(all.at(-3).stopReason).toBe("error");
 		expect(all.filter((m: any) => m.role === "user").length).toBe(3);
 		// A is out of switching until its reset; the settings say so
@@ -266,11 +262,11 @@ describe("automatic account switching in a chat", () => {
 		unspend("c1");
 	});
 
-	test("a reply that is only the CLI's quota message counts; signed out switches only when asked", async () => {
+	test("a successful reply cannot trigger switching; signed out switches only when asked", async () => {
 		const id = await chat();
 		spend("c1", "reply");
 		await say(id, "hello");
-		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c2");
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1");
 		unspend("c1");
 		await api("POST", "/acp/profiles/c1/available");
 
@@ -330,6 +326,32 @@ describe("automatic account switching in a chat", () => {
 		expect(existsSync(join(folder("c2"), ".fake-login"))).toBe(true);
 	});
 
+	test("a tool already attempted is never repeated on another account", async () => {
+		const id = await chat(); spend("c1", "after-tool");
+		await say(id, "hello");
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1");
+		expect((await transcript(id)).at(-1).stopReason).toBe("error");
+	});
+
+	test("permission mode carries over before retrying on another account", async () => {
+		const id = await chat(); await say(id, "first");
+		expect((await api("POST", `/sessions/${id}/acp/mode`, { modeId: "review" })).status).toBe(200);
+		spend("c1"); await say(id, "report mode");
+		expect(texts(await transcript(id)).at(-1)).toBe("review");
+	});
+
+	test("an AGY account chosen by priority switches on a protocol refusal, not across CLIs", async () => {
+		const agents = ["agy-b", "agy-a"].map(id => ({ id, label: id, enabled: true, agent: "agy" }));
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, ...agents] })).status).toBe(200);
+		await api("PUT", "/acp/failover", { agy: { enabled: true } });
+		const r = await api("POST", "/sessions", { provider: "acp-agy", cwd: ws });
+		expect(r.json.model).toBe("agy-b");
+		spend("agy-b", "agy"); await say(r.json.id, "hello");
+		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-a");
+		expect(texts(await transcript(r.json.id)).at(-1)).toBe("hello");
+		await api("DELETE", `/sessions/${r.json.id}`);
+	});
+
 	test("the settings are the owner's; bad values are refused", async () => {
 		expect((await api("PUT", "/acp/failover", { claude: { enabled: "yes" } })).status).toBe(400);
 		expect((await api("PUT", "/acp/failover", { gemini: { enabled: true } })).status).toBe(400);
@@ -345,6 +367,9 @@ describe("an account's outbound proxy", () => {
 		const c1 = put.json.profiles.find((p: any) => p.id === "c1");
 		expect(c1.proxy).toBe("socks5://user:********@127.0.0.1:1080");
 		expect(JSON.stringify(put.json)).not.toContain("secret");
+		// A client that predates proxies leaves the saved network route alone on a rename.
+		const older = await api("PUT", "/acp/profiles", { profiles: PROFILES.map(({ proxy: _proxy, autoSwitch: _switch, ...p }) => ({ ...p, label: p.label + " old" })) });
+		expect(older.json.profiles.find((p: any) => p.id === "c1").proxy).toBe(c1.proxy);
 		// the apps send back what they were shown: the stored password stays
 		const back = await api("PUT", "/acp/profiles", { profiles: put.json.profiles.map((p: any) => ({ id: p.id, label: p.label, agent: p.agent, enabled: p.enabled, ...(p.proxy ? { proxy: p.proxy } : {}) })) });
 		expect(back.status).toBe(200);

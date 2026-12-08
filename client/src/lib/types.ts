@@ -967,6 +967,7 @@ export interface ToolCallBlock {
 }
 
 export interface UserMessage {
+	pipayaAccountSwitch?: UserItem["switched"];
 	role: "user";
 	content: string | (TextBlock | ImageBlock)[];
 	timestamp: number;

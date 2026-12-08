@@ -686,10 +686,17 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		bus.publish(null, "acp_usage_updated", { profileId }, { ephemeral: true });
 	});
 	acpFailover.listen(() => bus.publish(null, "configuration_updated", { scope: "acp" }));
+	const runningAccounts = new Map<string, string>();
 	bus.subscribe((e) => {
-		if ((e.type !== "run_started" && e.type !== "run_finished") || !e.sessionId) return;
-		const r = store.get(e.sessionId);
-		if (r && isAcpProvider(r.provider)) acpRefresher.noteRun(acpProfileOf(r.model), e.type === "run_finished");
+		if (!e.sessionId || (e.type !== "run_started" && e.type !== "run_finished" && e.type !== "session_updated")) return;
+		const prev = runningAccounts.get(e.sessionId);
+		if (!prev && e.type !== "run_started") return;
+		const r = e.type === "run_finished" ? undefined : store.get(e.sessionId);
+		const next = r && isAcpProvider(r.provider) ? acpProfileOf(r.model) : undefined;
+		if (next === prev) return;
+		if (next) runningAccounts.set(e.sessionId, next); else runningAccounts.delete(e.sessionId);
+		if (prev && ![...runningAccounts.values()].includes(prev)) acpRefresher.noteRun(prev, true);
+		if (next) acpRefresher.noteRun(next, false);
 	});
 	acpRefresher.start();
 	teardown.onClose(() => acpRefresher.stop());

@@ -469,7 +469,7 @@ export class AcpProfiles {
 			const pendingSince = previous.get(p.id)?.agent === p.agent ? previous.get(p.id)?.pendingSince : undefined;
 			let proxy: string | undefined;
 			try {
-				proxy = restoreProxyPassword(normalizeProxyUrl(p.proxy, ALL_PROXY_SCHEMES), previous.get(p.id)?.proxy);
+				proxy = restoreProxyPassword(normalizeProxyUrl(p.proxy ?? previous.get(p.id)?.proxy, ALL_PROXY_SCHEMES), previous.get(p.id)?.proxy);
 			} catch (e) {
 				throw badRequest(`${label}: ${e instanceof Error ? e.message : String(e)}`);
 			}
@@ -480,7 +480,7 @@ export class AcpProfiles {
 				...(modelOptions ? { modelOptions } : {}),
 				...(pendingSince !== undefined ? { pendingSince } : {}),
 				...(proxy ? { proxy } : {}),
-				...(p.autoSwitch === false ? { autoSwitch: false } : {}),
+				...((p.autoSwitch ?? previous.get(p.id)?.autoSwitch) === false ? { autoSwitch: false } : {}),
 			};
 		});
 		const dirs = new Map<string, string>();

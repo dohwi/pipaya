@@ -154,15 +154,22 @@ for await (const line of createInterface({ input: process.stdin })) {
 			const home = process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME ?? process.env.HOME ?? "";
 			const spent = existsSync(`${home}/.fake-spent`) ? readFileSync(`${home}/.fake-spent`, "utf8").trim() : "";
 			if (spent && input !== "pid") {
+				if (spent === "after-tool") {
+					update("tool_call", { toolCallId: "once", kind: "execute", title: "already ran" });
+					update("tool_call_update", { toolCallId: "once", status: "completed" });
+					text("tool finished");
+				}
+				if (spent === "agy") { send({ id, error: { code: -32603, message: "RESOURCE_EXHAUSTED: individual quota reached" } }); break; }
 				if (spent === "reply") { text("You have exhausted your quota on this model."); done(id); break; }
 				if (spent === "codex") { send({ id, error: { code: -32603, message: "You've hit your usage limit.", data: { codexErrorInfo: "usageLimitExceeded" } } }); break; }
 				if (spent === "auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 				if (spent === "slow") await Bun.sleep(400); // time for a message to queue behind the failing turn
-								if (spent === "other") { send({ id, error: { code: -32603, message: "Internal error: something broke" } }); break; }
+				if (spent === "other") { send({ id, error: { code: -32603, message: "Internal error: something broke" } }); break; }
 				const tail = params.prompt.map((p: { text?: string }) => p.text ?? "").join("\n");
 				appendFileSync(`${home}/.fake-spent-seen`, `${tail.includes("This chat continues on another account") ? "carried" : "plain"}\n`);
 				send({ id, error: { code: -32603, message: "Claude AI usage limit reached", data: { errorKind: "rate_limit", rateLimit: { resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } }); break;
 			}
+			if (input === "report mode") { text(String(config.mode)); done(id); break; }
 			if (input === "which proxy") { text(`${process.env.HTTPS_PROXY ?? "none"}|${process.env.no_proxy ?? ""}`); done(id); break; }
 			if (input === "carried note") {
 				const note = params.prompt.find((p: { text?: string }) => p.text?.includes("This chat continues on another account"))?.text ?? "no note";

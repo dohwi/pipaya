@@ -214,7 +214,7 @@
 	async function saveNetwork(next: { proxy: string; autoSwitch: boolean }) {
 		const p = networkProfile;
 		if (!p) return;
-		if (await edit(p, { proxy: next.proxy || undefined, autoSwitch: next.autoSwitch })) network = null;
+		if (await edit(p, { proxy: next.proxy, autoSwitch: next.autoSwitch })) network = null;
 	}
 	async function checkProxy(proxy: string) {
 		const a = apiOf(serverId);

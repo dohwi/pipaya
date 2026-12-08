@@ -129,7 +129,18 @@ export class AcpAgent {
 	serviceTier: string | null = null;
 
 	/** Why the last turn failed, when it did (cleared by a turn that did not fail). */
+	private sawTool = false;
 	private lastFailure?: AcpFailure;
+	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
+	get executionModes() { return { permission: this.permissionMode, current: this.liveState?.currentMode ?? null }; }
+	restoreOnNextPrompt?: { permission: string | null; current: string | null };
+	private async restoreModes() {
+		const required = this.restoreOnNextPrompt;
+		if (!required) return;
+		for (const mode of [required.permission, required.current]) if (mode && this.acpState?.currentMode !== mode) await this.setMode(mode);
+		if (required.permission !== this.permissionMode || required.current !== (this.acpState?.currentMode ?? null)) throw new Error("cannot restore the previous CLI execution mode; review the mode before continuing");
+		this.restoreOnNextPrompt = undefined;
+	}
 	get kind(): AcpAgentKind { return this.opts.kind; }
 
 	constructor(private readonly opts: AcpAgentOptions) {
@@ -338,6 +349,7 @@ export class AcpAgent {
 			if (this.askedFirst.delete(u.toolCallId)) this.toolUpdate(u);
 			return;
 		}
+		this.sawTool = true;
 		if (asked) this.askedFirst.add(u.toolCallId);
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
 		const { call } = mapTool(u.toolCallId, u);
@@ -554,6 +566,7 @@ export class AcpAgent {
 	private async turn(message: AgentMessage) {
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
+		this.sawTool = false;
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
@@ -564,6 +577,7 @@ export class AcpAgent {
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
 			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
+			await this.restoreModes(); this.controller!.signal.throwIfAborted();
 			const note = this.opts.promptNote?.();
 			// Automatic continuations must carry the objective even when it has not changed.
 			const goalContinuation = prompt.some((part) => part.type === "text" && part.text === GOAL_NOTE);
@@ -575,13 +589,6 @@ export class AcpAgent {
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			reason = stops[res.stopReason] ?? "error";
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
-			// a CLI that ends the turn normally with only "you have exhausted your quota" as its reply (no tools, no other text)
-			else if (reason === "stop" && !this.previous && !this.calls.size) {
-				const reply = this.state.streamingMessage?.content.every((b) => b.type === "text" || b.type === "thinking")
-					? this.state.streamingMessage.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("") : undefined;
-				const f = reply ? classifyAcpFailure({ replyText: reply }) : undefined;
-				if (f?.kind === "limit") { reason = "error"; error = reply!.trim().slice(0, 500); failure = f; }
-			}
 		} catch (e) {
 			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
 			// a login refused while the CLI started comes as the plain "not logged in" error connectOnce throws
@@ -592,6 +599,8 @@ export class AcpAgent {
 		}
 		finally { this.closeTurn(); }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
+		// A partially executed turn is not safe to repeat on another account.
+		if (this.sawTool) failure = undefined;
 		this.lastFailure = reason === "error" ? failure : undefined;
 		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure); } catch { /* a listener never breaks the turn */ } }
 		this.flushCalls();

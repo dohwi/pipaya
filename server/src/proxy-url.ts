@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { badRequest } from "./errors.ts";
 
 /**
@@ -39,6 +40,7 @@ export function normalizeProxyUrl(raw: string | null | undefined, allowed: reado
 	const s = (raw ?? "").trim();
 	if (!s) return undefined;
 	if (s.length > PROXY_URL_MAX) throw badRequest(`a proxy address is at most ${PROXY_URL_MAX} characters`);
+	if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /[\\\u0000-\u001f\u007f]/.test(s)) throw badRequest("invalid proxy URL");
 	if (/\s/.test(s)) throw badRequest("a proxy address has no spaces");
 	const p = parse(s);
 	if (!p) throw badRequest("the proxy address must look like http://host:port (user:password@ before the host when it needs a login)");
@@ -66,7 +68,7 @@ export function maskProxyUrl(url: string | undefined): string | undefined {
 export function restoreProxyPassword(next: string | undefined, previous: string | undefined): string | undefined {
 	if (!next) return next;
 	const p = parse(next);
-	if (!p || decodeURIComponent(p.password) !== PROXY_PASSWORD_MASK) return next;
+	if (!p || p.password !== PROXY_PASSWORD_MASK) return next;
 	const before = previous ? parse(previous) : null;
 	if (!before?.password || before.scheme !== p.scheme || before.host !== p.host || before.username !== p.username) {
 		throw badRequest("enter the proxy password again (the proxy address or user changed)");
@@ -90,10 +92,10 @@ export function sameProxy(a: string | undefined, b: string | undefined): boolean
 export function proxyEnv(url: string | undefined, env: Record<string, string>): Record<string, string> {
 	if (!url) return env;
 	const out: Record<string, string> = {};
-	let noProxy = "";
+
 	for (const [k, v] of Object.entries(env)) {
 		const upper = k.toUpperCase();
-		if (upper === "NO_PROXY") { noProxy = noProxy ? `${noProxy},${v}` : v; continue; }
+		if (upper === "NO_PROXY") continue;
 		if (PROXY_VARS.includes(upper)) continue;
 		out[k] = v;
 	}
@@ -101,7 +103,7 @@ export function proxyEnv(url: string | undefined, env: Record<string, string>): 
 		out[name] = url;
 		out[name.toLowerCase()] = url;
 	}
-	const hosts = [...new Set([...noProxy.split(",").map((h) => h.trim()).filter(Boolean), ...LOOPBACK_NO_PROXY])].join(",");
+	const hosts = LOOPBACK_NO_PROXY.join(",");
 	out.NO_PROXY = hosts;
 	out.no_proxy = hosts;
 	return out;
@@ -109,14 +111,14 @@ export function proxyEnv(url: string | undefined, env: Record<string, string>): 
 
 /** `fetch` that sends every request through `url` (http/https proxies only: Bun's fetch has no SOCKS). */
 export function proxiedFetch(url: string, base: typeof fetch = fetch): typeof fetch {
-	const f = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => base(input, { ...init, proxy: url } as RequestInit);
-	return Object.assign(f, { preconnect: base.preconnect }) as typeof fetch;
+	const f = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => base(input, { ...init, proxy: { url, respectNoProxy: false } } as RequestInit);
+	return Object.assign(f, { preconnect: () => {} }) as typeof fetch;
 }
 
 /** Services that answer with the caller's public IP as plain text (the second when the first does not answer). */
 export const IP_ECHO_URLS = ["https://api.ipify.org", "https://icanhazip.com"];
 const CHECK_TIMEOUT_MS = 10_000;
-const IP_TEXT = /^[0-9a-f.:]{3,45}$/i;
+
 
 export type ProxyCheck = { ok: true; ip: string; durationMs: number } | { ok: false; error: string; durationMs: number };
 
@@ -148,7 +150,7 @@ export async function checkProxy(url: string | undefined, deps: { fetch?: typeof
 				text = (await res.text()).slice(0, 100);
 			}
 			const ip = text.trim();
-			if (!IP_TEXT.test(ip)) throw new Error("the IP service gave an unexpected answer");
+			if (!isIP(ip)) throw new Error("the IP service gave an unexpected answer");
 			return { ok: true, ip, durationMs: Date.now() - started };
 		} catch (e) {
 			last = e;
@@ -162,7 +164,7 @@ async function curlThrough(proxy: string, target: string, timeoutMs: number): Pr
 	const curl = Bun.which("curl");
 	if (!curl) throw new Error("checking a SOCKS proxy needs curl on the server");
 	const config = `proxy = "${proxy.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"\nurl = "${target}"\n`;
-	const proc = Bun.spawn([curl, "-sS", "--max-time", String(Math.ceil(timeoutMs / 1000)), "-K", "-"], { stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+	const proc = Bun.spawn([curl, "-q", "--noproxy", "", "-sS", "--max-time", String(Math.ceil(timeoutMs / 1000)), "-K", "-"], { stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
 	proc.stdin.write(config);
 	await proc.stdin.end();
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);

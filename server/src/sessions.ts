@@ -92,16 +92,11 @@ const MAX_ACCOUNT_SWITCHES = 10;
  * Marks a prompt asked again on another account after automatic switching: `{from, to, reason}` (account names). The
  * apps draw it as a line ("계정 전환"), not as a message the person wrote.
  */
-const SWITCH_OPEN = "<pipaya-switch>";
-const SWITCH_CLOSE = "</pipaya-switch>";
 const SWITCH_HINT_HEAD = "[pipaya] This chat continues on another account of the same agent CLI: the previous account could not go on (its usage limit was reached or it was signed out), so none of the earlier conversation is in your own memory. Answer the user's message below.";
 /** Room for what the previous account did on the message before it stopped. */
 const SWITCH_PARTIAL_MAX = 6000;
 
-const isSwitchPrompt = (m: AgentMessage | StoredMessage["message"]): boolean => {
-	const c = (m as { role?: string; content?: unknown }).content;
-	return (m as { role?: string }).role === "user" && Array.isArray(c) && c.some((b) => b?.type === "text" && typeof b.text === "string" && b.text.startsWith(SWITCH_OPEN));
-};
+const isSwitchPrompt = (m: AgentMessage | StoredMessage["message"]): boolean => !!(m as { pipayaAccountSwitch?: unknown }).pipayaAccountSwitch;
 
 /** The user message that started the last turn of a run (the prompt a failed turn answered). */
 function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { role: "user" }> | undefined {
@@ -2992,7 +2987,7 @@ export class SessionManager {
 		const deps = this.acp;
 		const failover = deps?.failover;
 		const record = this.store.get(id);
-		if (!deps || !failover || !record || !live.acp || record.closed || !isAcpProvider(record.provider)) return undefined;
+		if (!deps || !failover || !record || !live.acp || record.model !== live.acp.state.model.id || record.closed || !isAcpProvider(record.provider)) return undefined;
 		const current = acpProfileOf(record.model);
 		if (deps.legacy?.pending(id, current)) return undefined;
 		if (!failover.switches(live.acp.kind, failure)) return undefined;
@@ -3000,7 +2995,8 @@ export class SessionManager {
 		const next = failover.next(deps.profiles.failoverCandidates(), current, tried);
 		if (!next) return undefined;
 		const offered = deps.profiles.catalogs.get(next.id)?.models.map((m) => m.value);
-		const model = modelOnAccount(record.model, next.id, offered);
+		let model = modelOnAccount(record.model, next.id, offered);
+		if (this.registry.isModelHidden?.(record.provider, model) || !this.registry.models.getModel(record.provider, model)) model = next.id;
 		if (!this.registry.models.getModel(record.provider, model)) return undefined;
 		return { provider: record.provider, model, profile: next.id };
 	}
@@ -3041,21 +3037,22 @@ export class SessionManager {
 			if (!updated) break;
 			this.bus.publish(id, "session_updated", this.view(updated));
 			this.acpWarmFailedAt.delete(id);
+			const modes = live.acp?.executionModes;
 			// the spent account's CLI ends; the next one starts now
 			live.unsubscribe();
 			try {
 				this.attachAcpAgent(updated, model, live);
+				if (live.acp && modes && (modes.current || modes.permission)) live.acp.restoreOnNextPrompt = modes;
 			} catch (e) {
 				return { attempted, error: e instanceof Error ? e.message : String(e) };
 			}
 			for (const q of queued) live.agent.followUp(q);
-			const marker = `${SWITCH_OPEN}${JSON.stringify({ from: fromName, to: toName, reason: failure.kind })}${SWITCH_CLOSE}`;
 			const carried = this.accountSwitchNote(id);
 			// the message as the person sent it (an earlier switch's marker and note left out)
 			const body = (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
-				.filter((b) => !(b.type === "text" && (b.text.startsWith(SWITCH_OPEN) || b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`))));
-			const content = [{ type: "text" as const, text: marker }, ...(carried ? [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }] : []), ...body];
-			const retry: AgentMessage = { role: "user", content, timestamp: Date.now() };
+				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
+			const content = [...(carried ? [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }] : []), ...body];
+			const retry = { role: "user" as const, content, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } };
 			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
 			try {
 				await live.agent.prompt(retry);
@@ -3902,6 +3899,13 @@ export class SessionManager {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
 		const p = provider ?? defaults?.provider;
+		// A CLI chosen without an explicit account starts on the highest-priority eligible account. An explicit
+		// profile (including the server's default model when no provider was selected) remains a deliberate pin.
+		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as "agy" | "claude" | "codex"]?.enabled) {
+			const first = this.acp.profiles.failoverCandidates().find(c => `acp-${c.agent}` === provider && c.enabled && c.autoSwitch && !c.pending && !c.broken && !c.signedOut && !this.acp?.failover?.spentUntil(c.id) && !this.registry.isModelHidden?.(provider!, c.id));
+			if (!first) throw badRequest("no account is currently available for automatic switching");
+			return { provider, model: first.id };
+		}
 		const m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
 		if (p && m) {
 			if (!this.registry.models.getModel(p, m)) throw badRequest(`unknown model ${p}/${m}${this.availableModelsHint()}`);

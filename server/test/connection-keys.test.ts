@@ -190,15 +190,15 @@ describe("withKeyFailover", () => {
 	});
 
 	test("proxies: the key's own wins over the connection's; no proxy leaves fetch alone", async () => {
-		const seen: string[] = [];
-		const base = (async (_u: unknown, init?: RequestInit & { proxy?: string }) => { seen.push(init?.proxy ?? "none"); return new Response("x"); }) as unknown as typeof fetch;
+		const seen: unknown[] = [];
+		const base = (async (_u: unknown, init?: { proxy?: unknown }) => { seen.push(init?.proxy ?? "none"); return new Response("x"); }) as unknown as typeof fetch;
 		const { api, calls } = fakeApi(async (_k, o) => { await o?.fetch?.("http://x"); return ok(); });
 		const { src } = source(slots("a", "b"), new Cooldowns(), { a: "http://own:1" }, "http://conn:2");
 		const w = withKeyFailover(api, src);
 		await w.streamSimple(model, { messages: [] } as any, { fetch: base }).result();
 		src.cooldowns.mark("c", "a", 60_000);
 		await w.streamSimple(model, { messages: [] } as any, { fetch: base }).result();
-		expect(seen).toEqual(["http://own:1", "http://conn:2"]);
+		expect(seen).toEqual(["http://own:1", "http://conn:2"].map(url => ({ url, respectNoProxy: false })));
 		const { api: api2, calls: calls2 } = fakeApi(() => ok());
 		await withKeyFailover(api2, source(slots("a")).src).streamSimple(model, { messages: [] } as any, {}).result();
 		expect(calls2[0]!.fetch).toBeUndefined();
