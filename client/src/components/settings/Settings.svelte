@@ -139,7 +139,7 @@
 	/** A CLI tab asked for before the server named its CLIs waits for them; "acp" alone opens the first one. */
 	const modelSubShown = $derived(shownModelsSub(modelsSub, cliKnown ? cliTabs.map((a) => a.id) : null));
 	/**
-	 * The top row groups the agent CLIs under one "CLI" tab (일반 · PI SDK · API · CLI); a second row inside it picks the
+	 * The top row groups the agent CLIs under one "CLI" tab (일반 · PI SDK · CLI · API); a second row inside it picks the
 	 * CLI. Sub ids stay `acp:<agent>` (deep links, search, the connection dialog's link to one CLI's accounts).
 	 */
 	const modelTop = $derived<"defaults" | "pisdk" | "api" | "acp">(modelSubShown.startsWith("acp") ? "acp" : (modelSubShown as "defaults" | "pisdk" | "api"));
@@ -362,7 +362,7 @@
 						label={t("모델 세부 구역")}
 						value={modelTop}
 						onchange={pickModelTop}
-						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "pisdk" as const, label: "PI SDK" }, { id: "api" as const, label: "API" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }])]}
+						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "pisdk" as const, label: "PI SDK" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }]), { id: "api" as const, label: "API" }]}
 					>
 						{#snippet option({ id, label })}
 							{@const broken = id === "acp" ? cliFaultTotal : id === "defaults" && server ? app.problemsOf(server.id).length : 0}
