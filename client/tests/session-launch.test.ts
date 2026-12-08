@@ -128,6 +128,20 @@ describe("launch defaults", () => {
 		expect(resolve({default:cliEndpoint})?.model).toBe("agy-1/fast");
 		expect(resolve({default:"recent", recent:cliEndpoint})?.model).toBe("agy-1/fast");
 	});
+	test("an endpoint default's own strength starts its model, never another endpoint's", () => {
+		const ms = [...models, model("studio", "deep", { reasoning: true, thinkingLevels: ["low", "high"], defaultThinkingLevel: "low" })];
+		const cs = launchChoices(ms, providers, profiles);
+		const resolve = (defaults: Parameters<typeof resolveLaunch>[5], explicit?: typeof apiEndpoint) => resolveLaunch(DEFAULT_LAUNCH_PREFS, cs, ms, serverDefault, explicit, defaults);
+		expect(resolve([{ ...apiEndpoint, model: "deep", thinkingLevel: "high" }], apiEndpoint)).toMatchObject({ model: "deep", thinkingLevel: "high" });
+		// no strength saved: the model's own default, as before
+		expect(resolve([{ ...apiEndpoint, model: "deep" }], apiEndpoint)).toMatchObject({ model: "deep", thinkingLevel: "low" });
+		// the server default wins when nothing is chosen: its strength, not the endpoint's
+		expect(resolve([{ ...apiEndpoint, model: api.model, thinkingLevel: "high" }])).toEqual(serverDefault);
+		// explicitly opening the endpoint whose default equals the server default uses the endpoint's strength
+		expect(resolve([{ ...apiEndpoint, model: api.model, thinkingLevel: "high" }], apiEndpoint)).toMatchObject({ model: api.model, thinkingLevel: "high" });
+		// a saved model that is gone falls back without carrying its strength over
+		expect(resolve([{ ...apiEndpoint, model: "gone", thinkingLevel: "high" }], apiEndpoint)).toEqual(serverDefault);
+	});
 	test("invalid or removed endpoint models never dispatch to a sibling CLI account", () => {
 		const other = {provider:cli.provider, profile:"agy-2"};
 		const ms = [...models, model(cli.provider, other.profile), model(cli.provider,"agy-2/fast"), model(cli.provider,"agy-1/gone",{available:false})];

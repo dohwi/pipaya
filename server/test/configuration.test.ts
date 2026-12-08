@@ -122,6 +122,26 @@ describe("settings", () => {
 		expect((await api("PUT", "/configuration/providers/invalid", { ...body(), key })).status).toBe(400);
 	});
 
+	test("an endpoint default keeps a reasoning strength the model offers", async () => {
+		const provider = "endpoint-thinking";
+		const set = (payload: unknown) => api("PUT", "/configuration/endpoint-default", payload);
+		const models = [{ id: "think", contextWindow: 8192, maxTokens: 1024, reasoning: true, vision: false, thinkingLevels: ["low", "high"] }, body().models[0]];
+		try {
+			expect((await api("PUT", `/configuration/providers/${provider}`, { ...body(), models })).status).toBe(200);
+			for (const bad of [{ model: "think", thinkingLevel: "medium" }, { model: "think", thinkingLevel: "ultra" }, { model: "think", thinkingLevel: null }, { model: "test-model", thinkingLevel: "low" }, { model: "test-model", thinkingLevel: "off" }]) {
+				expect((await set({ provider, ...bad })).status).toBe(400);
+			}
+			expect((await set({ provider, model: "think", thinkingLevel: "high" })).body).toEqual({ endpointDefaults: [{ provider, model: "think", thinkingLevel: "high" }] });
+			expect((await api("GET", "/configuration")).body.endpointDefaults).toEqual([{ provider, model: "think", thinkingLevel: "high" }]);
+			// Picking again without a strength clears it.
+			expect((await set({ provider, model: "think" })).body).toEqual({ endpointDefaults: [{ provider, model: "think" }] });
+			expect((await set({ provider, model: null, thinkingLevel: "high" })).body).toEqual({ endpointDefaults: [] });
+		} finally {
+			await set({ provider, model: null });
+			await api("DELETE", `/configuration/providers/${provider}`);
+		}
+	});
+
 	test("endpoint defaults validate model eligibility and only replace one endpoint", async () => {
 		const a = { provider: "endpoint-a", model: "test-model" };
 		const b = { provider: "endpoint-b", model: "other-model" };
