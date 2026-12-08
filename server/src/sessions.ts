@@ -3393,7 +3393,7 @@ export class SessionManager {
 	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId: number }>();
 
 	private onAgentEvent(sessionId: string, live: Live, event: AgentEvent): void {
-		this.forwardToExtensions(sessionId, event);
+		this.forwardToExtensions(sessionId, event, live.stopCause);
 		const pub = (type: string, data: unknown, opts: { ephemeral?: boolean; persistData?: unknown } = {}) =>
 			this.bus.publish(sessionId, type, data, opts);
 
@@ -3583,12 +3583,12 @@ export class SessionManager {
 		return tools;
 	}
 
-	private forwardToExtensions(sessionId: string, event: AgentEvent): void {
+	private forwardToExtensions(sessionId: string, event: AgentEvent, stopCause?: RunStopCause): void {
 		const ext = this.ext;
 		if (!ext) return;
 		switch (event.type) {
 			case "agent_start": ext.notify("agent_start", { sessionId }, sessionId); return;
-			case "agent_end": ext.notify("agent_end", { sessionId, messageCount: event.messages.length }, sessionId); return;
+			case "agent_end": ext.notify("agent_end", { sessionId, messageCount: event.messages.length, ...(stopCause ? { stopCause } : {}) }, sessionId); return;
 			case "turn_start": ext.notify("turn_start", { sessionId }, sessionId); return;
 			case "turn_end": ext.notify("turn_end", { sessionId, message: event.message }, sessionId); return;
 			default: return;

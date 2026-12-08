@@ -161,7 +161,8 @@ export default (pi) => {
 | `tool_result` | `{..., content, details, isError}` | `{content?, details?, isError?}`; each extension sees the previous one's result |
 | `session_before_compact` | `{sessionId, reason, messages, previousSummary, instructions?}` | `{cancel: true}` or `{summary}` (your own summary replaces the model call) |
 | `extension_unload` | `{name}` | none. Runs (2 s limit) before reload or shutdown drops the extension: close timers and files here |
-| observation only | `agent_start`, `agent_end`, `turn_start`, `turn_end`, `message_end`, `session_start`, `session_fork`, `session_compact`, `session_shutdown`, `extensions_loaded` | none |
+| `agent_end` | `{sessionId, messageCount, stopCause?}`; `stopCause` is the server-requested stop (e.g. `user`, `limit`, `close` or `shutdown`), absent on a normal end or upstream error. This is a live loop event; subscribe to `run_finished` for terminal outcomes including a forced stop or restart with no live loop. | none |
+| observation only | `agent_start`, `turn_start`, `turn_end`, `message_end`, `session_start`, `session_fork`, `session_compact`, `session_shutdown`, `extensions_loaded` | none |
 
 `alwaysActive: true` gives a tool to every session, also ones created before the extension was installed (otherwise only new sessions get it, through the default tool set). `switchable: true` lets the user turn it off in the settings. `executionMode: "sequential"` runs a turn's tool batch one call at a time whenever this tool is called; `"parallel"` (or omitted) allows concurrent execution in the same turn.
 
