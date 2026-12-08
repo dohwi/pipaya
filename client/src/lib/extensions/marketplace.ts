@@ -167,6 +167,15 @@ export function repoLoc(entry: MarketEntry): RepoLoc | undefined {
   return { repo: m[1]!, ref: m[2] ?? "HEAD", ...(m[3] ? { dir: m[3] } : {}) };
 }
 
+/** The page to open for an entry's code: its GitHub folder at the catalog's tag, else its own https homepage. */
+export function entryPageUrl(entry: MarketEntry): string | undefined {
+  if (entry.source.type === "git") {
+    const { repo, ref, dir } = entry.source;
+    return `https://github.com/${repo}/tree/${encodeURIComponent(ref).replace(/%2F/g, "/")}${dir ? `/${dir}` : ""}`;
+  }
+  return entry.homepage && safeUrl(entry.homepage)?.protocol === "https:" ? entry.homepage : undefined;
+}
+
 /** The description in the user's language: exact tag, then base language, then the default `description`. */
 export function localizedDescription(entry: MarketEntry, lang: string): string {
   const d = entry.descriptions;

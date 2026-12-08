@@ -2138,6 +2138,7 @@ export const en: Record<string, string> = {
 	"받는 중…": "Downloading…",
 	"설치하는 중…": "Installing…",
 	"GitHub 스타": "GitHub stars",
+	"홈페이지": "Homepage",
 	"일부 확장은 서버의 모든 권한으로 실행됩니다. 코드를 읽어 본 뒤 설치하세요.": "Some extensions run with the server's full privileges. Read the code before installing.",
 	"동작 안 함": "Not working",
 	"마켓플레이스에서 ‘{id}’ 확장을 찾을 수 없습니다.": "Extension “{id}” was not found in the marketplace.",
