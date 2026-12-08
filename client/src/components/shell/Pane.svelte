@@ -12,7 +12,6 @@
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
 	import AgentBadge from "./AgentBadge.svelte";
 	import EmptyHero from "../chat/EmptyHero.svelte";
-	import Welcome from "./Welcome.svelte";
 	import MessageList from "../chat/MessageList.svelte";
 	import FindBar from "../chat/FindBar.svelte";
 	import BtwPopover from "../chat/BtwPopover.svelte";
@@ -75,6 +74,8 @@
 	/** A terminal pane: the server's shell instead of a conversation */
 	const term = $derived(app.terminal(id));
 	const isTerm = $derived(isTerminalId(id));
+	// An unloaded transcript is not an empty chat: leave its skeleton, held messages or error in place.
+	const centered = $derived(!isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat?.ready && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
 	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session) ?? extensions.labelOf(id)) : undefined);
@@ -120,7 +121,7 @@
 
 <!-- Only listens (capture) to move focus to this pane when something inside it is pressed or focused; it is not itself a control. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:focused={grouped && focused} class:finished={grouped && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:focused={grouped && focused} class:finished={grouped && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
 	<!-- zoomed: the session strip above carries the title, path and shrink button, so this bar would only repeat it -->
 	{#if grouped && id && (!zoomed || viewport.narrow)}
 		<header
@@ -198,28 +199,24 @@
 	<ExtensionMount slot="pane.top" props={{ paneId: id }} />
 	<div class="body">
 		{#if id}<SessionToasts {id} />{/if}
-		{#if id && chat && chat.ready && !chat.loadError && chat.items.length === 0}
-			<!-- centred in the conversation area (everything above the input), for new and empty sessions alike -->
+		{#if centered}
 			<EmptyHero paneId={id} />
-		{/if}
-		{#if shown.chat}
+		{:else if shown.chat}
 			{#key shown.chat.id}
 				<div class="list" class:held={shown.held} inert={shown.held} aria-hidden={shown.held || undefined}>
 					<MessageList chat={shown.chat} held={shown.held} late={shown.late} />
 				</div>
 			{/key}
+		{/if}
+		{#if shown.chat}
 			<FindBar paneId={id} {focused} />
 			<BtwPopover paneId={id} {focused} />
-		{:else if !id}
-			<div class="empty">
-				<Welcome />
-			</div>
 		{/if}
 	</div>
 
 	<ExtensionSlot slot="footer" />
 	<ExtensionMount slot="pane.bottom" props={{ paneId: id }} />
-	<Composer />
+	<Composer {centered} />
 	<!-- covers the input and the stats line too, so a drop zone reaches the bottom edge of the pane -->
 	{#if id && !peek}<DropLayer target={id} />{/if}
 	{/if}
@@ -439,17 +436,9 @@
 		opacity: 0.5;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	.empty {
-		flex: 1;
-		display: flex;
-		min-height: 0;
-		overflow-x: hidden;
-		overflow-y: auto;
-		position: relative;
-	}
-	.empty > :global(.welcome) {
-		position: relative;
-	}
+	/* Equal free space above the greeting and below the composer; keep pane chrome and session toasts at the top. */
+	.pane.centered > .body { flex: 1 1 auto; justify-content: flex-end; }
+	.pane.centered::after { content: ""; flex: 1 1 0; }
 	/* touch: the 44px hit box fills the 8px gap edge to edge (height stays 44px) without covering a neighbour */
 	@media (pointer: coarse) {
 		.bar .x.tap::after {
