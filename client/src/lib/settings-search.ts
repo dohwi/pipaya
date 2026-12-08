@@ -187,6 +187,7 @@ export function toolLabel(name: string): string {
 		case "mcp": return t("MCP 서버 조회·추가·변경·삭제 (mcp)");
 		case "generate_image": return t("이미지 생성 (generate_image)");
 		case "workdir": return t("작업 폴더 확인·이동 (workdir)");
+		case "sidebar": return t("사이드바 정리: 폴더를 프로젝트로 묶기·풀기·이름·고정·순서 (sidebar)");
 		default: return name;
 	}
 }

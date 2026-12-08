@@ -19,7 +19,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 
 1. **Pick the lightest channel that fits.**
    - **Plain files**: `AGENTS.md`, `skills/<name>/SKILL.md`, `subagents/<name>.md`, and `templates/<name>.md` live on disk — read and edit them directly (no token or port needed).
-   - **Built-in tools**: use `mcp` for MCP servers, `schedule` for scheduled tasks, and `goal` for session goals.
+   - **Built-in tools**: use `mcp` for MCP servers, `schedule` for scheduled tasks, `goal` for session goals, and `sidebar` to arrange the sidebar (group folders into projects, ungroup, rename, pin, order).
    - **Server settings**: use the HTTP API (`references/server-settings.md`) when the user asks you to inspect or update settings directly; prefer the Settings UI whenever secrets (API keys, OAuth logins) are involved. In Settings → Models: **기본 모델 (Default models)** holds the new-chat default and the compaction, system, fallback and image models; **PI SDK** the subscription sign-ins; **API** the model connections; agent CLI accounts (Claude Code, Codex, Antigravity) have their own tabs.
 2. **Never print, log, or paste secrets.** Load `~/.pipaya/token` into a shell variable inside the same command (`TOKEN="$(< "${PIPAYA_DATA_DIR:-$HOME/.pipaya}/token")"`). Never `cat` or `echo` tokens or `.env` files. Do not pass real API keys in tool arguments (they are stored in the chat transcript) — ask the user to enter them in Settings.
 3. **Never edit `pipaya.db` directly.** Always go through the built-in tools or HTTP API so validation, hot-reload, and client sync events run.
