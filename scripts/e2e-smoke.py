@@ -770,26 +770,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
             trigger.click()
             picker = page.get_by_role("dialog").last
-            # Usage always shows where there are CLI accounts; exercise per-login matching (never by display email) without touching real CLIs.
-            # Mobile settings and picker must use the actual server handler as well as the fixture below.
+            # Limits live in the header strip only; the picker and settings no longer repeat them.
             pp = state["phone"]
             mobile_settings = pp.get_by_role("dialog", name="설정")
+            expect(picker.locator("summary.pk-group")).to_have_count(0)
+            expect(picker.locator(".pk-group").filter(has_text="demo")).to_be_visible()
+            expect(picker.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
+            mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
             # the limit strip already read the accounts (always on where there are CLI accounts): a later read that fails
-            # (an outdated server's 404) keeps the last numbers on the card instead of blanking them.
+            # (an outdated server's 404) keeps the last numbers instead of blanking them.
             gauge = page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"] button').first
             expect(gauge).to_have_attribute("aria-label", re.compile(r"10%"))
             assert gauge.locator("svg.glyph").count() == 1, "a gauge shows the CLI's mark"
             def old_server(route):
                 route.fulfill(json={"message":"route not found"}, status=404)
-            pp.route("**/acp/usage", old_server)
-            mobile_settings.get_by_role("button", name="뒤로").tap()
-            mobile_settings.get_by_role("tab", name="모델", exact=True).tap()
-            mobile_settings.get_by_role("tab", name="CLI", exact=True).tap()
-            mobile_settings.get_by_role("tablist", name="CLI 선택").get_by_role("tab", name="Claude Code", exact=True).tap()
-            # no switch any more: limits show on their own
-            expect(mobile_settings.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
-            expect(mobile_settings.locator(".card-limits summary")).to_contain_text("10%")
-            # asking again on purpose (the strip's sheet) says why it failed, over the numbers it keeps
             picker.get_by_role("button", name="닫기", exact=True).last.click()  # the desktop picker covers the header
             expect(picker).to_have_count(0)
             tile = page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"] button').first
@@ -805,71 +799,32 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
             expect(limits_sheet.locator("summary").first).to_contain_text("10%")
             page.unroute("**/acp/usage*", old_server)
-            limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
-            expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
-            limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
-            expect(limits_sheet).to_have_count(0)
-            pp.unroute("**/acp/usage", old_server)
-            expected_404 = "console.error(phone): Failed to load resource: the server responded with a status of 404 (Not Found)"
-            for expected in (expected_404, expected_404.replace("(phone)", "")):
-                while expected in errors: errors.remove(expected)  # synthetic outdated server responses only
-            real_limits = mobile_settings.locator(".card-limits summary")
-            expect(real_limits).to_contain_text("10%", timeout=20000)
-            real_limits.tap()
-            expect(mobile_settings.locator(".card-limits .expanded")).to_contain_text("75%")
-            right_edges = mobile_settings.locator(".card-limits").evaluate("el => [...el.querySelectorAll('summary .windows, .expanded > div > :last-child')].map(n => n.getBoundingClientRect().right)")
-            assert len(right_edges) == 3 and max(right_edges) - min(right_edges) <= 1
-            mobile_settings.screenshot(path=str(out / "phone-settings-limits.png"))
-            mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
-            pp.locator('button[title="모델 선택"]').last.tap()
-            mobile_picker = pp.get_by_role("dialog").last
-            expect(mobile_picker.locator("summary.pk-group").filter(has_text="demo")).to_contain_text("10%")
-            mobile_picker.get_by_role("button", name="닫기", exact=True).last.tap()
+            # the 5-hour window reads first and the weekly one under it, whatever order the CLI gave them
             quota_calls = []
             def quota_fixture(route):
                 quota_calls.append(1)
                 route.fulfill(json={"quotas": [{"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
-                    {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}, {"label":"Weekly","usedPercent":100,"windowMinutes":10080}]}]})
-            page.route("**/acp/usage", quota_fixture)
-            expect(picker.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
-            # open the picker after the fixture so the limits are read through it
+                    {"label":"Weekly","usedPercent":100,"windowMinutes":10080}, {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}]}]})
+            page.route("**/acp/usage*", quota_fixture)
+            limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
+            expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
+            demo_sheet = limits_sheet.locator("summary").first
+            expect(demo_sheet.locator(".windows")).to_have_text("5시간 73%·주간 0%")
+            assert quota_calls, "the sheet never read the limits"
+            demo_sheet.click()
+            sheet_rows = limits_sheet.locator("details[open] .expanded [role=meter] .label")
+            expect(sheet_rows).to_have_text(["5시간", "주간"])
+            limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(limits_sheet).to_have_count(0)
+            tile.click()
+            expect(limits_pop.locator(".row .label")).to_have_text(["5시간", "주간"])
+            limits_pop.screenshot(path=str(out / "limits-popover-order.png"))
+            page.keyboard.press("Escape")
+            page.unroute("**/acp/usage*", quota_fixture)
+            expected_404 = "console.error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+            while expected_404 in errors: errors.remove(expected_404)  # synthetic outdated server responses only
             trigger.click()
-            quota = picker.locator("summary.pk-group").filter(has_text="demo")
-            expect(quota).to_be_visible()
-            desktop_size = page.viewport_size
-            theme_before = page.locator("html").get_attribute("data-theme")
-            for w,h in [(1440,900), (820,1180), (390,844)]:
-                page.set_viewport_size({"width": w, "height": h})
-                page.wait_for_timeout(350)  # resizing can remount a split pane as the mobile layout
-                if not picker.is_visible():
-                    page.locator('button[title="모델 선택"]').last.click()
-                # Every window side by side in the header, on one line at every viewport.
-                expect(quota.locator(".windows")).to_have_text("5시간 73%·주간 0%")
-                expect(quota.locator(".window").last).to_have_attribute("title", "주간 · 0%")
-                name_box, number_box = quota.evaluate("""el => ['.name', '.windows'].map(s => el.querySelector(s).getBoundingClientRect().toJSON())""")
-                assert name_box["x"] + name_box["width"] <= number_box["x"] + 1, (w, name_box, number_box)
-                assert abs((name_box["y"]+name_box["height"]/2) - (number_box["y"]+number_box["height"]/2)) <= 1, (w, name_box, number_box)
-                for theme in ("light", "dark"):
-                    page.locator("html").evaluate("(el, t) => el.dataset.theme = t", theme)
-                    picker.screenshot(path=str(out / f"picker-limits-{w}-{theme}.png"))
-            quota.focus()
-            quota.press("Enter")
-            expect(picker.locator("details[open] .expanded")).to_contain_text("73%")
-            expect(picker.locator("details[open] .expanded")).to_contain_text("0%")
-            expect(picker.locator("details[open] .expanded")).to_contain_text("초기화")  # the 5-hour window says when it fills up again
-            expect(picker.locator("details[open] .expanded [role=meter]")).to_have_count(2)
-            picker.screenshot(path=str(out / "picker-limits-open.png"))
-            quota.press("Enter")
-            page.set_viewport_size(desktop_size)
-            page.wait_for_timeout(350)
-            if not picker.is_visible(): trigger.click()
-            page.locator("html").evaluate("(el,t) => t ? el.dataset.theme=t : delete el.dataset.theme", theme_before)
-            picker.get_by_role("button", name="닫기", exact=True).last.click()
-            expect(picker).to_have_count(0)
-            trigger.click()
-            expect(quota).to_be_visible()  # the last numbers at once on reopening
-            assert quota_calls, "the picker never read the limits"
-            page.unroute("**/acp/usage", quota_fixture)
+            picker = page.get_by_role("dialog").last
             big = picker.locator("button.pk-opt").filter(has_text="Big 1")
             endpoint = f"**/sessions/{cli}"
             def refused(route):
