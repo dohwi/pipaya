@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as photon from "@silvia-odwyer/photon-node";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { sniffImage } from "../src/image-file.ts";
-import { fitImagesInContext } from "../src/image-guard.ts";
+import { fitImagesInContext, imageKeys, OMITTED_IMAGE_NOTE, omitImages, omittableImageKeys } from "../src/image-guard.ts";
 
 const png = (w: number, h: number) => Buffer.from(new photon.PhotonImage(new Uint8Array(w * h * 4).fill(200), w, h).get_bytes());
 const msg = (role: string, data: Buffer): AgentMessage => ({ role, content: [{ type: "text", text: "x" }, { type: "image", data: data.toString("base64"), mimeType: "image/png" }], timestamp: 0 }) as unknown as AgentMessage;
@@ -52,5 +52,70 @@ describe("fitImagesInContext", () => {
 		expect(imageOf(resized[0]!).type).toBe("image");
 		const info = sniffImage(Buffer.from(imageOf(resized[0]!).data, "base64"))!;
 		expect(Math.max(info.width!, info.height!)).toBeLessThanOrEqual(2000);
+	});
+});
+
+describe("omitting old pictures from a request", () => {
+	const pic = (seed: string) => Buffer.from(seed.repeat(8)).toString("base64");
+	const user = (ts: number, ...images: string[]): AgentMessage => ({ role: "user", content: [{ type: "text", text: `u${ts}` }, ...images.map((data) => ({ type: "image", data, mimeType: "image/png" }))], timestamp: ts }) as unknown as AgentMessage;
+	const call = (ts: number, id: string): AgentMessage => ({ role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: {} }], stopReason: "toolUse", timestamp: ts }) as unknown as AgentMessage;
+	const result = (ts: number, id: string, data: string): AgentMessage => ({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "image", data, mimeType: "image/png" }], isError: false, timestamp: ts }) as unknown as AgentMessage;
+	const kinds = (m: AgentMessage) => (m as unknown as { content: { type: string }[] }).content.map((c) => c.type);
+
+	const history = () => [user(1, pic("a"), pic("b")), call(2, "c1"), result(3, "c1", pic("c")), user(4, pic("d"))];
+
+	test("lists old pictures oldest first and never the latest user's attachments", () => {
+		const keys = omittableImageKeys(history());
+		expect(keys).toHaveLength(3);
+		expect(keys[0]).toStartWith("user@1#:0:");
+		expect(keys[1]).toStartWith("user@1#:1:");
+		expect(keys[2]).toStartWith("toolResult@3#c1:0:");
+		expect(omittableImageKeys(history(), new Set(keys.slice(0, 2)))).toEqual(keys.slice(2));
+		expect(omittableImageKeys([user(9, pic("x"))])).toEqual([]);
+		expect(omittableImageKeys([])).toEqual([]);
+	});
+
+	test("replaces the chosen pictures with a note in a copy, keeping every message and tool pair in place", () => {
+		const input = history();
+		const keys = omittableImageKeys(input);
+		const out = omitImages(input, new Set([keys[0]!, keys[2]!]));
+		expect(out).toHaveLength(input.length);
+		expect(out.map((m) => m.role)).toEqual(input.map((m) => m.role));
+		expect(kinds(out[0]!)).toEqual(["text", "text", "image"]);
+		expect((out[0] as unknown as { content: { text?: string }[] }).content[1]!.text).toBe(OMITTED_IMAGE_NOTE);
+		expect(out[1]).toBe(input[1]); // the tool call is untouched
+		expect((out[2] as unknown as { toolCallId: string }).toolCallId).toBe("c1");
+		expect(kinds(out[2]!)).toEqual(["text"]);
+		expect(out[3]).toBe(input[3]); // the current attachment stays
+		expect(kinds(input[0]!)).toEqual(["text", "image", "image"]); // the input is not mutated
+	});
+
+	test("keys survive a fresh copy of the same history (compaction reload, goal note) and nothing matched returns the same array", () => {
+		const keys = new Set(omittableImageKeys(history()));
+		const copy = history().map((m) => ({ ...m }) as AgentMessage);
+		expect(kinds(omitImages(copy, keys)[2]!)).toEqual(["text"]);
+		const input = history();
+		expect(omitImages(input, new Set())).toBe(input);
+		expect(omitImages(input, new Set(["user@99#:0:1"]))).toBe(input);
+	});
+
+	test("two different same-size pictures sent in the same millisecond get different keys", () => {
+		const same = [user(5, pic("p")), user(5, pic("q"))]; // equal length, equal timestamp, different bytes
+		const keys = imageKeys(same);
+		expect(keys).toHaveLength(2);
+		expect(keys[0]).not.toBe(keys[1]);
+		// Leaving the first out never reaches the second, which is the latest user's attachment.
+		const out = omitImages(same, new Set(omittableImageKeys(same)));
+		expect(kinds(out[0]!)).toEqual(["text", "text"]);
+		expect(out[1]).toBe(same[1]);
+	});
+
+	test("the latest user message keeps its pictures even when the set names them (a resend of the same picture)", () => {
+		const resend = [user(7, pic("r")), call(8, "c2"), result(9, "c2", pic("s")), user(7, pic("r"))];
+		const all = new Set(imageKeys(resend)); // includes a key equal to the latest attachment's
+		const out = omitImages(resend, all);
+		expect(out[3]).toBe(resend[3]);
+		expect(kinds(out[0]!)).toEqual(["text", "text"]);
+		expect(kinds(out[2]!)).toEqual(["text"]);
 	});
 });

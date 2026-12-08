@@ -50,6 +50,86 @@ async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Pr
 	return out;
 }
 
+/** Note that replaces a picture left out of a request after the provider refused the request's pictures. */
+export const OMITTED_IMAGE_NOTE = "[image omitted: an earlier picture was left out of this request because the provider refused the request's size or picture count]";
+
+/**
+ * A stable name for the n-th picture of a message, the same whichever projection the message came from (a fresh object
+ * after compaction, a goal-note copy …): role, timestamp, tool call, the picture's position and a hash of its bytes,
+ * never object identity. Two different pictures sent in the same millisecond with the same size still differ.
+ */
+function imageKey(m: AgentMessage, ordinal: number, data: unknown): string {
+	const r = m as { role?: unknown; timestamp?: unknown; toolCallId?: unknown };
+	const bytes = typeof data === "string" ? `${data.length}:${Bun.hash(data).toString(36)}` : "0";
+	return `${String(r.role ?? "")}@${String(r.timestamp ?? "")}#${String(r.toolCallId ?? "")}:${ordinal}:${bytes}`;
+}
+
+/** Every inline picture's key, in order. */
+export function imageKeys(messages: readonly AgentMessage[]): string[] {
+	const keys: string[] = [];
+	for (const m of messages) {
+		const content = (m as { content?: unknown }).content;
+		if (!Array.isArray(content)) continue;
+		let ordinal = 0;
+		for (const c of content as Block[]) if (c?.type === "image") keys.push(imageKey(m, ordinal++, c.data));
+	}
+	return keys;
+}
+
+function lastUserIndex(messages: readonly AgentMessage[]): number {
+	for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "user") return i;
+	return -1;
+}
+
+/**
+ * Pictures that may be left out of a request, oldest first: every inline picture except the ones in the latest user
+ * message (what the user just attached is what they are asking about) and the ones already in `omitted`.
+ */
+export function omittableImageKeys(messages: readonly AgentMessage[], omitted: ReadonlySet<string> = new Set()): string[] {
+	const keep = lastUserIndex(messages);
+	const keys: string[] = [];
+	messages.forEach((m, i) => {
+		if (i === keep) return;
+		const content = (m as { content?: unknown }).content;
+		if (!Array.isArray(content)) return;
+		let ordinal = 0;
+		for (const c of content as Block[]) {
+			if (c?.type !== "image") continue;
+			const key = imageKey(m, ordinal++, c.data);
+			if (!omitted.has(key)) keys.push(key);
+		}
+	});
+	return keys;
+}
+
+/**
+ * Replaces the pictures named in `omitted` with a short text note, in a copy: messages and tool call/result pairs stay
+ * where they are, and the stored history is left untouched. The latest user message is never touched, whatever the set
+ * says. Returns the same array when nothing matched.
+ */
+export function omitImages(messages: AgentMessage[], omitted: ReadonlySet<string>): AgentMessage[] {
+	if (omitted.size === 0) return messages;
+	const keep = lastUserIndex(messages);
+	let changed = false;
+	const out = messages.map((m, i) => {
+		if (i === keep) return m;
+		const content = (m as { content?: unknown }).content;
+		if (!Array.isArray(content) || !content.some((c) => (c as Block)?.type === "image")) return m;
+		let ordinal = 0;
+		let touched = false;
+		const next = (content as Block[]).map((c) => {
+			if (c?.type !== "image") return c;
+			if (!omitted.has(imageKey(m, ordinal++, c.data))) return c;
+			touched = true;
+			return { type: "text", text: OMITTED_IMAGE_NOTE } as Block;
+		});
+		if (!touched) return m;
+		changed = true;
+		return { ...m, content: next } as AgentMessage;
+	});
+	return changed ? out : messages;
+}
+
 /**
  * Last line of defence before a request: every picture in the conversation (attachments, tool results, generated
  * images, and ones stored by older versions) is brought within the pixel and size limits. Providers reject the whole

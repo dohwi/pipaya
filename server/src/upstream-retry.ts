@@ -103,6 +103,48 @@ const ZERO_OUTPUT_ERROR = /zero output|(?:Gemini|upstream) (?:response|stream) (
  */
 const PROXY_WARMUP_ERROR = /\bunknown provider for model\b/i;
 
+/**
+ * The request body was too large for the provider or gateway (HTTP 413, Anthropic `request_too_large`, Gemini's payload
+ * limit, OpenCode Go's decoded-body limit). Status prefixes are matched only at the start, like pi-ai's own check, so a
+ * "413" quoted inside some other error body does not count.
+ */
+const PAYLOAD_TOO_LARGE_ERROR = /(?<![a-z0-9_])request_too_large(?![a-z0-9_])|^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))|request entity too large|payload too large|request payload size exceeds the limit|decoded body exceeds \d+ bytes/i;
+
+/** A provider refused the pictures themselves: too many in one request, or one too large in bytes or pixels. */
+const IMAGE_LIMIT_ERROR = new RegExp(
+	[
+		"too many (?:total )?images",
+		"(?:number of images|image count)\\b.{0,40}(?:exceed|limit|maximum|at most)",
+		"maximum of \\d+ (?:images|image inputs)",
+		"image dimensions exceed",
+		"\\bimage\\b.{0,40}(?:exceeds?|too large|larger than).{0,30}(?:\\d+\\s*(?:MB|KB|bytes|pixels|px)|max(?:imum)?|limit|allowed size)",
+	].join("|"),
+	"i",
+);
+
+const RATE_LIMIT = /rate.?limit|too many requests|throttl/i;
+
+/**
+ * True when a failed reply says the request was rejected for its size or its pictures (413 payload, or an explicit
+ * image count/size 400), the cases that leaving old inline pictures out of the request can fix. Token overflows
+ * ("prompt is too long") are not included: those go to compaction.
+ */
+export function isImageLimitError(message: { stopReason?: string; errorMessage?: string } | undefined): boolean {
+	if (message?.stopReason !== "error" || !message.errorMessage) return false;
+	const text = message.errorMessage;
+	if (RATE_LIMIT.test(text)) return false;
+	return PAYLOAD_TOO_LARGE_ERROR.test(text) || IMAGE_LIMIT_ERROR.test(text);
+}
+
+/**
+ * The request body as a whole was too large (413 and the like), not a picture count: shrinking the transcript by
+ * compaction can fix this one, a picture-count refusal it cannot.
+ */
+export function isPayloadTooLargeError(message: { stopReason?: string; errorMessage?: string } | undefined): boolean {
+	if (message?.stopReason !== "error" || !message.errorMessage) return false;
+	return !RATE_LIMIT.test(message.errorMessage) && PAYLOAD_TOO_LARGE_ERROR.test(message.errorMessage);
+}
+
 /** True when the failure is a transient empty/malformed upstream generation rather than a pure network drop or permanent error. */
 export const isZeroOutputError = (message: string | undefined): boolean =>
 	!!message && !PERMANENT_ERROR.test(message) && ZERO_OUTPUT_ERROR.test(message);
@@ -123,7 +165,7 @@ export type UpstreamErrorKind = "transient" | "permanent" | "unknown";
 export function classifyUpstreamError(message: AssistantMessage): UpstreamErrorKind {
 	if (message.stopReason !== "error") return "permanent";
 	const text = message.errorMessage ?? "";
-	if (isContextOverflow(message)) return "permanent";
+	if (isContextOverflow(message) || isImageLimitError(message)) return "permanent";
 	if (PROXY_WARMUP_ERROR.test(text)) return "transient";
 	if (PERMANENT_ERROR.test(text)) return "permanent";
 	if (isRetryableAssistantError(message) || TRANSPORT_ERROR.test(text) || ZERO_OUTPUT_ERROR.test(text)) return "transient";

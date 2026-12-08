@@ -122,6 +122,11 @@ export interface Live {
 	cacheStats: CacheStats;
 	/** Set while a compaction runs; aborting it cancels the summary call. */
 	compacting?: AbortController;
+	/**
+	 * Pictures (image-guard keys) left out of every request after the provider refused a request for its size or picture
+	 * count. Projection only: the stored history keeps them. Lives as long as this runtime, so later turns do not fail again.
+	 */
+	omittedImages?: Set<string>;
 	/** Set while a dropped stream waits for its retry; aborting it stops the wait and ends the run as aborted. */
 	retryWait?: AbortController;
 	/** Follow-ups that wait for the run to end, in the order they were typed: `/compact` and whatever was typed after it. */
