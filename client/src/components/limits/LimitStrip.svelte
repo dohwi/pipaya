@@ -5,12 +5,15 @@
 	import { scrollMemory } from "../../lib/scroll-memory";
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { limitTiles, rememberView, viewMemory } from "../../lib/limit-strip";
+	import LimitMeter from "./LimitMeter.svelte";
+	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
 
 	/**
-	 * The always-visible account limits: one tile per CLI (and per source an extension reports), its name and the tightest
-	 * window's remaining percent, coloured only when low. Scrolls sideways when the tiles do not fit, remembering where it
-	 * was per server; a tile opens every account in a sheet. `place`: the header's right end, or the phone sidebar's top.
+	 * The always-visible account limits: one meter per CLI (and per source an extension reports), the maker's mark over
+	 * mini bars per window. A mouse hovering a meter shows its accounts beside it; a click (touch, keyboard) pins that
+	 * popover, and its "전체 보기" opens every account in a sheet. Scrolls sideways when the meters do not fit,
+	 * remembering where it was per server. `place`: the header's right end, or the phone sidebar's top.
 	 */
 	let { place }: { place: "header" | "sidebar" } = $props();
 
@@ -19,28 +22,106 @@
 	let sheet = $state<{ focus: string | null } | null>(null);
 	/** Pinned per keyed block: a late save after a server switch still lands under the server it was made on. */
 	const saver = (s: string) => (strip: number) => rememberView(s, { strip });
-	const pct = (n: number) => `${Math.round(n)}%`;
+
+	const OPEN_MS = 80;
+	const CLOSE_MS = 140;
+	/** The popover's tile and where its meter is; `pinned` = opened by a click, so only a click elsewhere or Esc closes it. */
+	let pop = $state<{ id: string; rect: DOMRect; pinned: boolean } | null>(null);
+	const popTile = $derived(pop ? tiles.find((x) => x.id === pop!.id) : undefined);
+	let meters = $state<Record<string, HTMLButtonElement | null | undefined>>({});
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const clear = () => {
+		clearTimeout(timer);
+		timer = undefined;
+	};
+	const later = (fn: () => void, ms: number) => {
+		clear();
+		timer = setTimeout(fn, ms);
+	};
+	const close = () => {
+		clear();
+		pop = null;
+	};
+	const rectOf = (id: string) => meters[id]?.getBoundingClientRect();
+	function hover(id: string, e: PointerEvent) {
+		if (e.pointerType === "touch" || pop?.pinned) return;
+		later(() => {
+			const rect = rectOf(id);
+			if (rect) pop = { id, rect, pinned: false };
+		}, pop ? 0 : OPEN_MS);
+	}
+	function leave(e: PointerEvent) {
+		if (e.pointerType === "touch" || pop?.pinned) return;
+		later(close, CLOSE_MS);
+	}
+	function pick(id: string) {
+		clear();
+		if (pop?.id === id && pop.pinned) return close();
+		const rect = rectOf(id);
+		if (rect) pop = { id, rect, pinned: true };
+	}
+	function all() {
+		const focus = pop?.id ?? null;
+		close();
+		sheet = { focus };
+	}
+	$effect(() => {
+		if (!pop) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== "Escape") return;
+			const back = pop ? meters[pop.id] : null;
+			close();
+			back?.focus();
+		};
+		const onDown = (e: PointerEvent) => {
+			const target = e.target as Node | null;
+			if (target && (document.querySelector(".lpop")?.contains(target) || Object.values(meters).some((g) => g?.contains(target)))) return;
+			close();
+		};
+		// the meter moved (the strip scrolled, the window resized, the drawer slid): follow it, or close once it is out of view
+		const onMove = (e: Event) => {
+			if (e.type === "scroll" && (e.target as Element | null)?.closest?.(".lpop")) return;
+			if (!pop) return;
+			const rect = rectOf(pop.id);
+			if (!rect || rect.right < 0 || rect.left > window.innerWidth || rect.bottom < 0 || rect.top > window.innerHeight) return close();
+			if (Math.abs(rect.left - pop.rect.left) > 0.5 || Math.abs(rect.top - pop.rect.top) > 0.5) pop = { ...pop, rect };
+		};
+		window.addEventListener("keydown", onKey);
+		window.addEventListener("pointerdown", onDown, true);
+		window.addEventListener("scroll", onMove, true);
+		window.addEventListener("resize", onMove);
+		return () => {
+			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("pointerdown", onDown, true);
+			window.removeEventListener("scroll", onMove, true);
+			window.removeEventListener("resize", onMove);
+		};
+	});
+	// a tile that went away (hidden in settings, its extension turned off) takes its popover with it
+	$effect(() => {
+		if (pop && !popTile) close();
+	});
+	$effect(() => () => clear());
 </script>
 
 {#if tiles.length && server}
 	{#key server}
 		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each tiles as tile (tile.id)}
-				<button
-					type="button"
-					class="tile tap"
-					data-tone={tile.tone}
-					title={tile.remaining === null ? `${tile.label} · ${t("잔량 정보 없음")}` : `${tile.label} · ${tile.window} ${pct(tile.remaining)}`}
-					aria-haspopup="dialog"
-					aria-label={tile.remaining === null ? `${tile.label} ${t("잔량 정보 없음")}` : `${tile.label} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`}
-					onclick={() => (sheet = { focus: tile.id })}
-				>
-					<span class="name">{tile.label}</span>
-					<span class="pct">{tile.remaining === null ? "–" : pct(tile.remaining)}</span>
-				</button>
+				<LimitMeter
+					{tile}
+					open={pop?.id === tile.id}
+					bind:el={meters[tile.id]}
+					onpick={() => pick(tile.id)}
+					onhover={(e) => hover(tile.id, e)}
+					onleave={leave}
+				/>
 			{/each}
 		</div>
 	{/key}
+{/if}
+{#if pop && popTile}
+	<LimitPopover tile={popTile} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
 {/if}
 {#if sheet && server}
 	<!-- a server switch closes it: what it remembers belongs to the server it opened on -->
@@ -64,51 +145,17 @@
 	/* header: shares the row with the title, never wider than it can spare */
 	.header {
 		flex: 0 1 auto;
-		max-width: min(50%, 560px); /* room for about six tiles; the title (flex 1, min-width in Header) keeps the rest */
+		max-width: min(50%, 560px); /* room for about ten meters; the title (flex 1, min-width in Header) keeps the rest */
 	}
 	/* phone sidebar: its own row under the logo, on the 12px gutter the wordmark starts on */
 	.sidebar {
 		flex: none;
-		padding: 8px 12px;
-		scroll-padding-inline: 12px; /* snap the first tile to the gutter, not to the pane edge */
+		padding: 4px 12px;
+		scroll-padding-inline: 12px; /* snap the first meter to the gutter, not to the pane edge */
 		border-bottom: 1px solid var(--border);
 	}
-	.tile {
-		flex: none;
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		height: 28px;
-		padding: 0 8px;
-		border-radius: var(--radius-sm);
-		font-size: var(--fs-xs);
-		line-height: 16px;
-		color: var(--text-dim);
-		white-space: nowrap;
-		scroll-snap-align: start;
-	}
-	.name {
-		color: var(--text-faint);
-	}
-	.pct {
-		font-variant-numeric: tabular-nums;
-		color: var(--text);
-	}
-	.tile[data-tone="warn"] .pct {
-		color: var(--warn);
-	}
-	.tile[data-tone="danger"] .pct {
-		color: var(--danger);
-	}
-	.tile[data-tone="none"] .pct {
-		color: var(--text-faint);
-	}
-	@media (hover: hover) {
-		.tile:hover {
-			background: var(--bg-hover);
-		}
-		.tile:hover .name {
-			color: var(--text-dim);
-		}
+	/* the first meter's mark on the gutter: its 8px padding bleeds out */
+	.sidebar > :global(:first-child) {
+		margin-left: -8px; /* the meter's own 8px inset, so the mark starts on the 12px gutter */
 	}
 </style>

@@ -1,0 +1,169 @@
+<script lang="ts">
+	import { t } from "../../lib/i18n";
+	import { meterColumns, tileMark } from "../../lib/limit-meter";
+	import type { LimitTile } from "../../lib/limit-strip";
+
+	/**
+	 * One tile of the limit strip: the maker's mark over a column of mini bars per model pool (5-hour on top, weekly
+	 * under it), bars in the maker's colour and warn / danger when low. Pointer and click handling belong to the strip
+	 * (one popover for every tile); this only draws and reports.
+	 */
+	let {
+		tile,
+		open = false,
+		onpick,
+		onhover,
+		onleave,
+		el = $bindable(),
+	}: {
+		tile: LimitTile;
+		open?: boolean;
+		onpick: (e: MouseEvent) => void;
+		onhover: (e: PointerEvent) => void;
+		onleave: (e: PointerEvent) => void;
+		el?: HTMLButtonElement | null | undefined;
+	} = $props();
+
+	const mark = $derived(tileMark(tile));
+	const columns = $derived(meterColumns(tile, mark));
+	const pct = (n: number) => `${Math.round(n)}%`;
+	const aria = $derived(
+		tile.remaining === null
+			? `${tile.label} ${t("잔량 정보 없음")}`
+			: `${tile.label} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`,
+	);
+</script>
+
+<button
+	bind:this={el}
+	type="button"
+	class="meter tap"
+
+	class:none={tile.remaining === null}
+	data-tone={tile.tone}
+	data-tile={tile.id}
+	aria-label={aria}
+	aria-haspopup="dialog"
+	aria-expanded={open}
+	onclick={onpick}
+	onpointerenter={onhover}
+	onpointerleave={onleave}
+>
+	{#if mark}
+		<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" fill={mark.color} fill-rule={mark.mark.evenodd ? "evenodd" : "nonzero"}>
+			{#each mark.mark.d as d}<path {d} />{/each}
+		</svg>
+	{:else}
+		<span class="glyph letter" aria-hidden="true">{tile.label.replace(/^CLIProxy · /, "").slice(0, 1)}</span>
+	{/if}
+	<span class="bars" class:multi={columns.length > 1} aria-hidden="true">
+		{#each columns as col}
+			<span class="col">
+				{#each col.bars as b}
+					<span class="track" class:unknown={b.remaining === null}>
+						{#if b.remaining !== null && b.remaining > 0}<span class="fill" data-tone={b.tone} style:width="{b.remaining}%" style:--bar={col.color}></span>{/if}
+					</span>
+				{/each}
+			</span>
+		{/each}
+	</span>
+	{#if tile.accounts[0]?.source !== "acp"}<span class="via" aria-hidden="true"></span>{/if}
+</button>
+
+<style>
+	.meter {
+		position: relative;
+		flex: none;
+		display: inline-flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+		height: 32px;
+		padding: 0 8px;
+		border-radius: var(--radius-sm);
+		scroll-snap-align: start;
+		transition: background var(--motion-fast) var(--ease);
+	}
+	.meter[aria-expanded="true"] {
+		background: var(--bg-hover);
+	}
+	@media (hover: hover) {
+		.meter:hover {
+			background: var(--bg-hover);
+		}
+	}
+	.glyph {
+		display: block;
+		flex: none;
+		width: 14px;
+		height: 14px;
+		overflow: visible;
+	}
+	.letter {
+		font-size: var(--fs-2xs);
+		line-height: 14px;
+		font-weight: 600;
+		text-align: center;
+		color: var(--text-dim);
+	}
+	.bars {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 8px;
+	}
+	.col {
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 2px; /* two 3px bars in the 8px slot: 3 + 2 + 3 */
+		width: 24px;
+		height: 8px;
+	}
+	.bars.multi .col {
+		width: 16px;
+	}
+	.track {
+		display: block;
+		height: 3px;
+		border-radius: 2px; /* a 3px bar: fully rounded ends */
+		background: var(--border-strong);
+		overflow: hidden;
+	}
+	.track.unknown {
+		opacity: 0.45;
+	}
+	.fill {
+		display: block;
+		height: 100%;
+		min-width: 2px;
+		border-radius: inherit;
+		background: var(--bar);
+		transition: width var(--motion-normal) var(--ease-std);
+	}
+	.fill[data-tone="warn"] {
+		background: var(--warn);
+	}
+	.fill[data-tone="danger"] {
+		background: var(--danger);
+	}
+	.meter.none .glyph {
+		opacity: 0.6;
+	}
+	/* an extension's tile: a small dot in the corner tells it from the app's own CLI of the same maker */
+	.via {
+		position: absolute;
+		top: 4px;
+		right: 4px;
+		width: 4px;
+		height: 4px;
+		border-radius: 50%;
+		background: var(--text-faint);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.fill {
+			transition: none;
+		}
+	}
+</style>

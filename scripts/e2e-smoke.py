@@ -776,7 +776,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             mobile_settings = pp.get_by_role("dialog", name="설정")
             # the limit strip already read the accounts (always on where there are CLI accounts): a later read that fails
             # (an outdated server's 404) keeps the last numbers on the card instead of blanking them.
-            expect(page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"]')).to_contain_text("10%")
+            gauge = page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"] button').first
+            expect(gauge).to_have_attribute("aria-label", re.compile(r"10%"))
+            assert gauge.locator("svg.glyph").count() == 1, "a gauge shows the CLI's mark"
             def old_server(route):
                 route.fulfill(json={"message":"route not found"}, status=404)
             pp.route("**/acp/usage", old_server)
@@ -793,6 +795,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             tile = page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"] button').first
             page.route("**/acp/usage*", old_server)
             tile.click()
+            # a click pins the gauge's popover (every account with its bars); "전체 보기" opens the sheet
+            limits_pop = page.locator(".lpop")
+            expect(limits_pop).to_contain_text("10%")
+            limits_pop.get_by_role("button", name="전체 보기").click()
+            expect(limits_pop).to_have_count(0)
             limits_sheet = page.get_by_role("dialog", name="계정 잔량")
             limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
             expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()

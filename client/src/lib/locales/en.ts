@@ -29,6 +29,8 @@ export const en: Record<string, string> = {
 	"잔량 다시 조회": "Retry account limits",
 	"잔량 정보 없음": "Allowance unavailable",
 	"{when} 초기화": "resets {when}",
+	"{name} 잔량": "{name} allowance",
+	"{when} 업데이트": "Updated {when}",
 	"모든 계정 새로고침": "Refresh all accounts",
 	"컨텍스트가 가득 차면 CLI가 스스로 압축합니다": "The CLI compacts on its own when the context fills up",
 	"{name} 자체 기준에 맡깁니다. 기준은 더 앞당길 수만 있습니다.": "Left to {name}'s own threshold. It can only be moved earlier.",

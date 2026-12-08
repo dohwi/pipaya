@@ -1,4 +1,4 @@
-import type { BRAND_MARKS } from "./brand-marks";
+import { BRAND_MARKS, TOOL_MARKS, type BrandMark } from "./brand-marks";
 
 /** Which model maker a provider/model pair belongs to, for the logo shown next to an agent. null = no known mark (the pipaya face is used). */
 export type Brand = keyof typeof BRAND_MARKS;
@@ -79,6 +79,30 @@ export function brandOf(provider: string | null | undefined, model: string | nul
 	for (const text of [model, provider]) {
 		if (!text) continue;
 		for (const [re, brand] of BY_MODEL) if (re.test(text)) return brand;
+	}
+	return null;
+}
+
+/** The mark and colours an account-limit meter shows: a model maker, or an agent tool that has a mark of its own. */
+export interface LimitMark {
+	mark: BrandMark;
+	/** The glyph's colour (black marks follow the dim text). */
+	color: string;
+	/** Its bars' colour: the maker's softer tone, so a full bar reads as the brand without shouting. */
+	bar: string;
+}
+const LIMIT_BAR: Partial<Record<Brand, string>> = { claude: "#d97757", openai: "#10a37f", gemini: "#6b8de9", mistral: "#d4a24c" };
+const TOOL_BY_NAME: [RegExp, keyof typeof TOOL_MARKS, string][] = [[/antigravity|^agy$/i, "antigravity", "#6b8de9"]];
+const ink = (c: string, fallback: string) => (c.startsWith("var(") ? fallback : c);
+
+/** The first of `names` (an agent id, a provider an extension named, a pool) with a known mark; null when none has one. */
+export function limitMarkOf(...names: (string | null | undefined)[]): LimitMark | null {
+	for (const name of names) {
+		if (!name) continue;
+		const tool = TOOL_BY_NAME.find(([re]) => re.test(name));
+		if (tool) return { mark: TOOL_MARKS[tool[1]], color: tool[2], bar: tool[2] };
+		const brand = brandOf(null, name);
+		if (brand) return { mark: BRAND_MARKS[brand], color: ink(BRAND_COLOR[brand], "var(--text-dim)"), bar: LIMIT_BAR[brand] ?? ink(BRAND_COLOR[brand], "var(--accent)") };
 	}
 	return null;
 }
