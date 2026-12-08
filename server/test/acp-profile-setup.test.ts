@@ -141,6 +141,21 @@ describe("skills and instructions in each profile's folder", () => {
 			writeFileSync(agentLayout("agy", agy2).mcpConfig!, JSON.stringify({ mcpServers: { pipaya: { command: "theirs" } } }));
 			provisionProfile({ agent: "agy", configDir: agy2, home: h, skills: [], mcp: { command: "/bin/pipaya", args: [] } });
 			expect(JSON.parse(readFileSync(agentLayout("agy", agy2).mcpConfig!, "utf8")).mcpServers.pipaya.command).toBe("theirs");
+			// Antigravity leaves an empty (or whitespace-only) mcp_config.json after login: the pipaya entry still goes in
+			for (const blank of ["", " \n"]) {
+				const agy3 = join(root, `agy3-${blank.length}`);
+				mkdirSync(join(agy3, ".gemini", "config"), { recursive: true });
+				writeFileSync(agentLayout("agy", agy3).mcpConfig!, blank);
+				const out = provisionProfile({ agent: "agy", configDir: agy3, home: h, skills: [], mcp: { command: "/bin/pipaya", args: [] } });
+				expect(out.kept).not.toContain(`${agentLayout("agy", agy3).mcpConfig!}#pipaya`);
+				expect(JSON.parse(readFileSync(agentLayout("agy", agy3).mcpConfig!, "utf8"))).toEqual({ mcpServers: { pipaya: { command: "/bin/pipaya", args: [] } } });
+			}
+			// a malformed file is the person's: left alone and reported as kept
+			const agy4 = join(root, "agy4");
+			mkdirSync(join(agy4, ".gemini", "config"), { recursive: true });
+			writeFileSync(agentLayout("agy", agy4).mcpConfig!, "{oops");
+			expect(provisionProfile({ agent: "agy", configDir: agy4, home: h, skills: [], mcp: { command: "/bin/pipaya", args: [] } }).kept).toContain(`${agentLayout("agy", agy4).mcpConfig!}#pipaya`);
+			expect(readFileSync(agentLayout("agy", agy4).mcpConfig!, "utf8")).toBe("{oops");
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
 

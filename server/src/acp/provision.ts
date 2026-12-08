@@ -95,7 +95,8 @@ export function provisionSessionProfile(input: Omit<ProvisionInput, "home" | "mc
 	const { bridge } = input;
 	const mcp = input.agent === "agy" && bridge ? { command: bridge.entry.command, args: bridge.entry.args.slice(0, -1) } : undefined;
 	try {
-		provisionProfile({ ...input, home: input.home ?? homedir(), mcp });
+		const out = provisionProfile({ ...input, home: input.home ?? homedir(), mcp });
+		for (const kept of out.kept) if (kept.endsWith("#pipaya")) input.log?.(`agent CLI setup of ${input.profileId}: could not add the pipaya MCP server to ${kept.slice(0, -"#pipaya".length)} (unreadable or owned by the person); peer and other pipaya tools are unavailable there`);
 	} catch (e) {
 		input.log?.(`agent CLI setup of ${input.profileId} failed: ${e instanceof Error ? e.message : String(e)}`);
 	}
@@ -169,7 +170,9 @@ function updateJsonObject(file: string, create: boolean, update: (config: Record
 	let config: Record<string, unknown> = {};
 	if (entryExists(file)) {
 		try {
-			const parsed: unknown = JSON.parse(readRegular(file));
+			const text = readRegular(file);
+			// Antigravity creates an empty mcp_config.json at login: treat a blank file as an empty config
+			const parsed: unknown = text.trim() === "" ? {} : JSON.parse(text);
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
 			config = parsed as Record<string, unknown>;
 		} catch { return false; }
