@@ -2768,7 +2768,7 @@ export const en: Record<string, string> = {
 	"계정 추가": "Add account",
 	"모델 세부 구역": "Model sections",
 	"에이전트 CLI 계정": "Agent CLI accounts",
-	"일반 · PI SDK · API · CLI 계정": "General · PI SDK · API · CLI accounts",
+	"일반 · PI SDK · CLI 계정 · API": "General · PI SDK · CLI accounts · API",
 	"PI SDK 로그인": "PI SDK sign-in",
 	"같은 계정이 이미 추가되어 있습니다: {name}. 사용량 한도를 함께 쓰니 이 항목은 지워도 됩니다.": "This account is already added as {name}. They share usage limits, so you can remove this one.",
 	"이 항목 삭제": "Remove this one",

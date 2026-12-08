@@ -253,7 +253,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     settings = page.get_by_role("dialog", name="설정")
                     settings.get_by_role("tab", name="모델", exact=True).click()
                     row = settings.get_by_role("tablist", name="모델 세부 구역")
-                    # Top row: 일반 · PI SDK · API · CLI. The agent CLIs share one "CLI" tab with its own row inside.
+                    # Top row: 일반 · PI SDK · CLI · API. The agent CLIs share one "CLI" tab with its own row inside.
                     defaults_tab = row.get_by_role("tab", name="일반", exact=True)
                     cli_tab = row.get_by_role("tab", name="CLI", exact=True)
                     api_tab = row.get_by_role("tab", name="API", exact=True)
@@ -294,6 +294,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     cli_tab.press("Home")
                     expect(defaults_tab).to_be_focused()
                     row.get_by_role("tab", name="PI SDK").press("ArrowRight")
+                    expect(cli_tab).to_be_focused()
+                    expect(cli_tab).to_have_attribute("aria-selected", "true")
+                    cli_tab.press("ArrowRight")
                     expect(api_tab).to_be_focused()
                     expect(api_tab).to_have_attribute("aria-selected", "true")
                     api_tab.press("Home")
