@@ -1656,8 +1656,8 @@ const globTool: ToolDef = {
 };
 
 const commandShell = pickCommandShell();
-const BASH_DESCRIPTION = `Run a shell command in the working directory. Output is capped at 50KB (tail kept). Default timeout ${DEFAULT_BASH_TIMEOUT_S}s. Set \`background: true\` to start a long-running command immediately and manage it with \`${BG_BASH_JOB_TOOL}\`, or \`backgroundOnTimeout: true\` to keep running in the background if timeout is reached.${shellNote(commandShell)}`;
-const BASH_DESCRIPTION_NO_BG = `Run a shell command in the working directory. Output is capped at 50KB (tail kept). Default timeout ${DEFAULT_BASH_TIMEOUT_S}s.${shellNote(commandShell)}`;
+const BASH_DESCRIPTION_NO_BG = `Run a shell command in the working directory. Foreground output over 50KB shows a head and tail preview and a path to the captured output when spill storage is available; otherwise only the tail is kept. Default timeout ${DEFAULT_BASH_TIMEOUT_S}s.${shellNote(commandShell)}`;
+const BASH_DESCRIPTION = `${BASH_DESCRIPTION_NO_BG} Set \`background: true\` to start a long-running command immediately and manage it with \`${BG_BASH_JOB_TOOL}\`, or \`backgroundOnTimeout: true\` to keep running in the background if timeout is reached.`;
 
 const bashTool: ToolDef = {
 	name: "bash",
