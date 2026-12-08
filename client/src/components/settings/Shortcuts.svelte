@@ -179,6 +179,9 @@
 		<SettingRow label={t("입력창 기본 편집 단축키 우선")} hint={nativeInputHint}>
 			<Switch checked={app.prefs.nativeInputKeys} label={t("입력창 기본 편집 단축키 우선")} onchange={(on) => app.prefs.setNativeInputKeys(on)} />
 		</SettingRow>
+		<SettingRow label={t("입력 중에도 음성 입력 단축키 사용")} hint={t("입력창이나 터미널에 커서가 있어도 음성 입력 단축키가 동작합니다. 음성 입력을 쓸 수 있을 때는 그 키가 글자로 입력되지 않습니다")}>
+			<Switch checked={app.prefs.voiceKeyInInputs} label={t("입력 중에도 음성 입력 단축키 사용")} onchange={(on) => app.prefs.setVoiceKeyInInputs(on)} />
+		</SettingRow>
 	</section>
 
 	<SearchField label={t("단축키 검색")} bind:value={filter} />
@@ -194,7 +197,7 @@
 				<div class="what">
 					<span class="name">{t(a.label)}</span>
 					{#if a.hint}<span class="sub">{t(a.hint)}</span>{/if}
-					{#if combo && !a.fixed && isBareCombo(combo)}<span class="sub">{t("입력창에서 글자를 쓰는 중에는 실행되지 않습니다")}</span>{:else if combo && !a.fixed && app.prefs.nativeInputKeys && isTerminalNativeTextEditCombo(combo, isMac)}<span class="sub">{t("입력창에 글자가 있거나 터미널에서 작업할 때는 기본 커서·삭제 단축키가 우선합니다")}</span>{:else if combo && !a.fixed && app.prefs.nativeInputKeys && isNativeTextEditCombo(combo, isMac)}<span class="sub">{t("입력창에 글자가 있을 때는 기본 커서·삭제 단축키가 우선합니다")}</span>{/if}
+					{#if a.id === "voiceInput" && combo && app.prefs.voiceKeyInInputs}<span class="sub">{t("입력창·터미널에서도 동작합니다")}</span>{:else if combo && !a.fixed && isBareCombo(combo)}<span class="sub">{t("입력창에서 글자를 쓰는 중에는 실행되지 않습니다")}</span>{:else if combo && !a.fixed && app.prefs.nativeInputKeys && isTerminalNativeTextEditCombo(combo, isMac)}<span class="sub">{t("입력창에 글자가 있거나 터미널에서 작업할 때는 기본 커서·삭제 단축키가 우선합니다")}</span>{:else if combo && !a.fixed && app.prefs.nativeInputKeys && isNativeTextEditCombo(combo, isMac)}<span class="sub">{t("입력창에 글자가 있을 때는 기본 커서·삭제 단축키가 우선합니다")}</span>{/if}
 					{#if note?.id === a.id}<span class="note" class:bad={note.bad}>{note.text}</span>{/if}
 				</div>
 				{#if a.fixed}

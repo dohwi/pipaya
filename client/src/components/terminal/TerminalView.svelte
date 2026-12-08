@@ -11,6 +11,7 @@
 	import { isTouch } from "../../lib/format";
 	import { shouldTakeFocus } from "../../lib/focus-guard";
 	import { navChain } from "../../lib/nav-focus";
+	import { voice } from "../../lib/voice.svelte";
 	import { applyMods, keySequence, touchLines, type Mods } from "../../lib/terminal-keys";
 	import { appTakesKey, clipboardKey, localEcho, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../../lib/terminal";
 	import { Api } from "../../lib/api";
@@ -105,6 +106,8 @@
 		xt.open(host);
 		// xterm cancels every key it handles; the app's own Mod+Shift/Alt shortcuts must pass through untouched.
 		xt.attachCustomKeyEventHandler((e) => {
+			// The voice shortcut, when the user lets it work in inputs, is the app's here too (its key reaches no shell).
+			if (voice.takesKeyInInputs(e)) return false;
 			if (appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return false;
 			const edit = terminalEditAction(e, {
 				nativeEdit: app.prefs.nativeInputKeys,

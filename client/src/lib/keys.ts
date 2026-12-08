@@ -786,6 +786,16 @@ export function tabComboYieldsFocus(combo: string, target: { tagName?: string; i
   return target.dataset?.composer === undefined;
 }
 
+/**
+ * Whether this key press is the voice input shortcut (one key plus its modifiers). With "voice shortcut in inputs" on,
+ * such a press is taken by the app even inside a text field or terminal, where its key would otherwise be typed.
+ */
+export function isVoiceKeyEvent(e: KeyLike, bindings: Record<string, string>): boolean {
+  if (!bindings.voiceInput) return false;
+  const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+  return actionFor(combo, bindings) === "voiceInput";
+}
+
 /** True when the combo fires on keys alone, so it must not trigger while typing in a text field. */
 export function isBareCombo(combo: string): boolean {
   const { mods, keys } = splitCombo(combo);

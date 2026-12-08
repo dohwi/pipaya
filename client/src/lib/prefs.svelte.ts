@@ -104,6 +104,8 @@ export class Preferences {
   prefersReducedMotion = $state(typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
   /** Prefer OS text-editing shortcuts (e.g. ⌘←/→ line jump) inside focused text inputs over custom app shortcuts. */
   nativeInputKeys = $state(read<unknown>(K.nativeInputKeys, true) !== false);
+  /** The voice input shortcut fires even while a text field or terminal has focus (its key then types nothing). */
+  voiceKeyInInputs = $state(read<unknown>(K.voiceKeyInInputs, false) === true);
   /** The account limit strip: header right end (sidebar top on a phone), or off. */
   limitStrip = $state<LimitStripMode>(parseLimitStripMode(read<unknown>(K.limitStrip, "auto")));
   /** Remaining percent that raises a toast once per window; 0 never. */
@@ -145,6 +147,7 @@ export class Preferences {
     this.runningEnter = parseRunningEnterMode(read<unknown>(K.runningEnter, "steer"));
     this.reducedMotion = parseReducedMotionPref(read<unknown>(K.reducedMotion, "system"));
     this.nativeInputKeys = read<unknown>(K.nativeInputKeys, true) !== false;
+    this.voiceKeyInInputs = read<unknown>(K.voiceKeyInInputs, false) === true;
     this.limitStrip = parseLimitStripMode(read<unknown>(K.limitStrip, "auto"));
     this.limitAlert = parseLimitAlertAt(read<unknown>(K.limitAlert, 10));
     this.limitHidden = readHiddenTiles();
@@ -345,6 +348,11 @@ export class Preferences {
   setNativeInputKeys(on: boolean) {
     this.nativeInputKeys = on;
     write(K.nativeInputKeys, on);
+  }
+
+  setVoiceKeyInInputs(on: boolean) {
+    this.voiceKeyInInputs = on;
+    write(K.voiceKeyInInputs, on);
   }
 
   /** Bind `combo` to `id`. A combo can only do one thing, so another action holding it is unbound and returned. */
