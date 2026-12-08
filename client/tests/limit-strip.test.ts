@@ -7,7 +7,7 @@ const store = new Map<string, string>();
 	removeItem: (k: string) => void store.delete(k),
 };
 
-const { accountTiles, familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+const { accountTiles, activeAccounts, familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
 type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
 
 const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
@@ -47,6 +47,30 @@ test("account tiles: a meter per account with its own tightest window, keyed by 
 test("account tiles: usable accounts first in the server's order, then the used-up ones, then those without a reading", () => {
 	const [codex] = limitTiles([acct("codex", "none", [], { status: "auth", windows: [] }), acct("codex", "out", [10, 100]), acct("codex", "b", [50, 50]), acct("codex", "a", [90, 20])]);
 	expect(accountTiles(codex!).map((x) => x.accounts[0]!.profileId)).toEqual(["b", "a", "out", "none"]);
+});
+
+test("account tiles: the account in use leads its CLI's usable ones; a used-up one in use still sinks", () => {
+	const [codex] = limitTiles([acct("codex", "a", [10, 20]), acct("codex", "out", [10, 100]), acct("codex", "b", [50, 50])]);
+	const ids = (active: string[]) => accountTiles(codex!, new Set(active)).map((x) => x.accounts[0]!.profileId);
+	expect(ids(["acp-codex\0b"])).toEqual(["b", "a", "out"]);
+	expect(ids(["acp-codex\0out"])).toEqual(["a", "b", "out"]);
+	expect(ids([])).toEqual(["a", "b", "out"]);
+});
+
+test("active accounts: per CLI the open chat's account, else the latest open chat's; closed and API chats do not count", () => {
+	const s = (id: string, provider: string, model: string, updatedAt: number, closed = false) => ({ id, provider, model, updatedAt, closed });
+	const sessions = [
+		s("1", "acp-claude", "p1/opus", 300),
+		s("2", "acp-claude", "p2", 100),
+		s("3", "acp-claude", "p3/sonnet", 900, true),
+		s("4", "acp-codex", "x1/gpt-5", 50),
+		s("5", "acp-codex", "x2", 80),
+		s("6", "anthropic", "claude-opus", 999),
+		s("7", "acp-agy", "", 999),
+	];
+	expect([...activeAccounts(sessions, "2")].sort()).toEqual(["acp-claude\0p2", "acp-codex\0x2"]);
+	expect([...activeAccounts(sessions, null)].sort()).toEqual(["acp-claude\0p1", "acp-codex\0x2"]);
+	expect([...activeAccounts([], "1")]).toEqual([]);
 });
 
 test("tiles: an account without numbers is a tile with no value, never 0%", () => {

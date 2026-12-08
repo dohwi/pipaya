@@ -18,7 +18,7 @@
 	 * then used-up ones, then those without a reading. A bottom sheet on a phone. Remembers per server where it was
 	 * scrolled; `focus` scrolls to one tile instead. The model picker keeps its plain numbers; this is the place for bars.
 	 */
-	let { tiles, server, focus = null, onclose }: { tiles: LimitTile[]; server: string; focus?: string | null; onclose: () => void } = $props();
+	let { tiles, server, active = new Set(), focus = null, onclose }: { tiles: LimitTile[]; server: string; active?: ReadonlySet<string>; focus?: string | null; onclose: () => void } = $props();
 
 	// svelte-ignore state_referenced_locally
 	const memory = viewMemory(server);
@@ -36,9 +36,10 @@
 			return {
 				tile,
 				mark,
-				accounts: accountTiles(tile).map((one) => {
+				accounts: accountTiles(tile, active).map((one) => {
 					const a = one.accounts[0]!;
-					return { key: a.key, name: a.name, status: a.status, off: usedUp(a), checked: lastChecked(one), rows: summaryRows(one, mark, now) };
+					const inUse = tile.accounts.length > 1 && active.has(a.key);
+					return { key: a.key, name: a.name, status: a.status, off: usedUp(a), inUse, checked: lastChecked(one), rows: summaryRows(one, mark, now) };
 				}),
 			};
 		}),
@@ -77,14 +78,15 @@
 						{#if g.accounts.length > 1 && groups.length > 1}<span class="count">{t("계정 {n}개", { n: g.accounts.length })}</span>{/if}
 					</div>
 					{#each g.accounts as a (a.key)}
-						<div class="acct" class:off={a.off} role="group" aria-label={a.name}>
+						<div class="acct" class:off={a.off} role="group" aria-label={a.name} title={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 							<div class="who">
 								<span class="name" title={a.name}>{a.name}</span>
-								{#if a.off}<Badge size="sm" title={t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}>{t("소진")}</Badge>{/if}
+								{#if a.inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}
+								{#if a.off}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 								{#if a.checked}<span class="when">{t("{when} 업데이트", { when: pastLabel(a.checked, now) })}</span>{/if}
 							</div>
 							{#if a.rows.length}
-								<LimitRows rows={a.rows} {now} wide />
+								<LimitRows rows={a.rows} {now} wide off={a.off} />
 							{:else}
 								<div class="status">{status(a.status)}</div>
 							{/if}
@@ -186,7 +188,10 @@
 		font-size: var(--fs-sm);
 		font-weight: 600;
 	}
-	/* used up: its name in the faint grey like the popover's; the bars keep their own red */
+	/* used up: the card switched off (no tint, name and bars in grey, red included) and sorted under the usable ones */
+	.acct.off {
+		background: transparent;
+	}
 	.acct.off .name {
 		color: var(--text-faint);
 	}

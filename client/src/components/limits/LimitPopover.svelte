@@ -17,6 +17,7 @@
 	let {
 		tile,
 		source = "",
+		inUse = false,
 		index,
 		total = 1,
 		anchor,
@@ -27,6 +28,8 @@
 		tile: LimitTile;
 		/** Who reports the tile (an agent CLI or an extension); its prefix is dropped from the title. */
 		source?: string;
+		/** The account is the one its CLI works on now. */
+		inUse?: boolean;
 		/** Which of the CLI's accounts this meter is (0-based), when it has several; `total` counts them. */
 		index?: number;
 		total?: number;
@@ -95,15 +98,16 @@
 		</div>
 		<span class="count">{index !== undefined ? t("계정 {i}/{n}", { i: index + 1, n: total }) : t("계정 {n}개", { n: tile.accounts.length })}</span>
 	</div>
-	<div class="body">
+	<div class="body" class:off={exhausted} title={exhausted ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 		{#if account}
-			<div class="who" class:off={exhausted}>
+			<div class="who">
 				<span class="name" title={account.name}>{account.name}</span>
-				{#if exhausted}<Badge size="sm" title={t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}>{t("소진")}</Badge>{/if}
+				{#if inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}
+				{#if exhausted}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 			</div>
 		{/if}
 		{#if summary.length}
-			<LimitRows rows={summary} {now} />
+			<LimitRows rows={summary} {now} off={exhausted} />
 		{:else}
 			<div class="status">{status(tile.accounts[0]?.status ?? "unavailable")}</div>
 		{/if}
@@ -188,8 +192,8 @@
 		white-space: nowrap;
 		font-weight: 600;
 	}
-	/* a used-up account: its name in the faint grey, the bars keep their own red */
-	.who.off .name {
+	/* a used-up account: switched off, its name and bars in grey (red included) until it resets */
+	.body.off .name {
 		color: var(--text-faint);
 	}
 	.status {

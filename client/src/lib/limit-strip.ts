@@ -1,6 +1,7 @@
 import { limitTone, orderWindows, remainingLimits, type AccountLimits, type LimitTone } from "./account-limits";
 import { usedUp } from "./limit-meter";
 import { K, read, write } from "./persist";
+import type { Session } from "./types";
 
 /**
  * The always-visible limit strip: one tile per agent CLI (as the server names it) and per extension source, each showing
@@ -71,17 +72,35 @@ function add(tile: LimitTile, a: LimitAccount): void {
 /**
  * What the strip draws for a tile: one meter per account (keyed by the account), or the tile itself when it has one.
  * Plans give accounts different allowances and a CLI reports only shares, so a mean over the accounts would weigh a
- * small plan like a large one: each account keeps its own bars. Usable accounts come first in the server's order, then
- * the used-up ones, then those without a reading.
+ * small plan like a large one: each account keeps its own bars. The account in use (`active`, see activeAccounts)
+ * comes first, then the other usable ones in the server's order (the order auto-switch tries them), then the used-up
+ * ones, then those without a reading.
  */
-export function accountTiles(tile: LimitTile): LimitTile[] {
+export function accountTiles(tile: LimitTile, active: ReadonlySet<string> = new Set()): LimitTile[] {
 	if (tile.accounts.length < 2) return [tile];
-	const rank = (a: LimitAccount) => (a.status !== "ok" || !remainingLimits(a).length ? 2 : usedUp(a) ? 1 : 0);
+	const rank = (a: LimitAccount) => (a.status !== "ok" || !remainingLimits(a).length ? 3 : usedUp(a) ? 2 : active.has(a.key) ? 0 : 1);
 	return [...tile.accounts].sort((x, y) => rank(x) - rank(y)).map((a) => {
 		const one: LimitTile = { id: a.key, label: tile.label, remaining: null, tone: "none", window: "", accounts: [] };
 		add(one, a);
 		return one;
 	});
+}
+
+/**
+ * The agent-CLI account in use per CLI, as limit keys (`acp-<cli>\0<profile>`): the open chat's when it runs on that
+ * CLI, else the most recently active open chat's. The server keeps no "current account"; a chat names its account as
+ * the first part of its model id, and a failover rewrites it there.
+ */
+export function activeAccounts(sessions: readonly Pick<Session, "id" | "provider" | "model" | "closed" | "updatedAt">[], openId: string | null | undefined): Set<string> {
+	const pick = new Map<string, { key: string; open: boolean; at: number }>();
+	for (const s of sessions) {
+		if (s.closed || !/^acp-[a-z]+$/.test(s.provider) || !s.model) continue;
+		const key = `${s.provider}\0${s.model.split("/", 1)[0]}`;
+		const open = s.id === openId;
+		const was = pick.get(s.provider);
+		if (!was || (open && !was.open) || (!was.open && s.updatedAt > was.at)) pick.set(s.provider, { key, open, at: s.updatedAt });
+	}
+	return new Set([...pick.values()].map((p) => p.key));
 }
 
 /** Every tile id the accounts give, hidden or not (the settings list). */
