@@ -1220,6 +1220,8 @@ describe("helpers", () => {
 		expect(asked.recommended).toBe("Yes, manually approve edits");
 		expect(asked.descriptions).toEqual(["Turns off every later approval for this session", "", ""]);
 		await askPermission(questions, "s1", { toolCallId: "a", title: "Run?", options: [{ optionId: "y", kind: "allow_once", name: "Allow" }] }, new AbortController().signal);
+		// asked under the call's own id, so the question shows on that call's card
+		expect(asked.toolCallId).toBe("a");
 		expect(asked.descriptions).toBeUndefined();
 		expect(asked.recommended).toBe("Allow");
 	});

@@ -46,7 +46,7 @@ if (process.argv.includes("--cli")) {
 	process.exit(1);
 }
 const send = (msg: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-let sessionId = "fake-1", hanging: number | undefined;
+let sessionId = "fake-1", hanging: number | undefined, runAfterAsk = false;
 // what a real CLI offers when a session opens (category model / thought_level), and what was asked for since
 const config: Record<string, string | boolean> = { model: "default", effort: "default", mode: "normal", collaboration_mode: "default", fast: false };
 const modeList = [{ id: "normal", name: "Normal" }, { id: "review", name: "Review", description: "Review only" },
@@ -88,6 +88,12 @@ const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopR
 for await (const line of createInterface({ input: process.stdin })) {
 	const { id, method, params, result, error } = JSON.parse(line);
 	if (!method && hanging !== undefined) {
+		// like Antigravity: the call is reported only once it was allowed, then runs
+		if (runAfterAsk && result?.outcome?.optionId === "yes") {
+			update("tool_call", { toolCallId: "x", kind: "execute", title: "ls", rawInput: { command: "ls -la" } });
+			update("tool_call_update", { toolCallId: "x", status: "completed", content: [{ type: "content", content: { type: "text", text: "listing" } }] });
+		}
+		runAfterAsk = false;
 		text(error ? String(error.code) : result.outcome.optionId ?? result.outcome.outcome);
 		done(hanging); hanging = undefined; continue;
 	}
@@ -231,6 +237,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "which collaboration": text(`${config.mode}/${config.collaboration_mode}`); break;
 				case "ask permission":
 					hanging = id; send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "a", title: "Run?" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }] } }); continue;
+				case "ask then run":
+					hanging = id; runAfterAsk = true;
+					send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "x", kind: "execute", title: "ls", rawInput: { command: "ls" } }, options: [
+						{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "Deny" }] } }); continue;
 				case "read file": hanging = id; send({ method: "fs/read_text_file", id: "read", params: { sessionId } }); continue;
 				case "crash": process.stderr.write("synthetic crash diagnostic\n"); process.exit(3); break;
 				case "native cancelled": done(id, "cancelled"); continue;

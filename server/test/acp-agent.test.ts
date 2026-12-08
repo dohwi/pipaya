@@ -49,6 +49,26 @@ for (const choice of ["yes", null, "invalid", "throws"]) test(`permission answer
 	} });
 	await agent.prompt("ask permission"); expect(requests).toBe(1); expect(last().content).toEqual([{ type: "text", text: choice === "yes" ? choice : "cancelled" }]);
 });
+for (const choice of ["yes", "no", null]) test(`a call asked about before it is reported gets one card that carries the question: ${choice}`, async () => {
+	const seen: string[] = [];
+	const { agent, events } = setup({ askPermission: async (req) => {
+		// the card is already there when the question goes out, under the same id
+		seen.push(...events.filter(e => e.type === "tool_execution_start").map(e => `${e.toolCallId}:${e.toolName}`));
+		expect(req.toolCallId).toBe("x");
+		return choice;
+	} });
+	await agent.prompt("ask then run");
+	expect(seen).toEqual(["x:bash"]);
+	const calls = agent.state.messages.flatMap(m => m.role === "assistant" ? m.content.filter(c => c.type === "toolCall") : []);
+	// once the CLI reports the call, what it says (the full command) replaces what the question carried
+	expect(calls).toEqual([{ type: "toolCall", id: "x", name: "bash", arguments: { command: choice === "yes" ? "ls -la" : "ls" } }]);
+	const results = agent.state.messages.filter(m => m.role === "toolResult");
+	expect(results).toHaveLength(1);
+	expect(events.filter(e => e.type === "tool_execution_end")).toHaveLength(1);
+	if (choice === "yes") expect(results[0]).toMatchObject({ toolCallId: "x", isError: false, content: [{ type: "text", text: "listing" }] });
+	else expect(results[0]).toMatchObject({ toolCallId: "x", isError: true, content: [{ type: "text", text: "not allowed" }] });
+	expect(agent.state.pendingToolCalls.size).toBe(0);
+});
 test("aborts hanging turn; rejects concurrent prompts", async () => {
 	const { agent, last } = setup(); agent.subscribe(e => { if (e.type === "message_update") agent.abort(); });
 	const pending = agent.prompt("hang"); await expect(agent.prompt("other")).rejects.toThrow("already running");
@@ -102,7 +122,8 @@ test("picking another model while answering applies to the queued turn, not the 
 	agent.selectNextModel({ ...agent.state.model, id: "agy1/big" }, "big");
 	agent.followUp({ role: "user", content: "which model", timestamp: 0 });
 	answer.resolve("yes"); await run;
-	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).model)).toEqual(["agy1", "agy1/big"]);
+	// the call asked about, the reply to it, then the queued turn on the new model
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).model)).toEqual(["agy1", "agy1", "agy1/big"]);
 	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
 	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
 });
