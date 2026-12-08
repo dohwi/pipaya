@@ -185,6 +185,7 @@ export function toolLabel(name: string): string {
 		case "schedule": return t("예약 작업 만들기·변경·삭제 (schedule)");
 		case "goal": return t("세션 목표 조회·설정·완료 판정 (goal)");
 		case "mcp": return t("MCP 서버 조회·추가·변경·삭제 (mcp)");
+		case "mcp_skill": return t("MCP 서버가 제공하는 스킬 읽기 (mcp_skill)");
 		case "generate_image": return t("이미지 생성 (generate_image)");
 		case "workdir": return t("작업 폴더 확인·이동 (workdir)");
 		case "sidebar": return t("사이드바 정리: 폴더를 프로젝트로 묶기·풀기·이름·고정·순서 (sidebar)");

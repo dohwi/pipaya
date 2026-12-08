@@ -317,6 +317,8 @@ export interface McpServer {
 	allowTools?: string[];
 	denyTools?: string[];
 	skills?: string[];
+	/** Explicit opt-in to discover and read server-provided skills (default off). */
+	allowSkills?: boolean;
 }
 
 export interface McpServerInfo extends McpServer {

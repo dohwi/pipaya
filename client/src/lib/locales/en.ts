@@ -1070,6 +1070,9 @@ export const en: Record<string, string> = {
 	"일회성 서브에이전트에게 작업 위임 (delegate)": "Hand a task to a one-off subagent (delegate)",
 	"예약 작업 만들기·변경·삭제 (schedule)": "Create, change and remove scheduled tasks (schedule)",
 	"MCP 서버 조회·추가·변경·삭제 (mcp)": "List, add, change and remove MCP servers (mcp)",
+	"서버 제공 스킬 허용": "Allow server-provided skills",
+	"켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다.": "Show this server’s skill descriptions to the agent and let it read skill files on demand.",
+	"MCP 서버가 제공하는 스킬 읽기 (mcp_skill)": "Read skills served by MCP servers (mcp_skill)",
 	"설정": "Settings",
 
 	/* ---- server form ---- */

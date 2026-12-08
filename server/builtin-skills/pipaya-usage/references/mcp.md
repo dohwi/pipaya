@@ -42,6 +42,13 @@ If a connected server's connection closes on its own (a stdio process exits or c
 - **Before first use**: if a tool is called before its server's instructions were seen in the current context (lazy stdio start, changed after reconnect, after compaction, cut by the size cap), that call is **not executed**; the result shows the instructions and the model calls again. This is checked again on the exact connection the call is sent on, so a reconnect between the check and the call (HTTP session expiry, reload, config change) that brings new or changed instructions also holds the call; the automatic retry after an HTTP session expiry still runs when the instructions are unchanged (or absent on both sides). If the server cannot connect, the call reports the connection error.
 - **No dedicated off switch**: to stop a server's instructions, disable the server or hide all of its tools (`allowTools: []`). Fix bad instructions on the server side.
 
+### Skills served by the MCP server (`allowSkills`, MCP Skills extension)
+
+- **Off by default, including existing servers.** Enable “Allow server-provided skills” on a trusted server in Settings → MCP servers, or call `mcp(action="update", name=..., allowSkills=true)`. `false` or `null` revokes access without reconnecting. Servers without opt-in are never probed. Settings → Tools can separately hide `mcp_skill` globally.
+- After connecting, opted-in servers advertising `io.modelcontextprotocol/skills` are listed; servers advertising only `resources` get a compatibility probe (Python SDK on protocol 2025-11-25). Discovery does not delay tool loading or require the server to offer tools. The client keeps metadata only, for up to 32 skills per server. It refreshes on reconnect and resource list changes and discards incomplete listings.
+- In either tool mode the agent sees bounded, escaped descriptions in `<available_skills source="mcp" trust="untrusted">`. `mcp_skill(name="<server>:<skill>", path=...)` reads `SKILL.md` or another listed file on demand. Resources must have canonical URIs and a manifest with byte lengths and SHA-256 digests; dynamic resources are skipped. Reads are limited to 2 MiB and checked against the current connection and manifest before returning any text.
+- Separate from attached guide skills (`skills`, above), which are local, trusted skill files you choose.
+
 ### Secrets hygiene
 
 - `GET /mcp` and the `mcp` tool never return `env` or `headers` values (`••••••••` masked on read, and matched values are redacted from connection errors).
