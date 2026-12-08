@@ -3,9 +3,10 @@
 	import { portal } from "../../lib/dialog";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { pastLabel } from "../../lib/format";
-	import { lastChecked, resetIn, summaryRows, tileMark, usedUp } from "../../lib/limit-meter";
+	import { lastChecked, summaryRows, tileMark, usedUp } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
 	import Badge from "../ui/Badge.svelte";
+	import LimitRows from "./LimitRows.svelte";
 
 	/**
 	 * One meter's details next to it: the tile's name, who reports it ("Relay 제공", "Alpha CLI 제공"), which account
@@ -49,14 +50,6 @@
 	const account = $derived(index !== undefined ? tile.accounts[0] : undefined);
 	/** A main window at 0%: the account cannot take work until it resets. */
 	const exhausted = $derived(!!account && usedUp(account));
-	/** When it fills up again; a past reset waits for the next reading; a full window with none has not started its clock. */
-	const resetText = (row: (typeof summary)[number]) => {
-		const when = resetIn(row.resetsAt, now);
-		if (when) return t("{when} 초기화", { when });
-		if (row.stale) return t("초기화됨 · 갱신 대기");
-		return row.remaining !== null && row.remaining >= 100 ? t("사용 전 · 첫 사용 시 시작") : "";
-	};
-	const pct = (n: number) => `${Math.round(n)}%`;
 	/** "Relay · Alpha" under "Relay" reads as "Alpha": the source line says the rest. */
 	const name = $derived(source && tile.label.startsWith(`${source} · `) ? tile.label.slice(source.length + 3) : tile.label);
 
@@ -109,20 +102,11 @@
 				{#if exhausted}<Badge size="sm" title={t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}>{t("소진")}</Badge>{/if}
 			</div>
 		{/if}
-		{#each summary as row, i}
-			{#if row.pool && row.pool !== summary[i - 1]?.pool}<div class="pool" class:divider={i > 0} title={row.pool}>{row.pool}</div>{/if}
-			{@const when = resetText(row)}
-			<div class="row-wrap">
-				<div class="row" role="meter" aria-label={row.pool ? `${row.pool} ${row.label}` : row.label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={row.remaining ?? undefined} aria-valuetext={row.remaining === null ? t("잔량 정보 없음") : pct(row.remaining)}>
-					<span class="label" title={row.label}>{row.label}</span>
-					<span class="track" class:unknown={row.remaining === null}>{#if row.remaining}<span class="fill" style:--bar={row.color} data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
-					<span class="value" data-tone={row.tone}>{row.remaining === null ? "–" : pct(row.remaining)}</span>
-				</div>
-				{#if when}<div class="reset">{when}</div>{/if}
-			</div>
+		{#if summary.length}
+			<LimitRows rows={summary} {now} />
 		{:else}
 			<div class="status">{status(tile.accounts[0]?.status ?? "unavailable")}</div>
-		{/each}
+		{/if}
 	</div>
 	<div class="foot">
 		<span class="updated">{checked ? t("{when} 업데이트", { when: pastLabel(checked, now) }) : ""}</span>
@@ -189,24 +173,6 @@
 		overscroll-behavior: contain;
 		padding: 8px 12px;
 	}
-	/* rows and account lines as the old strip popover had them: bold window name, 76px bar, bold percent */
-	.row-wrap + .row-wrap {
-		margin-top: 4px;
-	}
-	.pool {
-		margin-bottom: 4px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: var(--fs-2xs);
-		font-weight: 600;
-		color: var(--text-faint);
-	}
-	.pool.divider {
-		margin-top: 8px;
-		padding-top: 8px;
-		border-top: 1px solid var(--border);
-	}
 	/* the account this meter stands for, over its bars */
 	.who {
 		display: flex;
@@ -225,58 +191,6 @@
 	/* a used-up account: its name in the faint grey, the bars keep their own red */
 	.who.off .name {
 		color: var(--text-faint);
-	}
-	.row {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) 76px 40px;
-		align-items: center;
-		gap: 8px;
-		line-height: 20px;
-	}
-	.label {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-weight: 600;
-	}
-	.track {
-		display: block;
-		height: 5px; /* the old strip popover bar */
-		border-radius: var(--radius-pill);
-		background: var(--border-strong);
-		overflow: hidden;
-	}
-	.track.unknown {
-		opacity: 0.45;
-	}
-	.fill {
-		display: block;
-		height: 100%;
-		min-width: 2px;
-		border-radius: inherit;
-		background: var(--bar);
-	}
-	.fill[data-tone="warn"] {
-		background: var(--warn);
-	}
-	.fill[data-tone="danger"] {
-		background: var(--danger);
-	}
-	.value {
-		text-align: right;
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-	}
-	.value[data-tone="warn"] {
-		color: var(--warn);
-	}
-	.value[data-tone="danger"] {
-		color: var(--danger);
-	}
-	.reset {
-		font-size: var(--fs-2xs);
-		color: var(--text-dim);
 	}
 	.status {
 		color: var(--text-faint);

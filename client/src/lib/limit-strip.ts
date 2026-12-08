@@ -141,8 +141,9 @@ export function limitAlerts(accounts: LimitAccount[], at: LimitAlertAt, seen: Ma
 }
 
 /**
- * Remembered view state per server: the strip's sideways scroll, the sheet's scroll and which accounts are open. Only
- * where you were, never the readings. Bounded so a server with many past accounts does not grow it forever.
+ * Remembered view state per server: the strip's sideways scroll and the sheet's scroll. Only where you were, never the
+ * readings. `open` (the accounts the old sheet had unfolded) still parses from old storage; nothing writes it any more.
+ * Bounded so a server with many past accounts does not grow it forever.
  */
 export interface LimitViewMemory {
 	strip: number;
@@ -171,12 +172,6 @@ export function sanitizeViewMemory(raw: unknown): Record<string, LimitViewMemory
 
 export function viewMemory(server: string): LimitViewMemory {
 	return sanitizeViewMemory(read<unknown>(K.limitView, null))[server] ?? { ...EMPTY, open: [] };
-}
-
-/** Remember one account opened or closed (the strip's sheet and the model picker share it). */
-export function rememberAccountOpen(server: string, key: string, open: boolean): void {
-	const rest = viewMemory(server).open.filter((k) => k !== key);
-	rememberView(server, { open: open ? [...rest, key] : rest });
 }
 
 export function rememberView(server: string, patch: Partial<LimitViewMemory>): void {
