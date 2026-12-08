@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Provider } from "@earendil-works/pi-ai";
 import type { TSchema } from "typebox";
+import type { RunStopCause } from "../run-guard.ts";
 import type { NotificationKind } from "../notifications.ts";
 
 /**
@@ -389,7 +390,8 @@ export interface EventMap {
 	];
 	/** Raw agent loop events: agent_start, agent_end, turn_start, turn_end, message_start, message_end, tool_execution_start, tool_execution_end. */
 	agent_start: [{ sessionId: string }, void];
-	agent_end: [{ sessionId: string; messageCount: number }, void];
+	/** stopCause is present only if pipaya requested a stop on this live run. */
+	agent_end: [{ sessionId: string; messageCount: number; stopCause?: RunStopCause }, void];
 	turn_start: [{ sessionId: string }, void];
 	turn_end: [{ sessionId: string; message: AgentMessage }, void];
 	message_end: [{ sessionId: string; message: AgentMessage; seq: number }, void];
