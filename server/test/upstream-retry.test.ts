@@ -421,6 +421,8 @@ test("payload-size and explicit picture-limit refusals are recognised and never 
 		"400 Invalid request: number of images exceeds the limit of 20",
 		"400 At most 20 images per request",
 		"400 maximum of 20 images per request",
+		"400 Request exceeds the maximum number of images (20)",
+		"HTTP 413: request too large",
 		"400 image dimensions exceed max allowed size for many-image requests: 2000 pixels",
 		"Request payload size exceeds the limit: 20971520 bytes.",
 		'400: {"message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"}',
@@ -432,6 +434,7 @@ test("payload-size and explicit picture-limit refusals are recognised and never 
 	}
 	for (const errorMessage of [
 		"prompt is too long: 213462 tokens > 200000 maximum", // token overflow: compaction's job
+		"413 tokens over the context window",
 		"400 invalid_request_error: messages.1.content: tool_use ids must be unique",
 		"429 Too many requests, rate limit for images exceeded",
 		"429 Too many images per minute",

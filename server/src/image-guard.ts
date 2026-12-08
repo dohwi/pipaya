@@ -82,14 +82,32 @@ function lastUserIndex(messages: readonly AgentMessage[]): number {
 }
 
 /**
- * Pictures that may be left out of a request, oldest first: every inline picture except the ones in the latest user
- * message (what the user just attached is what they are asking about) and the ones already in `omitted`.
+ * The user messages of the exchange still in progress, which keep their pictures: the latest user message, and every
+ * user message after the last reply that did not end in a tool call (the prompt that started this run and anything
+ * steered in since).
+ */
+function protectedIndices(messages: readonly AgentMessage[]): Set<number> {
+	const out = new Set<number>();
+	const last = lastUserIndex(messages);
+	if (last >= 0) out.add(last);
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i] as { role?: string; stopReason?: string };
+		// Within a run every reply ends in a tool call; any other ending (done, cut off, failed) closed an earlier run.
+		if (m.role === "assistant" && m.stopReason !== "toolUse") break;
+		if (m.role === "user") out.add(i);
+	}
+	return out;
+}
+
+/**
+ * Pictures that may be left out of a request, oldest first: every inline picture except the ones the user attached in
+ * the exchange still in progress (what they are asking about) and the ones already in `omitted`.
  */
 export function omittableImageKeys(messages: readonly AgentMessage[], omitted: ReadonlySet<string> = new Set()): string[] {
-	const keep = lastUserIndex(messages);
+	const keep = protectedIndices(messages);
 	const keys: string[] = [];
 	messages.forEach((m, i) => {
-		if (i === keep) return;
+		if (keep.has(i)) return;
 		const content = (m as { content?: unknown }).content;
 		if (!Array.isArray(content)) return;
 		let ordinal = 0;
@@ -104,15 +122,15 @@ export function omittableImageKeys(messages: readonly AgentMessage[], omitted: R
 
 /**
  * Replaces the pictures named in `omitted` with a short text note, in a copy: messages and tool call/result pairs stay
- * where they are, and the stored history is left untouched. The latest user message is never touched, whatever the set
- * says. Returns the same array when nothing matched.
+ * where they are, and the stored history is left untouched. The user messages of the exchange in progress are never
+ * touched, whatever the set says. Returns the same array when nothing matched.
  */
 export function omitImages(messages: AgentMessage[], omitted: ReadonlySet<string>): AgentMessage[] {
 	if (omitted.size === 0) return messages;
-	const keep = lastUserIndex(messages);
+	const keep = protectedIndices(messages);
 	let changed = false;
 	const out = messages.map((m, i) => {
-		if (i === keep) return m;
+		if (keep.has(i)) return m;
 		const content = (m as { content?: unknown }).content;
 		if (!Array.isArray(content) || !content.some((c) => (c as Block)?.type === "image")) return m;
 		let ordinal = 0;

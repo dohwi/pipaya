@@ -62,7 +62,9 @@ describe("omitting old pictures from a request", () => {
 	const result = (ts: number, id: string, data: string): AgentMessage => ({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "image", data, mimeType: "image/png" }], isError: false, timestamp: ts }) as unknown as AgentMessage;
 	const kinds = (m: AgentMessage) => (m as unknown as { content: { type: string }[] }).content.map((c) => c.type);
 
-	const history = () => [user(1, pic("a"), pic("b")), call(2, "c1"), result(3, "c1", pic("c")), user(4, pic("d"))];
+	const done = (ts: number): AgentMessage => ({ role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", timestamp: ts }) as unknown as AgentMessage;
+	// An earlier run (two pictures, then one from a tool), finished, and the new prompt with its own picture.
+	const history = () => [user(1, pic("a"), pic("b")), call(2, "c1"), result(3, "c1", pic("c")), done(4), user(5, pic("d"))];
 
 	test("lists old pictures oldest first and never the latest user's attachments", () => {
 		const keys = omittableImageKeys(history());
@@ -86,7 +88,7 @@ describe("omitting old pictures from a request", () => {
 		expect(out[1]).toBe(input[1]); // the tool call is untouched
 		expect((out[2] as unknown as { toolCallId: string }).toolCallId).toBe("c1");
 		expect(kinds(out[2]!)).toEqual(["text"]);
-		expect(out[3]).toBe(input[3]); // the current attachment stays
+		expect(out[4]).toBe(input[4]); // the current attachment stays
 		expect(kinds(input[0]!)).toEqual(["text", "image", "image"]); // the input is not mutated
 	});
 
@@ -100,21 +102,32 @@ describe("omitting old pictures from a request", () => {
 	});
 
 	test("two different same-size pictures sent in the same millisecond get different keys", () => {
-		const same = [user(5, pic("p")), user(5, pic("q"))]; // equal length, equal timestamp, different bytes
+		const same = [user(5, pic("p")), done(5), user(5, pic("q"))]; // equal length, equal timestamp, different bytes
 		const keys = imageKeys(same);
 		expect(keys).toHaveLength(2);
 		expect(keys[0]).not.toBe(keys[1]);
 		// Leaving the first out never reaches the second, which is the latest user's attachment.
 		const out = omitImages(same, new Set(omittableImageKeys(same)));
 		expect(kinds(out[0]!)).toEqual(["text", "text"]);
-		expect(out[1]).toBe(same[1]);
+		expect(out[2]).toBe(same[2]);
+	});
+
+	test("pictures the user sent in the exchange still in progress stay, even with a note appended after them", () => {
+		const note = { role: "user", content: [{ type: "text", text: "<note>goal</note>" }], timestamp: 6 } as unknown as AgentMessage;
+		const turn = [user(1, pic("old")), done(2), user(5, pic("now")), call(6, "c3"), result(7, "c3", pic("tool")), note];
+		const keys = omittableImageKeys(turn);
+		expect(keys).toHaveLength(2); // the finished exchange's picture and the tool result's, never the prompt's
+		expect(keys.some((k) => k.startsWith("user@5"))).toBe(false);
+		const out = omitImages(turn, new Set(imageKeys(turn)));
+		expect(out[2]).toBe(turn[2]);
+		expect(kinds(out[0]!)).toEqual(["text", "text"]);
 	});
 
 	test("the latest user message keeps its pictures even when the set names them (a resend of the same picture)", () => {
-		const resend = [user(7, pic("r")), call(8, "c2"), result(9, "c2", pic("s")), user(7, pic("r"))];
+		const resend = [user(7, pic("r")), call(8, "c2"), result(9, "c2", pic("s")), done(10), user(7, pic("r"))];
 		const all = new Set(imageKeys(resend)); // includes a key equal to the latest attachment's
 		const out = omitImages(resend, all);
-		expect(out[3]).toBe(resend[3]);
+		expect(out[4]).toBe(resend[4]);
 		expect(kinds(out[0]!)).toEqual(["text", "text"]);
 		expect(kinds(out[2]!)).toEqual(["text"]);
 	});

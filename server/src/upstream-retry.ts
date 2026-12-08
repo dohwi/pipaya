@@ -108,7 +108,7 @@ const PROXY_WARMUP_ERROR = /\bunknown provider for model\b/i;
  * limit, OpenCode Go's decoded-body limit). Status prefixes are matched only at the start, like pi-ai's own check, so a
  * "413" quoted inside some other error body does not count.
  */
-const PAYLOAD_TOO_LARGE_ERROR = /(?<![a-z0-9_])request_too_large(?![a-z0-9_])|^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))|request entity too large|payload too large|request payload size exceeds the limit|decoded body exceeds \d+ bytes/i;
+const PAYLOAD_TOO_LARGE_ERROR = /(?<![a-z0-9_])request_too_large(?![a-z0-9_])|^(?:[\w -]+ API error \(413\):|(?:HTTP\s*)?413(?!\s+tokens\b)(?:\s|:|$))|request entity too large|payload too large|request payload size exceeds the limit|decoded body exceeds \d+ bytes/i;
 
 /** A provider refused the pictures themselves: too many in one request, or one too large in bytes or pixels. */
 const IMAGE_LIMIT_ERROR = new RegExp(
@@ -117,6 +117,7 @@ const IMAGE_LIMIT_ERROR = new RegExp(
 		"(?:number of images|image count)\\b.{0,40}(?:exceed|limit|maximum|at most)",
 		"maximum of \\d+ (?:images|image inputs)",
 		"at most \\d+ images",
+		"maximum (?:number|count) of images",
 		"image dimensions exceed",
 		"\\bimage\\b.{0,40}(?:exceeds?|too large|larger than).{0,30}(?:\\d+\\s*(?:MB|KB|bytes|pixels|px)|max(?:imum)?|limit|allowed size)",
 	].join("|"),
