@@ -318,6 +318,38 @@ export default (pi) => { pi.on("extension_unload", () => appendFileSync(${JSON.s
 		rmSync(exDir, { recursive: true });
 	});
 
+	test("tool_call skips exceptions but blocks a stalled decision; late answers cannot change that call", async () => {
+		const exDir = join(dir, "timed-tool-call");
+		mkdirSync(exDir);
+		writeFileSync(join(exDir, "policy.js"), `export default (pi) => {
+			pi.on("tool_call", e => { if (e.toolName === "throws") throw Error("sync"); });
+			pi.on("tool_call", async e => { if (e.toolName === "throws") throw Error("async"); });
+			pi.on("tool_call", (e, ctx) => { if (e.toolName === "ask") return ctx.ask(e.toolCallId, { question: "Allow?" }); });
+			pi.on("tool_call", e => e.hold ? e.hold : (e.toolName === "denied" ? {block:true, reason:"policy"} : undefined));
+			pi.on("tool_call", e => { e.args.last = true; });
+		};`);
+		const { ExtensionHost } = await import("../src/extensions/host.ts");
+		const host = new ExtensionHost({ db: {} as any, bus: { publish() {} } as any, registry: { models: {} } as any, dataDir: dir, dirs: [exDir], toolCallTimeoutMs: 25 });
+		let cancelledAsk = false;
+		host.attach({ cwd: () => "/", ask: (_session: string, _id: string, _req: unknown, signal: AbortSignal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => { cancelledAsk = true; reject(Error("aborted")); }, { once: true })) } as any);
+		const run = async (toolName: string, hold?: Promise<unknown>) => {
+			const args = { last: false }; let blocked = "";
+			await host.emit("tool_call", { toolName, args, hold }, "s", r => { if (r.block) { blocked = r.reason; return true; } });
+			return { args, blocked };
+		};
+		try {
+			await host.load();
+			let answer!: (v: unknown) => void;
+			const held = run("held", new Promise(resolve => { answer = resolve; }));
+			expect(await run("throws")).toEqual({ args: { last: true }, blocked: "" });
+			expect(await run("denied")).toEqual({ args: { last: false }, blocked: "policy" });
+			const timeout = await held; expect(timeout.blocked).toContain("did not answer");
+			answer({ block: false }); await Bun.sleep(0); expect(timeout.args.last).toBe(false);
+			expect((await run("ask")).blocked).toContain("did not answer"); expect(cancelledAsk).toBe(true);
+			expect(host.errors.filter(e => e.where === "on:tool_call")).toHaveLength(4);
+		} finally { await host.shutdown(); rmSync(exDir, { recursive: true, force: true }); }
+	});
+
 	test("methods are callable by clients and reload keeps working", async () => {
 		expect((await api("POST", "/server-extensions/demo/methods/sum", { a: 2, b: 3 })).json.result).toBe(5);
 		expect((await api("POST", "/server-extensions/demo/methods/nope", {})).status).toBe(404);

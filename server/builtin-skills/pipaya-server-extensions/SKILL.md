@@ -165,7 +165,7 @@ export default (pi) => {
 
 `alwaysActive: true` gives a tool to every session, also ones created before the extension was installed (otherwise only new sessions get it, through the default tool set). `switchable: true` lets the user turn it off in the settings. `executionMode: "sequential"` runs a turn's tool batch one call at a time whenever this tool is called; `"parallel"` (or omitted) allows concurrent execution in the same turn.
 
-Tools run without asking the user; a `tool_call` hook is the place for a policy. To ask the user something, call `ctx.ask(...)`.
+Tools normally run without asking. A `tool_call` handler that **throws or rejects is logged and skipped**; it does not deny execution. For a policy, catch lookup errors and explicitly return `{ block: true, reason }` when the decision is unsafe or unknown. Each asynchronous `tool_call` handler has 60 seconds (including `ctx.ask`): if it does not settle, this call is blocked, outstanding questions from the handler are cancelled, and a late answer cannot release it. A timeout cannot preempt synchronous JavaScript or undo side effects; make policy handlers side-effect-free. Other hook deadlines are unchanged.
 
 ## Another server next to pipaya
 
