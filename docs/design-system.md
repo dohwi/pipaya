@@ -267,6 +267,8 @@ Checked at 1440 / 820 / 390, light and dark: 223 bands over 29 screens, 0 off-ru
 
 ### The conversation column (main screen)
 
+Before the first message, center the greeting and the single real composer together (640px box maximum, 16px side gutters; no hero logo). Once a transcript is present, the same composer docks below it on the usual conversation column.
+
 Header title, the first tab's label, the conversation text, the composer box and the status line share **one left and one right line**: 16px from the pane
 (on a wide pane the column is 760px, centred, so the line is wherever the column starts). Do not give the composer or the status line its own narrower side
 padding in a narrow pane (it used to step down to 8 and stood 8px out from the text). The tab strip pads 8px and a tab 8px, so the first icon is at 16.

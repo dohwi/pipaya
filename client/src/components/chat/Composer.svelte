@@ -64,6 +64,7 @@
 	const domId = $props.id();
 	const menuListId = `${domId}-menu`;
 	const menuOptionId = (i: number) => `${domId}-menu-opt-${i}`;
+	let { centered = false }: { centered?: boolean } = $props();
 	const pane = getPane();
 	const chat = $derived(app.chatOf(pane.id));
 	/** This conversation's scheduled tasks (the open server's list, kept current by App), paused ones included. */
@@ -1128,7 +1129,7 @@
 
 {#if dragging}<DropZone />{/if}
 
-<div class="wrap" data-part="composer">
+<div class="wrap" class:centered data-part="composer">
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
@@ -1251,6 +1252,12 @@
 		transition:
 			border-color var(--motion-fast) var(--ease-std),
 			opacity var(--motion-fast) var(--ease-std);
+	}
+	.wrap.centered { max-width: 672px; /* 640px editor plus the two 16px gutters */ }
+	.centered .box { border-radius: var(--radius-panel); }
+	.centered .field-wrap :global(.editor) { min-height: 68px; }
+	@media (max-height: 480px) {
+		.centered .field-wrap :global(.editor) { min-height: 40px; }
 	}
 	.box:focus-within {
 		border-color: var(--accent);

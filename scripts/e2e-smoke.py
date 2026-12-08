@@ -209,14 +209,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
-            check_still_mark(".welcome")
+            check_centered_input()
 
-        def check_still_mark(screen):
-            logo = page.locator(screen + " [data-logo-frame] [data-pipaya-logo]").first
-            expect(logo).to_be_visible()
-            expect(logo).to_have_css("pointer-events", "auto")  # keep the brand cover check possible
-            logo.dispatch_event("pointerdown", {"button": 0, "bubbles": True})
-            assert logo.evaluate("el => !el.closest('[data-logo-frame]').getAnimations({subtree: true}).length"), "empty logo moved"
+        def check_centered_input():
+            pane = page.locator('.pane.centered')
+            heading = pane.get_by_role("heading", name="무엇을 해볼까요?")
+            expect(heading).to_be_visible()
+            expect(pane.get_by_role("textbox")).to_have_count(1)
+            expect(pane.locator('[data-pipaya-logo]')).to_have_count(0)
+            boxes = pane.evaluate("""p => [p, p.querySelector('h1'), p.querySelector('[data-part="composer.box"]'), p.querySelector('[data-part="composer"]')].map(e => {
+                const r = e.getBoundingClientRect(); return { cx: r.x + r.width / 2, top: r.top, bottom: r.bottom, width: r.width };
+            })""")
+            area, title, box, wrap = boxes
+            assert abs(box['cx'] - area['cx']) < 1 and box['width'] <= 641, boxes
+            assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
+            assert 0 < box['top'] - title['bottom'] <= 25, boxes
 
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
@@ -227,6 +234,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.get_by_role("button", name="보내기", exact=True).click()
             expect(page.locator('[data-part="message.user"]').get_by_text("hello smoke")).to_be_visible()
             expect(page.get_by_text("Echo: hello smoke")).to_be_visible()
+            expect(page.locator('.pane.centered')).to_have_count(0)
+            expect(page.get_by_role("heading", name="무엇을 해볼까요?")).to_have_count(0)
+            wrap = page.locator('[data-part="composer"]')
+            assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
         def b_shortcut_toggles():
@@ -398,7 +409,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
             page.mouse.move(700, 400)
             expect(composer()).to_be_empty()
-            check_still_mark(".hello")
+            check_centered_input()
             page.locator('input[type="file"]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
