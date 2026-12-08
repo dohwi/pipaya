@@ -40,12 +40,12 @@ import type { QuestionRequest } from "./questions.ts";
 import type { ExtensionHost } from "./extensions/host.ts";
 import type { MessageNote } from "./extensions/types.ts";
 import { IMAGE_TOOL, imageTool, type ImageModelSettings } from "./image-generation.ts";
-import { fitImagesInContext } from "./image-guard.ts";
+import { fitImagesInContext, imageKeys, omitImages, omittableImageKeys } from "./image-guard.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "./tool-images.ts";
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, loadSubagents, SUBAGENT_NAME, SUBAGENT_TIMEOUT_MS, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
-import { COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
+import { COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
@@ -74,6 +74,8 @@ export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus }
 const ACP_WARM_RETRY_MS = 60_000;
 /** Minimum context size before repeated zero-output failures trigger an automatic compaction pass. */
 const ZERO_OUTPUT_COMPACT_MIN_TOKENS = 32_000;
+/** Requests resent with fewer old pictures after a 413 / picture-limit refusal: half of them, then the rest (then give up). */
+const IMAGE_RECOVERY_STEPS = 2;
 
 
 /** Why a chat cannot use an image model (also shown to the user as the error). */
@@ -936,7 +938,8 @@ export class SessionManager {
 				rawMessages = this.projectedMessages(id);
 			}
 
-			const cleaned = snapshotBtwMessages(rawMessages);
+			const omitted = live?.omittedImages;
+			const cleaned = snapshotBtwMessages(omitted ? omitImages(rawMessages, omitted) : rawMessages);
 			const resized = (await fitImagesInContext(cleaned, model.inputLimits?.images?.resize ?? {})) as Message[];
 			const btwUserMessage: Message = {
 				role: "user",
@@ -2263,6 +2266,12 @@ export class SessionManager {
 				}
 				// An agent CLI owns its context, retries and model: none of pipaya's recoveries below apply to it.
 				const ownLoop = !live.acp;
+				// The provider refused the request's size (413) or its pictures (count/size 400): leave old pictures out of the
+				// request, oldest first, before anything heavier. What is still refused afterwards falls through to compaction.
+				if (ownLoop && !error && !live.forceStopped && !live.stopCause) {
+					const res = await this.recoverFromImageLimit(id, live);
+					if (res.error !== null) error = res.error;
+				}
 				// The provider rejected the request because the context is too big: compact once and carry on.
 				if (ownLoop && !error && !live.forceStopped && !live.stopCause && (await this.recoverFromOverflow(id, live))) {
 					try {
@@ -2518,8 +2527,74 @@ export class SessionManager {
 		const last = messages[messages.length - 1];
 		if (last?.role !== "assistant" || last.stopReason !== "error") return false;
 		const window = live.agent.state.model?.contextWindow;
-		if (!isContextOverflow(last, window)) return false;
+		// A refusal of the pictures themselves (too many, too large) is not fixed by a summary: every old picture was
+		// already left out (recoverFromImageLimit). pi-ai's generic "exceeds the limit of N" would match it otherwise.
+		if (isImageLimitError(last) && !isPayloadTooLargeError(last)) return false;
+		// A body still too large after old pictures were left out is shrunk like a token overflow, but never by dropping a
+		// reply that already holds a tool call (continue() would run it again).
+		const payload = isPayloadTooLargeError(last);
+		if (payload && last.content.some((b) => b?.type === "toolCall")) return false;
+		if (!isContextOverflow(last, window) && !payload) return false;
 		return this.compactAndDropFailedReply(id, live);
+	}
+
+	/**
+	 * After a run that ended because the provider refused the request's size (413) or its pictures (too many, too large):
+	 * leave old inline pictures out of the request, oldest first (half, then all), drop the failed reply and continue.
+	 * Only the request changes: stored history keeps every picture, and the latest user message keeps its attachments.
+	 * At most IMAGE_RECOVERY_STEPS resends; nothing to leave out, a stop, or a reply that already started tool calls
+	 * ends it, and when the request is still refused at the same point the pictures go back into later requests, so the
+	 * original error stands (a payload-size refusal then gets the one overflow compaction).
+	 */
+	private async recoverFromImageLimit(id: string, live: Live): Promise<{ error: string | null }> {
+		const first = live.agent.state.messages[live.agent.state.messages.length - 1];
+		if (first?.role !== "assistant" || !isImageLimitError(first)) return { error: null };
+		// Keys of pictures no longer in the transcript (compacted away, rewound) are forgotten, so the set cannot grow
+		// past the pictures the session still holds.
+		if (live.omittedImages) {
+			const present = new Set(imageKeys(live.agent.state.messages));
+			for (const key of live.omittedImages) if (!present.has(key)) live.omittedImages.delete(key);
+		}
+		const before = live.omittedImages ? new Set(live.omittedImages) : undefined;
+		const startLength = live.agent.state.messages.length;
+		let tried = false;
+		let error: string | null = null;
+		for (let step = 1; step <= IMAGE_RECOVERY_STEPS; step++) {
+			if (live.forceStopped || live.stopCause) break;
+			const messages = live.agent.state.messages;
+			const last = messages[messages.length - 1];
+			if (last?.role !== "assistant" || !isImageLimitError(last)) break;
+			// A reply that already started a tool call is not thrown away: running the call again would duplicate it.
+			if (last.content.some((b) => b?.type === "toolCall")) break;
+			// continue() needs a user message or tool result to answer once the failed reply is gone.
+			const prev = messages[messages.length - 2];
+			if (prev?.role !== "user" && prev?.role !== "toolResult") break;
+			const omitted = live.omittedImages ?? new Set<string>();
+			const candidates = omittableImageKeys(messages.slice(0, -1), omitted);
+			if (candidates.length === 0) break;
+			const take = step === IMAGE_RECOVERY_STEPS ? candidates.length : Math.ceil(candidates.length / 2);
+			for (const key of candidates.slice(0, take)) omitted.add(key);
+			live.omittedImages = omitted;
+			const reason = retryReason(`${last.errorMessage ?? "request refused"} → leaving ${take} older picture${take === 1 ? "" : "s"} out`);
+			this.bus.publish(id, "run_retrying", { attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
+			this.dropLastReply(id, live);
+			tried = true;
+			try {
+				await live.agent.continue();
+			} catch (e) {
+				error = e instanceof Error ? e.message : String(e);
+				break;
+			}
+		}
+		// Failed again at the very same point (refused, another error, stopped, or the resend threw): leaving the pictures
+		// out did not get the turn through, so later requests carry them again and the refusal stands.
+		const after = live.agent.state.messages;
+		const tail = after[after.length - 1];
+		const stuck = after.length === startLength && tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted");
+		if (tried && (error !== null || stuck)) {
+			live.omittedImages = before?.size ? before : undefined;
+		}
+		return { error };
 	}
 
 	/**
@@ -3320,7 +3395,8 @@ export class SessionManager {
 	/** Per-run system prompt tweaks, cache-safe pruning, ephemeral goal note, and the `context` hook (never stored). */
 	private async transformContext(sessionId: string, messages: AgentMessage[]): Promise<AgentMessage[]> {
 		const live = this.live.get(sessionId);
-		let out = messages;
+		// First, on the raw transcript, so the picture keys match the ones recoverFromImageLimit chose.
+		let out = live?.omittedImages ? omitImages(messages, live.omittedImages) : messages;
 		const sys = live?.runSystem;
 		if (sys && out[0]?.role === "system") {
 			const head = out[0] as { content?: unknown };
