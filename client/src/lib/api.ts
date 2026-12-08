@@ -763,8 +763,8 @@ export class Api {
 		this.req<ProxyCheckResult>("POST", `/configuration/providers/${encodeURIComponent(id)}/proxy-check`, input, undefined, 30_000);
 	deleteCustomProvider = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/configuration/providers/${encodeURIComponent(id)}`);
-	setEndpointDefault = (ref: {provider: string; profile?: string}, model: string | null) =>
-		this.req<{endpointDefaults: EndpointDefault[]}>("PUT", "/configuration/endpoint-default", {...ref, model});
+	setEndpointDefault = (ref: {provider: string; profile?: string}, model: string | null, thinkingLevel?: ThinkingLevel) =>
+		this.req<{endpointDefaults: EndpointDefault[]}>("PUT", "/configuration/endpoint-default", {...ref, model, ...(model && thinkingLevel ? { thinkingLevel } : {})});
 	setDefaultModel = (sel: DefaultModelSelection | null) =>
 		this.req<Pick<ConfigurationInfo, "defaults" | "effectiveDefaults">>("PUT", "/configuration/defaults", sel);
 	setDisabledTools = (disabled: string[]) => this.req<ToolsInfo>("PUT", "/configuration/tools", { disabled });
