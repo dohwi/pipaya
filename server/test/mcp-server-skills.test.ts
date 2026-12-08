@@ -172,6 +172,29 @@ describe("MCP server skills: real HTTP server", () => {
 		}
 	}, 30_000);
 
+	test("unexpected close drops the catalog; the restart lists again", async () => {
+		const a = startSkillsMcpHttp("docs", [guide("alpha")]);
+		const m = manager();
+		try {
+			m.mcp.set([http("docs", a.url)]);
+			await settle(m.mcp);
+			expect(m.mcp.serverSkillCatalog()[0]!.skills.map((s) => s.name)).toEqual(["alpha"]);
+			const conn = (m.mcp as any).conns.get("docs");
+			const client = conn.client;
+			a.skills = [guide("beta")];
+			client.onclose();
+			expect(conn.client).toBeUndefined();
+			expect(m.mcp.serverSkillCatalog()).toEqual([]);
+			await m.mcp.instructionsBeforeCall("docs");
+			await settle(m.mcp);
+			expect(m.mcp.serverSkillCatalog()[0]!.skills.map((s) => s.name)).toEqual(["beta"]);
+			void client.close().catch(() => {});
+		} finally {
+			a.stop();
+			await m.cleanup();
+		}
+	}, 30_000);
+
 	test("skills-only server is not probed until opted in; stale reads and incomplete refreshes fail closed", async () => {
 		const a = startSkillsMcpHttp("docs", [guide("alpha")]);
 		a.toolCount = 0;
