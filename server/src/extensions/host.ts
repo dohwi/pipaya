@@ -68,6 +68,8 @@ export interface ExtensionHostOptions {
 	log?: (msg: string) => void;
 	/** How long a client's method call may take (default 20 s; the client gives up after 15). */
 	methodTimeoutMs?: number;
+	/** Deadline for one asynchronous tool_call decision (default 60 s). */
+	toolCallTimeoutMs?: number;
 	/** The per-extension settings store (`/extensions/:id/settings`). */
 	settings?: {
 		get(id: string): Record<string, unknown> | undefined;
@@ -889,12 +891,38 @@ export class ExtensionHost {
 		for (const ext of this.active()) {
 			for (const handler of ext.handlers.get(event) ?? []) {
 				try {
-					const result = await handler(payload, sessionId ? this.context(sessionId, ext.name) : (null as unknown as ExtensionContext));
+					const ctx = sessionId ? this.context(sessionId, ext.name) : (null as unknown as ExtensionContext);
+					const result = event === "tool_call" ? await this.timedToolCall(handler, payload, ctx, ext.name) : await handler(payload, ctx);
 					if (result !== undefined && result !== null && step && step(result) === true) return;
 				} catch (e) {
 					this.recordError(ext.name, `on:${event}`, e);
 				}
 			}
+		}
+	}
+
+	/** A missing decision must not silently authorize a tool or leave a question card open. A throw retains its existing skip semantics. */
+	private async timedToolCall(handler: (payload: any, ctx: ExtensionContext) => unknown, payload: unknown, ctx: ExtensionContext, extension: string): Promise<unknown> {
+		const ms = this.opts.toolCallTimeoutMs ?? 60_000;
+		const lifetime = new AbortController();
+		const bounded = ctx && { ...ctx, ask: async (id: string, req: AskRequest, signal?: AbortSignal) => {
+			const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+			active.throwIfAborted();
+			return ctx.ask(id, req, active);
+		} };
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const timeout = new Promise<{ block: true; reason: string }>((resolve) => {
+				timer = setTimeout(() => {
+					const reason = `Extension ${extension}: tool_call did not answer within ${ms} ms`;
+					this.recordError(extension, "on:tool_call", new Error(reason));
+					resolve({ block: true, reason });
+				}, ms);
+			});
+			return await Promise.race([handler(payload, bounded), timeout]);
+		} finally {
+			clearTimeout(timer);
+			lifetime.abort();
 		}
 	}
 
