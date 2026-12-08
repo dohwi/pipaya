@@ -114,6 +114,7 @@ export const DiscoverBody = Type.Object({
 	providerId: Type.Optional(Type.String({ description: "Existing connection whose stored API key is used for the request" })),
 	apiKey: Type.Optional(Type.String({ maxLength: 2000, description: "A key typed into the form but not saved yet; used instead of the stored one. Never stored or logged." })),
 	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "A proxy typed into the form but not saved yet (the mask keeps the saved password). Left out = the connection's saved proxy." })),
+	keyProxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "The own proxy of the key row `apiKey` was typed into, which wins over `proxy` (as it will once saved). Empty = that row has none." })),
 }, { additionalProperties: false });
 export const ProxyCheckBody = Type.Object({
 	keyId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "Check the way out of this key (its own proxy, else the connection's)" })),
@@ -738,7 +739,7 @@ export class Configuration {
 				await this.credentials.deleteIf(id, (c) => c?.type === "api_key");
 				this.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
 			}
-		} else this.keys.dropOtherOrigins(id, url.origin);
+		} else this.keys.dropOtherOrigins(id, url.origin, previousOrigin !== url.origin);
 		this.registry.models.setProvider(runtime);
 		this.publishedRefresh.set(id, ++this.nextRefresh);
 		this.pruneIcons();
@@ -759,10 +760,15 @@ export class Configuration {
 		if (canReuseStoredKey) await this.ensureCustomPin(input.providerId!, storedOrigin);
 		const slot = canReuseStoredKey ? await this.keys.first(input.providerId!, targetOrigin) : undefined;
 		const apiKey = input.apiKey?.trim() || slot?.key;
-		const savedProxy = input.providerId && this.get(input.providerId) ? this.keys.proxy(input.providerId) : undefined;
+		// Saved proxies (and their passwords) only for the same connection at the same address: a mask typed for another
+		// host never restores a password, and a connection moving elsewhere does not take its old proxy along unasked.
+		const sameConnection = Boolean(input.providerId && this.get(input.providerId) && targetOrigin && targetOrigin === storedOrigin);
+		const savedProxy = sameConnection ? this.keys.proxy(input.providerId!) : undefined;
 		const connectionProxy = input.proxy === undefined ? savedProxy : restoreProxyPassword(normalizeProxyUrl(input.proxy, HTTP_PROXY_SCHEMES), savedProxy);
-		// A stored key leaves through its own proxy; a typed one through the connection's.
-		const proxy = (!input.apiKey?.trim() ? slot?.ownProxy : undefined) ?? connectionProxy;
+		// A typed key goes out exactly as its row will once saved: the row's own proxy first, else the connection's.
+		// A stored key leaves through its own proxy, else the connection's.
+		const typedRowProxy = input.apiKey?.trim() && input.keyProxy !== undefined ? restoreProxyPassword(normalizeProxyUrl(input.keyProxy, HTTP_PROXY_SCHEMES), undefined) : undefined; // an unsaved row has no saved password: a mask is refused
+		const proxy = input.apiKey?.trim() ? (typedRowProxy ?? connectionProxy) : (slot?.ownProxy ?? connectionProxy);
 		return { models: await fetchUpstreamModels(input.baseUrl, input.api, apiKey, proxy) };
 	}
 
@@ -976,6 +982,12 @@ export class Configuration {
 			slots: () => this.keys.slots(p.id, origin),
 			proxyFor: (slot: Parameters<ConnectionKeys["proxyFor"]>[1]) => this.keys.proxyFor(p.id, slot),
 			cooldowns: this.keys.cooldowns,
+			// The model's own address, not this closure's: a model object (or this provider) kept from before a base URL
+			// change must never carry the connection's current keys or proxy to its old host, nor its old ones to the new.
+			allows: (m: { baseUrl: string }) => {
+				const current = httpOriginOf(this.get(p.id)?.baseUrl);
+				return !!current && current === origin && httpOriginOf(m.baseUrl) === current;
+			},
 			onCooldown: (slot: { id: string; label?: string }, kind: string, ms: number) => console.warn(`[keys] ${p.id}: key ${slot.label ?? slot.id} paused for ${Math.round(ms / 1000)}s (${kind})`),
 		};
 		return createProvider({

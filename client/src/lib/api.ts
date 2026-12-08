@@ -751,7 +751,7 @@ export class Api {
 	/** The OpenRouter catalog the model picker autocompletes from; `refresh` asks OpenRouter again now. */
 	catalogTiers = (model: string) => this.req<{ tiers: ServiceTier[] }>("GET", `/configuration/catalog/tiers?model=${encodeURIComponent(model)}`);
 	catalog = (refresh = false) => this.req<CatalogInfo>("GET", `/configuration/catalog${refresh ? "?refresh=1" : ""}`, undefined, undefined, 60_000);
-	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string; proxy?: string }) =>
+	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string; proxy?: string; keyProxy?: string }) =>
 		this.req<{ models: { id: string; name?: string }[] }>("POST", "/configuration/discover", input, undefined, 60_000);
 	saveCustomProvider = (id: string, input: CustomProviderInput) =>
 		this.req<CustomProvider>("PUT", `/configuration/providers/${encodeURIComponent(id)}`, input);

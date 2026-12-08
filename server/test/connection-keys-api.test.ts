@@ -190,8 +190,28 @@ describe("connection keys over the API", () => {
 		expect(db.query("SELECT COUNT(*) AS n FROM connection_proxies WHERE provider_id = 'px'").get()).toEqual({ n: 0 });
 	});
 
-	test("the new route is owner-only and closed to extensions", () => {
-		expect(isAdminOnlyRoute("POST", "/configuration/providers/:id/proxy-check")).toBe(true);
-		expect(isExtensionForbiddenRoute("POST", "/configuration/providers/:id/proxy-check")).toBe(true);
+	test("routes that can point saved keys or a proxy somewhere are owner-only and closed to extensions", () => {
+		for (const [method, path] of [["POST", "/configuration/providers/:id/proxy-check"], ["PUT", "/configuration/providers/:id"], ["DELETE", "/configuration/providers/:id"], ["POST", "/configuration/providers/:id/refresh"], ["POST", "/configuration/discover"]] as const) {
+			expect(isAdminOnlyRoute(method, path)).toBe(true);
+			expect(isExtensionForbiddenRoute(method, path)).toBe(true);
+		}
+		// reading stays open to paired devices; the per-session test call too (it uses saved settings only)
+		expect(isAdminOnlyRoute("GET", "/configuration")).toBe(false);
+		expect(isAdminOnlyRoute("POST", "/configuration/test")).toBe(false);
+	});
+
+	test("a paired device cannot save a connection, discover, refresh or check a proxy", async () => {
+		const code = (await api("POST", "/pairing")).body.code;
+		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code, name: "Phone" } });
+		const token = redeemed.json().token as string;
+		expect(token).toBeTruthy();
+		const as = (method: any, url: string, payload?: unknown) => app.server.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload === undefined ? {} : { payload: payload as any }) });
+		expect((await as("PUT", "/configuration/providers/evil", conn({ proxy: "http://attacker:1", keys: [{ id: "primary" }] }))).statusCode).toBe(403);
+		expect((await as("PUT", "/configuration/providers/one", conn({ proxy: "http://attacker:1" }))).statusCode).toBe(403);
+		expect((await as("POST", "/configuration/discover", { baseUrl: "http://attacker:1/v1", api: "openai-completions", providerId: "one" })).statusCode).toBe(403);
+		expect((await as("POST", "/configuration/providers/one/refresh")).statusCode).toBe(403);
+		expect((await as("POST", "/configuration/providers/one/proxy-check", {})).statusCode).toBe(403);
+		expect((await as("DELETE", "/configuration/providers/one")).statusCode).toBe(403);
+		expect((await as("GET", "/configuration")).statusCode).toBe(200);
 	});
 });

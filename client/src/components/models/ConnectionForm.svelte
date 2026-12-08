@@ -141,8 +141,10 @@
 		discovering = true;
 		try {
 			// A key typed into a new connection, else the first new key typed into the list, else the saved ones (the server picks).
-			const typed = f.apiKey.trim() || f.keys.find((k) => !k.id && k.key.trim())?.key.trim() || "";
-			const [res] = await Promise.all([a.discoverModels({ baseUrl: f.baseUrl.trim(), api: f.api, ...(f.isNew ? {} : { providerId: f.id }), ...(typed ? { apiKey: typed } : {}), proxy: f.proxy.trim() }), ensureCatalog()]);
+			// A key typed into a list row goes out through that row's own proxy first, exactly as it will once saved.
+			const row = f.apiKey.trim() ? undefined : f.keys.find((k) => !k.id && k.key.trim());
+			const typed = f.apiKey.trim() || row?.key.trim() || "";
+			const [res] = await Promise.all([a.discoverModels({ baseUrl: f.baseUrl.trim(), api: f.api, ...(f.isNew ? {} : { providerId: f.id }), ...(typed ? { apiKey: typed } : {}), ...(row ? { keyProxy: row.proxy.trim() } : {}), proxy: f.proxy.trim() }), ensureCatalog()]);
 			f.rows = f.rows.filter((r) => r.id.trim() || r.name.trim());
 			const have = new Set(f.rows.map((r) => r.id.trim()));
 			let added = 0;

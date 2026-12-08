@@ -84,6 +84,16 @@ export function keyHint(key: string): string {
  */
 export function classifyRefusal(message: string | undefined, status?: number): RefusalKind | undefined {
 	const m = message ?? "";
+	// A known HTTP status is authoritative: only 401/402/403/429 are refusals of the key, whatever the text says (a 400
+	// or a 200 stream that failed may well echo the request, and the request may mention "rate limit"). Its text only
+	// tells quota from the rest. The text alone decides only when no response arrived at all.
+	if (status !== undefined) {
+		const quota = /insufficient[_ ]quota|quota[_ ]?exceeded|exceeded (your|the) (current )?quota|RESOURCE_EXHAUSTED/i.test(m);
+		if (status === 402) return "quota";
+		if (status === 429) return quota ? "quota" : "rate";
+		if (status === 401 || status === 403) return quota ? "quota" : "auth";
+		return undefined;
+	}
 	if (/insufficient[_ ]quota|quota[_ ]?exceeded|exceeded (your|the) (current )?quota|out of (credits|quota)|billing|credit balance|RESOURCE_EXHAUSTED/i.test(m)) return "quota";
 	if (status === 429 || /\b429\b|rate[_ -]?limit|too many requests/i.test(m)) return "rate";
 	if (status === 401 || status === 403 || /\b40[13]\b|invalid[_ ]?(api[_ ]?)?key|incorrect api key|invalid x-api-key|unauthori[sz]ed|authentication[_ ]error|permission[_ ]denied/i.test(m)) return "auth";
@@ -185,10 +195,14 @@ export class ConnectionKeys {
 		this.cooldowns.clear(providerId);
 	}
 
-	/** Drop extra keys saved for another origin (the base URL moved to another host): they must never reach the new one. */
-	dropOtherOrigins(providerId: string, origin: string | null) {
+	/**
+	 * Drop extra keys saved for another origin (the base URL moved to another host): they must never reach the new one.
+	 * `moved` also drops the primary key's label and proxy, whose secret the move deleted, so a key saved later for the
+	 * new host does not pick up the old one's proxy.
+	 */
+	dropOtherOrigins(providerId: string, origin: string | null, moved = false) {
 		const rows = this.rows(providerId);
-		const keep = rows.filter((r) => r.id === PRIMARY_KEY_ID || (origin && r.origin === origin));
+		const keep = rows.filter((r) => (r.id === PRIMARY_KEY_ID ? !moved : !!origin && r.origin === origin));
 		if (keep.length !== rows.length) this.writeRows(providerId, keep);
 	}
 
@@ -236,7 +250,15 @@ export interface FailoverSource {
 	cooldowns: Cooldowns;
 	/** Told once per key that starts cooling down (for the server log). */
 	onCooldown?: (slot: KeySlot, kind: RefusalKind, ms: number) => void;
+	/**
+	 * Whether a request for `model` may run with this connection's keys and proxy at all: false when the model points at
+	 * another address than the connection's saved one (a model object kept from before its base URL was changed).
+	 */
+	allows?: (model: { baseUrl: string }) => boolean;
 }
+
+/** Refusal for a model kept from before the connection's address changed: nothing is sent, no key, no proxy. */
+export const STALE_MODEL_ERROR = "This connection's address changed since this model was loaded; the request was not sent. Pick the model again.";
 
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
@@ -254,7 +276,7 @@ function attemptOptions<O extends StreamOptions>(options: O | undefined, slot: K
 	if (slot) next.apiKey = slot.key;
 	if (proxy) next.fetch = proxiedFetch(proxy, options?.fetch ?? fetch);
 	next.onResponse = (response, model) => {
-		if (response.status >= 400) seen.response = response;
+		seen.response = response; // the last response of this attempt: a 2xx then an in-stream error has no HTTP refusal status
 		return options?.onResponse?.(response, model);
 	};
 	return next;
@@ -269,6 +291,10 @@ export function withKeyFailover(base: ProviderStreams, src: FailoverSource): Pro
 		const out = createAssistantMessageEventStream();
 		void (async () => {
 			const signal = options?.signal;
+			if (src.allows && !src.allows(model)) {
+				out.push({ type: "error", reason: "error", error: errorMessageFor(model, STALE_MODEL_ERROR) });
+				return out.end();
+			}
 			let slots: KeySlot[];
 			try { slots = await src.slots(); } catch (e) {
 				out.push({ type: "error", reason: "error", error: errorMessageFor(model, `Could not read the connection's API keys: ${e instanceof Error ? e.message : String(e)}`) });
@@ -342,9 +368,10 @@ export function withKeyFailover(base: ProviderStreams, src: FailoverSource): Pro
  * Image generation through the connection's first usable key and its proxy. No switching: an image request that failed
  * halfway may still have been billed, so it is never sent twice.
  */
-export function withKeyImages(base: ProviderImages, src: Pick<FailoverSource, "slots" | "proxyFor" | "cooldowns" | "scope">): ProviderImages {
+export function withKeyImages(base: ProviderImages, src: Pick<FailoverSource, "slots" | "proxyFor" | "cooldowns" | "scope" | "allows">): ProviderImages {
 	return {
 		async generateImages(model, context, options) {
+			if (src.allows && !src.allows(model)) throw new Error(STALE_MODEL_ERROR);
 			const all = await src.slots();
 			const slot = all.find((s) => src.cooldowns.get(src.scope, s.id) === undefined) ?? all[0];
 			const proxy = src.proxyFor(slot);

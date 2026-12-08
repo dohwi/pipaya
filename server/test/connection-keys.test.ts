@@ -47,6 +47,15 @@ describe("classifyRefusal", () => {
 		expect(classifyRefusal("x", 403)).toBe("auth");
 		expect(classifyRefusal("invalid x-api-key")).toBe("auth");
 	});
+	test("a known HTTP status wins over the error text", () => {
+		// the request text (echoed by a 400 or a failed 200 stream) may mention anything
+		expect(classifyRefusal("400 bad request: user asked about rate limit and 429 quota exceeded", 400)).toBeUndefined();
+		expect(classifyRefusal("invalid api key mentioned in prompt", 200)).toBeUndefined();
+		expect(classifyRefusal("500 Internal Server Error: rate limit", 500)).toBeUndefined();
+		expect(classifyRefusal("insufficient_quota", 429)).toBe("quota");
+		expect(classifyRefusal("payment required", 402)).toBe("quota");
+		expect(classifyRefusal("forbidden", 403)).toBe("auth");
+	});
 	test("other failures do not switch keys", () => {
 		expect(classifyRefusal("500 Internal Server Error")).toBeUndefined();
 		expect(classifyRefusal("400 context_length_exceeded")).toBeUndefined();
@@ -203,6 +212,29 @@ describe("withKeyFailover", () => {
 		await withKeyFailover(api2, source(slots("a")).src).streamSimple(model, { messages: [] } as any, {}).result();
 		expect(calls2[0]!.fetch).toBeUndefined();
 		expect(calls).toHaveLength(2);
+	});
+
+	test("a 200 stream whose error text echoes 'rate limit' does not switch", async () => {
+		const { api, calls } = fakeApi(() => fail("stream failed: the user wrote 'rate limit 429 invalid api key'"), () => 200);
+		const { src, marked } = source(slots("a", "b"));
+		const r = await withKeyFailover(api, src).streamSimple(model, { messages: [] } as any, {}).result();
+		expect(r.stopReason).toBe("error");
+		expect(calls).toHaveLength(1);
+		expect(marked).toEqual([]);
+	});
+
+	test("a model whose address is not the connection's: nothing is sent, no key, no proxy", async () => {
+		const { api, calls } = fakeApi(() => ok());
+		const { src } = source(slots("a"), new Cooldowns(), {}, "http://conn:2");
+		const r = await withKeyFailover(api, { ...src, allows: (m) => m.baseUrl === "http://new" }).streamSimple(model, { messages: [] } as any, {}).result();
+		expect(r.stopReason).toBe("error");
+		expect(r.errorMessage).toContain("address changed");
+		expect(calls).toHaveLength(0);
+		const { withKeyImages } = await import("../src/connection-keys.ts");
+		let imageCalls = 0;
+		const images = withKeyImages({ generateImages: async () => { imageCalls++; return {} as any; } }, { ...src, allows: () => false });
+		await expect(images.generateImages(model as any, { input: [] } as any, {})).rejects.toThrow("address changed");
+		expect(imageCalls).toBe(0);
 	});
 
 	test("the caller's onResponse still runs", async () => {
