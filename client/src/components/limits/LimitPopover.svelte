@@ -3,14 +3,13 @@
 	import { portal } from "../../lib/dialog";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { pastLabel } from "../../lib/format";
-	import { limitPools, remainingLimits, resetLabel } from "../../lib/account-limits";
-	import { lastChecked, poolColor, tileMark } from "../../lib/limit-meter";
+	import { accountEntries, lastChecked, resetIn, summaryRows, tileMark } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
 
 	/**
-	 * A tile's details next to it: the tile's name and account count, then every account with
-	 * one bar per window (left: the window, right: what is left, under it when it fills up again), and how old the reading
-	 * is. Hover shows it with a mouse; a click pins it (touch, keyboard). "전체 보기" opens the full sheet.
+	 * A tile's details next to it, laid out as the old strip drew them: the tile's name and account count, one bar per
+	 * window (the mean over the accounts, when the soonest one fills up again under it), then "계정별" with each account's
+	 * own windows as coloured text, lowest first, and how old the reading is. Hover shows it with a mouse; a click pins it (touch, keyboard). "전체 보기" opens the full sheet.
 	 */
 	let {
 		tile,
@@ -36,14 +35,9 @@
 		return () => clearInterval(id);
 	});
 	const checked = $derived(lastChecked(tile));
-	const accounts = $derived(
-		tile.accounts.map((a) => ({
-			key: a.key,
-			name: a.name,
-			status: a.status,
-			pools: limitPools(remainingLimits(a)),
-		})),
-	);
+	const summary = $derived(summaryRows(tile, mark, now));
+	const accounts = $derived(tile.accounts.length > 1 ? accountEntries(tile, now) : []);
+	const pct = (n: number) => `${Math.round(n)}%`;
 
 	let el = $state<HTMLElement | null>(null);
 	let pos = $state<{ left: number; top: number; max: number; above: boolean }>({ left: -9999, top: 0, max: 400, above: false });
@@ -85,29 +79,33 @@
 		<span class="count">{t("계정 {n}개", { n: tile.accounts.length })}</span>
 	</div>
 	<div class="body">
-		{#each accounts as a (a.key)}
-			<section class="account">
-				<div class="name" title={a.name}>{a.name}</div>
-				{#if a.pools.length}
-					{#each a.pools as pool}
-						<!-- a CLI that meters model families apart: each pool under its own name, its rows by window only -->
-						{#if pool.group && a.pools.length > 1}<div class="pool" title={pool.group}>{pool.group}</div>{/if}
-						{#each pool.items as l}
-							{@const reset = resetLabel(l.resetsAt, now)}
-							{@const label = pool.group && a.pools.length > 1 ? l.window : l.label}
-							<div class="row" role="meter" aria-label={`${a.name} ${l.label}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={l.remaining} aria-valuetext={l.percent}>
-								<span class="label" title={label}>{label}</span>
-								<span class="track"><span class="fill" style:--bar={poolColor(mark, pool.group)} data-tone={l.tone} style:width="{l.remaining}%"></span></span>
-								<span class="value" data-tone={l.tone}>{l.percent}</span>
-							</div>
-							{#if reset}<div class="reset">{t("{when} 초기화", { when: reset })}</div>{/if}
-						{/each}
-					{/each}
-				{:else}
-					<div class="status">{status(a.status)}</div>
-				{/if}
-			</section>
+		{#each summary as row, i}
+			{#if row.pool && row.pool !== summary[i - 1]?.pool}<div class="pool" class:divider={i > 0} title={row.pool}>{row.pool}</div>{/if}
+			{@const when = resetIn(row.resetsAt, now)}
+			<div class="row-wrap">
+				<div class="row" role="meter" aria-label={row.pool ? `${row.pool} ${row.label}` : row.label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={row.remaining ?? undefined} aria-valuetext={row.remaining === null ? t("잔량 정보 없음") : pct(row.remaining)}>
+					<span class="label" title={row.label}>{row.label}</span>
+					<span class="track" class:unknown={row.remaining === null}>{#if row.remaining}<span class="fill" style:--bar={row.color} data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
+					<span class="value" data-tone={row.tone}>{row.remaining === null ? "–" : pct(row.remaining)}</span>
+				</div>
+				{#if when}<div class="reset">{t("{when} 초기화", { when })}</div>{/if}
+			</div>
+		{:else}
+			{#if !accounts.length}<div class="status">{status(tile.accounts[0]?.status ?? "unavailable")}</div>{/if}
 		{/each}
+		{#if accounts.length}
+			<div class="group" class:divider={summary.length > 0}>{t("계정별")}</div>
+			{#each accounts as a (a.key)}
+				<section class="account">
+					<div class="name" title={a.name}>{a.name}</div>
+					{#each a.lines as l}
+						<div class="wline">{l.label} <span class="pct" data-tone={l.tone}>{pct(l.remaining)}</span>{l.reset ? ` · ${l.reset}` : ""}</div>
+					{:else}
+						<div class="wline">{status(a.status)}</div>
+					{/each}
+				</section>
+			{/each}
+		{/if}
 	</div>
 	<div class="foot">
 		<span class="updated">{checked ? t("{when} 업데이트", { when: pastLabel(checked, now) }) : ""}</span>
@@ -162,12 +160,12 @@
 		overscroll-behavior: contain;
 		padding: 8px 12px;
 	}
-	.account + .account {
-		margin-top: 8px;
-		padding-top: 8px;
-		border-top: 1px solid var(--border);
+	/* rows and account lines as the old strip popover had them: bold window name, 76px bar, bold percent */
+	.row-wrap + .row-wrap {
+		margin-top: 4px;
 	}
-	.name {
+	.pool,
+	.group {
 		margin-bottom: 4px;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -176,13 +174,53 @@
 		font-weight: 600;
 		color: var(--text-faint);
 	}
-	.pool {
+	.pool.divider,
+	.group.divider {
+		margin-top: 8px;
+		padding-top: 8px;
+		border-top: 1px solid var(--border);
+	}
+	.account + .account {
 		margin-top: 4px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	}
+	.name {
+		overflow-wrap: anywhere;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.wline {
 		font-size: var(--fs-2xs);
 		color: var(--text-dim);
+		overflow-wrap: anywhere;
+	}
+	.pct {
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+	}
+	/* a usage dashboard's --pct-* colours, light then dark */
+	.pct[data-tone="high"] {
+		color: #047857;
+	}
+	.pct[data-tone="med"] {
+		color: #2563eb;
+	}
+	.pct[data-tone="warn"] {
+		color: #b45309;
+	}
+	.pct[data-tone="low"] {
+		color: #c81e1e;
+	}
+	:global(:root[data-theme="dark"]) .pct[data-tone="high"] {
+		color: #4cc9a0;
+	}
+	:global(:root[data-theme="dark"]) .pct[data-tone="med"] {
+		color: #7fb0ff;
+	}
+	:global(:root[data-theme="dark"]) .pct[data-tone="warn"] {
+		color: #e0a266;
+	}
+	:global(:root[data-theme="dark"]) .pct[data-tone="low"] {
+		color: #f08a8a;
 	}
 	.row {
 		display: grid;
@@ -196,13 +234,17 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		font-weight: 600;
 	}
 	.track {
 		display: block;
-		height: 4px;
+		height: 5px; /* the old strip popover bar */
 		border-radius: var(--radius-pill);
 		background: var(--border-strong);
 		overflow: hidden;
+	}
+	.track.unknown {
+		opacity: 0.45;
 	}
 	.fill {
 		display: block;
@@ -230,7 +272,7 @@
 	}
 	.reset {
 		font-size: var(--fs-2xs);
-		color: var(--text-faint);
+		color: var(--text-dim);
 	}
 	.status {
 		color: var(--text-faint);

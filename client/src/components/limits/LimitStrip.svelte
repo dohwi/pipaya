@@ -19,6 +19,17 @@
 
 	const tiles = $derived(limitTiles(limitBoard.accounts, app.prefs.limitHidden, app.link?.agentNames));
 	const server = $derived(app.serverId ?? "");
+	/** Tiles side by side by who reports them (the app's own CLIs, then each extension), each run kept together. */
+	const families = $derived.by(() => {
+		const out: { source: string; tiles: typeof tiles }[] = [];
+		for (const tile of tiles) {
+			const source = tile.accounts[0]?.source ?? "";
+			const fam = out.find((f) => f.source === source);
+			if (fam) fam.tiles.push(tile);
+			else out.push({ source, tiles: [tile] });
+		}
+		return out;
+	});
 	let sheet = $state<{ focus: string | null } | null>(null);
 	/** Pinned per keyed block: a late save after a server switch still lands under the server it was made on. */
 	const saver = (s: string) => (strip: number) => rememberView(s, { strip });
@@ -107,15 +118,20 @@
 {#if tiles.length && server}
 	{#key server}
 		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
-			{#each tiles as tile (tile.id)}
-				<LimitMeter
-					{tile}
-					open={pop?.id === tile.id}
-					bind:el={meters[tile.id]}
-					onpick={() => pick(tile.id)}
-					onhover={(e) => hover(tile.id, e)}
-					onleave={leave}
-				/>
+			{#each families as fam (fam.source)}
+				<!-- one source's tiles on a shared tint when there are several sources, so a proxy's tiles read apart from the CLIs' -->
+				<div class="family" class:boxed={families.length > 1} data-source={fam.source}>
+					{#each fam.tiles as tile (tile.id)}
+						<LimitMeter
+							{tile}
+							open={pop?.id === tile.id}
+							bind:el={meters[tile.id]}
+							onpick={() => pick(tile.id)}
+							onhover={(e) => hover(tile.id, e)}
+							onleave={leave}
+						/>
+					{/each}
+				</div>
 			{/each}
 		</div>
 	{/key}
@@ -139,6 +155,23 @@
 		scroll-snap-type: x proximity;
 		scrollbar-width: none;
 	}
+	.family {
+		flex: none;
+		display: flex;
+		align-items: center;
+	}
+	.family.boxed {
+		border-radius: var(--radius-sm);
+		background: var(--bg-side);
+	}
+	.family.boxed :global(.meter[aria-expanded="true"]) {
+		background: var(--bg-active);
+	}
+	@media (hover: hover) {
+		.family.boxed :global(.meter:hover) {
+			background: var(--bg-active);
+		}
+	}
 	.strip::-webkit-scrollbar {
 		display: none;
 	}
@@ -155,7 +188,7 @@
 		border-bottom: 1px solid var(--border);
 	}
 	/* the first meter's mark on the gutter: its 8px padding bleeds out */
-	.sidebar > :global(:first-child) {
-		margin-left: -8px; /* the meter's own 8px inset, so the mark starts on the 12px gutter */
+	.sidebar > :global(.family:not(.boxed):first-child) {
+		margin-left: -5px; /* the meter's own 5px inset, so its bars start on the 12px gutter */
 	}
 </style>
