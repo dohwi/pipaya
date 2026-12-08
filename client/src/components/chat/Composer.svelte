@@ -622,6 +622,9 @@
 	}
 
 	function pickRecommendation(index: number, completeOnly = false) {
+		// A tap on a row leaves the keyboard composing the last syllable ("@잔"): commit it first, or the editor skips
+		// redrawing the picked text and the late compositionend puts the typed text back.
+		editor?.commitComposition();
 		if (cdArg !== null) return completeCd(index);
 		if (mention) return pickMention(index);
 		if (atMention) return pickAt(index);

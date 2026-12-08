@@ -221,6 +221,17 @@
 		return { text: nextText, caret: nextCaret };
 	}
 
+	/**
+	 * End an IME composition in progress (e.g. a tapped `@잔` suggestion while the keyboard still holds "잔"), so a
+	 * programmatic text change is drawn instead of being skipped and then overwritten by the late `compositionend`.
+	 * Blurring makes the browser commit the syllable; the caller refocuses.
+	 */
+	export function commitComposition() {
+		if (!el || !composing) return;
+		el.blur();
+		if (composing) handleCompositionEnd(new CompositionEvent("compositionend", { data: "" }));
+	}
+
 	export function isOnFirstVisualLine(): boolean {
 		return el ? caretOnFirstVisualLine(el) : true;
 	}
