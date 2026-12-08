@@ -268,7 +268,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                         const r = document.createRange(); r.selectNodeContents(button.querySelector('.subopt'));
                         return r.getBoundingClientRect().left + row.scrollLeft;
                     })"""
-                    expect(settings.get_by_role("button", name="기본 모델", exact=True)).to_be_visible()
+                    expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_be_visible()
                     # Wait for the settings pane entrance, not for a tab switch (the defect occurs during switching).
                     row.evaluate("row => Promise.all(row.closest('[role=tabpanel]').getAnimations().map(a => a.finished.catch(() => {})))")
                     before = row.evaluate(labels)
@@ -288,7 +288,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(clis).to_have_count(0)
                     # The API tab keeps only the connections; the default model is on its own tab.
                     expect(settings.get_by_role("button", name="연결 추가", exact=True)).to_be_visible()
-                    expect(settings.get_by_role("button", name="기본 모델", exact=True)).to_have_count(0)
+                    expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_have_count(0)
                     cli_tab.click()
                     expect(clis.get_by_role("tab", selected=True)).to_have_text("Codex")
                     cli_tab.press("Home")
@@ -301,8 +301,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(api_tab).to_have_attribute("aria-selected", "true")
                     api_tab.press("Home")
                     expect(defaults_tab).to_have_attribute("aria-selected", "true")
-                    settings.get_by_role("button", name="기본 모델", exact=True).click()
-                    picker = page.get_by_role("dialog", name="기본 모델")
+                    settings.get_by_role("button", name="새 대화 기본 모델", exact=True).click()
+                    picker = page.get_by_role("dialog", name="새 대화 기본 모델")
                     expect(picker).to_be_visible()
                     page.keyboard.press(key)  # the settings shortcut must not dismiss the picker or settings
                     expect(picker).to_be_visible()

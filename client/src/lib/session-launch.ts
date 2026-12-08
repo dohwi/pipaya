@@ -1,5 +1,5 @@
 import { isAcpProvider } from "./agent-family";
-import type { AcpProfile, DefaultModelSelection, ModelInfo, ProviderInfo, ThinkingLevel } from "./types";
+import type { AcpProfile, DefaultModelSelection, ModelInfo, ProviderInfo, ServiceTier, ThinkingLevel } from "./types";
 
 export type LaunchRef = { provider: string; profile?: string };
 /** Device-local choices, scoped to the saved server. Never store profile names or credentials. */
@@ -152,7 +152,7 @@ export function endpointModels(ref: LaunchRef, models: readonly ModelInfo[]): Mo
 export function resolveLaunch(
 	prefs: LaunchPrefs, choices: readonly LaunchChoice[], models: readonly ModelInfo[],
 	serverDefault: DefaultModelSelection | null, explicit?: LaunchRef,
-	defaults: readonly (LaunchRef & {model: string; thinkingLevel?: ThinkingLevel})[] = [],
+	defaults: readonly (LaunchRef & {model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier})[] = [],
 ): DefaultModelSelection | null {
 	const preferred = explicit ?? preferredLaunch(prefs);
 	const selected = preferred && choices.find(c => same(c.ref, preferred));
@@ -168,15 +168,15 @@ export function resolveLaunch(
 	const fallback = eligible.find(m => m.id === endpoint.ref.profile) ?? eligible[0];
 	const model = selected ? local ?? global ?? fallback : global ?? local ?? fallback;
 	if (!model) return null;
-	// The endpoint's own strength applies only when its own default model is the one launched.
-	const ownLevel = model === local && (selected || model !== global) ? saved?.thinkingLevel : undefined;
-	return sameDefault({provider:model.provider, model:model.id}, models, serverDefault, ownLevel);
+	// The endpoint's own strength and speed apply only when its own default model is the one launched.
+	const own = model === local && (selected || model !== global) ? saved : undefined;
+	return sameDefault({provider:model.provider, model:model.id}, models, serverDefault, own);
 }
 
-function sameDefault(ref: {provider: string; model: string}, models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, level?: ThinkingLevel): DefaultModelSelection {
+function sameDefault(ref: {provider: string; model: string}, models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, own?: {thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier}): DefaultModelSelection {
 	const model = models.find((m) => m.provider === ref.provider && m.id === ref.model);
-	const saved = serverDefault && ref.provider === serverDefault.provider && ref.model === serverDefault.model ? serverDefault : null;
-	const thinkingLevel = level ?? saved?.thinkingLevel ?? model?.defaultThinkingLevel;
+	const saved = own ? { thinkingLevel: own.thinkingLevel, serviceTier: own.serviceTier } : serverDefault && ref.provider === serverDefault.provider && ref.model === serverDefault.model ? serverDefault : null;
+	const thinkingLevel = saved?.thinkingLevel ?? model?.defaultThinkingLevel;
 	return {
 		provider: ref.provider,
 		model: ref.model,

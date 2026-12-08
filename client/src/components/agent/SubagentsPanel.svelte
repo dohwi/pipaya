@@ -11,7 +11,7 @@
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
 	import ListItem from "../ui/ListItem.svelte";
-	import ModelField from "../models/ModelField.svelte";
+	import ServerModelField from "../models/ServerModelField.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
@@ -184,13 +184,12 @@
 				<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.prompt} rows="8" placeholder={t("이 서브에이전트가 할 일, 지킬 규칙, 답하는 형식")} spellcheck="false"></textarea>
 			</FormField>
 			<FormField label={t("모델")} group hint={t("비워 두면 호출한 대화의 모델로 실행합니다")}>
-				<ModelField
-					conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
+				<ServerModelField
+					{serverId}
 					{models}
 					{providers}
 					value={splitModel(form.model)}
 					level={form.thinking}
-					favs={serverId === app.serverId ? app.favModels : []}
 					allowUnset
 					unsetLabel={t("호출한 대화의 모델")}
 					placeholder={t("호출한 대화의 모델")}

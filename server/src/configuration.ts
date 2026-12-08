@@ -139,8 +139,8 @@ const EndpointScope = {
 	profile: Type.Optional(AcpProfileSchema.properties.id),
 };
 const EndpointModelId = Type.String({ minLength: 1, maxLength: 512, pattern: "\\S" });
-const EndpointDefault = Type.Object({ ...EndpointScope, model: EndpointModelId, thinkingLevel: Type.Optional(Thinking) }, { additionalProperties: false });
-export const EndpointDefaultBody = Type.Object({ ...EndpointScope, model: Type.Union([EndpointModelId, Type.Null()]), thinkingLevel: Type.Optional(Thinking) }, { additionalProperties: false });
+const EndpointDefault = Type.Object({ ...EndpointScope, model: EndpointModelId, thinkingLevel: Type.Optional(Thinking), serviceTier: Type.Optional(Tier) }, { additionalProperties: false });
+export const EndpointDefaultBody = Type.Object({ ...EndpointScope, model: Type.Union([EndpointModelId, Type.Null()]), thinkingLevel: Type.Optional(Thinking), serviceTier: OptionalTier }, { additionalProperties: false });
 export const EndpointDefaultsResult = Type.Object({ endpointDefaults: Type.Array(EndpointDefault) });
 type EndpointDefaultSelection = Static<typeof EndpointDefault>;
 /** Where a model's reasoning strengths come from (response only): the owner's own list, a catalog match by name, or the plain default. */
@@ -559,7 +559,7 @@ export class Configuration {
 		return this.savedEndpointDefaults().filter((s) => available.get(s.provider)?.(s.model));
 	}
 
-	async setEndpointDefault({ provider, profile, model, thinkingLevel }: Static<typeof EndpointDefaultBody>) {
+	async setEndpointDefault({ provider, profile, model, thinkingLevel, serviceTier }: Static<typeof EndpointDefaultBody>) {
 		if (isAcpProvider(provider) !== (profile !== undefined)) throw badRequest("an agent CLI endpoint requires its base profile; API endpoints do not have profiles");
 		// One row per exact endpoint; concurrent writes never replace another endpoint's setting.
 		const key = `endpoint_default:${JSON.stringify([provider, profile ?? null])}`;
@@ -567,10 +567,12 @@ export class Configuration {
 			// Reset is idempotent even if the saved model or endpoint no longer exists.
 			this.db.query("DELETE FROM settings WHERE key = $key").run({ key });
 		} else {
-			const selection = { provider, ...(profile === undefined ? {} : { profile }), model, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) };
+			// null ("automatic") is the same as no speed: the model's own default applies, as for the server default
+			const selection = { provider, ...(profile === undefined ? {} : { profile }), model, ...(thinkingLevel === undefined ? {} : { thinkingLevel }), ...(serviceTier ? { serviceTier } : {}) };
 			const invalid = () => badRequest("choose an active chat model from the same endpoint");
 			if (!this.isEndpointModel(selection)) throw invalid();
 			if (thinkingLevel !== undefined && !this.acceptsThinking(provider, model, thinkingLevel)) throw badRequest("the model does not accept this reasoning strength");
+			if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
 			const available = await this.availableEndpointModels(provider);
 			if (!available(model) || !this.isEndpointModel(selection)) throw invalid();
 			this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data")

@@ -11,7 +11,8 @@
 	 * them), so nothing is looked up. `proxy`: the speed goes to a proxy, not OpenRouter (only the hint changes).
 	 */
 	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, label = t("응답 속도"), onchange }: {
-		api: Api; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
+		/** Only needed to look speeds up in the catalog (`lookup` without `offered`). */
+		api?: Api | null; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
 		/** An agent CLI model: fast is the CLI's own fast mode, switched on the CLI (nothing goes to a proxy). */
 		cli?: boolean;
 	} = $props();
@@ -27,7 +28,7 @@
 	const paid = (id: ServiceTier) => id === "priority" || id === "ultrafast";
 	$effect(() => {
 		tiers = []; failed = false; loaded = false;
-		if (!lookup || offered?.length) return;
+		if (!lookup || offered?.length || !api) return;
 		const controller = new AbortController();
 		api.scoped(controller.signal).catalogTiers(model).then(result => {
 			if (!controller.signal.aborted) { tiers = result.tiers; loaded = true; }

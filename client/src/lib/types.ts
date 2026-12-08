@@ -841,7 +841,7 @@ export interface DirListing {
 	truncated: boolean;
 }
 
-export interface EndpointDefault { provider: string; profile?: string; model: string; thinkingLevel?: ThinkingLevel }
+export interface EndpointDefault { provider: string; profile?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier }
 export interface ConfigurationInfo {
 	endpointDefaults?: EndpointDefault[];
 	providers: CustomProvider[];
