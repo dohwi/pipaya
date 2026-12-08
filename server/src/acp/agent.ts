@@ -93,6 +93,8 @@ export class AcpAgent {
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
 	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage }>();
+	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
+	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
 	private modeOption?: string;
 	/** The CLI's own permission mode, and its separate plan switch (Codex `collaboration_mode`) when it has one. */
@@ -200,7 +202,7 @@ export class AcpAgent {
 	private finishCall(id: string, isError: boolean) {
 		const entry = this.calls.get(id)!;
 		const { call, content, details } = mapTool(id, entry.wire);
-		this.state.pendingToolCalls.delete(id); this.calls.delete(id);
+		this.state.pendingToolCalls.delete(id); this.calls.delete(id); this.askedFirst.delete(id);
 		this.emit({ type: "tool_execution_end", toolCallId: id, toolName: call.name, result: { content, details }, isError });
 		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
 		this.results.push(message); this.emit({ type: "message_start", message }); this.record(message);
@@ -316,18 +318,34 @@ export class AcpAgent {
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk": case "agent_thought_chunk":
 				this.flushCalls(); this.advanceTurn(); this.chunk(u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking", contentText(u.content)); break;
-			case "tool_call": {
-				if (typeof u.toolCallId !== "string" || this.calls.has(u.toolCallId)) break;
-				this.advanceTurn(); const m = this.assistant(); this.endBlock();
-				const { call } = mapTool(u.toolCallId, u);
-				this.calls.set(call.id, { call, wire: u, message: m });
-				m.content.push(call); this.batch.push(call);
-				clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
-				if (u.status === "completed" || u.status === "failed" || u.content?.length) this.toolUpdate(u);
-				break;
-			}
+			case "tool_call": this.addCall(u); break;
 			case "tool_call_update": this.toolUpdate(u); break;
 		}
+	}
+	private addCall(u: Wire, asked = false) {
+		if (typeof u.toolCallId !== "string") return;
+		if (this.calls.has(u.toolCallId)) {
+			// the CLI reports a call it asked about first: what it says now fills in the card made for the question
+			if (this.askedFirst.delete(u.toolCallId)) this.toolUpdate(u);
+			return;
+		}
+		if (asked) this.askedFirst.add(u.toolCallId);
+		this.advanceTurn(); const m = this.assistant(); this.endBlock();
+		const { call } = mapTool(u.toolCallId, u);
+		this.calls.set(call.id, { call, wire: u, message: m });
+		m.content.push(call); this.batch.push(call);
+		clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
+		if (u.status === "completed" || u.status === "failed" || u.content?.length) this.toolUpdate(u);
+	}
+	/**
+	 * A card made only for a permission question that was refused or cancelled closes at once: the CLI will not run or report
+	 * that call, and an open card would end the turn as "interrupted". An allowed one stays open for the CLI to report as it runs.
+	 */
+	private settleRefused(id: string) {
+		const entry = this.calls.get(id);
+		if (!entry || !this.askedFirst.has(id)) return;
+		entry.wire = { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "not allowed" } }] };
+		this.finishCall(id, true);
 	}
 	private toolUpdate(u: Wire) {
 		this.flushCalls(); const entry = this.calls.get(u.toolCallId);
@@ -347,16 +365,20 @@ export class AcpAgent {
 		const cancelled = { outcome: { outcome: "cancelled" } };
 		const signal = this.turnSignal;
 		if (!signal || signal.aborted || !this.accepting || params.sessionId !== this.id) return cancelled;
-		this.flushCalls();
 		const { toolCall, options } = params;
 		if (typeof toolCall?.toolCallId !== "string" || !Array.isArray(options) || !options.every(o => typeof o?.optionId === "string" && typeof o.name === "string" && typeof o.kind === "string")) return cancelled;
+		// The question is answered on the call's own card (same id), so a call the CLI asks about before reporting it gets one now
+		if (!this.calls.has(toolCall.toolCallId)) this.addCall({ ...toolCall, sessionUpdate: "tool_call", status: "pending" }, true);
+		this.flushCalls();
 		let cancel!: () => void;
 		const aborted = new Promise<null>(resolve => { cancel = () => resolve(null); });
 		signal.addEventListener("abort", cancel, { once: true });
 		try {
 			const optionId = await Promise.race([aborted, this.opts.askPermission({ toolCallId: toolCall.toolCallId, title: toolCall.title ?? "Tool permission", options }, signal)]);
-			return !signal.aborted && options.some(o => o.optionId === optionId) ? { outcome: { outcome: "selected", optionId } } : cancelled;
-		} catch { return cancelled; }
+			const picked = signal.aborted ? undefined : options.find(o => o.optionId === optionId);
+			if (!picked || picked.kind.startsWith("reject")) this.settleRefused(toolCall.toolCallId);
+			return picked ? { outcome: { outcome: "selected", optionId } } : cancelled;
+		} catch { this.settleRefused(toolCall.toolCallId); return cancelled; }
 		finally { signal.removeEventListener("abort", cancel); }
 	}
 	private health(h: AcpProbeHealth) {
@@ -554,8 +576,10 @@ export class AcpAgent {
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {
-			entry.wire = { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "interrupted" } }] };
-			this.finishCall(id, true);
+			// a call only known from an allowed permission question that the CLI never reported: allowed, not interrupted
+			const allowed = this.askedFirst.has(id) && reason !== "aborted";
+			entry.wire = { ...entry.wire, status: allowed ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: allowed ? "allowed" : "interrupted" } }] };
+			this.finishCall(id, !allowed);
 		}
 		this.advanceTurn(); this.state.errorMessage = error;
 		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];

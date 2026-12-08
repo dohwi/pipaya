@@ -94,7 +94,8 @@ export async function askPermission(questions: QuestionManager, sessionId: strin
 	const warn = req.options.map((o) => dropsApprovals(o) ? "Turns off every later approval for this session" : "");
 	const outcome = await questions.ask({
 		sessionId,
-		toolCallId: `acp-permission-${req.toolCallId}`,
+		// the CLI's own call id: the client shows the question on that call's card (a prefixed id had no card, so it never showed)
+		toolCallId: req.toolCallId,
 		question: req.title ? `Allow: ${req.title}?` : "Allow this action?",
 		options: labels,
 		...(recommended >= 0 ? { recommended: labels[recommended] } : {}),
