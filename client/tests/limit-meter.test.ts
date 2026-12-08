@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lastChecked, meterColumns, poolColor, resetIn, summaryRows, tileMark } from "../src/lib/limit-meter";
+import { lastChecked, usedUp, meterColumns, poolColor, resetIn, summaryRows, tileMark } from "../src/lib/limit-meter";
 import type { LimitAccount, LimitTile } from "../src/lib/limit-strip";
 
 type Win = LimitAccount["windows"][number];
@@ -87,6 +87,19 @@ test("popover bars of one account: a past reset is stale (waiting for the next r
 		["Weekly", 60, null, true],
 		["Monthly", 100, null, false],
 	]);
+});
+
+test("used up: a main window at 0% (5-hour or weekly, in any pool); a per-model or monthly one alone, or no reading, is not", () => {
+	const one = (ws: Parameters<typeof acct>[2], extra = {}) => usedUp({ ...acct("alpha", "x", ws), ...extra });
+	expect(one([w5(0), wk(100)])).toBe(true);
+	expect(one([w5(100), wk(0)])).toBe(true);
+	expect(one([w5(98), wk(99.6)])).toBe(true); // reads as 0%
+	expect(one([w5(98), wk(95)])).toBe(false);
+	expect(one([w5(10), wk(20), { label: "Weekly · Opus", usedPercent: 100, windowMinutes: 10080 }])).toBe(false);
+	expect(one([{ label: "Monthly", usedPercent: 100, windowMinutes: null }])).toBe(true); // its only window is its main one
+	expect(one([{ ...w5(10), group: "G" }, { ...wk(100), group: "C" }])).toBe(true);
+	expect(one([w5(100)], { status: "error" })).toBe(false);
+	expect(one([])).toBe(false);
 });
 
 test("resetIn counts down in days, hours and minutes, and says nothing for a past or missing time", () => {

@@ -111,6 +111,16 @@ const mainOf = (ws: Window[]): Window[] => {
 };
 
 /**
+ * Used up: one of the account's main windows (5-hour, plain weekly; per pool) is at 0%, so it cannot take work until
+ * that window resets. A per-model or monthly window at 0% alone does not count; an account without readings is not.
+ */
+export const usedUp = (a: LimitTile["accounts"][number]): boolean => {
+	if (a.status !== "ok") return false;
+	const ws = a.windows.filter((w) => left(w) !== null);
+	return [...new Set(ws.map((w) => w.group ?? ""))].some((p) => mainOf(ws.filter((w) => (w.group ?? "") === p)).some((w) => Math.round(left(w)!) <= 0));
+};
+
+/**
  * The popover's bars, like the old strip's: one account shows every window it has; several show the mean of their main
  * windows (5-hour, weekly; else whatever they report), per pool when the CLI meters model families apart.
  */

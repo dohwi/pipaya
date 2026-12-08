@@ -3,7 +3,7 @@
 	import { portal } from "../../lib/dialog";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { pastLabel } from "../../lib/format";
-	import { lastChecked, resetIn, summaryRows, tileMark } from "../../lib/limit-meter";
+	import { lastChecked, resetIn, summaryRows, tileMark, usedUp } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
 	import Badge from "../ui/Badge.svelte";
 
@@ -47,8 +47,8 @@
 	const checked = $derived(lastChecked(tile));
 	const summary = $derived(summaryRows(tile, mark, now));
 	const account = $derived(index !== undefined ? tile.accounts[0] : undefined);
-	/** A window at 0%: the account cannot take work until it resets. */
-	const exhausted = $derived(summary.some((r) => r.remaining !== null && r.remaining <= 0));
+	/** A main window at 0%: the account cannot take work until it resets. */
+	const exhausted = $derived(!!account && usedUp(account));
 	/** When it fills up again; a past reset waits for the next reading; a full window with none has not started its clock. */
 	const resetText = (row: (typeof summary)[number]) => {
 		const when = resetIn(row.resetsAt, now);
