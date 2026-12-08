@@ -13,6 +13,7 @@
 	import { errorText, type Api } from "../../lib/api";
 	import { indexCatalog } from "../../lib/catalog-match";
 	import ConnectionFields from "./ConnectionFields.svelte";
+	import ConnectionKeys from "./ConnectionKeys.svelte";
 	import ModelList from "./ModelList.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import DiscardConfirm from "../shell/DiscardConfirm.svelte";
@@ -21,7 +22,7 @@
 	import ModelPage from "./ModelPage.svelte";
 	import type { CatalogInfo, CatalogModel, ConnectionResult, CustomProvider } from "../../lib/types";
 	import { directRouter, proxyTierApi } from "../../lib/service-tier";
-	import { applyMatch, collectModels, formFromProvider, headerError, newForm, newRow, parseLimit, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
+	import { applyMatch, collectModels, formFromProvider, headerError, keysError, keysPayload, newForm, newRow, parseLimit, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
 
 	/**
 	 * The add / edit dialog for one custom (OpenAI- or Anthropic-compatible) connection: its address and format, and
@@ -139,7 +140,9 @@
 		if (!f.baseUrl.trim()) return void (formError = t("Endpoint URL을 입력하세요.")), false;
 		discovering = true;
 		try {
-			const [res] = await Promise.all([a.discoverModels({ baseUrl: f.baseUrl.trim(), api: f.api, ...(f.isNew ? {} : { providerId: f.id }), ...(f.apiKey.trim() ? { apiKey: f.apiKey.trim() } : {}) }), ensureCatalog()]);
+			// A key typed into a new connection, else the first new key typed into the list, else the saved ones (the server picks).
+			const typed = f.apiKey.trim() || f.keys.find((k) => !k.id && k.key.trim())?.key.trim() || "";
+			const [res] = await Promise.all([a.discoverModels({ baseUrl: f.baseUrl.trim(), api: f.api, ...(f.isNew ? {} : { providerId: f.id }), ...(typed ? { apiKey: typed } : {}), proxy: f.proxy.trim() }), ensureCatalog()]);
 			f.rows = f.rows.filter((r) => r.id.trim() || r.name.trim());
 			const have = new Set(f.rows.map((r) => r.id.trim()));
 			let added = 0;
@@ -250,7 +253,7 @@
 		if (editing !== null) return closeModel(); // Enter inside a model page just goes back
 		formError = "";
 		confirmClose = false;
-		const invalid = headerError(f);
+		const invalid = headerError(f) ?? keysError(f);
 		if (invalid) return void (formError = invalid);
 		// A new connection with no models yet tries to read them from its upstream; if that fails it is still saved, empty.
 		if (!f.rows.some((r) => r.id.trim())) {
@@ -265,7 +268,8 @@
 		const out = res.out;
 		busy = true;
 		try {
-			await a.saveCustomProvider(f.id, { name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired, ...(parseLimit(f.maxConcurrent) ? { maxConcurrent: parseLimit(f.maxConcurrent)! } : {}), models: out });
+			// A new connection's single key goes through the credential route below (as before); an existing one sends its list.
+			await a.saveCustomProvider(f.id, { name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired, ...(parseLimit(f.maxConcurrent) ? { maxConcurrent: parseLimit(f.maxConcurrent)! } : {}), proxy: f.proxy.trim(), ...(f.isNew ? {} : { keys: keysPayload(f) }), models: out });
 			if (f.isNew && f.authRequired && f.apiKey.trim()) {
 				try {
 					await a.setCredential(f.id, f.apiKey.trim());
@@ -356,6 +360,7 @@
 				{/if}
 			{:else}
 				<ConnectionFields {form} onname={onName} />
+				{#if !form.isNew}<ConnectionKeys {form} {api} {busy} />{/if}
 				<ModelList
 					{form}
 					connection={api()?.connection}

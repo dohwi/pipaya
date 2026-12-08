@@ -26,6 +26,8 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/mcp/:name" && (method === "PATCH" || method === "DELETE")) ||
 	(path === "/mcp/reload" && method === "POST") ||
 	(path === "/guard" && method === "PUT") ||
+	// makes the server reach any address typed in (a proxy) and reports what came back
+	(path === "/configuration/providers/:id/proxy-check" && method === "POST") ||
 	// agent profiles pick which agent CLI the server starts and the folder that holds its login
 	(path === "/sessions/:id/acp/mode" && method === "POST") ||
 	((path === "/acp/profiles" || path === "/acp/settings" || path === "/acp/compaction" || path === "/acp/failover") && method === "PUT") ||

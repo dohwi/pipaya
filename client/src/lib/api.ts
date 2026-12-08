@@ -22,6 +22,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	CustomProvider,
 	ApiFormat,
 	CustomProviderInput,
+	ProxyCheckResult,
 	ModelSelection,
 	PipayaEvent,
 	RewindMode,
@@ -750,13 +751,16 @@ export class Api {
 	/** The OpenRouter catalog the model picker autocompletes from; `refresh` asks OpenRouter again now. */
 	catalogTiers = (model: string) => this.req<{ tiers: ServiceTier[] }>("GET", `/configuration/catalog/tiers?model=${encodeURIComponent(model)}`);
 	catalog = (refresh = false) => this.req<CatalogInfo>("GET", `/configuration/catalog${refresh ? "?refresh=1" : ""}`, undefined, undefined, 60_000);
-	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string }) =>
+	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string; proxy?: string }) =>
 		this.req<{ models: { id: string; name?: string }[] }>("POST", "/configuration/discover", input, undefined, 60_000);
 	saveCustomProvider = (id: string, input: CustomProviderInput) =>
 		this.req<CustomProvider>("PUT", `/configuration/providers/${encodeURIComponent(id)}`, input);
 	/** Re-read the connection's model list from its upstream now; resolves with the updated connection. */
 	refreshCustomProvider = (id: string) =>
 		this.req<CustomProvider>("POST", `/configuration/providers/${encodeURIComponent(id)}/refresh`, undefined, undefined, 60_000);
+	/** The public IP the connection (or one of its keys) leaves from; `proxy` checks a typed, unsaved address instead. */
+	checkConnectionProxy = (id: string, input: { keyId?: string; proxy?: string }) =>
+		this.req<ProxyCheckResult>("POST", `/configuration/providers/${encodeURIComponent(id)}/proxy-check`, input, undefined, 30_000);
 	deleteCustomProvider = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/configuration/providers/${encodeURIComponent(id)}`);
 	setEndpointDefault = (ref: {provider: string; profile?: string}, model: string | null) =>

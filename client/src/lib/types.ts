@@ -764,14 +764,53 @@ export interface CustomProviderInput {
 	authRequired: boolean;
 	/** Most requests this connection runs at once (every session, subagent and helper); more wait in line. Absent = no limit. */
 	maxConcurrent?: number;
+	/** Outbound proxy for every request of the connection (http/https). "" = none; absent = keep the saved one. The mask keeps the saved password. */
+	proxy?: string;
+	/** The API keys in priority order (absent = keep the saved ones). Saved keys go by `id`; a new one carries its `key`. */
+	keys?: CustomProviderKeyInput[];
 	models: CustomModel[];
 }
 
-export interface CustomProvider extends CustomProviderInput {
+/** One key in a save: a saved key by `id` (its secret kept unless `key` is typed), or a new one with its `key`. */
+export interface CustomProviderKeyInput {
+	id?: string;
+	label?: string;
+	key?: string;
+	/** The key's own proxy, which wins over the connection's. "" = none. */
+	proxy?: string;
+}
+
+/** One saved key as the server shows it: never the secret. */
+export interface CustomProviderKey {
+	id: string;
+	label?: string;
+	/** The key's last four characters ("…a1b2") */
+	hint: string;
+	/** The key's own proxy, password masked */
+	proxy?: string;
+	/** Skipped until then (ms since the epoch) after a rate limit, used-up credit or rejected key */
+	coolingUntil?: number;
+	/** The key saved the old way (PUT /providers/:id/credential) */
+	primary?: true;
+}
+
+export interface CustomProvider extends Omit<CustomProviderInput, "keys"> {
 	id: string;
 	/** A usable credential exists (or none is required) */
 	configured: boolean;
 	hasStoredKey: boolean;
+	/** Usable keys in priority order (absent on older servers) */
+	keys?: CustomProviderKey[];
+}
+
+/** The public IP a connection's requests leave from (POST /configuration/providers/:id/proxy-check). */
+export interface ProxyCheckResult {
+	ok: boolean;
+	durationMs: number;
+	ip?: string;
+	error?: string;
+	/** The check went through a proxy (false = the server's own way out) */
+	proxied: boolean;
 }
 
 export interface ModelSelection {
