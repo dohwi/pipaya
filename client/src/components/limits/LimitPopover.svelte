@@ -55,6 +55,8 @@
 	const exhausted = $derived(!!account && usedUp(account));
 	/** "Relay · Alpha" under "Relay" reads as "Alpha": the source line says the rest. */
 	const name = $derived(source && tile.label.startsWith(`${source} · `) ? tile.label.slice(source.length + 3) : tile.label);
+	/** Who reports it; an account's tile name too when no mark stands for it. */
+	const subText = $derived([account && !mark ? name : "", source ? t("{name} 제공", { name: source }) : ""].filter(Boolean).join(" · "));
 
 	let el = $state<HTMLElement | null>(null);
 	let pos = $state<{ left: number; top: number; max: number; above: boolean }>({ left: -9999, top: 0, max: 400, above: false });
@@ -91,21 +93,27 @@
 	onpointerenter={onenter}
 	onpointerleave={onleave}
 >
-	<div class="head">
-		<div class="titles">
-			<span class="title" title={tile.label}>{t("{name} 잔량", { name })}</span>
-			{#if source}<span class="source" title={source}>{t("{name} 제공", { name: source })}</span>{/if}
+	<!-- two lines like the sheet's card: the maker's mark with the account (or the tile when it has one account) and
+	     its state, then where it comes from and which account of how many -->
+	<div class="head" class:off={exhausted}>
+		<div class="title">
+			{#if mark}
+				<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" fill={mark.color} fill-rule={mark.mark.evenodd ? "evenodd" : "nonzero"}>
+					{#each mark.mark.d as d}<path {d} />{/each}
+				</svg>
+			{/if}
+			<span class="name" title={account?.name ?? tile.label}>{account?.name ?? name}</span>
+			{#if inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}
+			{#if exhausted}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 		</div>
-		<span class="count">{index !== undefined ? t("계정 {i}/{n}", { i: index + 1, n: total }) : t("계정 {n}개", { n: tile.accounts.length })}</span>
-	</div>
-	<div class="body" class:off={exhausted} title={exhausted ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
-		{#if account}
-			<div class="who">
-				<span class="name" title={account.name}>{account.name}</span>
-				{#if inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}
-				{#if exhausted}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
+		{#if subText || index !== undefined}
+			<div class="sub">
+				<span class="source" title={subText}>{subText}</span>
+				{#if index !== undefined}<span class="count">{t("계정 {i}/{n}", { i: index + 1, n: total })}</span>{/if}
 			</div>
 		{/if}
+	</div>
+	<div class="body" class:off={exhausted} title={exhausted ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 		{#if summary.length}
 			<LimitRows rows={summary} {now} off={exhausted} />
 		{:else}
@@ -138,37 +146,58 @@
 	.head {
 		flex: none;
 		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 8px;
+		flex-direction: column;
 		padding: 8px 12px;
 		border-bottom: 1px solid var(--border);
 	}
-	.titles {
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-	}
-	.source {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-	}
 	.title {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		line-height: 20px;
+	}
+	.glyph {
+		display: block;
+		flex: none;
+		width: 16px;
+		height: 16px;
+	}
+	.name {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-size: var(--fs-sm);
-		line-height: 20px;
 		font-weight: 600;
+	}
+	/* under the name, from the mark's left edge: the tile and who reports it, the account's place on the right */
+	.sub {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		min-width: 0;
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		color: var(--text-faint);
+	}
+	.source {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.count {
 		flex: none;
-		font-size: var(--fs-2xs);
+		margin-left: auto;
 		font-variant-numeric: tabular-nums;
+	}
+	/* a used-up account: switched off, its mark and name in grey like its bars until it resets */
+	.head.off .glyph {
+		opacity: 0.4;
+		filter: grayscale(1);
+	}
+	.head.off .name {
 		color: var(--text-faint);
 	}
 	.body {
@@ -176,25 +205,6 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		padding: 8px 12px;
-	}
-	/* the account this meter stands for, over its bars */
-	.who {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 8px;
-		line-height: 20px;
-	}
-	.name {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-weight: 600;
-	}
-	/* a used-up account: switched off, its name and bars in grey (red included) until it resets */
-	.body.off .name {
-		color: var(--text-faint);
 	}
 	.status {
 		color: var(--text-faint);
