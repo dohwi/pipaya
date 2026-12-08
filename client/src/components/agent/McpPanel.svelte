@@ -256,6 +256,7 @@
 				? { command: f.command.trim(), args: lines(f.args), env: pairs(f.env, "="), ...(f.inheritEnv ? { inheritEnv: true } : {}) }
 				: { url: f.url.trim(), headers: pairs(f.headers, ":") }),
 			...(old?.allowTools !== undefined ? { allowTools: old.allowTools } : {}),
+			...(old?.serverSkills === false ? { serverSkills: false } : {}),
 			...(denyTools.length ? { denyTools } : {}),
 			...(skills.length ? { skills } : {}),
 		};

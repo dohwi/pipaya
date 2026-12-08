@@ -20,6 +20,7 @@ import { onQueue } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
+import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
@@ -503,12 +504,32 @@ export class SessionManager {
 	}
 
 	/**
-	 * Renders the `<mcp_guides>` block for the system prompt when the session is in non-deferred mode (<= 15 MCP tools).
-	 * Uses enabled server config (not transient connection state) so reconnects don't churn the system prompt cache.
-	 * Empty in deferred mode (where guides are delivered on demand inside `mcp_search` results to keep prompts small).
+	 * MCP blocks of the system prompt: attached guides and server instructions (non-deferred mode only, see
+	 * `mcpGuidesAndInstructions`) plus the metadata of skills MCP servers serve themselves (both modes; these follow the
+	 * live connection, so a server that disconnects drops them).
 	 */
 	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
 		if (out) out.instructionKeys = undefined;
+		const serverSkills = this.promptMcpServerSkills();
+		const guides = this.mcpGuidesAndInstructions(id, snapshot, out);
+		return [guides, serverSkills].filter(Boolean).join("\n\n");
+	}
+
+	/**
+	 * Metadata of skills served by MCP servers themselves (untrusted, bodies fetched on demand with `mcp_skill`), in both
+	 * deferred and non-deferred mode. Empty when no server serves skills or `mcp_skill` is switched off.
+	 */
+	private promptMcpServerSkills(): string {
+		if (!this.mcp || this.disabledTools().includes(MCP_SKILL_TOOL)) return "";
+		return formatMcpSkillsPrompt(this.mcp.serverSkillCatalog());
+	}
+
+	/**
+	 * The `<mcp_guides>` block when the session is in non-deferred mode (<= 15 MCP tools). Uses enabled server config
+	 * (not transient connection state) so reconnects don't churn the system prompt cache. Empty in deferred mode (where
+	 * guides are delivered on demand inside `mcp_search` results to keep prompts small).
+	 */
+	private mcpGuidesAndInstructions(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
 		if (!this.mcp || this.mcp.isDeferred()) return "";
 		const rendered = this.promptMcpInstructions();
 		if (out && rendered.keys.length) out.instructionKeys = new Set(rendered.keys);
@@ -2989,7 +3010,7 @@ export class SessionManager {
 	}
 
 	private toolPlan(names: string[], sessionId?: string) {
-		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId)], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -3371,7 +3392,8 @@ export class SessionManager {
 
 	/** Session-scoped tool definitions, adding `mcp_search` when active MCP tools are in deferred mode. */
 	private sessionToolDefs(sessionId?: string): Record<string, ToolDef> {
-		const defs = this.toolDefs();
+		let defs = this.toolDefs();
+		if (this.mcp && !defs[MCP_SKILL_TOOL] && this.mcp.serverSkillCatalog().length) defs = { ...defs, [MCP_SKILL_TOOL]: this.mcp.skillToolDef() };
 		if (!this.mcp?.isDeferred() || defs[MCP_SEARCH_TOOL]) return defs;
 		const sid = sessionId ?? "preview";
 		return {

@@ -50,6 +50,7 @@ function formatServer(s: McpServerView): string {
 	if (s.allowTools !== undefined) flags.push(`allowTools: ${s.allowTools.length ? s.allowTools.join(", ") : "(none)"}`);
 	if (s.denyTools?.length) flags.push(`denyTools: ${s.denyTools.join(", ")}`);
 	if (s.skills?.length) flags.push(`skills: ${s.skills.join(", ")}`);
+	if (s.serverSkills === false) flags.push("serverSkills: off");
 
 	const lines = [`- ${s.name} [${s.status}] · ${endpoint}${flags.length ? ` (${flags.join("; ")})` : ""}`];
 	if (s.status === "ready") {
@@ -91,6 +92,7 @@ const DESCRIPTION = [
 	"add (name, transport: stdio|http, command/args/env/inheritEnv or url/headers, enabled?, allowTools?, denyTools?, skills?): register a new server (enabled defaults to true) and wait briefly for its connection.",
 	"update (name, ...fields): change one server without touching others; env/headers merge keys (set a key to null to delete it; omitted keys keep stored secrets); allowTools/denyTools/skills accept null to clear.",
 	"skills: attach usage-guide skill names (e.g. `['mcp-browser-guide']`, including manual-only skills) so agents automatically receive the guide whenever they load or use that MCP server.",
+	"serverSkills: skills a server serves itself (MCP Skills extension) are offered as untrusted `<server>:<skill>` entries read with `mcp_skill`; set false to stop offering one server's skills (null restores the default, on).",
 	"enable / disable (name): turn a server on or off. remove (name): delete a server. reload (name?): reconnect one server or all.",
 	"For API keys or tokens, prefer having the user enter secrets in Settings → MCP servers (or add placeholders) so secrets are not stored in chat history.",
 ].join("\n");
@@ -125,6 +127,7 @@ export const mcpTool: ToolDef = {
 				allowTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Only expose these tool names (null clears the allowlist in update)" })),
 				denyTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Hide these tool names (null clears the denylist in update)" })),
 				skills: Type.Optional(Type.Union([SkillListSchema, Type.Null()], { description: "Attach guide skill names (delivered automatically when loading/using this MCP server; null clears in update)" })),
+				serverSkills: Type.Optional(Type.Union([Type.Boolean(), Type.Null()], { description: "Offer skills this server serves itself as untrusted on-demand skills (default true; null restores the default in update)" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p, signal) {
@@ -161,6 +164,7 @@ export const mcpTool: ToolDef = {
 							...(Array.isArray(p.allowTools) ? { allowTools: p.allowTools } : {}),
 							...(Array.isArray(p.denyTools) ? { denyTools: p.denyTools } : {}),
 							...(Array.isArray(p.skills) ? { skills: p.skills } : {}),
+							...(p.serverSkills === false ? { serverSkills: false } : {}),
 						};
 						let info = ops.add(cfg);
 						if (enabled) info = await ops.waitFor(name, WAIT_TIMEOUT_MS, signal);
@@ -181,6 +185,7 @@ export const mcpTool: ToolDef = {
 							...(p.allowTools !== undefined ? { allowTools: p.allowTools } : {}),
 							...(p.denyTools !== undefined ? { denyTools: p.denyTools } : {}),
 							...(p.skills !== undefined ? { skills: p.skills } : {}),
+							...(p.serverSkills !== undefined ? { serverSkills: p.serverSkills } : {}),
 						};
 						let info = ops.patch(name, patch);
 						const target = info.servers.find((s) => s.name.toLowerCase() === name.toLowerCase());

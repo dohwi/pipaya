@@ -36,6 +36,7 @@ import { AcpLegacyTty } from "./acp/legacy-tty.ts";
 import { AcpSessionIds } from "./acp/session-ids.ts";
 import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
+import { MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
 import { registerImageModelRoutes } from "./routes/image-model-routes.ts";
 import { VoiceSettings, realtimeSocketOf, VOICE_REALTIME_CREDENTIAL_ID, voiceOriginOf, type RealtimeSettingsValue } from "./voice-input.ts";
@@ -427,7 +428,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => configuration.close());
 	// A group pane shows a session or a terminal; terminal ids carry their own prefix so the two never clash.
 	// generate_image can be switched off like an extension tool, while an image model makes it exist at all.
-	configuration.setSwitchableSource(() => [...TOGGLEABLE_TOOLS, ...extensions.switchableTools(), ...(imageModel.resolve() ? [IMAGE_TOOL] : [])]);
+	configuration.setSwitchableSource(() => [...TOGGLEABLE_TOOLS, MCP_SKILL_TOOL, ...extensions.switchableTools(), ...(imageModel.resolve() ? [IMAGE_TOOL] : [])]);
 	const groups = new GroupManager(
 		db,
 		bus,

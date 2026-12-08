@@ -317,6 +317,8 @@ export interface McpServer {
 	allowTools?: string[];
 	denyTools?: string[];
 	skills?: string[];
+	/** false = do not offer the skills this server serves itself (default on). */
+	serverSkills?: boolean;
 }
 
 export interface McpServerInfo extends McpServer {
