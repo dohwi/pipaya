@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { accountEntries, accountTone, lastChecked, meterColumns, poolColor, resetIn, summaryRows, tileMark } from "../src/lib/limit-meter";
+import { lastChecked, meterColumns, poolColor, resetIn, summaryRows, tileMark } from "../src/lib/limit-meter";
 import type { LimitAccount, LimitTile } from "../src/lib/limit-strip";
 
 type Win = LimitAccount["windows"][number];
@@ -79,32 +79,14 @@ test("popover bars: one account shows every window, several show the mean of the
 	expect(summaryRows(tile("Alpha", [acct("alpha", "c", [], { status: "auth" })]))).toEqual([]);
 });
 
-test("account lines: usable lowest first, used-up next, broken last, dashboard bands and reset text", () => {
+test("popover bars of one account: a past reset is stale (waiting for the next reading), a future one is not", () => {
 	const now = 1_000_000;
-	const list = accountEntries(tile("Alpha", [
-		acct("alpha", "full", [w5(0), wk(10, undefined)]),
-		acct("alpha", "broken", [], { status: "error" }),
-		acct("alpha", "low", [{ ...w5(100), resetsAt: now + 125 * 60_000 }, { ...wk(40), resetsAt: now - 1 }]),
-	]), now);
-	expect(list.map((e) => e.name)).toEqual(["full", "low", "broken"]);
-	expect(list.map((e) => e.exhausted)).toEqual([false, true, false]);
-	expect(list[1]!.lines).toEqual([
-		{ label: "5 h", remaining: 0, tone: "low", reset: "resets in 2 h 5 min" },
-		{ label: "Weekly", remaining: 60, tone: "high", reset: "reset · waiting for the next reading" },
+	const rows = summaryRows(tile("Alpha", [acct("alpha", "a", [{ ...w5(0), resetsAt: now + 60_000 }, { ...wk(40), resetsAt: now - 1 }, { label: "Monthly", usedPercent: 0, windowMinutes: null }])]), null, now);
+	expect(rows.map((r) => [r.label, r.remaining, r.resetsAt, r.stale])).toEqual([
+		["5 h", 100, now + 60_000, false],
+		["Weekly", 60, null, true],
+		["Monthly", 100, null, false],
 	]);
-	expect(list[0]!.lines[0]!.reset).toBe("unused · starts on first use");
-	expect(list[2]!.lines).toEqual([]);
-	expect([59, 30, 29, 10, 9].map(accountTone)).toEqual(["med", "med", "warn", "warn", "low"]);
-});
-
-test("used up: any shown window at 0% (5-hour or weekly) marks the account, sorted under the usable ones", () => {
-	const list = accountEntries(tile("Alpha", [
-		acct("alpha", "weekly-out", [w5(0), wk(100)]),
-		acct("alpha", "five-out", [w5(100), wk(30)]),
-		acct("alpha", "ok-low", [w5(98), wk(95)]),
-		acct("alpha", "fine", [w5(20), wk(30)]),
-	]), 0);
-	expect(list.map((e) => [e.name, e.exhausted])).toEqual([["ok-low", false], ["fine", false], ["five-out", true], ["weekly-out", true]]);
 });
 
 test("resetIn counts down in days, hours and minutes, and says nothing for a past or missing time", () => {

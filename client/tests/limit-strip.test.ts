@@ -7,7 +7,7 @@ const store = new Map<string, string>();
 	removeItem: (k: string) => void store.delete(k),
 };
 
-const { familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberAccountOpen, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+const { accountTiles, familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberAccountOpen, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
 type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
 
 const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
@@ -31,6 +31,17 @@ test("tiles: one per CLI in first-seen order, the tightest window of every accou
 		["alpha", "Alpha", 100, "ok", 1],
 	]);
 	expect(limitTiles([acct("codex", "a", [10])], ["codex"])).toEqual([]);
+});
+
+test("account tiles: a meter per account with its own tightest window, keyed by the account; one account is the tile itself", () => {
+	const [codex, alpha] = limitTiles([acct("codex", "a", [10, 50]), acct("alpha", "b", [0, 0]), acct("codex", "c", [95, 20]), acct("codex", "d", [], { status: "auth", windows: [] })]);
+	const per = accountTiles(codex!);
+	expect(per.map((x) => [x.id, x.label, x.remaining, x.tone, x.window ? "w" : "", x.accounts.map((a) => a.profileId)])).toEqual([
+		["acp-codex\0a", "Codex", 50, "ok", "w", ["a"]],
+		["acp-codex\0c", "Codex", 5, "danger", "w", ["c"]],
+		["acp-codex\0d", "Codex", null, "none", "", ["d"]],
+	]);
+	expect(accountTiles(alpha!)).toEqual([alpha!]);
 });
 
 test("tiles: an account without numbers is a tile with no value, never 0%", () => {

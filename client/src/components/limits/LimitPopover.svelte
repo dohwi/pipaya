@@ -3,19 +3,21 @@
 	import { portal } from "../../lib/dialog";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { pastLabel } from "../../lib/format";
-	import { accountEntries, lastChecked, resetIn, summaryRows, tileMark } from "../../lib/limit-meter";
+	import { lastChecked, resetIn, summaryRows, tileMark } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
 	import Badge from "../ui/Badge.svelte";
 
 	/**
-	 * A tile's details next to it, laid out as the old strip drew them: the tile's name, who reports it ("Relay 제공",
-	 * "Alpha CLI 제공") and account count, one bar per
-	 * window (the mean over the accounts, when the soonest one fills up again under it), then "계정별" with each account's
-	 * own windows as coloured text (a used-up account greyed out with a "소진" badge, under the usable ones), and how old the reading is. Hover shows it with a mouse; a click pins it (touch, keyboard). "전체 보기" opens the full sheet.
+	 * One meter's details next to it: the tile's name, who reports it ("Relay 제공", "Alpha CLI 제공"), which account
+	 * of how many it is (a CLI with several accounts has a meter per account), one bar per window with when it fills up
+	 * again, and how old the reading is. Hover shows it with a mouse; a click pins it (touch, keyboard). "전체 보기" opens
+	 * the full sheet.
 	 */
 	let {
 		tile,
 		source = "",
+		index,
+		total = 1,
 		anchor,
 		onenter,
 		onleave,
@@ -24,6 +26,9 @@
 		tile: LimitTile;
 		/** Who reports the tile (an agent CLI or an extension); its prefix is dropped from the title. */
 		source?: string;
+		/** Which of the CLI's accounts this meter is (0-based), when it has several; `total` counts them. */
+		index?: number;
+		total?: number;
 		anchor: DOMRect;
 		onenter: () => void;
 		onleave: (e: PointerEvent) => void;
@@ -41,7 +46,16 @@
 	});
 	const checked = $derived(lastChecked(tile));
 	const summary = $derived(summaryRows(tile, mark, now));
-	const accounts = $derived(tile.accounts.length > 1 ? accountEntries(tile, now) : []);
+	const account = $derived(index !== undefined ? tile.accounts[0] : undefined);
+	/** A window at 0%: the account cannot take work until it resets. */
+	const exhausted = $derived(summary.some((r) => r.remaining !== null && r.remaining <= 0));
+	/** When it fills up again; a past reset waits for the next reading; a full window with none has not started its clock. */
+	const resetText = (row: (typeof summary)[number]) => {
+		const when = resetIn(row.resetsAt, now);
+		if (when) return t("{when} 초기화", { when });
+		if (row.stale) return t("초기화됨 · 갱신 대기");
+		return row.remaining !== null && row.remaining >= 100 ? t("사용 전 · 첫 사용 시 시작") : "";
+	};
 	const pct = (n: number) => `${Math.round(n)}%`;
 	/** "Relay · Alpha" under "Relay" reads as "Alpha": the source line says the rest. */
 	const name = $derived(source && tile.label.startsWith(`${source} · `) ? tile.label.slice(source.length + 3) : tile.label);
@@ -72,7 +86,7 @@
 	use:portal
 	role="dialog"
 	tabindex="-1"
-	aria-label={source ? `${t("{name} 잔량", { name: tile.label })}, ${t("{name} 제공", { name: source })}` : t("{name} 잔량", { name: tile.label })}
+	aria-label={[t("{name} 잔량", { name: tile.label }), account?.name, source ? t("{name} 제공", { name: source }) : ""].filter(Boolean).join(", ")}
 	style:left="{pos.left}px"
 	style:top="{pos.top}px"
 	style:max-height="{pos.max}px"
@@ -86,39 +100,29 @@
 			<span class="title" title={tile.label}>{t("{name} 잔량", { name })}</span>
 			{#if source}<span class="source" title={source}>{t("{name} 제공", { name: source })}</span>{/if}
 		</div>
-		<span class="count">{t("계정 {n}개", { n: tile.accounts.length })}</span>
+		<span class="count">{index !== undefined ? t("계정 {i}/{n}", { i: index + 1, n: total }) : t("계정 {n}개", { n: tile.accounts.length })}</span>
 	</div>
 	<div class="body">
+		{#if account}
+			<div class="who" class:off={exhausted}>
+				<span class="name" title={account.name}>{account.name}</span>
+				{#if exhausted}<Badge size="sm" title={t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}>{t("소진")}</Badge>{/if}
+			</div>
+		{/if}
 		{#each summary as row, i}
 			{#if row.pool && row.pool !== summary[i - 1]?.pool}<div class="pool" class:divider={i > 0} title={row.pool}>{row.pool}</div>{/if}
-			{@const when = resetIn(row.resetsAt, now)}
+			{@const when = resetText(row)}
 			<div class="row-wrap">
 				<div class="row" role="meter" aria-label={row.pool ? `${row.pool} ${row.label}` : row.label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={row.remaining ?? undefined} aria-valuetext={row.remaining === null ? t("잔량 정보 없음") : pct(row.remaining)}>
 					<span class="label" title={row.label}>{row.label}</span>
 					<span class="track" class:unknown={row.remaining === null}>{#if row.remaining}<span class="fill" style:--bar={row.color} data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
 					<span class="value" data-tone={row.tone}>{row.remaining === null ? "–" : pct(row.remaining)}</span>
 				</div>
-				{#if when}<div class="reset">{t("{when} 초기화", { when })}</div>{/if}
+				{#if when}<div class="reset">{when}</div>{/if}
 			</div>
 		{:else}
-			{#if !accounts.length}<div class="status">{status(tile.accounts[0]?.status ?? "unavailable")}</div>{/if}
+			<div class="status">{status(tile.accounts[0]?.status ?? "unavailable")}</div>
 		{/each}
-		{#if accounts.length}
-			<div class="group" class:divider={summary.length > 0}>{t("계정별")}</div>
-			{#each accounts as a (a.key)}
-				<section class="account" class:off={a.exhausted}>
-					<div class="name-row">
-						<span class="name" title={a.name}>{a.name}</span>
-						{#if a.exhausted}<Badge size="sm" title={t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}>{t("소진")}</Badge>{/if}
-					</div>
-					{#each a.lines as l}
-						<div class="wline">{l.label} <span class="pct" data-tone={l.tone}>{pct(l.remaining)}</span>{l.reset ? ` · ${l.reset}` : ""}</div>
-					{:else}
-						<div class="wline">{status(a.status)}</div>
-					{/each}
-				</section>
-			{/each}
-		{/if}
 	</div>
 	<div class="foot">
 		<span class="updated">{checked ? t("{when} 업데이트", { when: pastLabel(checked, now) }) : ""}</span>
@@ -189,8 +193,7 @@
 	.row-wrap + .row-wrap {
 		margin-top: 4px;
 	}
-	.pool,
-	.group {
+	.pool {
 		margin-bottom: 4px;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -199,66 +202,29 @@
 		font-weight: 600;
 		color: var(--text-faint);
 	}
-	.pool.divider,
-	.group.divider {
+	.pool.divider {
 		margin-top: 8px;
 		padding-top: 8px;
 		border-top: 1px solid var(--border);
 	}
-	.account + .account {
-		margin-top: 4px;
-	}
-	.name-row {
+	/* the account this meter stands for, over its bars */
+	.who {
 		display: flex;
 		align-items: center;
 		gap: 8px;
+		margin-bottom: 8px;
+		line-height: 20px;
 	}
 	.name {
 		min-width: 0;
-		overflow-wrap: anywhere;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-weight: 600;
-		color: var(--text);
 	}
-	/* a used-up account: name and lines in the faint grey, only the 0% keeps its red so the reason stays readable */
-	.off .name,
-	.off .wline,
-	.off .pct:not([data-tone="low"]),
-	:global(:root[data-theme="dark"]) .off .pct:not([data-tone="low"]) {
+	/* a used-up account: its name in the faint grey, the bars keep their own red */
+	.who.off .name {
 		color: var(--text-faint);
-	}
-	.wline {
-		font-size: var(--fs-2xs);
-		color: var(--text-dim);
-		overflow-wrap: anywhere;
-	}
-	.pct {
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-	}
-	/* a usage dashboard's --pct-* colours, light then dark */
-	.pct[data-tone="high"] {
-		color: #047857;
-	}
-	.pct[data-tone="med"] {
-		color: #2563eb;
-	}
-	.pct[data-tone="warn"] {
-		color: #b45309;
-	}
-	.pct[data-tone="low"] {
-		color: #c81e1e;
-	}
-	:global(:root[data-theme="dark"]) .pct[data-tone="high"] {
-		color: #4cc9a0;
-	}
-	:global(:root[data-theme="dark"]) .pct[data-tone="med"] {
-		color: #7fb0ff;
-	}
-	:global(:root[data-theme="dark"]) .pct[data-tone="warn"] {
-		color: #e0a266;
-	}
-	:global(:root[data-theme="dark"]) .pct[data-tone="low"] {
-		color: #f08a8a;
 	}
 	.row {
 		display: grid;

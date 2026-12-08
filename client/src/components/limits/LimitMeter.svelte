@@ -10,6 +10,7 @@
 	 */
 	let {
 		tile,
+		account,
 		open = false,
 		onpick,
 		onhover,
@@ -17,6 +18,8 @@
 		el = $bindable(),
 	}: {
 		tile: LimitTile;
+		/** The account it stands for, when its CLI has several (each gets a meter of its own). */
+		account?: string;
 		open?: boolean;
 		onpick: (e: MouseEvent) => void;
 		onhover: (e: PointerEvent) => void;
@@ -27,10 +30,11 @@
 	const mark = $derived(tileMark(tile));
 	const columns = $derived(meterColumns(tile, mark));
 	const pct = (n: number) => `${Math.round(n)}%`;
+	const who = $derived(account ? `${tile.label} ${account}` : tile.label);
 	const aria = $derived(
 		tile.remaining === null
-			? `${tile.label} ${t("잔량 정보 없음")}`
-			: `${tile.label} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`,
+			? `${who} ${t("잔량 정보 없음")}`
+			: `${who} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`,
 	);
 </script>
 
