@@ -1,4 +1,5 @@
 import { limitTone, orderWindows, remainingLimits, type AccountLimits, type LimitTone } from "./account-limits";
+import { usedUp } from "./limit-meter";
 import { K, read, write } from "./persist";
 
 /**
@@ -68,13 +69,15 @@ function add(tile: LimitTile, a: LimitAccount): void {
 }
 
 /**
- * What the strip draws for a tile: one meter per account (keyed by the account, in the server's order), or the tile
- * itself when it has one. Plans give accounts different allowances and a CLI reports only shares, so a mean over the
- * accounts would weigh a small plan like a large one: each account keeps its own bars.
+ * What the strip draws for a tile: one meter per account (keyed by the account), or the tile itself when it has one.
+ * Plans give accounts different allowances and a CLI reports only shares, so a mean over the accounts would weigh a
+ * small plan like a large one: each account keeps its own bars. Usable accounts come first in the server's order, then
+ * the used-up ones, then those without a reading.
  */
 export function accountTiles(tile: LimitTile): LimitTile[] {
 	if (tile.accounts.length < 2) return [tile];
-	return tile.accounts.map((a) => {
+	const rank = (a: LimitAccount) => (a.status !== "ok" || !remainingLimits(a).length ? 2 : usedUp(a) ? 1 : 0);
+	return [...tile.accounts].sort((x, y) => rank(x) - rank(y)).map((a) => {
 		const one: LimitTile = { id: a.key, label: tile.label, remaining: null, tone: "none", window: "", accounts: [] };
 		add(one, a);
 		return one;

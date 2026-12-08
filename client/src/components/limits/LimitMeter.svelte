@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { meterColumns, tileMark } from "../../lib/limit-meter";
+	import { meterColumns, tileMark, usedUp } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
 
 	/**
@@ -31,10 +31,12 @@
 	const columns = $derived(meterColumns(tile, mark));
 	const pct = (n: number) => `${Math.round(n)}%`;
 	const who = $derived(account ? `${tile.label} ${account}` : tile.label);
+	/** A one-account meter whose account is used up (the popover's "소진"): grey mark, faded bars. */
+	const off = $derived(tile.accounts.length === 1 && usedUp(tile.accounts[0]!));
 	const aria = $derived(
 		tile.remaining === null
 			? `${who} ${t("잔량 정보 없음")}`
-			: `${who} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`,
+			: `${who} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${off ? ` · ${t("소진")}` : tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`,
 	);
 </script>
 
@@ -44,6 +46,7 @@
 	class="meter tap"
 
 	class:none={tile.remaining === null}
+	class:off
 	data-tone={tile.tone}
 	data-tile={tile.id}
 	aria-label={aria}
@@ -152,6 +155,14 @@
 		background: var(--danger);
 	}
 	.meter.none .glyph {
+		opacity: 0.6;
+	}
+	/* used up: a grey mark and faded bars, like the popover's greyed account; it sits after the usable ones */
+	.meter.off .glyph {
+		opacity: 0.35;
+		filter: grayscale(1);
+	}
+	.meter.off .track {
 		opacity: 0.6;
 	}
 	@media (prefers-reduced-motion: reduce) {

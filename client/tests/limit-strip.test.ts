@@ -44,6 +44,11 @@ test("account tiles: a meter per account with its own tightest window, keyed by 
 	expect(accountTiles(alpha!)).toEqual([alpha!]);
 });
 
+test("account tiles: usable accounts first in the server's order, then the used-up ones, then those without a reading", () => {
+	const [codex] = limitTiles([acct("codex", "none", [], { status: "auth", windows: [] }), acct("codex", "out", [10, 100]), acct("codex", "b", [50, 50]), acct("codex", "a", [90, 20])]);
+	expect(accountTiles(codex!).map((x) => x.accounts[0]!.profileId)).toEqual(["b", "a", "out", "none"]);
+});
+
 test("tiles: an account without numbers is a tile with no value, never 0%", () => {
 	const [tile] = limitTiles([acct("alpha", "a", [], { status: "error" })]);
 	expect(tile!.remaining).toBeNull();
