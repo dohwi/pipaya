@@ -5,11 +5,12 @@
 	import { pastLabel } from "../../lib/format";
 	import { accountEntries, lastChecked, resetIn, summaryRows, tileMark } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
+	import Badge from "../ui/Badge.svelte";
 
 	/**
 	 * A tile's details next to it, laid out as the old strip drew them: the tile's name and account count, one bar per
 	 * window (the mean over the accounts, when the soonest one fills up again under it), then "계정별" with each account's
-	 * own windows as coloured text, lowest first, and how old the reading is. Hover shows it with a mouse; a click pins it (touch, keyboard). "전체 보기" opens the full sheet.
+	 * own windows as coloured text (a used-up account greyed out with a "소진" badge, under the usable ones), and how old the reading is. Hover shows it with a mouse; a click pins it (touch, keyboard). "전체 보기" opens the full sheet.
 	 */
 	let {
 		tile,
@@ -96,8 +97,11 @@
 		{#if accounts.length}
 			<div class="group" class:divider={summary.length > 0}>{t("계정별")}</div>
 			{#each accounts as a (a.key)}
-				<section class="account">
-					<div class="name" title={a.name}>{a.name}</div>
+				<section class="account" class:off={a.exhausted}>
+					<div class="name-row">
+						<span class="name" title={a.name}>{a.name}</span>
+						{#if a.exhausted}<Badge size="sm" title={t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}>{t("소진")}</Badge>{/if}
+					</div>
 					{#each a.lines as l}
 						<div class="wline">{l.label} <span class="pct" data-tone={l.tone}>{pct(l.remaining)}</span>{l.reset ? ` · ${l.reset}` : ""}</div>
 					{:else}
@@ -183,10 +187,23 @@
 	.account + .account {
 		margin-top: 4px;
 	}
+	.name-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
 	.name {
+		min-width: 0;
 		overflow-wrap: anywhere;
 		font-weight: 600;
 		color: var(--text);
+	}
+	/* a used-up account: name and lines in the faint grey, only the 0% keeps its red so the reason stays readable */
+	.off .name,
+	.off .wline,
+	.off .pct:not([data-tone="low"]),
+	:global(:root[data-theme="dark"]) .off .pct:not([data-tone="low"]) {
+		color: var(--text-faint);
 	}
 	.wline {
 		font-size: var(--fs-2xs);
