@@ -27,7 +27,6 @@ export const en: Record<string, string> = {
 	"잔량 조회 권한 없음": "No access to account limits",
 	"서버 연결 확인": "Check server connection",
 	"잔량 조회 실패": "Could not load account limits",
-	"CLI 잔량 조회 실패": "CLI could not read account limits",
 	"잔량 다시 조회": "Retry account limits",
 	"잔량 정보 없음": "Allowance unavailable",
 	"{when} 초기화": "resets {when}",

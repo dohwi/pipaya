@@ -797,7 +797,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             limits_sheet = page.get_by_role("dialog", name="계정 잔량")
             limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
             expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
-            expect(limits_sheet.locator("summary").first).to_contain_text("10%")
+            expect(limits_sheet.locator(".acct").first).to_contain_text("10%")
             page.unroute("**/acp/usage*", old_server)
             # the 5-hour window reads first and the weekly one under it, whatever order the CLI gave them
             quota_calls = []
@@ -808,12 +808,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.route("**/acp/usage*", quota_fixture)
             limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
             expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
-            demo_sheet = limits_sheet.locator("summary").first
-            expect(demo_sheet.locator(".windows")).to_have_text("5시간 73%·주간 0%")
+            # the sheet draws each account like the popover: a bar per window, 5-hour first, a used-up account marked
+            demo_sheet = limits_sheet.locator(".acct").first
+            expect(demo_sheet.locator("[role=meter] .label")).to_have_text(["5시간", "주간"])
+            expect(demo_sheet.locator("[role=meter] .value")).to_have_text(["73%", "0%"])
+            expect(demo_sheet.get_by_text("소진", exact=True)).to_be_visible()
             assert quota_calls, "the sheet never read the limits"
-            demo_sheet.click()
-            sheet_rows = limits_sheet.locator("details[open] .expanded [role=meter] .label")
-            expect(sheet_rows).to_have_text(["5시간", "주간"])
             limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
             expect(limits_sheet).to_have_count(0)
             tile.click()

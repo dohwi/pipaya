@@ -7,7 +7,7 @@ const store = new Map<string, string>();
 	removeItem: (k: string) => void store.delete(k),
 };
 
-const { accountTiles, familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberAccountOpen, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+const { accountTiles, familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
 type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
 
 const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
@@ -118,10 +118,8 @@ test("prefs parse falsy and junk values to the defaults", () => {
 test("view memory: per server, sanitized, bounded, the latest server kept last", () => {
 	expect(viewMemory("s1")).toEqual({ strip: 0, sheet: 0, open: [] });
 	rememberView("s1", { strip: 120.6 });
-	rememberAccountOpen("s1", "k1", true);
-	rememberAccountOpen("s1", "k2", true);
-	rememberAccountOpen("s1", "k1", false);
-	expect(viewMemory("s1")).toEqual({ strip: 121, sheet: 0, open: ["k2"] });
+	rememberView("s1", { sheet: 40 });
+	expect(viewMemory("s1")).toEqual({ strip: 121, sheet: 40, open: [] });
 	expect(viewMemory("s2").open).toEqual([]);
 	expect(sanitizeViewMemory({ a: { strip: -5, sheet: NaN, open: [1, "x", "y".repeat(300)] }, b: null, c: "z" })).toEqual({ a: { strip: 0, sheet: 0, open: ["x"] } });
 	expect(sanitizeViewMemory([1, 2])).toEqual({});
