@@ -198,10 +198,12 @@
 						{#if pairOf(entry)}{@const other = pairOf(entry)}
 							<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
 						{/if}
+						{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
 						{#if newer}<Badge tone="ok">{t("새 버전")}</Badge>{:else if have || (entry.kind === "server" && serverHave[entry.id])}<Badge tone="ok">{t("설치됨")}</Badge>{/if}
 						{#if newer && have}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
 					</div>
 					{#if desc}<p class="desc">{desc}</p>{/if}
+					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
 					<div class="foot">
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}
@@ -210,7 +212,8 @@
 						</p>
 						{#if entry.kind === "client"}
 							<div class="acts">
-								{#if !have || newer}
+								<!-- a retired extension is not offered to new users; one already installed keeps its update -->
+								{#if (!have && !entry.deprecated) || newer}
 									<Button variant={newer ? "update" : "primary"} size="sm" disabled={!!working} onclick={() => startClient(entry)}>
 										{working === entry.id ? t("받는 중…") : newer ? t("업데이트") : t("설치")}
 									</Button>
@@ -230,6 +233,15 @@
 							</div>
 						{/if}
 					</div>
+					{#if entry.deprecated && entry.replacedBy && (have || serverHave[entry.id])}
+						{@const next = catalog?.extensions.find((e) => e.id === entry.replacedBy)}
+						{#if next && !installed(next.id) && !serverHave[next.id]}
+							<Notice tone="warn" size="sm" role="status">
+								{t("‘{name}’ 확장으로 바꾸세요", { name: next.name })}
+								{#snippet action()}<button type="button" disabled={!!working} onclick={() => (next.kind === "client" ? startClient(next) : startServer(next))}>{t("설치")}</button>{/snippet}
+							</Notice>
+						{/if}
+					{/if}
 					{#if entry.kind === "client" && have && askingServer !== entry.id}
 						{@const s = serverOf(entry)}
 						{#if s && !serverHave[s.id] && api}
@@ -289,6 +301,10 @@
 	.star :global(svg) { width: 12px; height: 12px; fill: currentColor; stroke: none; }
 	.list :global(.btn svg) { width: 14px; height: 14px; flex: none; stroke-width: 2; }
 	.desc { margin: 0; flex: 1; color: var(--text-dim); overflow-wrap: anywhere; }
+	/* why it was retired: a smaller line under the description, which still says what it does */
+	.desc.retired { flex: none; font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); }
+	/* a retired card stays readable but steps back behind the live ones */
+	.item:has(.retired) { background: transparent; }
 	.foot :global(.btn) { flex: none; }
 	.acts { display: flex; align-items: center; gap: 4px; flex: none; }
 	.none { grid-column: 1 / -1; list-style: none; }
