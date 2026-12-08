@@ -10,7 +10,7 @@
 import { isAcpProvider } from "./agent-family";
 import { t } from "./i18n";
 
-type Named = { provider: string; id: string; name?: string };
+type Named = { provider: string; id: string; name?: string; cliDefaultModel?: { name: string } };
 
 /** What is left to show of a model id the catalog does not name: an agent CLI's value without the account's id. */
 export function bareModelId(provider: string | undefined, id: string): string {
@@ -21,8 +21,10 @@ export function bareModelId(provider: string | undefined, id: string): string {
 
 export function modelDisplayName(models: readonly Named[], provider: string | undefined, id: string | undefined): string {
 	if (!id) return "";
-	const name = models.find((m) => m.provider === provider && m.id === id)?.name?.trim();
-	return name || bareModelId(provider, id);
+	const hit = models.find((m) => m.provider === provider && m.id === id);
+	// an agent CLI account's own entry is named after the account ("me@x.com"): what runs there is the CLI's default model
+	if (isAcpProvider(provider) && !id.includes("/")) return hit?.cliDefaultModel?.name?.trim() || bareModelId(provider, id);
+	return hit?.name?.trim() || bareModelId(provider, id);
 }
 
 /** `provider/model` → its two parts (the id may hold more slashes: `router/vendor/model-x`). A bare id has no provider. */
