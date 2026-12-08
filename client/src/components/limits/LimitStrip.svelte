@@ -4,7 +4,9 @@
 	import { edgeFade } from "../../lib/edge-fade";
 	import { scrollMemory } from "../../lib/scroll-memory";
 	import { limitBoard } from "../../lib/limit-board.svelte";
-	import { limitTiles, rememberView, viewMemory } from "../../lib/limit-strip";
+	import { extensions } from "../../lib/extensions/host.svelte";
+	import { manifestName } from "../../lib/extensions/translations";
+	import { familyLabel, limitTiles, rememberView, viewMemory } from "../../lib/limit-strip";
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
@@ -28,8 +30,12 @@
 			if (fam) fam.tiles.push(tile);
 			else out.push({ source, tiles: [tile] });
 		}
-		return out;
+		return out.map((f) => ({ ...f, label: familyLabel(f.source, f.tiles.map((x) => x.label), extName(f.source)) }));
 	});
+	const extName = (id: string): string | undefined => {
+		const e = extensions.installed.find((x) => x.package.manifest.id === id);
+		return e ? manifestName(e.package.manifest) : undefined;
+	};
 	let sheet = $state<{ focus: string | null } | null>(null);
 	/** Pinned per keyed block: a late save after a server switch still lands under the server it was made on. */
 	const saver = (s: string) => (strip: number) => rememberView(s, { strip });
@@ -119,8 +125,9 @@
 	{#key server}
 		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each families as fam (fam.source)}
-				<!-- one source's tiles on a shared tint when there are several sources, so a proxy's tiles read apart from the CLIs' -->
-				<div class="family" class:boxed={families.length > 1} data-source={fam.source}>
+				<!-- one source's tiles on a shared tint, named, when there are several sources, so a proxy's tiles read apart from the CLIs' -->
+				<div class="family" class:boxed={families.length > 1} data-source={fam.source} role={families.length > 1 ? "group" : undefined} aria-label={families.length > 1 ? fam.label : undefined}>
+					{#if families.length > 1}<span class="fam-name" aria-hidden="true" title={fam.label}>{fam.label}</span>{/if}
 					{#each fam.tiles as tile (tile.id)}
 						<LimitMeter
 							{tile}
@@ -160,17 +167,32 @@
 		display: flex;
 		align-items: center;
 	}
+	/* a tint plus a hairline: the page-to-sidebar step (--bg-side) alone was too faint to see on the dark header */
 	.family.boxed {
 		border-radius: var(--radius-sm);
-		background: var(--bg-side);
+		border: 1px solid var(--border);
+		background: color-mix(in srgb, var(--text) 5%, transparent);
 	}
 	.family.boxed :global(.meter[aria-expanded="true"]) {
-		background: var(--bg-active);
+		background: color-mix(in srgb, var(--text) 10%, transparent);
 	}
 	@media (hover: hover) {
 		.family.boxed :global(.meter:hover) {
-			background: var(--bg-active);
+			background: color-mix(in srgb, var(--text) 10%, transparent);
 		}
+	}
+	/* the source's name at the run's start, one small line centred on the 30px meters */
+	.fam-name {
+		flex: none;
+		max-width: 72px;
+		padding: 0 4px 0 8px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		font-weight: 600;
+		color: var(--text-faint);
 	}
 	.strip::-webkit-scrollbar {
 		display: none;
