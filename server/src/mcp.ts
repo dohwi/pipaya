@@ -4,6 +4,7 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import Type, { type Static } from "typebox";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { DEFAULT_LIMITS } from "./image-resize-core.ts";
@@ -854,31 +855,40 @@ export class McpManager {
 		return conn;
 	}
 
+	private createTransport(c: McpServerConfig, conn: Conn): StdioClientTransport | StreamableHTTPClientTransport {
+		if (c.transport !== "stdio") return new StreamableHTTPClientTransport(new URL(c.url!), { requestInit: { headers: c.headers ?? {} } });
+		const transport = new StdioClientTransport({ command: c.command!, args: c.args ?? [], env: buildMcpStdioEnv(c), stderr: "pipe" });
+		transport.stderr?.on("data", (chunk: Buffer | string) => {
+			const piece = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+			const next = redactSecrets(conn.stderrTail + piece, c);
+			conn.stderrTail = next.length > MAX_STDERR_CHARS ? next.slice(-MAX_STDERR_CHARS) : next;
+		});
+		return transport;
+	}
+
+	/**
+	 * A live connection closed on its own (stdio: the process exited; the SDK's Streamable HTTP transport fires this only
+	 * on a local close, so in practice stdio). The tool list stays offered and the next call or instructions check
+	 * restarts the server once for every waiting caller (`needsStart`); the restart's initialize sets the instructions
+	 * anew. In-flight calls fail with "Connection closed" and are never replayed. Closes of a client that is not this
+	 * connection's current, fully connected one (drop, reload, HTTP reconnect, failed start) are ignored.
+	 */
+	private unexpectedClose(server: string, conn: Conn, client: Client, armed: () => boolean): void {
+		if (!armed() || this.conns.get(server) !== conn || conn.client !== client || conn.status !== "ready") return;
+		conn.client = undefined;
+		conn.instructions = undefined;
+		conn.instructionsKnown = false;
+		this.onChange();
+	}
+
 	private async runConnect(c: McpServerConfig, conn: Conn): Promise<void> {
 		const current = () => this.conns.get(c.name) === conn;
 		const client = new Client({ name: "pipaya", version: "1.0.0" });
+		let connected = false;
 		try {
-			const transport = c.transport === "stdio"
-				? new StdioClientTransport({ command: c.command!, args: c.args ?? [], env: buildMcpStdioEnv(c), stderr: "pipe" })
-				: new StreamableHTTPClientTransport(new URL(c.url!), { requestInit: { headers: c.headers ?? {} } });
-			if (transport instanceof StdioClientTransport && transport.stderr) {
-				transport.stderr.on("data", (chunk: Buffer | string) => {
-					const piece = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-					const next = redactSecrets(conn.stderrTail + piece, c);
-					conn.stderrTail = next.length > MAX_STDERR_CHARS ? next.slice(-MAX_STDERR_CHARS) : next;
-				});
-			}
+			const transport = this.createTransport(c, conn);
 			conn.client = client;
-			client.onclose = () => {
-				if (current() && conn.status === "ready") {
-					conn.status = "error";
-					conn.error = formatConnectError("Connection closed", conn.stderrTail, c);
-					conn.tools = [];
-					conn.instructions = undefined;
-					conn.instructionsKnown = false;
-					this.onChange();
-				}
-			};
+			client.onclose = () => this.unexpectedClose(c.name, conn, client, () => connected);
 			await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
 			const listed = await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS });
 			if (!current()) {
@@ -890,6 +900,7 @@ export class McpManager {
 			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
 			conn.instructionsKnown = true;
 			conn.status = "ready";
+			connected = true;
 			this.saveToolCache(c, conn.tools);
 		} catch (e) {
 			void client.close().catch(() => {});
@@ -906,31 +917,15 @@ export class McpManager {
 		this.onChange();
 	}
 
+	/** Starts the process of a cached lazy stdio server, or restarts any server after an unexpected close (`needsStart`). */
 	private async runLazyConnect(c: McpServerConfig, conn: Conn): Promise<void> {
 		const current = () => this.conns.get(c.name) === conn;
 		const client = new Client({ name: "pipaya", version: "1.0.0" });
 		let connected = false;
 		try {
-			const transport = new StdioClientTransport({ command: c.command!, args: c.args ?? [], env: buildMcpStdioEnv(c), stderr: "pipe" });
-			if (transport.stderr) {
-				transport.stderr.on("data", (chunk: Buffer | string) => {
-					const piece = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-					const next = redactSecrets(conn.stderrTail + piece, c);
-					conn.stderrTail = next.length > MAX_STDERR_CHARS ? next.slice(-MAX_STDERR_CHARS) : next;
-				});
-			}
+			const transport = this.createTransport(c, conn);
 			conn.client = client;
-			client.onclose = () => {
-				if (connected && current() && conn.status === "ready" && conn.client === client) {
-					conn.status = "error";
-					conn.error = formatConnectError("Connection closed", conn.stderrTail, c);
-					conn.tools = [];
-					conn.instructions = undefined;
-					conn.instructionsKnown = false;
-					conn.client = undefined;
-					this.onChange();
-				}
-			};
+			client.onclose = () => this.unexpectedClose(c.name, conn, client, () => connected);
 			await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
 			const listed = await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS });
 			if (!current()) {
@@ -954,9 +949,14 @@ export class McpManager {
 			conn.tools = [];
 			conn.instructions = undefined;
 			conn.instructionsKnown = false;
-			this.deleteToolCache(c.name);
+			if (c.transport === "stdio") this.deleteToolCache(c.name);
 			this.onChange();
 		}
+	}
+
+	/** Ready in the catalog but without a live client: a cached lazy stdio server, or one that closed unexpectedly. */
+	private needsStart(conn: Conn): boolean {
+		return conn.status === "ready" && (!!conn.lazyStarting || !conn.client);
 	}
 
 	private async ensureLazyConnected(server: string, conn: Conn, signal?: AbortSignal): Promise<Conn | null> {
@@ -1474,7 +1474,7 @@ export class McpManager {
 	 */
 	async instructionsBeforeCall(server: string, signal?: AbortSignal): Promise<McpCallInstructions | "none" | "unknown"> {
 		let conn = this.conns.get(server);
-		if (conn && conn.status === "ready" && (conn.lazyStarting || (!conn.client && conn.config.transport === "stdio"))) {
+		if (conn && this.needsStart(conn)) {
 			try {
 				conn = (await this.ensureLazyConnected(server, conn, signal)) ?? undefined;
 			} catch {
@@ -1537,7 +1537,7 @@ export class McpManager {
 				conn = this.conns.get(server);
 				if (conn === cur) break;
 			}
-			if (conn && conn.status === "ready" && (conn.lazyStarting || (!conn.client && conn.config.transport === "stdio"))) {
+			if (conn && this.needsStart(conn)) {
 				const readyConn = await this.ensureLazyConnected(server, conn, signal);
 				if (!readyConn) continue; // Replaced by reload/patch while lazy-starting; retry against replacement conn.
 				conn = readyConn;
@@ -1545,12 +1545,19 @@ export class McpManager {
 			break;
 		}
 		if (!conn?.client || conn.status !== "ready" || !conn.instructionsKnown) throw new Error(`MCP server "${server}" is not connected`);
+		// The connection (re)listed its tools under the current allow/deny filters: never send a tool it no longer offers.
+		if (!conn.tools.some((t) => t.tool === tool)) throw new Error(`MCP server "${server}" no longer offers the tool "${tool}"`);
 		const held = this.heldForInstructions(server, conn, atDispatch);
 		if (held) return held;
 		let res: unknown;
+		const client = conn.client;
 		try {
-			res = await conn.client.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
+			res = await client.callTool({ name: tool, arguments: args }, undefined, { signal, timeout: CALL_TIMEOUT_MS });
 		} catch (err) {
+			if (!signal?.aborted && !conn.replacedByReconnect && err instanceof McpError && err.code === ErrorCode.ConnectionClosed) {
+				// Not replayed: the call may already have run on the server (a write would happen twice).
+				throw new Error(`MCP server "${server}": the connection closed during the call; it was not retried and may or may not have run on the server.`, { cause: err });
+			}
 			if (signal?.aborted || conn.config.transport !== "http" || (!isHttpSessionExpiredError(err) && !conn.replacedByReconnect)) {
 				throw err;
 			}
