@@ -642,12 +642,14 @@ export function onShortcut(e: KeyboardEvent) {
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
   // plus bound navigation shortcuts while chaining right after landing on a terminal.
   const fromTerminal = inTerminal(e);
-  if (fromTerminal && !appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return;
+  // "Voice shortcut in inputs": its key belongs to the app in a text field and a terminal too, even mid-IME-composition.
+  const voiceAnywhere = voice.takesKeyInInputs(e);
+  if (fromTerminal && !voiceAnywhere && !appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return;
   // Esc stops the agent even while an IME composition is open (Korean/Japanese input leaves isComposing set). A
   // shortcut the app took from a terminal wins over the IME too: a half-composed Korean syllable must not eat it. So does
   // a Ctrl/⌘ combo anywhere (and non-printable Alt+Arrow/Bracket/Home/End/F-key combos): the last Korean syllable typed
   // stays "composing" until the next key, so shortcuts pressed right after typing needed a second press.
-  if (e.isComposing && e.key !== "Escape" && !fromTerminal && !(e.ctrlKey || e.metaKey) && !isAltNavImeBypass(e)) return;
+  if (e.isComposing && e.key !== "Escape" && !fromTerminal && !voiceAnywhere && !(e.ctrlKey || e.metaKey) && !isAltNavImeBypass(e)) return;
   if (MODIFIER_CODE.test(e.code)) return;
   // AltGr arrives as Ctrl+Alt on Windows and Linux: on a German layout AltGr+ß types "\", which must not run Ctrl+Alt+-.
   // Where text is typed, a key with AltGr down is a character, not a shortcut.
@@ -717,17 +719,20 @@ export function onShortcut(e: KeyboardEvent) {
     const heldCombo = extensions.heldShortcut ? extensions.shortcutCombo(extensions.heldShortcut) : null;
     if (heldCombo && heldCombo === buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [key])) e.preventDefault();
   }
+  // A held voice key repeats while it records: in a text field each repeat would type its character.
+  if (e.repeat && voiceAnywhere) e.preventDefault();
   if (e.repeat || fired) return;
   const mods = { mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey };
   const target = e.target as HTMLElement | null;
   const yieldsToInput = (combo: string, id?: ActionId) =>
+    !(id === "voiceInput" && voiceAnywhere) && (
     // Shift+Tab outside the composer moves focus backwards, as everywhere else.
     tabComboYieldsFocus(combo, target) ||
     // Keys without Ctrl/Alt are normal typing in a text field: leave them alone there.
     (isBareCombo(combo) && typingTarget(e)) ||
     // Standard OS text-editing shortcuts (e.g. ⌘←/→ line jump) stay native inside focused text inputs when enabled,
     // except while chaining a navigation shortcut right after a session switch before the user clicks or types.
-    (!fromTerminal && !(navChain.active && isNavAction(id)) && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys }));
+    (!fromTerminal && !(navChain.active && isNavAction(id)) && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })));
   // Keys held together are one shortcut (J+K+L). Fall back to this key alone so a shortcut still works while
   // another plain key happens to be down.
   for (const keys of [[...held], [key]]) {

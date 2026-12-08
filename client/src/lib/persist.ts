@@ -38,6 +38,7 @@ export const K = {
   reducedMotion: "pipaya.motion.reduced", // in-app reduced motion: "system" | "on"
   keys: "pipaya.keys", // shortcut overrides: { <action>: combo | "" }
   nativeInputKeys: "pipaya.keys.nativeInput", // prefer OS text-editing shortcuts (Cmd/Ctrl+Arrow, etc.) in text fields: true | false
+  voiceKeyInInputs: "pipaya.keys.voiceInInputs", // the voice input shortcut also fires from a focused text field or terminal: true | false
   settingsFold: "pipaya.settings.fold", // settings sections folded or unfolded by the user: { <tabId>: true (folded) | false }
   folded: "pipaya.folded", // sidebar tree nodes collapsed: "<serverId>", "project\u0000<serverId>\u0000<root>", "group\u0000<groupId>"
   openDirs: "pipaya.opendirs", // sidebar folders opened to list their tabs (folders start folded): ["<serverId>\u0000<workdir>", ...]
