@@ -116,7 +116,9 @@
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 32px; } /* the sm button's height */
 	.ip { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); }
 	.ip code { font-family: var(--mono); font-size: var(--fs-sm); line-height: 20px; color: var(--text); }
-	.mono { font-family: var(--mono); line-height: 20px; height: 60px; overflow-wrap: anywhere; resize: vertical; }
+	/* two 20px lines in the 8px padding, the size the other code fields use; 16px on touch so iOS does not zoom */
+	.mono { font-family: var(--mono); font-size: var(--fs-sm); line-height: 20px; overflow-wrap: anywhere; }
+	@media (pointer: coarse) { .mono { font-size: var(--fs-lg); } }
 	.hint { margin: 0; font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
 	.hint.danger { color: var(--danger); }
 </style>
