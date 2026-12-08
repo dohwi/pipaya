@@ -119,7 +119,7 @@ test("compareVersions", () => {
   expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
 });
 
-import { formatStars, localizedDescription, parseCatalog as pc, repoLoc } from "../src/lib/extensions/marketplace";
+import { entryPageUrl, formatStars, localizedDescription, parseCatalog as pc, repoLoc } from "../src/lib/extensions/marketplace";
 import { describe as d2, expect as e2, test as t2 } from "bun:test";
 
 d2("marketplace card helpers", () => {
@@ -138,6 +138,14 @@ d2("marketplace card helpers", () => {
   t2("repo detection", () => {
     const other = { ...base, homepage: "https://github.com/someone/ext/tree/v1/dir", source: { type: "path", path: "x" } } as MarketEntry;
     e2(repoLoc(other)).toEqual({ repo: "someone/ext", ref: "v1", dir: "dir" });
+  });
+  t2("entryPageUrl: git folder at its tag, https homepage, else none", () => {
+    e2(entryPageUrl({ ...base, source: { type: "git", repo: "o/r", dir: "a/b", ref: "srv-v1.2", commit: "a".repeat(40) } } as MarketEntry)).toBe("https://github.com/o/r/tree/srv-v1.2/a/b");
+    e2(entryPageUrl({ ...base, source: { type: "git", repo: "o/r", ref: "release/v1", commit: "a".repeat(40) } } as MarketEntry)).toBe("https://github.com/o/r/tree/release/v1");
+    e2(entryPageUrl({ ...base, homepage: "https://github.com/o/r/tree/v1/x", source: { type: "path", path: "x" } } as MarketEntry)).toBe("https://github.com/o/r/tree/v1/x");
+    e2(entryPageUrl({ ...base, homepage: "http://localhost/x", source: { type: "path", path: "x" } } as MarketEntry)).toBeUndefined();
+    e2(entryPageUrl({ ...base, homepage: "", source: { type: "path", path: "x" } } as MarketEntry)).toBeUndefined();
+    e2(entryPageUrl({ ...base, source: { type: "path", path: "x" } } as MarketEntry)).toBeUndefined();
   });
   t2("formatStars", () => { e2(formatStars(950)).toBe("950"); e2(formatStars(1200)).toBe("1.2k"); });
 });
