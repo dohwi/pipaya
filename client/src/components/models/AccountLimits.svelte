@@ -10,7 +10,7 @@
 	 * left, when it fills up again and the percentage in two right-aligned columns. No bars: in a model list the numbers
 	 * are enough, and colour is kept for the windows running low.
 	 */
-	let { name, reading, loading, problem = "", onretry, card = false }: { name: string; reading?: AccountLimits; loading: boolean; problem?: string; onretry?: () => void; card?: boolean } = $props();
+	let { name, reading, loading, problem = "", onretry, card = false, open = $bindable(false) }: { name: string; reading?: AccountLimits; loading: boolean; problem?: string; onretry?: () => void; card?: boolean; open?: boolean } = $props();
 	const limits = $derived(remainingLimits(reading));
 	const summary = $derived(windowSummary(limits));
 	const pools = $derived(limitPools(limits));
@@ -24,7 +24,7 @@
 </script>
 
 {#if limits.length}
-	<details class="account">
+	<details class="account" bind:open>
 		<summary class="pk-group" class:card title={name}>
 			<span class="name">{name}</span>
 			<span class="sr-only">{t("잔량")}</span>

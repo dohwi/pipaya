@@ -31,6 +31,7 @@ import { SETTINGS_TABS, WORKSPACE_DIALOGS } from "./workspace-spec";
 import type { Edge } from "../layout";
 import { clone, identify, localId, object, plain, string, within, withoutKeybindings } from "./host-values";
 import { write as writeStore } from "../persist";
+import { MAX_EXT_ACCOUNTS, parseExtensionLimits, type LimitAccount } from "../limit-strip";
 import {
   EXT_STORAGE_KEYS,
   MAX_KEPT_ENTRIES,
@@ -205,6 +206,8 @@ export class ExtensionHost {
   messageRenderers = $state.raw<MessageRenderer[]>([]);
   private composerFilters = new Map<string, ComposerFilter>();
   private labelSets = $state.raw<{ owner: string; labels: Record<string, SessionLabel> }[]>([]);
+  /** Account readings each extension reported through `sdk.accountLimits.set` (the limit strip shows them beside the CLIs). */
+  private limitSets = $state.raw<{ owner: string; accounts: LimitAccount[] }[]>([]);
   private mentionSets = $state.raw<{ owner: string; items: MentionItem[] }[]>([]);
   private headerRules = $state.raw<HeaderRule[]>([]);
   private serverSubscribed = new Set<string>();
@@ -964,6 +967,7 @@ export class ExtensionHost {
     this.messageRenderers = this.messageRenderers.filter(r => r.owner !== id);
     this.composerFilters.delete(id);
     this.labelSets = this.labelSets.filter(x => x.owner !== id);
+    this.limitSets = this.limitSets.filter(x => x.owner !== id);
     this.mentionSets = this.mentionSets.filter(x => x.owner !== id);
     this.headerRules = this.headerRules.filter(x => x.owner !== id);
     this.commands = this.commands.filter(c => c.owner !== id);
@@ -1724,6 +1728,18 @@ export class ExtensionHost {
         }
         this.labelSets = [...this.labelSets.filter(x => x.owner !== id), { owner: id, labels }]; return;
       }
+      case "accountLimits.set": {
+        this.require(id, "account-limits");
+        if (args.length !== 1) throw new LocalizedError(t("accountLimits.set은 계정 배열 인자 하나가 필요합니다"));
+        let accounts: LimitAccount[];
+        try { accounts = parseExtensionLimits(id, args[0]); }
+        catch { throw new LocalizedError(t("계정 배열은 최대 {n}개여야 합니다", { n: MAX_EXT_ACCOUNTS })); }
+        this.limitSets = [...this.limitSets.filter(x => x.owner !== id), { owner: id, accounts }]; return;
+      }
+      case "accountLimits.clear": {
+        this.require(id, "account-limits");
+        this.limitSets = this.limitSets.filter(x => x.owner !== id); return;
+      }
       case "mentions.set": {
         this.require(id, "composer-mentions");
         if (!Array.isArray(args[0])) throw new LocalizedError(t("멘션 목록은 배열이어야 합니다"));
@@ -1941,6 +1957,10 @@ export class ExtensionHost {
   }
   private activeOwner(owner: string): boolean {
     return this.activeIds.has(owner);
+  }
+  /** Every account an active extension reported for the limit strip, in install order. */
+  get limitAccounts(): LimitAccount[] {
+    return this.limitSets.flatMap(set => (this.activeOwner(set.owner) ? set.accounts : []));
   }
   /** The label an active extension put on a session, if any. */
   labelOf(sessionId: string): SessionLabel | undefined {

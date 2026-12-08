@@ -41,6 +41,7 @@
 	import Palette from "./components/shell/Palette.svelte";
 	import NoServer from "./components/shell/NoServer.svelte";
 	import Toasts from "./components/shell/Toasts.svelte";
+	import LimitWatch from "./components/limits/LimitWatch.svelte";
 	import RowMenu from "./components/ui/RowMenu.svelte";
 	import { registerContextMenu } from "./lib/context-menu";
 	import Lazy, { preload } from "./components/ui/Lazy.svelte";
@@ -631,6 +632,7 @@
 <RowMenu bind:this={contextMenu} />
 <MentionHoverCard />
 <Toasts />
+<LimitWatch />
 <UpdateBanner />
 <ChordStrip />
 <ExtensionMount slot="app.overlay" />

@@ -7,6 +7,18 @@
 export const en: Record<string, string> = {
 	/* ---- continue in another agent (handoff) ---- */
 	"잔량": "Remaining",
+	"부족": "low",
+	"accountLimits.set은 계정 배열 인자 하나가 필요합니다": "accountLimits.set takes one argument, an array of accounts",
+	"계정 배열은 최대 {n}개여야 합니다": "Account limits must be an array of at most {n} accounts",
+	"계정 잔량: 확장이 읽어 온 계정별 잔량을 앱의 잔량 표시줄에 보여 줍니다. 앱의 다른 데이터는 읽지는 않습니다.": "Account allowance: shows each account's remaining usage that the extension reads in the app's allowance bar. Reads no other app data.",
+	"계정 {n}개": "{n} {n#account|accounts}",
+	"계정 잔량": "Account allowance",
+	"{name} {window} {pct}% 남음": "{name}: {pct}% of the {window} limit left",
+	"잔량 표시줄": "Allowance bar",
+	"에이전트 CLI 계정과 확장이 전달한 계정의 잔량을 상단 바(휴대폰은 사이드바 위)에 항상 표시합니다": "Always show how much is left on agent CLI accounts and accounts reported by extensions, in the top bar (at the top of the sidebar on a phone)",
+	"잔량 부족 알림": "Low allowance alert",
+	"에이전트 CLI 계정의 구간별 잔량이 이 값 아래로 떨어지면 한 번 알립니다": "Notify once when an agent CLI account's limit window drops below this",
+	"표시줄에 보이기": "Show in the bar",
 	"주간": "Weekly",
 	"잔량 조회 중…": "Checking remaining allowance…",
 	"서버 업데이트 필요": "Server update required",

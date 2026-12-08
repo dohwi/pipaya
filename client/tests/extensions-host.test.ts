@@ -1100,9 +1100,38 @@ describe("session labels, mentions and sender rules", () => {
 	test("each capability is refused without its permission", async () => {
 		const { host } = await reload();
 		const { id } = await activate(host, code("example.bare3", ["commands"]));
-		for (const [m, a] of [["sessionLabels.set", [{}]], ["mentions.set", [[]]], ["messages.setHeader", ["^x"]], ["messages.clearHeader", []]] as [string, unknown[]][]) {
+		for (const [m, a] of [["sessionLabels.set", [{}]], ["accountLimits.set", [[]]], ["accountLimits.clear", []], ["mentions.set", [[]]], ["messages.setHeader", ["^x"]], ["messages.clearHeader", []]] as [string, unknown[]][]) {
 			expect(() => call(host, id, m, a)).toThrow(/권한 없음|permission/i);
 		}
+		host.stop();
+	});
+
+	test("account limits: validated per account, replaced per call, cleared by clear and by disable", async () => {
+		const { host } = await reload();
+		const { id } = await activate(host, code("example.limits", ["account-limits"]));
+		call(host, id, "accountLimits.set", [[
+			{ id: "a", provider: "Relay · Alpha", name: "me@x", windows: [{ label: "5-hour", usedPercent: 140, resetsAt: 5 }, { label: "", usedPercent: 1 }, { label: "Weekly", usedPercent: "9" }] },
+			{ id: "a", provider: "dup" },
+			{ provider: "no id" },
+			null,
+			{ id: "b", provider: "P", status: "auth", windows: [{ label: "x", usedPercent: 1 }] },
+		]]);
+		const accounts = host.limitAccounts;
+		expect(accounts.map((a) => [a.key, a.tile, a.name, a.status, a.source])).toEqual([[`ext:${id}\0a`, `ext:${id}\0Relay · Alpha`, "me@x", "ok", id], [`ext:${id}\0b`, `ext:${id}\0P`, "b", "auth", id]]);
+		expect(accounts[0]!.windows).toEqual([{ label: "5-hour", usedPercent: 100, windowMinutes: null, resetsAt: 5 }]);
+		expect(accounts[1]!.windows).toEqual([]);
+		expect(() => call(host, id, "accountLimits.set", [{}])).toThrow();
+		expect(() => call(host, id, "accountLimits.set", [Array.from({ length: 51 }, (_, i) => ({ id: `${i}`, provider: "p" }))])).toThrow();
+		expect(() => call(host, id, "accountLimits.set", [])).toThrow();
+		expect(host.limitAccounts.length).toBe(2); // a refused call keeps the last good set
+		call(host, id, "accountLimits.set", [[]]);
+		expect(host.limitAccounts).toEqual([]);
+		call(host, id, "accountLimits.set", [[{ id: "c", provider: "P" }]]);
+		call(host, id, "accountLimits.clear", []);
+		expect(host.limitAccounts).toEqual([]);
+		call(host, id, "accountLimits.set", [[{ id: "c", provider: "P" }]]);
+		host.disable(id);
+		expect(host.limitAccounts).toEqual([]);
 		host.stop();
 	});
 

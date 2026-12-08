@@ -15,6 +15,7 @@
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
+	import LimitStrip from "../limits/LimitStrip.svelte";
 	import { hoverScope } from "../../lib/hover-scope";
 	import { treeKeys } from "../../lib/tree-keys";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
@@ -807,6 +808,7 @@
 		</div>
 	</div>
 	<ExtensionMount slot="sidebar.top" />
+	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 
 	<div class="listwrap vfade">
 	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: OPEN_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
