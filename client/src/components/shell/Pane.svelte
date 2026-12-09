@@ -122,7 +122,7 @@
 
 <!-- Only listens (capture) to move focus to this pane when something inside it is pressed or focused; it is not itself a control. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:focused={grouped && focused} class:finished={grouped && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} class:finished={grouped && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
 	<!-- zoomed: the session strip above carries the title, path and shrink button, so this bar would only repeat it -->
 	{#if grouped && id && (!zoomed || viewport.narrow)}
 		<header
@@ -442,6 +442,9 @@
 	/* Equal free space above the greeting and below the composer; keep pane chrome and session toasts at the top. */
 	.pane.centered > .body { flex: 1 1 auto; justify-content: flex-end; }
 	.pane.centered::after { content: ""; flex: 1 1 0; }
+	/* A touch keyboard took the bottom half: the composer rests on it like in a chat and the greeting centres in what is left above, instead of the whole block sliding up. */
+	.pane.centered.kb > .body { justify-content: center; }
+	.pane.centered.kb::after { content: none; }
 	/* touch: the 44px hit box fills the 8px gap edge to edge (height stays 44px) without covering a neighbour */
 	@media (pointer: coarse) {
 		.bar .x.tap::after {
