@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { ACP_BRIDGE_PROXY_FLAG, selfCommand } from "./bridge.ts";
 import type { SkillRef } from "../skills.ts";
 import type { AcpAgentKind } from "./profiles.ts";
 
@@ -11,7 +13,7 @@ import type { AcpAgentKind } from "./profiles.ts";
  *
  * - skills: `<skills dir>/<name>` → the skill's own folder (a symlink, so edits reach every account at once)
  * - global instructions: the CLI's user-level instructions file → `~/.agents/AGENTS.md`
- * - Antigravity only: its MCP config gets a `pipaya` server (it has no per-run MCP flag)
+ * - Antigravity: retire only the unchanged profile-level proxy; new leases are sent via ACP
  *
  * Only global and built-in skills are linked: a project's skills belong to that project, and each CLI finds the ones in
  * its working folder itself. pipaya never overwrites anything it did not create: a path that already exists and is not
@@ -154,6 +156,7 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 		if (setMcpServer(layout.mcpConfig, "pipaya", input.mcp, mcpServers.has("pipaya"))) mcpServers.add("pipaya");
 		else out.kept.push(`${layout.mcpConfig}#pipaya`);
 	}
+	if (layout.mcpConfig && !input.mcp && mcpServers.has("pipaya") && retireLegacyProxy(layout.mcpConfig)) mcpServers.delete("pipaya");
 	// The retired terminal mode installed an Antigravity hook: it goes when unchanged, a person's edit of it stays
 	const agyHook = input.agent === "agy" && manifest.agyHook && !removeAgyHook(input.configDir, manifest.agyHook) ? manifest.agyHook : undefined;
 	writeManifest(input.configDir, { version: 1, links: [...owned].sort(), mcpServers: [...mcpServers].sort(), ...(agyHook ? { agyHook } : {}) });
@@ -190,6 +193,21 @@ function setMcpServer(file: string, name: string, entry: { command: string; args
 	});
 }
 
+/** v1 manifests recorded only the name. Match the old writer's exact command/argv as well:
+ * a moved installation cannot prove ownership of a different command. Leave that entry alone. */
+function retireLegacyProxy(file: string): boolean {
+	const [command, ...args] = selfCommand("./bridge-proxy.ts", ACP_BRIDGE_PROXY_FLAG);
+	return updateJsonObject(file, false, config => {
+		const servers = config.mcpServers;
+		if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+			const entries = servers as Record<string, unknown>;
+			if (isDeepStrictEqual(entries.pipaya, { command, args })) delete entries.pipaya;
+		}
+		// Missing or edited: relinquish the manifest claim without modifying the file.
+		return true;
+	});
+}
+
 function readManifest(dir: string): Manifest {
 	try {
 		const m = JSON.parse(readRegular(join(dir, MANIFEST))) as Partial<Manifest>;
@@ -219,13 +237,7 @@ export function unprovisionProfile(agent: AcpAgentKind, configDir: string): void
 		try { if (lstatSync(abs).isSymbolicLink()) unlinkSync(abs); } catch { /* gone */ }
 	}
 	const { mcpConfig } = agentLayout(agent, configDir);
-	if (mcpConfig && m.mcpServers.includes("pipaya") && safeDirectory(dirname(mcpConfig), false)) {
-		try {
-			const config = JSON.parse(readRegular(mcpConfig)) as { mcpServers?: Record<string, unknown> };
-			delete config.mcpServers?.pipaya;
-			atomicWrite(mcpConfig, `${JSON.stringify(config, null, 2)}\n`);
-		} catch { /* the person's file now: leave it */ }
-	}
+	if (mcpConfig && m.mcpServers.includes("pipaya")) retireLegacyProxy(mcpConfig);
 	if (agent === "agy" && m.agyHook) removeAgyHook(configDir, m.agyHook);
 	try { if (lstatSync(join(configDir, MANIFEST)).isFile()) unlinkSync(join(configDir, MANIFEST)); } catch { /* gone */ }
 }

@@ -48,3 +48,38 @@ test("a raw confirmation does not replace a previously reported edit diff", () =
 	expect(mapTool("e", wire, provider).call).toMatchObject({ name: "edit", arguments: { oldText: "a", newText: "b" } });
 	expect(mapTool("e", { name: "unrelated", rawInput: { Subagents: [{ Prompt: "x" }] } }, "acp-agy").call.name).toBe("acp_tool");
 });
+
+test("replay keeps report content across a status-only finish but never promotes the launch preview", () => {
+	for (const report of [false, true, "initial"]) {
+		const result = replayTurns([prompt, { sessionUpdate: "tool_call", toolCallId: "p", name: "Task", rawInput: { prompt: "inspect" }, content: [block(report === "initial" ? "report" : "inspect")] },
+			...(report === true ? [{ sessionUpdate: "tool_call_update", toolCallId: "p", content: [block("report")] }] : []),
+			{ sessionUpdate: "tool_call_update", toolCallId: "p", status: "completed" }], { provider, model: "m" })[0]!.messages[2];
+		expect(result).toMatchObject({ role: "toolResult", isError: false, content: [{ text: report ? "report" : "" }] });
+	}
+});
+
+test("thread shutdown and notFound cannot revise a completed or errored Codex task", () => {
+	for (const status of ["completed", "errored"]) {
+		const thread = { senderThreadId: "root", receiverThreadIds: ["child"] };
+		const tool = (title: string, state?: object) => ({ sessionUpdate: "tool_call", status: "completed", title, toolCallId: title,
+			rawInput: { ...thread, agentsStates: state ? { child: state } : {} } });
+		const [turn] = replayTurns([prompt, tool("spawnAgent"), tool("wait", { status, message: "final" }), tool("closeAgent", { status: "shutdown" }), tool("waitAgain", { status: "notFound" })], { provider: "acp-codex", model: "m" });
+		expect(turn?.messages[2]).toMatchObject({ toolCallId: "spawnAgent", isError: status === "errored", content: [{ text: "final" }] });
+	}
+});
+
+test("after an interrupt replay repairs known calls without opening a turn for unknown ids", () => {
+	const [turn, extra] = replayTurns([prompt, { sessionUpdate: "tool_call", toolCallId: "p", name: "Task" },
+		{ sessionUpdate: "user_message_chunk", content: { type: "text", text: "[Request interrupted by user]" } },
+		{ sessionUpdate: "tool_call_update", toolCallId: "unknown", status: "completed", rawOutput: "ignored" },
+		{ sessionUpdate: "tool_call_update", toolCallId: "p", status: "completed", rawOutput: "late" }], { provider, model: "m" });
+	expect(extra).toBeUndefined();
+	expect(turn?.messages).toMatchObject([{}, { stopReason: "aborted" }, { toolCallId: "p", isError: false, content: [{ text: "late" }] }]);
+});
+
+test("an args-only revision of an interrupted call keeps its displayed interruption", () => {
+	const [turn] = replayTurns([prompt, { sessionUpdate: "tool_call", toolCallId: "p", name: "Agent" },
+		{ sessionUpdate: "user_message_chunk", content: { type: "text", text: "[Request interrupted by user]" } },
+		{ sessionUpdate: "tool_call_update", toolCallId: "p", rawInput: { prompt: "refined" } }], { provider, model: "m" });
+	expect(turn?.messages[2]).toMatchObject({ isError: true, content: [{ text: "interrupted" }] });
+});

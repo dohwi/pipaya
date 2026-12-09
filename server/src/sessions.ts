@@ -2948,7 +2948,7 @@ export class SessionManager {
 					const { seq, eventId } = saved;
 					this.store.replaceMessage(record.id, seq, message);
 					this.bus.replaceMessageEnd(eventId, { seq, message: stripToolMessageImages(message) });
-					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null }, { ephemeral: true });
+					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null });
 					if (message.role === "toolResult") {
 						const result = { content: message.content, details: message.details };
 						const fields = { type: "tool_execution_end", toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError };

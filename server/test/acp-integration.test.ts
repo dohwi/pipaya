@@ -405,6 +405,9 @@ describe("agent CLI sessions", () => {
 			expect(messages[2]).toMatchObject({ toolName: "subagent", isError: false });
 			expect(messages.at(-1)?.content).toEqual([{ type: "text", text: "Parent reply" }]);
 			const replay = app.bus.history({ sessionId: id, after: 0, limit: 100 });
+			const cursor = replay.find(e => e.type === "agent_end")!.id;
+			const revisions = app.bus.history({ sessionId: id, after: cursor, limit: 100 });
+			expect(revisions.find(e => e.type === "tool_execution_update")?.data).toMatchObject({ toolCallId: "native", toolName: "subagent", args: { task: "Refined" }, partialResult: null });
 			expect(replay.find(e => e.type === "message_end" && (e.data as { seq?: number }).seq === 2)?.data).toMatchObject({ message: { content: [{ text: "late handback" }], isError: false } });
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});

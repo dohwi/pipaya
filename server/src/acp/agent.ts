@@ -113,7 +113,7 @@ export class AcpAgent {
 	private deltaCarry = "";
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
-	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage; result?: ToolResultMessage }>();
+	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage; result?: ToolResultMessage; emptyText?: string }>();
 	private codex = new CodexOutcomes();
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
@@ -236,13 +236,13 @@ export class AcpAgent {
 		}
 		this.batch = [];
 	}
-	private finishCall(id: string, isError: boolean) {
+	private finishCall(id: string, isError: boolean, fallback?: string) {
 		const entry = this.calls.get(id)!;
-		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider);
+		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider, fallback);
 		this.state.pendingToolCalls.delete(id); this.askedFirst.delete(id);
 		this.emit({ type: "tool_execution_end", toolCallId: id, toolName: call.name, result: { content, details }, isError });
 		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
-		entry.result = message;
+		entry.result = message; entry.emptyText = fallback;
 		this.results.push(message); this.emit({ type: "message_start", message }); this.record(message);
 	}
 	private advanceTurn() {
@@ -375,9 +375,10 @@ export class AcpAgent {
 		this.sawTool = true;
 		if (asked) this.askedFirst.add(u.toolCallId);
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
-		if (this.kind === "codex" && this.codex.parentOfActivity(u)) u = { ...u, codexParentId: this.codex.parentOfActivity(u) };
-		const { call } = mapTool(u.toolCallId, u, this.state.model.provider);
-		this.calls.set(call.id, { call, wire: u, message: m });
+		if (this.kind === "codex") u = this.codex.withParent(u);
+		const wire = mergeTool(this.state.model.provider, {}, u);
+		const { call } = mapTool(u.toolCallId, wire, this.state.model.provider);
+		this.calls.set(call.id, { call, wire, message: m });
 		m.content.push(call); this.batch.push(call);
 		clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
 		if (finalStatus(u.status) || u.content?.length || u.rawOutput != null) this.toolUpdate(u);
@@ -400,10 +401,12 @@ export class AcpAgent {
 		this.flushCalls(); const entry = this.calls.get(u.toolCallId);
 		if (!entry) return;
 		entry.wire = mergeTool(this.state.model.provider, entry.wire, u);
-		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider);
+		if (this.kind === "codex") entry.wire = this.codex.withParent(entry.wire);
+		if (finalStatus(u.status) || u.rawOutput != null || u.content?.length) entry.emptyText = undefined;
+		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, entry.emptyText);
 		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
 			Object.assign(entry.call, call);
-			this.opts.onToolCallChanged?.(entry.message, entry.result ? call : undefined);
+			this.opts.onToolCallChanged?.(entry.message, call);
 		}
 		if (entry.result) {
 			const isError = entry.wire.status === "failed";
@@ -608,6 +611,7 @@ export class AcpAgent {
 		if (choice) this.state.model = choice.model;
 		this.sawTool = false;
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
+		let receivedStop = false;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
 			if (message.role !== "user") throw new Error("ACP prompts require a user message");
@@ -632,7 +636,7 @@ export class AcpAgent {
 			this.turnController = new AbortController();
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			reason = stops[res.stopReason] ?? "error";
-			if (reason !== "aborted") this.checkBridge();
+			receivedStop = true;
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
 		} catch (e) {
 			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
@@ -644,6 +648,7 @@ export class AcpAgent {
 		}
 		finally { this.closeTurn(); }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
+		else if (receivedStop) this.checkBridge();
 		// A partially executed turn is not safe to repeat on another account.
 		if (this.sawTool) failure = undefined;
 		this.lastFailure = reason === "error" ? failure : undefined;
@@ -653,12 +658,11 @@ export class AcpAgent {
 			if (entry.result) continue;
 			// a call only known from an allowed permission question that the CLI never reported: allowed, not interrupted
 			const allowed = this.askedFirst.has(id) && reason !== "aborted";
-			const reported = entry.call.name === "subagent" && entry.wire.rawOutput != null;
-			entry.wire = { ...entry.wire, status: allowed ? "completed" : "failed", content: reported ? [] : [{ type: "content", content: { type: "text", text: allowed ? "allowed" : "interrupted" } }] };
-			this.finishCall(id, !allowed);
+			entry.wire = { ...entry.wire, status: allowed ? "completed" : "failed" };
+			this.finishCall(id, !allowed, allowed ? "allowed" : "interrupted");
 		}
 		// CLI tool ids identify calls in this conversation. Only native launches can receive delayed handbacks.
-		for (const [id, entry] of this.calls) if (entry.call.name !== "subagent" && !parentCall(entry.wire)) this.calls.delete(id);
+		for (const [id, entry] of this.calls) if (entry.call.name !== "subagent" && !entry.call.arguments.acpParentId) this.calls.delete(id);
 		this.advanceTurn(); this.state.errorMessage = error;
 		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;

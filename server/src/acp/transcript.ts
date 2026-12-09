@@ -1,5 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
+import { CodexOutcomes, finalStatus, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
@@ -26,7 +26,7 @@ function outputText(value: unknown): string {
 	return String(value);
 }
 
-export function mapTool(id: string, u: Wire, provider = "") {
+export function mapTool(id: string, u: Wire, provider = "", emptyText = "") {
 	const kind = str(u.kind) ?? "other", title = str(u.title) ?? "";
 	const raw = object(u.rawInput);
 	const locations = Array.isArray(u.locations) ? u.locations.flatMap((l: Wire) => {
@@ -89,7 +89,7 @@ export function mapTool(id: string, u: Wire, provider = "") {
 		const fallback = outputText(raw);
 		if (fallback) content.push({ type: "text", text: native || fallback.length <= 20000 ? fallback : `${fallback.slice(0, 20000)}\n[…]` });
 	}
-	return { call, details, content: content.length ? content : [{ type: "text" as const, text: "" }] };
+	return { call, details, content: content.length ? content : [{ type: "text" as const, text: emptyText }] };
 }
 
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
@@ -111,13 +111,15 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 	let user: UserMessage | undefined;
 	let reply: AssistantMessage | undefined;
 	let userMessageId: string | undefined;
-	const calls = new Map<string, { wire: Wire; call: ToolCall; result?: ToolResultMessage }>();
+	const calls = new Map<string, { wire: Wire; call: ToolCall; result?: ToolResultMessage; emptyText?: string }>();
 	const codex = new CodexOutcomes();
 	const revise = (id: string, patch: Wire) => {
 		const entry = calls.get(id);
 		if (!entry) return;
 		entry.wire = mergeTool(meta.provider, entry.wire, patch);
-		const { call, details, content } = mapTool(id, entry.wire, meta.provider);
+		if (meta.provider === "acp-codex") entry.wire = codex.withParent(entry.wire);
+		if (finalStatus(patch.status) || patch.rawOutput != null || patch.content?.length) entry.emptyText = undefined;
+		const { call, details, content } = mapTool(id, entry.wire, meta.provider, entry.emptyText);
 		Object.assign(entry.call, call);
 		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" });
 	};
@@ -131,7 +133,8 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 			const entry = calls.get(id)!;
 			const status = str(entry.wire.status);
 			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
-			const { content, details } = mapTool(id, interrupted ? { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "interrupted" } }] } : entry.wire, meta.provider);
+			if (interrupted) { entry.wire = { ...entry.wire, status: "failed" }; entry.emptyText = "interrupted"; }
+			const { content, details } = mapTool(id, entry.wire, meta.provider, entry.emptyText);
 			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
 		}
 		reply = undefined; pending = [];
@@ -190,11 +193,13 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 			}
 			case "tool_call": case "tool_call_update": {
 				const id = u.toolCallId;
-				if (!turn || typeof id !== "string") break;
+				if (typeof id !== "string") break;
 				if (calls.has(id)) revise(id, u);
 				else {
+					if (!turn) break;
 					const m = answer()!;
-					const wire = meta.provider === "acp-codex" && codex.parentOfActivity(u) ? { ...u, codexParentId: codex.parentOfActivity(u) } : u;
+					const patch = meta.provider === "acp-codex" ? codex.withParent(u) : u;
+					const wire = mergeTool(meta.provider, {}, patch);
 					const { call } = mapTool(id, wire, meta.provider);
 					calls.set(id, { wire, call });
 					m.content.push(call); pending.push(id);

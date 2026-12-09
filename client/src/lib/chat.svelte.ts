@@ -1150,7 +1150,7 @@ export class ChatState {
 				if (d.args !== undefined) prev.args = toolArgs(d.args);
 				if (d.toolName) prev.toolName = d.toolName;
 				// Parentage and native identity can arrive in a refinement, after the call was rendered.
-				if (d.toolName === "subagent" || typeof prev.args?.acpParentId === "string") {
+				if ((d.partialResult === null && d.args !== undefined) || d.toolName === "subagent" || typeof prev.args?.acpParentId === "string") {
 					for (let i = this.items.length - 1; i >= 0; i--) {
 						const item = this.items[i]!;
 						if (item.kind !== "assistant") continue;

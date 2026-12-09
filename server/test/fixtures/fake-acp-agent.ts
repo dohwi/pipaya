@@ -196,13 +196,28 @@ for await (const line of createInterface({ input: process.stdin })) {
 					text(header.slice(0, 16)); text(header.slice(16));
 					break;
 				}
+				case "native content report": {
+					const block = (text: string) => [{ type: "content", content: { type: "text", text } }];
+					update("tool_call", { toolCallId: "p", name: "invoke_subagent", content: block("preview") });
+					update("tool_call_update", { toolCallId: "p", content: block("report") });
+					update("tool_call_update", { toolCallId: "p", status: "completed" });
+					break;
+				}
+				case "late Codex child": {
+					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: { senderThreadId: "root", receiverThreadIds: ["child"] }, status: "completed" });
+					update("tool_call", { toolCallId: "read", kind: "read" });
+					update("tool_call_update", { toolCallId: "read", rawInput: { agentThreadId: "child", path: "a" } });
+					done(id); await Bun.sleep(30);
+					update("tool_call_update", { toolCallId: "read", status: "completed", rawOutput: "late child report" });
+					continue;
+				}
 				case "native handback": {
 					const toolCallId = "native";
 					update("tool_call_update", { toolCallId, _meta: { claudeCode: { toolName: "Agent" } }, rawInput: { prompt: "Inspect" } });
 					update("tool_call_update", { toolCallId, status: "failed", rawOutput: "first" });
 					text("Parent reply"); done(id);
 					await Bun.sleep(40);
-					update("tool_call_update", { toolCallId, status: "completed", rawOutput: [{ type: "text", text: "late handback" }] });
+					update("tool_call_update", { toolCallId, status: "completed", rawInput: { prompt: "Refined" }, rawOutput: [{ type: "text", text: "late handback" }] });
 					continue;
 				}
 				case "bridge guidance": text(params.prompt.find((p: { text?: string }) => p.text?.includes("pipaya's peer"))?.text ?? "no hint"); break;

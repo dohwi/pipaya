@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentLayout, MANIFEST, provisionProfile, unprovisionProfile } from "../src/acp/provision.ts";
+import { ACP_BRIDGE_PROXY_FLAG, selfCommand } from "../src/acp/bridge.ts";
+import { agentLayout, MANIFEST, provisionProfile, provisionSessionProfile, unprovisionProfile } from "../src/acp/provision.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
@@ -180,6 +181,27 @@ describe("skills and instructions in each profile's folder", () => {
 		unprovisionProfile("agy", cfg);
 		expect(readlinkSync(leaf)).toBe(target);
 		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
+	});
+
+	test("agy upgrade retires only the unchanged manifest-owned proxy", () => {
+		const [command, ...args] = selfCommand("./bridge-proxy.ts", ACP_BRIDGE_PROXY_FLAG);
+		const original = { command, args };
+		for (const variant of ["owned", "custom", "unowned", "edited args"]) {
+			const cfg = join(dir, `upgrade-${variant}`);
+			mkdirSync(join(cfg, ".gemini", "config"), { recursive: true });
+			const file = agentLayout("agy", cfg).mcpConfig!;
+			const pipaya = variant === "custom" ? { ...original, disabled: true } : variant === "edited args" ? { command, args: [...args, "my option"] } : original;
+			const mine = { command: "C:\\My App\\mine.exe" };
+			const before = JSON.stringify({ mcpServers: { mine, pipaya } });
+			writeFileSync(file, before);
+			if (variant !== "unowned") writeFileSync(join(cfg, MANIFEST), JSON.stringify({ version: 1, links: [], mcpServers: ["pipaya"] }));
+			const upgrade = () => provisionSessionProfile({ agent: "agy", configDir: cfg, profileId: "test", skills: [], home });
+			upgrade(); upgrade();
+			expect(JSON.parse(readFileSync(join(cfg, MANIFEST), "utf8")).mcpServers).toEqual([]);
+			unprovisionProfile("agy", cfg);
+			if (variant === "owned") expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ mcpServers: { mine } });
+			else expect(readFileSync(file, "utf8")).toBe(before);
+		}
 	});
 
 	test("agy gets a per-session stdio bridge without changing an old or user-owned MCP config", async () => {
