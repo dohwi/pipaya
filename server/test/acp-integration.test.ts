@@ -518,6 +518,34 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	test("Codex reconnect rotates the registered bridge name and rejects the old identity", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id as string;
+		const send = async (text: string) => {
+			expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+			await untilIdle(id);
+			return (await transcript(id)).at(-1)?.content[0]?.text as string | undefined;
+		};
+		const registration = async () => /use only MCP server (pipaya_[0-9a-f]{32}),/.exec(await send("bridge guidance") ?? "")?.[1];
+		try {
+			const oldName = await registration();
+			expect(oldName).toBeDefined();
+			expect((await send("show MCP names"))?.split(",")).toContain(oldName);
+			await send("crash");
+			const currentName = await registration();
+			expect(currentName).toBeDefined();
+			expect(currentName).not.toBe(oldName);
+			const names = (await send("show MCP names"))?.split(",");
+			expect(names).toContain(currentName);
+			expect(names).not.toContain(oldName);
+			await send(`report codex mcp calls ${oldName}`);
+			const calls = (await transcript(id)).filter(m => m.role === "assistant").flatMap(m => m.content).filter(c => c.type === "toolCall");
+			expect(calls).toEqual([
+				{ type: "toolCall", id: "foreign", name: "acp_tool", arguments: { acpTitle: `${oldName}: schedule`, action: "list" } },
+				{ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "list" } },
+			]);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("a delayed subagent handback repairs the original result in history and replay", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {

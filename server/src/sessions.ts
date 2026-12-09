@@ -383,8 +383,8 @@ export class SessionManager {
 		}
 		if (this.live.get(id) !== live) return false;
 		if (live.running || this.closing || this.store.get(id)?.closed) return false;
-		if (!replay?.length) return true;
-		const turns = replayTurns(replay, { provider: record.provider, model: record.model, codexBridgeName: live.acp?.codexBridgeName });
+		if (!replay?.updates.length) return true;
+		const turns = replayTurns(replay.updates, { provider: record.provider, model: record.model, codexBridgeName: replay.codexBridgeName });
 		const stored = this.store.projection(id).messages.map((m) => promptText(m.message as { role: string; content?: unknown })).filter(Boolean);
 		// the chat's own conversation holds its prompts first; one the terminal began holds none of them
 		const fresh = newTurns(turns, stored, sameConversation ? stored.length : 0);

@@ -5,7 +5,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { QuestionManager } from "../questions.ts";
 import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
-import { ACP_AGY_BRIDGE_SERVER, newCodexBridgeName, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
+import { ACP_AGY_BRIDGE_SERVER, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
 import { resetFromReading, type AcpFailover } from "./failover.ts";
 import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
@@ -53,9 +53,8 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	const agy = launch.profile.agent === "agy";
 	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
 	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
-	const codexBridgeName = launch.profile.agent === "codex" && bridge ? newCodexBridgeName() : undefined;
-	const name = agy ? ACP_AGY_BRIDGE_SERVER : codexBridgeName;
-	const entry = bridge && name ? { ...bridge, name } : bridge;
+	const codexBridge = launch.profile.agent === "codex" ? bridge : undefined;
+	const entry = codexBridge ? undefined : agy && bridge ? { ...bridge, name: ACP_AGY_BRIDGE_SERVER } : bridge;
 	// the skill folders this start linked into the profile: reads inside them need no question (see readsLinkedSkill)
 	let skillRoots: string[] = [];
 	const beforeStart = async () => {
@@ -75,11 +74,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		beforeStart,
 		onDropQueued: input.onDropQueued,
 		mcpServers: entry ? [...servers, entry] : servers,
-		bridgeInstructions: entry && (codexBridgeName
-			? `For Pipaya tools, use only MCP server ${codexBridgeName}, not any other server named pipaya. ${PIPAYA_MCP_INSTRUCTIONS}`
-			: PIPAYA_MCP_INSTRUCTIONS),
-		expectBridge: !!entry,
-		codexBridgeName,
+		bridgeInstructions: bridge && PIPAYA_MCP_INSTRUCTIONS,
+		expectBridge: !!bridge,
+		codexBridge,
 		promptNote: input.promptNote,
 		onState: input.onState,
 		onToolCallChanged: input.onToolCallChanged,

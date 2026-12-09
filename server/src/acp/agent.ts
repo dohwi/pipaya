@@ -2,7 +2,7 @@ import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-ag
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE } from "../session-helpers.ts";
-import { bridgeToolName } from "./bridge.ts";
+import { bridgeToolName, newCodexBridgeName } from "./bridge.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
@@ -24,6 +24,9 @@ export interface AcpPermissionRequest {
 /** A carried-over conversation could not be reopened; the session's next send tries again. */
 export class AcpResumeError extends Error {}
 
+type AcpReplay = { updates: Wire[]; codexBridgeName?: string };
+type AcpConnection = { rpc: AcpRpc; replay?: AcpReplay };
+
 export interface AcpAgentOptions {
 	sessionId: string; cwd: string; kind: AcpAgentKind;
 	launch: { command: string; args: string[]; env: Record<string, string> };
@@ -32,7 +35,7 @@ export interface AcpAgentOptions {
 	modelValue?: string;
 	bridgeInstructions?: string;
 	expectBridge?: boolean;
-	codexBridgeName?: string;
+	codexBridge?: Extract<AcpMcpServer, { command: string }>;
 	promptNote?: () => string | null;
 	beforeStart?: () => void | Promise<void>;
 	onDropQueued?: () => void;
@@ -155,7 +158,7 @@ export class AcpAgent {
 	private openingState?: Map<string, Wire>;
 	/** The conversation updates a `session/load` replays while this connect opens it (none for `session/new`). */
 	private replaying?: Wire[];
-	private connecting?: Promise<{ rpc: AcpRpc; replay?: Wire[] }>;
+	private connecting?: Promise<AcpConnection>;
 	get acpState() { return this.ready && this.rpc && !this.rpc.dead ? this.liveState : undefined; }
 	private turnController?: AbortController;
 	get turnSignal() { return this.turnController?.signal; }
@@ -178,7 +181,7 @@ export class AcpAgent {
 	/** Why the last turn failed, when it did (cleared by a turn that did not fail). */
 	private sawTool = false;
 	private lastFailure?: AcpFailure;
-	get codexBridgeName() { return this.opts.codexBridgeName; }
+	private codexBridgeName?: string;
 	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
 	get executionModes() { return { permission: this.permissionMode, current: this.liveState?.currentMode ?? null }; }
 	restoreOnNextPrompt?: { permission: string | null; current: string | null };
@@ -487,7 +490,7 @@ export class AcpAgent {
 	 * Opens the CLI's conversation now (the next prompt reuses the process) and returns what a `session/load` replayed of
 	 * it, oldest first: `undefined` when it was open already or the CLI started a new conversation instead.
 	 */
-	async open(): Promise<Wire[] | undefined> {
+	async open(): Promise<AcpReplay | undefined> {
 		if (this.disposed) throw new Error("ACP agent disposed");
 		if (this.ready && this.rpc && !this.rpc.dead) return undefined;
 		return (await this.connectShared()).replay;
@@ -515,7 +518,7 @@ export class AcpAgent {
 		return (await this.connectShared()).rpc;
 	}
 	/** One CLI process at a time: a prompt sent while `open()` starts it waits for that start. */
-	private connectShared(): Promise<{ rpc: AcpRpc; replay?: Wire[] }> {
+	private connectShared(): Promise<AcpConnection> {
 		const pending = this.connecting ?? this.connectOnce();
 		if (!this.connecting) {
 			this.connecting = pending;
@@ -523,7 +526,7 @@ export class AcpAgent {
 		}
 		return pending;
 	}
-	private async connectOnce(): Promise<{ rpc: AcpRpc; replay?: Wire[] }> {
+	private async connectOnce(): Promise<AcpConnection> {
 		// A failed/cancelled connection can have a subprocess still winding down.
 		if (this.rpc) await this.rpc.close();
 		await this.opts.beforeStart?.();
@@ -534,6 +537,7 @@ export class AcpAgent {
 		this.liveState = undefined;
 		this.lastPromptNote = undefined;
 		this.sentBridgeInstructions = false;
+		this.codexBridgeName = undefined;
 		this.bridgeSeen = false;
 		let rpc: AcpRpc;
 		try { rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer); }
@@ -551,6 +555,12 @@ export class AcpAgent {
 				this.opts.log?.(`ACP agent does not support HTTP MCP; skipped ${s.name}`);
 				return false;
 			});
+			// Codex can prefer a configured server over a requested one. Never reuse a name
+			// that an earlier connection disclosed in its prompt or loaded conversation.
+			if (this.opts.codexBridge) {
+				this.codexBridgeName = newCodexBridgeName();
+				mcpServers.push({ ...this.opts.codexBridge, name: this.codexBridgeName });
+			}
 			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
 			let replay: Wire[] | undefined;
@@ -579,7 +589,7 @@ export class AcpAgent {
 			this.patchState(this.modesFrom(opened));
 			this.reportModel();
 			for (const update of this.openingState?.values() ?? []) this.onUpdate("session/update", update);
-			return { rpc, replay };
+			return { rpc, replay: replay && { updates: replay, codexBridgeName: this.codexBridgeName } };
 		} catch (e) {
 			await rpc.close();
 			if (isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
@@ -659,7 +669,8 @@ export class AcpAgent {
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
 			await this.restoreModes(); this.controller!.signal.throwIfAborted();
 			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !prompt.some(p => p.type === "text" && p.text?.trimStart().startsWith("/"))) {
-				prompt.push({ type: "text", text: `<pipaya-hint>${this.opts.bridgeInstructions}</pipaya-hint>` });
+				const target = this.codexBridgeName ? `For Pipaya tools, use only MCP server ${this.codexBridgeName}, not any other server named pipaya. ` : "";
+				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions}</pipaya-hint>` });
 				this.sentBridgeInstructions = true;
 			}
 			const note = this.opts.promptNote?.();

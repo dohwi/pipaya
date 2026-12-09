@@ -202,9 +202,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 				done(id);
 				break;
 			}
-			if (input === "report codex mcp calls") {
+			const oldCodexBridge = /^report codex mcp calls (pipaya_[0-9a-f]{32})$/.exec(input)?.[1];
+			if (input === "report codex mcp calls" || oldCodexBridge) {
 				if (!pipaya) { text("no bridge registration"); done(id); break; }
-				for (const [toolCallId, server] of [["foreign", "pipaya"], ["bridge", pipaya.name]]) {
+				for (const [toolCallId, server] of [["foreign", oldCodexBridge ?? "pipaya"], ["bridge", pipaya.name]]) {
 					update("tool_call", { toolCallId, kind: "execute", title: `${server}: schedule`, rawInput: { server, tool: "schedule", arguments: { action: "list" } } });
 					update("tool_call_update", { toolCallId, status: "completed" });
 				}
