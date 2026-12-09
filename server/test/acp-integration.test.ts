@@ -1366,7 +1366,7 @@ describe("each account's models", () => {
 		expect((await api("GET", "/acp/profiles")).json.profiles.map((p: any) => p.id)).toEqual(["codex1", "claude1", "claude2", "off1"]);
 		const claudeModels = (await api("GET", "/models")).json.models.filter((m: any) => m.provider === "acp-claude");
 		expect(claudeModels[0]).toMatchObject({ id: "claude1", name: "Personal" });
-		expect(claudeModels.at(-1)).toMatchObject({ id: "claude2", name: "Second" });
+		expect(claudeModels.filter((m: any) => !m.acpAuto).at(-1)).toMatchObject({ id: "claude2", name: "Second" });
 		// a profile its conversations keep their memory under cannot move to another CLI (they would lose it)
 		expect((await api("PUT", "/acp/profiles", { profiles: [{ ...reordered[1], agent: "codex" }, reordered[0]] })).status).toBe(409);
 		// one nobody talked to can, and loses the old CLI's models

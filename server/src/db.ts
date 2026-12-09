@@ -424,6 +424,8 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		acp_session_id TEXT NOT NULL,
 		updated_at     INTEGER NOT NULL
 	);`,
+	// An agent CLI chat whose account was chosen by hand: automatic account switching leaves it on that account.
+	(db) => addColumn(db, "sessions", "account_pinned", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

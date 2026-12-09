@@ -180,6 +180,8 @@ export interface ModelInfo {
 	available: boolean;
 	/** Which agent keeps a chat's memory with this model ("pi" for every API model, "acp:…" per agent CLI profile) */
 	agentFamily: string;
+	/** An agent CLI model listed once for all accounts of its CLI ("*" then "/<value>"): a chat on it runs on whichever account can */
+	acpAuto?: boolean;
 	cliDelegate?: boolean;
 }
 
@@ -206,6 +208,7 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		configured: available.has(`${m.provider}/${m.id}`),
 		available: !unavailable(m.provider, m.id),
 		agentFamily: agentFamily(m.provider, m.id),
+		...((m as { acpAuto?: unknown }).acpAuto === true ? { acpAuto: true } : {}),
 		...(m.provider === "acp-claude" && cliDelegateEnabled() ? { cliDelegate: true } : {}),
 	}));
 }

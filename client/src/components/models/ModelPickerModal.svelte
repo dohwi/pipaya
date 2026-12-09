@@ -14,6 +14,8 @@
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
 	import { chatModelOptions } from "../../lib/chat-model-options";
+	import Select from "../ui/Select.svelte";
+	import { accountModelsFor, autoModelFor, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { THINKING_LEVELS, type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
@@ -31,6 +33,7 @@
 		models,
 		providers = [],
 		value,
+		pinned = false,
 		level = null,
 		tier = null,
 		tierApi,
@@ -50,6 +53,8 @@
 		models: ModelInfo[];
 		providers?: ProviderInfo[];
 		value: { provider: string; model: string } | null;
+		/** An agent CLI chat kept on the account `value` names (chosen by account); false = the account is automatic */
+		pinned?: boolean;
 		level?: ThinkingLevel | null;
 		tier?: ServiceTier | null;
 		tierApi?: Api | null;
@@ -57,7 +62,7 @@
 		allowUnset?: boolean;
 		unsetLabel?: string;
 		title?: string;
-		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null } | null) => void;
+		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => void;
 		/** Star a model; omit to hide the stars */
 		onfav?: (provider: string, id: string) => void;
 		/** Move a starred model up (`-1`) or down (`1`) past the next shown favorite (`visibleKeys`); omit to hide the arrows */
@@ -78,6 +83,8 @@
 	let sel = $state<{ provider: string; model: string } | null>(value);
 	// svelte-ignore state_referenced_locally
 	let lvl = $state<ThinkingLevel | null>(level);
+	// svelte-ignore state_referenced_locally
+	let pin = $state(pinned);
 
 	const key = (p: string, id: string) => `${p}\u0000${id}`;
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
@@ -87,7 +94,16 @@
 	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
 	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
 	const matches = (m: ModelInfo) => !filter || `${labels.get(key(m.provider, m.id))?.group ?? providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
-	const info = $derived(sel ? labels.get(key(sel.provider, sel.model))?.model : undefined);
+	/**
+	 * The CLI model chosen for "any account" (one row for all accounts of the CLI), and the accounts that offer it: the
+	 * account is then an option below ("자동", or one account the chat stays on). Only in the composer.
+	 */
+	const auto = $derived(concreteOnly && sel ? (isAutoModelId(sel.model) ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : autoModelFor(models, sel)) : undefined);
+	const accountChoices = $derived(auto ? accountModelsFor(models, auto) : []);
+	/** The row that stands for the chosen model: its "any account" row when it has one. */
+	const rowOf = (s: { provider: string; model: string } | null) => (s && concreteOnly ? (isAutoModelId(s.model) ? s.model : autoModelFor(models, s)?.id) : undefined) ?? s?.model;
+	// a chat on an account's model whose row stands for every account: that model's own settings (its account's strengths)
+	const info = $derived(sel ? (labels.get(key(sel.provider, sel.model))?.model ?? models.find((m) => m.provider === sel!.provider && m.id === sel!.model)) : undefined);
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
 	const reasoning = $derived(info ? info.reasoning : !concreteOnly && models.some((m) => m.reasoning));
 	/** Only the strengths this model accepts. */
@@ -145,7 +161,7 @@
 		[m.imageGeneration ? "" : t("컨텍스트 {n}", { n: m.contextWindow.toLocaleString(localeTag()) }), t("최대 출력 {n}", { n: m.maxTokens.toLocaleString(localeTag()) })].filter(Boolean).join(" · ");
 	/** The row's tooltip: abilities, then sizes ("채팅 · 추론 · 이미지 읽기 — 컨텍스트 400,000 · 최대 출력 4,096"). */
 	const tipOf = (m: ModelInfo) => `${capsOf(m).map((c) => t(c.label)).join(" · ")}\n${limits(m)}`;
-	const same = (m: ModelInfo) => !!sel && sel.provider === m.provider && sel.model === m.id;
+	const same = (m: ModelInfo) => !!sel && sel.provider === m.provider && rowOf(sel) === m.id;
 	const selectedTier = $derived(sel?.provider === value?.provider && sel?.model === value?.model ? tier : null);
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
@@ -153,18 +169,19 @@
 		if (!sel) return onpick(null);
 		if (concreteOnly) { saving = true; failed = false; }
 		try {
-			const ok: unknown = await onpick({ provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}) });
+			const ok: unknown = await onpick({ provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) });
 			if (concreteOnly && ok === false) failed = true;
 		} catch (e) {
 			if (!concreteOnly) throw e;
 			failed = true;
 		} finally {
-			if (concreteOnly) { saving = false; if (failed) { sel = value; lvl = level; } }
+			if (concreteOnly) { saving = false; if (failed) { sel = value; lvl = level; pin = pinned; } }
 		}
 	}
 	function choose(m: ModelInfo) {
 		if (saving || !m.configured || m.available === false || same(m)) return;
 		sel = { provider: m.provider, model: m.id };
+		pin = false; // a model row (one for all accounts, or one account's) starts with the account picked automatically
 		// A model that names its own starting strength starts there; one that does not keeps the choice made here.
 		if (m.defaultThinkingLevel) lvl = null;
 		// No speed is sent: the chat (or draft) starts the new model at the speed a new chat with it would, the same rule as on the server.
@@ -175,6 +192,29 @@
 		sel = null;
 		apply();
 	}
+	/** "auto" (whichever account can run it; a chat stays on its account when that one can) or one account's model id. */
+	function account(id: string) {
+		if (saving || !sel || !auto) return;
+		if (id === "auto") {
+			if (!pin) return;
+			pin = false;
+			// still the account it is on: only the pin goes
+			if (!isAutoModelId(sel.model)) return apply();
+			sel = { provider: sel.provider, model: auto.id };
+			return apply();
+		}
+		if (pin && sel.model === id) return;
+		sel = { provider: sel.provider, model: id };
+		pin = true;
+		apply();
+	}
+	/** The account the chat runs on now, for "자동": its name when the chat is on one. */
+	const runningOn = $derived(sel && auto && !isAutoModelId(sel.model) ? accountChoices.find((m) => profileOf(m.id) === profileOf(sel!.model)) : undefined);
+	const accountLabel = (m: ModelInfo) => m.accountName ?? m.account ?? profileOf(m.id);
+	const accountOptions = $derived([
+		{ value: "auto", label: runningOn ? t("자동 · 현재 {name}", { name: accountLabel(runningOn) }) : t("자동") },
+		...accountChoices.map((m) => ({ value: m.id, label: accountLabel(m) })),
+	]);
 	function strength(l: ThinkingLevel) {
 		if (saving || l === shownLvl) return;
 		lvl = l;
@@ -238,9 +278,18 @@
 		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
-		{#if reasoning || showsTier}
+		{#if reasoning || showsTier || auto}
 		<!-- one panel for the chosen model's options: each row's name beside its steps, so the two read as one block -->
 		<div class="opts" in:collapseIn out:collapseOut>
+			{#if auto && accountChoices.length}
+			<div class="opt-row">
+				<div class="opt-label">{t("계정")}</div>
+				<div class="acct">
+					<Select size="sm" width="min(100%, 320px)" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} disabled={saving} onchange={account} />
+					<small class="hint">{pin ? t("이 계정에서만 실행합니다. 사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : t("설정의 계정 순서대로 처음 사용할 수 있는 계정에서 실행합니다. 진행 중인 대화는 현재 계정을 유지하며, 자동 계정 전환을 켜 두면 사용량 한도에 도달할 때만 바뀝니다.")}</small>
+				</div>
+			</div>
+			{/if}
 			{#if reasoning}
 			<div class="opt-row">
 				<div class="opt-label">{t("추론 강도")}</div>
@@ -404,6 +453,15 @@
 		.opts :global(.opt-label) {
 			padding-top: 0;
 		}
+	}
+	/* the account row: the dropdown, then its hint 4px under it (the same stack as the speed row's) */
+	.acct {
+		display: grid;
+		gap: 4px;
+		min-width: 0;
+	}
+	.acct .hint {
+		line-height: 16px;
 	}
 	.manage {
 		display: inline-flex;

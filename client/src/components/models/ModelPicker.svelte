@@ -3,6 +3,7 @@
 	import ModelField from "./ModelField.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { isAcpProvider } from "../../lib/agent-family";
+	import { autoModelFor, isAutoModelId } from "../../lib/acp-auto";
 	import { getPane } from "../../lib/pane";
 	import type { DefaultModelSelection } from "../../lib/types";
 
@@ -19,6 +20,12 @@
 	const implicit = $derived((isAcpProvider(eff.provider) || route?.api === "acp") && !eff.model.includes("/"));
 	const reported = $derived((pane.id ? app.chatOf(pane.id)?.acp?.model : undefined) ?? route?.cliDefaultModel);
 	const selectedId = $derived(implicit && reported && reported.id !== "default" ? `${eff.model}/${reported.id}` : eff.model);
+	// a CLI with several accounts: which one this chat runs on (an "any account" draft has none yet)
+	const accountTag = $derived.by(() => {
+		if (!isAcpProvider(eff.provider) || isAutoModelId(eff.model) || !autoModelFor(models, { provider: eff.provider, model: selectedId })) return undefined;
+		const own = models.find(m => m.provider === eff.provider && m.id === selectedId) ?? models.find(m => m.provider === eff.provider && m.id === eff.model.split("/", 1)[0]);
+		return own?.accountName ?? own?.account;
+	});
 
 	let lastTick = app.modelPickerTick;
 	$effect(() => {
@@ -41,6 +48,8 @@
 	{models}
 	providers={app.providers}
 	value={eff.model ? { provider: eff.provider, model: selectedId } : null}
+	pinned={!!eff.accountPinned}
+	account={accountTag}
 	shownName={implicit ? reported?.name ?? t("CLI 기본 모델") : undefined}
 	nextTurn={!!pane.id && !!app.running[pane.id]}
 	nextConnection={!!pending}

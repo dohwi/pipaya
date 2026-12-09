@@ -455,6 +455,82 @@ describe("automatic account switching in a chat", () => {
 	});
 });
 
+describe("one model for every account of a CLI (*/<model>)", () => {
+	const deps = () => (app.sessions as any).acp;
+	const both = () => {
+		for (const id of ["c1", "c2", "c3"]) deps().profiles.catalogs.set(id, { modelOption: "model", models: [{ value: "default", name: "Default" }, { value: "big", name: "Big 1" }, { value: "small", name: "Small 1" }], efforts: [] });
+	};
+	beforeEach(async () => {
+		for (const p of PROFILES) { unspend(p.id); deps().failover.forget(p.id); }
+		both();
+		await api("PUT", "/acp/profiles", { profiles: PROFILES });
+		await api("PUT", "/acp/failover", { claude: { enabled: true, onSignedOut: false }, codex: { enabled: false, onSignedOut: false } });
+	});
+	const models = async () => (await api("GET", "/models")).json.models as any[];
+
+	test("listed once per CLI model, beside each account's own", async () => {
+		const all = await models();
+		const auto = all.filter((m) => m.provider === "acp-claude" && m.acpAuto);
+		expect(auto.map((m) => m.id).sort()).toEqual(["*/big", "*/small"]);
+		expect(auto.find((m) => m.id === "*/big").name).toBe("Big 1");
+		expect(all.some((m) => m.id === "c2/big")).toBe(true);
+		// one account of a CLI switched on: nothing to choose between
+		deps().profiles.catalogs.set("x1", { modelOption: "model", models: [{ value: "big", name: "Big 1" }], efforts: [] });
+		await api("PUT", "/acp/profiles", { profiles: PROFILES.map((p) => (p.id === "x2" ? { ...p, enabled: false } : p)) });
+		expect((await models()).filter((m) => m.provider === "acp-codex" && m.acpAuto).length).toBe(0);
+		await api("PUT", "/acp/profiles", { profiles: PROFILES });
+		expect((await models()).filter((m) => m.provider === "acp-codex" && m.acpAuto).map((m) => m.id)).toContain("*/big"); // every account's models, once
+	});
+
+	test("a new chat goes on the first account that can run it, and is not pinned", async () => {
+		const r = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" });
+		expect(r.status).toBe(201);
+		expect(r.json.model).toBe("c1/big");
+		expect(r.json.accountPinned).toBeUndefined();
+		// a spent first account is passed over
+		deps().failover.mark("c1", "limit", Date.now() + 60_000);
+		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" })).json.model).toBe("c2/big");
+		// an account that hides the model is passed over too
+		await api("PUT", "/acp/profiles", { profiles: PROFILES.map((p) => (p.id === "c2" ? { ...p, hiddenModels: ["big"] } : p)) });
+		both();
+		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" })).json.model).toBe("c3/big");
+		// none left
+		deps().failover.mark("c3", "limit", Date.now() + 60_000);
+		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" })).status).toBe(400);
+	});
+
+	test("switching models in a chat keeps its account; a pinned chat is not moved by switching", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "c2/big", accountPinned: true })).json.id as string;
+		expect((await api("GET", `/sessions/${id}`)).json.accountPinned).toBe(true);
+		await say(id, "hello");
+		const p = await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "*/small" });
+		expect(p.status).toBe(200);
+		expect(p.json.model).toBe("c2/small");
+		expect(p.json.accountPinned).toBeUndefined();
+		// pinned again by choosing the account: a spent account fails the turn instead of switching
+		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "c2/small", accountPinned: true })).json.accountPinned).toBe(true);
+		spend("c2");
+		await say(id, "again");
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c2/small");
+		expect((await transcript(id)).at(-1).stopReason).toBe("error");
+		// automatic again: the next turn moves on
+		const back = await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "*/small" });
+		expect(back.json.model).toBe("c2/small"); // still the account its memory is on
+		await say(id, "third");
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1/small");
+		unspend("c2");
+	});
+
+	test("the id never reaches a running CLI, and moving to an API model drops the pin", async () => {
+		expect(() => deps().profiles.resolveModel("*/big")).toThrow();
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "c1/big", accountPinned: true })).json.id as string;
+		const any = (await models()).find((m: any) => !m.provider.startsWith("acp"));
+		if (!any) return;
+		const p = await api("PATCH", `/sessions/${id}`, { provider: any.provider, model: any.id });
+		expect(p.json.accountPinned).toBeUndefined();
+	});
+});
+
 describe("an account's outbound proxy", () => {
 	test("saved per account, masked in answers, kept when the mask comes back, refused when malformed", async () => {
 		const withProxy = PROFILES.map((p) => p.id === "c1" ? { ...p, proxy: "socks5://user:secret@127.0.0.1:1080" } : p);
