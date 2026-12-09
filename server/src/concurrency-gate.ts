@@ -205,7 +205,7 @@ function gateStream(sems: Semaphores, models: MutableModels, call: StreamFn, gra
 				const error = abortedMessage(ref, reason, reason === "error" ? (e instanceof Error ? e.message : String(e)) : undefined);
 				out.push({ type: "error", reason, error });
 				out.end(error);
-				dispatch?.resolve(valid && !valid() ? undefined : out);
+				dispatch?.resolve(out);
 			} finally {
 				signal?.removeEventListener("abort", onAbort);
 				clearTimeout(timer);
