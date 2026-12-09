@@ -73,6 +73,9 @@ let openedBy: "new" | "load" | undefined;
 let pipaya: { name: string; command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
 let serverNames: string[] = [];
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
+const spawnInput = { senderThreadId: "root", receiverThreadIds: ["child"], prompt: "inspect" };
+const waitReport = (message: string) => update("tool_call_update", { toolCallId: "wait", status: "completed",
+	rawInput: { ...spawnInput, agentsStates: { child: { status: "completed", message } } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
 if (process.env.FAKE_ACP_LIFECYCLE) {
 	const { appendFileSync } = await import("node:fs");
@@ -140,7 +143,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 				update("available_commands_update", { availableCommands: [{ name: "resumed", description: "After load" }] });
 				update("current_mode_update", { currentModeId: "review" });
 			}
-			send({ id, result: { configOptions: configOptions(), modes: modes() } }); break;
+			send({ id, result: { configOptions: configOptions(), modes: modes() } });
+			if (process.env.FAKE_ACP_LOAD_HANDBACK) waitReport("idle report");
+			break;
 		case "session/cancel": if (hanging !== undefined) {
 			if (process.env.FAKE_ACP_CANCEL_DELAY) await Bun.sleep(Number(process.env.FAKE_ACP_CANCEL_DELAY));
 			done(hanging, "cancelled"); hanging = undefined;
@@ -258,6 +263,20 @@ for await (const line of createInterface({ input: process.stdin })) {
 					update("tool_call_update", { toolCallId: "p", content: block("report") });
 					update("tool_call_update", { toolCallId: "p", status: "completed" });
 					break;
+				}
+				case "spawn and wait": case "late Codex wait": {
+					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: spawnInput, status: "completed" });
+					update("tool_call", { toolCallId: "wait", title: "wait", rawInput: spawnInput });
+					if (input === "late Codex wait") { done(id); await Bun.sleep(30); waitReport("late report"); continue; }
+					break;
+				}
+				case "revise wait": waitReport("next report"); break;
+				case "early Codex activity": {
+					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: { ...spawnInput, receiverThreadIds: [] } });
+					update("tool_call", { toolCallId: "read", kind: "read", rawInput: { agentThreadId: "child", path: "a" }, status: "completed", rawOutput: "done" });
+					done(id); await Bun.sleep(30);
+					update("tool_call_update", { toolCallId: "spawn", rawInput: spawnInput, status: "completed" });
+					continue;
 				}
 				case "late Codex child": {
 					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: { senderThreadId: "root", receiverThreadIds: ["child"] }, status: "completed" });

@@ -43,6 +43,17 @@ test("Codex spawn and wait correlate a result by receiver, not the wait tool id"
 	expect(turn?.messages).toMatchObject([{}, { content: [{ name: "subagent", arguments: { task: "look", model: "mini" } }, {}] }, { toolCallId: "p", content: [{ text: "report" }] }, {}]);
 });
 
+test("replay reparents finished activities on the announced receiver thread only", () => {
+	const read = (id: string, thread: string) => ({ sessionUpdate: "tool_call", toolCallId: id, kind: "read", rawInput: { agentThreadId: thread, path: id }, status: "completed" });
+	const [turn] = replayTurns([prompt, read("a", "child"), read("b", "other"), read("c", "child"),
+		{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "parent" } },
+		{ sessionUpdate: "tool_call", toolCallId: "spawn", title: "spawnAgent", rawInput: { senderThreadId: "root", receiverThreadIds: ["child"] } }], { provider: "acp-codex", model: "m" });
+	const message = turn?.messages[1];
+	expect(message?.role === "assistant" && message.content.map(b => b.type === "toolCall" && b.arguments)).toEqual([
+		{ path: "a", acpParentId: "spawn" }, { path: "b" }, { path: "c", acpParentId: "spawn" },
+	]);
+});
+
 test("a raw confirmation does not replace a previously reported edit diff", () => {
 	const wire = mergeTool(provider, { kind: "edit", content: [{ type: "diff", path: "a", oldText: "a", newText: "b" }] }, { status: "completed", rawOutput: "ok" });
 	expect(mapTool("e", wire, provider).call).toMatchObject({ name: "edit", arguments: { oldText: "a", newText: "b" } });

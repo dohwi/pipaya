@@ -109,19 +109,21 @@ export const claudeInterruptMarker = (text: unknown): boolean => text === "[Requ
 /** One user prompt of a replayed conversation and the answer that followed it, as pi messages. */
 export interface ReplayedTurn { text: string; messages: (UserMessage | AssistantMessage | ToolResultMessage)[] }
 
+export interface AcpCallEntry { wire: Wire; call: ToolCall; message: AssistantMessage; result?: ToolResultMessage }
+
 /**
  * Rebuilds the conversation an agent CLI replays on `session/load` (its `session/update`s, oldest first) as pi messages,
  * one entry per user prompt. Tool calls become `toolCall` blocks with their results after the message that made them,
  * as a live turn records them. Updates before the first prompt (and plan, mode or usage updates) are left out.
  */
-export function replayTurns(updates: Wire[], meta: { provider: string; model: string; codexBridgeName?: string }, now = Date.now()): ReplayedTurn[] {
+export function replayTurns(updates: Wire[], meta: { provider: string; model: string; codexBridgeName?: string; calls?: Map<string, AcpCallEntry>; codex?: CodexOutcomes }, now = Date.now()): ReplayedTurn[] {
 	const turns: ReplayedTurn[] = [];
 	let turn: ReplayedTurn | undefined;
 	let user: UserMessage | undefined;
 	let reply: AssistantMessage | undefined;
 	let userMessageId: string | undefined;
-	const calls = new Map<string, { wire: Wire; call: ToolCall; result?: ToolResultMessage }>();
-	const codex = new CodexOutcomes();
+	const calls = meta.calls ?? new Map<string, AcpCallEntry>();
+	const codex = meta.codex ?? new CodexOutcomes();
 	const revise = (id: string, patch: Wire) => {
 		const entry = calls.get(id);
 		if (!entry) return;
@@ -209,7 +211,7 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 					const patch = meta.provider === "acp-codex" ? codex.withParent(u) : u;
 					const wire = mergeTool(meta.provider, {}, patch);
 					const { call } = mapTool(id, wire, meta.provider, meta.codexBridgeName);
-					calls.set(id, { wire, call });
+					calls.set(id, { wire, call, message: m });
 					m.content.push(call); pending.push(id);
 				}
 				if (meta.provider === "acp-codex") codex.observe(calls.get(id)!.wire, revise);

@@ -1,5 +1,6 @@
 import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
+import { acpProfileOf } from "../agent-family.ts";
 import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE, questionNotices, skipQuestionNotice } from "../session-helpers.ts";
 import { bridgeToolName, newCodexBridgeName } from "./bridge.ts";
@@ -7,7 +8,7 @@ import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHeal
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
-import { contentText, mapTool } from "./transcript.ts";
+import { contentText, mapTool, newTurns, promptText, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
 export type AcpAgentKind = "claude" | "codex" | "agy";
@@ -24,8 +25,7 @@ export interface AcpPermissionRequest {
 /** A carried-over conversation could not be reopened; the session's next send tries again. */
 export class AcpResumeError extends Error {}
 
-type AcpReplay = { updates: Wire[]; codexBridgeName?: string };
-type AcpConnection = { rpc: AcpRpc; replay?: AcpReplay };
+type AcpConnection = { rpc: AcpRpc; replay?: ReplayedTurn[] };
 
 export interface AcpAgentOptions {
 	sessionId: string; cwd: string; kind: AcpAgentKind;
@@ -146,7 +146,7 @@ export class AcpAgent {
 	private deltaCarry = "";
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
-	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage; result?: ToolResultMessage }>();
+	private calls = new Map<string, AcpCallEntry>();
 	private codex = new CodexOutcomes();
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
@@ -354,7 +354,7 @@ export class AcpAgent {
 			// Keep only the newest command/mode updates on open; the transcript replay is kept apart for `open()`.
 			const kind = params.update?.sessionUpdate;
 			if (kind === "available_commands_update" || kind === "current_mode_update") this.openingState?.set(kind, params);
-			else if (this.replaying && params.update && this.replaying.length < REPLAY_MAX) this.replaying.push(params.update);
+			else if (this.replaying && params.sessionId === this.id && params.update && this.replaying.length < REPLAY_MAX) this.replaying.push(params.update);
 			return;
 		}
 		if (params.sessionId !== this.id) return;
@@ -431,7 +431,15 @@ export class AcpAgent {
 		this.finishCall(id, true);
 	}
 	private observeCodex(u: Wire) {
-		this.codex.observe(u, (id, patch) => this.toolUpdate({ toolCallId: id, ...patch }, false));
+		this.codex.observe(u, (id, patch) => {
+			if (!patch.codexParentId) { this.toolUpdate({ toolCallId: id, ...patch }, false); return; }
+			// Reparenting revises the call, not the child's already finished report.
+			const entry = this.calls.get(id);
+			if (!entry || id === patch.codexParentId || parentCall(entry.wire)) return;
+			entry.wire.codexParentId = patch.codexParentId;
+			entry.call.arguments.acpParentId = patch.codexParentId;
+			this.opts.onToolCallChanged?.(entry.message, entry.call);
+		});
 	}
 	private toolUpdate(u: Wire, observe = true) {
 		this.flushCalls(); const entry = this.calls.get(u.toolCallId);
@@ -489,13 +497,13 @@ export class AcpAgent {
 	/** The person stopped the run or the session is closing: a closed process then is expected, not a fault. */
 	private stopping() { return this.disposed || !!this.controller?.signal.aborted; }
 	/**
-	 * Opens the CLI's conversation now (the next prompt reuses the process) and returns what a `session/load` replayed of
-	 * it, oldest first: `undefined` when it was open already or the CLI started a new conversation instead.
+	 * Opens the CLI's conversation now (the next prompt reuses the process) and returns its not-yet-stored turns, oldest
+	 * first: `undefined` when it was open already or the CLI started a new conversation instead.
 	 */
-	async open(): Promise<AcpReplay | undefined> {
+	async open(sameConversation = true): Promise<ReplayedTurn[] | undefined> {
 		if (this.disposed) throw new Error("ACP agent disposed");
 		if (this.ready && this.rpc && !this.rpc.dead) return undefined;
-		return (await this.connectShared()).replay;
+		return (await this.connectShared(sameConversation)).replay;
 	}
 	/** The CLI process is up (or starting) for this session: a prompt now goes out without a cold start. */
 	get warmed() { return !!this.connecting || (this.ready && !!this.rpc && !this.rpc.dead); }
@@ -520,15 +528,65 @@ export class AcpAgent {
 		return (await this.connectShared()).rpc;
 	}
 	/** One CLI process at a time: a prompt sent while `open()` starts it waits for that start. */
-	private connectShared(): Promise<AcpConnection> {
-		const pending = this.connecting ?? this.connectOnce();
+	private connectShared(importSameConversation?: boolean): Promise<AcpConnection> {
+		const pending = this.connecting ?? this.connectOnce(importSameConversation);
 		if (!this.connecting) {
 			this.connecting = pending;
 			void pending.finally(() => { if (this.connecting === pending) this.connecting = undefined; }).catch(() => {});
 		}
 		return pending;
 	}
-	private async connectOnce(): Promise<AcpConnection> {
+	private retainNativeCalls() {
+		for (const [id, { call, wire }] of this.calls) {
+			if (call.name === "subagent" || call.arguments.acpParentId) continue;
+			if (this.kind === "codex" && (wire.rawInput?.agentThreadId || wire.title === "wait")) continue;
+			this.calls.delete(id);
+		}
+	}
+	private restoreCalls(updates: Wire[], importSameConversation?: boolean) {
+		const { provider, id: model } = this.state.model;
+		const turns = replayTurns(updates, { provider, model, codexBridgeName: this.codexBridgeName, calls: this.calls, codex: this.codex });
+		this.retainNativeCalls();
+		let fresh: ReplayedTurn[] = [];
+		if (importSameConversation !== undefined) {
+			const prompts = this.state.messages.map(promptText).filter(Boolean);
+			fresh = newTurns(turns, prompts, importSameConversation ? prompts.length : 0);
+		}
+		// Newly imported turns use their replay objects. Their call ids belong to the CLI
+		// conversation, not to any older chat that happens to contain the same id.
+		const freshMessages = new Set(fresh.flatMap(t => t.messages));
+		const matched = new Map<string, AcpCallEntry>();
+		for (const m of this.state.messages) {
+			if (m.role === "assistant") {
+				for (const call of m.content) {
+					if (call.type !== "toolCall") continue;
+					matched.delete(call.id);
+					const entry = this.calls.get(call.id);
+					if (!entry || freshMessages.has(entry.message) || m.provider !== provider || acpProfileOf(m.model) !== acpProfileOf(model)) continue;
+					entry.message = m; entry.call = call;
+					matched.set(call.id, entry);
+				}
+			} else if (m.role === "toolResult") {
+				const entry = matched.get(m.toolCallId);
+				if (!entry) continue;
+				entry.result = m;
+				// The stored result may be newer than the replay (e.g. a late handback).
+				// Only fill a missing report, never roll an existing one back on open.
+				const status = (m.details as Wire | undefined)?.acp?.status;
+				const replayFinal = finalStatus(entry.wire.status);
+				if (!replayFinal && finalStatus(status)) entry.wire.status = status;
+				const hasReport = m.content.some(b => b.type !== "text" || (b.text.trim() && !(m.isError && b.text === "interrupted")));
+				if (!hasReport && replayFinal) {
+					this.toolUpdate({ toolCallId: m.toolCallId }, false);
+				} else if (entry.wire.codexParentId && !entry.call.arguments.acpParentId && entry.wire.codexParentId !== entry.call.id) {
+					entry.call.arguments.acpParentId = entry.wire.codexParentId;
+					this.opts.onToolCallChanged?.(entry.message, entry.call);
+				}
+			}
+		}
+		return fresh;
+	}
+	private async connectOnce(importSameConversation?: boolean): Promise<AcpConnection> {
 		// A failed/cancelled connection can have a subprocess still winding down.
 		if (this.rpc) await this.rpc.close();
 		await this.opts.beforeStart?.();
@@ -566,13 +624,22 @@ export class AcpAgent {
 			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
 			let replay: Wire[] | undefined;
+			const afterLoad: Wire[] = [];
 			const mustResume = this.opts.mustResume?.() ?? false;
 			if (this.id && init.agentCapabilities?.loadSession) {
 				this.openingState = new Map();
 				this.replaying = [];
-				try { opened = await rpc.request("session/load", { ...params, sessionId: this.id }); replay = this.replaying; }
+				try {
+					// A handback can share a stdout chunk with the load reply. Separate it at
+					// dispatch time, before this await resumes, so it revises the stored card.
+					opened = await rpc.request("session/load", { ...params, sessionId: this.id }, () => {
+						replay = this.replaying;
+						this.replaying = afterLoad;
+					});
+				}
 				catch (e) {
 					if (!(e instanceof RpcError)) throw e;
+					replay = undefined; afterLoad.length = 0;
 					if (mustResume) throw new AcpResumeError(`the agent CLI could not reopen this session's conversation (${e.message}); try again, or continue in a new session`);
 				}
 				finally { this.replaying = undefined; }
@@ -586,12 +653,14 @@ export class AcpAgent {
 			this.options = readCatalog(opened);
 			this.sent = {};
 			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options, !replay);
+			const turns = replay && this.restoreCalls(replay, importSameConversation);
 			this.opts.onSessionId?.(this.id!); this.ready = true;
 			this.health({ kind: "ok" });
 			this.patchState(this.modesFrom(opened));
 			this.reportModel();
 			for (const update of this.openingState?.values() ?? []) this.onUpdate("session/update", update);
-			return { rpc, replay: replay && { updates: replay, codexBridgeName: this.codexBridgeName } };
+			for (const update of afterLoad) this.onUpdate("session/update", { sessionId: this.id, update });
+			return { rpc, replay: turns };
 		} catch (e) {
 			await rpc.close();
 			if (isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
@@ -728,8 +797,7 @@ export class AcpAgent {
 			if (allowed && entry.wire.rawOutput == null) entry.wire.rawOutput = "allowed";
 			this.finishCall(id, !allowed);
 		}
-		// CLI tool ids identify calls in this conversation. Only native launches can receive delayed handbacks.
-		for (const [id, entry] of this.calls) if (entry.call.name !== "subagent" && !entry.call.arguments.acpParentId) this.calls.delete(id);
+		this.retainNativeCalls();
 		this.advanceTurn(); this.state.errorMessage = error;
 		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;

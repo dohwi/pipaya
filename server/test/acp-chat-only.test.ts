@@ -302,6 +302,35 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		expect(await texts(ids.loadFails!)).toEqual(["user:before", "assistant:earlier", "user:say hello", "assistant:hello"]);
 	}, 20_000);
 
+	for (const duringLoad of [false, true]) test(`a Codex handback ${duringLoad ? "during" : "after"} load revises the original stored spawn without a new card`, async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id;
+		const conversation = "fake-1";
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "spawn and wait" }); await idle(id);
+			await stopApp();
+			const rawInput = { senderThreadId: "root", receiverThreadIds: ["child"], prompt: "inspect" };
+			saveHistory("codex1", conversation, [user("spawn and wait"),
+				{ sessionUpdate: "tool_call", toolCallId: "spawn", title: "spawnAgent", rawInput, status: "completed" },
+				{ sessionUpdate: "tool_call", toolCallId: "wait", title: "wait", rawInput },
+				...(duringLoad ? [{ sessionUpdate: "tool_call_update", toolCallId: "wait", status: "completed", rawInput: { ...rawInput, agentsStates: { child: { status: "completed", message: "idle report" } } } }] : [])]);
+			if (!duringLoad) process.env.FAKE_ACP_LOAD_HANDBACK = "1";
+			await startApp();
+			expect((await api("POST", `/sessions/${id}/acp/warm`)).json.warm).toBe(true);
+			const results = async () => ((await api("GET", `/sessions/${id}/messages`)).json.messages as any[]).filter(r => r.message.role === "toolResult");
+			await until(async () => (await results())[0]?.message.content[0]?.text === "idle report", "idle handback");
+			await api("POST", `/sessions/${id}/messages`, { text: "revise wait" }); await idle(id);
+			const rows = await results();
+			expect(rows).toMatchObject([{ message: { toolCallId: "spawn", content: [{ text: "next report" }] } }, { message: { toolCallId: "wait", isError: false } }]);
+			const events = app!.bus.history({ sessionId: id, after: 0, limit: 100 });
+			expect(events.filter(e => e.type === "tool_execution_start")).toHaveLength(2);
+			expect(events.find(e => e.type === "message_end" && (e.data as { seq: number }).seq === rows[0].seq)?.data).toMatchObject({ message: { content: [{ text: "next report" }] } });
+		} finally {
+			delete process.env.FAKE_ACP_LOAD_HANDBACK;
+			rmSync(join(dir, "acp-profiles", "codex1", ".fake-history", `${conversation}.json`), { force: true });
+			if (app) await api("DELETE", `/sessions/${id}`);
+		}
+	}, 20_000);
+
 	test("the migration runs once: rows written after it are not picked up", async () => {
 		const db = new Database(cfg.dbPath);
 		db.query("UPDATE acp_tty_sessions SET conversation = '77777777-7777-4777-8777-777777777777' WHERE session_id = ?").run(ids.claudeUnsaved!);
