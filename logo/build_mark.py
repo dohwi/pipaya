@@ -28,8 +28,8 @@ FRUITS = [(55.5, 68.5, 10.2), (72.5, 68.5, 10.2)]
 MARK_TRUNK = (62, 12, 108, 22)  # (위 y, 위 반폭, 아래 y, 아래 반폭)
 TILE_TRUNK = (62, 12, 150, 31.1)  # 타일 밖까지 이어지는 줄기 (같은 기울기)
 
-DARK = dict(trunk="#7a5b44", leaf="#4a9443", fruit="#f08a24")
-LIGHT = dict(trunk="#5a4130", leaf="#2f6d2d", fruit="#f08a24")
+DARK = dict(trunk="#7a5b44", leaf="#4a9443", fruit="#f5c518")
+LIGHT = dict(trunk="#5a4130", leaf="#2f6d2d", fruit="#f5c518")
 MONO = "#111111"
 TILE_BG = "#fbf3e2"  # 앱 아이콘 타일 (크림)
 CANARY_BG = "#f9cf3f"  # 카나리 앱 아이콘 타일 (노랑)
@@ -152,7 +152,9 @@ def _tile(bg, crown_w, top, pal=LIGHT):
 
 
 def app_icon(glyph_only=False, canary=False):
-    return _tile(None if glyph_only else (CANARY_BG if canary else TILE_BG), TILE_CROWN_W, TILE_TOP)
+    # 노란 카나리 타일 위에서는 노란 열매가 묻히므로 주황 열매를 쓴다.
+    pal = dict(LIGHT, fruit="#f08a24") if canary else LIGHT
+    return _tile(None if glyph_only else (CANARY_BG if canary else TILE_BG), TILE_CROWN_W, TILE_TOP, pal)
 
 
 # 안드로이드 적응형 아이콘 전경 (108dp 레이어). 런처는 가운데 72dp만 보여 주고 원/스쿼클로 더 깎으므로
