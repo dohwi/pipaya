@@ -75,9 +75,13 @@
 				<section class="tile" data-tile={g.tile.id} aria-label={g.tile.label}>
 					<div class="head">
 						{#if g.mark}
+							{#if g.mark.image}
+							<img class="glyph" src={g.mark.image} alt="" aria-hidden="true" draggable="false" />
+							{:else}
 							<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" fill={g.mark.color} fill-rule={g.mark.mark.evenodd ? "evenodd" : "nonzero"}>
 								{#each g.mark.mark.d as d}<path {d} />{/each}
 							</svg>
+							{/if}
 						{:else}
 							<span class="glyph letter" aria-hidden="true">{g.tile.label.replace(/^CLIProxy · /, "").slice(0, 1)}</span>
 						{/if}
