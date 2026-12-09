@@ -31,7 +31,7 @@ export function readLease(path: string): { url: string; authorization: string } 
 
 async function serve(path: string): Promise<void> {
 	const { url, authorization } = readLease(path);
-	const server = new Server({ name: "pipaya", version: "1" }, { capabilities: { tools: {} }, instructions: PIPAYA_MCP_INSTRUCTIONS });
+	const server = new Server({ name: "pipaya", version: "1" }, { capabilities: { tools: {} }, instructions: `Pipaya tools in these instructions refer only to tools on this MCP server. ${PIPAYA_MCP_INSTRUCTIONS}` });
 	const lifetime = new AbortController();
 	process.stdin.once("end", () => lifetime.abort());
 	process.stdin.once("close", () => lifetime.abort());

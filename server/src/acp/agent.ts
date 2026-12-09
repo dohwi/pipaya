@@ -32,6 +32,7 @@ export interface AcpAgentOptions {
 	modelValue?: string;
 	bridgeInstructions?: string;
 	expectBridge?: boolean;
+	codexBridgeName?: string;
 	promptNote?: () => string | null;
 	beforeStart?: () => void | Promise<void>;
 	onDropQueued?: () => void;
@@ -177,6 +178,7 @@ export class AcpAgent {
 	/** Why the last turn failed, when it did (cleared by a turn that did not fail). */
 	private sawTool = false;
 	private lastFailure?: AcpFailure;
+	get codexBridgeName() { return this.opts.codexBridgeName; }
 	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
 	get executionModes() { return { permission: this.permissionMode, current: this.liveState?.currentMode ?? null }; }
 	restoreOnNextPrompt?: { permission: string | null; current: string | null };
@@ -267,7 +269,7 @@ export class AcpAgent {
 	}
 	private finishCall(id: string, isError: boolean) {
 		const entry = this.calls.get(id)!;
-		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider);
+		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider, this.codexBridgeName);
 		this.state.pendingToolCalls.delete(id); this.askedFirst.delete(id);
 		this.emit({ type: "tool_execution_end", toolCallId: id, toolName: call.name, result: { content, details }, isError });
 		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
@@ -406,7 +408,7 @@ export class AcpAgent {
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
 		if (this.kind === "codex") u = this.codex.withParent(u);
 		const wire = mergeTool(this.state.model.provider, {}, u);
-		const { call } = mapTool(u.toolCallId, wire, this.state.model.provider);
+		const { call } = mapTool(u.toolCallId, wire, this.state.model.provider, this.codexBridgeName);
 		this.calls.set(call.id, { call, wire, message: m });
 		m.content.push(call); this.batch.push(call);
 		clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
@@ -431,7 +433,7 @@ export class AcpAgent {
 		if (!entry) return;
 		entry.wire = mergeTool(this.state.model.provider, entry.wire, u);
 		if (this.kind === "codex") entry.wire = this.codex.withParent(entry.wire);
-		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider);
+		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, this.codexBridgeName);
 		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
 			Object.assign(entry.call, call);
 			this.opts.onToolCallChanged?.(entry.message, call);
@@ -459,8 +461,8 @@ export class AcpAgent {
 		if (new Set(options.map((o) => o.optionId)).size !== options.length) return cancelled;
 		const reported = this.calls.get(toolCall.toolCallId)?.wire;
 		const provider = this.state.model.provider;
-		const requestedBridgeTool = bridgeToolName(provider, toolCall);
-		const bridgeTool = requestedBridgeTool && (!reported || bridgeToolName(provider, reported) === requestedBridgeTool) ? requestedBridgeTool : undefined;
+		const requestedBridgeTool = bridgeToolName(provider, toolCall, this.codexBridgeName);
+		const bridgeTool = requestedBridgeTool && (!reported || bridgeToolName(provider, reported, this.codexBridgeName) === requestedBridgeTool) ? requestedBridgeTool : undefined;
 		// The question is answered on the call's own card (same id), so a call the CLI asks about before reporting it gets one now
 		if (!reported) this.addCall({ ...toolCall, sessionUpdate: "tool_call", status: "pending" }, true);
 		this.flushCalls();

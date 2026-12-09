@@ -494,6 +494,30 @@ describe("agent CLI sessions", () => {
 		} finally { leases.mockRestore(); await api("DELETE", path); }
 	});
 
+	test("Codex attributes only its generated MCP registration to the Pipaya bridge", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "bridge guidance" });
+			await untilIdle(id);
+			const guidance = (await transcript(id)).at(-1).content[0].text as string;
+			const registration = /use only MCP server (pipaya_[0-9a-f]{32}), not any other server named pipaya/.exec(guidance)?.[1];
+			expect(registration).toBeDefined();
+			await api("POST", `/sessions/${id}/messages`, { text: "show MCP names" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text.split(",")).toContain(registration);
+			await api("POST", `/sessions/${id}/messages`, { text: "use pipaya" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
+			await api("POST", `/sessions/${id}/messages`, { text: "report codex mcp calls" });
+			await untilIdle(id);
+			const calls = (await transcript(id)).filter((m) => m.role === "assistant").flatMap((m) => m.content).filter((c) => c.type === "toolCall");
+			expect(calls).toEqual([
+				{ type: "toolCall", id: "foreign", name: "acp_tool", arguments: { acpTitle: "pipaya: schedule", action: "list" } },
+				{ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "list" } },
+			]);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("a delayed subagent handback repairs the original result in history and replay", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {

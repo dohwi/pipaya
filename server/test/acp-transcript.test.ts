@@ -12,18 +12,29 @@ const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content
 describe("bridge tool cards", () => {
 	const args = { action: "create", title: "probe-x", prompt: "check", inMinutes: 5 };
 	const rawInput = { ...args, toolSummary: "display only" };
+	const codexBridgeName = "pipaya_1234567890abcdef1234567890abcdef";
 	const cases = [
 		["acp-claude", { kind: "other", name: "mcp__pipaya__schedule", title: "pipaya: schedule", rawInput }],
 		["acp-claude", { title: "pipaya: schedule", _meta: { claudeCode: { toolName: "mcp__pipaya__schedule" } }, rawInput }],
-		["acp-codex", { kind: "execute", title: "pipaya: schedule", rawInput: { server: "pipaya", tool: "schedule", arguments: rawInput } }],
+		["acp-codex", { kind: "execute", title: `${codexBridgeName}: schedule`, rawInput: { server: codexBridgeName, tool: "schedule", arguments: rawInput } }],
 	] as const;
 	for (const [provider, wire] of cases) test(`${provider}: ${wire.title} keeps the original args in replay`, () => {
 		const [turn] = replayTurns([
 			user("schedule it"), { sessionUpdate: "tool_call", toolCallId: "t", ...wire },
 			{ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" },
-		], { ...meta, provider });
+		], { ...meta, provider, codexBridgeName });
 		expect(turn?.messages[1]?.content).toEqual([{ type: "toolCall", id: "t", name: "schedule", arguments: args }]);
 		expect(turn?.messages[2]).toMatchObject({ role: "toolResult", toolName: "schedule" });
+	});
+
+	test("Codex replay keeps MCP calls generic without a matching runtime registration", () => {
+		for (const [server, expected] of [["pipaya", codexBridgeName], [codexBridgeName, undefined], ["pipaya_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", codexBridgeName]]) {
+			const title = `${server}: schedule`;
+			const [turn] = replayTurns([
+				user("schedule it"), { sessionUpdate: "tool_call", toolCallId: "t", kind: "execute", title, rawInput: { server, tool: "schedule", arguments: args } },
+			], { ...meta, provider: "acp-codex", codexBridgeName: expected });
+			expect(turn?.messages[1]?.content).toEqual([{ type: "toolCall", id: "t", name: "acp_tool", arguments: { ...args, acpTitle: title } }]);
+		}
 	});
 
 	test("unknown or similar names stay generic; raw titles are never overwritten", () => {

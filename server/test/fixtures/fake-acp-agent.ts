@@ -70,7 +70,7 @@ const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 	...(config.model === "big" ? [{ id: "fast", name: "Fast mode", category: "speed", type: "boolean", currentValue: config.fast }] : []),
 ];
 let openedBy: "new" | "load" | undefined;
-let pipaya: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
+let pipaya: { name: string; command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
 let serverNames: string[] = [];
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
@@ -102,7 +102,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		case "session/new":
 			openedBy = "new";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
-			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name));
+			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name) || /^pipaya_[0-9a-f]{32}$/.test(server.name));
 			if (process.env.FAKE_ACP_EARLY_COMMANDS) update("available_commands_update", { availableCommands: [{ name: "early", description: "Before open" }] });
 			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions(), modes: modes() } }); break;
 		case "session/set_mode":
@@ -126,7 +126,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			if (params.sessionId === "missing" || (process.env.FAKE_ACP_LOAD_FAIL && params.sessionId === process.env.FAKE_ACP_LOAD_FAIL)) { send({ id, error: { code: -32602, message: "not found" } }); break; }
 			openedBy = "load";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
-			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name));
+			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name) || /^pipaya_[0-9a-f]{32}$/.test(server.name));
 			sessionId = params.sessionId;
 			{
 				// what the CLI saved of this conversation (a test writes it as the TUI would have): replayed as updates
@@ -202,6 +202,15 @@ for await (const line of createInterface({ input: process.stdin })) {
 				done(id);
 				break;
 			}
+			if (input === "report codex mcp calls") {
+				if (!pipaya) { text("no bridge registration"); done(id); break; }
+				for (const [toolCallId, server] of [["foreign", "pipaya"], ["bridge", pipaya.name]]) {
+					update("tool_call", { toolCallId, kind: "execute", title: `${server}: schedule`, rawInput: { server, tool: "schedule", arguments: { action: "list" } } });
+					update("tool_call_update", { toolCallId, status: "completed" });
+				}
+				done(id); break;
+			}
+
 			const permission = /^ask (agy|claude) bridge (.+)$/.exec(input);
 			if (permission) {
 				const [, cli, scenario] = permission;

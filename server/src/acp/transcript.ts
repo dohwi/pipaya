@@ -1,5 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { bridgeToolName } from "./bridge.ts";
+import { bridgeToolName, codexMcpInput } from "./bridge.ts";
 import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
@@ -27,7 +27,8 @@ function outputText(value: unknown): string {
 	return String(value);
 }
 
-export function mapTool(id: string, u: Wire, provider = "") {
+export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: string) {
+	const mcp = provider === "acp-codex" ? codexMcpInput(u) : undefined;
 	const kind = str(u.kind) ?? "other", title = str(u.title) ?? str(u.name) ?? "";
 	const raw = object(u.rawInput ?? (provider === "acp-agy" ? u.args : undefined));
 	const locations = Array.isArray(u.locations) ? u.locations.flatMap((l: Wire) => {
@@ -40,15 +41,15 @@ export function mapTool(id: string, u: Wire, provider = "") {
 	const diffs = blocks.filter(b => b?.type === "diff" && typeof b.path === "string");
 	let name: string, args: ToolCall["arguments"];
 	const native = nativeTask(provider, u);
-	const bridge = bridgeToolName(provider, u);
+	const bridge = bridgeToolName(provider, u, codexBridgeName);
 	if (bridge) {
 		name = bridge;
-		args = { ...(provider === "acp-codex" ? object(raw.arguments) : raw) };
+		args = { ...(mcp ? object(mcp.arguments) : raw) };
 		delete args.toolSummary;
 	} else if (native) {
 		name = "subagent";
 		args = Object.fromEntries(Object.entries(native).filter((v): v is [string, string] => typeof v[1] === "string"));
-	} else switch (kind) {
+	} else switch (mcp ? "other" : kind) {
 		case "execute": {
 			const cmd = raw.command ?? raw.cmd ?? raw.args;
 			name = "bash"; args = { command: str(cmd) ?? (Array.isArray(cmd) ? cmd.filter((x: unknown) => typeof x === "string").join(" ") : title) }; break;
@@ -69,7 +70,7 @@ export function mapTool(id: string, u: Wire, provider = "") {
 		case "search": name = "grep"; args = { pattern: str(raw.pattern) ?? str(raw.query) ?? title, ...(path !== undefined ? { path } : {}) }; break;
 		case "fetch": name = "fetch"; args = { url: str(raw.url) ?? title }; break;
 		// A reserved heading travels with the call from its first live update; raw title is an ordinary argument.
-		default: name = "acp_tool"; args = { ...raw, acpTitle: title };
+		default: name = "acp_tool"; args = { ...(mcp ? object(mcp.arguments) : raw), acpTitle: title };
 	}
 	// Parentage is transport metadata, never inferred from a raw tool argument.
 	delete args.acpParentId;
@@ -113,7 +114,7 @@ export interface ReplayedTurn { text: string; messages: (UserMessage | Assistant
  * one entry per user prompt. Tool calls become `toolCall` blocks with their results after the message that made them,
  * as a live turn records them. Updates before the first prompt (and plan, mode or usage updates) are left out.
  */
-export function replayTurns(updates: Wire[], meta: { provider: string; model: string }, now = Date.now()): ReplayedTurn[] {
+export function replayTurns(updates: Wire[], meta: { provider: string; model: string; codexBridgeName?: string }, now = Date.now()): ReplayedTurn[] {
 	const turns: ReplayedTurn[] = [];
 	let turn: ReplayedTurn | undefined;
 	let user: UserMessage | undefined;
@@ -126,7 +127,7 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		if (!entry) return;
 		entry.wire = mergeTool(meta.provider, entry.wire, patch);
 		if (meta.provider === "acp-codex") entry.wire = codex.withParent(entry.wire);
-		const { call, details, content } = mapTool(id, entry.wire, meta.provider);
+		const { call, details, content } = mapTool(id, entry.wire, meta.provider, meta.codexBridgeName);
 		Object.assign(entry.call, call);
 		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" });
 	};
@@ -141,7 +142,7 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 			const status = str(entry.wire.status);
 			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
 			if (interrupted) entry.wire = { ...entry.wire, status: "failed" };
-			const { content, details } = mapTool(id, entry.wire, meta.provider);
+			const { content, details } = mapTool(id, entry.wire, meta.provider, meta.codexBridgeName);
 			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
 		}
 		reply = undefined; pending = [];
@@ -207,7 +208,7 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 					const m = answer()!;
 					const patch = meta.provider === "acp-codex" ? codex.withParent(u) : u;
 					const wire = mergeTool(meta.provider, {}, patch);
-					const { call } = mapTool(id, wire, meta.provider);
+					const { call } = mapTool(id, wire, meta.provider, meta.codexBridgeName);
 					calls.set(id, { wire, call });
 					m.content.push(call); pending.push(id);
 				}
