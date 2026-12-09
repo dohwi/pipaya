@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-label="pipaya - 내 서버에서 일하는 AI 에이전트">
 <defs>
 <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".85" stop-color="#fff" stop-opacity="1"/></linearGradient>
-<radialGradient id="o" cx="0" cy="0" r="1" gradientTransform="translate(180 0) scale(560 420)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f08a24" stop-opacity=".22"/><stop offset="1" stop-color="#f08a24" stop-opacity="0"/></radialGradient>
+<radialGradient id="o" cx="0" cy="0" r="1" gradientTransform="translate(180 0) scale(560 420)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f5c518" stop-opacity=".22"/><stop offset="1" stop-color="#f5c518" stop-opacity="0"/></radialGradient>
 <radialGradient id="n" cx="0" cy="0" r="1" gradientTransform="translate(1100 0) scale(560 420)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4a9443" stop-opacity=".2"/><stop offset="1" stop-color="#4a9443" stop-opacity="0"/></radialGradient>
 </defs>
 <rect width="1280" height="400" fill="#fff"/><rect width="1280" height="400" fill="url(#o)"/><rect width="1280" height="400" fill="url(#n)"/>
