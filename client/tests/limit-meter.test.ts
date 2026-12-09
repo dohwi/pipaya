@@ -45,8 +45,15 @@ test("pool-less windows are the main ones, even when pooled ones exist too", () 
 	expect(rem(tile("Alpha", [acct("alpha", "a", [w5(40), wk(10, "Pool B")])]))).toEqual([[60]]);
 });
 
-test("a tile with only other windows (monthly) shows the tightest one", () => {
-	expect(rem(tile("Alpha", [acct("alpha", "a", [{ label: "Monthly", usedPercent: 35, windowMinutes: 43200 }, { label: "API monthly", usedPercent: 80, windowMinutes: null }])]))).toEqual([[20]]);
+test("a tile with only other windows (monthly) shows the first two, one bar each, in the order given", () => {
+	const monthly = (used: number): Win => ({ label: "Monthly", usedPercent: used, windowMinutes: 43200 });
+	const api = (used: number): Win => ({ label: "API monthly", usedPercent: used, windowMinutes: null });
+	expect(rem(tile("Alpha", [acct("alpha", "a", [monthly(35), api(80)])]))).toEqual([[65, 20]]);
+	// the mean per window name over the tile's accounts; an account without one of them does not count as 0%
+	expect(rem(tile("Alpha", [acct("alpha", "a", [monthly(20), api(80)]), acct("alpha", "b", [monthly(40)])]))).toEqual([[70, 20]]);
+	// a third window stays in the popover; a window without a reading takes no bar
+	expect(rem(tile("Alpha", [acct("alpha", "a", [api(10), { label: "Daily", usedPercent: Number.NaN, windowMinutes: 1440 }, monthly(0), { label: "Extra", usedPercent: 50, windowMinutes: null }])]))).toEqual([[90, 100]]);
+	expect(rem(tile("Alpha", [acct("alpha", "a", [monthly(30)])]))).toEqual([[70]]);
 });
 
 test("bars carry the app's low tones", () => {
