@@ -294,7 +294,7 @@ export class SessionManager {
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
 			cancelQueued: (id, mode, text) => this.cancelQueued(id, mode, text),
-			queued: (id) => this.queuedOf(id),
+			queued: (id, mode) => this.queuedOf(id, mode),
 			groupOps: {
 				create: (name, ids) => this.groupOps.create(name, ids),
 				add: (g, ids) => this.groupOps.add(g, ids),
@@ -699,10 +699,19 @@ export class SessionManager {
 		};
 	}
 
+	/** An agent CLI takes nothing mid-turn: steers wait in the follow-up queue. */
+	private queueMode(live: Live, mode: Waiting["mode"]): Waiting["mode"] {
+		return live.acp && mode === "steer" ? "follow_up" : mode;
+	}
+
 	/** Messages still waiting in a session's steer / follow-up queues (pi-agent-core keeps them in plain arrays). */
-	private queuedOf(id: string): Waiting[] {
+	private queuedOf(id: string, mode?: Waiting["mode"]): Waiting[] {
 		const live = this.live.get(id);
-		return live ? queuedIn(live) : [];
+		if (!live) return [];
+		const queue = queuedIn(live);
+		if (!mode) return queue;
+		const filter = this.queueMode(live, mode);
+		return queue.filter((q) => q.mode === filter);
 	}
 
 	/**
@@ -1838,8 +1847,7 @@ export class SessionManager {
 			if (mode === "steer") {
 				input.onAccepted?.();
 				live.agent.steer(message);
-				// an agent CLI takes nothing mid-turn: the steer waits for the turn to end, and is reported as what it is
-				const queuedAs = live.acp ? "follow_up" : mode;
+				const queuedAs = this.queueMode(live, mode);
 				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
 				return { accepted: queuedAs };
 			}
@@ -2014,8 +2022,7 @@ export class SessionManager {
 			return true;
 		};
 		if (deferred) return mode === "follow_up" && held();
-		// an agent CLI keeps steers in its follow-up queue
-		if (live.acp && mode === "steer") mode = "follow_up";
+		mode = this.queueMode(live, mode);
 		const items = agentQueue(live, mode);
 		if (!items) return deferred === undefined && mode === "follow_up" && held();
 		const i = items.findIndex((m) => queuedText(m) === text);
@@ -2728,8 +2735,8 @@ export class SessionManager {
 				const primary = { provider: activeModel?.provider ?? currentRecord?.provider ?? "", model: activeModel?.id ?? currentRecord?.model ?? "" };
 				const fb = fallbackSettings.resolve(primary);
 				if (!fb) return null;
-				const fbModel = this.registry.models.getModel(fb.provider, fb.model);
-				if (!fbModel || !(await this.registry.models.checkAuth(fb.provider))) return null;
+				const fbModel = await this.usableApiChatModel(fb);
+				if (!fbModel) return null;
 				return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 			},
 			sleep: async (delayMs) => {
@@ -3436,19 +3443,22 @@ export class SessionManager {
 		return !isAcpProvider(provider) || (!!this.acp && provider === "acp-claude" && cliDelegateEnabled());
 	}
 
+	private async usableApiChatModel({ provider, model }: { provider: string; model: string }) {
+		if (isAcpProvider(provider) || this.registry.isImageModel?.(provider, model) || this.registry.isModelHidden?.(provider, model)) return null;
+		const registered = this.registry.models.getModel(provider, model);
+		return registered && await this.registry.models.checkAuth(provider) ? registered : null;
+	}
+
 	/**
 	 * The API model a subagent of an agent-CLI chat runs on when neither the call nor its role names one: the new-chat
 	 * default, else the fallback model (with the fallback's own strength), each only when it is a visible chat model whose
 	 * provider is signed in. `allowlist`/`defined` delegate policies govern the call's `model` argument, not this choice.
 	 */
 	private async delegateStandIn(): Promise<{ provider: string; model: string; thinkingLevel?: ThinkingLevel } | null> {
-		const usable = async (c: { provider: string; model: string } | null | undefined) =>
-			!!c && !isAcpProvider(c.provider) && !!this.registry.models.getModel(c.provider, c.model) && !this.registry.isImageModel?.(c.provider, c.model)
-			&& !this.registry.isModelHidden?.(c.provider, c.model) && !!(await this.registry.models.checkAuth(c.provider));
 		const def = this.registry.defaultSelection?.();
-		if (def && await usable(def)) return { provider: def.provider, model: def.model };
+		if (def && await this.usableApiChatModel(def)) return { provider: def.provider, model: def.model };
 		const fb = this.fallbackModel?.resolve();
-		if (fb && await usable(fb)) return { provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) };
+		if (fb && await this.usableApiChatModel(fb)) return { provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) };
 		return null;
 	}
 
@@ -3592,8 +3602,9 @@ export class SessionManager {
 							resolveFallback: async () => {
 								const active = agent.state.model;
 								const fb = fallbackSettings.resolve({ provider: active.provider, model: active.id });
-								const fbModel = fb && this.registry.models.getModel(fb.provider, fb.model);
-								if (!fb || !fbModel || isAcpProvider(fb.provider) || !(await this.registry.models.checkAuth(fb.provider))) return null;
+								if (!fb) return null;
+								const fbModel = await this.usableApiChatModel(fb);
+								if (!fbModel) return null;
 								return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 							},
 							sleep: async (delayMs) => {

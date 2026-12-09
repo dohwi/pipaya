@@ -136,8 +136,8 @@ export interface PeerHost {
 	remove(id: string): void;
 	/** Drop one not-yet-delivered steer/follow_up message. */
 	cancelQueued(id: string, mode: "steer" | "follow_up", text: string): boolean;
-	/** Texts still waiting in a session's queues. */
-	queued(id: string): { mode: "steer" | "follow_up"; text: string }[];
+	/** Texts still waiting in a session's queues, optionally filtered by the target's effective queue mode. */
+	queued(id: string, mode?: "steer" | "follow_up"): { mode: "steer" | "follow_up"; text: string }[];
 	groupOps: GroupOps;
 	/** Optional: live ephemeral signal emitted after a peer handoff succeeds. */
 	onPeerEvent?(ev: PeerEventData): void;
@@ -525,7 +525,7 @@ export class PeerService {
 				return `Deleted @${peer.name}.`;
 			}
 			case "cancel_queued": {
-				const queue = this.host.queued(peer.id).filter((q) => !a.mode || q.mode === a.mode);
+				const queue = this.host.queued(peer.id, a.mode);
 				if (!a.text) return queue.length ? `Queued for @${peer.name}:\n${queue.map((q) => `- ${q.mode}: ${oneLine(q.text, 200)}`).join("\n")}\nPass \`text\` (a piece of the message) to take one back.` : `Nothing is queued for @${peer.name}.`;
 				const hit = queue.find((q) => q.text.includes(a.text!));
 				if (!hit) throw notFound(`queued message containing "${oneLine(a.text, 60)}" for @${peer.name}`);
