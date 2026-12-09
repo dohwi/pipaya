@@ -1,5 +1,6 @@
 import type { AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { MessageNote } from "./extensions/types.ts";
+import type { QuestionRequest } from "./questions.ts";
 import type { Live } from "./session-types.ts";
 
 /**
@@ -21,6 +22,30 @@ export const GOAL_NOTE = `${GOAL_OPEN}This turn was started automatically to con
  * and schedule notes. Lets the queue be listed, cancelled and dropped under the same text a client saw queued.
  */
 export const sentText = new WeakMap<AgentMessage, string>();
+
+/** In-memory only: a question notice is conditional until it is delivered, not ordinary peer mail. */
+export const questionNotices = new WeakMap<AgentMessage, {
+	request: QuestionRequest;
+	check: () => boolean;
+	onDrop?: (queuedAs: "follow_up" | "deferred") => void;
+	queuedAs?: "follow_up" | "deferred";
+	dropped?: boolean;
+}>();
+
+export function dropQuestionNotice(message: AgentMessage): void {
+	const notice = questionNotices.get(message);
+	if (!notice || notice.dropped) return;
+	notice.dropped = true;
+	if (notice.queuedAs) notice.onDrop?.(notice.queuedAs);
+}
+
+/** Last check for an item that might already have been pulled out of a queue. */
+export function skipQuestionNotice(message: AgentMessage): boolean {
+	const notice = questionNotices.get(message);
+	if (!notice) return false;
+	if (!notice.dropped && !notice.check()) dropQuestionNotice(message);
+	return !!notice.dropped;
+}
 
 /** A queued message's text: as sent, or (queued by an older path) every text part joined. */
 export function queuedText(m: AgentMessage): string {

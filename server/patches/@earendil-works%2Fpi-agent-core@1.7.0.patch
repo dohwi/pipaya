@@ -1,0 +1,307 @@
+diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-1dbcf34560eb03f8 b/.bun-tag-1dbcf34560eb03f8
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-2b70f690cf8e845e b/.bun-tag-2b70f690cf8e845e
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-41a4c3eaa9dd3bae b/.bun-tag-41a4c3eaa9dd3bae
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-44c42d0b582ed625 b/.bun-tag-44c42d0b582ed625
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/dist/agent-loop.js b/dist/agent-loop.js
+index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b10917fed6592 100644
+--- a/dist/agent-loop.js
++++ b/dist/agent-loop.js
+@@ -46,19 +46,17 @@ export function agentLoopContinue(context, config, signal, streamFn) {
+     return stream;
+ }
+ export async function runAgentLoop(prompts, context, config, emit, signal, streamFn) {
+-    const initialMessages = declareToolChanges(context, prompts);
+-    const newMessages = [...initialMessages];
+-    const currentContext = {
+-        ...context,
+-        messages: [...context.messages, ...initialMessages],
+-    };
+     await emit({ type: "agent_start" });
+     await emit({ type: "turn_start" });
+-    for (const message of initialMessages) {
++    const provisional = prompts.some((message) => config.filterQueuedMessage?.(message) !== undefined);
++    const initial = provisional ? [] : declareToolChanges(context, prompts);
++    const newMessages = [...initial];
++    const currentContext = { ...context, messages: [...context.messages, ...initial] };
++    for (const message of initial) {
+         await emit({ type: "message_start", message });
+         await emit({ type: "message_end", message });
+     }
+-    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
++    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), provisional ? prompts : []);
+     return newMessages;
+ }
+ export async function runAgentLoopContinue(context, config, emit, signal, streamFn) {
+@@ -78,21 +76,36 @@ export async function runAgentLoopContinue(context, config, emit, signal, stream
+ function createAgentStream() {
+     return new EventStream((event) => event.type === "agent_end", (event) => (event.type === "agent_end" ? event.messages : []));
+ }
++function validMessages(messages, check) {
++    return check ? messages.filter((message) => check(message) !== false) : messages;
++}
++/** Drain again if every item in a one-at-a-time batch expired. */
++async function takeValidMessages(getMessages, check) {
++    for (;;) {
++        const batch = (await getMessages?.()) || [];
++        if (!batch.length)
++            return batch;
++        const valid = validMessages(batch, check);
++        if (valid.length)
++            return valid;
++    }
++}
+ /**
+  * Main loop logic shared by agentLoop and agentLoopContinue.
+  */
+-async function runLoop(initialContext, newMessages, initialConfig, signal, emit, streamFunction) {
++async function runLoop(initialContext, newMessages, initialConfig, signal, emit, streamFunction, prompts = []) {
+     let currentContext = initialContext;
+     let config = initialConfig;
+     let lastCompletedTurn;
+     let explicitContinuation = false;
+-    // Check for steering messages at start (user may have typed while waiting)
+-    let pendingMessages = (await config.getSteeringMessages?.()) || [];
+-    // Outer loop: continues when queued follow-up messages arrive after agent would stop
++    const check = initialConfig.filterQueuedMessage;
++    let pendingMessages = [...prompts, ...((await config.getSteeringMessages?.()) || [])];
++    // Initial continuation and unfinished tools each justify a request even without new input.
++    let hasMoreToolCalls = prompts.length === 0;
++    let contextOnly = false;
+     while (true) {
+-        let hasMoreToolCalls = true;
+         // Inner loop: process tool calls and steering messages
+-        while (hasMoreToolCalls || pendingMessages.length > 0) {
++        while (hasMoreToolCalls || pendingMessages.length > 0 || contextOnly) {
+             let preparedMessages = [];
+             if (lastCompletedTurn) {
+                 const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+@@ -117,33 +130,70 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+                 }
+                 await emit({ type: "turn_start" });
+             }
+-            // Process prepared and queued messages before the next assistant response.
+-            for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
+-                await emit({ type: "message_start", message });
+-                await emit({ type: "message_end", message });
+-                currentContext.messages.push(message);
+-                newMessages.push(message);
++            // If an announced prompt expired, prefer steering over follow-ups, including steering
++            // accepted by listeners while turn_start was awaiting completion.
++            const takeNext = async () => {
++                const steers = await takeValidMessages(config.getSteeringMessages, check);
++                return steers.length ? steers : takeValidMessages(config.getFollowUpMessages, check);
++            };
++            if (pendingMessages.length) {
++                pendingMessages = validMessages(pendingMessages, check);
++                if (!pendingMessages.length)
++                    pendingMessages = await takeNext();
+             }
+-            pendingMessages = [];
+-            const requestUpdate = await config.prepareRequest?.({
+-                context: currentContext,
+-                model: config.model,
+-                thinkingLevel: config.reasoning ?? "off",
+-            }, signal);
+-            if (requestUpdate) {
+-                currentContext = requestUpdate.context ?? currentContext;
+-                config = {
+-                    ...config,
+-                    model: requestUpdate.model ?? config.model,
+-                    reasoning: requestUpdate.thinkingLevel === undefined
+-                        ? config.reasoning
+-                        : requestUpdate.thinkingLevel === "off"
+-                            ? undefined
+-                            : requestUpdate.thinkingLevel,
++            let message;
++            while (pendingMessages.length || hasMoreToolCalls || contextOnly) {
++                const incoming = declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages]);
++                const conditional = check && pendingMessages.filter((m) => check(m) !== undefined);
++                const commit = async () => {
++                    for (const item of incoming) {
++                        await emit({ type: "message_start", message: item });
++                        await emit({ type: "message_end", message: item });
++                        newMessages.push(item);
++                    }
+                 };
++                let requestContext = currentContext;
++                if (conditional?.length) {
++                    requestContext = { ...currentContext, messages: [...currentContext.messages, ...incoming] };
++                }
++                else {
++                    await commit();
++                    currentContext.messages.push(...incoming);
++                }
++                const requestUpdate = await config.prepareRequest?.({
++                    context: requestContext,
++                    model: config.model,
++                    thinkingLevel: config.reasoning ?? "off",
++                }, signal);
++                if (requestUpdate) {
++                    requestContext = requestUpdate.context ?? requestContext;
++                    config = {
++                        ...config,
++                        model: requestUpdate.model ?? config.model,
++                        reasoning: requestUpdate.thinkingLevel === undefined
++                            ? config.reasoning
++                            : requestUpdate.thinkingLevel === "off"
++                                ? undefined
++                                : requestUpdate.thinkingLevel,
++                    };
++                }
++                message = await streamAssistantResponse(requestContext, config, signal, emit, streamFunction,
++                    conditional?.length ? { valid: () => conditional.every((m) => check(m)), commit } : undefined);
++                if (message) {
++                    currentContext = requestContext;
++                    break;
++                }
++                // The attempted context was provisional. Transform again without the expired input,
++                // since a hook may have copied or moved its content to another message.
++                pendingMessages = validMessages(pendingMessages, check);
++                if (!pendingMessages.length)
++                    pendingMessages = await takeNext();
+             }
+-            // Stream assistant response
+-            const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
++            if (!message)
++                break;
++            explicitContinuation = false;
++            contextOnly = false;
++            pendingMessages = [];
+             newMessages.push(message);
+             if (message.stopReason === "error" || message.stopReason === "aborted") {
+                 lastCompletedTurn = {
+@@ -189,21 +239,17 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+             }
+             explicitContinuation = decision?.action === "continue";
+             pendingMessages = (await config.getSteeringMessages?.()) || [];
+-            if (hasMoreToolCalls || pendingMessages.length > 0) {
+-                explicitContinuation = false;
+-            }
+         }
+         // Agent would stop here. Check for follow-up messages.
+-        const followUpMessages = (await config.getFollowUpMessages?.()) || [];
++        const followUpMessages = await takeValidMessages(config.getFollowUpMessages, config.filterQueuedMessage);
+         if (followUpMessages.length > 0) {
+             // Set as pending so inner loop processes them
+-            explicitContinuation = false;
+             pendingMessages = followUpMessages;
+             continue;
+         }
+         // No natural request was selected, so fulfill the continuation decision with one context-only turn.
+         if (explicitContinuation) {
+-            explicitContinuation = false;
++            contextOnly = true;
+             continue;
+         }
+         // No more messages, exit
+@@ -262,7 +308,7 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
+  * Stream an assistant response from the LLM.
+  * This is where AgentMessage[] gets transformed to Message[] for the LLM.
+  */
+-async function streamAssistantResponse(context, config, signal, emit, streamFunction) {
++async function streamAssistantResponse(context, config, signal, emit, streamFunction, provisional) {
+     // Apply context transform if configured (AgentMessage[] → AgentMessage[])
+     let messages = context.messages;
+     if (config.transformContext) {
+@@ -273,12 +319,19 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+     const llmContext = normalizeContext({ messages: llmMessages });
+     // Resolve API key (important for expiring tokens)
+     const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+-    const response = await streamFunction(config.model, llmContext, {
++    if (provisional && !provisional.valid())
++        return;
++    const stream = streamFunction(config.model, llmContext, {
+         ...config,
+         apiKey: resolvedApiKey,
+         identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+         signal,
++        ...(provisional ? { isProvisionalInputValid: provisional.valid } : {}),
+     });
++    const response = await stream;
++    if (!response)
++        return;
++    await provisional?.commit();
+     // Record the requested level, whichever stream function answered.
+     const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+     let partialMessage = null;
+diff --git a/dist/agent.d.ts b/dist/agent.d.ts
+index 0147d05470d36019e0db0bf236fa0046f384a9a3..fd40055ab5955fce7aeb901d4d85000ef7a98eeb 100644
+--- a/dist/agent.d.ts
++++ b/dist/agent.d.ts
+@@ -17,6 +17,7 @@ export interface AgentOptions {
+     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     finishTurn?: FinishTurn;
+     prepareRequest?: PrepareRequest;
++    filterQueuedMessage?: (message: AgentMessage) => boolean | undefined;
+     prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     steeringMode?: QueueMode;
+@@ -54,6 +55,7 @@ export declare class Agent {
+     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     finishTurn?: FinishTurn;
+     prepareRequest?: PrepareRequest;
++    filterQueuedMessage?: (message: AgentMessage) => boolean | undefined;
+     prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     private activeRun?;
+diff --git a/dist/agent.js b/dist/agent.js
+index e34d91afe7aa539ffff9f886352b02f23a1a51ea..ec1dbc6b9f9eda7934db8be4079e324ed968bc9e 100644
+--- a/dist/agent.js
++++ b/dist/agent.js
+@@ -106,6 +106,7 @@ export class Agent {
+     afterToolCall;
+     finishTurn;
+     prepareRequest;
++    filterQueuedMessage;
+     prepareNextTurn;
+     prepareNextTurnWithContext;
+     activeRun;
+@@ -136,6 +137,7 @@ export class Agent {
+         this.afterToolCall = runtimeOptions.afterToolCall;
+         this.finishTurn = runtimeOptions.finishTurn;
+         this.prepareRequest = runtimeOptions.prepareRequest;
++        this.filterQueuedMessage = runtimeOptions.filterQueuedMessage;
+         this.prepareNextTurn = runtimeOptions.prepareNextTurn;
+         this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
+         this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "one-at-a-time");
+@@ -321,6 +323,7 @@ export class Agent {
+             afterToolCall: this.afterToolCall,
+             finishTurn: this.finishTurn,
+             prepareRequest: this.prepareRequest,
++            filterQueuedMessage: this.filterQueuedMessage,
+             prepareNextTurn: this.prepareNextTurnWithContext || this.prepareNextTurn
+                 ? async (context) => {
+                     if (this.prepareNextTurnWithContext) {
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 755596931fb25f42b9921af432a39e2bbd9dabb6..6e87fe7fa59fb353f7a1604c9864d401ac5a652e 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -14,7 +14,10 @@ import type { Static } from "@earendil-works/pi-schema";
+  * - Failures must be encoded in the returned stream via protocol events and a
+  *   final AssistantMessage with stopReason "error" or "aborted" and errorMessage.
+  */
+-export type StreamFn = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
++export type StreamFn = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions & {
++    /** Recheck at dispatch; return undefined instead of a stream when the provisional input expires. */
++    isProvisionalInputValid?: () => boolean;
++}) => AssistantMessageEventStream | Promise<AssistantMessageEventStream | undefined>;
+ /**
+  * Configuration for how tool calls from a single assistant message are executed.
+  *
+@@ -229,6 +232,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+      * replace the runtime values for this and later requests in the run. This hook does not poll queues.
+      */
+     prepareRequest?: PrepareRequest;
++    /** Undefined for ordinary input; true/false for a conditional prompt that is still valid/expired. */
++    filterQueuedMessage?: (message: AgentMessage) => boolean | undefined;
+     /**
+      * Called after `turn_end` when the loop will continue, immediately before the next turn starts.
+      * Return replacement context/model/thinking state or messages to append to affect that turn.

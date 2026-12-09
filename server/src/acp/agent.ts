@@ -1,7 +1,7 @@
 import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { badRequest, conflict } from "../errors.ts";
-import { GOAL_NOTE } from "../session-helpers.ts";
+import { GOAL_NOTE, questionNotices, skipQuestionNotice } from "../session-helpers.ts";
 import { bridgeToolName, newCodexBridgeName } from "./bridge.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
@@ -184,6 +184,8 @@ export class AcpAgent {
 	private codexBridgeName?: string;
 	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
 	get executionModes() { return { permission: this.permissionMode, current: this.liveState?.currentMode ?? null }; }
+	/** Context for a new account, sent with its first non-expired prompt but not stored in the transcript. */
+	handoffOnNextPrompt?: (message: AgentMessage) => string;
 	restoreOnNextPrompt?: { permission: string | null; current: string | null };
 	private async restoreModes() {
 		const required = this.restoreOnNextPrompt;
@@ -653,11 +655,14 @@ export class AcpAgent {
 		this.turnController = undefined;
 	}
 	private async turn(message: AgentMessage) {
+		if (skipQuestionNotice(message)) return;
+		const notice = questionNotices.has(message);
+		const start = () => { this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message); };
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
 		this.sawTool = false;
-		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
-		let receivedStop = false;
+		this.used = 0; if (!notice) start();
+		let started = !notice, receivedStop = false;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
 			if (message.role !== "user") throw new Error("ACP prompts require a user message");
@@ -668,7 +673,17 @@ export class AcpAgent {
 			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
 			await this.restoreModes(); this.controller!.signal.throwIfAborted();
-			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !prompt.some(p => p.type === "text" && p.text?.trimStart().startsWith("/"))) {
+			if (notice) {
+				if (skipQuestionNotice(message)) return;
+				start();
+				started = true;
+			}
+			const command = prompt.some(p => p.type === "text" && p.text?.trimStart().startsWith("/"));
+			if (this.handoffOnNextPrompt && !command) {
+				prompt.unshift({ type: "text", text: this.handoffOnNextPrompt(message) });
+				this.handoffOnNextPrompt = undefined;
+			}
+			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !command) {
 				const target = this.codexBridgeName ? `For Pipaya tools, use only MCP server ${this.codexBridgeName}, not any other server named pipaya. ` : "";
 				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions}</pipaya-hint>` });
 				this.sentBridgeInstructions = true;
@@ -686,6 +701,10 @@ export class AcpAgent {
 			receivedStop = true;
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
 		} catch (e) {
+			if (!started) {
+				if (skipQuestionNotice(message)) return;
+				start();
+			}
 			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
 			// a login refused while the CLI started comes as the plain "not logged in" error connectOnce throws
 			if (!this.controller!.signal.aborted) failure = classifyAcpFailure({ error: e, signedOut: isAuthError(e) || (e instanceof Error && e.message === notLoggedIn(this.opts.kind)) });

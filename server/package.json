@@ -38,5 +38,8 @@
     "cross-spawn": "^7.1.0",
     "ws": "^8.23.0",
     "websocket-driver": "^0.8.0"
+  },
+  "patchedDependencies": {
+    "@earendil-works/pi-agent-core@1.7.0": "patches/@earendil-works%2Fpi-agent-core@1.7.0.patch"
   }
 }

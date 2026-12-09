@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
 import { PeerService, type PeerHost } from "../src/peers.ts";
+import type { QuestionManager } from "../src/questions.ts";
+import type { Live } from "../src/session-types.ts";
 import type { PeerEventData } from "../src/shared/events.ts";
 import { SessionStore } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
@@ -264,6 +266,30 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		}
 	};
 	const said = async (id: string) => JSON.stringify((await api("GET", `/sessions/${id}/messages`)).json);
+	const watch = (asker: string, watcher: string) => (app.sessions as unknown as { store: SessionStore }).store.watch(asker, watcher);
+	const questions = () => (app.sessions as unknown as { questions: QuestionManager }).questions;
+	const ask = (sessionId: string, toolCallId: string, question: string, signal?: AbortSignal) =>
+		questions().ask({ sessionId, toolCallId, question, allowFreeText: true }, signal);
+	const until = async (ready: () => boolean) => {
+		for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(10);
+		expect(ready()).toBe(true);
+	};
+	const holds = new Map<string, Promise<void>>();
+	const holdWatcher = async (watcher: string) => {
+		const text = `hold watcher ${watcher}`;
+		const { promise, resolve } = Promise.withResolvers<void>();
+		holds.set(text, promise);
+		await app.sessions.send(watcher, { text });
+		return () => { holds.delete(text); resolve(); };
+	};
+	const notices = (watcher: string) => app.sessions.status(watcher).queuedMessages.filter((q) => q.text.includes("is waiting for an answer"));
+	const deliveredNotices = async (watcher: string): Promise<string[]> => {
+		const { json } = await api("GET", `/sessions/${watcher}/messages`);
+		const messages = json.messages as { message: { role: string; content: unknown } }[];
+		return messages.filter(({ message }) => message.role === "user" && JSON.stringify(message.content).includes("is waiting for an answer"))
+			.map(({ message }) => JSON.stringify(message.content));
+	};
+
 
 	beforeAll(async () => {
 		dir = mkdtempSync(join(tmpdir(), "pipaya-peer-races-"));
@@ -272,7 +298,13 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		mkdirSync(extDir, { recursive: true });
 		writeFileSync(
 			join(extDir, "index.ts"),
-			`export default (pi: any) => {
+			`import { existsSync, writeFileSync } from "node:fs";
+			export default (pi: any) => {
+				pi.on("context", async (ev: any) => {
+					if (!JSON.stringify(ev.messages).includes("__PAUSE_CONTEXT__")) return;
+					writeFileSync(${JSON.stringify(join(dir, "context-paused"))}, "");
+					while (!existsSync(${JSON.stringify(join(dir, "context-release"))})) await Bun.sleep(5);
+				});
 				pi.on("input", async (ev: any, ctx: any) => {
 					if (typeof ev.text === "string" && ev.text.includes("__SLOW_INPUT__")) {
 						await new Promise((r) => setTimeout(r, 120));
@@ -288,7 +320,11 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 				});
 			};`,
 		);
-		upstream = startEchoUpstream();
+		upstream = startEchoUpstream(async (body) => {
+			const last = JSON.stringify(body.messages.at(-1)?.content);
+			for (const [text, untilReleased] of holds) if (last?.includes(text)) await untilReleased;
+			return undefined;
+		});
 		app = await buildApp(
 			{ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "t.db"), token: "t", workspaceRoot: join(dir, "ws"), logLevel: "silent" },
 			{ strictResponses: true, extensionDirs: [join(dir, "ext")] },
@@ -316,6 +352,221 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		await Bun.sleep(60);
 		await idle(a);
 		expect((await api("GET", `/sessions/${a}/messages`)).json.messages).toHaveLength(0);
+	});
+
+	for (const deferred of [false, true]) {
+		for (const outcome of ["answered", "cancelled", "aborted", "closed", "deleted", "pending", "one of two"] as const) {
+			test(`${deferred ? "deferred" : "API follow-up"}: question notice when ${outcome}`, async () => {
+				const [watcher, asker] = [await mk(), await mk()];
+				watch(asker, watcher);
+				const release = await holdWatcher(watcher);
+				const controller = new AbortController();
+				let dequeued = 0;
+				const off = app.bus.subscribe((e) => {
+					if (e.type === "message_dequeued" && (e.data as { text: string }).text.includes("is waiting for an answer")) dequeued++;
+				}, watcher);
+				try {
+					if (deferred) await app.sessions.send(watcher, { text: "/compact", mode: "follow_up", command: { name: "compact" } });
+					// Leave it pending on delete so this exercises deletion, not the question_resolved handler.
+					void ask(asker, "first", "first notice", outcome === "deleted" ? undefined : controller.signal);
+					await until(() => notices(watcher).length === 1);
+					expect(!!notices(watcher)[0]?.deferred).toBe(deferred);
+					if (outcome === "one of two") {
+						void ask(asker, "second", "second notice", controller.signal);
+						await until(() => notices(watcher).length === 2);
+					}
+					if (outcome === "answered" || outcome === "one of two") {
+						app.sessions.peers.answer(watcher, app.sessions.get(asker).name!, { answer: "yes" });
+						expect(questions().list(asker).some((q) => q.toolCallId === "first")).toBe(false);
+					} else if (outcome === "cancelled") expect(questions().answer(asker, "first", { answer: null })).toBe("ok");
+					else if (outcome === "aborted") controller.abort();
+					else if (outcome === "closed") app.sessions.update(asker, { closed: true });
+					else if (outcome === "deleted") app.sessions.delete(asker);
+					const expected = outcome === "pending" || outcome === "one of two" ? 1 : 0;
+					expect(notices(watcher)).toHaveLength(expected);
+					expect(dequeued).toBe(outcome === "pending" ? 0 : 1);
+					release();
+					await until(() => {
+						const status = app.sessions.status(watcher);
+						return !status.running && !status.queuedMessages.length;
+					});
+					const delivered = await deliveredNotices(watcher);
+					expect(delivered).toHaveLength(expected);
+					if (expected) expect(delivered[0]).toContain(outcome === "pending" ? "first notice" : "second notice");
+				} finally {
+					controller.abort();
+					release();
+					off();
+				}
+			});
+		}
+	}
+
+	test("resolving a question after its notice reached an idle watcher leaves the delivered turn alone", async () => {
+		const [watcher, asker] = [await mk(), await mk()];
+		watch(asker, watcher);
+		const pending = ask(asker, "idle", "idle watcher notice");
+		await until(() => app.sessions.isRunning(watcher));
+		await idle(watcher);
+		expect(questions().answer(asker, "idle", { answer: "yes" })).toBe("ok");
+		expect((await pending).status).toBe("answered");
+		expect(await deliveredNotices(watcher)).toHaveLength(1);
+		expect(notices(watcher)).toHaveLength(0);
+	});
+
+	for (const scenario of ["no new provider request", "next message delivered", "explicit continuation preserved"] as const) {
+		test(`pi drops a follow-up that expires after dequeue (${scenario})`, async () => {
+			const nextMessage = scenario === "next message delivered";
+			const continuation = scenario === "explicit continuation preserved";
+			const [watcher, asker] = [await mk(), await mk()];
+			const agents = (app.sessions as unknown as { live: Map<string, Live> }).live;
+			if (continuation) {
+				await app.sessions.send(watcher, { text: "warm watcher" });
+				await idle(watcher);
+				let firstTurn = true;
+				agents.get(watcher)!.agent.finishTurn = () => {
+					if (!firstTurn) return;
+					firstTurn = false;
+					return { action: "continue" };
+				};
+			}
+			const before = upstream.requests.length;
+			watch(asker, watcher);
+			const release = await holdWatcher(watcher);
+			const controller = new AbortController();
+			try {
+				void ask(asker, "late", "pulled-but-stale notice", controller.signal);
+				await until(() => notices(watcher).length === 1);
+				if (nextMessage) await app.sessions.send(watcher, { text: "next valid prompt", mode: "follow_up" });
+				const agent = agents.get(watcher)!.agent;
+				const prepare = agent.prepareNextTurnWithContext;
+				agent.prepareNextTurnWithContext = (turn, signal) => {
+					expect(notices(watcher)).toHaveLength(0); // pi has already taken the follow-up
+					controller.abort();
+					return prepare?.(turn, signal);
+				};
+				release();
+				await idle(watcher);
+				expect(controller.signal.aborted).toBe(true);
+				expect(await deliveredNotices(watcher)).toHaveLength(0);
+				const requests = upstream.requests.slice(before).filter(({ body }) =>
+					body.messages.some((m: { role: string; content: unknown }) => m.role === "user" && JSON.stringify(m.content).includes(`hold watcher ${watcher}`)));
+				expect(requests).toHaveLength(nextMessage || continuation ? 2 : 1);
+				expect(JSON.stringify(requests.map((r) => r.body.messages))).not.toContain("pulled-but-stale notice");
+				if (nextMessage) expect(JSON.stringify(requests[1]?.body.messages.at(-1))).toContain("next valid prompt");
+			} finally {
+				controller.abort();
+				release();
+			}
+		});
+	}
+
+	test("a question resolved during the context extension never starts a second provider request", async () => {
+		const [watcher, asker] = [await mk(), await mk()];
+		watch(asker, watcher);
+		const before = upstream.requests.length;
+		const release = await holdWatcher(watcher);
+		const controller = new AbortController();
+		try {
+			void ask(asker, "context-race", "__PAUSE_CONTEXT__", controller.signal);
+			await until(() => notices(watcher).length === 1);
+			release();
+			await until(() => existsSync(join(dir, "context-paused")));
+			controller.abort();
+			writeFileSync(join(dir, "context-release"), "");
+			await idle(watcher);
+			const requests = upstream.requests.slice(before).filter(({ body }) =>
+				body.messages.some((m: { role: string; content: unknown }) => m.role === "user" && JSON.stringify(m.content).includes(`hold watcher ${watcher}`)));
+			expect(requests).toHaveLength(1);
+			expect(await deliveredNotices(watcher)).toHaveLength(0);
+		} finally {
+			controller.abort();
+			writeFileSync(join(dir, "context-release"), "");
+			release();
+		}
+	});
+
+	for (const initial of [true, false]) {
+		test(`pi keeps a steer accepted while ${initial ? "an initial" : "a follow-up"} notice expires in turn_start`, async () => {
+			const [watcher, asker] = [await mk(), await mk()];
+			await app.sessions.send(watcher, { text: "warm for steer" });
+			await idle(watcher);
+			watch(asker, watcher);
+			const release = initial ? () => {} : await holdWatcher(watcher);
+			const controller = new AbortController();
+			const agent = (app.sessions as unknown as { live: Map<string, Live> }).live.get(watcher)!.agent;
+			const off = agent.subscribe(async (event) => {
+				if (event.type !== "turn_start" || controller.signal.aborted) return;
+				await app.sessions.send(watcher, { text: "accepted steer", mode: "steer" });
+				controller.abort();
+			});
+			try {
+				void ask(asker, "steer-race", "expire in turn_start", controller.signal);
+				if (!initial) await until(() => notices(watcher).length === 1);
+				release();
+				await until(() => controller.signal.aborted);
+				await idle(watcher);
+				expect(await deliveredNotices(watcher)).toHaveLength(0);
+				expect(await said(watcher)).toContain("accepted steer");
+				expect(app.sessions.status(watcher).queuedMessages).toEqual([]);
+			} finally {
+				off();
+				controller.abort();
+				release();
+			}
+		});
+	}
+
+	test("a notice resolved while waiting for the provider slot is never dispatched or recorded", async () => {
+		const [holder, watcher, asker] = [await mk(), await mk(), await mk()];
+		const provider = echoProviderBody(upstream.baseUrl);
+		expect((await api("PUT", "/configuration/providers/echo", { ...provider, maxConcurrent: 1 })).status).toBe(200);
+		watch(asker, watcher);
+		const before = upstream.requests.length;
+		const release = await holdWatcher(holder);
+		const controller = new AbortController();
+		let queued = false;
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "run_queued" && (e.data as { queued: boolean }).queued) queued = true;
+		}, watcher);
+		try {
+			await until(() => upstream.requests.slice(before).some(({ body }) => JSON.stringify(body.messages).includes(`hold watcher ${holder}`)));
+			void ask(asker, "slot-race", "expire while waiting for the slot", controller.signal);
+			await until(() => queued);
+			expect(await deliveredNotices(watcher)).toHaveLength(0);
+			controller.abort();
+			release();
+			await idle(watcher);
+			await idle(holder);
+			expect(upstream.requests.slice(before).every(({ body }) => !JSON.stringify(body.messages).includes("expire while waiting for the slot"))).toBe(true);
+			// The watcher never turned, so there is neither a user prompt nor an assistant reply.
+			expect((await api("GET", `/sessions/${watcher}/messages`)).json.messages).toEqual([]);
+		} finally {
+			off();
+			controller.abort();
+			release();
+			await api("PUT", "/configuration/providers/echo", provider);
+		}
+	});
+
+	test("a steer accepted during an ordinary prompt's message_end reaches the first provider request", async () => {
+		const watcher = await mk();
+		await app.sessions.send(watcher, { text: "warm for ordinary steer" });
+		await idle(watcher);
+		const agent = (app.sessions as unknown as { live: Map<string, Live> }).live.get(watcher)!.agent;
+		const off = agent.subscribe(async (event) => {
+			if (event.type === "message_end" && event.message.role === "user" && JSON.stringify(event.message.content).includes("ordinary prompt for event order")) {
+				await app.sessions.send(watcher, { text: "steer on message_end", mode: "steer" });
+			}
+		});
+		const before = upstream.requests.length;
+		try {
+			await app.sessions.send(watcher, { text: "ordinary prompt for event order" });
+			await idle(watcher);
+			const requests = upstream.requests.slice(before).filter(({ body }) => JSON.stringify(body.messages).includes("ordinary prompt for event order"));
+			expect(requests).toHaveLength(1);
+			expect(JSON.stringify(requests[0]?.body.messages)).toContain("steer on message_end");
+		} finally { off(); }
 	});
 
 	test("bug 4a: concurrent auto peer deliveries to an idle session both succeed (prompt + follow_up) without 409 loss", async () => {
@@ -505,7 +756,7 @@ describe("PeerService.onPeerEvent", () => {
 			// create
 			await peers.create("a", { message: "do task" });
 			// question & finish reports (reverse B -> A)
-			emitQuestion("b", { toolCallId: "q1", question: "proceed?", allowFreeText: true });
+			emitQuestion("b", { sessionId: "b", toolCallId: "q1", question: "proceed?", allowFreeText: true, requestedAt: 1 });
 			emitFinished("d", { status: "ok" });
 			await Bun.sleep(20);
 
@@ -626,7 +877,7 @@ describe("PeerService.onPeerEvent", () => {
 				questions: () => [{ toolCallId: "q-409", sessionId: "b", question: "approve?", allowFreeText: true, requestedAt: 1 }],
 			});
 
-			emitQuestion("b", { toolCallId: "q-409", question: "approve?", allowFreeText: true });
+			emitQuestion("b", { sessionId: "b", toolCallId: "q-409", question: "approve?", allowFreeText: true, requestedAt: 1 });
 			await Bun.sleep(250);
 			expect(delivered.length).toBe(1);
 			expect(delivered[0]).toContain("approve?");
