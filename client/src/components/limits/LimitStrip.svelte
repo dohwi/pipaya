@@ -144,8 +144,10 @@
 				<div class="family" class:boxed={families.length > 1} data-source={fam.source} role={families.length > 1 ? "group" : undefined} aria-label={families.length > 1 ? fam.label : undefined}>
 					{#each fam.tiles as tile (tile.id)}
 						{@const ms = metersOf(tile)}
-						<!-- several accounts of one CLI: a meter each (plans differ, so no mean), held together on a tint -->
-						<div class="accts" class:boxed={ms.length > 1} role={ms.length > 1 ? "group" : undefined} aria-label={ms.length > 1 ? t("{name} 계정 {n}개", { name: tile.label, n: ms.length }) : undefined}>
+						{@const held = ms.length > 1 && families.length < 2}
+						<!-- several accounts of one CLI: a meter each (plans differ, so no mean), held together on a tint only when no source box
+						     already holds them (one box level, never a box in a box) -->
+						<div class="accts" class:boxed={held} role={ms.length > 1 ? "group" : undefined} aria-label={ms.length > 1 ? t("{name} 계정 {n}개", { name: tile.label, n: ms.length }) : undefined}>
 							{#each ms as m (m.one.id)}
 								<LimitMeter
 									tile={m.one}
@@ -213,11 +215,6 @@
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border);
 		background: color-mix(in srgb, var(--text) 5%, transparent);
-	}
-	/* inside a source's box: a second tint step instead of a second hairline (no box in a box) */
-	.family.boxed .accts.boxed {
-		border-color: transparent;
-		background: color-mix(in srgb, var(--text) 6%, transparent);
 	}
 	.accts.boxed + .accts.boxed,
 	.accts + .accts.boxed,
