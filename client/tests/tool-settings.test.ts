@@ -13,7 +13,7 @@ describe("settings tool groups", () => {
 			["extensions", ["ext_a", "ext_z"]],
 		];
 		for (const disabled of [[], ["peer", "ext_a"], toggleable]) {
-			const { groups } = groupTools({ locked: [], toggleable: [...toggleable].reverse(), disabled });
+			const groups = groupTools({ locked: [], toggleable: [...toggleable].reverse(), disabled });
 			expect(groups.map(({ id, rows }) => [id, rows.map((r) => r.name)])).toEqual(expected);
 			for (const { rows } of groups) {
 				for (const { name, on } of rows) expect(on).toBe(!disabled.includes(name));
@@ -21,11 +21,17 @@ describe("settings tool groups", () => {
 		}
 	});
 
-	test("locked names appear only in the summary; missing and empty groups disappear", () => {
-		expect(groupTools({ locked: ["bash", "read", "custom", "read"], toggleable: ["read", "sidebar", "sidebar"], disabled: ["read", "gone"] })).toMatchObject({
-			locked: ["read", "bash", "custom"],
-			groups: [{ id: "app", rows: [{ name: "sidebar", on: true }] }],
-		});
-		expect(groupTools({ locked: [], toggleable: [], disabled: [] })).toEqual({ locked: [], groups: [] });
+	test("the basic group contains the locked summary and the file search toggle", () => {
+		expect(groupTools({ locked: ["bash", "read", "custom", "read"], toggleable: ["read", "glob", "sidebar", "sidebar"], disabled: ["read", "gone", "glob"] })).toMatchObject([
+			{ id: "basic", locked: ["read", "bash", "custom"], rows: [{ name: "glob", on: false }] },
+			{ id: "app", locked: [], rows: [{ name: "sidebar", on: true }] },
+		]);
+	});
+
+	test("a locked-only basic group remains visible and empty groups disappear", () => {
+		expect(groupTools({ locked: ["read"], toggleable: [], disabled: [] })).toMatchObject([
+			{ id: "basic", locked: ["read"], rows: [] },
+		]);
+		expect(groupTools({ locked: [], toggleable: [], disabled: [] })).toEqual([]);
 	});
 });

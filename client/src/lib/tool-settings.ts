@@ -55,10 +55,11 @@ export function groupTools(info: Pick<ToolsInfo, "locked" | "toggleable" | "disa
 		...builtInGroups,
 		{ id: "extensions", label: msg("확장"), names: [...toggleable].filter((name) => !known.has(name)).sort() },
 	];
-	return {
-		locked: [...builtInToolNames.filter((name) => locked.has(name)), ...[...locked].filter((name) => !known.has(name)).sort()],
-		groups: groups.map(({ id, label, names }) => ({
-			id, label, rows: names.filter((name) => toggleable.has(name)).map((name) => ({ name, on: !off.has(name) })),
-		})).filter(({ rows }) => rows.length > 0),
-	};
+	const lockedNames = [...builtInToolNames.filter((name) => locked.has(name)), ...[...locked].filter((name) => !known.has(name)).sort()];
+	return groups.map(({ id, label, names }) => ({
+		id,
+		label,
+		locked: id === "basic" ? lockedNames : [],
+		rows: names.filter((name) => toggleable.has(name)).map((name) => ({ name, on: !off.has(name) })),
+	})).filter(({ locked, rows }) => locked.length > 0 || rows.length > 0);
 }

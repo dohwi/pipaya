@@ -180,22 +180,20 @@
 <section class="set-group" data-focus="tools" aria-label={t("에이전트 도구")}>
 	<div class="section-label">{t("에이전트 도구")}</div>
 	{#if toolList}
-		{#if toolList.locked.length}
-			<div class="locked-tools">
-				<SettingRow label={t("기본 도구")}>
-					<Badge size="sm">{t("항상 켜짐")}</Badge>
-				</SettingRow>
-				<div class="hint locked-names">
-					{#each toolList.locked as name, i (name)}
-						<!-- svelte-ignore a11y_no_noninteractive_tabindex: tool search can focus this summary item, but Tab skips it -->
-						<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} title={toolTooltip(name)}>{name}</span>{i < toolList.locked.length - 1 ? ", " : ""}
-					{/each}
-				</div>
-			</div>
-		{/if}
-		{#each toolList.groups as group (group.id)}
+		{#each toolList as group (group.id)}
 			<div class="tool-group" role="group" aria-label={t(group.label)}>
 				<div class="tool-group-title">{t(group.label)}</div>
+				{#if group.locked.length}
+					<div class="locked-tools">
+						<div class="hint locked-names">
+							{#each group.locked as name, i (name)}
+								<!-- svelte-ignore a11y_no_noninteractive_tabindex: tool search can focus this summary item, but Tab skips it -->
+								<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} title={toolTooltip(name)}>{name}</span>{i < group.locked.length - 1 ? ", " : ""}
+							{/each}
+						</div>
+						<Badge size="sm">{t("항상 켜짐")}</Badge>
+					</div>
+				{/if}
 				{#each group.rows as row (row.name)}
 					<div class="tool-row" data-tool={row.name} title={toolTooltip(row.name)}>
 						<SettingRow label={toolLabel(row.name)}>
@@ -205,7 +203,7 @@
 				{/each}
 			</div>
 		{/each}
-		{#if toolList.groups.length}
+		{#if toolList.some(({ rows }) => rows.length > 0)}
 			<p class="hint tool-note">{t("CLI(ACP) 대화에서는 켜진 pipaya 도구 중 협업·자동화·이미지 생성만 쓸 수 있습니다.")}</p>
 		{/if}
 	{:else if !error}
@@ -296,14 +294,23 @@
 		flex-direction: column;
 		gap: 8px;
 	}
-	.locked-tools,
 	.tool-group {
 		border-top: 1px solid var(--border);
 		padding-top: 8px;
 		min-width: 0;
 	}
+	.locked-tools {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 16px;
+		padding-block: 4px;
+	}
+	.locked-tools :global(.badge) {
+		flex: none;
+	}
 	.locked-names {
-		margin-top: 4px;
+		min-width: 0;
 		line-height: 16px;
 		overflow-wrap: anywhere;
 	}
