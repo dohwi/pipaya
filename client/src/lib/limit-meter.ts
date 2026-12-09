@@ -1,5 +1,5 @@
 import { limitMarkOf, type LimitMark } from "./brand";
-import { limitTone, orderWindows, type LimitTone } from "./account-limits";
+import { limitTone, orderWindows, windowName as nameOf, type LimitTone } from "./account-limits";
 import { t } from "./i18n";
 import type { LimitTile } from "./limit-strip";
 
@@ -105,8 +105,7 @@ export interface SummaryRow {
 	/** Its reset time has passed and no newer reading came yet (the bar still shows the old share). */
 	stale: boolean;
 }
-const windowName = (w: Window): string =>
-	w.label === "5-hour" ? t("{n}시간", { n: 5 }) : w.label === "Weekly" ? t("주간") : w.label.startsWith("Weekly · ") ? `${t("주간")} · ${w.label.slice(9)}` : w.label;
+const windowName = (w: Window): string => nameOf(w.label);
 /** An account's main windows (5-hour and plain weekly) when it has any, else every window it reported. */
 const mainOf = (ws: Window[]): Window[] => {
 	const main = ws.filter((w) => isShort(w) || isWeek(w));
@@ -116,10 +115,13 @@ const mainOf = (ws: Window[]): Window[] => {
 /**
  * Used up: one of the account's main windows (5-hour, plain weekly; per pool) is at 0%, so it cannot take work until
  * that window resets. A per-model or monthly window at 0% alone does not count; an account without readings is not.
+ * When the account has windows outside any pool, those alone decide: its pools are then side limits of one feature
+ * (Codex's GPT Image), and an empty one leaves the account working.
  */
 export const usedUp = (a: LimitTile["accounts"][number]): boolean => {
 	if (a.status !== "ok") return false;
-	const ws = a.windows.filter((w) => left(w) !== null);
+	const measured = a.windows.filter((w) => left(w) !== null);
+	const ws = measured.some((w) => !w.group) ? measured.filter((w) => !w.group) : measured;
 	return [...new Set(ws.map((w) => w.group ?? ""))].some((p) => mainOf(ws.filter((w) => (w.group ?? "") === p)).some((w) => Math.round(left(w)!) <= 0));
 };
 
