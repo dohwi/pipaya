@@ -408,31 +408,52 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		expect(notices(watcher)).toHaveLength(0);
 	});
 
-	test("pi follow-up pulled out of the queue before resolution is not recorded or sent to the model", async () => {
-		const [watcher, asker] = [await mk(), await mk()];
-		watch(asker, watcher);
-		const release = await holdWatcher(watcher);
-		const controller = new AbortController();
-		try {
-			void ask(asker, "late", "pulled-but-stale notice", controller.signal);
-			await until(() => notices(watcher).length === 1);
-			const agent = (app.sessions as unknown as { live: Map<string, Live> }).live.get(watcher)!.agent;
-			const prepare = agent.prepareNextTurnWithContext;
-			agent.prepareNextTurnWithContext = (turn, signal) => {
-				expect(notices(watcher)).toHaveLength(0); // pi has already taken the follow-up
+	for (const scenario of ["no new provider request", "next message delivered", "explicit continuation preserved"] as const) {
+		test(`pi drops a follow-up that expires after dequeue (${scenario})`, async () => {
+			const nextMessage = scenario === "next message delivered";
+			const continuation = scenario === "explicit continuation preserved";
+			const [watcher, asker] = [await mk(), await mk()];
+			const agents = (app.sessions as unknown as { live: Map<string, Live> }).live;
+			if (continuation) {
+				await app.sessions.send(watcher, { text: "warm watcher" });
+				await idle(watcher);
+				let firstTurn = true;
+				agents.get(watcher)!.agent.finishTurn = () => {
+					if (!firstTurn) return;
+					firstTurn = false;
+					return { action: "continue" };
+				};
+			}
+			const before = upstream.requests.length;
+			watch(asker, watcher);
+			const release = await holdWatcher(watcher);
+			const controller = new AbortController();
+			try {
+				void ask(asker, "late", "pulled-but-stale notice", controller.signal);
+				await until(() => notices(watcher).length === 1);
+				if (nextMessage) await app.sessions.send(watcher, { text: "next valid prompt", mode: "follow_up" });
+				const agent = agents.get(watcher)!.agent;
+				const prepare = agent.prepareNextTurnWithContext;
+				agent.prepareNextTurnWithContext = (turn, signal) => {
+					expect(notices(watcher)).toHaveLength(0); // pi has already taken the follow-up
+					controller.abort();
+					return prepare?.(turn, signal);
+				};
+				release();
+				await idle(watcher);
+				expect(controller.signal.aborted).toBe(true);
+				expect(await deliveredNotices(watcher)).toHaveLength(0);
+				const requests = upstream.requests.slice(before).filter(({ body }) =>
+					body.messages.some((m: { role: string; content: unknown }) => m.role === "user" && JSON.stringify(m.content).includes(`hold watcher ${watcher}`)));
+				expect(requests).toHaveLength(nextMessage || continuation ? 2 : 1);
+				expect(JSON.stringify(requests.map((r) => r.body.messages))).not.toContain("pulled-but-stale notice");
+				if (nextMessage) expect(JSON.stringify(requests[1]?.body.messages.at(-1))).toContain("next valid prompt");
+			} finally {
 				controller.abort();
-				return prepare?.(turn, signal);
-			};
-			release();
-			await idle(watcher);
-			expect(controller.signal.aborted).toBe(true);
-			expect(await deliveredNotices(watcher)).toHaveLength(0);
-			expect(upstream.requests.some((r) => JSON.stringify(r.body).includes("pulled-but-stale notice"))).toBe(false);
-		} finally {
-			controller.abort();
-			release();
-		}
-	});
+				release();
+			}
+		});
+	}
 
 	test("bug 4a: concurrent auto peer deliveries to an idle session both succeed (prompt + follow_up) without 409 loss", async () => {
 		const a = await mk();

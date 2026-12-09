@@ -184,6 +184,8 @@ export class AcpAgent {
 	private codexBridgeName?: string;
 	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
 	get executionModes() { return { permission: this.permissionMode, current: this.liveState?.currentMode ?? null }; }
+	/** Context for a new account, sent with its first non-expired prompt but not stored in the transcript. */
+	handoffOnNextPrompt?: string;
 	restoreOnNextPrompt?: { permission: string | null; current: string | null };
 	private async restoreModes() {
 		const required = this.restoreOnNextPrompt;
@@ -676,7 +678,12 @@ export class AcpAgent {
 				start();
 				started = true;
 			}
-			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !prompt.some(p => p.type === "text" && p.text?.trimStart().startsWith("/"))) {
+			const command = prompt.some(p => p.type === "text" && p.text?.trimStart().startsWith("/"));
+			if (this.handoffOnNextPrompt && !command) {
+				prompt.unshift({ type: "text", text: this.handoffOnNextPrompt });
+				this.handoffOnNextPrompt = undefined;
+			}
+			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !command) {
 				const target = this.codexBridgeName ? `For Pipaya tools, use only MCP server ${this.codexBridgeName}, not any other server named pipaya. ` : "";
 				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions}</pipaya-hint>` });
 				this.sentBridgeInstructions = true;

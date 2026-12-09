@@ -2924,12 +2924,7 @@ export class SessionManager {
 			}),
 			sessionId: record.id,
 			transformContext: async (messages) => this.transformContext(record.id, messages),
-			prepareRequest: ({ context }) => {
-				// pi can pull a follow-up before awaiting its between-turn work. If it expired there,
-				// message_start suppresses the transcript event; omit it from the loop's own context too.
-				const messages = context.messages.filter((m) => !questionNotices.get(m)?.dropped);
-				if (messages.length !== context.messages.length) return { context: { ...context, messages } };
-			},
+			filterQueuedMessage: (message) => !skipQuestionNotice(message),
 			prepareNextTurnWithContext: async (turn) => {
 				const out = await this.compactMidRun(record.id, turn.context.tools);
 				const tools = this.retargetTools(record.id);
@@ -3087,6 +3082,7 @@ export class SessionManager {
 	 */
 	private async recoverOnOtherAccount(id: string, live: Live): Promise<{ attempted: boolean; error?: string | null; interrupted?: boolean }> {
 		let attempted = false;
+		const expiredNoticeTurns = new Set<number>();
 		for (let hop = 0; hop < MAX_ACCOUNT_SWITCHES; hop++) {
 			const failure = live.acpFailure;
 			live.acpFailure = undefined;
@@ -3104,11 +3100,13 @@ export class SessionManager {
 			const from = acpProfileOf(record.model);
 			live.acpTried = new Set([...(live.acpTried ?? []), from, target.profile]);
 			const queued = [...(live.acp?.followUpQueue.messages ?? [])].filter((m) => !skipQuestionNotice(m));
-			if (questionNotices.get(prompt)?.check() === false) {
+			const firstDelivery = questionNotices.get(prompt)?.check() === false;
+			if (firstDelivery) {
 				// Do not replay the expired notice, but carry any unrelated messages to the next account.
 				const next = queued.shift();
 				if (next?.role !== "user") break;
 				prompt = next;
+				if (live.currentTurnSeq !== undefined) expiredNoticeTurns.add(live.currentTurnSeq);
 			}
 			const fromName = this.accountName(from);
 			const toName = this.accountName(target.profile);
@@ -3129,13 +3127,21 @@ export class SessionManager {
 				return { attempted, error: e instanceof Error ? e.message : String(e) };
 			}
 			for (const q of queued) if (!skipQuestionNotice(q)) live.agent.followUp(q);
-			const carried = this.accountSwitchNote(id);
+			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
+			const carried = this.accountSwitchNote(id, firstDelivery, expiredNoticeTurns);
+			if (firstDelivery) {
+				// run_retrying/session_updated describe the switch; the queued item is a new user message,
+				// not a retry. Give the CLI its carry-over context without changing that message's identity.
+				live.acp!.handoffOnNextPrompt = `${HINT_OPEN}${carried}</pipaya-hint>`;
+				try { await live.agent.prompt(prompt); }
+				catch (e) { return { attempted, error: e instanceof Error ? e.message : String(e) }; }
+				continue;
+			}
 			// the message as the person sent it (an earlier switch's marker and note left out)
 			const body = (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
 				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
-			const content = [...(carried ? [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }] : []), ...body];
+			const content = [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }, ...body];
 			const retry = { role: "user" as const, content, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } };
-			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
 			try {
 				const notice = questionNotices.get(prompt);
 				if (notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
@@ -3177,16 +3183,16 @@ export class SessionManager {
 	 * What the account a chat switched to is told: that it continues a conversation another account of the same CLI
 	 * started, and the transcript before the prompt it is asked again (the summary of an earlier compaction first).
 	 */
-	private accountSwitchNote(id: string): string | null {
+	private accountSwitchNote(id: string, firstDelivery: boolean, expiredNoticeTurns: ReadonlySet<number>): string {
 		const compaction = this.store.latestCompaction(id);
 		const after = compaction?.uptoSeq ?? -1;
 		const messages = recentMessages((before) => this.store.messages(id, { tail: 50, before, after }), HANDOFF_MAX_CHARS * 2);
 		// everything from the prompt being asked again on (it goes along itself) is left out
 		const asked = messages.findLastIndex((m) => (m.message as { role?: string }).role === "user" && !isSwitchPrompt(m.message));
-		const earlier = asked >= 0 ? messages.slice(0, asked) : messages;
+		const earlier = (asked >= 0 ? messages.slice(0, asked) : messages).filter((m) => !expiredNoticeTurns.has(m.seq));
 		const body = handoffContext(compaction?.summary ?? null, earlier, HANDOFF_MAX_CHARS);
 		// what the previous account already did on this message before it stopped (files it changed are still changed)
-		const started = asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX) : "";
+		const started = !firstDelivery && asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX) : "";
 		return [
 			SWITCH_HINT_HEAD,
 			...(body.trim() ? ["The conversation so far (older messages left out):", body] : []),
@@ -3788,14 +3794,6 @@ export class SessionManager {
 	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId: number }>();
 
 	private onAgentEvent(sessionId: string, live: Live, event: AgentEvent): void {
-		if (!live.acp && event.type === "message_start" && skipQuestionNotice(event.message)) return;
-		if (!live.acp && event.type === "message_end" && questionNotices.get(event.message)?.dropped) {
-			// pi appends before notifying listeners; this message must not enter its transcript.
-			const messages = live.agent.state.messages;
-			const index = messages.lastIndexOf(event.message);
-			if (index >= 0) messages.splice(index, 1);
-			return;
-		}
 		this.forwardToExtensions(sessionId, event, live.stopCause);
 		const pub = (type: string, data: unknown, opts: { ephemeral?: boolean; persistData?: unknown } = {}) =>
 			this.bus.publish(sessionId, type, data, opts);

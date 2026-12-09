@@ -1,12 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpFailover, classifyAcpFailure, EXHAUSTED_DEFAULT_MS, modelOnAccount, resetFromReading } from "../src/acp/failover.ts";
-import { RpcError } from "../src/acp/rpc.ts";
+import { AcpRpc, RpcError } from "../src/acp/rpc.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import type { QuestionManager } from "../src/questions.ts";
+import type { SessionStore } from "../src/store.ts";
 
 /**
  * Automatic account switching for agent CLIs: a chat whose account spent its usage limit goes on with the next account of
@@ -298,6 +300,62 @@ describe("automatic account switching in a chat", () => {
 		expect(shown.at(-1)).toBe("queued after");
 		expect(shown.at(-3)).toBe("hello");
 	});
+
+	for (const secondAccountSpent of [false, true]) {
+		test(`an expired notice is not retried; promotion keeps its transcript entry (${secondAccountSpent ? "two switches" : "one switch"})`, async () => {
+			const [watcher, asker] = [await chat(), await chat()];
+			const { store, questions } = app.sessions as unknown as { store: SessionStore; questions: QuestionManager };
+			store.watch(asker, watcher);
+			spend("c1");
+			if (secondAccountSpent) spend("c2");
+			const { promise: delivered, resolve: onDelivered } = Promise.withResolvers<void>();
+			const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+			const switchReasons: string[] = [];
+			const off = app.bus.subscribe((e) => {
+				if (e.type === "run_retrying") switchReasons.push((e.data as { reason: string }).reason);
+			}, watcher);
+			const request = AcpRpc.prototype.request;
+			const prompts: string[] = [];
+			const spy = spyOn(AcpRpc.prototype, "request").mockImplementation(async function (this: AcpRpc, method, params, onReply) {
+				if (method === "session/prompt") {
+					const text = JSON.stringify(params.prompt);
+					prompts.push(text);
+					if (text.includes("is waiting for an answer")) { onDelivered(); await resume; }
+				}
+				return request.call(this, method, params, onReply);
+			});
+			try {
+				const answer = questions.ask({ sessionId: asker, toolCallId: "q", question: "still waiting?", allowFreeText: true });
+				await delivered;
+				await app.sessions.send(watcher, { text: "carried note", mode: "follow_up" });
+				expect(questions.answer(asker, "q", { answer: "yes" })).toBe("ok");
+				expect((await answer).status).toBe("answered");
+				release();
+				await untilIdle(watcher);
+				expect((await api("GET", `/sessions/${watcher}`)).json.model).toBe(secondAccountSpent ? "c3" : "c2");
+				expect(switchReasons).toEqual(secondAccountSpent
+					? ["usage limit reached: Claude A → Claude B", "usage limit reached: Claude B → Claude C"]
+					: ["usage limit reached: Claude A → Claude B"]);
+				const all = await transcript(watcher);
+				const promoted = all[2];
+				if (secondAccountSpent) expect(all.at(-2).pipayaAccountSwitch).toEqual({ from: "Claude B", to: "Claude C", reason: "limit" });
+				expect(promoted.role).toBe("user");
+				expect(texts([promoted])).toEqual(["carried note"]);
+				expect(promoted.pipayaAccountSwitch).toBeUndefined();
+				expect(prompts).toHaveLength(secondAccountSpent ? 3 : 2);
+				for (const prompt of prompts.slice(1)) {
+					expect(prompt).toContain("This chat continues on another account");
+					expect(prompt).not.toContain("still waiting?");
+				}
+			} finally {
+				release();
+				off();
+				spy.mockRestore();
+				await api("DELETE", `/sessions/${watcher}`);
+				await api("DELETE", `/sessions/${asker}`);
+			}
+		});
+	}
 
 	test("the person stopping the run while it switches ends it; the chat is on the new account", async () => {
 		const id = await chat();

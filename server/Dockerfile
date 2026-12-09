@@ -17,6 +17,7 @@ WORKDIR /app
 USER pipaya
 
 COPY --chown=pipaya:pipaya package.json bun.lock ./
+COPY --chown=pipaya:pipaya patches ./patches
 RUN bun install --frozen-lockfile --production
 
 COPY --chown=pipaya:pipaya src ./src
