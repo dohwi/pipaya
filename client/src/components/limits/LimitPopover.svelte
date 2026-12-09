@@ -98,9 +98,13 @@
 	<div class="head" class:off={exhausted}>
 		<div class="title">
 			{#if mark}
+				{#if mark.image}
+				<img class="glyph" src={mark.image} alt="" aria-hidden="true" draggable="false" />
+				{:else}
 				<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" fill={mark.color} fill-rule={mark.mark.evenodd ? "evenodd" : "nonzero"}>
 					{#each mark.mark.d as d}<path {d} />{/each}
 				</svg>
+				{/if}
 			{/if}
 			<span class="name" title={account?.name ?? tile.label}>{account?.name ?? name}</span>
 			{#if inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}

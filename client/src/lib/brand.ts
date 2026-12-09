@@ -1,4 +1,5 @@
 import { BRAND_MARKS, TOOL_MARKS, type BrandMark } from "./brand-marks";
+import { COLOR_MARKS } from "./color-marks";
 
 /** Which model maker a provider/model pair belongs to, for the logo shown next to an agent. null = no known mark (the pipaya face is used). */
 export type Brand = keyof typeof BRAND_MARKS;
@@ -86,6 +87,8 @@ export function brandOf(provider: string | null | undefined, model: string | nul
 /** The mark and colours an account-limit meter shows: a model maker, or an agent tool that has a mark of its own. */
 export interface LimitMark {
 	mark: BrandMark;
+	/** The maker's full-colour logo (a data: URL), drawn instead of `mark`; absent where the official mark is one colour. */
+	image?: string;
 	/** The glyph's colour (black marks follow the dim text). */
 	color: string;
 	/** Its bars' colour: the maker's softer tone, so a full bar reads as the brand without shouting. */
@@ -93,6 +96,7 @@ export interface LimitMark {
 }
 const LIMIT_BAR: Partial<Record<Brand, string>> = { claude: "#d97757", openai: "#10a37f", gemini: "#6b8de9", mistral: "#d4a24c" };
 const TOOL_BY_NAME: [RegExp, keyof typeof TOOL_MARKS, string][] = [[/antigravity|^agy$/i, "antigravity", "#6b8de9"]];
+const colorMark = (key: string): { image?: string } => (key in COLOR_MARKS ? { image: COLOR_MARKS[key as keyof typeof COLOR_MARKS] } : {});
 const ink = (c: string, fallback: string) => (c.startsWith("var(") ? fallback : c);
 
 /** The first of `names` (an agent id, a provider an extension named, a pool) with a known mark; null when none has one. */
@@ -100,9 +104,9 @@ export function limitMarkOf(...names: (string | null | undefined)[]): LimitMark 
 	for (const name of names) {
 		if (!name) continue;
 		const tool = TOOL_BY_NAME.find(([re]) => re.test(name));
-		if (tool) return { mark: TOOL_MARKS[tool[1]], color: tool[2], bar: tool[2] };
+		if (tool) return { mark: TOOL_MARKS[tool[1]], color: tool[2], bar: tool[2], ...colorMark(tool[1]) };
 		const brand = brandOf(null, name);
-		if (brand) return { mark: BRAND_MARKS[brand], color: ink(BRAND_COLOR[brand], "var(--text-dim)"), bar: LIMIT_BAR[brand] ?? ink(BRAND_COLOR[brand], "var(--accent)") };
+		if (brand) return { mark: BRAND_MARKS[brand], color: ink(BRAND_COLOR[brand], "var(--text-dim)"), bar: LIMIT_BAR[brand] ?? ink(BRAND_COLOR[brand], "var(--accent)"), ...colorMark(brand) };
 	}
 	return null;
 }
