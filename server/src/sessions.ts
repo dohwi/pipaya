@@ -3282,6 +3282,7 @@ export class SessionManager {
 			delegateRoles: () => this.delegatePolicy().roles,
 			delegateModels: () => this.delegatePolicy(),
 			chatModels: () => this.chatModelIds,
+			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerEnabled: () => !this.disabledTools().includes("peer"),
 			peers: {
 				send: (to, message, opts) => this.peers.send(sessionId, to, message, opts),
@@ -3333,6 +3334,27 @@ export class SessionManager {
 		return this.defaultThinkingLevel(provider, modelId);
 	}
 
+	/** Whether a subagent may run on this provider: any API model, and of the agent CLIs only an opted-in restricted Claude Code. */
+	private cliCanDelegate(provider: string): boolean {
+		return !isAcpProvider(provider) || (!!this.acp && provider === "acp-claude" && cliDelegateEnabled());
+	}
+
+	/**
+	 * The API model a subagent of an agent-CLI chat runs on when neither the call nor its role names one: the new-chat
+	 * default, else the fallback model (with the fallback's own strength), each only when it is a visible chat model whose
+	 * provider is signed in. `allowlist`/`defined` delegate policies govern the call's `model` argument, not this choice.
+	 */
+	private async delegateStandIn(): Promise<{ provider: string; model: string; thinkingLevel?: ThinkingLevel } | null> {
+		const usable = async (c: { provider: string; model: string } | null | undefined) =>
+			!!c && !isAcpProvider(c.provider) && !!this.registry.models.getModel(c.provider, c.model) && !this.registry.isImageModel?.(c.provider, c.model)
+			&& !this.registry.isModelHidden?.(c.provider, c.model) && !!(await this.registry.models.checkAuth(c.provider));
+		const def = this.registry.defaultSelection?.();
+		if (def && await usable(def)) return { provider: def.provider, model: def.model };
+		const fb = this.fallbackModel?.resolve();
+		if (fb && await usable(fb)) return { provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) };
+		return null;
+	}
+
 	/**
 	 * `delegate`: a one-off subagent run. The subagent is a bare Agent that is never stored, so it is no session and shows in no list;
 	 * only its final text goes back to the parent. Limits are enforced here and reported as conflicts, never dropped silently.
@@ -3358,6 +3380,18 @@ export class SessionManager {
 		if (!def) throw notFound(`subagent role "${input.role}"; available: ${[...defs.keys()].join(", ") || "none (add files to ~/.agents/subagents or .agents/subagents, or switch a role on in the settings)"}`);
 		const spec = chooseModel(pol, input.model, def.model);
 		let provider = rec.provider, modelId = rec.model;
+		if (!spec && !this.cliCanDelegate(provider)) {
+			// A chat on an agent CLI that cannot run headless subagents: a subagent with no model of its own runs on the
+			// new-chat default model, else the fallback model, instead of inheriting a model it can never use.
+			const alt = await this.delegateStandIn();
+			if (!alt) {
+				const remedy = pol.policy === "defined" ? "use a role that names an API model" : "pass `model` (an API model) or use a role that names one";
+				throw badRequest(`this chat runs on an agent CLI, which cannot run subagents; ${remedy}, or set a signed-in default or fallback API model`);
+			}
+			provider = alt.provider;
+			modelId = alt.model;
+			if (!def.thinking) requestedThinking ??= alt.thinkingLevel;
+		}
 		if (spec) {
 			const split = this.splitSpec(undefined, spec, rec.provider);
 			if (split.provider && split.model) {
@@ -3375,7 +3409,7 @@ export class SessionManager {
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
 		const cli = isAcpProvider(provider);
-		if (cli && (!this.acp || provider !== "acp-claude" || !cliDelegateEnabled())) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
+		if (!this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
 		this.assertVisibleModel(provider, modelId);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();

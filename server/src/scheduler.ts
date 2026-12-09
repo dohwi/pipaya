@@ -136,8 +136,10 @@ const toRecord = (r: Row): ScheduleRecord => ({
 
 /** What the scheduler needs from the session manager; the app wires it, a test fakes it. */
 export interface SchedulerHost {
-	/** undefined = no such session. */
-	session(id: string): { closed: boolean } | undefined;
+	/** undefined = no such session. `provider`: the session's model provider, when known. */
+	session(id: string): { closed: boolean; provider?: string } | undefined;
+	/** Whether a session on this provider can take scheduled prompts (agent CLI chats cannot); unset = every provider can. */
+	canSchedule?(provider: string): boolean;
 	isRunning(id: string): boolean;
 	send(id: string, input: { text: string; mode: "prompt"; origin: "schedule" }): Promise<unknown>;
 }
@@ -264,7 +266,9 @@ export class Scheduler {
 		const prompt = checkPrompt(input.prompt);
 		const title = checkTitle(input.title);
 		const createdBySessionId = opts?.createdBySessionId ?? null;
-		if (!this.host.session(input.sessionId)) throw notFound("session");
+		const target = this.host.session(input.sessionId);
+		if (!target) throw notFound("session");
+		this.assertSchedulable(target);
 		let runAt: number | null = null;
 		let everyMs: number | null = null;
 		let next: number;
@@ -295,6 +299,13 @@ export class Scheduler {
 		return this.get(id);
 	}
 
+	/** Refuse up front what the run would refuse every time: a prompt for a session on an agent CLI. */
+	private assertSchedulable(target: { provider?: string }): void {
+		if (target.provider !== undefined && this.host.canSchedule && !this.host.canSchedule(target.provider)) {
+			throw badRequest("scheduled tasks cannot run on an agent CLI profile; target a session on an API model");
+		}
+	}
+
 	update(id: string, patch: PatchScheduleInput): ScheduleRecord {
 		const cur = this.row(id);
 		if (!cur) throw notFound("schedule");
@@ -315,6 +326,10 @@ export class Scheduler {
 		}
 		const wasOn = cur.enabled === 1;
 		const on = patch.enabled ?? wasOn;
+		if (on && !wasOn) {
+			const target = this.host.session(cur.session_id);
+			if (target) this.assertSchedulable(target);
+		}
 		// Switching a finished task back on makes it pending again: it takes a place under the limit.
 		if (on && !wasOn && cur.kind === "once" && cur.last_status !== null) {
 			const { n } = this.db.query(`SELECT COUNT(*) AS n FROM scheduled_tasks WHERE NOT (${FINISHED})`).get() as { n: number };

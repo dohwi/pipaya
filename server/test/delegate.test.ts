@@ -539,6 +539,17 @@ describe("delegate tool", () => {
 		expect(modelList(Array.from({ length: 45 }, (_, i) => `p/m${i}`))).toEndWith("(and 5 more)");
 	});
 
+	test("peer(action=list_models) marks agent CLI providers that delegate cannot use, only when listed", async () => {
+		const text = async (ctx: object) => (await buildTools(["peer"], dir, [], ctx)[0]!.execute("c", { action: "list_models" })).content.map((c: any) => c.text ?? "").join("");
+		const ids = () => ["api/a", "acp-agy/agy-1/neon", "acp-claude/claude1"];
+		const marked = await text({ chatModels: ids, noDelegateProviders: () => ["acp-agy", "acp-codex"] });
+		expect(marked).toContain("acp-agy: agy-1/neon");
+		expect(marked).toEndWith("(acp-agy: sessions only, not for delegate)");
+		expect(await text({ chatModels: ids, noDelegateProviders: () => [] })).not.toContain("not for delegate");
+		expect(await text({ chatModels: ids })).not.toContain("not for delegate");
+		expect(await text({ chatModels: () => [], noDelegateProviders: () => ["acp-agy"] })).toContain("No chat models");
+	});
+
 	test("a running session's peer tool supports list_models and keeps its schema cache-stable", async () => {
 		const id = (await api("POST", "/sessions", {})).json.id as string;
 		const n = upstream.requests.length;

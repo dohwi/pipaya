@@ -323,6 +323,28 @@ describe("Scheduler: restart", () => {
 });
 
 describe("Scheduler: limits (400)", () => {
+	test("a session the host says cannot take scheduled prompts is refused at create and at switch-on, not at run time", () => {
+		const { scheduler, sessions, host } = setup({ sessions: { s1: { closed: false } } });
+		(sessions.s1 as { provider?: string }).provider = "acp-agy";
+		host.canSchedule = (p) => p !== "acp-agy";
+		expect(fails(() => once(scheduler, T0 + 60_000))).toBe(400);
+		expect(fails(() => every(scheduler, 10 * 60_000))).toBe(400);
+		expect(scheduler.list()).toHaveLength(0);
+		// made while it was on an API model, then the session moved to a CLI: a running task keeps its row, switching on again is refused
+		(sessions.s1 as { provider?: string }).provider = "api";
+		const t = every(scheduler, 10 * 60_000);
+		(sessions.s1 as { provider?: string }).provider = "acp-agy";
+		expect(scheduler.update(t.id, { title: "renamed" }).title).toBe("renamed");
+		scheduler.update(t.id, { enabled: false });
+		expect(fails(() => scheduler.update(t.id, { enabled: true }))).toBe(400);
+		// a host without the check, or a session with no provider known, schedules as before
+		delete host.canSchedule;
+		expect(scheduler.update(t.id, { enabled: true }).enabled).toBe(true);
+		host.canSchedule = () => false;
+		delete (sessions.s1 as { provider?: string }).provider;
+		expect(once(scheduler, T0 + 60_000).id).toBeTruthy();
+	});
+
 	test("prompt: empty, blank and 8001 characters are refused; 1 and 8000 are fine", () => {
 		const { scheduler } = setup();
 		const at = T0 + MIN;
