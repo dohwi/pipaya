@@ -224,7 +224,12 @@ describe("skills and instructions in each profile's folder", () => {
 				const status = (await api("GET", `/sessions/${id}/status`)).json;
 				expect(status.acp?.bridgeWarning).toBe(seen ? undefined : "not_listed");
 				const answer = (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message.content[0].text;
-				expect(answer).toContain(seen ? "No goal" : "Native subagents");
+				if (seen) expect(answer).toContain("No goal");
+				else {
+					expect(answer).toContain("pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler");
+					expect(answer).toContain("only through pipaya's ask_user. If unavailable, decide and state your assumption; don't ask through another tool");
+					expect(answer).toContain("Native subagents");
+				}
 			}
 			expect(readFileSync(file, "utf8")).toBe(source);
 		} finally { await api("DELETE", `/sessions/${id}`); }

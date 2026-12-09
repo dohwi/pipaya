@@ -4,8 +4,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 /** What a CLI learns about where it runs, from the MCP server's own instructions (the CLIs pass them to the model). */
-export const PIPAYA_MCP_INSTRUCTIONS = "Use pipaya's peer to create, message or group pipaya sessions; use schedule for schedules, goal for goals and ask_user for questions. "
-	+ "Native subagents are in-session helpers, not pipaya sessions. Report their outcome in your reply. If a required pipaya tool is missing, say which one; do not substitute another tool or seek credentials.";
+export const PIPAYA_MCP_INSTRUCTIONS = "Use pipaya's peer to create, message or group sessions. Always use pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler. "
+	+ "Ask the user only through pipaya's ask_user. If unavailable, decide and state your assumption; don't ask through another tool. "
+	+ "Native subagents are in-session helpers; report their outcome. If another required pipaya tool is missing, name it; don't substitute or seek credentials.";
 
 /** Where a terminal session's CLI finds the lease file when its MCP config is shared by all its sessions (Antigravity). Not a credential. */
 export const LEASE_ENV = "PIPAYA_ACP_BRIDGE_LEASE";
