@@ -35,8 +35,8 @@ export const MARK_VIEWBOX = "14.15 11.3 99.7 99.7";
  * colour (app.css `--text`).
  */
 export const BRAND = {
-	dark: { trunk: "#7a5b44", leaf: "#4a9443", fruit: "#f08a24", ink: "#ededed" },
-	light: { trunk: "#5a4130", leaf: "#2f6d2d", fruit: "#f08a24", ink: "#0a0a0b" },
+	dark: { trunk: "#7a5b44", leaf: "#4a9443", fruit: "#f5c518", ink: "#ededed" },
+	light: { trunk: "#5a4130", leaf: "#2f6d2d", fruit: "#f5c518", ink: "#0a0a0b" },
 } as const;
 export type MarkTone = "color" | "solid" | "current";
 /** Where the wordmark's baseline sits in its 1em box (logo/build_wordmark.py BASELINE), for inline alignment. */

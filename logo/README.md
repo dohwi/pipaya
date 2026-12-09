@@ -2,7 +2,7 @@
 
 ## 공개 브랜드 / Public brand
 
-- [Stable 펠트 마크 / Stable felt mark](felt/stable-mark.png): 초록 잎과 주황 열매가 있는 투명 PNG. 공개 문서·프로필에는 이 마크나 원본을 축소한 이미지를 사용한다.
+- [Stable 펠트 마크 / Stable felt mark](felt/stable-mark.png): 초록 잎과 노란 열매가 있는 투명 PNG. 공개 문서·프로필에는 이 마크나 원본을 축소한 이미지를 사용한다.
 - [Stable 펠트 타일 / Stable felt tile](felt/stable-tile.png): 크림 바탕이 필요한 곳에 사용하는 정사각형 원본. 주황 잎의 Canary는 프리릴리스 전용이다.
 - [영문](../README.md)·[한국어](../README.ko.md) README의 라이트·다크 배너는 기존 SVG URL을 유지한다. `python3 logo/build_banners.py` (Pillow)로 배너에 축소한 마크를 삽입한다. GitHub에서 외부 파일 없이 렌더링되며, `--check`로 배너가 최신인지 확인할 수 있다.
 - [공식 문서 사이트](https://pipaya.dohwi.com/en)는 별도 저장소에서 같은 Stable 원본의 문서용 이미지를 사용한다.
@@ -44,7 +44,7 @@ cd logo && python3 -m http.server 4747 --bind 0.0.0.0
 ## 앱 적용 상태 (정사각 크라운 마크)
 
 - 마크 기하의 기준은 `build_mark.py`. 양쪽 잎을 수평 아래로 늘어뜨려 크라운을 1:1에 가깝게 만들고 열매를 키웠다.
-- 출시용 양모 펠트 원본은 `felt/{stable,canary}-{tile,mark}.png`다. Stable은 초록 잎·주황 열매, Canary는 주황 잎·레몬 열매다. 둘 다 크림 타일, 갈색 줄기, 링 없는 열매를 사용한다.
+- 출시용 양모 펠트 원본은 `felt/{stable,canary}-{tile,mark}.png`다. Stable은 초록 잎·노란 열매, Canary는 주황 잎·노란 열매다. 둘 다 크림 타일, 갈색 줄기, 링 없는 열매를 사용한다.
 - `color` 로고(사이드바·레일·온보딩·빈 화면 마크), 웹 파비콘·Apple Touch·웹 알림은 빌드의 `VITE_PIPAYA_CHANNEL`로 `client/public/brand/{stable,canary}/`에서 선택한다. 기능 아이콘·워드마크는 기존 단색 SVG를 유지한다. 현재 웹 매니페스트나 서비스 워커는 없다.
 - Windows 앱·바로가기·작업표시줄은 같은 PE 아이콘 그룹을 사용한다. `icon.ico`는 투명 여백을 덧붙이지 않고 마스터에서 직접 만든 16/20/22/24/32/40/48/64/128/256px 프레임이다. NSIS 설치/제거 EXE용 `installer.ico`는 별도 DIB 프레임이며, 릴리스에서 앱과 설치 EXE 리소스를 실제로 읽어 검사한다. Windows와 macOS에 앱 자체 트레이/템플릿 아이콘 기능은 없다.
 - `icon.icns`는 Dock 여백을, Linux는 투명 PNG를, iOS·Apple Touch는 시스템 마스킹용 불투명 캔버스를 사용한다. `release-config.ts`와 `prepare-android.ts`가 채널별 네이티브 세트를 고른다. 현재 공개 릴리스 타깃은 Windows·macOS·Android다.
