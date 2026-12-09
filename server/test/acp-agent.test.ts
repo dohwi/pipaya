@@ -325,3 +325,14 @@ test("a live args refinement with an input preview does not clear interrupted ou
 	await agent.prompt("late input preview"); await revised.promise;
 	expect(agent.state.messages[2]).toMatchObject({ toolCallId: "p", isError: true, content: [{ text: "interrupted" }] });
 });
+
+test("late native identity and non-native hook-only updates cannot blank a live interruption", async () => {
+	const received = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "claude", onToolCallChanged: (_m, call) => { if (call?.arguments.path === "done") received.resolve(); } });
+	await agent.prompt("late result projections"); await received.promise;
+	const results = agent.state.messages.filter(m => m.role === "toolResult");
+	expect(results).toMatchObject([
+		{ toolCallId: "late-task", toolName: "subagent", isError: true, content: [{ text: "interrupted" }] },
+		{ toolCallId: "read", toolName: "read", isError: true, content: [{ text: "interrupted" }] },
+	]);
+});

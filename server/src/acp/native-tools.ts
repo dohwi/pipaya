@@ -30,10 +30,6 @@ const inputDisplay = Symbol("possible input display");
 type BufferedTool = Wire & { [inputDisplay]?: boolean };
 const explicitOutput = (u: Wire) => u.rawOutput != null || u._meta?.claudeCode?.toolResponse?.content != null;
 
-/** A dismissed input preview is not a result. Share this decision between live and replay. */
-export const replacesFallback = (patch: Wire, merged: Wire) => finalStatus(patch.status) || explicitOutput(patch)
-	|| (!!patch.content?.length && patch.content === merged.content);
-
 export function mergeTool(provider: string, previous: BufferedTool, u: Wire): BufferedTool {
 	const next = { ...previous, ...u };
 	if (previous._meta || u._meta) next._meta = { ...previous._meta, ...u._meta, claudeCode: { ...previous._meta?.claudeCode, ...u._meta?.claudeCode } };

@@ -211,6 +211,17 @@ for await (const line of createInterface({ input: process.stdin })) {
 					update("tool_call_update", { toolCallId: "read", status: "completed", rawOutput: "late child report" });
 					continue;
 				}
+				case "late result projections": {
+					const parent = { claudeCode: { parentToolUseId: "parent" } };
+					for (const toolCallId of ["late-task", "read"]) update("tool_call", { toolCallId, _meta: parent });
+					done(id); await Bun.sleep(30);
+					update("tool_call_update", { toolCallId: "late-task", rawInput: { prompt: "inspect" }, content: [{ type: "content", content: { type: "text", text: "inspect" } }] });
+					update("tool_call_update", { toolCallId: "late-task", _meta: { claudeCode: { toolName: "Task" } } });
+					update("tool_call_update", { toolCallId: "read", _meta: { claudeCode: { toolName: "Read", toolResponse: { content: "hook-only" } } } });
+					// A final visible refinement lets the test wait for all the preceding frames.
+					update("tool_call_update", { toolCallId: "read", kind: "read", rawInput: { path: "done" } });
+					continue;
+				}
 				case "late input preview": {
 					update("tool_call", { toolCallId: "p", name: "Task" });
 					done(id); await Bun.sleep(30);

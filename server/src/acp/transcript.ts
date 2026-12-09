@@ -1,5 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { CodexOutcomes, mergeTool, nativeTask, parentCall, replacesFallback } from "./native-tools.ts";
+import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
@@ -26,7 +26,7 @@ function outputText(value: unknown): string {
 	return String(value);
 }
 
-export function mapTool(id: string, u: Wire, provider = "", emptyText = "") {
+export function mapTool(id: string, u: Wire, provider = "") {
 	const kind = str(u.kind) ?? "other", title = str(u.title) ?? "";
 	const raw = object(u.rawInput);
 	const locations = Array.isArray(u.locations) ? u.locations.flatMap((l: Wire) => {
@@ -89,7 +89,12 @@ export function mapTool(id: string, u: Wire, provider = "", emptyText = "") {
 		const fallback = outputText(raw);
 		if (fallback) content.push({ type: "text", text: native || fallback.length <= 20000 ? fallback : `${fallback.slice(0, 20000)}\n[…]` });
 	}
-	return { call, details, content: content.length ? content : [{ type: "text" as const, text: emptyText }] };
+	// Decide only after all renderable ACP fields have been projected. Input previews and
+	// private hook metadata are not results; neither can permanently consume this label.
+	if (u.status === "failed" && !content.some(b => b.type === "text" && b.text.trim())) {
+		return { call, details, content: [...content.filter(b => b.type === "image"), { type: "text" as const, text: "interrupted" }] };
+	}
+	return { call, details, content: content.length ? content : [{ type: "text" as const, text: "" }] };
 }
 
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
@@ -111,15 +116,14 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 	let user: UserMessage | undefined;
 	let reply: AssistantMessage | undefined;
 	let userMessageId: string | undefined;
-	const calls = new Map<string, { wire: Wire; call: ToolCall; result?: ToolResultMessage; emptyText?: string }>();
+	const calls = new Map<string, { wire: Wire; call: ToolCall; result?: ToolResultMessage }>();
 	const codex = new CodexOutcomes();
 	const revise = (id: string, patch: Wire) => {
 		const entry = calls.get(id);
 		if (!entry) return;
 		entry.wire = mergeTool(meta.provider, entry.wire, patch);
 		if (meta.provider === "acp-codex") entry.wire = codex.withParent(entry.wire);
-		if (replacesFallback(patch, entry.wire)) entry.emptyText = undefined;
-		const { call, details, content } = mapTool(id, entry.wire, meta.provider, entry.emptyText);
+		const { call, details, content } = mapTool(id, entry.wire, meta.provider);
 		Object.assign(entry.call, call);
 		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" });
 	};
@@ -133,8 +137,8 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 			const entry = calls.get(id)!;
 			const status = str(entry.wire.status);
 			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
-			if (interrupted) { entry.wire = { ...entry.wire, status: "failed" }; entry.emptyText = "interrupted"; }
-			const { content, details } = mapTool(id, entry.wire, meta.provider, entry.emptyText);
+			if (interrupted) entry.wire = { ...entry.wire, status: "failed" };
+			const { content, details } = mapTool(id, entry.wire, meta.provider);
 			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
 		}
 		reply = undefined; pending = [];

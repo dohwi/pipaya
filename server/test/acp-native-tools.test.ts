@@ -109,3 +109,23 @@ test("replay ignores repeated input display when revising an interrupted call", 
 		{ sessionUpdate: "tool_call_update", toolCallId: "p", rawInput: { prompt: "refined" }, content: [block("refined")] }], { provider, model: "m" });
 	expect(turn?.messages[2]).toMatchObject({ toolCallId: "p", isError: true, content: [{ text: "interrupted" }] });
 });
+
+test("replay derives interrupted from the final rendered result, not patch arrival order", () => {
+	const patch = { sessionUpdate: "tool_call_update", toolCallId: "child" };
+	for (const lateIdentity of [false, true]) {
+		const [turn] = replayTurns([prompt, { ...patch, sessionUpdate: "tool_call", kind: "other" },
+			{ sessionUpdate: "user_message_chunk", content: { type: "text", text: "[Request interrupted by user]" } },
+			...(lateIdentity ? [{ ...patch, rawInput: { prompt: "inspect" }, content: [block("inspect")] },
+				{ ...patch, _meta: { claudeCode: { toolName: "Task" } } }] : [
+				{ ...patch, _meta: { claudeCode: { toolName: "Read", toolResponse: { content: "hook-only" } } } }])], { provider, model: "m" });
+		expect(turn?.messages[2]).toMatchObject({ toolName: lateIdentity ? "subagent" : "acp_tool", isError: true, content: [{ text: "interrupted" }] });
+	}
+});
+
+test("only empty rendered failure text gets an interruption label; keep images and real reports", () => {
+	const image = { type: "image" as const, mimeType: "image/png", data: "YQ==" };
+	const shown = (status: string, text: string) => mapTool("c", { status, content: [{ type: "content", content: image }, block(text)] }).content;
+	expect(shown("failed", " \n")).toEqual([image, { type: "text", text: "interrupted" }]);
+	expect(shown("failed", "reason")).toEqual([image, { type: "text", text: "reason" }]);
+	expect(shown("completed", "")).toEqual([image]);
+});

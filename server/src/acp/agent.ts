@@ -5,7 +5,7 @@ import { GOAL_NOTE } from "../session-helpers.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
-import { CodexOutcomes, finalStatus, mergeTool, parentCall, replacesFallback } from "./native-tools.ts";
+import { CodexOutcomes, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
 import { contentText, mapTool } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
@@ -113,7 +113,7 @@ export class AcpAgent {
 	private deltaCarry = "";
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
-	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage; result?: ToolResultMessage; emptyText?: string }>();
+	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage; result?: ToolResultMessage }>();
 	private codex = new CodexOutcomes();
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
@@ -236,13 +236,13 @@ export class AcpAgent {
 		}
 		this.batch = [];
 	}
-	private finishCall(id: string, isError: boolean, fallback?: string) {
+	private finishCall(id: string, isError: boolean) {
 		const entry = this.calls.get(id)!;
-		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider, fallback);
+		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider);
 		this.state.pendingToolCalls.delete(id); this.askedFirst.delete(id);
 		this.emit({ type: "tool_execution_end", toolCallId: id, toolName: call.name, result: { content, details }, isError });
 		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
-		entry.result = message; entry.emptyText = fallback;
+		entry.result = message;
 		this.results.push(message); this.emit({ type: "message_start", message }); this.record(message);
 	}
 	private advanceTurn() {
@@ -402,8 +402,7 @@ export class AcpAgent {
 		if (!entry) return;
 		entry.wire = mergeTool(this.state.model.provider, entry.wire, u);
 		if (this.kind === "codex") entry.wire = this.codex.withParent(entry.wire);
-		if (replacesFallback(u, entry.wire)) entry.emptyText = undefined;
-		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, entry.emptyText);
+		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider);
 		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
 			Object.assign(entry.call, call);
 			this.opts.onToolCallChanged?.(entry.message, call);
@@ -659,7 +658,8 @@ export class AcpAgent {
 			// a call only known from an allowed permission question that the CLI never reported: allowed, not interrupted
 			const allowed = this.askedFirst.has(id) && reason !== "aborted";
 			entry.wire = { ...entry.wire, status: allowed ? "completed" : "failed" };
-			this.finishCall(id, !allowed, allowed ? "allowed" : "interrupted");
+			if (allowed && entry.wire.rawOutput == null) entry.wire.rawOutput = "allowed";
+			this.finishCall(id, !allowed);
 		}
 		// CLI tool ids identify calls in this conversation. Only native launches can receive delayed handbacks.
 		for (const [id, entry] of this.calls) if (entry.call.name !== "subagent" && !entry.call.arguments.acpParentId) this.calls.delete(id);
