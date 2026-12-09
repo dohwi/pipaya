@@ -17,6 +17,8 @@ export type SettingsFocus =
 	| { kind: "roles" }
 	/** The "서브에이전트 위임" block (a role the agent made up has no row of its own). */
 	| { kind: "delegate" }
+	/** A tool switch or a tool id in the always-on summary, from settings search. */
+	| { kind: "tool"; name: string }
 	/** The connection list (a built-in provider signed in from the server's environment has no row of its own). */
 	| { kind: "connections" };
 
@@ -41,6 +43,8 @@ export function focusTargets(f: SettingsFocus): { want: string[]; fallback: stri
 			return { want: [byData("focus", "roles")], fallback: null };
 		case "delegate":
 			return { want: [byData("focus", "delegate")], fallback: null };
+		case "tool":
+			return { want: [byData("tool", f.name)], fallback: byData("focus", "tools") };
 		case "connections":
 			return { want: [connections], fallback: null };
 	}
