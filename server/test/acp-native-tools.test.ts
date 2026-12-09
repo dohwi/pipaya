@@ -129,3 +129,16 @@ test("only empty rendered failure text gets an interruption label; keep images a
 	expect(shown("failed", "reason")).toEqual([image, { type: "text", text: "reason" }]);
 	expect(shown("completed", "")).toEqual([image]);
 });
+
+test("raw output supplies text beside images or instead of whitespace, but never replaces display text", () => {
+	const image = { type: "image" as const, mimeType: "image/png", data: "YQ==" };
+	const img = { type: "content", content: image };
+	for (const status of ["completed", "failed"]) {
+		const show = (content: unknown[]) => mapTool("c", { status, content, rawOutput: "CLI diagnostics" }).content;
+		const raw = { type: "text" as const, text: "CLI diagnostics" };
+		expect(show([img])).toEqual([image, raw]);
+		expect(show([block(" \t\n")])).toEqual([raw]);
+		expect(show([block(" "), img, block("\n")])).toEqual([image, raw]);
+		expect(show([img, block("display")])).toEqual([image, { type: "text", text: "display" }]);
+	}
+});

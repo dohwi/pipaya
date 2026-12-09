@@ -84,15 +84,11 @@ export function mapTool(id: string, u: Wire, provider = "") {
 		remaining -= add.length; text += add;
 	}
 	flush();
-	if (!content.length) {
-		const raw = u.rawOutput ?? (native ? u._meta?.claudeCode?.toolResponse?.content : undefined);
-		const fallback = outputText(raw);
-		if (fallback) content.push({ type: "text", text: native || fallback.length <= 20000 ? fallback : `${fallback.slice(0, 20000)}\n[…]` });
-	}
-	// Decide only after all renderable ACP fields have been projected. Input previews and
-	// private hook metadata are not results; neither can permanently consume this label.
-	if (u.status === "failed" && !content.some(b => b.type === "text" && b.text.trim())) {
-		return { call, details, content: [...content.filter(b => b.type === "image"), { type: "text" as const, text: "interrupted" }] };
+	if (!content.some(b => b.type === "text" && b.text.trim())) {
+		const raw = outputText(u.rawOutput ?? (native ? u._meta?.claudeCode?.toolResponse?.content : undefined));
+		// Images are part of the report, but cannot supply the CLI's textual explanation.
+		const fallback = raw.trim() ? (native || raw.length <= 20000 ? raw : `${raw.slice(0, 20000)}\n[…]`) : u.status === "failed" ? "interrupted" : "";
+		if (fallback) return { call, details, content: [...content.filter(b => b.type === "image"), { type: "text" as const, text: fallback }] };
 	}
 	return { call, details, content: content.length ? content : [{ type: "text" as const, text: "" }] };
 }
