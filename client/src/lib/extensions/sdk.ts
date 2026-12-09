@@ -242,7 +242,8 @@ export interface ExtensionSDK {
    * Needs `account-limits`: account allowances the app's limit strip shows beside the agent CLIs (one tile per `provider`, every
    * account in its sheet). Each `set` replaces this extension's accounts (at most 50, 12 windows each); `clear` removes
    * them, as does turning the extension off. `usedPercent` 0-100 per window, `resetsAt` epoch ms. A failed read should
-   * keep the last set (or send `status: "error"`), never 100% used.
+   * keep the last set (or send `status: "error"`), never 100% used. `inUse: true` marks the account the source works on
+   * now: it comes first among its tile's accounts, framed in blue.
    */
   readonly accountLimits: {
     set(accounts: {
@@ -251,6 +252,7 @@ export interface ExtensionSDK {
       name?: string;
       status?: "ok" | "unavailable" | "auth" | "error";
       checkedAt?: number;
+      inUse?: boolean;
       windows?: { label: string; group?: string; usedPercent: number; windowMinutes?: number | null; resetsAt?: number | null }[];
     }[]): Promise<void>;
     clear(): Promise<void>;
