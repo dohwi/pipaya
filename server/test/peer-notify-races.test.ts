@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
 import { PeerService, type PeerHost } from "../src/peers.ts";
+import type { QuestionManager } from "../src/questions.ts";
+import type { Live } from "../src/session-types.ts";
 import type { PeerEventData } from "../src/shared/events.ts";
 import { SessionStore } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
@@ -264,6 +266,30 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		}
 	};
 	const said = async (id: string) => JSON.stringify((await api("GET", `/sessions/${id}/messages`)).json);
+	const watch = (asker: string, watcher: string) => (app.sessions as unknown as { store: SessionStore }).store.watch(asker, watcher);
+	const questions = () => (app.sessions as unknown as { questions: QuestionManager }).questions;
+	const ask = (sessionId: string, toolCallId: string, question: string, signal?: AbortSignal) =>
+		questions().ask({ sessionId, toolCallId, question, allowFreeText: true }, signal);
+	const until = async (ready: () => boolean) => {
+		for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(10);
+		expect(ready()).toBe(true);
+	};
+	const holds = new Map<string, Promise<void>>();
+	const holdWatcher = async (watcher: string) => {
+		const text = `hold watcher ${watcher}`;
+		const { promise, resolve } = Promise.withResolvers<void>();
+		holds.set(text, promise);
+		await app.sessions.send(watcher, { text });
+		return () => { holds.delete(text); resolve(); };
+	};
+	const notices = (watcher: string) => app.sessions.status(watcher).queuedMessages.filter((q) => q.text.includes("is waiting for an answer"));
+	const deliveredNotices = async (watcher: string): Promise<string[]> => {
+		const { json } = await api("GET", `/sessions/${watcher}/messages`);
+		const messages = json.messages as { message: { role: string; content: unknown } }[];
+		return messages.filter(({ message }) => message.role === "user" && JSON.stringify(message.content).includes("is waiting for an answer"))
+			.map(({ message }) => JSON.stringify(message.content));
+	};
+
 
 	beforeAll(async () => {
 		dir = mkdtempSync(join(tmpdir(), "pipaya-peer-races-"));
@@ -288,7 +314,11 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 				});
 			};`,
 		);
-		upstream = startEchoUpstream();
+		upstream = startEchoUpstream(async (body) => {
+			const last = JSON.stringify(body.messages.at(-1)?.content);
+			for (const [text, untilReleased] of holds) if (last?.includes(text)) await untilReleased;
+			return undefined;
+		});
 		app = await buildApp(
 			{ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "t.db"), token: "t", workspaceRoot: join(dir, "ws"), logLevel: "silent" },
 			{ strictResponses: true, extensionDirs: [join(dir, "ext")] },
@@ -316,6 +346,92 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		await Bun.sleep(60);
 		await idle(a);
 		expect((await api("GET", `/sessions/${a}/messages`)).json.messages).toHaveLength(0);
+	});
+
+	for (const deferred of [false, true]) {
+		for (const outcome of ["answered", "cancelled", "aborted", "closed", "deleted", "pending", "one of two"] as const) {
+			test(`${deferred ? "deferred" : "API follow-up"}: question notice when ${outcome}`, async () => {
+				const [watcher, asker] = [await mk(), await mk()];
+				watch(asker, watcher);
+				const release = await holdWatcher(watcher);
+				const controller = new AbortController();
+				let dequeued = 0;
+				const off = app.bus.subscribe((e) => {
+					if (e.type === "message_dequeued" && (e.data as { text: string }).text.includes("is waiting for an answer")) dequeued++;
+				}, watcher);
+				try {
+					if (deferred) await app.sessions.send(watcher, { text: "/compact", mode: "follow_up", command: { name: "compact" } });
+					// Leave it pending on delete so this exercises deletion, not the question_resolved handler.
+					void ask(asker, "first", "first notice", outcome === "deleted" ? undefined : controller.signal);
+					await until(() => notices(watcher).length === 1);
+					expect(!!notices(watcher)[0]?.deferred).toBe(deferred);
+					if (outcome === "one of two") {
+						void ask(asker, "second", "second notice", controller.signal);
+						await until(() => notices(watcher).length === 2);
+					}
+					if (outcome === "answered" || outcome === "one of two") {
+						app.sessions.peers.answer(watcher, app.sessions.get(asker).name!, { answer: "yes" });
+						expect(questions().list(asker).some((q) => q.toolCallId === "first")).toBe(false);
+					} else if (outcome === "cancelled") expect(questions().answer(asker, "first", { answer: null })).toBe("ok");
+					else if (outcome === "aborted") controller.abort();
+					else if (outcome === "closed") app.sessions.update(asker, { closed: true });
+					else if (outcome === "deleted") app.sessions.delete(asker);
+					const expected = outcome === "pending" || outcome === "one of two" ? 1 : 0;
+					expect(notices(watcher)).toHaveLength(expected);
+					expect(dequeued).toBe(outcome === "pending" ? 0 : 1);
+					release();
+					await until(() => {
+						const status = app.sessions.status(watcher);
+						return !status.running && !status.queuedMessages.length;
+					});
+					const delivered = await deliveredNotices(watcher);
+					expect(delivered).toHaveLength(expected);
+					if (expected) expect(delivered[0]).toContain(outcome === "pending" ? "first notice" : "second notice");
+				} finally {
+					controller.abort();
+					release();
+					off();
+				}
+			});
+		}
+	}
+
+	test("resolving a question after its notice reached an idle watcher leaves the delivered turn alone", async () => {
+		const [watcher, asker] = [await mk(), await mk()];
+		watch(asker, watcher);
+		const pending = ask(asker, "idle", "idle watcher notice");
+		await until(() => app.sessions.isRunning(watcher));
+		await idle(watcher);
+		expect(questions().answer(asker, "idle", { answer: "yes" })).toBe("ok");
+		expect((await pending).status).toBe("answered");
+		expect(await deliveredNotices(watcher)).toHaveLength(1);
+		expect(notices(watcher)).toHaveLength(0);
+	});
+
+	test("pi follow-up pulled out of the queue before resolution is not recorded or sent to the model", async () => {
+		const [watcher, asker] = [await mk(), await mk()];
+		watch(asker, watcher);
+		const release = await holdWatcher(watcher);
+		const controller = new AbortController();
+		try {
+			void ask(asker, "late", "pulled-but-stale notice", controller.signal);
+			await until(() => notices(watcher).length === 1);
+			const agent = (app.sessions as unknown as { live: Map<string, Live> }).live.get(watcher)!.agent;
+			const prepare = agent.prepareNextTurnWithContext;
+			agent.prepareNextTurnWithContext = (turn, signal) => {
+				expect(notices(watcher)).toHaveLength(0); // pi has already taken the follow-up
+				controller.abort();
+				return prepare?.(turn, signal);
+			};
+			release();
+			await idle(watcher);
+			expect(controller.signal.aborted).toBe(true);
+			expect(await deliveredNotices(watcher)).toHaveLength(0);
+			expect(upstream.requests.some((r) => JSON.stringify(r.body).includes("pulled-but-stale notice"))).toBe(false);
+		} finally {
+			controller.abort();
+			release();
+		}
 	});
 
 	test("bug 4a: concurrent auto peer deliveries to an idle session both succeed (prompt + follow_up) without 409 loss", async () => {
@@ -505,7 +621,7 @@ describe("PeerService.onPeerEvent", () => {
 			// create
 			await peers.create("a", { message: "do task" });
 			// question & finish reports (reverse B -> A)
-			emitQuestion("b", { toolCallId: "q1", question: "proceed?", allowFreeText: true });
+			emitQuestion("b", { sessionId: "b", toolCallId: "q1", question: "proceed?", allowFreeText: true, requestedAt: 1 });
 			emitFinished("d", { status: "ok" });
 			await Bun.sleep(20);
 
@@ -626,7 +742,7 @@ describe("PeerService.onPeerEvent", () => {
 				questions: () => [{ toolCallId: "q-409", sessionId: "b", question: "approve?", allowFreeText: true, requestedAt: 1 }],
 			});
 
-			emitQuestion("b", { toolCallId: "q-409", question: "approve?", allowFreeText: true });
+			emitQuestion("b", { sessionId: "b", toolCallId: "q-409", question: "approve?", allowFreeText: true, requestedAt: 1 });
 			await Bun.sleep(250);
 			expect(delivered.length).toBe(1);
 			expect(delivered[0]).toContain("approve?");

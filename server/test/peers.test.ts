@@ -338,9 +338,9 @@ describe("PeerService.forget", () => {
 		(svc as any).sends.set("s2", 1);
 		expect(svc.settleRun("s1", "user", "ok")).toBe("user");
 		expect((svc as any).chains.has("s1")).toBe(true);
-		(svc as any).reported.add("s1:tc-1");
-		(svc as any).reported.add("s1:tc-2");
-		(svc as any).reported.add("s2:tc-1");
+		(svc as any).reported.set("s1:tc-1", {});
+		(svc as any).reported.set("s1:tc-2", {});
+		(svc as any).reported.set("s2:tc-1", {});
 
 		svc.forget("s1");
 		expect((svc as any).sends.has("s1")).toBe(false);

@@ -67,7 +67,7 @@ import type { LegacyResume } from "./acp/legacy-tty.ts";
 import { newTurns, promptText, replayTurns } from "./acp/transcript.ts";
 
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
-import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
+import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 export { GOAL_OPEN, NOTE_OPEN, noteBlock, SCHEDULE_OPEN } from "./session-helpers.ts";
 export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus } from "./session-types.ts";
@@ -109,6 +109,22 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 
 /** A `delegate` call as the graph view shows it (see `SessionManager.delegateRuns`). */
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
+
+// A JSON message body cannot tag itself as a server-generated notice.
+const questionNoticeKey = Symbol("questionNotice");
+
+type SendInput = {
+	text: string;
+	images?: ImageContent[];
+	files?: { name: string; data: string }[];
+	mode?: PromptMode | "auto";
+	busyMode?: "steer" | "follow_up";
+	origin?: RunOrigin;
+	command?: { name: "compact"; instructions?: string };
+	clientRequestId?: string;
+	onAccepted?: () => void;
+	[questionNoticeKey]?: QuestionRequest;
+};
 
 export class SessionManager {
 	private live = new Map<string, Live>();
@@ -250,7 +266,8 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode, onAccepted) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted }),
+			deliver: (id, text, mode, busyMode, onAccepted, questionNotice) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			retractQuestions: (id, toolCallId) => this.retractQuestionNotices(id, toolCallId),
 			rename: (id, name) => void this.update(id, { name }),
 			abort: (id) => this.abortAndWait(id),
 			onRunFinished: (fn) => {
@@ -1610,20 +1627,7 @@ export class SessionManager {
 
 	// ── Running ─────────────────────────────────────────────────────────────
 
-	async send(
-		id: string,
-		input: {
-			text: string;
-			images?: ImageContent[];
-			files?: { name: string; data: string }[];
-			mode?: PromptMode | "auto";
-			busyMode?: "steer" | "follow_up";
-			origin?: RunOrigin;
-			command?: { name: "compact"; instructions?: string };
-			clientRequestId?: string;
-			onAccepted?: () => void;
-		},
-	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
+	async send(id: string, input: SendInput): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
@@ -1666,7 +1670,7 @@ export class SessionManager {
 	private async sendInner(
 		id: string,
 		record: SessionRecord,
-		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
+		input: SendInput,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
@@ -1696,7 +1700,7 @@ export class SessionManager {
 	private async sendInnerBody(
 		id: string,
 		record: SessionRecord,
-		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
+		input: SendInput,
 		preparing?: AbortSignal,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		preparing?.throwIfAborted();
@@ -1806,12 +1810,23 @@ export class SessionManager {
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		live = this.ensureLive(fresh);
 
+		const question = input[questionNoticeKey];
+		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
 		const origin: RunOrigin = input.origin ?? "user";
 		const mode: PromptMode = isAuto
 			? (live.running && !live.stopCause ? busyMode : (!live.running && live.deferred?.length ? "follow_up" : "prompt"))
 			: requestedMode;
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		if (question) questionNotices.set(message, {
+			request: question,
+			check: () => this.peers.isQuestionNoticePending(question),
+			onDrop: (queuedAs) => {
+				if (this.store.get(id)) this.bus.publish(id, "message_dequeued", {
+					mode: "follow_up", text: input.text, ...(queuedAs === "deferred" ? { deferred: true } : {}),
+				});
+			},
+		});
 
 		if (mode === "steer" || mode === "follow_up") {
 			if (!isAuto) this.assertJoinable(id, mode); // again: the uploads above took a while, the run may have ended or been stopped
@@ -1828,7 +1843,9 @@ export class SessionManager {
 				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
 				return { accepted: queuedAs };
 			}
+			const notice = questionNotices.get(message);
 			if (live.deferred?.length) {
+				if (notice) notice.queuedAs = "deferred";
 				live.deferred.push({
 					kind: "message",
 					text: input.text,
@@ -1841,6 +1858,7 @@ export class SessionManager {
 				return { accepted: mode, deferred: true };
 			}
 			input.onAccepted?.();
+			if (notice) notice.queuedAs = "follow_up";
 			live.agent.followUp(message);
 			this.bus.publish(id, "message_queued", { mode, text: input.text });
 			return { accepted: mode };
@@ -1877,8 +1895,9 @@ export class SessionManager {
 				else await hook;
 				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			}
-			await live.agent.prompt(message);
-		}, message, undefined, recallCandidate);
+			const next = this.promptOrNextQueued(live, message);
+			if (next) await live.agent.prompt(next);
+		}, question ? undefined : message, undefined, recallCandidate);
 		return { accepted: "prompt" };
 	}
 
@@ -1938,6 +1957,45 @@ export class SessionManager {
 		if (live?.running && live.acp?.finishing && !live.stopCause) throw conflict("the run is finishing; send again to start a new one");
 		if (live?.running || this.stopped.has(id)) throw conflict(`the run was stopped; send again with mode "prompt" to start a new one`, { reason: "stopped" });
 		throw conflict(`session is idle; use mode "prompt" (mode "${mode}" needs an active run)`);
+	}
+
+	/** If the prompt expired during startup, do not strand messages accepted while it was starting. */
+	private promptOrNextQueued(live: Live, message: AgentMessage): AgentMessage | undefined {
+		if (!skipQuestionNotice(message)) return message;
+		for (const mode of ["steer", "follow_up"] as const) {
+			const queue = agentQueue(live, mode);
+			let next: AgentMessage | undefined;
+			while ((next = queue?.shift())) if (!skipQuestionNotice(next)) return next;
+		}
+		return undefined;
+	}
+
+	/** Retract by question identity, never by text (two questions can have identical wording). */
+	private retractQuestionNotices(askerId: string, toolCallId?: string): void {
+		const matching = (message: AgentMessage) => {
+			const notice = questionNotices.get(message);
+			return notice?.request.sessionId === askerId && (toolCallId === undefined || notice.request.toolCallId === toolCallId) ? notice : undefined;
+		};
+		for (const live of this.live.values()) {
+			const queue = agentQueue(live, "follow_up");
+			for (const message of queue?.slice() ?? []) {
+				const notice = matching(message);
+				if (!notice) continue;
+				const index = queue!.indexOf(message);
+				if (index < 0) continue;
+				queue!.splice(index, 1);
+				dropQuestionNotice(message);
+			}
+			for (const item of live.deferred?.slice() ?? []) {
+				if (item.kind !== "message") continue;
+				const notice = matching(item.message);
+				if (!notice) continue;
+				const index = live.deferred!.indexOf(item);
+				if (index < 0) continue;
+				live.deferred!.splice(index, 1);
+				dropQuestionNotice(item.message);
+			}
+		}
 	}
 
 	/** Removes one not-yet-delivered steer/follow_up message (the first one in that queue with this text). */
@@ -2544,7 +2602,11 @@ export class SessionManager {
 				continue;
 			}
 			const batch: Extract<Deferred, { kind: "message" }>[] = [];
-			while (live.deferred[0]?.kind === "message") batch.push(live.deferred.shift() as Extract<Deferred, { kind: "message" }>);
+			while (live.deferred[0]?.kind === "message") {
+				const item = live.deferred.shift() as Extract<Deferred, { kind: "message" }>;
+				if (!skipQuestionNotice(item.message)) batch.push(item);
+			}
+			if (!batch.length) continue;
 			const [first, ...rest] = batch as [Extract<Deferred, { kind: "message" }>, ...Extract<Deferred, { kind: "message" }>[]];
 			const origin: RunOrigin = batch.some((m) => m.origin === "user") ? "user" : batch.some((m) => m.origin === "schedule") ? "schedule" : first.origin;
 			const deferredRecall: RecallCandidate | undefined = first.origin === "user" ? { message: first.message, text: first.text, userSeq: null } : undefined;
@@ -2560,11 +2622,12 @@ export class SessionManager {
 				}
 			}
 			this.run(id, live, "prompt", origin, async () => {
-				for (const r of rest) live.agent.followUp(r.message);
+				for (const r of rest) if (!skipQuestionNotice(r.message)) live.agent.followUp(r.message);
 				await this.autoCompact(id);
 				if (live.stopCause === "user" && live.recallCandidate) return;
-				await live.agent.prompt(first.message);
-			}, first.message, undefined, deferredRecall);
+				const message = this.promptOrNextQueued(live, first.message);
+				if (message) await live.agent.prompt(message);
+			}, questionNotices.has(first.message) ? undefined : first.message, undefined, deferredRecall);
 			return;
 		}
 	}
@@ -2861,6 +2924,12 @@ export class SessionManager {
 			}),
 			sessionId: record.id,
 			transformContext: async (messages) => this.transformContext(record.id, messages),
+			prepareRequest: ({ context }) => {
+				// pi can pull a follow-up before awaiting its between-turn work. If it expired there,
+				// message_start suppresses the transcript event; omit it from the loop's own context too.
+				const messages = context.messages.filter((m) => !questionNotices.get(m)?.dropped);
+				if (messages.length !== context.messages.length) return { context: { ...context, messages } };
+			},
 			prepareNextTurnWithContext: async (turn) => {
 				const out = await this.compactMidRun(record.id, turn.context.tools);
 				const tools = this.retargetTools(record.id);
@@ -3025,7 +3094,7 @@ export class SessionManager {
 			const messages = live.agent.state.messages;
 			const last = messages[messages.length - 1];
 			if (last?.role !== "assistant" || last.stopReason !== "error") break;
-			const prompt = promptOfLastTurn(messages);
+			let prompt = promptOfLastTurn(messages);
 			if (!prompt) break;
 			const target = this.failoverTarget(id, live, failure);
 			if (!target) break;
@@ -3034,7 +3103,13 @@ export class SessionManager {
 			if (!record || !model) break;
 			const from = acpProfileOf(record.model);
 			live.acpTried = new Set([...(live.acpTried ?? []), from, target.profile]);
-			const queued = [...(live.acp?.followUpQueue.messages ?? [])];
+			const queued = [...(live.acp?.followUpQueue.messages ?? [])].filter((m) => !skipQuestionNotice(m));
+			if (questionNotices.get(prompt)?.check() === false) {
+				// Do not replay the expired notice, but carry any unrelated messages to the next account.
+				const next = queued.shift();
+				if (next?.role !== "user") break;
+				prompt = next;
+			}
 			const fromName = this.accountName(from);
 			const toName = this.accountName(target.profile);
 			attempted = true;
@@ -3053,7 +3128,7 @@ export class SessionManager {
 			} catch (e) {
 				return { attempted, error: e instanceof Error ? e.message : String(e) };
 			}
-			for (const q of queued) live.agent.followUp(q);
+			for (const q of queued) if (!skipQuestionNotice(q)) live.agent.followUp(q);
 			const carried = this.accountSwitchNote(id);
 			// the message as the person sent it (an earlier switch's marker and note left out)
 			const body = (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
@@ -3062,6 +3137,8 @@ export class SessionManager {
 			const retry = { role: "user" as const, content, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } };
 			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
 			try {
+				const notice = questionNotices.get(prompt);
+				if (notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
 				await live.agent.prompt(retry);
 			} catch (e) {
 				return { attempted, error: e instanceof Error ? e.message : String(e) };
@@ -3711,6 +3788,14 @@ export class SessionManager {
 	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId: number }>();
 
 	private onAgentEvent(sessionId: string, live: Live, event: AgentEvent): void {
+		if (!live.acp && event.type === "message_start" && skipQuestionNotice(event.message)) return;
+		if (!live.acp && event.type === "message_end" && questionNotices.get(event.message)?.dropped) {
+			// pi appends before notifying listeners; this message must not enter its transcript.
+			const messages = live.agent.state.messages;
+			const index = messages.lastIndexOf(event.message);
+			if (index >= 0) messages.splice(index, 1);
+			return;
+		}
 		this.forwardToExtensions(sessionId, event, live.stopCause);
 		const pub = (type: string, data: unknown, opts: { ephemeral?: boolean; persistData?: unknown } = {}) =>
 			this.bus.publish(sessionId, type, data, opts);

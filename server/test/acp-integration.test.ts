@@ -14,6 +14,7 @@ import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { CONTINUATION_PROMPT } from "../src/goals.ts";
 import { GOAL_NOTE } from "../src/session-helpers.ts";
+import type { SessionStore } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 /**
@@ -785,6 +786,41 @@ describe("agent CLI sessions", () => {
 		await untilIdle(id);
 		const last = (await transcript(id)).at(-1);
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
+	});
+
+	test("an ACP watcher does not receive a permission notice it already answered", async () => {
+		const make = async () => (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const [watcher, asker] = [await make(), await make()];
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		const waiting = Promise.withResolvers<void>();
+		const queued = Promise.withResolvers<void>();
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "question_requested") waiting.resolve();
+			if (e.type === "message_queued" && (e.data as { text: string }).text.includes("is waiting for an answer")) queued.resolve();
+		}, watcher);
+		try {
+			await app.sessions.send(watcher, { text: "ask permission" });
+			await waiting.promise;
+			store.watch(asker, watcher);
+			await app.sessions.send(asker, { text: "ask permission" });
+			await queued.promise;
+			// Keep the watcher on its first turn while it answers the peer and the peer finishes.
+			expect(app.sessions.peers.answer(watcher, app.sessions.get(asker).name!, { answer: "Allow" })).toContain("Answered");
+			await untilIdle(asker);
+			await app.sessions.peers.send(asker, app.sessions.get(watcher).name!, "ordinary peer message");
+			app.sessions.delete(asker);
+			expect(app.sessions.status(watcher).queuedMessages.some((q) => q.text.includes("is waiting for an answer"))).toBe(false);
+			const { json } = await api("GET", `/questions?sessionId=${watcher}`);
+			expect((await api("POST", `/sessions/${watcher}/questions/${json.questions[0].toolCallId}`, { answer: "Allow" })).status).toBe(200);
+			await untilIdle(watcher);
+			const inputs = (await transcript(watcher)).filter((m) => m.role === "user");
+			expect(JSON.stringify(inputs)).not.toContain("is waiting for an answer");
+			expect(JSON.stringify(inputs)).toContain("ordinary peer message");
+		} finally {
+			off();
+			await api("DELETE", `/sessions/${watcher}`);
+			if (store.get(asker)) await api("DELETE", `/sessions/${asker}`);
+		}
 	});
 
 	test("abort stops a hanging agent", async () => {
