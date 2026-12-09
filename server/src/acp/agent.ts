@@ -185,7 +185,7 @@ export class AcpAgent {
 	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
 	get executionModes() { return { permission: this.permissionMode, current: this.liveState?.currentMode ?? null }; }
 	/** Context for a new account, sent with its first non-expired prompt but not stored in the transcript. */
-	handoffOnNextPrompt?: string;
+	handoffOnNextPrompt?: (message: AgentMessage) => string;
 	restoreOnNextPrompt?: { permission: string | null; current: string | null };
 	private async restoreModes() {
 		const required = this.restoreOnNextPrompt;
@@ -680,7 +680,7 @@ export class AcpAgent {
 			}
 			const command = prompt.some(p => p.type === "text" && p.text?.trimStart().startsWith("/"));
 			if (this.handoffOnNextPrompt && !command) {
-				prompt.unshift({ type: "text", text: this.handoffOnNextPrompt });
+				prompt.unshift({ type: "text", text: this.handoffOnNextPrompt(message) });
 				this.handoffOnNextPrompt = undefined;
 			}
 			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !command) {

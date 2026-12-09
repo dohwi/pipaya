@@ -2924,7 +2924,7 @@ export class SessionManager {
 			}),
 			sessionId: record.id,
 			transformContext: async (messages) => this.transformContext(record.id, messages),
-			filterQueuedMessage: (message) => !skipQuestionNotice(message),
+			filterQueuedMessage: (message) => questionNotices.has(message) ? !skipQuestionNotice(message) : undefined,
 			prepareNextTurnWithContext: async (turn) => {
 				const out = await this.compactMidRun(record.id, turn.context.tools);
 				const tools = this.retargetTools(record.id);
@@ -3100,13 +3100,15 @@ export class SessionManager {
 			const from = acpProfileOf(record.model);
 			live.acpTried = new Set([...(live.acpTried ?? []), from, target.profile]);
 			const queued = [...(live.acp?.followUpQueue.messages ?? [])].filter((m) => !skipQuestionNotice(m));
-			const firstDelivery = questionNotices.get(prompt)?.check() === false;
+			const notice = questionNotices.get(prompt);
+			const noticeSeq = live.currentTurnSeq;
+			const firstDelivery = notice?.check() === false;
 			if (firstDelivery) {
 				// Do not replay the expired notice, but carry any unrelated messages to the next account.
 				const next = queued.shift();
 				if (next?.role !== "user") break;
 				prompt = next;
-				if (live.currentTurnSeq !== undefined) expiredNoticeTurns.add(live.currentTurnSeq);
+				if (noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
 			}
 			const fromName = this.accountName(from);
 			const toName = this.accountName(target.profile);
@@ -3128,27 +3130,22 @@ export class SessionManager {
 			}
 			for (const q of queued) if (!skipQuestionNotice(q)) live.agent.followUp(q);
 			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
+			// Compute both versions against the old transcript, before the next CLI records its prompt.
 			const carried = this.accountSwitchNote(id, firstDelivery, expiredNoticeTurns);
-			if (firstDelivery) {
-				// run_retrying/session_updated describe the switch; the queued item is a new user message,
-				// not a retry. Give the CLI its carry-over context without changing that message's identity.
-				live.acp!.handoffOnNextPrompt = `${HINT_OPEN}${carried}</pipaya-hint>`;
-				try { await live.agent.prompt(prompt); }
-				catch (e) { return { attempted, error: e instanceof Error ? e.message : String(e) }; }
-				continue;
-			}
-			// the message as the person sent it (an earlier switch's marker and note left out)
-			const body = (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
+			const withoutRetry = notice && !firstDelivery ? this.accountSwitchNote(id, true, expiredNoticeTurns) : carried;
+			const acp = live.acp!;
+			// An expired retry must not consume the handoff. Send only history, not the abandoned turn's partial work,
+			// when the replacement prompt is a first delivery.
+			const body = firstDelivery ? undefined : (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
 				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
-			const content = [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }, ...body];
-			const retry = { role: "user" as const, content, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } };
-			try {
-				const notice = questionNotices.get(prompt);
-				if (notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
-				await live.agent.prompt(retry);
-			} catch (e) {
-				return { attempted, error: e instanceof Error ? e.message : String(e) };
-			}
+			const retry = body ? { role: "user" as const, content: body, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } } : undefined;
+			if (retry && notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
+			acp.handoffOnNextPrompt = (delivered) => {
+				if (retry && delivered !== retry && noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
+				return `${HINT_OPEN}${delivered === retry ? carried : withoutRetry}</pipaya-hint>`;
+			};
+			try { await live.agent.prompt(retry ?? prompt); }
+			catch (e) { return { attempted, error: e instanceof Error ? e.message : String(e) }; }
 		}
 		return { attempted, error: null };
 	}

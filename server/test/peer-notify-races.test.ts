@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
@@ -298,7 +298,13 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		mkdirSync(extDir, { recursive: true });
 		writeFileSync(
 			join(extDir, "index.ts"),
-			`export default (pi: any) => {
+			`import { existsSync, writeFileSync } from "node:fs";
+			export default (pi: any) => {
+				pi.on("context", async (ev: any) => {
+					if (!JSON.stringify(ev.messages).includes("__PAUSE_CONTEXT__")) return;
+					writeFileSync(${JSON.stringify(join(dir, "context-paused"))}, "");
+					while (!existsSync(${JSON.stringify(join(dir, "context-release"))})) await Bun.sleep(5);
+				});
 				pi.on("input", async (ev: any, ctx: any) => {
 					if (typeof ev.text === "string" && ev.text.includes("__SLOW_INPUT__")) {
 						await new Promise((r) => setTimeout(r, 120));
@@ -449,6 +455,62 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 				expect(JSON.stringify(requests.map((r) => r.body.messages))).not.toContain("pulled-but-stale notice");
 				if (nextMessage) expect(JSON.stringify(requests[1]?.body.messages.at(-1))).toContain("next valid prompt");
 			} finally {
+				controller.abort();
+				release();
+			}
+		});
+	}
+
+	test("a question resolved during the context extension never starts a second provider request", async () => {
+		const [watcher, asker] = [await mk(), await mk()];
+		watch(asker, watcher);
+		const before = upstream.requests.length;
+		const release = await holdWatcher(watcher);
+		const controller = new AbortController();
+		try {
+			void ask(asker, "context-race", "__PAUSE_CONTEXT__", controller.signal);
+			await until(() => notices(watcher).length === 1);
+			release();
+			await until(() => existsSync(join(dir, "context-paused")));
+			controller.abort();
+			writeFileSync(join(dir, "context-release"), "");
+			await idle(watcher);
+			const requests = upstream.requests.slice(before).filter(({ body }) =>
+				body.messages.some((m: { role: string; content: unknown }) => m.role === "user" && JSON.stringify(m.content).includes(`hold watcher ${watcher}`)));
+			expect(requests).toHaveLength(1);
+			expect(await deliveredNotices(watcher)).toHaveLength(0);
+		} finally {
+			controller.abort();
+			writeFileSync(join(dir, "context-release"), "");
+			release();
+		}
+	});
+
+	for (const initial of [true, false]) {
+		test(`pi keeps a steer accepted while ${initial ? "an initial" : "a follow-up"} notice expires in turn_start`, async () => {
+			const [watcher, asker] = [await mk(), await mk()];
+			await app.sessions.send(watcher, { text: "warm for steer" });
+			await idle(watcher);
+			watch(asker, watcher);
+			const release = initial ? () => {} : await holdWatcher(watcher);
+			const controller = new AbortController();
+			const agent = (app.sessions as unknown as { live: Map<string, Live> }).live.get(watcher)!.agent;
+			const off = agent.subscribe(async (event) => {
+				if (event.type !== "turn_start" || controller.signal.aborted) return;
+				await app.sessions.send(watcher, { text: "accepted steer", mode: "steer" });
+				controller.abort();
+			});
+			try {
+				void ask(asker, "steer-race", "expire in turn_start", controller.signal);
+				if (!initial) await until(() => notices(watcher).length === 1);
+				release();
+				await until(() => controller.signal.aborted);
+				await idle(watcher);
+				expect(await deliveredNotices(watcher)).toHaveLength(0);
+				expect(await said(watcher)).toContain("accepted steer");
+				expect(app.sessions.status(watcher).queuedMessages).toEqual([]);
+			} finally {
+				off();
 				controller.abort();
 				release();
 			}

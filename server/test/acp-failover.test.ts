@@ -357,6 +357,44 @@ describe("automatic account switching in a chat", () => {
 		});
 	}
 
+	test("a notice expiring during the new account's startup leaves history for the next prompt", async () => {
+		const [watcher, asker] = [await chat(), await chat()];
+		await say(watcher, "first question");
+		const { store, questions } = app.sessions as unknown as { store: SessionStore; questions: QuestionManager };
+		store.watch(asker, watcher);
+		spend("c1");
+		const { promise: starting, resolve: started } = Promise.withResolvers<void>();
+		const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+		const request = AcpRpc.prototype.request;
+		const prompts: string[] = [];
+		const spy = spyOn(AcpRpc.prototype, "request").mockImplementation(async function (this: AcpRpc, method, params, onReply) {
+			if (method === "session/prompt") prompts.push(JSON.stringify(params.prompt));
+			if (method === "session/new" && prompts.some((text) => text.includes("expire while switching"))) { started(); await resume; }
+			return request.call(this, method, params, onReply);
+		});
+		try {
+			const answer = questions.ask({ sessionId: asker, toolCallId: "late", question: "expire while switching", allowFreeText: true });
+			await starting;
+			await app.sessions.send(watcher, { text: "carried note", mode: "follow_up" });
+			expect(questions.answer(asker, "late", { answer: "yes" })).toBe("ok");
+			expect((await answer).status).toBe("answered");
+			release();
+			await untilIdle(watcher);
+			expect((await api("GET", `/sessions/${watcher}`)).json.model).toBe("c2");
+			expect(prompts).toHaveLength(2);
+			expect(prompts[1]).toContain("User: first question");
+			expect(prompts[1]).not.toContain("expire while switching");
+			const all = await transcript(watcher);
+			expect(all.at(-2).pipayaAccountSwitch).toBeUndefined();
+			expect(texts(all).at(-1)).toBe("note has history");
+		} finally {
+			release();
+			spy.mockRestore();
+			await api("DELETE", `/sessions/${watcher}`);
+			await api("DELETE", `/sessions/${asker}`);
+		}
+	});
+
 	test("the person stopping the run while it switches ends it; the chat is on the new account", async () => {
 		const id = await chat();
 		spend("c1");
