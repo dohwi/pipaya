@@ -93,6 +93,17 @@ describe("ACP chat state", () => {
 		}
 	});
 
+	test("a bridge question without a matching CLI tool id is answerable once, until resolved", () => {
+		const chat = setup();
+		chat.apply(event("question_requested", { toolCallId: "request", question: "Which option?" }));
+		expect(chat.unattachedQuestions.map(q => q.id)).toEqual(["request"]);
+		chat.apply(event("message_end", { seq: 1, message: { role: "assistant", content: [{ type: "toolCall", id: "request", name: "bash", arguments: {} }] } }));
+		expect(chat.unattachedQuestions).toEqual([]);
+		chat.apply(event("question_requested", { toolCallId: "other", question: "Continue?" }));
+		chat.apply(event("question_resolved", { toolCallId: "other" }));
+		expect(chat.unattachedQuestions).toEqual([]);
+	});
+
 	test("uses the latest ACP tool name, args and details without losing partial output", () => {
 		const chat = setup();
 		const toolCallId = "t";

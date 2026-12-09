@@ -1,4 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
@@ -10,7 +11,22 @@ export function contentText(value: Wire | undefined): string {
 	return value?.type === "text" ? str(value.text) ?? "" : `[${str(value?.type) ?? "content"}]`;
 }
 
-export function mapTool(id: string, u: Wire) {
+function outputText(value: unknown): string {
+	if (value == null) return "";
+	if (typeof value === "string") return value;
+	if (Array.isArray(value)) return value.map(v => v?.type === "text" ? str(v.text) ?? "" : `[${str(v?.type) ?? "structured tool output"}]`).join("\n");
+	if (typeof value === "object") {
+		const raw = object(value);
+		if (typeof raw.text === "string") return raw.text;
+		if (typeof raw.message === "string") return raw.message;
+		if (typeof raw.content === "string" || Array.isArray(raw.content)) return outputText(raw.content);
+		// Never dump an opaque SDK envelope (it may contain auth metadata or base64 data).
+		return "[structured tool output]";
+	}
+	return String(value);
+}
+
+export function mapTool(id: string, u: Wire, provider = "") {
 	const kind = str(u.kind) ?? "other", title = str(u.title) ?? "";
 	const raw = object(u.rawInput);
 	const locations = Array.isArray(u.locations) ? u.locations.flatMap((l: Wire) => {
@@ -22,7 +38,11 @@ export function mapTool(id: string, u: Wire) {
 	const blocks: Wire[] = Array.isArray(u.content) ? u.content : [];
 	const diffs = blocks.filter(b => b?.type === "diff" && typeof b.path === "string");
 	let name: string, args: ToolCall["arguments"];
-	switch (kind) {
+	const native = nativeTask(provider, u);
+	if (native) {
+		name = "subagent";
+		args = Object.fromEntries(Object.entries(native).filter((v): v is [string, string] => typeof v[1] === "string"));
+	} else switch (kind) {
 		case "execute": {
 			const cmd = raw.command ?? raw.cmd ?? raw.args;
 			name = "bash"; args = { command: str(cmd) ?? (Array.isArray(cmd) ? cmd.filter((x: unknown) => typeof x === "string").join(" ") : title) }; break;
@@ -44,10 +64,14 @@ export function mapTool(id: string, u: Wire) {
 		case "fetch": name = "fetch"; args = { url: str(raw.url) ?? title }; break;
 		default: name = "acp_tool"; args = { ...raw, title };
 	}
+	// Parentage is transport metadata, never inferred from a raw tool argument.
+	delete args.acpParentId;
+	const parent = parentCall(u) ?? (provider === "acp-codex" ? str(u.codexParentId) : undefined);
+	if (parent && parent !== id) args.acpParentId = parent;
 	const call: ToolCall = { type: "toolCall", id, name, arguments: args };
 	const details = { acp: { kind, title, status: str(u.status) ?? "pending", ...(locations ? { locations } : {}) } };
 	const content: (TextContent | ImageContent)[] = [];
-	let text = "", remaining = 20000;
+	let text = "", remaining = native ? Infinity : 20000;
 	const flush = () => { if (text) content.push({ type: "text", text }); text = ""; };
 	for (const b of blocks) {
 		const c = b?.content;
@@ -60,6 +84,11 @@ export function mapTool(id: string, u: Wire) {
 		remaining -= add.length; text += add;
 	}
 	flush();
+	if (!content.length) {
+		const raw = u.rawOutput ?? (native ? u._meta?.claudeCode?.toolResponse?.content : undefined);
+		const fallback = outputText(raw);
+		if (fallback) content.push({ type: "text", text: native || fallback.length <= 20000 ? fallback : `${fallback.slice(0, 20000)}\n[…]` });
+	}
 	return { call, details, content: content.length ? content : [{ type: "text" as const, text: "" }] };
 }
 
@@ -82,7 +111,16 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 	let user: UserMessage | undefined;
 	let reply: AssistantMessage | undefined;
 	let userMessageId: string | undefined;
-	const calls = new Map<string, { wire: Wire; call: ToolCall }>();
+	const calls = new Map<string, { wire: Wire; call: ToolCall; result?: ToolResultMessage }>();
+	const codex = new CodexOutcomes();
+	const revise = (id: string, patch: Wire) => {
+		const entry = calls.get(id);
+		if (!entry) return;
+		entry.wire = mergeTool(meta.provider, entry.wire, patch);
+		const { call, details, content } = mapTool(id, entry.wire, meta.provider);
+		Object.assign(entry.call, call);
+		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" });
+	};
 	let pending: string[] = [];
 	let at = now - updates.length;
 	const closeReply = (stop: "stop" | "toolUse" | "aborted") => {
@@ -93,8 +131,8 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 			const entry = calls.get(id)!;
 			const status = str(entry.wire.status);
 			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
-			const { content, details } = mapTool(id, interrupted ? { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "interrupted" } }] } : entry.wire);
-			turn.messages.push({ role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
+			const { content, details } = mapTool(id, interrupted ? { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "interrupted" } }] } : entry.wire, meta.provider);
+			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
 		}
 		reply = undefined; pending = [];
 	};
@@ -111,6 +149,8 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		turn = undefined;
 	};
 	for (const u of updates) {
+		// Child text/inner prompts are not words said by the parent or by the person.
+		if (u && parentCall(u) && ["agent_thought_chunk", "agent_message_chunk", "user_message_chunk"].includes(u.sessionUpdate)) continue;
 		switch (u?.sessionUpdate) {
 			case "user_message_chunk": {
 				const c = object(u.content);
@@ -148,19 +188,18 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 				} else if (last?.type === "thinking") last.thinking += text; else m.content.push({ type: "thinking", thinking: text });
 				break;
 			}
-			case "tool_call": {
-				if (!turn || typeof u.toolCallId !== "string" || calls.has(u.toolCallId)) break;
-				const m = answer()!;
-				const { call } = mapTool(u.toolCallId, u);
-				calls.set(call.id, { wire: u, call });
-				m.content.push(call); pending.push(call.id);
-				break;
-			}
-			case "tool_call_update": {
-				const entry = typeof u.toolCallId === "string" ? calls.get(u.toolCallId) : undefined;
-				if (!entry) break;
-				entry.wire = { ...entry.wire, ...u };
-				Object.assign(entry.call, mapTool(u.toolCallId, entry.wire).call);
+			case "tool_call": case "tool_call_update": {
+				const id = u.toolCallId;
+				if (!turn || typeof id !== "string") break;
+				if (calls.has(id)) revise(id, u);
+				else {
+					const m = answer()!;
+					const wire = meta.provider === "acp-codex" && codex.parentOfActivity(u) ? { ...u, codexParentId: codex.parentOfActivity(u) } : u;
+					const { call } = mapTool(id, wire, meta.provider);
+					calls.set(id, { wire, call });
+					m.content.push(call); pending.push(id);
+				}
+				if (meta.provider === "acp-codex") codex.observe(calls.get(id)!.wire, revise);
 				break;
 			}
 		}

@@ -3,6 +3,8 @@
 	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
 	import Markdown from "./Markdown.svelte";
+	import QuestionReply from "./QuestionReply.svelte";
+	import ToolCard from "./ToolCard.svelte";
 	import WorkBox from "./WorkBox.svelte";
 	import ModelLogo from "../models/ModelLogo.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -115,6 +117,17 @@
 		{#each segments as seg, n (seg.i)}
 			{#if seg.kind === "work"}
 				<WorkBox steps={seg.steps} live={n === liveSeg} />
+			{:else if seg.kind === "subagent"}
+				<ToolCard id={seg.call.id} name={seg.call.name} args={seg.call.args}>
+					{#each seg.children as child (child.id)}
+						<ToolCard id={child.id} name={child.name} args={child.args} externalQuestion />
+					{/each}
+				</ToolCard>
+				{#each seg.children as child (child.id)}
+					{#if chat?.tools[child.id]?.state === "awaiting_input" && chat.tools[child.id]?.question}
+						<QuestionReply id={child.id} {paneId} question={chat.tools[child.id]!.question!} />
+					{/if}
+				{/each}
 			{:else}
 				<Markdown text={seg.text} streaming={live && n === segments.length - 1} sessionId={session?.id ?? null} mentions />
 				{#if n < segments.length - 1 && blockTs[seg.i]}

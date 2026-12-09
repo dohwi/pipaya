@@ -182,6 +182,26 @@ describe("skills and instructions in each profile's folder", () => {
 		expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{}}');
 	});
 
+	test("agy gets a per-session stdio bridge without changing an old or user-owned MCP config", async () => {
+		const config = join(dir, "acp-profiles", "agy1", ".gemini", "config");
+		mkdirSync(config, { recursive: true });
+		const file = join(config, "mcp_config.json");
+		const source = '\uFEFF{ /* mine */ "mcpServers": {"pipaya":{"command":"C:\\\\My App\\\\mine.exe"}}, }';
+		writeFileSync(file, source);
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id as string;
+		try {
+			for (const [text, seen] of [["bridge guidance", false], ["use pipaya", true]] as const) {
+				await api("POST", `/sessions/${id}/messages`, { text });
+				await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "agy turn");
+				const status = (await api("GET", `/sessions/${id}/status`)).json;
+				expect(status.acp?.bridgeWarning).toBe(seen ? undefined : "not_listed");
+				const answer = (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message.content[0].text;
+				expect(answer).toContain(seen ? "No goal" : "Native subagents");
+			}
+			expect(readFileSync(file, "utf8")).toBe(source);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("starting a CLI chat links the person's skills into its profile", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "say hello" });

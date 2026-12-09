@@ -2942,12 +2942,18 @@ export class SessionManager {
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
-				onToolCallChanged: (message) => {
+				onToolCallChanged: (message, revised) => {
 					const saved = this.acpToolMessages.get(message);
 					if (!saved) return;
 					const { seq, eventId } = saved;
 					this.store.replaceMessage(record.id, seq, message);
-					this.bus.replaceMessageEnd(eventId, { seq, message });
+					this.bus.replaceMessageEnd(eventId, { seq, message: stripToolMessageImages(message) });
+					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null }, { ephemeral: true });
+					if (message.role === "toolResult") {
+						const result = { content: message.content, details: message.details };
+						const fields = { type: "tool_execution_end", toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError };
+						this.bus.publish(record.id, "tool_execution_end", { ...fields, result: stripOversizedToolResultImages(result) }, { persistData: { ...fields, result: stripToolResultImages(result) } });
+					}
 				},
 				onTurnFailure: (f) => { live.acpFailure = f; },
 				// the queue waits for the next account only when there is one to switch to
@@ -3156,6 +3162,7 @@ export class SessionManager {
 	bridgeTools(id: string) {
 		const live = this.live.get(id);
 		if (!live?.acp) return [];
+		live.acp.bridgeAttached();
 		return this.buildBridgeTools(id, this.bridgeToolNames(id), live?.acp ? live : undefined).map((tool) => ({
 			name: tool.name, description: ACP_BRIDGE_TOOLS.get(tool.name), inputSchema: tool.parameters,
 		}));
@@ -3166,6 +3173,7 @@ export class SessionManager {
 		// a chat's tools live only during a turn
 		const live = chat?.acp ? chat : undefined;
 		if (!live || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		live.acp!.bridgeAttached();
 		const runSignal = live.acp!.turnSignal;
 		if (!live.running || !runSignal || runSignal.aborted) throw conflict("Tool calls require an active agent turn");
 		signal = AbortSignal.any([signal, runSignal]);
@@ -3759,7 +3767,7 @@ export class SessionManager {
 					}
 				}
 				const published = pub("message_end", { seq, message: stripToolMessageImages(event.message) });
-				if (live.acp && event.message.role === "assistant" && event.message.stopReason === "toolUse") this.acpToolMessages.set(event.message, { seq, eventId: published.id });
+				if (live.acp && (event.message.role === "toolResult" || (event.message.role === "assistant" && event.message.stopReason === "toolUse"))) this.acpToolMessages.set(event.message, { seq, eventId: published.id });
 				this.ext?.notify("message_end", { sessionId, message: event.message, seq }, sessionId);
 				return;
 			}

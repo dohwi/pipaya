@@ -115,3 +115,13 @@ describe("canContinueRun & hasUnansweredPrompt", () => {
 		expect(hasUnansweredPrompt(undefined, true, false, true)).toBe(false);
 	});
 });
+
+test("subagent cards own their child calls across text and concurrent helpers, leaving orphans visible", () => {
+	const call = (id: string, name: string, parent?: string): AssistantBlock => ({ type: "tool", id, name, args: parent ? { acpParentId: parent } : {} });
+	const a = call("a", "subagent"), b = call("b", "subagent"), nested = call("n", "subagent", "a");
+	const early = call("c", "read", "b"), child = call("d", "bash", "n"), orphan = call("o", "read", "missing");
+	expect(segmentsOf([early, a, text("update"), b, nested, child, orphan], false)).toMatchObject([
+		{ kind: "subagent", call: a, children: [nested, child] }, { kind: "text" }, { kind: "subagent", call: b, children: [early] }, { kind: "work", steps: [{ id: "o" }] },
+	]);
+	expect(segmentsOf([call("a", "subagent", "b"), call("b", "subagent", "a")], false)).toHaveLength(2);
+});

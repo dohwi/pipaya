@@ -281,3 +281,15 @@ test("keeps all paths and hunks for a multi-file ACP edit", async () => {
 	] });
 	expect(call.arguments).toEqual({ edits: [{ path: "a", oldText: "old", newText: "new" }, { path: "b", oldText: "", newText: "created" }] });
 });
+
+test("a missing bridge reports once, a late discovery clears it and does not warn again", async () => {
+	for (const expectBridge of [true, false]) {
+		const logs: string[] = [];
+		const { agent } = setup({ expectBridge, log: msg => logs.push(msg) });
+		await agent.prompt("say hello"); await agent.prompt("say hello");
+		expect(agent.acpState?.bridgeWarning).toBe(expectBridge ? "not_listed" : "unavailable");
+		expect(logs.filter(m => m.includes("pipaya MCP"))).toHaveLength(1);
+		agent.bridgeAttached(); await agent.prompt("say hello");
+		expect(agent.acpState?.bridgeWarning).toBeUndefined();
+	}
+});

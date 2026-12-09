@@ -422,6 +422,14 @@ export class ChatState {
 		return Object.values(this.tools).some((run) => run.state === "awaiting_input");
 	}
 
+	/** MCP bridge questions have a lease-local request id, not the CLI's displayed tool id. */
+	get unattachedQuestions() {
+		const waiting = Object.entries(this.tools).flatMap(([id, run]) => run.state === "awaiting_input" && run.question ? [{ id, question: run.question }] : []);
+		if (!waiting.length) return waiting;
+		const displayed = new Set(this.items.flatMap(item => item.kind === "assistant" ? item.blocks.flatMap(b => b.type === "tool" ? [b.id] : []) : []));
+		return waiting.filter(q => !displayed.has(q.id));
+	}
+
 	clearSuggestions(): void {
 		this.suggestionsRev++;
 		this.suggestions = [];
@@ -1103,6 +1111,9 @@ export class ChatState {
 					const next = toolRunFrom(m);
 					// `message_end` strips inline base64 images to keep SSE/replay small; preserve any live preview from `tool_execution_end`.
 					if (!next.images?.length && prev?.images?.length) next.images = prev.images;
+					// Preserve refined arguments; a late input update can arrive after the assistant block was stored.
+					if (prev?.args) next.args = prev.args;
+					if (m.toolName) next.toolName = m.toolName;
 					this.tools[m.toolCallId] = next;
 				}
 				break;
@@ -1138,6 +1149,18 @@ export class ChatState {
 				}
 				if (d.args !== undefined) prev.args = toolArgs(d.args);
 				if (d.toolName) prev.toolName = d.toolName;
+				// Parentage and native identity can arrive in a refinement, after the call was rendered.
+				if (d.toolName === "subagent" || typeof prev.args?.acpParentId === "string") {
+					for (let i = this.items.length - 1; i >= 0; i--) {
+						const item = this.items[i]!;
+						if (item.kind !== "assistant") continue;
+						const block = item.blocks.find(b => b.type === "tool" && b.id === d.toolCallId);
+						if (block?.type !== "tool") continue;
+						if (prev.args) block.args = prev.args;
+						if (d.toolName) block.name = d.toolName;
+						break;
+					}
+				}
 				break;
 			}
 

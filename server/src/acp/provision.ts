@@ -3,7 +3,6 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SkillRef } from "../skills.ts";
-import type { AcpBridgeOpen } from "./bridge.ts";
 import type { AcpAgentKind } from "./profiles.ts";
 
 /**
@@ -90,13 +89,10 @@ const SKILL_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 /** Links the person's skills and instructions into the profile before its CLI starts. */
 export function provisionSessionProfile(input: Omit<ProvisionInput, "home" | "mcp"> & {
-	profileId: string; home?: string; bridge?: AcpBridgeOpen; log?: (msg: string) => void;
+	profileId: string; home?: string; log?: (msg: string) => void;
 }): void {
-	const { bridge } = input;
-	const mcp = input.agent === "agy" && bridge ? { command: bridge.entry.command, args: bridge.entry.args.slice(0, -1) } : undefined;
 	try {
-		const out = provisionProfile({ ...input, home: input.home ?? homedir(), mcp });
-		for (const kept of out.kept) if (kept.endsWith("#pipaya")) input.log?.(`agent CLI setup of ${input.profileId}: could not add the pipaya MCP server to ${kept.slice(0, -"#pipaya".length)} (unreadable or owned by the person); peer and other pipaya tools are unavailable there`);
+		provisionProfile({ ...input, home: input.home ?? homedir() });
 	} catch (e) {
 		input.log?.(`agent CLI setup of ${input.profileId} failed: ${e instanceof Error ? e.message : String(e)}`);
 	}

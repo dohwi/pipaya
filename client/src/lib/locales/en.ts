@@ -5,6 +5,8 @@
  * `node scripts/extract-i18n.cjs` lists keys that are used but missing here, and keys that are here but unused.
  */
 export const en: Record<string, string> = {
+	"CLI의 pipaya 도구 목록 요청이 확인되지 않았습니다.": "No request for pipaya's tool list has been received from the CLI.",
+	"pipaya 도구가 연결되지 않아 CLI에서 세션과 그룹을 관리할 수 없습니다.": "Pipaya tools could not connect. Session and group management are unavailable.",
 	/* ---- continue in another agent (handoff) ---- */
 	"잔량": "Remaining",
 	"부족": "low",

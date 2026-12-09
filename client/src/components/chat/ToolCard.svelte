@@ -20,7 +20,7 @@
 	import ExtensionView from "../extensions/ExtensionView.svelte";
 	import type { UINode } from "../../lib/extensions/ui";
 
-	let { id, name: callName, args: callArgs }: { id: string; name: string; args: Record<string, unknown> } = $props();
+	let { id, name: callName, args: callArgs, children, externalQuestion = false }: { externalQuestion?: boolean; children?: import("svelte").Snippet; id: string; name: string; args: Record<string, unknown> } = $props();
 
 	const pane = getPane();
 	const run = $derived<ToolRun>((pane.chat ?? app.chatOf(pane.id))?.tools[id] ?? { state: "pending", output: "" });
@@ -210,9 +210,9 @@
 	const lsView = $derived(!!lsParsed);
 
 	const delegateTurns = $derived(name === "delegate" && typeof run.details?.turns === "number" ? (run.details.turns as number) : null);
-	const delegateModel = $derived(name === "delegate" && typeof run.details?.model === "string" ? modelRefName(app.models, run.details.model as string) : "");
-	const delegateTask = $derived(name === "delegate" ? str(args.task).trim() : "");
-	const delegateView = $derived(name === "delegate" && !asked && !custom);
+	const delegateModel = $derived(name === "subagent" ? str(args.model) : name === "delegate" && typeof run.details?.model === "string" ? modelRefName(app.models, run.details.model as string) : "");
+	const delegateTask = $derived(name === "delegate" || name === "subagent" ? str(args.task).trim() : "");
+	const delegateView = $derived((name === "delegate" || name === "subagent") && !asked && !custom);
 
 	const genericView = $derived(!asked && !custom && name !== "edit" && name !== "write" && name !== "read" && name !== "bash" && !grepView && !lsView && !delegateView);
 	const acpArgs = $derived(open && genericView && name === "acp_tool" ? formatAcpArgs(args) : null);
@@ -542,6 +542,7 @@
 						<div class="sub-out"><Markdown text={run.output.trim()} /></div>
 					{/if}
 				</div>
+				{@render children?.()}
 			{:else if asked}
 				<!-- while it waits, the reply block under the card asks the question itself; show it here only once answered -->
 				{#if !awaiting}<div class="q">{run.question?.question ?? str(args.question)}</div>{/if}
@@ -620,7 +621,7 @@
 		</div>
 	{/if}
 
-	{#if awaiting && run.question}
+	{#if awaiting && run.question && !externalQuestion}
 		<div class="ask" in:collapseIn out:collapseOut><QuestionReply {id} paneId={pane.id} question={run.question} /></div>
 	{/if}
 </div>

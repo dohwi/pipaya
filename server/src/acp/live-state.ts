@@ -1,6 +1,7 @@
 import Type, { type Static } from "typebox";
 
 export const AcpState = Type.Object({
+	bridgeWarning: Type.Optional(Type.Union([Type.Literal("not_listed"), Type.Literal("unavailable")])),
 	model: Type.Optional(Type.Object({ id: Type.String(), name: Type.String() })),
 	modes: Type.Array(Type.Object({
 		id: Type.String(), name: Type.String(), description: Type.Optional(Type.String()),
