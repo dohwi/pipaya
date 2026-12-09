@@ -7,11 +7,14 @@ index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2
 diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-41a4c3eaa9dd3bae b/.bun-tag-41a4c3eaa9dd3bae
 new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-44c42d0b582ed625 b/.bun-tag-44c42d0b582ed625
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/dist/agent-loop.js b/dist/agent-loop.js
-index cf5c4200c557dc8aac150c0903e21f64e24ccea1..97c50a6ac26ebe8faafafd0bd676e4fce4cc738d 100644
+index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b10917fed6592 100644
 --- a/dist/agent-loop.js
 +++ b/dist/agent-loop.js
-@@ -46,19 +46,11 @@ export function agentLoopContinue(context, config, signal, streamFn) {
+@@ -46,19 +46,17 @@ export function agentLoopContinue(context, config, signal, streamFn) {
      return stream;
  }
  export async function runAgentLoop(prompts, context, config, emit, signal, streamFn) {
@@ -24,17 +27,20 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..97c50a6ac26ebe8faafafd0bd676e4fc
      await emit({ type: "agent_start" });
      await emit({ type: "turn_start" });
 -    for (const message of initialMessages) {
--        await emit({ type: "message_start", message });
--        await emit({ type: "message_end", message });
--    }
++    const provisional = prompts.some((message) => config.filterQueuedMessage?.(message) !== undefined);
++    const initial = provisional ? [] : declareToolChanges(context, prompts);
++    const newMessages = [...initial];
++    const currentContext = { ...context, messages: [...context.messages, ...initial] };
++    for (const message of initial) {
+         await emit({ type: "message_start", message });
+         await emit({ type: "message_end", message });
+     }
 -    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
-+    const newMessages = [];
-+    const currentContext = { ...context, messages: [...context.messages] };
-+    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), prompts);
++    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), provisional ? prompts : []);
      return newMessages;
  }
  export async function runAgentLoopContinue(context, config, emit, signal, streamFn) {
-@@ -78,21 +70,36 @@ export async function runAgentLoopContinue(context, config, emit, signal, stream
+@@ -78,21 +76,36 @@ export async function runAgentLoopContinue(context, config, emit, signal, stream
  function createAgentStream() {
      return new EventStream((event) => event.type === "agent_end", (event) => (event.type === "agent_end" ? event.messages : []));
  }
@@ -77,7 +83,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..97c50a6ac26ebe8faafafd0bd676e4fc
              let preparedMessages = [];
              if (lastCompletedTurn) {
                  const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
-@@ -117,33 +124,70 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+@@ -117,33 +130,70 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
                  }
                  await emit({ type: "turn_start" });
              }
@@ -172,7 +178,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..97c50a6ac26ebe8faafafd0bd676e4fc
              newMessages.push(message);
              if (message.stopReason === "error" || message.stopReason === "aborted") {
                  lastCompletedTurn = {
-@@ -189,21 +233,17 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+@@ -189,21 +239,17 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
              }
              explicitContinuation = decision?.action === "continue";
              pendingMessages = (await config.getSteeringMessages?.()) || [];
@@ -196,7 +202,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..97c50a6ac26ebe8faafafd0bd676e4fc
              continue;
          }
          // No more messages, exit
-@@ -262,7 +302,7 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
+@@ -262,7 +308,7 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
   * Stream an assistant response from the LLM.
   * This is where AgentMessage[] gets transformed to Message[] for the LLM.
   */
@@ -205,7 +211,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..97c50a6ac26ebe8faafafd0bd676e4fc
      // Apply context transform if configured (AgentMessage[] → AgentMessage[])
      let messages = context.messages;
      if (config.transformContext) {
-@@ -273,12 +313,16 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+@@ -273,12 +319,19 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
      const llmContext = normalizeContext({ messages: llmMessages });
      // Resolve API key (important for expiring tokens)
      const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
@@ -217,9 +223,12 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..97c50a6ac26ebe8faafafd0bd676e4fc
          apiKey: resolvedApiKey,
          identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
          signal,
++        ...(provisional ? { isProvisionalInputValid: provisional.valid } : {}),
      });
-+    // Only publish the conditional input once its request has been handed off to the stream.
-+    const [, response] = await Promise.all([provisional?.commit(), stream]);
++    const response = await stream;
++    if (!response)
++        return;
++    await provisional?.commit();
      // Record the requested level, whichever stream function answered.
      const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
      let partialMessage = null;
@@ -272,10 +281,22 @@ index e34d91afe7aa539ffff9f886352b02f23a1a51ea..ec1dbc6b9f9eda7934db8be4079e324e
                  ? async (context) => {
                      if (this.prepareNextTurnWithContext) {
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 755596931fb25f42b9921af432a39e2bbd9dabb6..bc8eb71116f72de86b932339ab5a7fd043eee241 100644
+index 755596931fb25f42b9921af432a39e2bbd9dabb6..6e87fe7fa59fb353f7a1604c9864d401ac5a652e 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -229,6 +229,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+@@ -14,7 +14,10 @@ import type { Static } from "@earendil-works/pi-schema";
+  * - Failures must be encoded in the returned stream via protocol events and a
+  *   final AssistantMessage with stopReason "error" or "aborted" and errorMessage.
+  */
+-export type StreamFn = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
++export type StreamFn = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions & {
++    /** Recheck at dispatch; return undefined instead of a stream when the provisional input expires. */
++    isProvisionalInputValid?: () => boolean;
++}) => AssistantMessageEventStream | Promise<AssistantMessageEventStream | undefined>;
+ /**
+  * Configuration for how tool calls from a single assistant message are executed.
+  *
+@@ -229,6 +232,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
       * replace the runtime values for this and later requests in the run. This hook does not poll queues.
       */
      prepareRequest?: PrepareRequest;

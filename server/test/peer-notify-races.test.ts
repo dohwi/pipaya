@@ -517,6 +517,58 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		});
 	}
 
+	test("a notice resolved while waiting for the provider slot is never dispatched or recorded", async () => {
+		const [holder, watcher, asker] = [await mk(), await mk(), await mk()];
+		const provider = echoProviderBody(upstream.baseUrl);
+		expect((await api("PUT", "/configuration/providers/echo", { ...provider, maxConcurrent: 1 })).status).toBe(200);
+		watch(asker, watcher);
+		const before = upstream.requests.length;
+		const release = await holdWatcher(holder);
+		const controller = new AbortController();
+		let queued = false;
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "run_queued" && (e.data as { queued: boolean }).queued) queued = true;
+		}, watcher);
+		try {
+			await until(() => upstream.requests.slice(before).some(({ body }) => JSON.stringify(body.messages).includes(`hold watcher ${holder}`)));
+			void ask(asker, "slot-race", "expire while waiting for the slot", controller.signal);
+			await until(() => queued);
+			expect(await deliveredNotices(watcher)).toHaveLength(0);
+			controller.abort();
+			release();
+			await idle(watcher);
+			await idle(holder);
+			expect(upstream.requests.slice(before).every(({ body }) => !JSON.stringify(body.messages).includes("expire while waiting for the slot"))).toBe(true);
+			// The watcher never turned, so there is neither a user prompt nor an assistant reply.
+			expect((await api("GET", `/sessions/${watcher}/messages`)).json.messages).toEqual([]);
+		} finally {
+			off();
+			controller.abort();
+			release();
+			await api("PUT", "/configuration/providers/echo", provider);
+		}
+	});
+
+	test("a steer accepted during an ordinary prompt's message_end reaches the first provider request", async () => {
+		const watcher = await mk();
+		await app.sessions.send(watcher, { text: "warm for ordinary steer" });
+		await idle(watcher);
+		const agent = (app.sessions as unknown as { live: Map<string, Live> }).live.get(watcher)!.agent;
+		const off = agent.subscribe(async (event) => {
+			if (event.type === "message_end" && event.message.role === "user" && JSON.stringify(event.message.content).includes("ordinary prompt for event order")) {
+				await app.sessions.send(watcher, { text: "steer on message_end", mode: "steer" });
+			}
+		});
+		const before = upstream.requests.length;
+		try {
+			await app.sessions.send(watcher, { text: "ordinary prompt for event order" });
+			await idle(watcher);
+			const requests = upstream.requests.slice(before).filter(({ body }) => JSON.stringify(body.messages).includes("ordinary prompt for event order"));
+			expect(requests).toHaveLength(1);
+			expect(JSON.stringify(requests[0]?.body.messages)).toContain("steer on message_end");
+		} finally { off(); }
+	});
+
 	test("bug 4a: concurrent auto peer deliveries to an idle session both succeed (prompt + follow_up) without 409 loss", async () => {
 		const a = await mk();
 		const [r1, r2] = await Promise.all([

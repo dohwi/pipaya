@@ -16,7 +16,7 @@ import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./ro
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
-import { onQueue } from "./concurrency-gate.ts";
+import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
@@ -2904,6 +2904,25 @@ export class SessionManager {
 		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
 		const mcpGuides = this.currentMcpGuides(record.id, snapshot, rendered);
 		const readTracker = new Map<string, ReadTrackEntry>();
+		const queueObserver = (n: QueueNotice) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true });
+		const requestedTier = (provider: string, modelId: string) => {
+			const current = this.get(record.id);
+			return current.provider === provider && current.model === modelId ? current.serviceTier ?? null : null;
+		};
+		const firstDispatch = Symbol("firstDispatch");
+		type StreamArgs = Parameters<Agent["streamFunction"]>;
+		type StreamOpts = NonNullable<StreamArgs[2]> & { [firstDispatch]?: AssistantMessageEventStream };
+		const stream = withUpstreamRetry<[StreamArgs[0], StreamArgs[1], StreamOpts?]>((m, ctx, opts) => {
+			const first = opts?.[firstDispatch];
+			if (first) {
+				delete opts[firstDispatch];
+				return first;
+			}
+			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver), requestedTier(m.provider, m.id));
+		}, {
+			...DEFAULT_UPSTREAM_RETRY,
+			onRetry: (attempt, maxRetries, delayMs, errorMessage) => this.bus.publish(record.id, "run_retrying", { attempt, maxRetries, delayMs, ...(retryReason(errorMessage) ? { reason: retryReason(errorMessage) } : {}) }, { ephemeral: true }),
+		});
 		const agent = new Agent({
 			initialState: {
 				systemPrompt: buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides),
@@ -2912,16 +2931,13 @@ export class SessionManager {
 				tools: this.sessionTools(record.id, snapshot.tools, workDirOf(record), readTracker),
 				messages: history,
 			},
-			// A gateway that drops for a moment (502 …) is waited out instead of ending the run
-			streamFn: withUpstreamRetry(async (m, ctx, opts) => {
-				const current = this.get(record.id);
-				const tier = current.provider === m.provider && current.model === m.id ? current.serviceTier ?? null : null;
-				// A connection at its request limit makes the call wait in line; the session says so instead of looking stuck.
-				return streamAtTier(this.registry, m, ctx, onQueue(opts, (n) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true })), tier);
-			}, {
-				...DEFAULT_UPSTREAM_RETRY,
-				onRetry: (attempt, maxRetries, delayMs, errorMessage) => this.bus.publish(record.id, "run_retrying", { attempt, maxRetries, delayMs, ...(retryReason(errorMessage) ? { reason: retryReason(errorMessage) } : {}) }, { ephemeral: true }),
-			}),
+			streamFn: async (m, ctx, opts) => {
+				const { isProvisionalInputValid, ...options } = opts ?? {};
+				if (!isProvisionalInputValid) return stream(m, ctx, opts);
+				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
+				const first = await streamAtTier(this.registry, m, ctx, onQueue(options, queueObserver), requestedTier(m.provider, m.id), isProvisionalInputValid);
+				return first && stream(m, ctx, { ...options, [firstDispatch]: first });
+			},
 			sessionId: record.id,
 			transformContext: async (messages) => this.transformContext(record.id, messages),
 			filterQueuedMessage: (message) => questionNotices.has(message) ? !skipQuestionNotice(message) : undefined,

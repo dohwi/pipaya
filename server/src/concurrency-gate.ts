@@ -1,4 +1,4 @@
-import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream, type AssistantImages, type MutableModels } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream, type AssistantImages, type MutableModels, type Model, type Api, type Context, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 
 /**
  * Per-endpoint request limits, server-wide. Some upstreams (a proxy with N seats, a local server with N slots) refuse or
@@ -15,6 +15,14 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Assistan
 /** Call options the gate reads and strips before the request leaves (symbols: never sent upstream, survive `{ ...opts }`). */
 export const GATE_PRIORITY = Symbol("gatePriority");
 export const GATE_ON_QUEUE = Symbol("gateOnQueue");
+
+/** Internal opt-in to a stream that becomes available only after its dispatch check succeeds. */
+const GATE_CONDITIONAL_STREAM = Symbol("gateConditionalStream");
+type ConditionalStream = (model: Model<Api>, context: Context, opts: SimpleStreamOptions, valid: () => boolean) => Promise<AssistantMessageEventStream | undefined>;
+
+export function conditionalStream(models: MutableModels): ConditionalStream {
+	return (models as MutableModels & { [GATE_CONDITIONAL_STREAM]: ConditionalStream })[GATE_CONDITIONAL_STREAM];
+}
 
 export type GatePriority = "foreground" | "background";
 /** `queued: true` when the call starts waiting, `false` once it got its slot (or gave up). */
@@ -165,33 +173,26 @@ export const ABORT_GRACE_MS = 5_000;
  * it throws, or ABORT_GRACE_MS after the signal aborts (an upstream that ignores the abort would otherwise hold the slot
  * forever; releasing at once could briefly run one request over the limit while the old one closes).
  */
-function gateStream(sems: Semaphores, models: MutableModels, call: StreamFn, graceMs: number): StreamFn {
-	return (model, context, options) => {
+function gateStream(sems: Semaphores, models: MutableModels, call: StreamFn, graceMs: number): { stream: StreamFn; ifValid: ConditionalStream } {
+	const start = (model: Model<Api>, context: Context, options?: SimpleStreamOptions & GateHooks, valid?: () => boolean) => {
 		const ref = { provider: model.provider, id: model.id, api: model.api };
 		const out = createAssistantMessageEventStream();
-		const signal: AbortSignal | undefined = options?.signal;
+		const dispatch = valid && Promise.withResolvers<AssistantMessageEventStream | undefined>();
+		const signal = options?.signal;
 		void (async () => {
 			let release: (() => void) | undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const onAbort = () => { timer = setTimeout(() => release?.(), graceMs); timer.unref?.(); };
 			try {
 				release = await takeSlots(sems, models, ref, options);
-			} catch (e) {
-				const reason = signal?.aborted ? "aborted" : "error";
-				const error = abortedMessage(ref, reason, reason === "error" ? (e instanceof Error ? e.message : String(e)) : undefined);
-				out.push({ type: "error", reason, error });
-				return out.end(error);
-			}
-			// Aborted between getting the slot and running: nothing is sent.
-			if (signal?.aborted) {
-				release();
-				const error = abortedMessage(ref, "aborted");
-				out.push({ type: "error", reason: "aborted", error });
-				return out.end(error);
-			}
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const onAbort = () => { timer = setTimeout(release!, graceMs); timer.unref?.(); };
-			signal?.addEventListener("abort", onAbort, { once: true });
-			try {
+				signal?.throwIfAborted();
+				if (valid && !valid()) {
+					dispatch?.resolve(undefined);
+					return;
+				}
+				signal?.addEventListener("abort", onAbort, { once: true });
 				const inner = call(model, context, stripHooks(options));
+				dispatch?.resolve(out);
 				let last: AssistantMessage | undefined;
 				for await (const ev of inner) {
 					if (ev.type === "done") last = ev.message;
@@ -201,16 +202,21 @@ function gateStream(sems: Semaphores, models: MutableModels, call: StreamFn, gra
 				out.end(last);
 			} catch (e) {
 				const reason = signal?.aborted ? "aborted" : "error";
-				const error = abortedMessage(ref, reason, e instanceof Error ? e.message : String(e));
+				const error = abortedMessage(ref, reason, reason === "error" ? (e instanceof Error ? e.message : String(e)) : undefined);
 				out.push({ type: "error", reason, error });
 				out.end(error);
+				dispatch?.resolve(valid && !valid() ? undefined : out);
 			} finally {
 				signal?.removeEventListener("abort", onAbort);
 				clearTimeout(timer);
-				release();
+				release?.();
 			}
 		})();
-		return out;
+		return dispatch?.promise ?? out;
+	};
+	return {
+		stream: (model, context, opts) => start(model, context, opts) as AssistantMessageEventStream,
+		ifValid: (model, context, opts, valid) => start(model, context, opts, valid) as Promise<AssistantMessageEventStream | undefined>,
 	};
 }
 
@@ -219,8 +225,8 @@ function gateStream(sems: Semaphores, models: MutableModels, call: StreamFn, gra
  * everything else (setProvider, getModel, auth …) passes straight through.
  */
 export function gateModels(target: MutableModels, sems = new Semaphores(), abortGraceMs = ABORT_GRACE_MS): MutableModels {
-	const streamSimple = gateStream(sems, target, (m, c, o) => target.streamSimple(m, c, o), abortGraceMs);
-	const stream = gateStream(sems, target, (m, c, o) => target.stream(m, c, o), abortGraceMs);
+	const { stream: streamSimple, ifValid: simpleIfValid } = gateStream(sems, target, (m, c, o) => target.streamSimple(m, c, o), abortGraceMs);
+	const { stream } = gateStream(sems, target, (m, c, o) => target.stream(m, c, o), abortGraceMs);
 	const gated: Partial<MutableModels> = {
 		streamSimple,
 		completeSimple: (m, c, o) => streamSimple(m, c, o).result(),
@@ -249,6 +255,7 @@ export function gateModels(target: MutableModels, sems = new Semaphores(), abort
 	const bound = new WeakMap<object, unknown>();
 	return new Proxy(target, {
 		get(t, prop, receiver) {
+			if (prop === GATE_CONDITIONAL_STREAM) return simpleIfValid;
 			if (overrides.has(prop)) return overrides.get(prop);
 			if (Object.hasOwn(gated, prop)) return gated[prop as keyof MutableModels];
 			const v = Reflect.get(t, prop, receiver);

@@ -1,4 +1,5 @@
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEventStream, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { conditionalStream } from "./concurrency-gate.ts";
 import { HttpError } from "./errors.ts";
 import { checkServiceTier, isOpenRouterChat, withServiceTier, withVisibleReasoning, type ModelRegistry } from "./models.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
@@ -39,19 +40,27 @@ export async function checkRunTier(reg: ModelRegistry, provider: string, id: str
  * A proxy's reply only records the requested tier: CLIProxyAPI echoes the upstream's `default` even when Fast was used,
  * so its served tier would report a fallback that did not happen.
  */
-export async function streamAtTier(reg: ModelRegistry, m: Model<Api>, ctx: Context, opts: SimpleStreamOptions | undefined, tier: ServiceTier | null): Promise<AssistantMessageEventStream> {
+export function streamAtTier(reg: ModelRegistry, m: Model<Api>, ctx: Context, opts: SimpleStreamOptions | undefined, tier: ServiceTier | null): Promise<AssistantMessageEventStream>;
+export function streamAtTier(reg: ModelRegistry, m: Model<Api>, ctx: Context, opts: SimpleStreamOptions | undefined, tier: ServiceTier | null, valid: () => boolean): Promise<AssistantMessageEventStream | undefined>;
+export async function streamAtTier(reg: ModelRegistry, m: Model<Api>, ctx: Context, opts: SimpleStreamOptions | undefined, tier: ServiceTier | null, valid?: () => boolean): Promise<AssistantMessageEventStream | undefined> {
 	opts = withVisibleReasoning(opts, m);
 	if (tier) await checkRunTier(reg, m.provider, m.id, tier);
-	else if (!isOpenRouterChat(m)) return reg.models.streamSimple(m, ctx, opts);
-	if (!isOpenRouterChat(m)) return stampTier(reg.models.streamSimple(m, ctx, withServiceTier(opts, tier!)), () => ({ requestedTier: tier! }));
+	const stream = (o: SimpleStreamOptions | undefined) => valid
+		? conditionalStream(reg.models)(m, ctx, o ?? {}, valid)
+		: reg.models.streamSimple(m, ctx, o);
+	if (!isOpenRouterChat(m)) {
+		if (!tier) return stream(opts);
+		const inner = await stream(withServiceTier(opts, tier));
+		return inner && stampTier(inner, () => ({ requestedTier: tier }));
+	}
 	let served: ServiceTier | undefined;
 	const observer = opts?.onProviderStreamEvent;
 	const base: SimpleStreamOptions = { ...opts, onProviderStreamEvent: (data, model) => {
 		served = servedTierOf(data) ?? served;
 		return observer?.(data, model);
 	} };
-	const inner = reg.models.streamSimple(m, ctx, tier ? withServiceTier(base, tier) : base);
-	return stampTier(inner, () => ({ ...(tier ? { requestedTier: tier } : {}), ...(served ? { servedTier: served } : {}) }));
+	const inner = await stream(tier ? withServiceTier(base, tier) : base);
+	return inner && stampTier(inner, () => ({ ...(tier ? { requestedTier: tier } : {}), ...(served ? { servedTier: served } : {}) }));
 }
 
 /** Passes a stream through and adds the stamp to its final message (the same object the caller's result resolves to). */
