@@ -70,7 +70,7 @@ const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 	...(config.model === "big" ? [{ id: "fast", name: "Fast mode", category: "speed", type: "boolean", currentValue: config.fast }] : []),
 ];
 let openedBy: "new" | "load" | undefined;
-let pipaya: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
+let pipaya: { name: string; command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
 let serverNames: string[] = [];
 const update = (sessionUpdate: string, fields: object) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const text = (text: string, kind = "agent_message_chunk") => update(kind, { content: { type: "text", text } });
@@ -102,7 +102,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		case "session/new":
 			openedBy = "new";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
-			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name));
+			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name) || /^pipaya_[0-9a-f]{32}$/.test(server.name));
 			if (process.env.FAKE_ACP_EARLY_COMMANDS) update("available_commands_update", { availableCommands: [{ name: "early", description: "Before open" }] });
 			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions(), modes: modes() } }); break;
 		case "session/set_mode":
@@ -126,7 +126,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			if (params.sessionId === "missing" || (process.env.FAKE_ACP_LOAD_FAIL && params.sessionId === process.env.FAKE_ACP_LOAD_FAIL)) { send({ id, error: { code: -32602, message: "not found" } }); break; }
 			openedBy = "load";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
-			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name));
+			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name) || /^pipaya_[0-9a-f]{32}$/.test(server.name));
 			sessionId = params.sessionId;
 			{
 				// what the CLI saved of this conversation (a test writes it as the TUI would have): replayed as updates
@@ -176,11 +176,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 				text(note.includes("first question") ? "note has history" : "note without history"); done(id); break;
 			}
 			// like Antigravity reading a file outside the folder: the call is reported, then asked about
-			const readTarget = input === "ask read" ? process.env.FAKE_ACP_READ_PATH ?? "/etc/hostname" : input?.startsWith("ask read ") ? input.slice(9) : undefined;
+			const readFirst = input?.startsWith("ask read first ");
+			const readTarget = readFirst ? input?.slice("ask read first ".length) : input === "ask read" ? process.env.FAKE_ACP_READ_PATH ?? "/etc/hostname" : input?.startsWith("ask read ") ? input.slice(9) : undefined;
 			if (readTarget !== undefined) {
 				hanging = id;
-				update("tool_call", { toolCallId: "r", kind: "read", title: "File", status: "pending", locations: [{ path: readTarget }] });
-				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "r", title: "File" }, options: [
+				const read = { toolCallId: "r", kind: "read", title: "File", locations: [{ path: readTarget }] };
+				if (!readFirst) update("tool_call", { ...read, status: "pending" });
+				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: readFirst ? read : { toolCallId: "r", title: "File" }, options: [
 					{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "Deny" }] } });
 				continue;
 			}
@@ -199,6 +201,35 @@ for await (const line of createInterface({ input: process.stdin })) {
 				} finally { await client.close(); }
 				done(id);
 				break;
+			}
+			const oldCodexBridge = /^report codex mcp calls (pipaya_[0-9a-f]{32})$/.exec(input)?.[1];
+			if (input === "report codex mcp calls" || oldCodexBridge) {
+				if (!pipaya) { text("no bridge registration"); done(id); break; }
+				for (const [toolCallId, server] of [["foreign", oldCodexBridge ?? "pipaya"], ["bridge", pipaya.name]]) {
+					update("tool_call", { toolCallId, kind: "execute", title: `${server}: schedule`, rawInput: { server, tool: "schedule", arguments: { action: "list" } } });
+					update("tool_call_update", { toolCallId, status: "completed" });
+				}
+				done(id); break;
+			}
+
+			const permission = /^ask (agy|claude) bridge (.+)$/.exec(input);
+			if (permission) {
+				const [, cli, scenario] = permission;
+				const agy = cli === "agy";
+				const title = agy ? "Run mcp_pipaya_session_schedule" : "mcp__pipaya__schedule";
+				const identity = agy
+					? (scenario === "collision" ? { name: "mcp_pipaya_session_schedule" } : {})
+					: (scenario === "title-only" ? {} : { _meta: { claudeCode: { toolName: "mcp__pipaya__schedule" } } });
+				const toolCall = { toolCallId: "bridge", kind: "other", title, ...identity, rawInput: { action: "create", title: "probe-x", toolSummary: "creating" } };
+				if (scenario === "conflict") update("tool_call", { ...toolCall, title: "mcp__pipaya__goal", _meta: { claudeCode: { toolName: "mcp__pipaya__goal" } } });
+				hanging = id;
+				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall, options: [
+					{ optionId: "deny", kind: "reject_once", name: "Deny" },
+					{ optionId: "always", kind: "allow_always", name: "Always allow" },
+					{ optionId: "bypass", kind: "allow_once", name: "Yes, and bypass permissions" },
+					...(scenario === "no-once" ? [] : [{ optionId: "once", kind: "allow_once", name: "Allow once" }]),
+				] } });
+				continue;
 			}
 			switch (input) {
 				case "use pipaya": case "use pipaya with model": {

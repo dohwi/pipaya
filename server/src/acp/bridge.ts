@@ -5,11 +5,17 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isLoopback } from "../auth-throttle.ts";
 import type { AcpMcpServer } from "./agent.ts";
+import type { Wire } from "./rpc.ts";
 
 export type AcpBridgeEntry = Extract<AcpMcpServer, { command: string }>;
 
 export const ACP_BRIDGE_PROXY_FLAG = "--acp-bridge-proxy";
 export const ACP_BRIDGE_PATH = "/mcp/session/:id";
+export const ACP_BRIDGE_SERVER = "pipaya";
+export const ACP_AGY_BRIDGE_SERVER = "pipaya_session";
+
+/** Codex prefers existing profile/project registrations, so never use their predictable `pipaya` name. */
+export const newCodexBridgeName = () => `pipaya_${randomBytes(16).toString("hex")}`;
 /**
  * The retired terminal mode's hook command. Antigravity profiles may still list it in their hooks.json until the next
  * chat start cleans it up, so the binary keeps answering it by doing nothing (rather than booting another server).
@@ -149,7 +155,7 @@ export class AcpBridge {
 		this.live.set(id, { expected: Buffer.from(authorization), lease, revoke });
 		const [command, ...prefix] = selfCommand("./bridge-proxy.ts", ACP_BRIDGE_PROXY_FLAG);
 		return {
-			entry: { name: "pipaya", command: command!, args: [...prefix, path], env: [] },
+			entry: { name: ACP_BRIDGE_SERVER, command: command!, args: [...prefix, path], env: [] },
 			bearer, revoke, leasePath: path, privateFile, url, signal: lifecycle.signal,
 		};
 	}
@@ -170,3 +176,33 @@ export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["generate_image", "Generate or edit an image and save it in the workspace."],
 	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer."],
 ]);
+
+/** Codex labels MCP calls as execute, just like commands. Match the adapter's full envelope. */
+export function codexMcpInput(call: Wire): Wire | undefined {
+	const { kind, name, title, rawInput } = call;
+	if ((kind === undefined || kind === "execute") && name === undefined && typeof rawInput?.server === "string" &&
+		typeof rawInput.tool === "string" && title === `${rawInput.server}: ${rawInput.tool}` && Object.hasOwn(rawInput, "arguments")) return rawInput;
+	return undefined;
+}
+
+/**
+ * A display title never establishes identity. Claude emits a qualified tool name separately;
+ * Codex must report the exact name generated for this runtime in its MCP envelope.
+ * Antigravity's flattened name is ambiguous even when supplied in `name`.
+ */
+export function bridgeToolName(provider: string, call: Wire, codexBridgeName?: string): string | undefined {
+	if (provider === "acp-codex") {
+		const input = codexMcpInput(call);
+		return codexBridgeName && input?.server === codexBridgeName && ACP_BRIDGE_TOOLS.has(input.tool) ? input.tool : undefined;
+	}
+	const { kind, name, title } = call;
+	if (provider !== "acp-claude" || (kind !== undefined && kind !== "other")) return undefined;
+	const { toolName: metaName, mcpServer } = call._meta?.claudeCode ?? {};
+	for (const tool of ACP_BRIDGE_TOOLS.keys()) {
+		const qualified = `mcp__${ACP_BRIDGE_SERVER}__${tool}`;
+		if ((name === qualified || metaName === qualified) && (name === undefined || name === qualified) &&
+			(metaName === undefined || metaName === qualified) && (mcpServer === undefined || mcpServer?.name === ACP_BRIDGE_SERVER) &&
+			(title === undefined || title === qualified || title === `${ACP_BRIDGE_SERVER}: ${tool}`)) return tool;
+	}
+	return undefined;
+}

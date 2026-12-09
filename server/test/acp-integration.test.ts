@@ -300,9 +300,11 @@ describe("set up from the apps", () => {
 			expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
 			id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agyread" })).json.id as string;
 			const linked = join(dir, "acp-profiles", "agyread", ".gemini", "config", "skills", "notes", "SKILL.md");
-			await api("POST", `/sessions/${id}/messages`, { text: `ask read ${linked}` });
-			await untilIdle(id);
-			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "yes" }]);
+			for (const prompt of ["ask read", "ask read first"]) {
+				await api("POST", `/sessions/${id}/messages`, { text: `${prompt} ${linked}` });
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "yes" }]);
+			}
 			// a file outside every linked skill is asked about as before, marked as the CLI's permission question
 			await api("POST", `/sessions/${id}/messages`, { text: `ask read ${join(dir, "outside.md")}` });
 			let q: any;
@@ -319,6 +321,68 @@ describe("set up from the apps", () => {
 			if (id) await api("DELETE", `/sessions/${id}`);
 			await api("PUT", "/acp/profiles", { profiles: PROFILES });
 			rmSync(cli, { force: true }); rmSync(join(dir, "home", ".agents", "skills", "notes"), { recursive: true, force: true });
+		}
+	});
+
+	for (const cliKind of ["agy", "claude"] as const) test(`${cliKind}: bridge approval requires a verified identity and a plain allow-once option`, async () => {
+		const agy = cliKind === "agy";
+		const cli = join(bin, "agy");
+		if (agy) writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))} "$@"\n`, { mode: 0o755 });
+		let id: string | undefined;
+		let off: (() => void) | undefined;
+		try {
+			if (agy) {
+				const profiles = [...PROFILES, { id: "agytools", label: "Agy tools", agent: "agy", enabled: true }];
+				expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
+			}
+			const made = await api("POST", "/sessions", { cwd: ws, provider: `acp-${cliKind}`, model: agy ? "agytools" : "claude1" });
+			expect(made.status).toBe(201);
+			const sessionId = made.json.id as string;
+			id = sessionId;
+			const path = `/sessions/${sessionId}`;
+			const asked: unknown[] = [];
+			off = app.bus.subscribe((e) => { if (e.type === "question_requested") asked.push(e.data); }, sessionId);
+			const prompt = async (scenario: string) => {
+				expect((await api("POST", `${path}/messages`, { text: `ask ${cliKind} bridge ${scenario}` })).status).toBe(202);
+			};
+			if (!agy) {
+				await prompt("enabled");
+				await untilIdle(sessionId);
+				expect(asked).toEqual([]);
+				const messages = await transcript(sessionId);
+				expect(messages[1].content).toContainEqual({ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "create", title: "probe-x" } });
+				expect(messages.at(-1).content).toEqual([{ type: "text", text: "once" }]);
+			}
+
+			const prompted = agy ? ["title-only", "collision"] : ["title-only", "conflict", "no-once", "disabled"];
+			for (const scenario of prompted) {
+				if (scenario === "disabled") expect((await api("PUT", "/configuration/tools", { disabled: ["schedule"] })).status).toBe(200);
+				await prompt(scenario);
+				let q: any;
+				for (let i = 0; i < 200 && !q; i++) {
+					q = (await api("GET", `/questions?sessionId=${sessionId}`)).json.questions[0];
+					if (!q) await Bun.sleep(20);
+				}
+				expect(q).toMatchObject({ toolCallId: "bridge", permission: true });
+				expect((await api("POST", `${path}/questions/bridge`, { answer: "Deny" })).status).toBe(200);
+				await untilIdle(sessionId);
+				const messages = await transcript(sessionId);
+				expect(messages.at(-1).content).toEqual([{ type: "text", text: "deny" }]);
+				if (agy || scenario === "title-only") {
+					const heading = agy ? "Run mcp_pipaya_session_schedule" : "mcp__pipaya__schedule";
+					expect(messages.filter((m) => m.role === "assistant" && m.stopReason === "toolUse").at(-1)?.content).toContainEqual(expect.objectContaining({
+						id: "bridge", name: "acp_tool", arguments: expect.objectContaining({ title: "probe-x", acpTitle: heading }),
+					}));
+				}
+			}
+			expect(asked).toHaveLength(prompted.length);
+		} finally {
+			off?.();
+			if (id) await api("DELETE", `/sessions/${id}`);
+			if (agy) {
+				await api("PUT", "/acp/profiles", { profiles: PROFILES });
+				rmSync(cli, { force: true });
+			} else await api("PUT", "/configuration/tools", { disabled: [] });
 		}
 	});
 
@@ -430,6 +494,58 @@ describe("agent CLI sessions", () => {
 		} finally { leases.mockRestore(); await api("DELETE", path); }
 	});
 
+	test("Codex attributes only its generated MCP registration to the Pipaya bridge", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "bridge guidance" });
+			await untilIdle(id);
+			const guidance = (await transcript(id)).at(-1).content[0].text as string;
+			const registration = /use only MCP server (pipaya_[0-9a-f]{32}), not any other server named pipaya/.exec(guidance)?.[1];
+			expect(registration).toBeDefined();
+			await api("POST", `/sessions/${id}/messages`, { text: "show MCP names" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text.split(",")).toContain(registration);
+			await api("POST", `/sessions/${id}/messages`, { text: "use pipaya" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
+			await api("POST", `/sessions/${id}/messages`, { text: "report codex mcp calls" });
+			await untilIdle(id);
+			const calls = (await transcript(id)).filter((m) => m.role === "assistant").flatMap((m) => m.content).filter((c) => c.type === "toolCall");
+			expect(calls).toEqual([
+				{ type: "toolCall", id: "foreign", name: "acp_tool", arguments: { acpTitle: "pipaya: schedule", action: "list" } },
+				{ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "list" } },
+			]);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("Codex reconnect rotates the registered bridge name and rejects the old identity", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id as string;
+		const send = async (text: string) => {
+			expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+			await untilIdle(id);
+			return (await transcript(id)).at(-1)?.content[0]?.text as string | undefined;
+		};
+		const registration = async () => /use only MCP server (pipaya_[0-9a-f]{32}),/.exec(await send("bridge guidance") ?? "")?.[1];
+		try {
+			const oldName = await registration();
+			expect(oldName).toBeDefined();
+			expect((await send("show MCP names"))?.split(",")).toContain(oldName);
+			await send("crash");
+			const currentName = await registration();
+			expect(currentName).toBeDefined();
+			expect(currentName).not.toBe(oldName);
+			const names = (await send("show MCP names"))?.split(",");
+			expect(names).toContain(currentName);
+			expect(names).not.toContain(oldName);
+			await send(`report codex mcp calls ${oldName}`);
+			const calls = (await transcript(id)).filter(m => m.role === "assistant").flatMap(m => m.content).filter(c => c.type === "toolCall");
+			expect(calls).toEqual([
+				{ type: "toolCall", id: "foreign", name: "acp_tool", arguments: { acpTitle: `${oldName}: schedule`, action: "list" } },
+				{ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "list" } },
+			]);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("a delayed subagent handback repairs the original result in history and replay", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
@@ -537,7 +653,7 @@ describe("agent CLI sessions", () => {
 			const messages = await transcript(id);
 			expect(JSON.stringify(messages).includes(bearer)).toBe(false);
 			expect(messages.find((m) => m.stopReason === "toolUse")?.content).toMatchObject([
-				{ arguments: { title: "Bearer [redacted]" } }, { arguments: { nested: ["Bearer [redacted]"], "Bearer [redacted]": true } },
+				{ arguments: { acpTitle: "Bearer [redacted]" } }, { arguments: { nested: ["Bearer [redacted]"], "Bearer [redacted]": true } },
 			]);
 			expect(messages.find((m) => m.role === "toolResult")?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
 			await api("POST", `/sessions/${id}/messages`, { text: "hang" });

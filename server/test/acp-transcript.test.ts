@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
+import { mapTool, newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
 
 /**
  * What an agent CLI replays of a conversation on `session/load` becomes pi messages, so turns made in the CLI's own
@@ -8,6 +8,54 @@ import { newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
 const meta = { provider: "acp-claude", model: "claude1" };
 const user = (text: string) => ({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+describe("bridge tool cards", () => {
+	const args = { action: "create", title: "probe-x", prompt: "check", inMinutes: 5 };
+	const rawInput = { ...args, toolSummary: "display only" };
+	const codexBridgeName = "pipaya_1234567890abcdef1234567890abcdef";
+	const cases = [
+		["acp-claude", { kind: "other", name: "mcp__pipaya__schedule", title: "pipaya: schedule", rawInput }],
+		["acp-claude", { title: "pipaya: schedule", _meta: { claudeCode: { toolName: "mcp__pipaya__schedule" } }, rawInput }],
+		["acp-codex", { kind: "execute", title: `${codexBridgeName}: schedule`, rawInput: { server: codexBridgeName, tool: "schedule", arguments: rawInput } }],
+	] as const;
+	for (const [provider, wire] of cases) test(`${provider}: ${wire.title} keeps the original args in replay`, () => {
+		const [turn] = replayTurns([
+			user("schedule it"), { sessionUpdate: "tool_call", toolCallId: "t", ...wire },
+			{ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" },
+		], { ...meta, provider, codexBridgeName });
+		expect(turn?.messages[1]?.content).toEqual([{ type: "toolCall", id: "t", name: "schedule", arguments: args }]);
+		expect(turn?.messages[2]).toMatchObject({ role: "toolResult", toolName: "schedule" });
+	});
+
+	test("Codex replay keeps MCP calls generic without a matching runtime registration", () => {
+		for (const [server, expected] of [["pipaya", codexBridgeName], [codexBridgeName, undefined], ["pipaya_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", codexBridgeName]]) {
+			const title = `${server}: schedule`;
+			const [turn] = replayTurns([
+				user("schedule it"), { sessionUpdate: "tool_call", toolCallId: "t", kind: "execute", title, rawInput: { server, tool: "schedule", arguments: args } },
+			], { ...meta, provider: "acp-codex", codexBridgeName: expected });
+			expect(turn?.messages[1]?.content).toEqual([{ type: "toolCall", id: "t", name: "acp_tool", arguments: { ...args, acpTitle: title } }]);
+		}
+	});
+
+	test("unknown or similar names stay generic; raw titles are never overwritten", () => {
+		for (const title of ["Run mcp_pipaya_session_unknown", "Run mcp_pipaya_sessionx_schedule", "Run mcp_pipaya_session_schedule\n"]) {
+			expect(mapTool("t", { title, rawInput }, "acp-agy").call).toMatchObject({ name: "acp_tool", arguments: { ...rawInput, acpTitle: title } });
+		}
+		for (const [provider, wire] of [
+			["acp-claude", { title: "mcp__pipaya__schedule" }],
+			["acp-claude", { title: "pipaya: schedule", name: "mcp__pipaya__schedule", _meta: { claudeCode: { mcpServer: { name: "other" } } } }],
+			["acp-agy", { title: "Run mcp_pipaya_session_schedule", name: "mcp_pipaya_session_schedule" }],
+		] as const) {
+			expect(mapTool("t", { ...wire, rawInput }, provider).call).toMatchObject({ name: "acp_tool", arguments: { ...rawInput, acpTitle: wire.title } });
+		}
+		for (const title of ["", null, false, 0]) {
+			expect(mapTool("t", { title: "CLI heading", rawInput: { title, acpTitle: "raw" } }).call.arguments).toEqual({ title, acpTitle: "CLI heading" });
+		}
+		expect(mapTool("t", { title: "CLI heading" }).call.arguments).toEqual({ acpTitle: "CLI heading" });
+		expect(mapTool("t", { title: "mcp__pipaya__schedule", _meta: { claudeCode: { toolName: "Task" } } }, "acp-claude").call.name).toBe("subagent");
+		expect(mapTool("t", { kind: "execute", title: "pipaya: schedule", rawInput: { command: "pipaya: schedule" } }, "acp-codex").call.name).toBe("bash");
+	});
+});
 
 describe("replayTurns", () => {
 	test("prompts, words, thoughts and tool calls become messages in the order a live turn records them", () => {
