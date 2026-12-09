@@ -1,4 +1,6 @@
 import { msg, t } from "./i18n";
+import { builtInToolNames, toolLabel, toolSearchText } from "./tool-settings";
+import type { ToolsInfo } from "./types";
 
 /**
  * The settings window's sections. `server: false` ones are common to every server (the nav's top group, "내 설정" first); `server: true` ones belong to the chosen server (the group below).
@@ -105,7 +107,6 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "models", sub: "defaults", label: msg("폴백 모델"), words: "fallback retry zero output model 폴백 모델 대체 우회 재시도 무응답" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "defaults", label: msg("이미지 모델"), words: "image model picture draw generate 이미지 모델 그림 생성" }, // i18n-ok: search words in either language
 	{ tab: "tools", label: msg("에이전트 도구"), words: "tools agent permission 도구 에이전트" }, // i18n-ok: search words in either language
-	{ tab: "tools", label: msg("서브에이전트 위임"), words: "subagent sub-agent delegate helper role 서브에이전트 위임 역할 도우미" }, // i18n-ok: search words in either language; "helper / 도우미" was the old name
 	{ tab: "tools", sub: "guard", label: msg("명령 보호"), words: "guard bash rm find delete mkfs wipefs blkdiscard sgdisk dd tee fork bomb chmod chown chgrp 명령 보호 차단 보안 안전 삭제 디스크 포크 권한" }, // i18n-ok: search words in either language
 	{ tab: "tools", sub: "guard", label: msg("추가 명령 보호"), words: "curl wget sh remote script shutdown reboot poweroff halt systemctl init git push force --force -f 원격 스크립트 종료 재부팅 강제 푸시" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "acp", label: msg("에이전트 CLI 계정"), words: "acp agent cli profile code codex agy login account subscription model hide show compaction compact auto threshold token limit 에이전트 CLI 프로필 코덱스 로그인 계정 구독 모델 숨기기 표시 압축 자동 기준 토큰" }, // i18n-ok: search words in either language
@@ -134,7 +135,7 @@ export interface Hit {
 	title: string;
 	where: string;
 	combo?: string;
-	target: { tab: SettingsTabId; sub?: string; keyFilter?: string };
+	target: { tab: SettingsTabId; sub?: string; keyFilter?: string; tool?: string };
 }
 
 export interface ShortcutEntry {
@@ -147,7 +148,7 @@ export interface ShortcutEntry {
 }
 
 /** One list for the search box: sections, loose settings and shortcuts that match. */
-export function searchSettings(words: readonly string[], opts: { hasServer: boolean; serverOnline?: boolean; shortcuts: readonly ShortcutEntry[] }): Hit[] {
+export function searchSettings(words: readonly string[], opts: { hasServer: boolean; serverOnline?: boolean; tools?: Pick<ToolsInfo, "toggleable" | "locked"> | null; shortcuts: readonly ShortcutEntry[] }): Hit[] {
 	if (!words.length) return [];
 	const out: Hit[] = [];
 	const tabName = (id: SettingsTabId) => t(SETTINGS_TABS.find((x) => x.id === id)!.label);
@@ -162,34 +163,20 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 		if (opts.serverOnline === false && (needsOnlineServer(x.tab) || x.sub === "devices")) continue;
 		if (matches(words, `${t(x.label)} ${x.label} ${x.words}`)) out.push({ key: `item:${x.label}`, title: t(x.label), where: tabName(x.tab), target: { tab: x.tab, ...(x.sub ? { sub: x.sub } : {}) } });
 	}
+	if (opts.hasServer && opts.serverOnline !== false) {
+		const names = opts.tools ? new Set([...opts.tools.toggleable, ...opts.tools.locked]) : builtInToolNames;
+		for (const name of names) {
+			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
+			if (matches(words, `${toolSearchText(name)} ${aliases}`)) {
+				const hit: Hit = { key: `tool:${name}`, title: toolLabel(name), where: t("에이전트 도구"), target: { tab: "tools", tool: name } };
+				if (words.length === 1 && words[0] === norm(name)) out.unshift(hit);
+				else out.push(hit);
+			}
+		}
+	}
 	for (const a of opts.shortcuts) {
 		if (matches(words, `${t(a.label)} ${a.label} ${a.hint ? t(a.hint) : ""} ${a.combo} ${a.shown}`))
 			out.push({ key: `key:${a.id}`, title: t(a.label), where: tabName("keys"), combo: a.shown, target: { tab: "keys", keyFilter: t(a.label) } });
 	}
 	return out;
-}
-
-/** What each agent tool lets the agent do. A name without an entry (a tool added by an extension) shows as it is. */
-export function toolLabel(name: string): string {
-	switch (name) {
-		case "read": return t("파일 읽기 (read)");
-		case "write": return t("파일 만들기 · 덮어쓰기 (write)");
-		case "edit": return t("파일 일부 수정 (edit)");
-		case "ls": return t("폴더 목록 (ls)");
-		case "grep": return t("내용 검색 (grep)");
-		case "glob": return t("파일 경로 검색 (glob)");
-		case "bash": return t("셸 명령 실행 (bash)");
-		case "bash_job": return t("백그라운드 셸 작업 관리 (bash_job)");
-		case "ask_user": return t("사용자에게 질문하고 답을 기다림 (ask_user)");
-		case "peer": return t("다른 대화와 소통·관리: 메시지·읽기·목록·생성·중지·답변·그룹 (peer)");
-		case "delegate": return t("일회성 서브에이전트에게 작업 위임 (delegate)");
-		case "schedule": return t("예약 작업 만들기·변경·삭제 (schedule)");
-		case "goal": return t("세션 목표 조회·설정·완료 판정 (goal)");
-		case "mcp": return t("MCP 서버 조회·추가·변경·삭제 (mcp)");
-		case "mcp_skill": return t("MCP 서버가 제공하는 스킬 읽기 (mcp_skill)");
-		case "generate_image": return t("이미지 생성 (generate_image)");
-		case "workdir": return t("작업 폴더 확인·이동 (workdir)");
-		case "sidebar": return t("사이드바 정리: 폴더를 프로젝트로 묶기·풀기·이름·고정·순서 (sidebar)");
-		default: return name;
-	}
 }

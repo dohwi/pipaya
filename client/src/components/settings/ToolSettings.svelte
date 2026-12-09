@@ -4,7 +4,7 @@
 	import { t } from "../../lib/i18n";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { reflow } from "../../lib/motion";
-	import { toolLabel } from "../../lib/settings-search";
+	import { groupTools, toolLabel, toolTooltip } from "../../lib/tool-settings";
 	import { Api, errorText } from "../../lib/api";
 	import { fetchNamedModels } from "../../lib/session-launch";
 	import { modelRefHintOf, modelRefName } from "../../lib/model-name";
@@ -158,17 +158,7 @@
 			error = errorText(e);
 		}
 	}
-	type ToolRow = { name: string; on: boolean; locked: boolean };
-	const toolRows = $derived.by((): ToolRow[] => {
-		const info = shown?.tools;
-		if (!info) return [];
-		const lockedSet = new Set(info.locked);
-		const rows: ToolRow[] = [
-			...info.toggleable.filter((name) => !lockedSet.has(name)).map((name) => ({ name, on: !info.disabled.includes(name), locked: false })),
-			...info.locked.map((name) => ({ name, on: true, locked: true })),
-		];
-		return sortActiveFirst(rows, (r) => (!r.on ? 2 : r.locked ? 1 : 0));
-	});
+	const toolList = $derived(shown?.tools ? groupTools(shown.tools) : null);
 	type AllowlistRow = { key: string; label: string; switchLabel: string; hint: string; on: boolean; missing: boolean };
 	const allowlistRows = $derived.by((): AllowlistRow[] => {
 		const d = shown?.tools?.delegate;
@@ -187,25 +177,47 @@
 	});
 </script>
 
-<section class="set-group">
+<section class="set-group" data-focus="tools" aria-label={t("에이전트 도구")}>
 	<div class="section-label">{t("에이전트 도구")}</div>
-	{#if shown?.tools}
-		{#each toolRows as row (row.name)}
-			<div animate:reflow>
-				<SettingRow label={toolLabel(row.name)} dim={row.locked}>
-					<Switch checked={row.on} disabled={row.locked} label={row.name} onchange={(on) => { if (!row.locked) void save(row.name, on); }} />
+	{#if toolList}
+		{#if toolList.locked.length}
+			<div class="locked-tools">
+				<SettingRow label={t("기본 도구")}>
+					<Badge size="sm">{t("항상 켜짐")}</Badge>
 				</SettingRow>
+				<div class="hint locked-names">
+					{#each toolList.locked as name, i (name)}
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex: tool search can focus this summary item, but Tab skips it -->
+						<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} title={toolTooltip(name)}>{name}</span>{i < toolList.locked.length - 1 ? ", " : ""}
+					{/each}
+				</div>
+			</div>
+		{/if}
+		{#each toolList.groups as group (group.id)}
+			<div class="tool-group" role="group" aria-label={t(group.label)}>
+				<div class="tool-group-title">{t(group.label)}</div>
+				{#each group.rows as row (row.name)}
+					<div class="tool-row" data-tool={row.name} title={toolTooltip(row.name)}>
+						<SettingRow label={toolLabel(row.name)}>
+							<Switch checked={row.on} label={toolLabel(row.name)} onchange={(on) => void save(row.name, on)} />
+						</SettingRow>
+					</div>
+				{/each}
 			</div>
 		{/each}
+		{#if toolList.groups.length}
+			<p class="hint tool-note">{t("CLI(ACP) 대화에서는 켜진 pipaya 도구 중 협업·자동화·이미지 생성만 쓸 수 있습니다.")}</p>
+		{/if}
+	{:else if !error}
+		<span class="hint">{shown ? t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요") : t("불러오는 중…")}</span>
 	{/if}
-	{#if error}<span class="hint danger">{error}</span>{/if}
-	<span class="hint">{t("끈 도구는 이 서버의 모든 대화에서 쓰지 않습니다")}{#if shown?.tools?.locked.length} · {t("흐린 도구는 끌 수 없습니다")}{/if}</span>
+	{#if error}<span class="hint danger" role="alert">{error}</span>{/if}
 </section>
 
 {#if shown?.tools?.delegate && shown.tools.toggleable.includes("delegate")}
 	{@const d = shown.tools.delegate}
 	<section class="set-group" data-focus="delegate">
-		<div class="section-label">{t("서브에이전트 위임 (delegate)")}</div>
+		<div class="section-label">{t("서브에이전트 위임 설정")}</div>
 		<SettingRow label={t("서브에이전트 역할")} hint={roleHint[d.roles]}>
 			<Segmented size="sm" full={false} label={t("서브에이전트 역할 선택")} value={d.roles} options={roleModes} onchange={(id) => saveDelegate({ roles: id })} />
 		</SettingRow>
@@ -283,6 +295,44 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+	}
+	.locked-tools,
+	.tool-group {
+		border-top: 1px solid var(--border);
+		padding-top: 8px;
+		min-width: 0;
+	}
+	.locked-names {
+		margin-top: 4px;
+		line-height: 16px;
+		overflow-wrap: anywhere;
+	}
+	.tool-group-title {
+		color: var(--text-dim);
+		font-size: var(--fs-sm);
+		font-weight: 600;
+		line-height: 20px;
+	}
+	.tool-row {
+		padding-block: 4px;
+		overflow-wrap: anywhere;
+	}
+	.tool-note {
+		margin: 0;
+		line-height: 16px;
+	}
+	@media (pointer: coarse) {
+		.tool-row {
+			display: grid;
+			align-items: center;
+			min-height: 44px; /* match Switch's 44px touch target without overlapping its neighbours */
+		}
+		.tool-row :global(.sw.tap::after) {
+			/* Grow to the left, not past the shared right edge. */
+			inset-inline-start: auto;
+			inset-inline-end: 0;
+			transform: translateY(-50%);
+		}
 	}
 	.roles-card {
 		display: flex;

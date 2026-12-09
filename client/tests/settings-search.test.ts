@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { SETTINGS_TABS, isModelsSub, matches, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, toolLabel, type ShortcutEntry } from "../src/lib/settings-search";
+import { SETTINGS_TABS, isModelsSub, matches, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type ShortcutEntry } from "../src/lib/settings-search";
+import { toolLabel, toolTooltip } from "../src/lib/tool-settings";
+import { focusTargets } from "../src/lib/settings-focus";
 import { keyAccounts, oauthAccounts } from "../src/lib/pi-sdk";
 import type { ProviderInfo } from "../src/lib/types";
 
@@ -84,6 +86,26 @@ describe("settings search", () => {
 	test("subagent delegation is found by its name, in English, and by its old name", () => {
 		for (const q of ["서브에이전트", "subagent", "delegate", "도우미"]) expect(find(q).some((h) => h.target.tab === "tools"), q).toBe(true);
 	});
+	test("a tool is found by Korean name, id or legacy wording and jumps to its row", () => {
+		for (const q of ["다른 세션 관리", "PEER", "메시지·읽기", "manage other sessions"]) {
+			expect(find(q).find((h) => h.key === "tool:peer")).toMatchObject({ title: "다른 세션 관리", target: { tab: "tools", tool: "peer" } });
+		}
+		expect(find("bash")[0]?.key).toBe("tool:bash");
+		expect(find("셸 명령 실행").find((h) => h.key === "tool:bash")?.target.tool).toBe("bash");
+		expect(focusTargets({ kind: "tool", name: "bash" })).toEqual({ want: ['[data-tool="bash"]'], fallback: '[data-focus="tools"]' });
+		setLang("en");
+		expect(find("manage other sessions").some((h) => h.key === "tool:peer")).toBe(true);
+		expect(find("다른 세션 관리").some((h) => h.key === "tool:peer")).toBe(true);
+	});
+	test("the selected server's catalog includes extensions and excludes unavailable tools", () => {
+		const tools = { locked: ["read"], toggleable: ["peer", "ext:lookup", "read"] };
+		const toolHits = (q: string, serverOnline = true) => searchSettings(queryWords(q), { hasServer: true, serverOnline, shortcuts: [], tools }).filter((h) => h.key.startsWith("tool:"));
+		expect(toolHits("ext:lookup")).toMatchObject([{ title: "ext:lookup", target: { tab: "tools", tool: "ext:lookup" } }]);
+		expect(toolHits("read").filter((h) => h.key === "tool:read")).toHaveLength(1);
+		expect(toolHits("schedule")).toEqual([]);
+		expect(toolHits("peer", false)).toEqual([]);
+		expect(find("peer", false).some((h) => h.key === "tool:peer")).toBe(false);
+	});
 	test("guard, devices, and prompt templates are searchable and route to their sub-tabs", () => {
 		for (const q of ["명령 보호", "guard", "rm", "wipefs", "force push", "재부팅", "원격 스크립트", "차단"])
 			expect(find(q).some((h) => h.target.tab === "tools" && h.target.sub === "guard"), q).toBe(true);
@@ -119,12 +141,14 @@ describe("tabs and tool labels", () => {
 		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정");
 		expect(find("ctrl+n", false).find((h) => h.key === "key:newChat")?.target.tab).toBe("keys");
 	});
-	test("known tools are described; others show their name", () => {
-		expect(toolLabel("bash")).toBe("셸 명령 실행 (bash)");
-		expect(toolLabel("bash_job")).toBe("백그라운드 셸 작업 관리 (bash_job)");
-		expect(toolLabel("glob")).toBe("파일 경로 검색 (glob)");
-		expect(toolLabel("mcp")).toBe("MCP 서버 조회·추가·변경·삭제 (mcp)");
+	test("tool names are short and full descriptions remain in tooltips", () => {
+		expect(toolLabel("bash")).toBe("셸 명령 실행");
+		expect(toolLabel("bash_job")).toBe("백그라운드 작업");
+		expect(toolLabel("glob")).toBe("파일 경로 검색");
+		expect(toolLabel("mcp")).toBe("MCP 서버 관리");
+		expect(toolTooltip("mcp")).toBe("MCP 서버 조회·추가·변경·삭제 (mcp)");
 		expect(toolLabel("my-ext-tool")).toBe("my-ext-tool");
+		expect(toolTooltip("my-ext-tool")).toBe("my-ext-tool");
 	});
 	test("the sections stay compact (3 common + 7 server) in grouped mental-model order", () => {
 		const ids = SETTINGS_TABS.map((x) => x.id);

@@ -192,6 +192,7 @@
 		searchSettings(words, {
 			hasServer: !!server,
 			serverOnline,
+			tools: server ? app.links[server.id]?.toolsInfo : null,
 			shortcuts: ACTIONS.map((a) => {
 				const combo = app.prefs.bindings[a.id];
 				return { id: a.id, label: a.label, hint: a.hint, combo, shown: formatCombo(combo) };
@@ -212,7 +213,32 @@
 		go(h.target.tab);
 		step = "detail";
 		query = "";
+		toolJump = h.target.tool && server ? { name: h.target.tool, serverId: server.id } : null;
 	}
+
+	let toolJump = $state<{ name: string; serverId: string } | null>(null);
+	$effect(() => {
+		const jump = toolJump;
+		if (!jump) return;
+		const root = layout;
+		if (!root || tab !== "tools" || toolsSub !== "tools" || listing || server?.id !== jump.serverId || words.length) {
+			toolJump = null;
+			return;
+		}
+		let canceled = false;
+		const stop = watchTarget(root, { kind: "tool", name: jump.name }, (el) => {
+			void afterMotion(root).then(() => {
+				if (canceled || toolJump !== jump) return;
+				if (el?.isConnected) {
+					const focus = el.querySelector<HTMLElement>('[role="switch"]') ?? (el.hasAttribute("tabindex") ? el : null);
+					focus?.focus({ preventScroll: true });
+					flash(el);
+				}
+				toolJump = null;
+			});
+		});
+		return () => { canceled = true; stop(); };
+	});
 
 	/** Tablet-narrow: an open extension page is one step inside the window, so back returns to the list before it closes the window. */
 	$effect(() => {
