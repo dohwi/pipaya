@@ -1,9 +1,10 @@
 import { LocalizedError, t } from "../i18n";
+import { RELEASE_TAG } from "../release-channel";
 import { sha256Bytes } from "./fingerprint";
 import { MAX_PACKAGE_BYTES, parsePackage, type ExtensionPackage } from "./schema";
 
-/** The public catalog the app reads (browse, updates, companion installs). */
-export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/index.json";
+/** Canary can offer packages that need an unreleased SDK. Browse, updates and companion installs share this URL. */
+export const DEFAULT_MARKETPLACE_URL = `https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${RELEASE_TAG === "canary" ? "canary-index.json" : "index.json"}`;
 export const MAX_CATALOG_BYTES = 512 * 1024;
 
 export type MarketSource =
@@ -24,6 +25,10 @@ export type MarketEntry = {
   homepage?: string;
   /** Server entries only: id of the client entry (same catalog) that must be installed on the device for this to work. */
   companion?: string;
+  /** Retired by the catalog: why, in a line. Still installable; listed after the live ones. */
+  deprecated?: string;
+  /** Id of the entry (same catalog) that takes a retired one's place. */
+  replacedBy?: string;
   source: MarketSource;
 };
 export type MarketCatalog = { name: string; description?: string; extensions: MarketEntry[] };
@@ -77,9 +82,15 @@ export function parseCatalog(input: unknown): MarketCatalog {
       ...(str(e.license, 40) ? { license: str(e.license, 40) } : {}),
       ...(typeof e.homepage === "string" && safeUrl(e.homepage) ? { homepage: e.homepage } : {}),
       ...(e.kind === "server" && typeof e.companion === "string" && e.companion.length <= 80 && ID.test(e.companion) ? { companion: e.companion } : {}),
+      ...(typeof e.deprecated === "string" && e.deprecated.trim() ? { deprecated: e.deprecated.trim().slice(0, 300) } : {}),
+      ...(typeof e.deprecated === "string" && e.deprecated.trim() && typeof e.replacedBy === "string" && e.replacedBy !== id && e.replacedBy.length <= 80 && ID.test(e.replacedBy) ? { replacedBy: e.replacedBy } : {}),
     });
   }
-  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions };
+  // a replacement must be in this catalog; the live entries come first, each group in catalog order
+  const ids = new Set(extensions.map(x => x.id));
+  for (const x of extensions) if (x.replacedBy && !ids.has(x.replacedBy)) delete x.replacedBy;
+  const ordered = [...extensions.filter(x => !x.deprecated), ...extensions.filter(x => x.deprecated)];
+  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions: ordered };
 }
 
 export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
@@ -154,6 +165,15 @@ export function repoLoc(entry: MarketEntry): RepoLoc | undefined {
   const m = entry.homepage?.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)(?:\/tree\/([^/]+)(?:\/(.+?))?)?\/?$/);
   if (!m) return undefined;
   return { repo: m[1]!, ref: m[2] ?? "HEAD", ...(m[3] ? { dir: m[3] } : {}) };
+}
+
+/** The page to open for an entry's code: its GitHub folder at the catalog's tag, else its own https homepage. */
+export function entryPageUrl(entry: MarketEntry): string | undefined {
+  if (entry.source.type === "git") {
+    const { repo, ref, dir } = entry.source;
+    return `https://github.com/${repo}/tree/${encodeURIComponent(ref).replace(/%2F/g, "/")}${dir ? `/${dir}` : ""}`;
+  }
+  return entry.homepage && safeUrl(entry.homepage)?.protocol === "https:" ? entry.homepage : undefined;
 }
 
 /** The description in the user's language: exact tag, then base language, then the default `description`. */

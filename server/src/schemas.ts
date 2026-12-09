@@ -1,4 +1,5 @@
 import Type, { type TSchema } from "typebox";
+import { AcpState } from "./acp/live-state.ts";
 import { PEER_EVENT_KINDS, type EventType } from "./shared/events.ts";
 import { THINKING_LEVELS } from "./shared/thinking.ts";
 
@@ -47,6 +48,7 @@ const sessionFields = {
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
 	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another git worktree of the cwd's repository the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
 	provider: Type.String(),
+	runtime: Type.Optional(Type.Literal("acp", { description: "Set on agent CLI sessions; they always run as chats" })),
 	model: Type.String(),
 	thinkingLevel: Thinking,
 	serviceTier: OptionalTier,
@@ -71,6 +73,7 @@ export const Usage = Type.Object({
 });
 
 export const SessionStatus = Type.Object({
+	acp: Type.Optional(AcpState),
 	running: Type.Boolean(),
 	pendingToolCalls: Type.Array(Type.String()),
 	pendingQuestions: Type.Integer(),
@@ -274,6 +277,15 @@ export const ForkBody = Type.Object({
 	title: Type.Optional(Type.String({ maxLength: 200 })),
 });
 
+export const HandoffBody = Type.Object({
+	snapshot: Type.Optional(Type.Boolean({ description: "Use already recorded context immediately, including while the source is working" })),
+	serviceTier: OptionalTier,
+	provider: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+	model: Type.String({ minLength: 1, maxLength: 400, description: "Model of another agent family (an API model, or an agent CLI profile)" }),
+	thinkingLevel: Type.Optional(Thinking),
+	requestId: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Client-made id: the same id again returns the session the first request made instead of a second one" })),
+}, { additionalProperties: false });
+
 export const RewindMode = Type.Union([Type.Literal("files_only"), Type.Literal("files_and_chat")]);
 
 export const CheckpointTurnFile = Type.Object({
@@ -427,6 +439,8 @@ export const ModelInfo = Type.Object({
 	contextWindow: Type.Number(),
 	maxTokens: Type.Number(),
 	vision: Type.Boolean(),
+	cliDelegate: Type.Optional(Type.Boolean({ description: "This CLI supports restricted headless delegation" })),
+	agentFamily: Type.Optional(Type.String({ description: "Which agent keeps a chat's memory with this model: \"pi\" for every API model, \"acp:<provider>:<profile>\" per agent CLI profile. A session with messages switches only within its family (else 400 agent_locked; continue with POST /sessions/:id/handoff)" })),
 	imageGeneration: Type.Boolean({ description: "Makes pictures instead of text. It cannot run a chat (409 image_model_not_chat); set it as the image model (GET/PUT /image-model) and agents draw with the generate_image tool" }),
 	icon: Type.Optional(Type.String({ description: "Brand mark chosen for this model in its connection settings" })),
 	defaultThinkingLevel: Type.Optional(Thinking),
@@ -445,16 +459,19 @@ export const ProviderInfo = Type.Object({
 	name: Type.String(),
 	configured: Type.Boolean(),
 	storedCredential: Nullable(Type.String({ description: "Credential type kept in SQLite, if any" })),
-	loginMethods: Type.Array(Type.Literal("api_key"), { description: "\"api_key\" = the provider has an interactive key setup (POST /providers/:id/login); otherwise paste a key (PUT credential). Subscription/OAuth logins are not supported." }),
+	accountEmail: Type.Optional(Type.String({ description: "Email of the signed-in (OAuth) account, when the provider reveals one" })),
+	loginMethods: Type.Array(Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]), { description: "How a client can sign in: \"api_key\" = paste a key (PUT credential), \"oauth\" = browser/device login (POST /providers/:id/login)" }),
+	oauthLabel: Type.Optional(Type.String({ description: "Label of the OAuth option, e.g. \"Sign in with ChatGPT\"" })),
+	apiKey: Type.Optional(Type.Boolean({ description: "Takes an API key (false: a subscription sign-in only, e.g. openai-codex)" })),
 	builtin: Type.Boolean({ description: "Ships with the SDK (false = user-defined endpoint or extension)" }),
 });
 export const ProviderList = Type.Object({ providers: Type.Array(ProviderInfo) });
-export const LoginStartBody = Type.Object({ type: Type.Literal("api_key", { description: "Only the interactive API-key setup; subscription/OAuth logins are not supported" }) }, { additionalProperties: false });
+export const LoginStartBody = Type.Object({ type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]) }, { additionalProperties: false });
 export const LoginAnswerBody = Type.Object({ promptId: Type.Integer(), value: Type.String({ maxLength: 10_000 }) }, { additionalProperties: false });
 export const LoginState = Type.Object({
 	id: Type.String(),
 	providerId: Type.String(),
-	type: Type.Literal("api_key"),
+	type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]),
 	status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("cancelled")]),
 	events: Type.Array(Type.Unknown(), { description: "Announcements so far: {type:\"auth_url\",url} to open, {type:\"device_code\",userCode,verificationUri}, {type:\"info\"|\"progress\",message}" }),
 	prompt: Nullable(Type.Unknown({ description: "Open question: {id,type:\"text\"|\"secret\"|\"manual_code\"|\"select\",message,options?}; answer it via POST /logins/:id/answer" })),
@@ -557,8 +574,9 @@ export const EVENTS: EventDef[] = [
 	{
 		type: "configuration_updated", persisted: true,
 		description: "Custom provider or default model settings changed (no secrets; refetch GET /configuration)",
-		data: Type.Object({ scope: Type.Union([Type.Literal("provider"), Type.Literal("defaults"), Type.Literal("workdir"), Type.Literal("system-prompt"), Type.Literal("model-roles"), Type.Literal("compaction"), Type.Literal("system-model"), Type.Literal("fallback-model"), Type.Literal("retention"), Type.Literal("image-model")]), roles: Type.Optional(Type.Unknown()), id: Type.Optional(Type.String()), action: Type.Optional(Type.String()), defaults: Type.Optional(Type.Unknown()), effectiveDefaults: Type.Optional(Type.Unknown()), saved: Type.Optional(Type.Unknown()), effective: Type.Optional(Type.Unknown()), fallback: Type.Optional(Type.Unknown()) }),
+		data: Type.Object({ scope: Type.Union([Type.Literal("provider"), Type.Literal("defaults"), Type.Literal("endpoint-default"), Type.Literal("workdir"), Type.Literal("system-prompt"), Type.Literal("model-roles"), Type.Literal("compaction"), Type.Literal("system-model"), Type.Literal("fallback-model"), Type.Literal("retention"), Type.Literal("image-model")]), roles: Type.Optional(Type.Unknown()), id: Type.Optional(Type.String()), action: Type.Optional(Type.String()), defaults: Type.Optional(Type.Unknown()), effectiveDefaults: Type.Optional(Type.Unknown()), saved: Type.Optional(Type.Unknown()), effective: Type.Optional(Type.Unknown()), fallback: Type.Optional(Type.Unknown()) }),
 	},
+	{ type: "acp_usage_updated", persisted: false, description: "An agent-CLI account's plan limits were read again and changed (sessionId is null; refetch GET /acp/usage). Live only", data: Type.Object({ profileId: Type.String() }) },
 	{
 		type: "schedules_updated", persisted: false,
 		description: "A scheduled task was created, changed, deleted or ran (sessionId is null; refetch GET /schedules). Live only: a client that reconnects refetches anyway",
@@ -614,6 +632,7 @@ export const EVENTS: EventDef[] = [
 	{ type: "group_created", persisted: true, description: "A session group was created (sessionId is null)", data: Type.Object({ id: Type.String(), name: Type.String(), layout: Type.Unknown(), createdAt: Type.Integer(), updatedAt: Type.Integer() }) },
 	{ type: "group_updated", persisted: true, description: "A group was renamed, re-laid-out, or lost a session (sessionId is null)", data: Type.Object({ id: Type.String(), name: Type.String(), layout: Type.Unknown(), createdAt: Type.Integer(), updatedAt: Type.Integer() }) },
 	{ type: "group_deleted", persisted: true, description: "A group was deleted, or emptied (sessionId is null)", data: Type.Object({ id: Type.String() }) },
+	{ type: "acp_state", persisted: false, description: "Live agent CLI modes, commands, plan or context changed", data: Type.Object({ acp: AcpState }) },
 	{ type: "terminal_created", persisted: false, description: "A terminal was opened on the server (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
 	{ type: "terminal_updated", persisted: false, description: "A terminal was renamed (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
 	{ type: "terminal_closed", persisted: false, description: "A terminal's shell exited or was closed (sessionId is null)", data: Type.Object({ id: Type.String(), exitCode: Type.Union([Type.Integer(), Type.Null()]) }) },
@@ -697,7 +716,7 @@ export const EVENTS: EventDef[] = [
 		type: "tool_execution_update",
 		persisted: false,
 		description: "Partial tool output, e.g. streaming bash output",
-		data: Type.Object({ ...ToolRef, partialResult: Type.Unknown() }),
+		data: Type.Object({ ...ToolRef, args: Type.Optional(Type.Unknown()), partialResult: Type.Unknown() }),
 	},
 	{
 		type: "tool_execution_end",

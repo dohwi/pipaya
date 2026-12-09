@@ -2,7 +2,7 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { modelSetting } from "../../lib/model-setting.svelte";
-	import ModelField from "./ModelField.svelte";
+	import ServerModelField from "./ServerModelField.svelte";
 	import type { ImageModelSettings, ModelInfo, ProviderInfo } from "../../lib/types";
 
 	/**
@@ -19,21 +19,17 @@
 	);
 	const settings = $derived(setting.settings);
 	const info = $derived(settings?.model ? models.find((m) => m.provider === settings!.model!.provider && m.id === settings!.model!.model) : undefined);
-	const own = $derived(serverId === app.serverId);
 </script>
 
 {#if settings && (imageModels.length || settings.model)}
 	{@const s = settings}
 	<section class="set-group">
 		<div class="section-label">{t("이미지 모델")}</div>
-		<ModelField
-			conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
+		<ServerModelField
+			{serverId}
 			models={imageModels}
 			{providers}
 			value={s.model}
-			favs={own ? app.favModels : []}
-			onfav={own ? (p, id) => app.toggleFavModel(p, id) : undefined}
-			onmove={own ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
 			allowUnset
 			unsetLabel={t("사용 안 함")}
 			placeholder={t("사용 안 함")}

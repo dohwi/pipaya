@@ -10,6 +10,7 @@
 import { Api, ApiError, type VoiceSettings, type VoiceView } from "./api";
 import { app } from "./store.svelte";
 import { t } from "./i18n";
+import { isVoiceKeyEvent } from "./keys";
 import { swallowClick } from "./press-menu";
 import { REC_START_MS } from "./sound";
 import { capturePcm, PhraseList, realtimeSocketUrl, type RealtimeMessage } from "./voice-realtime";
@@ -213,6 +214,14 @@ class VoiceStore extends VoiceRemote {
 	/** The button records right now (on, configured and this browser can open a microphone). */
 	get ready() {
 		return this.state === "ready";
+	}
+
+	/**
+	 * Whether the voice shortcut takes its key from a focused text field or terminal ("voice shortcut in inputs"). Only
+	 * while a press can actually record or stop one, so with voice input off or unusable the key still types.
+	 */
+	takesKeyInInputs(e: { code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }) {
+		return app.prefs.voiceKeyInInputs && (this.ready || this.busy) && isVoiceKeyEvent(e, app.prefs.bindings);
 	}
 
 	/** Starts recording into `paneId`. Returns a failure kind when the microphone could not be opened. */

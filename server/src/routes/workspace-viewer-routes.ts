@@ -173,6 +173,7 @@ async function runGit(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): P
 	let proc: ReturnType<typeof Bun.spawn>;
 	try {
 		proc = Bun.spawn(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", ...args], {
+			windowsHide: true,
 			cwd,
 			env: { ...buildChildEnv(), GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
 			stdout: "pipe",

@@ -1,4 +1,5 @@
 import { nameSegs, tilde } from "./format";
+import { launchKey, type LaunchChoice, type LaunchRef } from "./session-launch";
 import { projectKey, type SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
@@ -79,7 +80,7 @@ export const newKey = (key: string) => `new${SEP}${key}`;
 import { t } from "./i18n";
 
 /** The icons a row's menu uses (a subset of the app's icon names, so no component import is needed here). */
-export type MenuIcon = "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork";
+export type MenuIcon = "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork" | "bot";
 
 /** One entry of a row's "more" menu. */
 export interface MenuEntry {
@@ -89,6 +90,8 @@ export interface MenuEntry {
 	title: string;
 	/** Degrees to turn the icon (see RowMenuItem) */
 	tilt?: number;
+	key?: string;
+	group?: { id: string; label: string };
 	run: () => void;
 }
 
@@ -122,6 +125,8 @@ export interface RowActions {
 	toggleScheduled?(id: string, scheduled: boolean): void;
 	/** Pick another working tree of the conversation's repository to move it to (conversations only) */
 	moveWorkdir?(x: { id: string; title: string }): void;
+	/** Continue the conversation in another agent (a new session seeded with a summary; conversations only) */
+	handoff?(x: { id: string; title: string }): void;
 }
 
 /** The pin entry of a tab's menu: a pinned tab stands upright, pinning drives the pin in at the slant a pinned folder's icon has. */
@@ -179,6 +184,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
 		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.handoff ? [{ icon: "bot", label: t("다른 에이전트로 이어가기…"), title: t("이 대화를 요약해서 다른 에이전트의 새 세션으로 이어갑니다"), run: () => act.handoff!(x) } satisfies MenuEntry] : []),
 		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
@@ -189,10 +195,12 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 export interface NewActions {
 	chat(): void;
 	terminal(): void;
+	launch?: { choices: readonly LaunchChoice[]; pick(ref: LaunchRef): void };
 }
 
 /** The "+" menu: a new conversation, and a new terminal named for the server's OS when it says what it runs. */
 export function newMenuEntries(os: string | undefined, act: NewActions): MenuEntry[] {
+	const launch = act.launch;
 	return [
 		{ icon: "chat", label: t("새 대화"), title: "", run: act.chat },
 		{
@@ -201,6 +209,12 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			title: t("서버의 셸을 이 폴더에서 엽니다 (Windows는 PowerShell)"),
 			run: act.terminal,
 		},
+		...(launch?.choices.map((c): MenuEntry => ({
+			key: launchKey(c.ref), group: c.cli ? c.group : { id: "api-connections", label: "API" },
+			icon: "chat", label: c.label,
+			title: c.cli ? `${c.group.label} · ${c.label}` : c.label,
+			run: () => launch.pick(c.ref),
+		})) ?? []),
 	];
 }
 

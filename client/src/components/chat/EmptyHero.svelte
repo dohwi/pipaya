@@ -1,68 +1,46 @@
 <script lang="ts">
-	import HeroMark from "../ui/HeroMark.svelte";
-	import StartActions from "./StartActions.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import { t } from "../../lib/i18n";
+	import StartActions from "./StartActions.svelte";
 
-	let { paneId }: { paneId: string } = $props();
+	let { paneId }: { paneId: string | null } = $props();
 </script>
 
-<div class="hello">
-	<div class="face" data-logo-frame aria-hidden="true"><HeroMark size={56} /></div>
-	<!-- an extension may replace what is under the mark (`pane.empty`), never the mark itself (lib/pipaya-logo.ts) -->
-	<div class="under">
-		<ExtensionPart part="pane.empty" props={{ paneId }}>
-			<h1 class="greet">{t("무엇을 해볼까요?")}</h1>
-			<StartActions />
-		</ExtensionPart>
-	</div>
-</div>
+<!-- Keep both extension entry points; neither wraps the editor itself. -->
+{#snippet fallback()}
+	<h1>{t("무엇을 해볼까요?")}</h1>
+	<StartActions />
+{/snippet}
+{#if paneId}
+	<div class="intro"><ExtensionPart part="pane.empty" props={{ paneId }} children={fallback} /></div>
+{:else}
+	<div class="intro" data-part="welcome"><ExtensionPart part="pane.welcome" children={fallback} /></div>
+{/if}
 
 <style>
-	.hello {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		padding: 16px;
-		pointer-events: none;
-		user-select: none;
+	.intro {
+		min-height: 0;
+		width: 100%;
+		max-width: 672px; /* 640px writing surface plus the pane's two 16px gutters */
+		margin-inline: auto;
+		padding: 0 16px 24px;
+		overflow: auto;
 		text-align: center;
 	}
-	.face {
-		display: grid;
-	}
-	/* what an extension draws under the mark (pane.empty) can be clicked; the empty area around it lets clicks through */
-	.under {
-		display: contents;
-		pointer-events: auto;
-	}
-	.greet {
-		margin: 16px 0 0;
-		font-size: var(--fs-2xl);
+	h1 {
+		margin: 0;
+		font-size: 32px;
+		line-height: 44px;
 		font-weight: 600;
-		line-height: 28px;
-		letter-spacing: -0.01em;
-		color: var(--text);
-		text-wrap: balance;
+		letter-spacing: -0.045em;
 		word-break: keep-all;
-		animation: rise var(--motion-slow) var(--ease) 60ms both;
+		text-wrap: balance;
 	}
-	@keyframes rise {
-		from {
-			opacity: 0;
-			transform: translateY(8px);
-		}
+	@container (max-width: 560px) {
+		h1 { font-size: 26px; line-height: 36px; }
 	}
-	/* a phone on its side: the mark would push the start actions out of the short area above the composer (Welcome.svelte) */
 	@media (max-height: 480px) {
-		.face {
-			display: none;
-		}
-		.greet {
-			margin-top: 0;
-		}
+		.intro { padding-bottom: 8px; }
+		h1 { font-size: var(--fs-xl); line-height: 28px; }
 	}
 </style>

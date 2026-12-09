@@ -54,6 +54,9 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 
 - **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` lead or a switch row). Never a chip or pill that stays pressed.
 - **One of a few is `Segmented`** (`fill` for a mode, `cards` for a setting). A list of many is a picker (`PickerOption`).
+- **An ordered strength or speed is a `Ladder`** (steps on a rail). Several ladders that belong to one choice (the model picker's
+  strength and speed) share one bordered panel: one row each, the name in a shared `max-content` column beside the steps
+  (subgrid), a hairline between rows, the ladders `bare` (no own box, steps at most 80px apart). On a phone the name goes above.
 - **A state or category you only read is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made
   `.chip` / `.pill` / `.tag` spans with their own colours, no leading dot inside the badge (the tone already says it). Pass `title` directly on `<Badge>` instead of wrapping it in a bare `<span>`, which breaks flex centring.
 - Chips that stay pressed are only for filters and multi-pick from a long list (`FilterChip`: quick folders, a role's tools).
@@ -266,6 +269,8 @@ and takes it back with `margin: 0 -4px` still has its content on the gutter. Ell
 Checked at 1440 / 820 / 390, light and dark: 223 bands over 29 screens, 0 off-rule sides (extension dialogs and panels included, all routed through the shared `<Modal>`).
 
 ### The conversation column (main screen)
+
+Before the first message, center the greeting and the single real composer together (640px box maximum, 16px side gutters; no hero logo). Once a transcript is present, the same composer docks below it on the usual conversation column.
 
 Header title, the first tab's label, the conversation text, the composer box and the status line share **one left and one right line**: 16px from the pane
 (on a wide pane the column is 760px, centred, so the line is wherever the column starts). Do not give the composer or the status line its own narrower side

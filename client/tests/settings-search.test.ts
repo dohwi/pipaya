@@ -1,6 +1,10 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { SETTINGS_TABS, matches, queryWords, searchSettings, toolLabel, type ShortcutEntry } from "../src/lib/settings-search";
+import { SETTINGS_TABS, isModelsSub, matches, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type ShortcutEntry } from "../src/lib/settings-search";
+import { toolLabel, toolTooltip } from "../src/lib/tool-settings";
+import { focusTargets } from "../src/lib/settings-focus";
+import { keyAccounts, oauthAccounts } from "../src/lib/pi-sdk";
+import type { ProviderInfo } from "../src/lib/types";
 
 beforeEach(() => setLang("ko"));
 afterAll(() => setLang("en"));
@@ -26,6 +30,9 @@ describe("settings search", () => {
 	test("a server section is found by its name and opens that tab", () => {
 		const hit = find("백업").find((h) => h.key === "tab:backup");
 		expect(hit?.target).toEqual({ tab: "backup" });
+	});
+	test("the CLI mode picker is discoverable under chat settings", () => {
+		for (const q of ["수정 자동 승인", "accept edits"]) expect(find(q).find(h => h.title === "CLI 권한 모드")?.target.tab).toBe("sessions");
 	});
 	test("the voice fields are found by their own words", () => {
 		expect(find("whisper").some((h) => h.target.tab === "sessions" && h.target.sub === "voice")).toBe(true);
@@ -79,6 +86,26 @@ describe("settings search", () => {
 	test("subagent delegation is found by its name, in English, and by its old name", () => {
 		for (const q of ["서브에이전트", "subagent", "delegate", "도우미"]) expect(find(q).some((h) => h.target.tab === "tools"), q).toBe(true);
 	});
+	test("a tool is found by Korean name, id or legacy wording and jumps to its row", () => {
+		for (const q of ["다른 세션 관리", "PEER", "메시지·읽기", "manage other sessions"]) {
+			expect(find(q).find((h) => h.key === "tool:peer")).toMatchObject({ title: "다른 세션 관리", target: { tab: "tools", tool: "peer" } });
+		}
+		expect(find("bash")[0]?.key).toBe("tool:bash");
+		expect(find("셸 명령 실행").find((h) => h.key === "tool:bash")?.target.tool).toBe("bash");
+		expect(focusTargets({ kind: "tool", name: "bash" })).toEqual({ want: ['[data-tool="bash"]'], fallback: '[data-focus="tools"]' });
+		setLang("en");
+		expect(find("manage other sessions").some((h) => h.key === "tool:peer")).toBe(true);
+		expect(find("다른 세션 관리").some((h) => h.key === "tool:peer")).toBe(true);
+	});
+	test("the selected server's catalog includes extensions and excludes unavailable tools", () => {
+		const tools = { locked: ["read"], toggleable: ["peer", "ext:lookup", "read"] };
+		const toolHits = (q: string, serverOnline = true) => searchSettings(queryWords(q), { hasServer: true, serverOnline, shortcuts: [], tools }).filter((h) => h.key.startsWith("tool:"));
+		expect(toolHits("ext:lookup")).toMatchObject([{ title: "ext:lookup", target: { tab: "tools", tool: "ext:lookup" } }]);
+		expect(toolHits("read").filter((h) => h.key === "tool:read")).toHaveLength(1);
+		expect(toolHits("schedule")).toEqual([]);
+		expect(toolHits("peer", false)).toEqual([]);
+		expect(find("peer", false).some((h) => h.key === "tool:peer")).toBe(false);
+	});
 	test("guard, devices, and prompt templates are searchable and route to their sub-tabs", () => {
 		for (const q of ["명령 보호", "guard", "rm", "wipefs", "force push", "재부팅", "원격 스크립트", "차단"])
 			expect(find(q).some((h) => h.target.tab === "tools" && h.target.sub === "guard"), q).toBe(true);
@@ -114,12 +141,14 @@ describe("tabs and tool labels", () => {
 		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정");
 		expect(find("ctrl+n", false).find((h) => h.key === "key:newChat")?.target.tab).toBe("keys");
 	});
-	test("known tools are described; others show their name", () => {
-		expect(toolLabel("bash")).toBe("셸 명령 실행 (bash)");
-		expect(toolLabel("bash_job")).toBe("백그라운드 셸 작업 관리 (bash_job)");
-		expect(toolLabel("glob")).toBe("파일 경로 검색 (glob)");
-		expect(toolLabel("mcp")).toBe("MCP 서버 조회·추가·변경·삭제 (mcp)");
+	test("tool names are short and full descriptions remain in tooltips", () => {
+		expect(toolLabel("bash")).toBe("셸 명령 실행");
+		expect(toolLabel("bash_job")).toBe("백그라운드 작업");
+		expect(toolLabel("glob")).toBe("파일 경로 검색");
+		expect(toolLabel("mcp")).toBe("MCP 서버 관리");
+		expect(toolTooltip("mcp")).toBe("MCP 서버 조회·추가·변경·삭제 (mcp)");
 		expect(toolLabel("my-ext-tool")).toBe("my-ext-tool");
+		expect(toolTooltip("my-ext-tool")).toBe("my-ext-tool");
 	});
 	test("the sections stay compact (3 common + 7 server) in grouped mental-model order", () => {
 		const ids = SETTINGS_TABS.map((x) => x.id);
@@ -136,5 +165,62 @@ describe("offline server", () => {
 		expect(hits("자동 삭제").map((h) => h.target.tab)).not.toContain("sessions");
 		expect(hits("quiet peers").map((h) => h.target.tab)).not.toContain("sessions");
 		expect(hits("안전 모드").map((h) => h.target.tab)).toContain("general");
+	});
+});
+
+describe("모델 sub-tabs", () => {
+	test("deep links land on the default models, PI SDK, API or one CLI's accounts", () => {
+		expect(resolveSettingsTab("defaults")).toEqual({ tab: "models", sub: "defaults" });
+		expect(resolveSettingsTab("pisdk")).toEqual({ tab: "models", sub: "pisdk" });
+		expect(resolveSettingsTab("api")).toEqual({ tab: "models", sub: "api" });
+		expect(resolveSettingsTab("acp")).toEqual({ tab: "models", sub: "acp" });
+		expect(resolveSettingsTab("acp:codex")).toEqual({ tab: "models", sub: "acp:codex" });
+		expect(resolveSettingsTab("agent")).toEqual({ tab: "models" });
+		expect(resolveSettingsTab("acp:Bad Id")).toEqual({ tab: "general" });
+		expect(isModelsSub("acp:agy")).toBe(true);
+		expect(isModelsSub("acp:")).toBe(false);
+		expect(isModelsSub(undefined)).toBe(false);
+	});
+	test("a CLI tab waits for the server's list, then falls back to API when the CLI is unknown", () => {
+		expect(shownModelsSub("acp:codex", null)).toBe("acp:codex");
+		expect(shownModelsSub("acp:codex", ["claude", "codex", "agy"])).toBe("acp:codex");
+		expect(shownModelsSub("acp:gone", ["claude"])).toBe("api");
+		expect(shownModelsSub("acp", null)).toBe("acp");
+		expect(shownModelsSub("acp", ["claude", "codex"])).toBe("acp:claude");
+		expect(shownModelsSub("acp", [])).toBe("api");
+		expect(shownModelsSub("pisdk", [])).toBe("pisdk");
+	});
+	test("search finds the PI SDK sign-ins and the agent CLI accounts on their own tabs", () => {
+		for (const q of ["oauth", "pi sdk", "구독 로그인"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "pisdk"), q).toBe(true);
+		for (const q of ["agy", "codex", "모델 숨기기"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "acp"), q).toBe(true);
+		expect(find("fallback").find((h) => h.title === "폴백 모델")?.target).toEqual({ tab: "models", sub: "defaults" });
+		for (const q of ["시스템 모델", "이미지 모델", "컨텍스트 압축 모델", "새 대화 기본 모델"]) expect(find(q).find((h) => h.title === q)?.target, q).toEqual({ tab: "models", sub: "defaults" });
+		expect(find("모델 연결").find((h) => h.title === "모델 연결")?.target).toEqual({ tab: "models", sub: "api" });
+	});
+});
+
+describe("PI SDK and API lists", () => {
+	const p = (id: string, extra: Partial<ProviderInfo>): ProviderInfo => ({ id, name: id, configured: true, storedCredential: null, builtin: true, loginMethods: ["oauth"], ...extra });
+	test("subscription sign-ins on PI SDK, keys on API, endpoints on neither", () => {
+		const list = [p("b", { storedCredential: "oauth", accountEmail: "me@x.com" }), p("a", { storedCredential: "oauth" }), p("c", { storedCredential: "api_key" }), p("d", {}), p("e", { loginMethods: ["api_key"] }), p("own", { builtin: false, storedCredential: "api_key" })];
+		const { signedIn, available } = oauthAccounts(list);
+		expect(signedIn.map((x) => x.id)).toEqual(["a", "b"]);
+		expect(available.map((x) => x.id)).toEqual(["c", "d"]);
+		expect(keyAccounts(list).map((x) => x.id)).toEqual(["c"]);
+	});
+});
+
+describe("offlineTab", () => {
+	test("a server section gives way to info while offline and comes back once online", () => {
+		const off = offlineTab({ tab: "models", parked: null, online: false });
+		expect(off).toEqual({ tab: "info", parked: "models" });
+		expect(offlineTab({ ...off, online: false })).toEqual(off);
+		expect(offlineTab({ ...off, online: true })).toEqual({ tab: "models", parked: null });
+	});
+	test("a section picked meanwhile wins; common sections and info are left alone", () => {
+		expect(offlineTab({ tab: "general", parked: "models", online: true })).toEqual({ tab: "general", parked: null });
+		expect(offlineTab({ tab: "general", parked: null, online: false })).toEqual({ tab: "general", parked: null });
+		expect(offlineTab({ tab: "info", parked: null, online: false })).toEqual({ tab: "info", parked: null });
+		expect(offlineTab({ tab: "info", parked: null, online: true })).toEqual({ tab: "info", parked: null });
 	});
 });

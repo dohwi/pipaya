@@ -11,6 +11,7 @@
 	import { isTouch } from "../../lib/format";
 	import { shouldTakeFocus } from "../../lib/focus-guard";
 	import { navChain } from "../../lib/nav-focus";
+	import { voice } from "../../lib/voice.svelte";
 	import { applyMods, keySequence, touchLines, type Mods } from "../../lib/terminal-keys";
 	import { appTakesKey, clipboardKey, localEcho, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../../lib/terminal";
 	import { Api } from "../../lib/api";
@@ -21,6 +22,8 @@
 	 * what was on screen.
 	 */
 	let { terminal, focused }: { terminal: TerminalInfo; focused: boolean } = $props();
+	const targetId = $derived(terminal.id);
+	const pty = $derived(terminal.pty);
 
 	let host: HTMLDivElement | undefined = $state();
 	let status = $state<"connecting" | "open" | "offline" | "exited">("connecting");
@@ -95,7 +98,6 @@
 			lineHeight: app.prefs.terminal.lineHeight,
 			cursorBlink: app.prefs.terminal.cursorBlink,
 			scrollback: app.prefs.terminal.scrollback,
-			allowProposedApi: false,
 			convertEol: false,
 			theme: theme(),
 		});
@@ -104,10 +106,12 @@
 		xt.open(host);
 		// xterm cancels every key it handles; the app's own Mod+Shift/Alt shortcuts must pass through untouched.
 		xt.attachCustomKeyEventHandler((e) => {
+			// The voice shortcut, when the user lets it work in inputs, is the app's here too (its key reaches no shell).
+			if (voice.takesKeyInInputs(e)) return false;
 			if (appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return false;
 			const edit = terminalEditAction(e, {
 				nativeEdit: app.prefs.nativeInputKeys,
-				pty: terminal.pty,
+				pty,
 				alternate: xt.buffer.active.type === "alternate",
 				platform: (serverId ? app.links[serverId] : app.link)?.terminalSupport?.platform,
 			});
@@ -210,7 +214,7 @@
 					xt.write(new Uint8Array(m.data as ArrayBuffer));
 					return;
 				}
-				let msg: { type?: string; code?: number | null; missing?: boolean };
+				let msg: { type?: string; code?: number | null; missing?: boolean; error?: string };
 				try {
 					msg = JSON.parse(m.data);
 				} catch {
@@ -252,7 +256,7 @@
 
 		const input = (data: string) => {
 			if (status !== "open") return;
-			if (!terminal.pty) xt.write(localEcho(data));
+			if (!pty) xt.write(localEcho(data));
 			send({ type: "input", data });
 		};
 		sendInput = input;
@@ -393,7 +397,7 @@
 	});
 </script>
 
-<div class="term" data-terminal={terminal.id}>
+<div class="term" data-terminal={targetId}>
 	<div class="screen" bind:this={host}></div>
 	{#if showBar && status !== "exited"}
 		<TerminalKeybar

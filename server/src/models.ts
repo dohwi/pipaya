@@ -1,8 +1,10 @@
-import { createModels, getSupportedThinkingLevels, type Api, type CredentialStore, type Model, type MutableModels, type Provider, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { builtinProviders as sdkProviders } from "@earendil-works/pi-ai/providers/all";
+import { getSupportedThinkingLevels, type Api, type CredentialStore, type Model, type MutableModels, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { builtinModels, builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 import type { ServiceTier } from "./openrouter-catalog.ts";
+import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
 import { gateModels } from "./concurrency-gate.ts";
 
@@ -33,8 +35,14 @@ export function tierCatalogId(m: TierTarget): string | undefined {
 	return typeof v === "string" && v ? v : undefined;
 }
 
-/** A model a speed can be sent to: a direct OpenRouter chat, or a proxy model with its own speeds or an OpenRouter match. */
-export const takesServiceTier = (m: TierTarget) => isOpenRouterChat(m) || !!ownTiers(m)?.length || !!tierCatalogId(m);
+/**
+ * An agent CLI model whose CLI offers its fast mode on it (Claude Code `fast`, Codex `fast-mode`): `priority` turns it
+ * on, standard off. The CLI keeps the speed itself; pipaya only switches it before a turn, so no request carries a tier.
+ */
+export const acpFast = (m: TierTarget) => !!m && m.api === "acp" && (m as { acpFast?: unknown }).acpFast === true;
+
+/** A model a speed can be sent to: a direct OpenRouter chat, a proxy model with its own speeds or an OpenRouter match, or a CLI's fast mode. */
+export const takesServiceTier = (m: TierTarget) => isOpenRouterChat(m) || !!ownTiers(m)?.length || !!tierCatalogId(m) || acpFast(m);
 
 const NO_TIER = "service tier requires an OpenRouter connection, or a proxy model matched to OpenRouter or with listed speeds";
 
@@ -77,6 +85,11 @@ export function withVisibleReasoning(opts: SimpleStreamOptions | undefined, m: M
 export async function checkServiceTier(reg: ModelRegistry, provider: string, id: string, tier: ServiceTier) {
 	const m = reg.models.getModel(provider, id);
 	if (isOpenRouterChat(m)) return checkAdvertisedTier(reg.serviceTiers, id, tier);
+	if (m?.api === "acp") {
+		if (!acpFast(m)) throw badRequest("this agent CLI model has no fast mode");
+		if (tier !== "default" && tier !== "priority") throw badRequest("an agent CLI's fast mode is on (priority) or off (default)");
+		return;
+	}
 	if (!takesServiceTier(m)) throw badRequest(NO_TIER);
 	const own = ownTiers(m);
 	if (own) {
@@ -96,6 +109,8 @@ export async function checkAdvertisedTier(lookup: ModelRegistry["serviceTiers"],
 export interface ModelRegistry {
 	models: MutableModels;
 	serviceTiers?: (id: string) => Promise<ServiceTier[]>;
+	/** Excluded from new model selections, but still registered for an existing session. */
+	isModelHidden?: (provider: string, id: string) => boolean;
 	/** Whether this model makes pictures (image generation) instead of writing text. */
 	isImageModel?: (provider: string, id: string) => boolean;
 	/** Persisted defaults take priority over startup environment defaults. */
@@ -125,22 +140,11 @@ export function modelDefaultTier(m: Model<Api> | undefined): ServiceTier | undef
 }
 
 /**
- * pi-ai's built-in providers with their API-key auth only. Subscription logins (OAuth: Claude Pro/Max, ChatGPT/Codex,
- * Copilot …) are not offered: using a subscription outside the vendor's own app breaks its terms. A provider that has
- * nothing but OAuth (e.g. `openai-codex`) is left out. Agent CLIs over ACP are the supported way to use a subscription.
- */
-export function builtinProviders(): Provider[] {
-	return sdkProviders().flatMap((p) => (p.auth.apiKey ? [{ ...p, auth: { apiKey: p.auth.apiKey } }] : []));
-}
-
-/**
- * Starts with every built-in provider (OpenAI, Anthropic, Google, OpenRouter …, API keys only); Configuration adds the user's own endpoints on top.
+ * Starts with every pi-ai built-in provider (OpenAI, Anthropic, Google, OpenRouter, Copilot …); Configuration adds the user's own endpoints on top.
  * Every request goes through the concurrency gate, so a connection's request limit holds across all sessions and helpers.
  */
 export function createModelRegistry(credentials: CredentialStore): ModelRegistry {
-	const models = createModels({ credentials });
-	for (const p of builtinProviders()) models.setProvider(p);
-	return { models: gateModels(models) };
+	return { models: gateModels(builtinModels({ credentials })) };
 }
 
 /** A fresh copy of the built-in provider with this id, if there is one (a custom endpoint may have replaced it). */
@@ -174,17 +178,20 @@ export interface ModelInfo {
 	configured: boolean;
 	/** false = the connection's own model list no longer contains this model */
 	available: boolean;
+	/** Which agent keeps a chat's memory with this model ("pi" for every API model, "acp:…" per agent CLI profile) */
+	agentFamily: string;
+	cliDelegate?: boolean;
 }
 
 export async function describeModels(reg: ModelRegistry, provider?: string, unavailable: (provider: string, id: string) => boolean = () => false, icons: ReadonlyMap<string, string> = new Map()): Promise<ModelInfo[]> {
 	const available = new Set((await reg.models.getAvailable(provider)).map((m) => `${m.provider}/${m.id}`));
-	return reg.models.getModels(provider).map((m: Model<Api>) => ({
+	return reg.models.getModels(provider).filter((m) => !reg.isModelHidden?.(m.provider, m.id)).map((m: Model<Api>) => ({
 		provider: m.provider,
 		id: m.id,
 		name: m.name,
 		api: m.api,
 		...(isOpenRouterChat(m) ? { openRouterTiers: true, defaultServiceTier: modelDefaultTier(m) } : {}),
-		...(ownTiers(m)?.length ? { serviceTiers: ownTiers(m) } : {}),
+		...(ownTiers(m)?.length ? { serviceTiers: ownTiers(m) } : acpFast(m) ? { serviceTiers: ["priority" as const] } : {}),
 		...(tierCatalogId(m) ? { tierCatalogId: tierCatalogId(m) } : {}),
 		...(!isOpenRouterChat(m) && modelDefaultTier(m) ? { defaultServiceTier: modelDefaultTier(m) } : {}),
 		reasoning: m.reasoning,
@@ -198,5 +205,7 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		...(m.reasoning && modelDefaultLevel(m) ? { defaultThinkingLevel: modelDefaultLevel(m)! } : {}),
 		configured: available.has(`${m.provider}/${m.id}`),
 		available: !unavailable(m.provider, m.id),
+		agentFamily: agentFamily(m.provider, m.id),
+		...(m.provider === "acp-claude" && cliDelegateEnabled() ? { cliDelegate: true } : {}),
 	}));
 }

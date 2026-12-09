@@ -1,0 +1,82 @@
+import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput } from "./types";
+
+/** What a save sends back for a listed profile: everything the person set, nothing the server worked out. */
+export const profileInput = (p: AcpProfile): AcpProfileInput => ({
+	id: p.id,
+	label: p.label,
+	agent: p.agent,
+	...(p.configDirOverride ? { configDir: p.configDirOverride } : {}),
+	enabled: p.enabled,
+	autoLabel: p.autoLabel,
+	...(p.hiddenModels.length ? { hiddenModels: p.hiddenModels } : {}),
+	...(p.modelOptions && Object.keys(p.modelOptions).length ? { modelOptions: p.modelOptions } : {}),
+	// the proxy as shown (its password masked): the server keeps the stored password for it
+	...(p.proxy ? { proxy: p.proxy } : {}),
+	...(p.autoSwitch === false ? { autoSwitch: false } : {}),
+});
+
+/**
+ * The settings after one model's are changed: an empty alias or an unset choice leaves the entry, and a choice the
+ * model cannot take (a strength it lacks, fast mode it has not) is dropped, so a save never carries what the server
+ * refuses. `value` is the CLI's model value, `default` for the account's own entry (it takes no alias).
+ */
+export function withModelOptions(all: Readonly<Record<string, AcpModelOptions>> | undefined, value: string, next: AcpModelOptions, caps: AcpModelCaps): Record<string, AcpModelOptions> {
+	const rest = { ...all };
+	delete rest[value];
+	const name = value === "default" ? undefined : next.name?.trim() || undefined;
+	const level = next.defaultThinkingLevel && (!caps.known || caps.levels.includes(next.defaultThinkingLevel)) ? next.defaultThinkingLevel : undefined;
+	const tier = next.defaultServiceTier && (!caps.known || caps.fast) ? next.defaultServiceTier : undefined;
+	const entry: AcpModelOptions = { ...(name ? { name } : {}), ...(level ? { defaultThinkingLevel: level } : {}), ...(tier ? { defaultServiceTier: tier } : {}) };
+	return Object.keys(entry).length ? { ...rest, [value]: entry } : rest;
+}
+
+/** A model's own offer; an older server sends none per model, so the account-wide strengths stand in (no fast mode). */
+export function capsFor(p: Pick<AcpProfile, "models">, m: Partial<AcpModelCaps> | undefined): AcpModelCaps {
+	if (m?.levels) return { levels: m.levels, fast: !!m.fast, known: !!m.known };
+	const levels = (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).filter((l) => p.models.efforts.includes(l) || (l === "off" && (p.models.efforts.includes("none") || p.models.efforts.includes("minimal"))));
+	return { levels: [...levels], fast: false, known: false };
+}
+
+/**
+ * A new account of a CLI: the next free id `<agent>-<n>` (ids are unique across every CLI) and the default name
+ * "<first word of the CLI's name> <n>", which turns into the account's email once it signs in.
+ */
+export function nextProfile(agent: string, agentName: string, taken: readonly string[]): AcpProfileInput {
+	let n = 1;
+	while (taken.includes(`${agent}-${n}`) || taken.includes(`${agent}${n}`)) n++;
+	return { id: `${agent}-${n}`, label: `${agentName.split(" ")[0]} ${n}`, agent, enabled: true, autoLabel: true };
+}
+
+/** The list after one model of a profile is shown or hidden in the picker. */
+export function withModelShown(hidden: readonly string[], value: string, shown: boolean): string[] {
+	const rest = hidden.filter((v) => v !== value);
+	return shown ? rest : [...rest, value];
+}
+
+/** "max_20x" → "Max 20x", "plus" → "Plus": the plan as the CLI wrote it, readable. */
+export function planLabel(plan: string | undefined): string | null {
+	if (!plan) return null;
+	const words = plan.split(/[_\s-]+/).filter(Boolean);
+	return words.length ? words.map((w, i) => (i === 0 ? w[0]!.toUpperCase() + w.slice(1) : w)).join(" ") : null;
+}
+
+/**
+ * The limits of the CLIs' compaction settings (the server checks the same). The percent slider runs one step past the
+ * highest percent it takes: that far end (`percentDefault`) is "the CLI's own threshold" (saved as null).
+ */
+export const ACP_COMPACT = { minPercent: 30, maxPercent: 95, percentDefault: 100, minTokens: 20_000, maxTokens: 2_000_000 } as const;
+/** Where the slider sits for a saved threshold (null = the far end). */
+export const compactPercentOf = (saved: number | null): number => saved ?? ACP_COMPACT.percentDefault;
+/** What a slider position saves: the far end (or anything past the highest percent) is the CLI's own threshold. */
+export const percentToCompact = (v: number): number | null => (v > ACP_COMPACT.maxPercent ? null : Math.max(ACP_COMPACT.minPercent, Math.round(v)));
+/**
+ * The token limit typed in a field: empty is the CLI's own (null); a whole number in range is kept (separators and
+ * spaces ignored); anything else is undefined (refused, the field goes back).
+ */
+export function tokenLimitOf(text: string): number | null | undefined {
+	const clean = text.replace(/[\s,_]/g, "");
+	if (!clean) return null;
+	if (!/^\d+$/.test(clean)) return undefined;
+	const n = Number(clean);
+	return n >= ACP_COMPACT.minTokens && n <= ACP_COMPACT.maxTokens ? n : undefined;
+}

@@ -13,19 +13,24 @@
 	import { baseName, formatFileLine, splitFilePath } from "../../lib/files";
 	import { highlightCode, highlightLines, languageFromPath, onHighlightReady } from "../../lib/code-highlight";
 	import { computeLineDiff, lineCount } from "../../lib/line-diff";
-	import { formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, tryPrettyJson } from "../../lib/tool-view";
+	import { acpToolLocations, formatAcpArgs, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, toolEdits, tryPrettyJson } from "../../lib/tool-view";
 	import { peerTargetsOf, scheduleIdOf, skillOf, splitCd, toolArgStr as str, toolIcon, toolLabel, toolSummary } from "../../lib/tools";
 	import type { ToolRun } from "../../lib/types";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import ExtensionView from "../extensions/ExtensionView.svelte";
 	import type { UINode } from "../../lib/extensions/ui";
 
-	let { id, name, args }: { id: string; name: string; args: Record<string, unknown> } = $props();
+	let { id, name: callName, args: callArgs, children, externalQuestion = false }: { externalQuestion?: boolean; children?: import("svelte").Snippet; id: string; name: string; args: Record<string, unknown> } = $props();
 
 	const pane = getPane();
 	const run = $derived<ToolRun>((pane.chat ?? app.chatOf(pane.id))?.tools[id] ?? { state: "pending", output: "" });
+	const name = $derived(run.toolName ?? callName);
+	const args = $derived(run.args ?? callArgs);
+	const locations = $derived(acpToolLocations(run.details));
 	let open = $state(false);
 
+	const native = $derived(name === "subagent");
+	const heading = $derived(native ? [t("서브에이전트"), str(args.role).trim()].filter(Boolean).join(" · ") : toolLabel(name, args));
 	const summary = $derived(toolSummary(name, args));
 	/** A shell summary drops its leading `cd <folder> &&`; hovering it still says the whole line, folder included */
 	const fullLine = $derived(name === "bash" && splitCd(str(args.command)).dir ? str(args.command).split("\n", 1)[0] : undefined);
@@ -80,15 +85,7 @@
 		return str(args.command ?? "");
 	});
 
-	const editItems = $derived.by(() => {
-		if (name !== "edit") return [];
-		if (Array.isArray(args.edits)) {
-			return args.edits
-				.filter((e): e is Record<string, unknown> => !!e && typeof e === "object")
-				.map((e) => ({ oldText: str(e.oldText), newText: str(e.newText) }));
-		}
-		return [{ oldText: str(args.oldText), newText: str(args.newText) }];
-	});
+	const editItems = $derived(name === "edit" ? toolEdits(args) : []);
 
 	const paneServer = $derived(pane.server ?? app.serverId);
 	/** Only sessions on the currently open server can open local file/skill/schedule/goal/subagent dialogs. */
@@ -148,10 +145,10 @@
 	const editHls = $derived.by(() => {
 		void hlTick;
 		if (!open || name !== "edit") return [];
-		return editItems.map((item) => ({
-			oldHl: highlightLines(item.oldText, fileLang),
-			newHl: highlightLines(item.newText, fileLang),
-		}));
+		return editItems.map((item) => {
+			const lang = item.path ? languageFromPath(item.path) : fileLang;
+			return { oldHl: highlightLines(item.oldText, lang), newHl: highlightLines(item.newText, lang) };
+		});
 	});
 
 	const writeText = $derived(name === "write" ? clip(body ?? "", 6000) : "");
@@ -215,12 +212,13 @@
 	const lsView = $derived(!!lsParsed);
 
 	const delegateTurns = $derived(name === "delegate" && typeof run.details?.turns === "number" ? (run.details.turns as number) : null);
-	const delegateModel = $derived(name === "delegate" && typeof run.details?.model === "string" ? modelRefName(app.models, run.details.model as string) : "");
-	const delegateTask = $derived(name === "delegate" ? str(args.task).trim() : "");
-	const delegateView = $derived(name === "delegate" && !asked && !custom);
+	const delegateModel = $derived(name === "subagent" ? str(args.model) : name === "delegate" && typeof run.details?.model === "string" ? modelRefName(app.models, run.details.model as string) : "");
+	const delegateTask = $derived(name === "delegate" || name === "subagent" ? str(args.task).trim() : "");
+	const delegateView = $derived((name === "delegate" || name === "subagent") && !asked && !custom);
 
 	const genericView = $derived(!asked && !custom && name !== "edit" && name !== "write" && name !== "read" && name !== "bash" && !grepView && !lsView && !delegateView);
-	const kvRows = $derived(open && genericView ? formatKvArgs(args) : []);
+	const acpArgs = $derived(open && genericView && name === "acp_tool" ? formatAcpArgs(args) : null);
+	const kvRows = $derived(open && genericView ? acpArgs?.rows ?? formatKvArgs(args) : []);
 	const genericPrettyJson = $derived(open && genericView && run.output ? tryPrettyJson(run.output) : null);
 	const genericJsonHl = $derived.by(() => {
 		void hlTick;
@@ -244,8 +242,8 @@
 	<!-- One quiet line, built like the work box's own summary line above it: icon, what, how it went, time, arrow -->
 	<button class="head" data-fold-toggle onclick={() => (open = !open)} aria-expanded={open}>
 		<span class="kind"><Icon name={toolIcon(name, args)} /></span>
-		<span class="name mono" class:shimmer={working}>{toolLabel(name, args)}</span>
-		{#if summary}<span class="sum mono" title={fullLine}>{summary}</span>{/if}
+		<span class="name" class:mono={!native} class:shimmer={working} title={native ? heading : undefined}>{heading}</span>
+		{#if summary && !(native && open && delegateView)}<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{summary}</span>{/if}
 		<span class="meta">
 			{#if editDiffs.length > 0 && (editTotals.added || editTotals.removed)}
 				<span class="stat mono" aria-label={`+${editTotals.added} -${editTotals.removed}`}>
@@ -276,6 +274,11 @@
 
 	{#if open && !questionOnly}
 		<div class="body" in:collapseIn out:collapseOut>
+			{#if locations.length}
+				<ul class="locations mono" aria-label={t("도구가 참조한 파일")}>
+					{#each locations as location}<li>{location.path}{formatFileLine(location.line)}</li>{/each}
+				</ul>
+			{/if}
 			{#if skillName}
 				<div class="jump">
 					<button
@@ -353,7 +356,9 @@
 					{@render fileHeader(editTotals.added, editTotals.removed, "")}
 					<div class="codescroll mono">
 						{#each editDiffs as entry, ei (ei)}
-							{#if ei > 0}
+							{#if entry.item.path}
+								<div class="codebar"><span class="codebar-title mono"><Icon name="file" /><span class="jlabel" title={entry.item.path}>{entry.item.path}</span></span></div>
+							{:else if ei > 0}
 								<div class="diff-skip">⋯</div>
 							{/if}
 							{#each entry.diff.rows as r, i (`${ei}-${i}`)}
@@ -523,7 +528,7 @@
 								<span class="jlabel">{delegateRole}</span>
 							</button>
 						{:else}
-							<span class="codebar-title mono"><Icon name="bot" /><span class="jlabel">{str(args.role) || "subagent"}</span></span>
+							<span class="codebar-title mono"><Icon name="bot" /><span class="jlabel">{str(args.role) || t("서브에이전트")}</span></span>
 						{/if}
 						{#if delegateModel || delegateTurns != null}
 							<span class="codebar-meta mono">
@@ -539,11 +544,12 @@
 						<div class="sub-out"><Markdown text={run.output.trim()} /></div>
 					{/if}
 				</div>
+				{@render children?.()}
 			{:else if asked}
 				<!-- while it waits, the reply block under the card asks the question itself; show it here only once answered -->
 				{#if !awaiting}<div class="q">{run.question?.question ?? str(args.question)}</div>{/if}
 				{#if answer}<div class="a"><span class="label">{t("답변")}</span> {answer}</div>{/if}
-			{:else if genericView && (kvRows.length || run.output)}
+			{:else if genericView && (kvRows.length || acpArgs?.omitted || run.output)}
 				<div class="codeframe">
 					{#if peerResolved}
 						<div class="codebar">
@@ -595,6 +601,7 @@
 							{/each}
 						</div>
 					{/if}
+					{#if acpArgs?.omitted}<div class="codefoot">{t("일부 인자 생략됨")}</div>{/if}
 					{#if run.output}
 						{#if genericPrettyJson}
 							<pre class="mono frame-out">{#if genericJsonHl != null}{@html genericJsonHl}{:else}{clip(genericPrettyJson, 12000)}{/if}</pre>
@@ -616,7 +623,7 @@
 		</div>
 	{/if}
 
-	{#if awaiting && run.question}
+	{#if awaiting && run.question && !externalQuestion}
 		<div class="ask" in:collapseIn out:collapseOut><QuestionReply {id} paneId={pane.id} question={run.question} /></div>
 	{/if}
 </div>
@@ -651,6 +658,15 @@
 {/snippet}
 
 <style>
+	.locations {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		font-size: var(--fs-xs);
+		line-height: 20px;
+		color: var(--text-dim);
+		overflow-wrap: anywhere;
+	}
 	.custom { margin-top: 8px; min-width: 0; }
 	/* No card: each call is one line under the work box's guide line, the way the summary line above it is drawn */
 	.call {

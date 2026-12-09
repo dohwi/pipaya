@@ -77,7 +77,7 @@ class Api:
 
     def call(self, method, path, body=None):
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": f"Bearer {self.token}", "content-type": "application/json"})
+                                     headers={"Authorization": f"Bearer {self.token}", **({"content-type": "application/json"} if body is not None else {})})
         with urllib.request.urlopen(req, timeout=15) as r:
             raw = r.read()
         return json.loads(raw) if raw else None
@@ -173,7 +173,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
         return s.replace(token, "***")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=not a.headed)
+        browser = p.chromium.launch(headless=not a.headed, ignore_default_args=["--hide-scrollbars"])
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         ctx.set_default_timeout(TIMEOUT)
         ctx.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');sessionStorage.__seeded=1}")
@@ -209,6 +209,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
+            check_centered_input()
+
+        def check_centered_input():
+            pane = page.locator('.pane.centered')
+            heading = pane.get_by_role("heading", name="무엇을 해볼까요?")
+            expect(heading).to_be_visible()
+            expect(pane.get_by_role("textbox")).to_have_count(1)
+            expect(pane.locator('[data-pipaya-logo]')).to_have_count(0)
+            boxes = pane.evaluate("""p => [p, p.querySelector('h1'), p.querySelector('[data-part="composer.box"]'), p.querySelector('[data-part="composer"]')].map(e => {
+                const r = e.getBoundingClientRect(); return { cx: r.x + r.width / 2, top: r.top, bottom: r.bottom, width: r.width };
+            })""")
+            area, title, box, wrap = boxes
+            assert abs(box['cx'] - area['cx']) < 1 and box['width'] <= 641, boxes
+            assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
+            assert 0 < box['top'] - title['bottom'] <= 25, boxes
 
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
@@ -219,6 +234,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.get_by_role("button", name="보내기", exact=True).click()
             expect(page.locator('[data-part="message.user"]').get_by_text("hello smoke")).to_be_visible()
             expect(page.get_by_text("Echo: hello smoke")).to_be_visible()
+            expect(page.locator('.pane.centered')).to_have_count(0)
+            expect(page.get_by_role("heading", name="무엇을 해볼까요?")).to_have_count(0)
+            wrap = page.locator('[data-part="composer"]')
+            assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
         def b_shortcut_toggles():
@@ -233,8 +252,57 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 if name == "설정":
                     settings = page.get_by_role("dialog", name="설정")
                     settings.get_by_role("tab", name="모델", exact=True).click()
-                    settings.get_by_role("button", name="기본 모델", exact=True).click()
-                    picker = page.get_by_role("dialog", name="기본 모델")
+                    row = settings.get_by_role("tablist", name="모델 세부 구역")
+                    # Top row: 일반 · PI SDK · CLI · API. The agent CLIs share one "CLI" tab with its own row inside.
+                    defaults_tab = row.get_by_role("tab", name="일반", exact=True)
+                    cli_tab = row.get_by_role("tab", name="CLI", exact=True)
+                    api_tab = row.get_by_role("tab", name="API", exact=True)
+                    expect(cli_tab).to_be_visible()
+                    expect(row.get_by_role("tab")).to_have_count(4)
+                    # The first sub-tab holds the server-wide model choices (they take any model, not only API ones).
+                    expect(defaults_tab).to_have_attribute("aria-selected", "true")
+                    expect(settings.get_by_role("tablist", name="CLI 선택")).to_have_count(0)
+                    # Follow label ink boxes (not the moving underline) from the long default-model pane to a short CLI pane
+                    # and back. Compare in scroll-content coordinates so intentional horizontal scrolling is allowed.
+                    labels = """row => Array.from(row.querySelectorAll('button'), button => {
+                        const r = document.createRange(); r.selectNodeContents(button.querySelector('.subopt'));
+                        return r.getBoundingClientRect().left + row.scrollLeft;
+                    })"""
+                    expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_be_visible()
+                    # Wait for the settings pane entrance, not for a tab switch (the defect occurs during switching).
+                    row.evaluate("row => Promise.all(row.closest('[role=tabpanel]').getAnimations().map(a => a.finished.catch(() => {})))")
+                    before = row.evaluate(labels)
+                    cli_tab.click()
+                    expect(cli_tab).to_have_attribute("aria-selected", "true")
+                    clis = settings.get_by_role("tablist", name="CLI 선택")
+                    expect(clis.get_by_role("tab", selected=True)).to_have_text("Claude Code")
+                    codex = clis.get_by_role("tab", name="Codex", exact=True)
+                    codex.click()
+                    expect(clis.get_by_role("tab", selected=True)).to_have_text("Codex")
+                    expect(settings.get_by_role("button", name="계정 추가", exact=True)).to_be_visible()
+                    expect(settings.get_by_text("세션 표시 방식", exact=True)).to_have_count(0)
+                    assert row.evaluate(labels) == before, "model tab labels moved when the panel height changed"
+                    # Leaving CLI and coming back reopens the CLI last shown, not the first one.
+                    api_tab.click()
+                    expect(api_tab).to_have_attribute("aria-selected", "true")
+                    expect(clis).to_have_count(0)
+                    # The API tab keeps only the connections; the default model is on its own tab.
+                    expect(settings.get_by_role("button", name="연결 추가", exact=True)).to_be_visible()
+                    expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_have_count(0)
+                    cli_tab.click()
+                    expect(clis.get_by_role("tab", selected=True)).to_have_text("Codex")
+                    cli_tab.press("Home")
+                    expect(defaults_tab).to_be_focused()
+                    row.get_by_role("tab", name="PI SDK").press("ArrowRight")
+                    expect(cli_tab).to_be_focused()
+                    expect(cli_tab).to_have_attribute("aria-selected", "true")
+                    cli_tab.press("ArrowRight")
+                    expect(api_tab).to_be_focused()
+                    expect(api_tab).to_have_attribute("aria-selected", "true")
+                    api_tab.press("Home")
+                    expect(defaults_tab).to_have_attribute("aria-selected", "true")
+                    settings.get_by_role("button", name="새 대화 기본 모델", exact=True).click()
+                    picker = page.get_by_role("dialog", name="새 대화 기본 모델")
                     expect(picker).to_be_visible()
                     page.keyboard.press(key)  # the settings shortcut must not dismiss the picker or settings
                     expect(picker).to_be_visible()
@@ -344,6 +412,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
             page.mouse.move(700, 400)
             expect(composer()).to_be_empty()
+            check_centered_input()
             page.locator('input[type="file"]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
@@ -613,12 +682,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             api.default_model("echo", "echo-model")
             ph = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=1)
             ph.set_default_timeout(TIMEOUT)
+            # This disposable phone has paired-device permissions, not the owner's credential.
+            pairing = api.call("POST", "/pairing")
+            device_credential = api.call("POST", "/pairing/redeem", {"code": pairing["code"]})["token"]
             ph.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');"
-                               f"localStorage.setItem('pipaya.servers',JSON.stringify([{{id:'smoke',name:'smoke',baseUrl:{json.dumps(api_base)},token:{json.dumps(token)}}}]));"
+                               f"localStorage.setItem('pipaya.servers',JSON.stringify([{{id:'smoke',name:'smoke',baseUrl:{json.dumps(api_base)},token:{json.dumps(device_credential)}}}]));"
                                "localStorage.setItem('pipaya.server',JSON.stringify('smoke'));sessionStorage.__seeded=1}")
             pp = ph.new_page()
             pp.on("pageerror", lambda e: errors.append(f"pageerror(phone): {scrub(str(e))[:300]}"))
-            pp.on("console", lambda m: m.type == "error" and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
+            # Server update status is owner-only, so a paired phone's settings sheet may receive an expected 403 there.
+            pp.on("console", lambda m: m.type == "error" and not (
+                m.location["url"] == api_base + "/server/update" and "403 (Forbidden)" in m.text
+            ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
             state["phone"] = pp
             pp.goto(client_url + "/")
             pp.get_by_role("button", name="사이드바 열기").tap()
@@ -648,6 +723,203 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             font.press("Enter")
             expect(font).to_have_value("Maple Mono")
 
+        def group_cli_menus():
+            # The fixture is installed only in this disposable server. No real agent/login is needed.
+            adapter = work / "data/acp-tools/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+            adapter.parent.mkdir(parents=True, exist_ok=True)
+            adapter.write_text("import " + json.dumps((ROOT / "server/test/fixtures/fake-acp-agent.ts").as_uri()) + ";")
+            profile_dir = work / "data/acp-profiles/demo"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            (profile_dir / ".fake-login").touch()  # the synthetic adapter reports signed in
+            api.call("PUT", "/acp/profiles", {"profiles": [{"id": "demo", "label": "Demo", "agent": "claude", "enabled": True}]})
+            cli = api.call("POST", "/sessions", {"provider": "acp-claude", "model": "demo", "title": "CLI demo"})["id"]
+            other = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "API demo"})["id"]
+            api.call("POST", "/groups", {"name":"Demo group", "layout": {"type":"split", "dir":"row", "ratio":0.5,
+                     "a":{"type":"pane", "sessionId":other}, "b":{"type":"pane", "sessionId":cli}}})
+            chips = page.get_by_role("navigation", name="Demo group 그룹의 대화")
+            chip = chips.get_by_role("button", name=re.compile("CLI demo$"))
+            chips.get_by_role("button", name=re.compile("API demo$")).click()
+            chip.click(button="right")  # not the focused session
+            menu = page.get_by_role("menu")
+            expect(menu.get_by_role("menuitem", name="다른 에이전트로 이어가기…")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
+            page.keyboard.press("Escape")
+            pane = page.locator(f'[data-pane="{cli}"]')
+            header = pane.locator("header.bar")
+            header.click(button="right")
+            expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
+            page.keyboard.press("Escape")
+            entry = pane.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
+            trigger = pane.locator('button[title="모델 선택"]')
+            expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
+            trigger.click()
+            initial_picker = page.get_by_role("dialog").last
+            expect(initial_picker.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
+            initial_picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(initial_picker).to_have_count(0)
+            assert api.call("GET", f"/sessions/{cli}/messages")["messages"] == []
+            entry.click()  # settle pane focus before filling its session-scoped draft
+            entry.fill("which model")
+            pane.get_by_role("button", name="보내기", exact=True).click()
+            expect(pane.locator('[data-part="message.assistant"]')).to_be_visible()
+            expect(pane.locator("[data-terminal]")).to_have_count(0)
+            expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
+            trigger = pane.locator('button[title="모델 선택"]')
+            expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
+            trigger.click()
+            picker = page.get_by_role("dialog").last
+            # Limits live in the header strip only; the picker and settings no longer repeat them.
+            pp = state["phone"]
+            mobile_settings = pp.get_by_role("dialog", name="설정")
+            expect(picker.locator("summary.pk-group")).to_have_count(0)
+            expect(picker.locator(".pk-group").filter(has_text="demo")).to_be_visible()
+            expect(picker.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
+            mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
+            # the limit strip already read the accounts (always on where there are CLI accounts): a later read that fails
+            # (an outdated server's 404) keeps the last numbers instead of blanking them.
+            gauge = page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"] button').first
+            expect(gauge).to_have_attribute("aria-label", re.compile(r"10%"))
+            assert gauge.locator("svg.glyph").count() == 1, "a gauge shows the CLI's mark"
+            def old_server(route):
+                route.fulfill(json={"message":"route not found"}, status=404)
+            picker.get_by_role("button", name="닫기", exact=True).last.click()  # the desktop picker covers the header
+            expect(picker).to_have_count(0)
+            tile = page.locator('[data-part="header"] [role="group"][aria-label="계정 잔량"] button').first
+            page.route("**/acp/usage*", old_server)
+            tile.click()
+            # a click pins the gauge's popover (every account with its bars); "전체 보기" opens the sheet
+            limits_pop = page.locator(".lpop")
+            expect(limits_pop).to_contain_text("10%")
+            limits_pop.get_by_role("button", name="전체 보기").click()
+            expect(limits_pop).to_have_count(0)
+            limits_sheet = page.get_by_role("dialog", name="계정 잔량")
+            limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
+            expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_be_visible()
+            expect(limits_sheet.locator(".acct").first).to_contain_text("10%")
+            page.unroute("**/acp/usage*", old_server)
+            # the 5-hour window reads first and the weekly one under it, whatever order the CLI gave them
+            quota_calls = []
+            def quota_fixture(route):
+                quota_calls.append(1)
+                route.fulfill(json={"quotas": [{"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
+                    {"label":"Weekly","usedPercent":100,"windowMinutes":10080}, {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}]}]})
+            page.route("**/acp/usage*", quota_fixture)
+            limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
+            expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
+            # the sheet draws each account like the popover: a bar per window, 5-hour first, a used-up account greyed
+            demo_sheet = limits_sheet.locator(".acct").first
+            expect(demo_sheet.locator("[role=meter] .label")).to_have_text(["5시간", "주간"])
+            expect(demo_sheet.locator("[role=meter] .value")).to_have_text(["73%", "0%"])
+            # used up: the card is switched off (greyed), and says so to a screen reader
+            expect(demo_sheet).to_have_class(re.compile(r"\boff\b"))
+            expect(demo_sheet.locator(".sr-only")).to_contain_text("소진")
+            assert quota_calls, "the sheet never read the limits"
+            limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(limits_sheet).to_have_count(0)
+            tile.click()
+            expect(limits_pop.locator(".row .label")).to_have_text(["5시간", "주간"])
+            limits_pop.screenshot(path=str(out / "limits-popover-order.png"))
+            page.keyboard.press("Escape")
+            page.unroute("**/acp/usage*", quota_fixture)
+            expected_404 = "console.error: Failed to load resource: the server responded with a status of 404 (Not Found)"
+            while expected_404 in errors: errors.remove(expected_404)  # synthetic outdated server responses only
+            trigger.click()
+            picker = page.get_by_role("dialog").last
+            big = picker.locator("button.pk-opt").filter(has_text="Big 1")
+            endpoint = f"**/sessions/{cli}"
+            def refused(route):
+                if route.request.method == "PATCH":
+                    route.fulfill(status=409, json={"error": "synthetic rejected switch"})
+                else:
+                    route.continue_()
+            page.route(endpoint, refused)
+            big.click()
+            expect(picker.get_by_role("alert")).to_be_visible()
+            expect(big).to_have_attribute("aria-pressed", "false")
+            expected_resource_error = "console.error: Failed to load resource: the server responded with a status of 409 (Conflict)"
+            if expected_resource_error in errors:
+                errors.remove(expected_resource_error)  # only the deliberately rejected PATCH
+            page.unroute(endpoint, refused)
+            big.click()
+            expect(big).to_have_attribute("aria-pressed", "true")
+            picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(trigger).to_contain_text("Big 1")
+            assert api.call("GET", f"/sessions/{cli}")["model"] == "demo/big"
+            entry.click()  # settle pane focus before filling its session-scoped draft
+            entry.fill("which model")
+            pane.get_by_role("button", name="보내기", exact=True).click()
+            expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("big/")
+            pane.screenshot(path=str(out / "acp-chat.png"))
+            chips.get_by_role("button", name=re.compile("API demo$")).click(button="right")
+            expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="터미널로 보기")).to_have_count(0)
+            page.keyboard.press("Escape")
+
+            # Picking another endpoint must neither navigate nor transfer the draft/context before Send.
+            original = api.call("GET", f"/sessions/{cli}/messages")["messages"]
+            entry.click()
+            entry.fill("use the selected endpoint")
+            trigger.click()
+            picker = page.get_by_role("dialog").last
+            echo = picker.locator("button.pk-opt").filter(has=page.get_by_text("Echo", exact=True))
+            expect(big).to_be_visible()
+            expect(echo).to_be_visible()
+            picker.screenshot(path=str(out / "all-chat-models.png"))
+            echo.click()
+            expect(echo).to_have_attribute("aria-pressed", "true")
+            picker.get_by_role("button", name="닫기", exact=True).last.click()
+            expect(entry).to_have_text("use the selected endpoint")
+            assert api.call("GET", f"/sessions/{cli}")["model"] == "demo/big"
+            page.reload()
+            expect(trigger).to_contain_text("Echo")
+            expect(entry).to_have_text("use the selected endpoint")
+            endpoint = "**/sessions/*/messages"
+            def deny_send(route):
+                if route.request.method == "POST":
+                    route.fulfill(status=409, json={"error": "synthetic refused send"})
+                else:
+                    route.continue_()
+            page.route(endpoint, deny_send)
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/messages") and r.status == 409):
+                pane.get_by_role("button", name="보내기", exact=True).click()
+            page.unroute(endpoint, deny_send)
+            expect(entry).to_have_text("use the selected endpoint")
+            failed_child = next(s for s in api.call("GET", "/sessions?limit=200")["sessions"] if s.get("parentId") == cli)
+            if expected_resource_error in errors:
+                errors.remove(expected_resource_error)
+            pane.get_by_role("button", name="보내기", exact=True).click()
+            sent = page.locator('[data-part="message.assistant"]').filter(has_text="use the selected endpoint")
+            expect(sent.first).to_be_visible()
+            assert len(api.call("GET", f"/sessions/{cli}/messages")["messages"]) == len(original)
+            child = next(s for s in api.call("GET", "/sessions?limit=200")["sessions"] if s.get("parentId") == cli)
+            assert child["id"] == failed_child["id"]
+            assert child["provider"] == "echo" and child["model"] == "echo-model"
+            assert len([m for m in api.call("GET", f"/sessions/{child['id']}/messages")["messages"] if m.get("role") == "user"]) == 1
+
+            assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests), "ACP chat must not attach to a PTY"
+            # A separately created ordinary shell still owns its terminal socket and xterm view.
+            shell = api.call("POST", "/terminals", {"title":"Smoke shell"})["id"]
+            page.locator(f'[data-tab="{shell}"]').click()
+            expect(page.locator(f'[data-terminal="{shell}"] .xterm')).to_be_visible()
+            api.call("DELETE", "/terminals/" + shell)
+
+            # A client updated before its server must not attach a terminal or send a prompt to an old TUI.
+            legacy_body = api.call("GET", "/sessions?limit=200")
+            for session in legacy_body["sessions"]:
+                if session["id"] == cli:
+                    session["runtime"] = "acp-tty"
+            def legacy_list(route):
+                route.fulfill(json=legacy_body)
+            page.route("**/sessions?*", legacy_list)
+            page.reload()
+            chip.click()
+            expect(pane.get_by_text("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.")).to_be_visible()
+            expect(entry).to_have_count(0)
+            assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests)
+            page.unroute_all(behavior="wait")
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -664,6 +936,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
             step("e. phone settings: list -> section -> back", e_phone_settings)
+            step("e2. grouped CLI uses chat without view switches", group_cli_menus)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

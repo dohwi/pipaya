@@ -1,0 +1,219 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import Type from "typebox";
+import { forceKillProcess } from "../bg-bash.ts";
+import { badRequest, conflict, notFound } from "../errors.ts";
+import type { AcpAgentKind } from "./profiles.ts";
+
+/**
+ * Logging a profile in from the apps: the server runs the official CLI's own login command in the profile's folder and
+ * the apps show what it prints (the sign-in link, a device code) and hand back what it asks for (the code the sign-in
+ * page shows). pipaya never sees the account's tokens: the CLI writes them into its own folder, as in a terminal.
+ */
+
+export interface AcpLoginCommand { command: string; args: string[]; env: Record<string, string> }
+
+export interface AcpLoginState {
+	id: string;
+	profileId: string;
+	status: "running" | "done" | "error" | "cancelled";
+	/** The sign-in page to open (https only). */
+	url?: string;
+	/** A device code to type on the sign-in page (Codex). */
+	userCode?: string;
+	/** The CLI waits for the code the sign-in page shows, pasted back here. */
+	needsCode: boolean;
+	/** Remaining time for this challenge, capped by pipaya (the provider may expire it sooner). */
+	expiresInMs?: number;
+	/** Kept for older clients; raw CLI diagnostics are not sent. */
+	output: string[];
+	error?: string;
+}
+
+export const AcpLoginStateSchema = Type.Object({
+	id: Type.String(),
+	profileId: Type.String(),
+	status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("cancelled")]),
+	url: Type.Optional(Type.String({ description: "The sign-in page to open" })),
+	userCode: Type.Optional(Type.String({ description: "Device code to enter on the sign-in page" })),
+	needsCode: Type.Boolean({ description: "Paste the code the sign-in page shows via POST /acp/logins/:id/answer" }),
+	expiresInMs: Type.Optional(Type.Number()),
+	output: Type.Array(Type.String()),
+	error: Type.Optional(Type.String()),
+});
+
+interface Flow extends AcpLoginState {
+	proc: ReturnType<typeof Bun.spawn>;
+	timer: ReturnType<typeof setTimeout>;
+	deadline: number;
+	deviceAuth: boolean;
+	stream: { stdout: string; stderr: string };
+}
+
+const LOGIN_TIMEOUT_MS = 5 * 60_000;
+const LOGIN_TIMEOUT_ERROR = "the sign-in took too long; start it again";
+const FINISHED_KEEP_MS = 2 * 60_000;
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
+/** A device code as Codex prints it: `ABCD-EFGHI`. */
+const DEVICE_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4,6}(?=[^A-Z0-9-])/;
+/** The marker a finished in-app login leaves in the profile's folder (Antigravity has no status command). */
+export const LOGIN_MARK = ".pipaya-login";
+
+export class AcpLogins {
+	private flows = new Map<string, Flow>();
+	private directories = new Set<string>();
+
+	constructor(
+		private onDone: (profileId: string, status: AcpLoginState["status"]) => void = () => {},
+		private now: () => number = () => performance.now(),
+	) {}
+
+	start(profileId: string, agent: AcpAgentKind, configDir: string, cmd: AcpLoginCommand): AcpLoginState {
+		const existing = this.active(profileId);
+		if (existing) return existing;
+		mkdirSync(configDir, { recursive: true, mode: 0o700 });
+		const folderIdentity = () => {
+			try {
+				const dir = statSync(configDir, { bigint: true });
+				return `${dir.dev}:${dir.ino}`;
+			} catch { return undefined; }
+		};
+		const binding = folderIdentity();
+		if (!binding) throw badRequest("the sign-in folder is not available");
+		if (this.directories.has(binding)) throw conflict("a sign-in is already using this folder; try again shortly");
+		// its own process group: the Claude adapter starts the CLI as a child, which must end with it (cancel, timeout)
+		const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+		const flow: Flow = {
+			id: randomUUID(), profileId, status: "running", needsCode: agent !== "codex", output: [], proc, stream: { stdout: "", stderr: "" },
+			deadline: this.now() + LOGIN_TIMEOUT_MS, deviceAuth: agent === "codex",
+			timer: setTimeout(() => this.finish(flow, "error", LOGIN_TIMEOUT_ERROR), LOGIN_TIMEOUT_MS).unref(),
+		};
+		this.flows.set(flow.id, flow);
+		this.directories.add(binding);
+		const read = async (name: "stdout" | "stderr") => {
+			const dec = new TextDecoder();
+			for await (const chunk of proc[name] as ReadableStream<Uint8Array>) this.take(flow, name, dec.decode(chunk, { stream: true }));
+		};
+		void Promise.all([read("stdout"), read("stderr")]).catch(() => {});
+		void proc.exited.then(async (code) => {
+			try {
+				if (!this.running(flow)) return;
+				// Let the stream readers receive the trailing output before finishing a live challenge.
+				await Bun.sleep(50);
+				if (!this.running(flow)) return;
+				if (folderIdentity() !== binding) {
+					this.finish(flow, "error", "the sign-in folder changed; start it again");
+				} else if (code === 0) {
+					try {
+						// Presence is enough; never overwrite an existing file in a profile folder.
+						writeFileSync(join(configDir, LOGIN_MARK), `${new Date().toISOString()}\n`, { mode: 0o600, flag: "wx" });
+					} catch { /* status still comes from the CLI */ }
+					this.finish(flow, "done");
+				} else this.finish(flow, "error", "the sign-in command did not complete; start it again");
+			} finally { this.directories.delete(binding); }
+		});
+		return this.view(flow);
+	}
+
+	get(id: string): AcpLoginState {
+		const f = this.flow(id);
+		return this.view(f);
+	}
+
+	/** The running login of a profile, if any (the apps resume it after a reload). */
+	active(profileId: string): AcpLoginState | undefined {
+		for (const f of this.flows.values()) if (f.profileId === profileId && this.running(f)) return this.view(f);
+		return undefined;
+	}
+
+	answer(id: string, code: string): AcpLoginState {
+		const f = this.flow(id);
+		if (!this.running(f)) throw conflict("this login has ended");
+		if (!f.needsCode) throw conflict("this login is not waiting for a pasted code");
+		const value = code.trim();
+		if (!value || /[\r\n]/.test(value) || value.length > 4000) throw badRequest("paste the code the sign-in page shows");
+		const stdin = f.proc.stdin as import("bun").FileSink;
+		f.needsCode = false;
+		delete f.url;
+		try {
+			stdin.write(`${value}\n`);
+			void Promise.resolve(stdin.flush()).catch(() => this.finish(f, "error", "the sign-in could not accept the code"));
+		} catch {
+			this.finish(f, "error", "the sign-in could not accept the code");
+		}
+		return this.view(f);
+	}
+
+	cancel(id: string): AcpLoginState {
+		const f = this.flow(id);
+		if (this.running(f)) this.finish(f, "cancelled");
+		return this.view(f);
+	}
+
+	/** Deleted or rebound profiles must never advertise (or accept answers for) their old login. */
+	invalidate(profileId: string): void {
+		for (const f of this.flows.values()) {
+			if (f.profileId !== profileId) continue;
+			this.flows.delete(f.id);
+			this.finish(f, "cancelled");
+		}
+	}
+
+	close(): void {
+		for (const f of this.flows.values()) this.finish(f, "cancelled");
+		this.flows.clear();
+	}
+
+	private flow(id: string): Flow {
+		const f = this.flows.get(id);
+		if (!f) throw notFound("login");
+		this.running(f);
+		return f;
+	}
+
+	private running(f: Flow): boolean {
+		if (f.status === "running" && this.now() >= f.deadline) this.finish(f, "error", LOGIN_TIMEOUT_ERROR);
+		return f.status === "running";
+	}
+
+	private view(f: Flow): AcpLoginState {
+		return { ...view(f), ...(f.status === "running" ? { expiresInMs: Math.max(0, f.deadline - this.now()) } : {}) };
+	}
+
+	private take(flow: Flow, name: "stdout" | "stderr", chunk: string) {
+		if (!this.running(flow) || (flow.deviceAuth ? !!(flow.url && flow.userCode) : !flow.needsCode || !!flow.url)) return;
+		const text = (flow.stream[name] + chunk).slice(-16_000);
+		flow.stream[name] = text;
+		const plain = text.replace(ANSI, "");
+		// Wait for a delimiter: a stream chunk can end in the middle of a challenge URL or device code.
+		flow.url ??= plain.match(/https:\/\/[^\s"'<>]+(?=[\s"'<>])/)?.[0];
+		if (flow.deviceAuth && flow.url) {
+			const start = plain.indexOf(flow.url);
+			const after = start >= 0 ? plain.slice(start + flow.url.length) : plain;
+			flow.userCode ??= after.match(DEVICE_CODE)?.[0];
+		}
+		if (flow.url && (!flow.deviceAuth || flow.userCode)) flow.stream = { stdout: "", stderr: "" };
+	}
+
+	private finish(flow: Flow, status: Exclude<AcpLoginState["status"], "running">, error?: string) {
+		if (flow.status !== "running") return;
+		flow.status = status;
+		// Only a live request needs the link and device code. Do not retain them in terminal snapshots.
+		if (error) flow.error = error;
+		delete flow.url;
+		delete flow.userCode;
+		flow.needsCode = false;
+		flow.stream = { stdout: "", stderr: "" };
+		clearTimeout(flow.timer);
+		forceKillProcess(flow.proc, process.platform !== "win32");
+		setTimeout(() => this.flows.delete(flow.id), FINISHED_KEEP_MS).unref?.();
+		this.onDone(flow.profileId, status);
+	}
+}
+
+/** The active sign-in link stays whole so it works; never return raw provider diagnostics. */
+const view = (f: Flow): AcpLoginState => ({
+	id: f.id, profileId: f.profileId, status: f.status, needsCode: f.needsCode, output: [],
+	...(f.url ? { url: f.url } : {}), ...(f.userCode ? { userCode: f.userCode } : {}), ...(f.error ? { error: f.error } : {}),
+});

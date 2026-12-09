@@ -4,7 +4,7 @@
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Notice from "../ui/Notice.svelte";
-	import ModelField from "./ModelField.svelte";
+	import ServerModelField from "./ServerModelField.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { PROBLEM_ROLE_LABEL, type ProblemRole } from "../../lib/settings-problems";
 	import { Api, errorText } from "../../lib/api";
@@ -18,6 +18,7 @@
 	import ConnectModal from "../server/ConnectModal.svelte";
 	import { takesTier, tierLabel } from "../../lib/service-tier";
 	import { modelDisplayName } from "../../lib/model-name";
+	import { fetchNamedModels } from "../../lib/session-launch";
 	import { flash } from "../../lib/settings-focus";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import type {
@@ -29,10 +30,18 @@
 		ThinkingLevel,
 	} from "../../lib/types";
 
-	/** Model connection settings live on each server, so this talks to the chosen server directly, not only the open one. */
-	let { serverId }: { serverId: string } = $props();
+	/**
+	 * Model connection settings live on each server, so this talks to the chosen server directly, not only the open one.
+	 * `part` picks what to show: "connections" (the API connections), "defaults" (the server-wide model choices: new
+	 * chats, compaction, system, fallback, image, which take any model: API, PI SDK or an agent CLI), or "all" (both).
+	 */
+	let { serverId, part = "all" }: { serverId: string; part?: "all" | "connections" | "defaults" } = $props();
+	const showConnections = $derived(part !== "defaults");
+	const showDefaults = $derived(part !== "connections");
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const problems = $derived(app.problemsOf(serverId));
+	/** Agent CLI accounts whose CLI is broken: listed with the problems, fixed (or retried) on the CLI's own tab. */
+	const cliFaults = $derived(app.cliFaultsOf(serverId));
 	/** A problem's row jumps to the broken field so it can be fixed without hunting for it. */
 	const sections: Record<Exclude<ProblemRole, "default"> | ProblemRole, HTMLElement | undefined> = $state({ default: undefined, compaction: undefined, system: undefined, fallback: undefined });
 	function goto(role: ProblemRole) {
@@ -42,6 +51,8 @@
 
 	let cfg = $state<ConfigurationInfo | null>(null);
 	let models = $state<ModelInfo[]>([]);
+	/** Every connection the server runs (built-in, custom, agent CLIs), for their names; `cfg.providers` holds only custom ones. */
+	let listed = $state<ProviderInfo[]>([]);
 	/** Image models never run a chat: they are offered only as the image model. */
 	const chatModels = $derived(models.filter((m) => !m.imageGeneration));
 	let loading = $state(false);
@@ -67,6 +78,7 @@
 		if (!quiet) {
 			cfg = null;
 			models = [];
+			listed = [];
 			form = null;
 			keyFor = null;
 		}
@@ -76,10 +88,12 @@
 		loading = !quiet;
 		try {
 			const api = new Api({ baseUrl: s.baseUrl, token: s.token });
-			const [c, m] = await Promise.all([api.configuration(), api.models()]);
+			// CLI models named by their account, never the internal profile id; every connection by its name (group headers)
+			const [c, m, p] = await Promise.all([api.configuration(), fetchNamedModels(api), api.providers().catch(() => [])]);
 			if (seq !== loadSeq) return;
 			cfg = c;
 			models = m;
+			listed = p;
 		} catch (e) {
 			if (seq !== loadSeq) return;
 			loadError = errorText(e);
@@ -93,7 +107,7 @@
 	});
 
 	// Another client (or this one) changed the open server's configuration: keep the list current.
-	let lastTick = app.modelPickerTick;
+	let lastTick = app.configTick;
 	$effect(() => {
 		const tick = app.configTick;
 		if (tick !== lastTick && !busy && !form && serverId === app.serverId) void load(serverId, true);
@@ -110,13 +124,14 @@
 
 	/* ---------- defaults ---------- */
 
-	const providerList = $derived<ProviderInfo[]>(
-		(cfg?.providers ?? []).map((p) => ({ id: p.id, name: p.name, configured: p.configured, storedCredential: null })),
-	);
+	const providerList = $derived.by<ProviderInfo[]>(() => {
+		const custom = (cfg?.providers ?? []).map((p) => ({ id: p.id, name: p.name, configured: p.configured, storedCredential: null }));
+		const ids = new Set(custom.map((p) => p.id));
+		return [...custom, ...listed.filter((p) => !ids.has(p.id))];
+	});
 	const saved = $derived(cfg?.defaults ?? null);
 	/** The model the chooser shows: the saved default, else the one new chats really get (the startup default), if any. */
 	const shownModel = $derived(saved ?? cfg?.effectiveDefaults ?? null);
-	const tierApi = $derived(server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 	const shownThinking = $derived<ThinkingLevel | null>(saved?.thinkingLevel ?? null);
 	const shownInfo = $derived(shownModel ? models.find((m) => m.provider === shownModel.provider && m.id === shownModel.model) : undefined);
 
@@ -189,6 +204,34 @@
 		}
 	}
 
+	/** Every connection with a key, one after another; one toast sums them up (each also refreshes on its own every 30 min). */
+	const ALL = "\0all";
+	async function refreshAll() {
+		const a = api();
+		if (!a || refreshingId || !cfg) return;
+		refreshingId = ALL;
+		let added = 0, gone = 0;
+		const failed: string[] = [];
+		try {
+			for (const p of cfg.providers.filter((x) => x.configured)) {
+				const before = new Set(p.models.map((m) => m.id));
+				try {
+					const r = await a.refreshCustomProvider(p.id);
+					added += r.models.filter((m) => !before.has(m.id)).length;
+					gone += r.models.filter((m) => m.unavailable).length;
+				} catch {
+					failed.push(p.name);
+				}
+			}
+			await reload();
+			const parts = [added ? t("새 모델 {n}개", { n: added }) : "", gone ? t("사용 불가 {n}개", { n: gone }) : ""].filter(Boolean);
+			if (failed.length) app.toast(t("모델 목록을 불러오지 못했습니다: {error}", { error: failed.join(", ") }), "error");
+			else app.toast(parts.length ? parts.join(" · ") : t("모델 목록이 최신입니다."), "ok");
+		} finally {
+			refreshingId = null;
+		}
+	}
+
 	async function saveKey(p: CustomProvider) {
 		const a = api();
 		if (!a || !keyValue.trim()) return;
@@ -226,24 +269,34 @@
 	{:else if loadError}
 		<Notice tone="danger" onretry={() => load(serverId)}>{loadError}</Notice>
 	{:else if cfg}
-		{#if problems.length}
+		{@const shownProblems = showDefaults ? problems : []}
+		{@const shownFaults = showConnections ? cliFaults : []}
+		{#if shownProblems.length || shownFaults.length}
 			<Notice tone="danger">
-				<strong>{t("설정 문제 {n}", { n: problems.length })}</strong>
+				<strong>{t("설정 문제 {n}", { n: shownProblems.length + shownFaults.length })}</strong>
 				<ul class="problems">
-					{#each problems as p (p.role)}
-						<li><button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button></li>
+					{#each shownProblems as p (p.role)}
+						<li><button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button>{#if p.kind === "no-key" && part === "defaults"} <button type="button" class="tap" onclick={() => app.openSettings("api", serverId)}>{t("키 설정")}</button>{/if}</li>
+					{/each}
+					{#each shownFaults as f (f.id)}
+						<li><button type="button" class="jump" onclick={() => app.openSettings(`acp:${f.agent}`, serverId)}>{f.agentName}: {t("CLI에 연결하지 못함")}</button></li>
 					{/each}
 				</ul>
 			</Notice>
 		{/if}
-		<section class="set-group" bind:this={sections.default} data-focus="connections">
-			<div class="section-label">{t("연결")}</div>
+		{#if showConnections}
+		<section class="set-group" data-focus="connections">
+			<div class="head">
+				<span class="section-label">{t("연결")}</span>
+				{#if cfg.providers.some((p) => p.configured)}<Button size="sm" variant="ghost" disabled={busy || refreshingId !== null} title={t("연결의 모델 목록은 서버가 30분마다 저절로 갱신합니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingId === ALL}><Icon name="retry" /></span> {refreshingId === ALL ? t("불러오는 중…") : t("모든 연결 새로고침")}</Button>{/if}
+			</div>
 			<ProviderAccounts {serverId} refresh={accountsTick} onchange={() => void load(serverId)} />
 			{#if cfg.providers.length}
 				<div class="plist">
 					{#each cfg.providers as p (p.id)}
 						<div class="provwrap" animate:reflow in:rowIn out:rowOut>
 							<ProviderCard
+								{serverId}
 								{p}
 								{busy}
 								keying={keyFor === p.id}
@@ -266,26 +319,24 @@
 				<Button variant="dashed" onclick={() => (picking = true)}><Icon name="plus" /> {t("연결 추가")}</Button>
 			{/if}
 		</section>
+		{/if}
 
-		<section class="set-group">
+		{#if showDefaults}
+		<section class="set-group" bind:this={sections.default} data-focus="defaults">
 			<div class="section-label">{t("새 대화 기본 모델")}</div>
-			<ModelField
-				conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
+			<ServerModelField
+				{serverId}
 				models={chatModels}
 				providers={providerList}
 				value={shownModel}
 				level={shownThinking}
 				tier={cfg?.effectiveDefaults?.serviceTier}
-				{tierApi}
-				favs={serverId === app.serverId ? app.favModels : []}
-				onfav={serverId === app.serverId ? (p, id) => app.toggleFavModel(p, id) : undefined}
-				onmove={serverId === app.serverId ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
+				speed
 				allowUnset
 				unsetLabel={t("서버 기본값")}
 				placeholder={t("서버 기본값")}
 				disabled={busy}
-				invalid={Boolean(shownModel) && (shownNoKey || !shownInfo || !shownInfo.configured)}
-				label={t("기본 모델")}
+				label={t("새 대화 기본 모델")}
 				onpick={pickDefault}
 			/>
 			<p class="hint note">
@@ -318,6 +369,7 @@
 		<div bind:this={sections.fallback}><FallbackModelSection {serverId} models={chatModels} providers={providerList} /></div>
 
 		<ImageModelSection {serverId} {models} providers={providerList} />
+		{/if}
 
 		{#if picking}
 			<ConnectModal
@@ -340,6 +392,17 @@
 
 <style>
 
+	.set-group > .head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.set-group > .head > :global(.btn) {
+		margin-left: auto;
+	}
+	.spinwrap {
+		display: inline-flex;
+	}
 	.mc {
 		display: flex;
 		flex-direction: column;

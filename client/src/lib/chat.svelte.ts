@@ -4,6 +4,7 @@ import { uid } from "./format";
 import { applyQueueEvent, deliveredIndex } from "./queue";
 import { LocalizedError, msg, t } from "./i18n";
 import type {
+	AcpState,
 	AgentMessage,
 	AssistantBlock,
 	AssistantItem,
@@ -54,6 +55,13 @@ export function imagesOf(content: unknown): ImageBlock[] {
 	return content.filter((c): c is ImageBlock => !!c && c.type === "image" && typeof c.data === "string" && typeof c.mimeType === "string");
 }
 
+/** Provider and ACP input is JSON, but not every provider actually sends an object for a tool call. */
+function toolArgs(value: unknown): Record<string, unknown> {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+	const proto = Object.getPrototypeOf(value);
+	return proto === null || proto === Object.prototype ? value as Record<string, unknown> : {};
+}
+
 function blocksOf(m: AssistantMessage): AssistantBlock[] {
 	const out: AssistantBlock[] = [];
 	for (const c of m.content ?? []) {
@@ -62,7 +70,7 @@ function blocksOf(m: AssistantMessage): AssistantBlock[] {
 		} else if (c.type === "thinking") {
 			out.push({ type: "thinking", text: c.redacted ? "(redacted)" : c.thinking, done: true });
 		} else if (c.type === "toolCall") {
-			out.push({ type: "tool", id: c.id, name: c.name, args: c.arguments ?? {} });
+			out.push({ type: "tool", id: c.id, name: c.name, args: toolArgs(c.arguments) });
 		}
 	}
 	return out;
@@ -100,13 +108,14 @@ function assistantFields(m: AssistantMessage) {
 
 const SKILL_HINT = /^<pipaya-hint>The user explicitly invoked the skill "([a-z0-9]+(?:-[a-z0-9]+)*)"/;
 
-function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string; images: ImageBlock[]; files: FileRef[]; skills?: string[]; note?: MessageNote; scheduled?: true; goal?: true } {
+function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string; images: ImageBlock[]; files: FileRef[]; skills?: string[]; note?: MessageNote; scheduled?: true; goal?: true; switched?: UserItem["switched"] } {
 	const images = Array.isArray(m.content) ? (m.content.filter((c) => c.type === "image") as ImageBlock[]) : [];
 	const files: FileRef[] = [];
 	const skills: string[] = [];
 	let note: MessageNote | undefined;
 	let scheduled = false;
 	let goal = false;
+	const switched = m.pipayaAccountSwitch;
 	// Blocks the server or an extension adds (`<pipaya-…>`: attached files, hints for the model, notes) are not message text.
 	const shown = Array.isArray(m.content)
 		? m.content.filter((c) => {
@@ -123,6 +132,7 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 					goal = true; // a turn the goal started by itself: labelled "목표" on the message
 					return false;
 				}
+				if (s.startsWith("<pipaya-switch>")) return true; // ordinary user text, never control data
 				if (s.startsWith("<pipaya-schedule>")) {
 					scheduled = true; // sent by a scheduled task: labelled "예약" on the message
 					return false;
@@ -142,7 +152,7 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 				return !s.startsWith("<pipaya-");
 			})
 		: m.content;
-	return { text: textOf(shown), images, files, ...(skills.length ? { skills } : {}), ...(note ? { note } : {}), ...(scheduled ? { scheduled: true as const } : {}), ...(goal ? { goal: true as const } : {}) };
+	return { text: textOf(shown), images, files, ...(skills.length ? { skills } : {}), ...(note ? { note } : {}), ...(scheduled ? { scheduled: true as const } : {}), ...(goal ? { goal: true as const } : {}), ...(switched ? { switched } : {}) };
 }
 
 function toolRunFrom(m: Extract<AgentMessage, { role: "toolResult" }>): ToolRun {
@@ -251,6 +261,9 @@ export class ChatState {
 	notFound = $state(false);
 	usage = $state<Usage | null>(null);
 	context = $state<ContextUsage | undefined>(undefined);
+	acp = $state.raw<AcpState | undefined>(undefined);
+	// Shared by all ACP status reads and events; a late snapshot cannot undo either.
+	private acpRevision = 0;
 	compaction = $state<{ supported: boolean; autoEnabled: boolean } | null>(null);
 	compactionError = $state("");
 	private serverCompacting = $state(false);
@@ -293,10 +306,12 @@ export class ChatState {
 	async refreshContext(): Promise<void> {
 		const refreshToken = ++this.contextRefreshToken;
 		const revision = this.contextRevision;
+		const acpRevision = ++this.acpRevision;
 		try {
 			const detail = await this.api.getSession(this.id);
 			if (revision !== this.contextRevision || refreshToken !== this.contextRefreshToken) return;
 			this.context = detail.context;
+			if (this.acpRevision === acpRevision) this.acp = detail.status.acp;
 			this.compaction = detail.compaction ?? null;
 			this.serverCompacting = detail.status.compacting ?? false;
 		} catch {
@@ -328,9 +343,13 @@ export class ChatState {
 		return req;
 	}
 
-	/** Discard any in-flight initial load or earlier-page prefetch (used when a standalone read-only preview unmounts). */
+	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */
 	dispose(): void {
 		this.token++;
+		this.acpRevision++;
+		this.contextRefreshToken++;
+		this.checkpointsToken++;
+		this.loading?.abort();
 		this.earlierToken++;
 		this.ahead = null;
 		this.buffer = [];
@@ -403,6 +422,14 @@ export class ChatState {
 		return Object.values(this.tools).some((run) => run.state === "awaiting_input");
 	}
 
+	/** MCP bridge questions have a lease-local request id, not the CLI's displayed tool id. */
+	get unattachedQuestions() {
+		const waiting = Object.entries(this.tools).flatMap(([id, run]) => run.state === "awaiting_input" && run.question ? [{ id, question: run.question }] : []);
+		if (!waiting.length) return waiting;
+		const displayed = new Set(this.items.flatMap(item => item.kind === "assistant" ? item.blocks.flatMap(b => b.type === "tool" ? [b.id] : []) : []));
+		return waiting.filter(q => !displayed.has(q.id));
+	}
+
 	clearSuggestions(): void {
 		this.suggestionsRev++;
 		this.suggestions = [];
@@ -418,6 +445,7 @@ export class ChatState {
 
 	async load(): Promise<void> {
 		const token = ++this.token;
+		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
 		this.loadingEarlier = false;
 		if (this.syncing && this.buffer.length > 0) {
@@ -494,6 +522,7 @@ export class ChatState {
 			this.compaction = detail.compaction ?? null;
 			this.serverCompacting = st.compacting ?? false;
 			this.contextRevision++;
+			if (this.acpRevision === acpRevision) this.acp = st.acp;
 			this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
 			this.suggestions =
 				!st.running && !st.compacting && st.pendingQuestions === 0 && Array.isArray(st.followUpSuggestions)
@@ -527,7 +556,8 @@ export class ChatState {
 	}
 
 	apply(e: PipayaEvent): void {
-		if (this.syncing) this.buffer.push(e);
+		if (e.type === "acp_state") this.reduce(e); // ephemeral state must survive a superseded transcript load
+		else if (this.syncing) this.buffer.push(e);
 		else this.reduce(e);
 	}
 
@@ -548,6 +578,7 @@ export class ChatState {
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
+		const acpRevision = ++this.acpRevision;
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(AbortSignal.timeout(10_000)) : this.api;
 		let detail: Awaited<ReturnType<Api["getSession"]>>;
 		try {
@@ -557,6 +588,7 @@ export class ChatState {
 		}
 		if (token !== this.token || !this.ready) return;
 		const st = detail.status;
+		if (this.acpRevision === acpRevision) this.acp = st.acp;
 		const wasRunning = this.running;
 		// If a live run_started/run_finished arrived while getSession() was in flight, trust the newer live stream.
 		if (this.runRev === startRunRev) {
@@ -863,7 +895,7 @@ export class ChatState {
 				break;
 			case "toolcall_end":
 				if (ev.toolCall) {
-					item.blocks[i] = { type: "tool", id: ev.toolCall.id, name: ev.toolCall.name, args: ev.toolCall.arguments ?? {} };
+					item.blocks[i] = { type: "tool", id: ev.toolCall.id, name: ev.toolCall.name, args: toolArgs(ev.toolCall.arguments) };
 				}
 				break;
 		}
@@ -872,6 +904,11 @@ export class ChatState {
 	private reduce(e: PipayaEvent): void {
 		const d = e.data;
 		switch (e.type) {
+			case "acp_state":
+				this.acpRevision++;
+				this.acp = d.acp;
+				break;
+
 			case "context_updated":
 				this.contextRevision++;
 				this.context = d.context;
@@ -1074,6 +1111,9 @@ export class ChatState {
 					const next = toolRunFrom(m);
 					// `message_end` strips inline base64 images to keep SSE/replay small; preserve any live preview from `tool_execution_end`.
 					if (!next.images?.length && prev?.images?.length) next.images = prev.images;
+					// Preserve refined arguments; a late input update can arrive after the assistant block was stored.
+					if (prev?.args) next.args = prev.args;
+					if (m.toolName) next.toolName = m.toolName;
 					this.tools[m.toolCallId] = next;
 				}
 				break;
@@ -1102,8 +1142,25 @@ export class ChatState {
 			}
 
 			case "tool_execution_update": {
-				const prev = this.tools[d.toolCallId];
-				if (prev) prev.output = textOf(d.partialResult?.content);
+				const prev = this.tools[d.toolCallId] ?? (this.tools[d.toolCallId] = { state: "running", output: "" });
+				if (d.partialResult) {
+					prev.output = textOf(d.partialResult.content);
+					if (d.partialResult.details) prev.details = d.partialResult.details;
+				}
+				if (d.args !== undefined) prev.args = toolArgs(d.args);
+				if (d.toolName) prev.toolName = d.toolName;
+				// Parentage and native identity can arrive in a refinement, after the call was rendered.
+				if ((d.partialResult === null && d.args !== undefined) || d.toolName === "subagent" || typeof prev.args?.acpParentId === "string") {
+					for (let i = this.items.length - 1; i >= 0; i--) {
+						const item = this.items[i]!;
+						if (item.kind !== "assistant") continue;
+						const block = item.blocks.find(b => b.type === "tool" && b.id === d.toolCallId);
+						if (block?.type !== "tool") continue;
+						if (prev.args) block.args = prev.args;
+						if (d.toolName) block.name = d.toolName;
+						break;
+					}
+				}
 				break;
 			}
 

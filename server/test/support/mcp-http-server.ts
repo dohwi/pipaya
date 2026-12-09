@@ -28,6 +28,10 @@ export interface StatefulMcpHttp {
 	setNextCallStatus(status: number | null): void;
 	setAlwaysCallStatus(status: number | null): void;
 	pauseInitialize(): { waitUntilStarted: Promise<void>; release: () => void };
+	/** `InitializeResult.instructions` of the sessions initialized from now on (`undefined` = none). */
+	setInstructions(text: string | undefined): void;
+	/** The next tools/call runs (counted, upper-cased) and then waits for `release` before it answers. */
+	holdNextCallAnswer(): { waitUntilRan: Promise<void>; release: () => void };
 }
 
 /** A stateful Streamable HTTP MCP server for tests: issues mcp-session-id and returns 404 for unknown/expired sessions. */
@@ -39,6 +43,8 @@ export function startStatefulMcpHttp(): StatefulMcpHttp {
 	let nextCallStatus: number | null = null;
 	let alwaysCallStatus: number | null = null;
 	let initGate: { started: () => void; wait: Promise<void> } | null = null;
+	let instructions: string | undefined;
+	let answerGate: { ran: () => void; wait: Promise<void> } | null = null;
 
 	const srv = Bun.serve({
 		port: 0,
@@ -72,7 +78,7 @@ export function startStatefulMcpHttp(): StatefulMcpHttp {
 						headers: { "content-type": "application/json" },
 					});
 				}
-				const server = new McpServer({ name: "stateful", version: "1.0.0" });
+				const server = new McpServer({ name: "stateful", version: "1.0.0" }, instructions !== undefined ? { instructions } : {});
 				server.registerTool("shout", { description: "Upper-case the text", inputSchema: { text: z.string() } }, async ({ text }) => ({
 					content: [{ type: "text", text: text.toUpperCase() }],
 				}));
@@ -114,6 +120,15 @@ export function startStatefulMcpHttp(): StatefulMcpHttp {
 				}
 			}
 
+			if (parsed?.method === "tools/call" && answerGate) {
+				const gate = answerGate;
+				answerGate = null;
+				const res = await transport.handleRequest(forwarded);
+				const body = await res.text();
+				gate.ran();
+				await gate.wait;
+				return new Response(body, { status: res.status, headers: res.headers });
+			}
 			return transport.handleRequest(forwarded);
 		},
 	});
@@ -146,6 +161,17 @@ export function startStatefulMcpHttp(): StatefulMcpHttp {
 			const wait = new Promise<void>((r) => { release = r; });
 			initGate = { started, wait };
 			return { waitUntilStarted, release };
+		},
+		setInstructions(text) {
+			instructions = text;
+		},
+		holdNextCallAnswer() {
+			let ran!: () => void;
+			let release!: () => void;
+			const waitUntilRan = new Promise<void>((r) => { ran = r; });
+			const wait = new Promise<void>((r) => { release = r; });
+			answerGate = { ran, wait };
+			return { waitUntilRan, release };
 		},
 	};
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
@@ -128,11 +128,16 @@ const clientFor = (app: App) => async (method: any, url: string, payload?: unkno
 	return { status: r.statusCode, json: r.body ? r.json() : undefined };
 };
 
-async function setup() {
+async function setup(observeEnds = false) {
 	const upstream = startControlledUpstream();
 	cleanups.push(() => upstream.stop());
 	const env = makeEnv();
-	const app = await buildApp(env.cfg);
+	const observers = join(env.dir, "observers");
+	if (observeEnds) {
+		mkdirSync(observers);
+		writeFileSync(join(observers, "probe.js"), `export default pi => { const ends=[]; pi.on("agent_end", e => ends.push(e)); pi.registerMethod("ends", () => ends); };`);
+	}
+	const app = await buildApp(env.cfg, observeEnds ? { extensionDirs: [observers], home: env.dir } : undefined);
 	cleanups.push(() => app.close());
 	const api = clientFor(app);
 	expect(
@@ -175,6 +180,35 @@ describe("hasAssistantOutputOrTools", () => {
 });
 
 describe("abort prompt recall", () => {
+	test("extension agent_end reports a requested stop, not a stale cause on the next run", async () => {
+		const { api, upstream } = await setup(true);
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		upstream.setMode("silent-hang"); const started = upstream.waitForRequest();
+		await api("POST", path + "/messages", { text: "interrupt me" }); await started;
+		await api("POST", path + "/abort"); await untilIdle(api, id);
+		upstream.setMode("ok"); await api("POST", path + "/messages", { text: "resume" }); await untilIdle(api, id);
+		const ends = (await api("POST", "/server-extensions/probe/methods/ends")).json.result;
+		expect(ends).toHaveLength(2); expect(ends[0]).toMatchObject({ sessionId: id, stopCause: "user" });
+		expect(ends[1]).toMatchObject({ sessionId: id }); expect(ends[1]).not.toHaveProperty("stopCause");
+	});
+
+	test("a non-ACP provider reporting aborted with an error still finishes as an error", async () => {
+		const { app, api, upstream } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		upstream.setMode("silent-hang");
+		const started = upstream.waitForRequest();
+		await api("POST", path + "/messages", { text: "first run" });
+		await started;
+		const live = (app.sessions as any).live.get(id);
+		live.agent.abort(); // simulate provider cancellation; don't set SessionManager's user stop cause
+		await untilIdle(api, id);
+		expect(lastRunFinished(app, id)).toMatchObject({ status: "error" });
+		const messages = (await api("GET", path + "/messages")).json.messages;
+		expect(messages.at(-1)?.message).toMatchObject({ role: "assistant", stopReason: "error" });
+	});
+
 	test("recalls user prompt and rolls back DB + memory when aborted before any assistant output", async () => {
 		const { app, api, upstream } = await setup();
 		const id = (await api("POST", "/sessions", {})).json.id as string;

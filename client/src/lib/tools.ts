@@ -44,10 +44,11 @@ export const isImageTool = (name: string) => name === IMAGE_TOOL;
 export const toolIcon = (name: string, args: Record<string, unknown> = {}): ToolIcon => {
 	const kind = toolKind(name, args);
 	if (kind !== "other") return LOOK[kind].icon;
-	if (name === "delegate") return "bot";
+	if (name === "delegate" || name === "subagent") return "bot";
 	if (name === "schedule") return "clock";
 	if (name === "goal") return "target";
 	if (name === "workdir") return "fork";
+	if (name === "sidebar") return "folder";
 	if (/search|fetch|web|browse/i.test(name)) return "globe";
 	return LOOK.other.icon;
 };
@@ -185,6 +186,8 @@ export function summarizeGenericArgs(args: Record<string, unknown>): string {
 export function toolSummary(name: string, args: Record<string, unknown>): string {
 	if (toolKind(name, args) === "skill") return "";
 	switch (name) {
+		case "acp_tool":
+			return clip(firstLine(typeof args.title === "string" ? args.title.trim() : ""), 90);
 		case "bash":
 			return splitCd(str(args.command)).rest;
 		case IMAGE_TOOL:
@@ -201,6 +204,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 			const n = Array.isArray(args.edits) ? args.edits.length : 0;
 			return n > 1 ? `${str(args.path)} (${n})` : str(args.path);
 		}
+		case "subagent": return clip(firstLine(str(args.task)), 90);
 		case "delegate":
 			return clip(`${str(args.role)}: ${firstLine(str(args.task))}`, 90);
 		case "peer": {
@@ -231,6 +235,11 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		}
 		case "workdir":
 			return clip([str(args.action), str(args.path)].filter(Boolean).join(" · "), 90);
+		case "sidebar": {
+			const tail = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? p;
+			const dirs = Array.isArray(args.dirs) ? args.dirs.map((d) => tail(str(d))).filter(Boolean).join(", ") : "";
+			return clip([str(args.action), str(args.project), str(args.name), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
+		}
 		default:
 			return summarizeGenericArgs(args);
 	}

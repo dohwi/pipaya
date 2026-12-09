@@ -1,4 +1,7 @@
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AcpAgent } from "./acp/agent.ts";
+import type { AcpFailure } from "./acp/failover.ts";
+import type { AcpState } from "./acp/live-state.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
 import type { RunStopCause } from "./run-guard.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
@@ -15,6 +18,11 @@ During long work, between tool calls, give a one-line progress note in plain wor
 Files the user attaches are saved in the working directory and listed in the message. To hand a file back (a report, image, export), write it into the working directory and cite its relative path once as a markdown link, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png); the user sees a preview, and a link to an image already renders inline (don't write both \`![](...)\` and \`[...](...)\` for the same image).`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
+/**
+ * Idle agent CLI processes kept running so the next prompt skips the cold start (Antigravity spends ~2.5s there). Each
+ * holds a few hundred MB: past this many, warming another chat stops the least recently used idle one.
+ */
+export const ACP_WARM_MAX = 4;
 
 /** A follow-up the server keeps itself: a command (the model never sees it), or a message queued behind one. */
 export type Deferred =
@@ -48,6 +56,7 @@ export interface CreateSessionInput {
 }
 
 export interface SessionStatus {
+	acp?: AcpState;
 	running: boolean;
 	pendingToolCalls: string[];
 	pendingQuestions: number;
@@ -87,7 +96,18 @@ export interface RecallCandidate {
 }
 
 export interface Live {
+	/** pi's agent loop, or for an agent-CLI session the ACP agent standing in for it (the same object as `acp`). */
 	agent: Agent;
+	/** Set when an official agent CLI (Claude Code, Codex, Antigravity) runs this session over ACP; its process ends with the session. */
+	acp?: AcpAgent;
+	revokeAcpBridge?: () => void;
+	retireAcp?: boolean;
+	/** Ends the wait for pre-prompt hooks when an ACP run is stopped. */
+	acpStart?: AbortController;
+	/** Why the CLI's last turn failed, when it was a spent usage limit or a lost login (reset at each run start). */
+	acpFailure?: AcpFailure;
+	/** Accounts this run already ran on, so automatic switching never goes back to one (reset at each run start). */
+	acpTried?: Set<string>;
 	nextSeq: number;
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;
@@ -107,6 +127,11 @@ export interface Live {
 	cacheStats: CacheStats;
 	/** Set while a compaction runs; aborting it cancels the summary call. */
 	compacting?: AbortController;
+	/**
+	 * Pictures (image-guard keys) left out of every request after the provider refused a request for its size or picture
+	 * count. Projection only: the stored history keeps them. Lives as long as this runtime, so later turns do not fail again.
+	 */
+	omittedImages?: Set<string>;
 	/** Set while a dropped stream waits for its retry; aborting it stops the wait and ends the run as aborted. */
 	retryWait?: AbortController;
 	/** Follow-ups that wait for the run to end, in the order they were typed: `/compact` and whatever was typed after it. */
@@ -136,6 +161,10 @@ export interface Live {
 	toolsDir: string;
 	/** Set when the session's tool set changed mid-run (e.g. MCP servers added/reloaded) so the next turn rebuilds tools. */
 	toolsDirty?: boolean;
+	/** MCP server-instruction keys rendered in full in the current system prompt (non-deferred mode). */
+	promptInstructionKeys?: ReadonlySet<string>;
+	/** The before-call gate's state for the current assistant step only: instruction keys it showed in that step. */
+	instructionsGate?: McpInstructionsStep;
 	/** Hints already given this run about working in another worktree without moving there (see work-tree.ts `stayHint`). */
 	hinted?: Set<string>;
 	/** Set by `before_agent_start` extensions; applies to the current run only. */
@@ -157,3 +186,15 @@ export const MAX_REPEATED_CALLS = 6;
 export const promptKey = (skills: SkillRef[], instructions: { path: string; content: string }[], mcpGuides = "") =>
 	JSON.stringify([skills.map((k) => [k.name, k.description, k.path]), instructions.map((i) => [i.path, i.content]), mcpGuides]);
 
+/** One assistant step of the MCP server-instructions gate: sibling calls of a server shown in this step wait. */
+export interface McpInstructionsStep {
+	message: unknown;
+	shown: Set<string>;
+}
+
+/** What the MCP server-instructions gate knows of one context (a session's or a subagent's). */
+export interface McpInstructionsGateState {
+	seen(key: string): boolean;
+	markSeen(key: string): void;
+	step: { current?: McpInstructionsStep };
+}

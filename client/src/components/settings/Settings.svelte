@@ -12,6 +12,8 @@
 	import VoicePane from "./VoicePane.svelte";
 	import SchedulesPane from "./SchedulesPane.svelte";
 	import GuardPane from "./GuardPane.svelte";
+	import AgentProfilesPane from "./AgentProfilesPane.svelte";
+	import EmptyState from "../ui/EmptyState.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
 	import Extensions from "../extensions/Extensions.svelte";
 	import Backup from "../server/Backup.svelte";
@@ -22,10 +24,12 @@
 	import Icon from "../ui/Icon.svelte";
 	import Pin from "../ui/Pin.svelte";
 	import { connectionState, orderServers, unreachable } from "../../lib/sidebar-model";
+	import { Api } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
-	import { SETTINGS_TABS, needsOnlineServer, queryWords, resolveSettingsTab, searchSettings, type Hit, type SettingsTabId } from "../../lib/settings-search";
-	import { t } from "../../lib/i18n";
+	import { SETTINGS_TABS, isModelsSub, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
+	import PiSdkPane from "../models/PiSdkPane.svelte";
+	import { t, tc } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { phoneBack, phoneStart, touchOnly } from "../../lib/settings-phone";
@@ -38,6 +42,11 @@
 	/** Sub-tabs inside grouped sections ("info": info|devices, "tools": tools|guard, "sessions": sessions|templates|voice). */
 	let infoSub = $state<"info" | "devices">(initial.tab === "info" && initial.sub === "devices" ? "devices" : "info");
 	let toolsSub = $state<"tools" | "guard">(initial.tab === "tools" && initial.sub === "guard" ? "guard" : "tools");
+	/**
+	 * "모델": "defaults" (the server-wide model choices, which take any model), "pisdk" (subscription sign-ins), "api"
+	 * (model connections) or one agent CLI's accounts (`acp:<agent>`; the server names the CLIs).
+	 */
+	let modelsSub = $state<ModelsSub>(initial.tab === "models" && isModelsSub(initial.sub) ? initial.sub : "defaults");
 	let sessionsSub = $state<"sessions" | "templates" | "voice">(
 		initial.tab === "sessions" && (initial.sub === "templates" || initial.sub === "voice") ? initial.sub : "sessions",
 	);
@@ -114,9 +123,63 @@
 	/** Same order as the sidebar: up, checking, then unreachable (shown only; the saved order is untouched). */
 	const chips = $derived(orderServers(app.servers.map((s) => ({ s, local: s.local, state: connectionState(app.links[s.id]?.net ?? "connecting") }))));
 	const serverOnline = $derived(!server || app.links[server.id]?.net === "online");
-	/** The shown server does not answer: its sections are off, only "정보" stays so the address or token can be fixed. */
+	/** The agent CLIs the server can run (it names them), one "모델" sub-tab each; empty until the server answers. */
+	let cliAgents = $state<{ server: string; list: { id: string; name: string }[] } | null>(null);
 	$effect(() => {
-		if (!serverOnline && needsOnlineServer(tab)) { extId = null; tab = "info"; }
+		const s = server;
+		if (!s || !serverOnline || tab !== "models") return;
+		if (cliAgents?.server === s.id) return;
+		const a = new Api({ baseUrl: s.baseUrl, token: s.token });
+		void a.acpProfiles().then((r) => { cliAgents = { server: s.id, list: r.agents.map((x) => ({ id: x.id, name: x.name })) }; }).catch(() => {});
+	});
+	/** Accounts of a CLI whose CLI failed to start or died when last used: its sub-tab carries a red dot. */
+	const cliFaultCount = (agent: string) => (server ? app.cliFaultsOf(server.id).filter((f) => f.agent === agent).length : 0);
+	const cliKnown = $derived(Boolean(server && cliAgents?.server === server.id));
+	const cliTabs = $derived(server && cliAgents?.server === server.id ? cliAgents.list : []);
+	/** A CLI tab asked for before the server named its CLIs waits for them; "acp" alone opens the first one. */
+	const modelSubShown = $derived(shownModelsSub(modelsSub, cliKnown ? cliTabs.map((a) => a.id) : null));
+	/**
+	 * The top row groups the agent CLIs under one "CLI" tab (일반 · PI SDK · CLI · API); a second row inside it picks the
+	 * CLI. Sub ids stay `acp:<agent>` (deep links, search, the connection dialog's link to one CLI's accounts).
+	 */
+	const modelTop = $derived<"defaults" | "pisdk" | "api" | "acp">(modelSubShown.startsWith("acp") ? "acp" : (modelSubShown as "defaults" | "pisdk" | "api"));
+	/** The CLI last shown on this server: the "CLI" tab reopens it instead of always the first one. */
+	let lastCli = $state<string | null>(null);
+	$effect(() => {
+		if (modelSubShown.startsWith("acp:")) lastCli = modelSubShown;
+	});
+	const cliFaultTotal = $derived(server ? app.cliFaultsOf(server.id).length : 0);
+	const pickModelTop = (v: "defaults" | "pisdk" | "api" | "acp") => {
+		modelsSub = v === "acp" ? ((lastCli && cliTabs.some((a) => `acp:${a.id}` === lastCli) ? lastCli : "acp") as ModelsSub) : v;
+	};
+	/** Asked again while Settings is open (the connection dialog's link to one CLI's accounts). */
+	// svelte-ignore state_referenced_locally
+	let seenSeq = app.settingsSeq;
+	$effect(() => {
+		const seq = app.settingsSeq;
+		if (seq === seenSeq) return;
+		seenSeq = seq;
+		const want = resolveSettingsTab(untrack(() => app.settingsTab));
+		untrack(() => {
+			const target = app.settingsServer;
+			if (target && target !== "new" && app.servers.some((s) => s.id === target)) showServer(target);
+			if (want.tab === "models" && isModelsSub(want.sub)) modelsSub = want.sub;
+			go(want.tab);
+			step = "detail";
+		});
+	});
+	/**
+	 * The shown server does not answer: its sections are off, only "정보" stays so the address or token can be fixed.
+	 * The section it left is kept and comes back once the server answers again: a phone that went to the browser to sign
+	 * in reconnects on return, and the sign-in must not land on another section.
+	 */
+	let parked: string | null = null;
+	$effect(() => {
+		const next = offlineTab({ tab, parked, online: serverOnline });
+		parked = next.parked;
+		if (next.tab === tab) return;
+		if (next.tab === "info") extId = null;
+		tab = next.tab;
 	});
 
 
@@ -129,6 +192,7 @@
 		searchSettings(words, {
 			hasServer: !!server,
 			serverOnline,
+			tools: server ? app.links[server.id]?.toolsInfo : null,
 			shortcuts: ACTIONS.map((a) => {
 				const combo = app.prefs.bindings[a.id];
 				return { id: a.id, label: a.label, hint: a.hint, combo, shown: formatCombo(combo) };
@@ -141,13 +205,40 @@
 			infoSub = h.target.sub === "devices" ? "devices" : "info";
 		} else if (h.target.tab === "tools") {
 			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
+		} else if (h.target.tab === "models") {
+			modelsSub = isModelsSub(h.target.sub) ? h.target.sub : "defaults";
 		} else if (h.target.tab === "sessions") {
 			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
 		}
 		go(h.target.tab);
 		step = "detail";
 		query = "";
+		toolJump = h.target.tool && server ? { name: h.target.tool, serverId: server.id } : null;
 	}
+
+	let toolJump = $state<{ name: string; serverId: string } | null>(null);
+	$effect(() => {
+		const jump = toolJump;
+		if (!jump) return;
+		const root = layout;
+		if (!root || tab !== "tools" || toolsSub !== "tools" || listing || server?.id !== jump.serverId || words.length) {
+			toolJump = null;
+			return;
+		}
+		let canceled = false;
+		const stop = watchTarget(root, { kind: "tool", name: jump.name }, (el) => {
+			void afterMotion(root).then(() => {
+				if (canceled || toolJump !== jump) return;
+				if (el?.isConnected) {
+					const focus = el.querySelector<HTMLElement>('[role="switch"]') ?? (el.hasAttribute("tabindex") ? el : null);
+					focus?.focus({ preventScroll: true });
+					flash(el);
+				}
+				toolJump = null;
+			});
+		});
+		return () => { canceled = true; stop(); };
+	});
 
 	/** Tablet-narrow: an open extension page is one step inside the window, so back returns to the list before it closes the window. */
 	$effect(() => {
@@ -189,7 +280,7 @@
 					{@const c = chips.find((x) => x.s.id === id)}
 					<span class="srvopt" class:off={c ? unreachable(c.state) : false}>
 						<span class="srvname">{label}</span>
-						{#if c && app.problemsOf(id).length}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.problemsOf(id).length })} />
+						{#if c && app.issueCount(id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(id) })} />
 						{:else if c && needsUpdate(id)}<Pin tone={app.compat === "ok" ? "ok" : "warn"} label={app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요")} />{/if}
 					</span>
 				{/snippet}
@@ -289,6 +380,49 @@
 				{:else}
 					{#key server.id}<ServerForm target={server.id} embedded section="sessions" />{/key}
 				{/if}
+			{:else if tab === "models" && server}
+				<div class="subtabs">
+					<Segmented
+						tabs
+						variant="underline"
+						label={t("모델 세부 구역")}
+						value={modelTop}
+						onchange={pickModelTop}
+						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "pisdk" as const, label: "PI SDK" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }]), { id: "api" as const, label: "API" }]}
+					>
+						{#snippet option({ id, label })}
+							{@const broken = id === "acp" ? cliFaultTotal : id === "defaults" && server ? app.problemsOf(server.id).length : 0}
+							<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={id === "defaults" ? t("설정 문제 {n}", { n: broken }) : t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
+						{/snippet}
+					</Segmented>
+				</div>
+				{#if modelTop === "acp" && cliTabs.length}
+					<div class="clitabs">
+						<Segmented
+							tabs
+							size="sm"
+							full={false}
+							label={t("CLI 선택")}
+							value={modelSubShown as `acp:${string}`}
+							onchange={(v) => (modelsSub = v)}
+							options={cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))}
+						>
+							{#snippet option({ id, label })}
+								{@const broken = cliFaultCount(id.slice(4))}
+								<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
+							{/snippet}
+						</Segmented>
+					</div>
+				{/if}
+				{#if modelSubShown.startsWith("acp:")}
+					{#key `${server.id}:${modelSubShown}`}<AgentProfilesPane serverId={server.id} agent={modelSubShown.slice(4)} />{/key}
+				{:else if modelSubShown === "acp"}
+					<EmptyState loading />
+				{:else if modelSubShown === "pisdk"}
+					{#key server.id}<PiSdkPane serverId={server.id} />{/key}
+				{:else}
+					{#key `${server.id}:${modelSubShown}`}<ServerForm target={server.id} embedded section="models" modelsPart={modelSubShown === "defaults" ? "defaults" : "connections"} />{/key}
+				{/if}
 			{:else if current.server && server}
 				{#key server.id}<ServerForm target={server.id} embedded section={current.id as "models" | "mcp"} only={current.id === "mcp" && extId?.startsWith("mcp:") ? extId.slice(4) : null} onselectmcp={(name) => (extId = name ? `mcp:${name}` : null)} />{/key}
 			{/if}
@@ -339,6 +473,15 @@
 		--pin-ring: var(--bg-active);
 	}
 	/* unreachable: a quieter name (still pressable: its "정보" tab fixes the address or token) */
+	/* the pin sits on the label's corner like the server chips' */
+	.subopt {
+		position: relative;
+		--pin-ring: var(--bg);
+	}
+	/* the CLI tab's own row: which CLI's accounts are shown below */
+	.clitabs {
+		margin-bottom: 16px;
+	}
 	.srvopt.off {
 		color: var(--text-faint);
 	}
@@ -378,6 +521,7 @@
 		min-width: 0;
 		padding: var(--dlg-body-t) var(--dlg-px) var(--dlg-body-b);
 		overflow-y: auto;
+		scrollbar-gutter: stable; /* Short, loading and tall panes must give the tab labels the same width. */
 		overflow-x: clip; /* the incoming pane starts a few px to the side */
 		scroll-padding-block: 12px; /* Tab scrolls the focused control in with its focus ring, not flush with the edge */
 	}

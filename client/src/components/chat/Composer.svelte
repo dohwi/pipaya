@@ -18,7 +18,7 @@
 	import { Ime } from "../../lib/composer/ime";
 	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
-	import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf } from "../../lib/slash-menu";
+	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
 	import { baseName, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
@@ -27,6 +27,8 @@
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
+	import AcpPlan from "./AcpPlan.svelte";
+	import { isAcpChat } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
 	import SendControls from "./SendControls.svelte";
@@ -39,7 +41,7 @@
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
 	import SlashMenu from "./SlashMenu.svelte";
 	import { cdArgOf, cdCompletion, cdHint, cdRowsOf, cdTab } from "../../lib/workdir-path";
-	import { allCommands, argumentSuggestions, argumentValuesOf, commandText, matchCommands, matchFamilyEntries, matchSkills, matchTemplates, parseSlash, SKILL_PREFIX, type SlashCommand } from "../../lib/commands";
+	import { allCommands, argumentSuggestions, argumentValuesOf, commandText, isUnavailableInAcpChat, matchCommands, matchFamilyEntries, matchSkills, matchTemplates, parseSlash, SKILL_PREFIX, type SlashCommand } from "../../lib/commands";
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -62,6 +64,7 @@
 	const domId = $props.id();
 	const menuListId = `${domId}-menu`;
 	const menuOptionId = (i: number) => `${domId}-menu-opt-${i}`;
+	let { centered = false }: { centered?: boolean } = $props();
 	const pane = getPane();
 	const chat = $derived(app.chatOf(pane.id));
 	/** This conversation's scheduled tasks (the open server's list, kept current by App), paused ones included. */
@@ -86,6 +89,8 @@
 	const ime = new Ime();
 
 	const running = $derived(chat?.running ?? false);
+	const acpChat = $derived(isAcpChat(app.session(pane.id)));
+	const acp = $derived(acpChat ? chat?.acp : undefined);
 	const compacting = $derived(chat?.compacting ?? false);
 	/** Most recent prompt of this conversation, shown in the empty input: glows softly while it runs, grey once done. */
 	const lastPrompt = $derived(lastPromptOf(chat?.items));
@@ -355,7 +360,10 @@
 	const slashToken = $derived(cdArg === null && !argSuggestions ? slashAt(text, caret) : null);
 	const slashQuery = $derived(slashToken?.query ?? null);
 	const slashScope = $derived(slashToken ? slashScopeOf({ atStart: slashToken.atStart, hasTrailing: slashToken.hasTrailing, attachments: attached.images.length, query: slashToken.query }) : null);
-	const commandList = $derived(slashQuery !== null && slashScope?.commands ? matchCommands(slashQuery) : []);
+	const commandNames = $derived(allCommands().flatMap((c) => [c.name, ...(c.aliases ?? [])]));
+	const commandList = $derived(slashQuery !== null && slashScope?.commands
+		? matchCommands(slashQuery).map((c) => acpChat && isUnavailableInAcpChat(c) ? { ...c, disabledReason: msg("CLI 채팅에서는 사용할 수 없습니다") } : c)
+		: []);
 	// Skills sit in the same menu after the commands, as `/skill:name`, tagged so they are not mistaken for commands.
 	let skillList = $state<{ name: string; description: string }[]>([]);
 	const inlineSkills = $derived(new Set(extractSkillNames(text)));
@@ -370,7 +378,7 @@
 	type FamilyEntry = { prefix: string; label: string; name: string; description: string; args?: string };
 	let familyList = $state<FamilyEntry[]>([]);
 	const familyMatches = $derived(slashQuery !== null && slashScope?.startMacros ? matchFamilyEntries(familyList, slashQuery) : []);
-	type SlashItem = SlashCommand | { skill: { name: string; description: string } } | { template: { name: string; description: string } } | { family: FamilyEntry };
+	type SlashItem = SlashCommand | Exclude<SlashEntry, { command: unknown }>;
 	// Same order as the menu rows (starred entries on top in saved order, picked skills last): row i is always slashList[i].
 	const slashList = $derived.by<SlashItem[]>(() => {
 		const entries = [
@@ -378,6 +386,7 @@
 			...skillMatches.map((skill) => ({ skill })),
 			...templateMatches.map((template) => ({ template })),
 			...familyMatches.map((family) => ({ family })),
+			...(acp && slashToken?.start === 0 ? matchCliCommands(acp.commands, slashToken.query, commandNames) : []),
 		];
 		return orderSlashEntries(entries, app.favSkills, inlineSkills, slashQuery ?? "").map((e) => ("command" in e ? e.command : e) as SlashItem);
 	});
@@ -489,7 +498,7 @@
 					? mentionRows(atMatches)
 					: argSuggestions
 						? optionRows(argSuggestions.options)
-						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
+						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it || "cli" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
 		(r) => r.id,
 	));
 
@@ -540,6 +549,10 @@
 	});
 
 	async function runSlash(cmd: SlashCommand, arg: string) {
+		if (acpChat && isUnavailableInAcpChat(cmd)) {
+			app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", pane.id);
+			return;
+		}
 		if (cmd.needsChat && !pane.id) {
 			app.toast(t("열려 있는 대화가 없습니다"), "error", pane.id);
 			return;
@@ -560,6 +573,7 @@
 
 	/** Menu pick: commands that take an argument are completed into the input; the rest run immediately. */
 	function pickSlash(cmd: SlashCommand) {
+		if (acpChat && isUnavailableInAcpChat(cmd)) return void runSlash(cmd, "");
 		if (cmd.argumentOptions || (cmd.args && !cmd.args.startsWith("["))) {
 			setText(`${commandText(cmd)} `);
 			return;
@@ -608,6 +622,9 @@
 	}
 
 	function pickRecommendation(index: number, completeOnly = false) {
+		// A tap on a row leaves the keyboard composing the last syllable ("@잔"): commit it first, or the editor skips
+		// redrawing the picked text and the late compositionend puts the typed text back.
+		editor?.commitComposition();
 		if (cdArg !== null) return completeCd(index);
 		if (mention) return pickMention(index);
 		if (atMention) return pickAt(index);
@@ -625,7 +642,9 @@
 		if (!cmd || !slashToken) return;
 		if ("skill" in cmd) return void applyMention(slashToken, `/${SKILL_PREFIX}${cmd.skill.name} `);
 		if ("template" in cmd) return void applyMention(slashToken, `/${PROMPT_PREFIX}${cmd.template.name} `);
+		if ("cli" in cmd) return void applyMention(slashToken, `/${cmd.cli.name} `);
 		if ("family" in cmd) return void applyMention(slashToken, `/${cmd.family.prefix}:${cmd.family.name} `);
+		if (cmd.disabledReason) return void runSlash(cmd, "");
 		if (slashToken.hasTrailing) return void applyMention(slashToken, `${commandText(cmd)} `);
 		if (completeOnly) applyMention(slashToken, `${commandText(cmd)}${cmd.args || cmd.argumentOptions ? " " : ""}`);
 		else pickSlash(cmd);
@@ -663,12 +682,15 @@
 		const raw = text;
 		const parsed = parseSlash(raw);
 		if (parsed) return void runSlash(parsed.cmd, parsed.arg), null;
-		const filtered = await extensions.filterComposer(raw);
+		const cliCommand = !!acp && isCliCommandMessage(acp.commands, raw);
+		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
-		const replyCopy = reply ? { ...reply } : null;
+		const replyCopy = reply && !cliCommand ? { ...reply } : null;
 		return {
 			key: pane.id,
 			sentText: raw,
+			// Do not turn indented plain text into a CLI command through ordinary send trimming.
+			verbatim: cliCommand || (!!acp && !replyCopy && preserveCliIndentation(acp.commands, filtered.text)),
 			body: (replyCopy ? makeQuote(replyCopy.text, replyCopy.who) : "") + filtered.text,
 			reply: replyCopy,
 			replyBody: replyCopy ? filtered.text : undefined,
@@ -700,7 +722,7 @@
 			if (!out) return;
 			const reqId = requestIdFor(out);
 			let recalled = false;
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; })) {
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim)) {
 				retryKey = null;
 				clearSent(out.key, out.sentText);
 			} else if (recalled) {
@@ -725,8 +747,8 @@
 			let recalled = false;
 			const onRecalled = () => { recalled = true; };
 			const ok = await (kind === "steer"
-				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled)
-				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled));
+				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim)
+				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim));
 			if (ok) {
 				retryKey = null;
 				clearSent(out.key, out.sentText);
@@ -1058,19 +1080,23 @@
 		const path = typeof parsed.path === "string" ? parsed.path.trim() : "";
 		if (!path) return;
 		const dir = !!parsed.dir;
+		const scope = draftScope, api = app.api, id = pane.id;
+		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api;
 		// Images dropped onto a vision-capable model attach as real inline image thumbnails so the model can see them directly.
-		if (!dir && vision && app.api && pane.id && previewKind(baseName(path)) === "image") {
+		if (!dir && vision && attached.images.length < MAX_IMAGES && api && id && previewKind(baseName(path)) === "image") {
 			try {
-				const blob = await app.api.fetchFile(pane.id, path);
+				const blob = await api.fetchFile(id, path);
+				if (!current()) return;
 				const file = new File([blob], baseName(path), { type: blob.type || "image/png" });
-				await attached.add([file]);
-				queueMicrotask(() => editor?.focus());
-				return;
+				if (await attached.tryWorkspaceImage(file, current)) {
+					queueMicrotask(() => editor?.focus());
+					return;
+				}
 			} catch {
 				// Fall back to `#path` mention if the file could not be fetched as an image.
 			}
 		}
-		attachWorkspacePath(path, dir);
+		if (current()) attachWorkspacePath(path, dir);
 	}
 
 	function onDrop(e: DragEvent) {
@@ -1110,10 +1136,11 @@
 
 {#if dragging}<DropZone />{/if}
 
-<div class="wrap" data-part="composer">
+<div class="wrap" class:centered data-part="composer">
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
+	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
 	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
@@ -1153,10 +1180,10 @@
 			ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 			onkeydown={onKey}
-			oninput={() => { voiceEnter = false; syncCaret(); }}
+			oninput={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
 			onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}
 			onclick={syncCaret}
-			onfocus={() => { voiceEnter = false; syncCaret(); }}
+			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
 			onpaste={onPaste}
 			oncompositionstart={() => ime.start()}
 			oncompositionend={onCompositionEnd}
@@ -1232,6 +1259,12 @@
 		transition:
 			border-color var(--motion-fast) var(--ease-std),
 			opacity var(--motion-fast) var(--ease-std);
+	}
+	.wrap.centered { max-width: 672px; /* 640px editor plus the two 16px gutters */ }
+	.centered .box { border-radius: var(--radius-panel); }
+	.centered .field-wrap :global(.editor) { min-height: 68px; }
+	@media (max-height: 480px) {
+		.centered .field-wrap :global(.editor) { min-height: 40px; }
 	}
 	.box:focus-within {
 		border-color: var(--accent);

@@ -267,3 +267,56 @@ describe("request limits (maxConcurrent)", () => {
 		expect(snapshot(f)).not.toBe(before);
 	});
 });
+
+describe("connection keys and proxy", () => {
+	const provider = (over: Partial<CustomProvider> = {}): CustomProvider => ({ id: "p", name: "P", baseUrl: "http://x/v1", api: "openai-completions", authRequired: true, models: [], configured: true, hasStoredKey: true, ...over });
+	test("an older server without keys gives an empty list", async () => {
+		const f = formFromProvider(provider());
+		expect(f.keys).toEqual([]);
+		expect(f.proxy).toBe("");
+	});
+	test("saved keys keep id, hint, cool-down and the masked proxy; the payload never carries a secret it did not get", async () => {
+		const { keysPayload } = await import("../src/lib/connection-form");
+		const f = formFromProvider(provider({ proxy: "http://u:********@h:1", keys: [{ id: "primary", hint: "…abcd", primary: true }, { id: "k1", label: "B", hint: "…efgh", proxy: "http://h:2", coolingUntil: 5 }] }));
+		expect(f.proxy).toBe("http://u:********@h:1");
+		expect(f.keys.map((k) => [k.id, k.label, k.hint, k.coolingUntil])).toEqual([["primary", "", "…abcd", undefined], ["k1", "B", "…efgh", 5]]);
+		expect(keysPayload(f)).toEqual([{ id: "primary", proxy: "" }, { id: "k1", label: "B", proxy: "http://h:2" }]);
+	});
+	test("moving keys stays in range", async () => {
+		const { moveKey, newKeyRow } = await import("../src/lib/connection-form");
+		const f = filled({ keys: [{ ...newKeyRow(), label: "a" }, { ...newKeyRow(), label: "b" }, { ...newKeyRow(), label: "c" }] });
+		moveKey(f, 0, -1);
+		moveKey(f, 2, 1);
+		expect(f.keys.map((k) => k.label)).toEqual(["a", "b", "c"]);
+		moveKey(f, 2, -1);
+		moveKey(f, 0, 1);
+		expect(f.keys.map((k) => k.label)).toEqual(["c", "a", "b"]);
+	});
+	test("proxy and key checks", async () => {
+		const { keysError, proxyError, newKeyRow } = await import("../src/lib/connection-form");
+		expect(proxyError("")).toBeNull();
+		expect(proxyError("  ")).toBeNull();
+		expect(proxyError("http://user:pass@host:8080")).toBeNull();
+		expect(proxyError("https://[::1]:3128")).toBeNull();
+		expect(proxyError("http://u:********@h:1")).toBeNull();
+		expect(proxyError("socks5://h:1")).toContain("http");
+		expect(proxyError("host:8080")).toContain("형식");
+		expect(proxyError("http://h:1/path")).toContain("형식");
+		expect(keysError(filled({ keys: [{ ...newKeyRow() }] }))).toContain("1번째");
+		expect(keysError(filled({ keys: [{ ...newKeyRow(), id: "k1" }] }))).toBeNull(); // a saved key needs no secret
+		expect(keysError(filled({ keys: [{ ...newKeyRow(), key: "sk", proxy: "ftp://h" }] }))).toContain("1번째 API 키");
+		expect(keysError(filled({ proxy: "socks5://h:1" }))).toContain("http");
+	});
+	test("editing a key or the proxy makes the form dirty; a cool-down does not", () => {
+		const f = formFromProvider(provider({ keys: [{ id: "k1", hint: "…efgh" }] }));
+		const before = snapshot(f);
+		f.keys[0]!.coolingUntil = 99;
+		expect(snapshot(f)).toBe(before);
+		f.keys[0]!.label = "x";
+		expect(snapshot(f)).not.toBe(before);
+		const g = formFromProvider(provider());
+		const b2 = snapshot(g);
+		g.proxy = "http://h:1";
+		expect(snapshot(g)).not.toBe(b2);
+	});
+});

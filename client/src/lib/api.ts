@@ -1,4 +1,4 @@
-import { EVENT_TYPES } from "@shared/events";
+import { EVENT_TYPES as SHARED_EVENT_TYPES } from "@shared/events";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
 import type { DelegateRun } from "./graph";
 import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo, SystemPromptInfo,
@@ -6,7 +6,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	CheckpointTurnSummary,
 	Question,
 	ActivityInfo,
-	ConfigurationInfo,
+	ConfigurationInfo, EndpointDefault,
 	ToolsInfo,
 	SkillCreateResult,
 	SkillSource,
@@ -22,6 +22,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	CustomProvider,
 	ApiFormat,
 	CustomProviderInput,
+	ProxyCheckResult,
 	ModelSelection,
 	PipayaEvent,
 	RewindMode,
@@ -37,6 +38,12 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	McpServer,
 	CommandFamily,
 	GuardInfo,
+	AcpProfileInput,
+	AcpLoginState,
+	AcpCompactionPatch,
+	AcpFailoverPatch,
+	ProxyCheck,
+	AcpProfilesInfo,
 	GuardSettings,
 	TemplateList,
 	TemplateScope,
@@ -46,6 +53,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ThinkingLevel, ServiceTier,
 } from "./types";
 import { LocalizedError, msg, t } from "./i18n";
+import type { AccountLimits } from "./account-limits";
 import type { RepoInfo } from "./projects";
 import { uniqueBy } from "./unique";
 import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER, PROTOCOL_HEADER, PROTOCOL_QUERY, PROTOCOL_VERSION, type ServerUpdateStatus, type ServerVersions } from "./protocol";
@@ -82,6 +90,8 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path === "/mcp" ||
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
+		(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && m === "GET")) ||
+		/^\/sessions\/[^/]+\/acp\/mode$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
 		/^\/sessions\/[^/]+\/workspace\//.test(path) ||
@@ -550,9 +560,8 @@ export class Api {
 		this.req<{ ok: boolean }>("PUT", `/providers/${encodeURIComponent(id)}/credential`, { key });
 	removeCredential = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/providers/${encodeURIComponent(id)}/credential`);
-	/** The provider's interactive API-key setup (subscription/OAuth logins are not supported). */
-	startLogin = (id: string) =>
-		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type: "api_key" });
+	startLogin = (id: string, type: "api_key" | "oauth") =>
+		this.req<LoginState>("POST", `/providers/${encodeURIComponent(id)}/login`, { type });
 	login = (loginId: string) => this.req<LoginState>("GET", `/logins/${encodeURIComponent(loginId)}`);
 	answerLogin = (loginId: string, promptId: number, value: string) =>
 		this.req<LoginState>("POST", `/logins/${encodeURIComponent(loginId)}/answer`, { promptId, value });
@@ -742,15 +751,20 @@ export class Api {
 	/** The OpenRouter catalog the model picker autocompletes from; `refresh` asks OpenRouter again now. */
 	catalogTiers = (model: string) => this.req<{ tiers: ServiceTier[] }>("GET", `/configuration/catalog/tiers?model=${encodeURIComponent(model)}`);
 	catalog = (refresh = false) => this.req<CatalogInfo>("GET", `/configuration/catalog${refresh ? "?refresh=1" : ""}`, undefined, undefined, 60_000);
-	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string }) =>
+	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string; proxy?: string; keyProxy?: string }) =>
 		this.req<{ models: { id: string; name?: string }[] }>("POST", "/configuration/discover", input, undefined, 60_000);
 	saveCustomProvider = (id: string, input: CustomProviderInput) =>
 		this.req<CustomProvider>("PUT", `/configuration/providers/${encodeURIComponent(id)}`, input);
 	/** Re-read the connection's model list from its upstream now; resolves with the updated connection. */
 	refreshCustomProvider = (id: string) =>
 		this.req<CustomProvider>("POST", `/configuration/providers/${encodeURIComponent(id)}/refresh`, undefined, undefined, 60_000);
+	/** The public IP the connection (or one of its keys) leaves from; `proxy` checks a typed, unsaved address instead. */
+	checkConnectionProxy = (id: string, input: { keyId?: string; proxy?: string }) =>
+		this.req<ProxyCheckResult>("POST", `/configuration/providers/${encodeURIComponent(id)}/proxy-check`, input, undefined, 30_000);
 	deleteCustomProvider = (id: string) =>
 		this.req<{ ok: boolean }>("DELETE", `/configuration/providers/${encodeURIComponent(id)}`);
+	setEndpointDefault = (ref: {provider: string; profile?: string}, choice: {model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null} | null) =>
+		this.req<{endpointDefaults: EndpointDefault[]}>("PUT", "/configuration/endpoint-default", {...ref, model: choice?.model ?? null, ...(choice?.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}), ...(choice?.serviceTier ? { serviceTier: choice.serviceTier } : {})});
 	setDefaultModel = (sel: DefaultModelSelection | null) =>
 		this.req<Pick<ConfigurationInfo, "defaults" | "effectiveDefaults">>("PUT", "/configuration/defaults", sel);
 	setDisabledTools = (disabled: string[]) => this.req<ToolsInfo>("PUT", "/configuration/tools", { disabled });
@@ -855,6 +869,31 @@ export class Api {
 	commandFamilies = (cwd?: string, signal?: AbortSignal) =>
 		this.req<{ cwd: string; families: CommandFamily[] }>("GET", `/server-extensions/commands${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, undefined, signal);
 	guard = (signal?: AbortSignal) => this.req<GuardInfo>("GET", "/guard", undefined, signal);
+	acpUsage = (refresh = false) => this.req<{ quotas: AccountLimits[] }>("GET", refresh ? "/acp/usage?refresh=1" : "/acp/usage", undefined, undefined, 90_000).then(result => result.quotas);
+	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
+	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
+	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
+	warmAcp = (id: string) => this.req<{ warm: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/acp/warm`);
+	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
+	/** How each CLI compacts its own context; only the CLIs named change. */
+	setAcpCompaction = (patch: AcpCompactionPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/compaction", patch);
+	/** Automatic account switching per CLI; only the CLIs named change. */
+	setAcpFailover = (patch: AcpFailoverPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/failover", patch);
+	/** An account marked as having spent its limit takes part in automatic switching again now. */
+	clearAcpSpent = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/available`);
+	/** The public IP an account goes out from: through `proxy` when given (a masked password = the saved one), else its saved proxy. */
+	checkAcpProxy = (profileId: string, proxy?: string) => this.req<ProxyCheck>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/proxy-check`, proxy === undefined ? {} : { proxy }, undefined, 30_000);
+	/** "계정 추가": the account waiting for its first sign-in (one already waiting is reused); 404 on servers from before it. */
+	addAcpProfile = (agent: string) => this.req<AcpProfilesInfo & { added: string }>("POST", "/acp/profiles/add", { agent });
+	/** Every switched-on account (or one) reads its models and limits again now; the answers arrive as events. */
+	refreshAcp = (profileId?: string) => this.req<AcpProfilesInfo>("POST", "/acp/refresh", profileId ? { id: profileId } : {});
+	/** Checks a profile's CLI again now (its login, then a start like a session's) and clears an old fault. */
+	checkAcpProfile = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/check`);
+	installAcpTool = (agent: string) => this.req<AcpProfilesInfo>("POST", `/acp/tools/${encodeURIComponent(agent)}/install`);
+	startAcpLogin = (profileId: string) => this.req<AcpLoginState>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/login`);
+	acpLogin = (id: string, signal?: AbortSignal) => this.req<AcpLoginState>("GET", `/acp/logins/${encodeURIComponent(id)}`, undefined, signal);
+	answerAcpLogin = (id: string, code: string) => this.req<AcpLoginState>("POST", `/acp/logins/${encodeURIComponent(id)}/answer`, { code });
+	cancelAcpLogin = (id: string) => this.req<AcpLoginState>("DELETE", `/acp/logins/${encodeURIComponent(id)}`);
 	setGuard = (body: GuardSettings) => this.req<GuardInfo>("PUT", "/guard", body);
 	templates = (cwd?: string, signal?: AbortSignal) =>
 		this.req<TemplateList>("GET", `/templates${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);
@@ -878,6 +917,9 @@ export class Api {
 	deleteSessions = (ids: string[]) => this.req<{ deleted: string[]; skipped: string[] }>("POST", "/sessions/delete", { ids }, undefined, 60_000);
 	forkSession = (id: string, atSeq?: number, title?: string) =>
 		this.req<Session>("POST", `/sessions/${id}/fork`, { atSeq, title });
+	/** Continue the conversation in another agent family: a new session whose first prompt carries a summary of this one. */
+	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean; requestId?: string }) =>
+		this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/handoff`, target, undefined, 120_000);
 	sessionCheckpoints = (id: string) =>
 		this.req<{ turns: CheckpointTurnSummary[] }>("GET", `/sessions/${encodeURIComponent(id)}/checkpoints`);
 	rewindSession = (id: string, body: { turnSeq: number; mode?: RewindMode; dryRun?: boolean; force?: boolean; expectedHistoryRevision?: number }) =>
@@ -1217,7 +1259,8 @@ export class Api {
 }
 
 /** Every event name the server can send, shared directly from `server/src/shared/events.ts`. */
-export { EVENT_TYPES };
+// The client also recognizes ACP state when built with an older shared event registry.
+export const EVENT_TYPES = [...new Set([...SHARED_EVENT_TYPES, "acp_state" as const])];
 
 /* ---------- helpers for the server list ---------- */
 

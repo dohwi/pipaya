@@ -5,6 +5,7 @@
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
 	import Notice from "../ui/Notice.svelte";
+	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
 	import { fullTime } from "../../lib/format";
 	import { dayLabel, dayStart } from "../../lib/format";
@@ -13,6 +14,7 @@
 	import { tick, untrack } from "svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Message from "./Message.svelte";
+	import QuestionReply from "./QuestionReply.svelte";
 	import FollowUpSuggestions from "./FollowUpSuggestions.svelte";
 	import WorkBox from "./WorkBox.svelte";
 	import type { ChatState } from "../../lib/chat.svelte";
@@ -34,6 +36,7 @@
 	const session = $derived(app.sessionAny(pane.id, pane.server));
 	const canContinue = $derived(
 		!pane.readonly &&
+			!isAcpChat(session) &&
 			canContinueRun({
 				ready: chat.ready,
 				running: chat.running,
@@ -428,57 +431,73 @@
 				{#if dayOf[n]}<div class="day" role="separator" aria-label={dayOf[n]}><span>{dayOf[n]}</span></div>{/if}
 				{@const end = n === units.length - 1}
 				<div class="unit" class:live={chat.running && end}>
-					{#if u.kind === "notice"}
-						<div class="notice-row">
-							<Notice
-								tone={u.item.tone === "warn" ? "warn" : u.item.tone === "ok" ? "ok" : "danger"}
-								role={u.item.tone === "warn" || u.item.tone === "ok" ? "status" : "alert"}
-							>
-								{u.item.text}
-								{#snippet action()}
-									{#if end && u.item.resumable && canContinue}
-										<Button size="sm" disabled={app.isSending(pane.id)} onclick={() => void app.retry(pane.id)}>{t("이어서 진행하기")}</Button>
-									{/if}
-								{/snippet}
-							</Notice>
-						</div>
-					{:else if u.kind === "entry"}
-						<EntryCard item={u.item} />
-					{:else if u.kind === "user" && u.item.goal}
-						<!-- a turn the goal started by itself: no bubble (the person did not write it), a line like the day heading -->
-						<div class="cont" role="separator" aria-label={t("목표를 이어서 진행")} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{t("목표를 이어서 진행")}</span></div>
-					{:else if u.kind === "user"}
-						<Message item={u.item} working={u.item.key === lastUserKey} elapsed={elapsedOf[n]} />
-					{:else}
-						<Message item={u.items[u.items.length - 1]!} turn={u.items} last={end} live={end && chat.running} />
-						{#if end && canContinue && !waitingFirst && !chat.awaitingQuestion && chat.suggestions.length > 0 && u.items[u.items.length - 1]?.stopReason === "stop"}
-							<FollowUpSuggestions
-								suggestions={chat.suggestions}
-								disabled={app.isSending(pane.id)}
-								onpick={(text, fillOnly) => {
-									if (fillOnly) {
-										if (pane.id && !pane.focused) void app.openSession(pane.id);
-										app.prefill = text;
-									} else {
-										chat.clearSuggestions();
-										void app.send(text, undefined, pane.id);
-									}
-								}}
-							/>
+					<svelte:boundary>
+						{#if u.kind === "notice"}
+							<div class="notice-row">
+								<Notice
+									tone={u.item.tone === "warn" ? "warn" : u.item.tone === "ok" ? "ok" : "danger"}
+									role={u.item.tone === "warn" || u.item.tone === "ok" ? "status" : "alert"}
+								>
+									{u.item.text}
+									{#snippet action()}
+										{#if end && u.item.resumable && canContinue}
+											<Button size="sm" disabled={app.isSending(pane.id)} onclick={() => void app.retry(pane.id)}>{t("이어서 진행하기")}</Button>
+										{/if}
+									{/snippet}
+								</Notice>
+							</div>
+						{:else if u.kind === "entry"}
+							<EntryCard item={u.item} />
+						{:else if u.kind === "user" && u.item.goal}
+							<!-- a turn the goal started by itself: no bubble (the person did not write it), a line like the day heading -->
+							<div class="cont" role="separator" aria-label={t("목표를 이어서 진행")} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{t("목표를 이어서 진행")}</span></div>
+						{:else if u.kind === "user" && u.item.switched}
+							<!-- the same message asked again on another account after automatic switching: a line naming both accounts -->
+							{@const sw = u.item.switched}
+							{@const why = sw.reason === "auth" ? t("로그아웃되어 다른 계정으로 전환했습니다.") : t("사용량 한도에 도달해 다른 계정으로 전환했습니다.")}
+							<div class="cont" role="separator" aria-label={`${t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}. ${why}`} title={`${why} ${fullTime(u.item.ts)}`}><span class="cl"><Icon name="arrow-right" />{t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}</span></div>
+						{:else if u.kind === "user"}
+							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={elapsedOf[n]} />
+						{:else}
+							<Message item={u.items[u.items.length - 1]!} turn={u.items} last={end} live={end && chat.running} />
+							{#if end && canContinue && !waitingFirst && !chat.awaitingQuestion && chat.suggestions.length > 0 && u.items[u.items.length - 1]?.stopReason === "stop"}
+								<FollowUpSuggestions
+									suggestions={chat.suggestions}
+									disabled={app.isSending(pane.id)}
+									onpick={(text, fillOnly) => {
+										if (fillOnly) {
+											if (pane.id && !pane.focused) void app.openSession(pane.id);
+											app.prefill = text;
+										} else {
+											chat.clearSuggestions();
+											void app.send(text, undefined, pane.id);
+										}
+									}}
+								/>
+							{/if}
 						{/if}
-					{/if}
-					{#if end && u.kind === "user" && hasUnansweredPrompt(u.item, canContinue, app.isSending(pane.id), chat.settled)}
-						<div class="notice-row">
-							<Notice tone="warn" role="status">
-								{t("답변이 생성되기 전에 중단되었습니다.")}
-								{#snippet action()}
-									<Button size="sm" disabled={app.isSending(pane.id)} onclick={() => void app.retry(pane.id)}>{t("이어서 진행하기")}</Button>
-								{/snippet}
-							</Notice>
-						</div>
-					{/if}
+						{#if end && u.kind === "user" && hasUnansweredPrompt(u.item, canContinue, app.isSending(pane.id), chat.settled)}
+							<div class="notice-row">
+								<Notice tone="warn" role="status">
+									{t("답변이 생성되기 전에 중단되었습니다.")}
+									{#snippet action()}
+										<Button size="sm" disabled={app.isSending(pane.id)} onclick={() => void app.retry(pane.id)}>{t("이어서 진행하기")}</Button>
+									{/snippet}
+								</Notice>
+							</div>
+						{/if}
+						{#snippet failed(_err, reset)}
+							<div class="notice-row"><Notice tone="warn" role="status" onretry={reset}>{t("이 메시지를 표시할 수 없습니다.")}</Notice></div>
+						{/snippet}
+					</svelte:boundary>
 				</div>
 			{/each}
+			{#each chat.unattachedQuestions as q (q.id)}
+				<QuestionReply id={q.id} paneId={pane.id} question={q.question} />
+			{/each}
+			{#if chat.acp?.bridgeWarning}
+				<div class="notice-row"><Notice tone="warn" role="status">{chat.acp.bridgeWarning === "not_listed" ? t("이 대화에서는 아직 pipaya 도구 연결을 확인하지 못했어요. 새 대화는 대화 목록에서 직접 만들 수 있어요.") : t("이 대화에는 pipaya 도구가 연결되지 않았어요. 여기서는 작업을 예약할 수 없지만, 새 대화는 대화 목록에서 직접 만들 수 있어요.")}</Notice></div>
+			{/if}
 			{#if waitingFirst}
 				<div class="row wait">
 					<div class="content"><WorkBox steps={[]} live /></div>

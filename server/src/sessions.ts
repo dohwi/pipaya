@@ -11,7 +11,7 @@ import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvCo
 import { createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
-import { badRequest, conflict, HttpError, notFound } from "./errors.ts";
+import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
@@ -19,8 +19,9 @@ import { streamAtTier } from "./served-tier.ts";
 import { onQueue } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
-import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type ThinkingLevel } from "./store.ts";
-import { formatMcpGuidesPrompt, MCP_SEARCH_TOOL, type McpManager } from "./mcp.ts";
+import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
+import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel } from "./store.ts";
+import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
@@ -31,6 +32,8 @@ import { GOAL_TOOL } from "./goal-tool.ts";
 import type { GoalManager } from "./goals.ts";
 import { MCP_TOOL } from "./mcp-tool.ts";
 import { SCHEDULE_TOOL } from "./schedule-tool.ts";
+import { SIDEBAR_TOOL, type SidebarOps } from "./sidebar-tool.ts";
+import { repoOf } from "./git-info.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { sameName } from "./member-names.ts";
 import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
@@ -38,28 +41,43 @@ import type { QuestionRequest } from "./questions.ts";
 import type { ExtensionHost } from "./extensions/host.ts";
 import type { MessageNote } from "./extensions/types.ts";
 import { IMAGE_TOOL, imageTool, type ImageModelSettings } from "./image-generation.ts";
-import { fitImagesInContext } from "./image-guard.ts";
+import { fitImagesInContext, imageKeys, omitImages, omittableImageKeys } from "./image-guard.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "./tool-images.ts";
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, loadSubagents, SUBAGENT_NAME, SUBAGENT_TIMEOUT_MS, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
-import { COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
+import { COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
 import type { GuardSettings } from "./guard.ts";
-import { runPromptTemplate } from "./templates.ts";
+import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
-import { DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { cliDelegate } from "./acp/delegate.ts";
+import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
+import { isAcpProvider, publicLabel } from "./acp/profiles.ts";
+import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
+import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
+import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
+import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
+import type { LegacyResume } from "./acp/legacy-tty.ts";
+import { newTurns, promptText, replayTurns } from "./acp/transcript.ts";
+
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
 import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 export { GOAL_OPEN, NOTE_OPEN, noteBlock, SCHEDULE_OPEN } from "./session-helpers.ts";
 export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus } from "./session-types.ts";
 
+/** After warming a chat's CLI failed, how long until it is tried again ahead of a prompt (a send still tries at once). */
+const ACP_WARM_RETRY_MS = 60_000;
 /** Minimum context size before repeated zero-output failures trigger an automatic compaction pass. */
 const ZERO_OUTPUT_COMPACT_MIN_TOKENS = 32_000;
+/** Requests resent with fewer old pictures after a 413 / picture-limit refusal: half of them, then the rest (then give up). */
+const IMAGE_RECOVERY_STEPS = 2;
 
 
 /** Why a chat cannot use an image model (also shown to the user as the error). */
@@ -67,6 +85,27 @@ const IMAGE_MODEL_IN_CHAT = "this is an image model: it does not chat. Pick a ch
 
 /** Errors compact() has already published as compaction_failed. */
 const reported = new WeakSet<object>();
+
+/** Most accounts one run moves through by automatic switching (each account at most once). */
+const MAX_ACCOUNT_SWITCHES = 10;
+/**
+ * Marks a prompt asked again on another account after automatic switching: `{from, to, reason}` (account names). The
+ * apps draw it as a line ("계정 전환"), not as a message the person wrote.
+ */
+const SWITCH_HINT_HEAD = "[pipaya] This chat continues on another account of the same agent CLI: the previous account could not go on (its usage limit was reached or it was signed out), so none of the earlier conversation is in your own memory. Answer the user's message below.";
+/** Room for what the previous account did on the message before it stopped. */
+const SWITCH_PARTIAL_MAX = 6000;
+
+const isSwitchPrompt = (m: AgentMessage | StoredMessage["message"]): boolean => !!(m as { pipayaAccountSwitch?: unknown }).pipayaAccountSwitch;
+
+/** The user message that started the last turn of a run (the prompt a failed turn answered). */
+function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { role: "user" }> | undefined {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i]!;
+		if (m.role === "user") return m as Extract<AgentMessage, { role: "user" }>;
+	}
+	return undefined;
+}
 
 /** A `delegate` call as the graph view shows it (see `SessionManager.delegateRuns`). */
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
@@ -78,7 +117,7 @@ export class SessionManager {
 	/** Runs that have not yet published run_finished. Tracked apart from `live`, which shutdown and delete empty first. */
 	private pendingRuns = new Set<Promise<void>>();
 	/** Accepted sends keyed by `sessionId\0clientRequestId` so retries after a lost ACK do not duplicate prompts. */
-	private recentSends = new Map<string, { accepted: PromptMode; at: number }>();
+	private recentSends = new Map<string, { accepted: PromptMode; deferred?: boolean; at: number }>();
 	private inflightSends = new Map<string, Promise<{ accepted: PromptMode }>>();
 	/** Request keys recalled while their send() promise was still settling (prevents late caching in recentSends). */
 	private recalledRequestKeys = new Set<string>();
@@ -95,6 +134,7 @@ export class SessionManager {
 	private bgBashShutdown: Promise<void> | null = null;
 	/** Active sendInner() count per session so rewind cannot race an in-flight prompt setup. */
 	private activeSends = new Map<string, number>();
+	private preparingAcpSends = new Map<string, Set<AbortController>>();
 	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/retry/workdir/delete). */
 	private rewinding = new Set<string>();
 	/** Background title/role generation, follow-up suggestions, and git worktree operations. */
@@ -120,6 +160,10 @@ export class SessionManager {
 	private guidedMcpServers = new Map<string, Set<string>>();
 	/** Per-session background bash jobs; cleaned up on session delete and server shutdown. */
 	private bgBash = new BackgroundBashManager();
+	/** What a session handed off from another agent tells that agent with its first prompt. */
+	private handoffNotes: HandoffNotes;
+	/** Handoffs by request id, so a repeated request returns the session the first one made. */
+	private handoffRequests = new Map<string, Promise<string>>();
 
 	setGroupSource(fn: () => GroupRef[]): void {
 		this.groupSource = fn;
@@ -163,6 +207,7 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
+		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
 			store,
 			registry,
@@ -207,7 +252,7 @@ export class SessionManager {
 			isRunning: (id) => this.isRunning(id),
 			deliver: (id, text, mode, busyMode, onAccepted) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted }),
 			rename: (id, name) => void this.update(id, { name }),
-			abort: (id) => this.abort(id),
+			abort: (id) => this.abortAndWait(id),
 			onRunFinished: (fn) => {
 				this.bus.subscribe((e) => {
 					if (e.type === "run_finished" && e.sessionId) fn(e.sessionId, e.data as { status?: string; error?: string | null });
@@ -266,8 +311,100 @@ export class SessionManager {
 		this.scheduler = s;
 	}
 
+	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
+	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
+
+	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "allowedDir">): void {
+		this.sidebarStore = ops;
+	}
+
+	private sidebarOps(): ToolContext["sidebar"] {
+		const s = this.sidebarStore;
+		if (!s) return undefined;
+		const restrict = this.cfg.restrictWorkspace;
+		return {
+			read: () => s.read(),
+			write: (v) => s.write(v),
+			repoRoot: (dir) => repoOf(dir)?.root ?? null,
+			allowedDir: restrict ? (dir) => isInside(this.cfg.workspaceRoot, dir) : undefined,
+		};
+	}
+
 	setGoals(g: GoalManager): void {
 		this.goals = g;
+	}
+
+	/** Agent CLIs over ACP (models `acp/<profile>`), wired by the app; without it those sessions refuse to run. */
+	private acp?: AcpRuntimeDeps;
+
+	attachAcp(deps: AcpRuntimeDeps): void {
+		this.acp = deps;
+	}
+
+	/**
+	 * Agent CLI sessions last shown in the retired terminal mode (see AcpLegacyTty): the first send reopens the CLI's
+	 * conversation strictly with `session/load` (never a quiet `session/new`) and adds what was said in the terminal to
+	 * the transcript before its own turn. A failure fails that send; the next one tries again. One job per session.
+	 */
+	private terminalImports = new Map<string, Promise<void>>();
+
+	private resumeLegacy(id: string, sameConversation: boolean): Promise<void> {
+		const running = this.terminalImports.get(id);
+		if (running) return running;
+		const job = this.importTerminalTurnsNow(id, sameConversation)
+			.then((opened) => { if (opened) this.acp?.legacy?.done(id); })
+			.finally(() => {
+				if (this.terminalImports.get(id) === job) this.terminalImports.delete(id);
+			});
+		this.terminalImports.set(id, job);
+		return job;
+	}
+
+	private legacyResume(record: SessionRecord): LegacyResume | undefined {
+		if (!isAcpProvider(record.provider) || !this.acp?.legacy?.has(record.id)) return undefined;
+		try { return this.acp.legacy.pending(record.id, this.acp.profiles.resolveModel(record.model).profile.id); }
+		catch { return undefined; }
+	}
+
+	/** True once the CLI reopened the conversation (whatever it replayed); false when it was not tried. */
+	private async importTerminalTurnsNow(id: string, sameConversation: boolean): Promise<boolean> {
+		await this.refreshChatModels();
+		const record = this.store.get(id);
+		if (this.closing || !record || record.closed || !this.acp) return false;
+		const model = this.registry.models.getModel(record.provider, record.model);
+		if (!model) return false;
+		const live = this.ensureLive(record);
+		let replay: Awaited<ReturnType<NonNullable<typeof live.acp>["open"]>>;
+		try { replay = await live.acp?.open(); }
+		catch (e) {
+			// the next send builds a fresh CLI process and tries the same conversation again
+			if (this.live.get(id) === live && !live.running) this.dispose(id);
+			throw conflict(e instanceof Error ? e.message : String(e), { reason: "resume_failed" });
+		}
+		if (this.live.get(id) !== live) return false;
+		if (live.running || this.closing || this.store.get(id)?.closed) return false;
+		if (!replay?.length) return true;
+		const turns = replayTurns(replay, { provider: record.provider, model: record.model });
+		const stored = this.store.projection(id).messages.map((m) => promptText(m.message as { role: string; content?: unknown })).filter(Boolean);
+		// the chat's own conversation holds its prompts first; one the terminal began holds none of them
+		const fresh = newTurns(turns, stored, sameConversation ? stored.length : 0);
+		if (!fresh.length) return true;
+		for (const turn of fresh) {
+			for (const msg of turn.messages) {
+				const seq = live.nextSeq++;
+				if (msg.role === "user") live.currentTurnSeq = seq;
+				this.store.appendMessage(id, seq, msg);
+				live.agent.state.messages = [...live.agent.state.messages, msg];
+				this.bus.publish(id, "message_end", { seq, message: msg });
+				this.ext?.notify("message_end", { sessionId: id, message: msg, seq }, id);
+			}
+		}
+		return true;
+	}
+
+	view(record: SessionRecord): SessionRecord {
+		// agent CLI sessions are chats only; `runtime` stays for clients that read it
+		return isAcpProvider(record.provider) ? { ...record, runtime: "acp" } : record;
 	}
 
 	private goalOps(selfId: string): ToolContext["goals"] {
@@ -370,9 +507,10 @@ export class SessionManager {
 		const compactionSeq = this.store.latestCompaction(sessionId)?.uptoSeq ?? 0;
 		for (const row of this.store.toolResults(sessionId, MCP_SEARCH_TOOL)) {
 			if (row.seq <= compactionSeq) continue;
-			const details = (row.message as { details?: { guided?: unknown } }).details;
-			if (Array.isArray(details?.guided)) {
-				for (const srv of details.guided) {
+			const details = (row.message as { details?: { guided?: unknown; instructed?: unknown } }).details;
+			for (const list of [details?.guided, details?.instructed]) {
+				if (!Array.isArray(list)) continue;
+				for (const srv of list) {
 					if (typeof srv === "string" && srv) set.add(srv);
 				}
 			}
@@ -388,14 +526,38 @@ export class SessionManager {
 	}
 
 	/**
-	 * Renders the `<mcp_guides>` block for the system prompt when the session is in non-deferred mode (<= 15 MCP tools).
-	 * Uses enabled server config (not transient connection state) so reconnects don't churn the system prompt cache.
-	 * Empty in deferred mode (where guides are delivered on demand inside `mcp_search` results to keep prompts small).
+	 * MCP blocks of the system prompt: attached guides and server instructions (non-deferred mode only, see
+	 * `mcpGuidesAndInstructions`) plus the metadata of skills MCP servers serve themselves (both modes; these follow the
+	 * live connection, so a server that disconnects drops them).
 	 */
-	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">): string {
-		if (!this.mcp || !this.skills || this.mcp.isDeferred()) return "";
-		const configured = this.mcp.enabledServerSkills();
-		if (!configured.length) return "";
+	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
+		if (out) out.instructionKeys = undefined;
+		const serverSkills = this.promptMcpServerSkills();
+		const guides = this.mcpGuidesAndInstructions(id, snapshot, out);
+		return [guides, serverSkills].filter(Boolean).join("\n\n");
+	}
+
+	/**
+	 * Metadata of skills served by MCP servers themselves (untrusted, bodies fetched on demand with `mcp_skill`), in both
+	 * deferred and non-deferred mode. Empty when no server serves skills or `mcp_skill` is switched off.
+	 */
+	private promptMcpServerSkills(): string {
+		if (!this.mcp || this.disabledTools().includes(MCP_SKILL_TOOL)) return "";
+		return formatMcpSkillsPrompt(this.mcp.serverSkillCatalog());
+	}
+
+	/**
+	 * The `<mcp_guides>` block when the session is in non-deferred mode (<= 15 MCP tools). Uses enabled server config
+	 * (not transient connection state) so reconnects don't churn the system prompt cache. Empty in deferred mode (where
+	 * guides are delivered on demand inside `mcp_search` results to keep prompts small).
+	 */
+	private mcpGuidesAndInstructions(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
+		if (!this.mcp || this.mcp.isDeferred()) return "";
+		const rendered = this.promptMcpInstructions();
+		if (out && rendered.keys.length) out.instructionKeys = new Set(rendered.keys);
+		const serverInstructions = rendered.text;
+		const configured = this.skills ? this.mcp.enabledServerSkills() : [];
+		if (!configured.length) return serverInstructions;
 		const hasReadTool = snapshot.tools.includes("read");
 		const entries = configured.map(({ server, skills }) => ({
 			server,
@@ -404,7 +566,87 @@ export class SessionManager {
 				includeBody: !hasReadTool,
 			}),
 		}));
-		return formatMcpGuidesPrompt(entries, { hasReadTool });
+		return [formatMcpGuidesPrompt(entries, { hasReadTool }), serverInstructions].filter(Boolean).join("\n\n");
+	}
+
+	/**
+	 * Untrusted server-sent `InitializeResult.instructions` for the non-deferred system prompt (scoped, escaped, capped),
+	 * only for servers with at least one tool sessions are actually offered (switched-off tools excluded).
+	 */
+	private promptMcpInstructions(): { text: string; keys: string[] } {
+		if (!this.mcp || this.mcp.isDeferred()) return { text: "", keys: [] };
+		const disabled = new Set(this.disabledTools());
+		const exposed = new Set([...this.mcp.toolServers()].filter(([n]) => !disabled.has(n)).map(([, srv]) => srv));
+		return formatMcpInstructionsPrompt(this.mcp.enabledServerInstructions().filter((e) => exposed.has(e.server)));
+	}
+
+	/**
+	 * Before-use gate for server instructions: the first call of a server's tool in the active context window whose
+	 * (untrusted) instructions the model has not seen, i.e. not in the system prompt (non-deferred) nor in an
+	 * `mcp_search` load result, is not executed; it returns the instructions and asks the model to retry. Covers lazily
+	 * started stdio servers, reconnects that change the text, compaction, and tools that stayed loaded across them.
+	 * Sibling calls to the same server in the same assistant message are held back too.
+	 */
+	private async mcpInstructionsGate(
+		toolName: string,
+		assistantMessage: unknown,
+		state: McpInstructionsGateState,
+		signal?: AbortSignal,
+	): Promise<{ block: true; reason: string } | undefined> {
+		if (!this.mcp) return undefined;
+		// Step-scoped: a new assistant message drops the previous step's markers. Done first, also for a server that is
+		// connecting (not in the catalog yet): the dispatch check reads the same step state.
+		if (state.step.current?.message !== assistantMessage) state.step.current = assistantMessage ? { message: assistantMessage, shown: new Set() } : undefined;
+		const server = this.mcp.serverOfTool(toolName);
+		if (!server) return undefined;
+		const hit = await this.mcp.instructionsBeforeCall(server, signal);
+		// "none" runs; "unknown" (connecting, failed) runs too: the call then waits or reports the connection error, and
+		// the dispatch check (mcpInstructionsAtDispatch) re-checks the connection it is actually sent on.
+		if (typeof hit === "string") return undefined;
+		const reason = this.mcpInstructionsHold(server, hit, state);
+		return reason === undefined ? undefined : { block: true, reason };
+	}
+
+	/**
+	 * Shared by the before-call gate and the dispatch check: the text to return instead of executing when `hit` (the
+	 * instructions of the connection checked) was not seen in this context or was just shown with a sibling call of
+	 * the current step; marks it seen so the model's retry runs.
+	 */
+	private mcpInstructionsHold(server: string, hit: McpCallInstructions, state: McpInstructionsGateState): string | undefined {
+		const step = state.step.current;
+		if (step?.shown.has(hit.key)) {
+			return `Not executed: the server instructions for "${server}" were just shown with another call in this step; read them, then call the tool again if it is still appropriate.`;
+		}
+		if (state.seen(hit.key)) return undefined;
+		state.markSeen(hit.key);
+		step?.shown.add(hit.key);
+		return `Not executed yet: MCP server "${server}" sent usage instructions you have not seen in this conversation. Read them, then call the tool again if it is still appropriate.\n\n${hit.block}`;
+	}
+
+	/**
+	 * Dispatch-time check (ToolContext.mcpInstructionsAtDispatch): the connection a call is finally sent on may not be
+	 * the one the before-call gate checked (automatic HTTP reconnect, reload/patch while waiting, lazy start).
+	 */
+	private mcpInstructionsAtDispatch(getState: () => McpInstructionsGateState | undefined): McpInstructionsAtDispatch {
+		return (server, hit) => {
+			if (!hit) return undefined;
+			const state = getState();
+			// Fail closed: nothing to check against (the session left memory while the call waited on a connection).
+			if (!state) return `Not executed: MCP server "${server}" sent usage instructions that could not be checked against this conversation. Call the tool again if it is still appropriate.`;
+			return this.mcpInstructionsHold(server, hit, state);
+		};
+	}
+
+	/** Gate state of a top-level session: seen = in its current system prompt (in full) or delivered in the active context window. */
+	private sessionInstructionsGate(sessionId: string): McpInstructionsGateState | undefined {
+		const live = this.live.get(sessionId);
+		if (!live || sessionId === "preview") return undefined;
+		return {
+			// An extension that replaces this run's system prompt also drops the instructions rendered in it.
+			seen: (key) => (live.runSystem?.replace === undefined && !!live.promptInstructionKeys?.has(key)) || this.getGuidedMcpServers(sessionId).has(key),
+			markSeen: (key) => this.markGuidedMcpServers(sessionId, [key]),
+			step: { get current() { return live.instructionsGate; }, set current(v) { live.instructionsGate = v; } },
+		};
 	}
 
 	/** What `schedule` may do, on behalf of session `selfId`. */
@@ -480,7 +722,7 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		const { provider, model } = await this.resolveModel(input.provider, input.model);
@@ -491,6 +733,7 @@ export class SessionManager {
 		const now = Date.now();
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+		this.assertVisibleModel(provider, model);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
@@ -510,15 +753,20 @@ export class SessionManager {
 			updatedAt: now,
 		};
 		this.store.create(record);
-		this.bus.publish(id, "session_created", record);
+		const view = this.view(record);
+		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
-		return record;
+		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
+		// a chat the person just made starts its CLI now, so the first prompt (seconds away) does not wait for it; that start
+		// also reads the CLI's models. Not for forks or handoffs: their history is copied in after this returns.
+		if (opts?.warm && !this.warmAcp(id) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
+		return view;
 	}
 
 	get(id: string): SessionRecord {
 		const s = this.store.get(id);
 		if (!s) throw notFound("session");
-		return s;
+		return this.view(s);
 	}
 
 	/** AGENTS.md files are re-read from disk on every use, like skills: edits apply from the next run. */
@@ -535,7 +783,7 @@ export class SessionManager {
 		return this.rewinding.has(id);
 	}
 
-	context(id: string, opts: { includeBreakdown?: boolean } = {}): SessionContext {
+	context(id: string, opts: { anthropicOAuth?: boolean; includeBreakdown?: boolean } = {}): SessionContext {
 		const record = this.get(id);
 		const snapshot = this.store.context(id);
 		const base = snapshot ?? previewContext(record, this.skills?.active(record.cwd, id), undefined);
@@ -576,7 +824,7 @@ export class SessionManager {
 			state: snapshot ? "applied" : "preview",
 			capturedAt: snapshot?.capturedAt ?? null,
 			toolSpecs,
-			systemPrompts: this.systemPromptList(record.provider, record.model),
+			systemPrompts: this.systemPromptList(record.provider, record.model, opts.anthropicOAuth),
 			readFiles: aggregateReadFiles(record.cwd, this.store.toolResults(id, "read")),
 			...(cacheStats && cacheStats.turns > 0 ? { cache: { ...cacheStats } } : {}),
 			...(breakdown ? { breakdown } : {}),
@@ -615,15 +863,25 @@ export class SessionManager {
 		};
 	}
 
+	async setAcpMode(id: string, modeId: string): Promise<void> {
+		const record = this.get(id);
+		if (record.runtime !== "acp") throw badRequest("this is not an ACP chat session");
+		const acp = this.live.get(id)?.acp;
+		if (record.closed || !acp) throw conflict("the agent CLI is not open yet");
+		await acp.setMode(modeId);
+	}
+
 	status(id: string): SessionStatus {
-		this.get(id);
+		const record = this.get(id);
 		const live = this.live.get(id);
 		const pendingQuestions = this.questions?.list(id).length ?? 0;
 		const followUpSuggestions =
 			!live?.running && !live?.compacting && pendingQuestions === 0
 				? this.suggester.get(id, this.store.nextSeq(id) - 1)
 				: [];
+		const acp = record.runtime === "acp" && !record.closed ? live?.acp?.acpState : undefined;
 		return {
+			...(acp ? { acp } : {}),
 			running: live?.running ?? false,
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
 			pendingQuestions,
@@ -676,6 +934,7 @@ export class SessionManager {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 
+		if (isAcpProvider(record.provider)) throw badRequest("/btw needs a model API; this session runs on an agent CLI");
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
 		if (signal?.aborted) {
@@ -722,7 +981,8 @@ export class SessionManager {
 				rawMessages = this.projectedMessages(id);
 			}
 
-			const cleaned = snapshotBtwMessages(rawMessages);
+			const omitted = live?.omittedImages;
+			const cleaned = snapshotBtwMessages(omitted ? omitImages(rawMessages, omitted) : rawMessages);
 			const resized = (await fitImagesInContext(cleaned, model.inputLimits?.images?.resize ?? {})) as Message[];
 			const btwUserMessage: Message = {
 				role: "user",
@@ -765,6 +1025,7 @@ export class SessionManager {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot compact while the session is rewinding");
+		if (isAcpProvider(record.provider)) throw badRequest("the agent CLI manages its own context; compaction is not available here");
 		const live = this.ensureLive(record);
 		if (live.compacting) throw conflict("this session is already being compacted");
 		if (live.running && reason === "manual") throw conflict("the session is working; compact after it finishes");
@@ -890,7 +1151,7 @@ export class SessionManager {
 	/** Before a prompt: compact first when automatic compaction is on and the context is nearly full. */
 	private async autoCompact(id: string): Promise<void> {
 		const settings = this.compaction?.get();
-		if (!settings?.auto) return;
+		if (!settings?.auto || this.live.get(id)?.acp) return;
 		const usage = this.effectiveContextUsage(id);
 		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
 		try {
@@ -935,7 +1196,11 @@ export class SessionManager {
 			// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
 			if (patch.serviceTier === undefined && (model !== current.model || provider !== current.provider)) clean.serviceTier = this.startingTier(provider, model);
 			if (!this.registry.models.getModel(provider, model)) throw badRequest(`unknown model ${provider}/${model}${this.availableModelsHint()}`);
+			if (provider !== current.provider || model !== current.model) this.assertVisibleModel(provider, model);
 			this.assertChatModel(provider, model);
+			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
+			// A first prompt still on its way (before it is stored) counts too.
+			if ((this.store.nextSeq(id) > 0 || this.isRunning(id)) && !sameAgentFamily(current, { provider, model })) throw agentLocked(current, { provider, model });
 		}
 		if (patch.tools !== undefined || patch.systemPrompt !== undefined) {
 			// The prompt and tool declarations are baked into the transcript head; changing them
@@ -969,7 +1234,18 @@ export class SessionManager {
 		}
 
 		const live = this.live.get(id);
+		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
+		// Already queued follow-ups share the active process: apply the new choice at their turn boundary.
+		// Still retire the runtime and rotate its bridge lease at the existing boundary.
+		const slash = updated.model.indexOf("/");
+		const sameCli = live?.acp && live.running && !patch.closed && modelChanged && slash > 0 && current.provider === updated.provider && sameAgentFamily(current, updated);
+		if (sameCli) live.acp!.selectNextModel(this.registry.models.getModel(updated.provider, updated.model)!, updated.model.slice(slash + 1));
+		if (live?.acp && (patch.closed || modelChanged)) {
+			live.retireAcp = true;
+			live.revokeAcpBridge?.();
+		}
 		if (patch.closed) {
+			this.stopPreparingAcpSends(id);
 			this.peers.onClosed(id);
 			this.activeBtw.get(id)?.abort();
 			this.activeBtw.delete(id);
@@ -989,13 +1265,19 @@ export class SessionManager {
 		if (live) {
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
-				if (m) live.agent.state.model = m;
+				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
+				if (m && !live.acp && !isAcpProvider(updated.provider)) live.agent.state.model = m;
 			}
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
-			if (clean.systemPrompt !== undefined || clean.tools) this.dispose(id);
+			if (live.acp && "serviceTier" in clean) live.acp.serviceTier = updated.serviceTier ?? null;
+			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
-		this.bus.publish(id, "session_updated", updated);
-		return updated;
+		// another model of an idle CLI chat (or a CLI picked for it): its CLI starts again on that model before the next prompt
+		if (modelChanged) this.acpWarmFailedAt.delete(id); // another account may start fine
+		if (modelChanged && !updated.closed && isAcpProvider(updated.provider) && !this.live.get(id)?.running) this.warmAcp(id);
+		const view = this.view(updated);
+		this.bus.publish(id, "session_updated", view);
+		return view;
 	}
 
 	/**
@@ -1040,6 +1322,7 @@ export class SessionManager {
 	isEmpty(id: string): boolean {
 		this.get(id);
 		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
+		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
 		if (this.scheduler?.list(id).length) return false;
 		const live = this.live.get(id);
@@ -1056,6 +1339,7 @@ export class SessionManager {
 			live.retryWait?.abort();
 			if (live.running) {
 				live.stopCause ??= "close";
+				live.acpStart?.abort();
 				live.forceStopped = true;
 				live.running = false;
 				live.agent.abort();
@@ -1066,9 +1350,11 @@ export class SessionManager {
 		this.activeBtw.delete(id);
 		this.describer.abort(id);
 		this.suggester.clear(id, { forgetBackoff: true });
+		this.stopPreparingAcpSends(id);
 		this.bgBash.stopSession(id, { permanent: true });
 		this.dispose(id);
 		this.clearSessionMemory(id, true);
+		this.handoffNotes.forget(id);
 		const spillDir = this.spillDir(id);
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
@@ -1106,6 +1392,91 @@ export class SessionManager {
 		return this.get(copy.id);
 	}
 
+	/**
+	 * Continue the conversation in another agent family (an API model ↔ an agent CLI profile, or another profile): a new
+	 * session in the same place, whose first message carries a summary of this one (or, without a system model, the end
+	 * of its transcript). The source stays as it is.
+	 */
+	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean; requestId?: string }): Promise<SessionRecord> {
+		// The same request (a double click, a retry after a lost reply) gets the session the first one made.
+		const key = target.requestId ? `${id}\0${target.requestId}` : undefined;
+		const known = key ? this.handoffRequests.get(key) : undefined;
+		if (known) return this.get(await known);
+		const job = this.handoffInner(id, target);
+		if (!key) return this.get(await job);
+		this.handoffRequests.set(key, job);
+		if (this.handoffRequests.size > 200) this.handoffRequests.delete(this.handoffRequests.keys().next().value!);
+		try {
+			return this.get(await job);
+		} catch (e) {
+			this.handoffRequests.delete(key);
+			throw e;
+		}
+	}
+
+	private async handoffInner(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean }): Promise<string> {
+		const src = this.get(id);
+		const assertIdle = () => {
+			if (this.rewinding.has(id)) throw conflict("cannot hand off while the session is rewinding");
+			if (!target.snapshot && this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
+		};
+		assertIdle();
+		const { provider, model } = await this.resolveModel(target.provider, target.model);
+		this.assertChatModel(provider, model);
+		if (sameAgentFamily(src, { provider, model })) throw badRequest("the target model runs on the same agent; switch the session's model instead");
+		// code empty_source: nothing to carry over, so a client switches the model of this session instead
+		if (this.store.nextSeq(id) === 0) throw new HttpError(400, "empty_source", "the session has no messages yet; switch its model instead");
+		const revision = this.historyRevision(id);
+		const note = await this.handoffNoteFor(src, target.snapshot);
+		// The summary took a while: the source must still be there, idle, and say what was summarized.
+		const now = this.store.get(id);
+		if (!now) throw notFound("session");
+		assertIdle();
+		if (!target.snapshot && this.historyRevision(id) !== revision) throw conflict("the conversation changed while it was summarized; hand it off again", { reason: "changed" });
+		const copy = await this.create(
+			{ title: now.title, cwd: now.cwd, provider, model, serviceTier: target.serviceTier, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}) },
+			now.id,
+		);
+		// a terminal session gets the note in its inbox: the person pastes it as the first input (nothing types on its own)
+		this.handoffNotes.set(copy.id, note);
+		if (now.activeDir) this.store.setActiveDir(copy.id, now.activeDir); // the work goes on in the worktree it moved to
+		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: null, messages: 0 });
+		this.ext?.notify("session_fork", { sessionId: copy.id, from: id }, copy.id);
+		return copy.id;
+	}
+
+	/**
+	 * pi resends the stored transcript with every request, so a note in a stored prompt (one that failed) reaches the
+	 * model anyway; an agent CLI only gets what is sent now.
+	 */
+	private noteInHistory(id: string, live: Live, note: string): boolean {
+		if (live.acp) return false;
+		const hint = `${HINT_OPEN}${note}</pipaya-hint>`;
+		return this.store.lastMessages(id, 20).some((m) => m.role === "user" && Array.isArray((m.message as { content?: unknown }).content)
+			&& ((m.message as { content: { type: string; text?: string }[] }).content).some((c) => c.type === "text" && c.text === hint));
+	}
+
+	/** Changes whenever a message is added or removed, or the history is compacted. */
+	private historyRevision(id: string): string {
+		const last = this.store.lastMessages(id, 1)[0];
+		return `${this.store.nextSeq(id)}:${last?.seq ?? -1}:${last?.createdAt ?? 0}:${this.store.latestCompaction(id)?.uptoSeq ?? -1}`;
+	}
+
+	private async handoffNoteFor(src: SessionRecord, snapshot = false): Promise<string> {
+		const compaction = this.store.latestCompaction(src.id);
+		const after = compaction?.uptoSeq ?? -1;
+		const summary = compaction?.summary ?? null;
+		const system = !snapshot && this.systemModel?.resolve() ? this.systemModel : undefined;
+		const budget = system ? 4 * HANDOFF_MAX_CHARS : HANDOFF_MAX_CHARS;
+		// Read from the end a page at a time: a long conversation (tool output, pictures) is never loaded whole.
+		const messages = recentMessages((before) => this.store.messages(src.id, { tail: 50, before, after }), budget);
+		if (system) {
+			const summarized = await summarizeForHandoff((s, u, max, signal) => system.complete(s, u, max, signal), handoffContext(summary, messages, budget));
+			if (summarized) return handoffNote(src, summarized, true);
+		}
+		return handoffNote(src, handoffContext(summary, messages, HANDOFF_MAX_CHARS), false);
+	}
+
 	/** List turns in `id` that have recorded workspace file checkpoints. */
 	listCheckpoints(id: string): CheckpointTurnSummary[] {
 		this.get(id);
@@ -1137,6 +1508,8 @@ export class SessionManager {
 	}> {
 		const rec = this.get(id);
 		if (rec.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		// truncating pipaya's transcript would leave the CLI's own session out of step with it
+		if (isAcpProvider(rec.provider)) throw badRequest("the agent CLI keeps its own history; rewind is not available here");
 		const liveNow = this.live.get(id);
 		if (
 			this.rewinding.has(id) ||
@@ -1256,7 +1629,7 @@ export class SessionManager {
 		if (key) {
 			this.pruneRecentSends();
 			const cached = this.recentSends.get(key);
-			if (cached) return { accepted: cached.accepted };
+			if (cached) return { accepted: cached.accepted, ...(cached.deferred === undefined ? {} : { deferred: cached.deferred }) };
 			const inflight = this.inflightSends.get(key);
 			if (inflight) return inflight;
 		}
@@ -1264,7 +1637,7 @@ export class SessionManager {
 		if (!key) return task;
 		const tracked = task.then((res) => {
 			if (!this.recalledRequestKeys.delete(key)) {
-				this.recentSends.set(key, { accepted: res.accepted, at: Date.now() });
+				this.recentSends.set(key, { ...res, at: Date.now() });
 				this.pruneRecentSends();
 			}
 			return res;
@@ -1298,12 +1671,25 @@ export class SessionManager {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
 		this.activeSends.set(id, (this.activeSends.get(id) ?? 0) + 1);
+		const preparing = isAcpProvider(record.provider) ? new AbortController() : undefined;
+		if (preparing) {
+			const sends = this.preparingAcpSends.get(id) ?? new Set<AbortController>();
+			sends.add(preparing);
+			this.preparingAcpSends.set(id, sends);
+		}
 		try {
-			return await this.sendInnerBody(id, record, input);
+			// what was said in the retired terminal goes into the transcript first, so this turn follows it
+			const legacy = this.legacyResume(record);
+			const importing = legacy ? this.resumeLegacy(id, legacy.sameConversation) : this.terminalImports.get(id);
+			if (importing) await raceAbort(importing, preparing?.signal);
+			return await this.sendInnerBody(id, record, input, preparing?.signal);
 		} finally {
+			const sends = this.preparingAcpSends.get(id);
+			if (preparing && sends?.delete(preparing) && !sends.size) this.preparingAcpSends.delete(id);
 			const n = (this.activeSends.get(id) ?? 1) - 1;
-			if (n <= 0) this.activeSends.delete(id);
-			else this.activeSends.set(id, n);
+			if (n <= 0) {
+				this.activeSends.delete(id);
+			} else this.activeSends.set(id, n);
 		}
 	}
 
@@ -1311,8 +1697,16 @@ export class SessionManager {
 		id: string,
 		record: SessionRecord,
 		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
+		preparing?: AbortSignal,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
+		preparing?.throwIfAborted();
 		this.assertChatModel(record.provider, record.model);
+		if (isAcpProvider(record.provider)) {
+			// Subscription agent CLIs are for a person at the keyboard: unattended scheduled runs go through API models instead.
+			// 400, not 409: the scheduler reads 409 as "busy, try later"; this is a failure it records (and switches off after repeats)
+			if (input.origin === "schedule") throw badRequest("scheduled tasks cannot run on an agent CLI profile; give the task's session an API model");
+			if (input.command?.name === "compact") throw badRequest("the agent CLI manages its own context; /compact is not available here");
+		}
 		const requestedMode = input.mode ?? "prompt";
 		const isAuto = requestedMode === "auto";
 		const busyMode: "steer" | "follow_up" = input.busyMode ?? "follow_up";
@@ -1329,7 +1723,14 @@ export class SessionManager {
 			return { accepted: requestedMode, deferred: true };
 		}
 		const rawText = input.text;
-		const pre = await this.preprocess(id, input.text, preMode, workDirOf(record));
+		const command = /^\/([^\s]+)/.exec(rawText)?.[1];
+		const cwd = workDirOf(record);
+		const cliCommand = command && !command.startsWith("skill:")
+			&& this.live.get(id)?.acp?.acpState?.commands.some(c => c.name === command)
+			&& !this.ext?.ownsCommand(command)
+			&& !(command.startsWith("prompt:") && discoverTemplates(cwd, { home: this.home }).templates.some(t => !t.overridden && t.name === command.slice(7)));
+		const pre = await this.preprocess(id, rawText, preMode, cwd, Boolean(cliCommand), preparing);
+		preparing?.throwIfAborted();
 		if (pre.handled) return { accepted: preMode };
 		input = { ...input, text: pre.text };
 		const extraParts = pre.parts;
@@ -1338,15 +1739,17 @@ export class SessionManager {
 		const compacting = this.live.get(id);
 		if ((requestedMode === "prompt" || isAuto) && compacting?.compacting && !compacting.running) {
 			const job = compacting.compacting;
-			await compacting.compactSettled;
+			if (compacting.compactSettled) await raceAbort(compacting.compactSettled, preparing);
 			// Stopping the compaction stops what waited for it too: the sender keeps the text instead of it going out later.
 			if (!isAuto && job.signal.aborted) throw conflict("the compaction it waited for was stopped; send it again", { reason: "stopped" });
 		}
 		if (!isAuto) {
 			if (requestedMode !== "prompt") this.assertJoinable(id, requestedMode);
-			if (requestedMode === "prompt" && this.live.get(id)?.running) throw conflict('session is busy; send with mode "steer" or "follow_up"');
+			const running = this.live.get(id);
+			if (requestedMode === "prompt" && running?.running && !(running.acp && running.stopCause)) throw conflict('session is busy; send with mode "steer" or "follow_up"');
 		}
 		await this.refreshChatModels();
+		preparing?.throwIfAborted();
 		let fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
@@ -1358,7 +1761,7 @@ export class SessionManager {
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
 		if (input.origin !== "goal") this.goals?.cancelPending(id);
-		if (this.skills) {
+		if (this.skills && !cliCommand) {
 			const callable = this.skills.callable(fresh.cwd, id);
 			for (const name of mentionedSkills(input.text, callable.map((s) => s.name))) {
 				const skill = callable.find((s) => s.name === name)!;
@@ -1379,15 +1782,16 @@ export class SessionManager {
 		if (isAuto || requestedMode === "prompt") {
 			for (let tries = 0; tries < 20; tries++) {
 				const settleWait = this.settledOrCutLoose.get(live) ?? live.settled;
-				if (isAuto && live.running && live.stopCause && settleWait) {
-					await settleWait;
+				if (live.running && ((live.stopCause && (isAuto || live.acp)) || (isAuto && live.acp?.finishing)) && settleWait) {
+					await raceAbort(settleWait, preparing);
 				} else if (live.compacting && !live.running && live.compactSettled) {
 					const job = live.compacting;
-					await live.compactSettled;
+					await raceAbort(live.compactSettled, preparing);
 					if (!isAuto && job.signal.aborted) throw conflict("the compaction it waited for was stopped; send it again", { reason: "stopped" });
 				} else {
 					break;
 				}
+				preparing?.throwIfAborted();
 				const rechecked = this.store.get(id);
 				if (!rechecked) throw notFound("session");
 				if (rechecked.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
@@ -1395,6 +1799,7 @@ export class SessionManager {
 				live = this.ensureLive(fresh);
 			}
 		}
+		preparing?.throwIfAborted();
 		// Re-check closed/deleted after all awaits — zero awaits remain before queueing or starting run().
 		fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
@@ -1418,8 +1823,10 @@ export class SessionManager {
 			if (mode === "steer") {
 				input.onAccepted?.();
 				live.agent.steer(message);
-				this.bus.publish(id, "message_queued", { mode, text: input.text });
-				return { accepted: mode };
+				// an agent CLI takes nothing mid-turn: the steer waits for the turn to end, and is reported as what it is
+				const queuedAs = live.acp ? "follow_up" : mode;
+				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
+				return { accepted: queuedAs };
 			}
 			if (live.deferred?.length) {
 				live.deferred.push({
@@ -1449,18 +1856,26 @@ export class SessionManager {
 		if (recallCandidate && input.clientRequestId) {
 			this.recallRequestKey.set(recallCandidate, `${id}\0${input.clientRequestId}`);
 		}
+		// A session handed off from another agent tells it where the work stands. The note stays until the agent has
+		// answered a prompt that carried it (a failed, stopped or recalled first prompt leaves it for the next one).
+		const handedOver = this.handoffNotes.peek(id);
+		if (handedOver && !this.noteInHistory(id, live, handedOver)) content.push({ type: "text", text: `${HINT_OPEN}${handedOver}</pipaya-hint>` });
 		input.onAccepted?.();
 		this.run(id, live, "prompt", origin, async () => {
 			await this.autoCompact(id);
-			if (live.stopCause === "user" && live.recallCandidate) return;
+			if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			live.runSystem = undefined;
 			if (this.ext?.has("before_agent_start")) {
-				await this.ext.emit("before_agent_start", { sessionId: id, text: input.text }, id, (r) => {
+				const signal = live.acpStart?.signal;
+				const hook = this.ext.emit("before_agent_start", { sessionId: id, text: input.text }, id, (r) => {
+					if (signal?.aborted) return true;
 					if (r.systemPrompt !== undefined) live.runSystem = { ...live.runSystem, replace: r.systemPrompt };
 					if (r.appendSystemPrompt) live.runSystem = { ...live.runSystem, append: `${live.runSystem?.append ?? ""}\n\n${r.appendSystemPrompt}` };
 					if (r.message) (message.content as { type: string; text?: string }[]).push({ type: "text", text: r.message });
 				});
-				if (live.stopCause === "user" && live.recallCandidate) return;
+				if (signal) await raceAbort(hook, signal).catch((e) => { if (!signal.aborted) throw e; });
+				else await hook;
+				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			}
 			await live.agent.prompt(message);
 		}, message, undefined, recallCandidate);
@@ -1479,27 +1894,34 @@ export class SessionManager {
 	}
 
 	/** `input` hooks, built-in `/prompt:` templates and `/command` handling. A swallowed message is never sent to the model. */
-	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string }> {
+	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string, cliCommand = false, signal?: AbortSignal): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string }> {
 		let current = text;
 		let handled = false;
 		const parts: { type: "text"; text: string }[] = [];
 		let title: string | undefined;
 		let note: MessageNote | undefined;
 		const typed = text.trim();
-		if (this.ext) {
-			await this.ext.emit("input", { sessionId: id, text: current, mode }, id, (r) => {
+		// Extensions still observe CLI input, but do not transform or consume a passthrough command.
+		if (this.ext && cliCommand) this.ext.notify("input", { sessionId: id, text, mode }, id);
+		if (this.ext && !cliCommand) {
+			const hook = this.ext.emit("input", { sessionId: id, text: current, mode }, id, (r) => {
+				if (signal?.aborted) return true;
 				if (typeof r.text === "string") current = r.text;
 				if (Array.isArray(r.parts)) for (const p of r.parts) if (p?.type === "text" && typeof p.text === "string") parts.push({ type: "text", text: p.text });
 				if (typeof r.title === "string" && r.title.trim()) title = r.title;
 				if (r.note && typeof r.note.text === "string") note = r.note;
 				if (r.handled) { handled = true; return true; }
 			});
+			await raceAbort(hook, signal);
 		}
 		const withNote = () => (note ? [...parts, { type: "text" as const, text: noteBlock(note, typed) }] : parts);
 		if (handled) return { handled, text: current, parts, title };
+		if (cliCommand) return { handled: false, text: current, parts: withNote(), title };
 		const tpl = runPromptTemplate(current, cwd, this.home);
 		if (tpl) return { handled: false, text: tpl.prompt, parts: [...parts, { type: "text" as const, text: noteBlock(tpl.note, typed) }], title: title ?? tpl.title };
-		const cmd = this.ext ? await this.ext.runCommand(id, current) : undefined;
+		signal?.throwIfAborted();
+		const cmd = this.ext ? await raceAbort(this.ext.runCommand(id, current), signal) : undefined;
+		signal?.throwIfAborted();
 		if (cmd?.note) note = cmd.note;
 		if (cmd?.title) title = cmd.title;
 		if (cmd) return cmd.prompt ? { handled: false, text: cmd.prompt, parts: withNote(), title } : { handled: true, text: current, parts, title };
@@ -1512,7 +1934,8 @@ export class SessionManager {
 	 */
 	private assertJoinable(id: string, mode: "steer" | "follow_up"): void {
 		const live = this.live.get(id);
-		if (live?.running && !live.stopCause) return;
+		if (live?.running && !live.stopCause && !live.acp?.finishing) return;
+		if (live?.running && live.acp?.finishing && !live.stopCause) throw conflict("the run is finishing; send again to start a new one");
 		if (live?.running || this.stopped.has(id)) throw conflict(`the run was stopped; send again with mode "prompt" to start a new one`, { reason: "stopped" });
 		throw conflict(`session is idle; use mode "prompt" (mode "${mode}" needs an active run)`);
 	}
@@ -1533,6 +1956,8 @@ export class SessionManager {
 			return true;
 		};
 		if (deferred) return mode === "follow_up" && held();
+		// an agent CLI keeps steers in its follow-up queue
+		if (live.acp && mode === "steer") mode = "follow_up";
 		const items = agentQueue(live, mode);
 		if (!items) return deferred === undefined && mode === "follow_up" && held();
 		const i = items.findIndex((m) => queuedText(m) === text);
@@ -1547,6 +1972,8 @@ export class SessionManager {
 	retry(id: string): void {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		// the CLI keeps its own history: dropping pipaya's copy of the failed reply would not reach it
+		if (isAcpProvider(record.provider)) throw badRequest("the agent CLI keeps its own history; send the message again instead of retrying");
 		if (this.rewinding.has(id)) throw conflict("cannot retry while the session is rewinding");
 		const liveNow = this.live.get(id);
 		if (liveNow?.running || liveNow?.compacting || (this.activeSends.get(id) ?? 0) > 0) {
@@ -1600,16 +2027,37 @@ export class SessionManager {
 		);
 	}
 
+	private stopPreparingAcpSends(id: string): boolean {
+		let stopped = false;
+		for (const send of this.preparingAcpSends.get(id) ?? []) {
+			if (send.signal.aborted) continue;
+			send.abort(conflict("the run was stopped; send it again", { reason: "stopped" }));
+			stopped = true;
+		}
+		return stopped;
+	}
+
+	/** Keep the synchronous server-extension API: true means a stop was requested. */
 	abort(id: string): boolean {
+		return this.abortChat(id);
+	}
+
+	/** REST, WS and peers (kept async for their callers). */
+	async abortAndWait(id: string): Promise<boolean> {
+		this.get(id);
+		return this.abortChat(id);
+	}
+
+	private abortChat(id: string): boolean {
 		this.get(id);
 		this.suggester.clear(id, { notify: true });
+		const stopped = this.stopPreparingAcpSends(id);
+		// Terminal transcript import is history synchronization, not a prompt. Do not discard it on Stop.
 		const live = this.live.get(id);
-		if (!live) return false;
-		let did = false;
-		if (live.compacting) { live.compacting.abort(); did = true; }
-		if (live.running) { this.abortRun(id, live, "user"); did = true; }
-		// Also stops a queued /compact that already runs after its run: the messages held behind it must not go out.
-		if (did) this.dropQueued(id, live);
+		if (!live) return stopped;
+		let did = stopped;
+		if (live.compacting && !live.compacting.signal.aborted) { live.compacting.abort(); this.dropQueued(id, live); did = true; }
+		if (live.running && !live.stopCause && !live.acp?.finishing) { this.abortRun(id, live, "user"); did = true; }
 		return did;
 	}
 
@@ -1622,8 +2070,9 @@ export class SessionManager {
 		const settled = live.settled;
 		live.stopCause ??= cause;
 		this.stopped.add(id);
-		live.agent.abort();
 		this.dropQueued(id, live);
+		live.acpStart?.abort();
+		live.agent.abort();
 		// Waiting out a retry is idle work; stopping it there must not wait for the backoff to end.
 		live.retryWait?.abort();
 		const timer = setTimeout(() => {
@@ -1669,6 +2118,7 @@ export class SessionManager {
 	shutdown(): void {
 		clearInterval(this.sweeper);
 		this.closing = true;
+		for (const id of this.preparingAcpSends.keys()) this.stopPreparingAcpSends(id);
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
 		this.activeBtw.clear();
 		this.describer.abortAll();
@@ -1766,6 +2216,51 @@ export class SessionManager {
 		}
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
+		await Promise.all([...this.acpClosingById.values()]);
+	}
+
+	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
+	private acpClosingById = new Map<string, Promise<void>>();
+	/** When warming a session's CLI last failed: the next tries wait, so a broken start is not retried on every keystroke. */
+	private acpWarmFailedAt = new Map<string, number>();
+
+	/**
+	 * Starts the agent CLI of an idle ACP chat before its next prompt: the person opened or typed in it, it was just made,
+	 * or its model changed. Starting a CLI and opening its conversation takes seconds (Antigravity ~2.5s, Claude Code
+	 * longer), which the first prompt otherwise waits through. Nothing is prompted, and a failure here is left to the next
+	 * send, which starts the CLI again and reports why. Returns whether a CLI is starting or already running.
+	 */
+	warmAcp(id: string): boolean {
+		if (!this.acp || this.closing || this.rewinding.has(id) || this.terminalImports.has(id)) return false;
+		const record = this.store.get(id);
+		// scheduled chats never run on a CLI; a legacy terminal conversation is reopened by its own import on send
+		if (!record || record.closed || record.scheduled || !isAcpProvider(record.provider) || this.legacyResume(record)) return false;
+		// a removed worktree moves the chat home when it next runs; opening or typing in it must not do that
+		if (isGone(record.activeDir)) return false;
+		if (this.live.get(id)?.running) return false;
+		if (Date.now() - (this.acpWarmFailedAt.get(id) ?? 0) < ACP_WARM_RETRY_MS) return false;
+		if (!this.acp.profiles.warmable(record.provider, acpProfileOf(record.model))) return false;
+		let live: Live;
+		try { live = this.ensureLive(record); } catch { return false; }
+		if (!live.acp || live.running) return false;
+		live.lastActive = Date.now();
+		if (live.acp.warmed) return true;
+		this.trimWarmAcp(id);
+		const acp = live.acp;
+		void acp.warm().then(() => { this.acpWarmFailedAt.delete(id); }, () => {
+			if (this.live.get(id)?.acp === acp) this.acpWarmFailedAt.set(id, Date.now());
+		});
+		return true;
+	}
+
+	/** Keeps at most ACP_WARM_MAX idle CLI processes (each holds a few hundred MB) by stopping the least recently used. */
+	private trimWarmAcp(keep: string): void {
+		const idle = [...this.live].filter(([id, l]) => id !== keep && l.acp?.warmed && !l.running && !l.compacting && !l.pendingPrompt
+			&& !l.deferred?.length && !(this.activeSends.get(id) ?? 0) && !this.terminalImports.has(id));
+		const over = idle.length - (ACP_WARM_MAX - 1);
+		if (over <= 0) return;
+		idle.sort(([, a], [, b]) => a.lastActive - b.lastActive);
+		for (const [id] of idle.slice(0, over)) this.dispose(id);
 	}
 
 	// ── Internals ───────────────────────────────────────────────────────────
@@ -1791,6 +2286,9 @@ export class SessionManager {
 		const initialGoalNote = this.goals?.systemNote(id);
 		live.runGoalNote = initialGoalNote ? { note: initialGoalNote, userTimestamp: pendingPrompt?.timestamp } : undefined;
 		live.stopCause = undefined;
+		live.acpStart = live.acp ? new AbortController() : undefined;
+		live.acpFailure = undefined;
+		live.acpTried = undefined;
 		live.limitReason = undefined;
 		live.forceStopped = false;
 		live.pendingPrompt = pendingPrompt;
@@ -1811,8 +2309,24 @@ export class SessionManager {
 				} catch (e) {
 					error = e instanceof Error ? e.message : String(e);
 				}
+				// An agent CLI owns its context, retries and model: none of pipaya's recoveries below apply to it, only going on
+				// with another account of the same CLI when this one spent its usage limit (automatic switching, when on).
+				const ownLoop = !live.acp;
+				// The provider refused the request's size (413) or its pictures (count/size 400): leave old pictures out of the
+				// request, oldest first, before anything heavier. What is still refused afterwards falls through to compaction.
+				if (ownLoop && !error && !live.forceStopped && !live.stopCause) {
+					const res = await this.recoverFromImageLimit(id, live);
+					if (res.error !== null) error = res.error;
+				}
+				if (live.acp && live.acpFailure && !live.forceStopped && !live.stopCause) {
+					const switched = await this.recoverOnOtherAccount(id, live);
+					if (live.forceStopped) return;
+					if (switched.interrupted) interrupted = true;
+					if (switched.attempted) error = switched.error ?? null;
+				}
+				live.acpFailure = undefined;
 				// The provider rejected the request because the context is too big: compact once and carry on.
-				if (!error && !live.forceStopped && !live.stopCause && (await this.recoverFromOverflow(id, live))) {
+				if (ownLoop && !error && !live.forceStopped && !live.stopCause && (await this.recoverFromOverflow(id, live))) {
 					try {
 						await live.agent.continue();
 					} catch (e) {
@@ -1821,7 +2335,7 @@ export class SessionManager {
 				}
 				// The gateway closed the socket after part of the reply had streamed: a half-written answer cannot be resumed,
 				// so drop it and ask again with backoff instead of ending the run on a transport hiccup.
-				if (!error && !live.forceStopped && live.stopCause !== "shutdown") {
+				if (ownLoop && !error && !live.forceStopped && live.stopCause !== "shutdown") {
 					const retried = await retryDroppedMidStream({
 						getLastMessage: () => live.agent.state.messages[live.agent.state.messages.length - 1],
 						shouldStop: () => live.forceStopped || live.stopCause === "shutdown",
@@ -1842,7 +2356,7 @@ export class SessionManager {
 					if (retried.error !== null) error = retried.error;
 				}
 				// When the primary model stalls repeatedly with zero output, switch to the configured fallback model for this run.
-				if (!error && !interrupted && !live.forceStopped && !live.stopCause) {
+				if (ownLoop && !error && !interrupted && !live.forceStopped && !live.stopCause) {
 					const fb = await this.recoverWithFallbackModel(id, live);
 					if (live.forceStopped) return;
 					if (fb.interrupted) interrupted = true;
@@ -1852,7 +2366,7 @@ export class SessionManager {
 				// deterministically even after pre-commit / mid-stream retries): compact once and continue.
 				// Even if fallback also failed with a zero-output error, still attempt zero-output compaction recovery.
 				const fallbackZeroOutput = error !== null && isZeroOutputError(error);
-				if ((!error || fallbackZeroOutput) && !interrupted && !live.forceStopped && !live.stopCause && (await this.recoverFromZeroOutput(id, live))) {
+				if (ownLoop && (!error || fallbackZeroOutput) && !interrupted && !live.forceStopped && !live.stopCause && (await this.recoverFromZeroOutput(id, live))) {
 					error = null;
 					try {
 						await live.agent.continue();
@@ -1881,7 +2395,7 @@ export class SessionManager {
 					const failedBefore = lastBefore?.role === "assistant" && (lastBefore.stopReason === "error" || lastBefore.stopReason === "aborted");
 					error ??= failedBefore ? (lastBefore.errorMessage ?? null) : null;
 					if (limited) error = live.limitReason ?? error;
-					intentionalAbort = limited || interrupted || live.stopCause === "user" || live.stopCause === "close" || (!error && lastBefore?.role === "assistant" && lastBefore.stopReason === "aborted");
+					intentionalAbort = limited || interrupted || live.stopCause === "user" || live.stopCause === "close" || ((live.acp || !error) && lastBefore?.role === "assistant" && lastBefore.stopReason === "aborted");
 					if (!intentionalAbort && (error || (lastBefore?.role === "assistant" && lastBefore.stopReason === "error"))) {
 						const reason = error || "The run stopped with an unknown error.";
 						error = reason;
@@ -1909,7 +2423,7 @@ export class SessionManager {
 					...(live.stopCause ? { cause: live.stopCause } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
-				if (this.closing) {
+				if (this.closing || (live.acp && (live.retireAcp || record.closed || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
 					this.dispose(id);
 					return;
 				}
@@ -2066,8 +2580,74 @@ export class SessionManager {
 		const last = messages[messages.length - 1];
 		if (last?.role !== "assistant" || last.stopReason !== "error") return false;
 		const window = live.agent.state.model?.contextWindow;
-		if (!isContextOverflow(last, window)) return false;
+		// A refusal of the pictures themselves (too many, too large) is not fixed by a summary: every old picture was
+		// already left out (recoverFromImageLimit). pi-ai's generic "exceeds the limit of N" would match it otherwise.
+		if (isImageLimitError(last) && !isPayloadTooLargeError(last)) return false;
+		// A body still too large after old pictures were left out is shrunk like a token overflow, but never by dropping a
+		// reply that already holds a tool call (continue() would run it again).
+		const payload = isPayloadTooLargeError(last);
+		if (payload && last.content.some((b) => b?.type === "toolCall")) return false;
+		if (!isContextOverflow(last, window) && !payload) return false;
 		return this.compactAndDropFailedReply(id, live);
+	}
+
+	/**
+	 * After a run that ended because the provider refused the request's size (413) or its pictures (too many, too large):
+	 * leave old inline pictures out of the request, oldest first (half, then all), drop the failed reply and continue.
+	 * Only the request changes: stored history keeps every picture, and the latest user message keeps its attachments.
+	 * At most IMAGE_RECOVERY_STEPS resends; nothing to leave out, a stop, or a reply that already started tool calls
+	 * ends it, and when the request is still refused at the same point the pictures go back into later requests, so the
+	 * original error stands (a payload-size refusal then gets the one overflow compaction).
+	 */
+	private async recoverFromImageLimit(id: string, live: Live): Promise<{ error: string | null }> {
+		const first = live.agent.state.messages[live.agent.state.messages.length - 1];
+		if (first?.role !== "assistant" || !isImageLimitError(first)) return { error: null };
+		// Keys of pictures no longer in the transcript (compacted away, rewound) are forgotten, so the set cannot grow
+		// past the pictures the session still holds.
+		if (live.omittedImages) {
+			const present = new Set(imageKeys(live.agent.state.messages));
+			for (const key of live.omittedImages) if (!present.has(key)) live.omittedImages.delete(key);
+		}
+		const before = live.omittedImages ? new Set(live.omittedImages) : undefined;
+		const startLength = live.agent.state.messages.length;
+		let tried = false;
+		let error: string | null = null;
+		for (let step = 1; step <= IMAGE_RECOVERY_STEPS; step++) {
+			if (live.forceStopped || live.stopCause) break;
+			const messages = live.agent.state.messages;
+			const last = messages[messages.length - 1];
+			if (last?.role !== "assistant" || !isImageLimitError(last)) break;
+			// A reply that already started a tool call is not thrown away: running the call again would duplicate it.
+			if (last.content.some((b) => b?.type === "toolCall")) break;
+			// continue() needs a user message or tool result to answer once the failed reply is gone.
+			const prev = messages[messages.length - 2];
+			if (prev?.role !== "user" && prev?.role !== "toolResult") break;
+			const omitted = live.omittedImages ?? new Set<string>();
+			const candidates = omittableImageKeys(messages.slice(0, -1), omitted);
+			if (candidates.length === 0) break;
+			const take = step === IMAGE_RECOVERY_STEPS ? candidates.length : Math.ceil(candidates.length / 2);
+			for (const key of candidates.slice(0, take)) omitted.add(key);
+			live.omittedImages = omitted;
+			const reason = retryReason(`${last.errorMessage ?? "request refused"} → leaving ${take} older picture${take === 1 ? "" : "s"} out`);
+			this.bus.publish(id, "run_retrying", { attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
+			this.dropLastReply(id, live);
+			tried = true;
+			try {
+				await live.agent.continue();
+			} catch (e) {
+				error = e instanceof Error ? e.message : String(e);
+				break;
+			}
+		}
+		// Failed again at the very same point (refused, another error, stopped, or the resend threw): leaving the pictures
+		// out did not get the turn through, so later requests carry them again and the refusal stands.
+		const after = live.agent.state.messages;
+		const tail = after[after.length - 1];
+		const stuck = after.length === startLength && tail?.role === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted");
+		if (tried && (error !== null || stuck)) {
+			live.omittedImages = before?.size ? before : undefined;
+		}
+		return { error };
 	}
 
 	/**
@@ -2221,7 +2801,15 @@ export class SessionManager {
 	private ensureLive(record: SessionRecord): Live {
 		// a worktree removed since the last run sends the session home before its tools are built
 		if (isGone(record.activeDir) && !this.live.get(record.id)?.running) { this.workdirOps.homeIfGone(record.id); record = this.store.get(record.id) ?? record; }
-		const existing = this.live.get(record.id);
+		let existing = this.live.get(record.id);
+		// An idle session that moves between pi and an agent CLI, to another agent profile, or to another folder gets a fresh
+		// runtime (its CLI process ends); the transcript stays.
+		if (existing && !existing.running && (Boolean(existing.acp) !== isAcpProvider(record.provider)
+			|| (existing.acp && (existing.retireAcp || existing.agent.state.model?.provider !== record.provider || existing.agent.state.model?.id !== record.model || existing.toolsDir !== workDirOf(record))))) {
+			this.dispose(record.id);
+			existing = undefined;
+		}
+		if (existing?.acp) return existing;
 		if (existing) {
 			// Refresh idle sessions after provider endpoint/model configuration changes.
 			if (!existing.running) {
@@ -2242,6 +2830,7 @@ export class SessionManager {
 
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
+		if (isAcpProvider(record.provider)) return this.ensureAcpLive(record, model);
 
 		const history = this.projectedMessages(record.id);
 		const snapshot = this.store.context(record.id) ?? this.store.captureContext(record.id, {
@@ -2249,7 +2838,8 @@ export class SessionManager {
 		});
 		const skills = this.currentSkills(record.id, snapshot);
 		const { instructions } = this.currentInstructions(snapshot);
-		const mcpGuides = this.currentMcpGuides(record.id, snapshot);
+		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
+		const mcpGuides = this.currentMcpGuides(record.id, snapshot, rendered);
 		const readTracker = new Map<string, ReadTrackEntry>();
 		const agent = new Agent({
 			initialState: {
@@ -2276,7 +2866,7 @@ export class SessionManager {
 				const tools = this.retargetTools(record.id);
 				return tools ? { ...out, context: { messages: out?.context.messages ?? turn.context.messages, tools } } : out;
 			},
-			beforeToolCall: async (c) => this.extensionToolCall(record.id, c),
+			beforeToolCall: async (c, signal) => this.extensionToolCall(record.id, c, signal),
 			afterToolCall: async (c) => this.afterSessionTool(record.id, c),
 		});
 
@@ -2290,6 +2880,7 @@ export class SessionManager {
 			lastActive: Date.now(),
 			unsubscribe: () => {},
 			promptKey: promptKey(skills, instructions, mcpGuides),
+			promptInstructionKeys: rendered.instructionKeys,
 			readTracker,
 			pruneState: createContextPruneState(),
 			cacheStats: { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, hitRate: 0 },
@@ -2306,6 +2897,226 @@ export class SessionManager {
 	}
 
 	/**
+	 * A session run by an official agent CLI over ACP: the CLI owns its tools, context and login; pipaya keeps the
+	 * transcript, app events, permissions and session-scoped MCP tools. No pi loop, compaction or model fallback.
+	 */
+	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
+		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
+		const live = {
+			nextSeq: this.store.nextSeq(record.id),
+			currentTurnSeq: this.store.lastUserSeq(record.id),
+			running: false,
+			runStartedAt: 0,
+			origin: "user",
+			lastActive: Date.now(),
+			unsubscribe: () => {},
+			promptKey: "",
+			readTracker: new Map(),
+			pruneState: createContextPruneState(),
+			cacheStats: { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, hitRate: 0 },
+			toolsDir: workDirOf(record),
+			turns: 0,
+			recentCalls: [],
+			cycleWindow: [],
+			recentErrors: [],
+		} as unknown as Live;
+		this.attachAcpAgent(record, model, live);
+		this.live.set(record.id, live);
+		return live;
+	}
+
+	/**
+	 * Starts the agent CLI of `record`'s account for `live` (a new runtime, or a run going on with another account after
+	 * automatic switching): its own bridge lease, events and process, ended by `live.unsubscribe`.
+	 */
+	private attachAcpAgent(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, live: Live): void {
+		const deps = this.acp!;
+		const history = this.projectedMessages(record.id);
+		const closing = this.acpClosingById.get(record.id);
+		const bridge = deps.bridge?.open(record.id);
+		let acp: ReturnType<typeof createAcpAgent>;
+		try {
+			acp = createAcpAgent(deps, {
+				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
+				waitForClose: () => closing ?? Promise.resolve(),
+				onDropQueued: () => this.dropQueued(record.id, live),
+				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
+				onToolCallChanged: (message, revised) => {
+					const saved = this.acpToolMessages.get(message);
+					if (!saved) return;
+					const { seq, eventId } = saved;
+					this.store.replaceMessage(record.id, seq, message);
+					this.bus.replaceMessageEnd(eventId, { seq, message: stripToolMessageImages(message) });
+					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null });
+					if (message.role === "toolResult") {
+						const result = { content: message.content, details: message.details };
+						const fields = { type: "tool_execution_end", toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError };
+						this.bus.publish(record.id, "tool_execution_end", { ...fields, result: stripOversizedToolResultImages(result) }, { persistData: { ...fields, result: stripToolResultImages(result) } });
+					}
+				},
+				onTurnFailure: (f) => { live.acpFailure = f; },
+				// the queue waits for the next account only when there is one to switch to
+				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
+			});
+		} catch (error) {
+			bridge?.revoke();
+			throw error;
+		}
+		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
+		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
+		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
+		acp.serviceTier = record.serviceTier ?? null;
+		live.agent = acp as unknown as Agent;
+		live.acp = acp;
+		live.revokeAcpBridge = bridge?.revoke;
+		live.retireAcp = false;
+		const off = acp.subscribe((event) => this.onAgentEvent(record.id, live, event));
+		// Dropping the live session (delete, close, idle eviction, shutdown, model change) also ends the CLI process.
+		live.unsubscribe = () => {
+			bridge?.revoke();
+			off();
+			const closing = acp.dispose().catch(() => {});
+			const previous = this.acpClosingById.get(record.id);
+			const all = previous ? Promise.all([previous, closing]).then(() => {}) : closing;
+			this.acpClosingById.set(record.id, all);
+			void all.finally(() => { if (this.acpClosingById.get(record.id) === all) this.acpClosingById.delete(record.id); });
+		};
+	}
+
+	/**
+	 * The account a chat whose CLI turn failed with `failure` goes on with: only when that CLI's automatic switching is on
+	 * for this kind of failure, the chat runs on an account (not a terminal conversation carried over), and another
+	 * account can run. Its model id keeps the CLI model when the other account offers it.
+	 */
+	private failoverTarget(id: string, live: Live, failure: AcpFailure): { provider: string; model: string; profile: string } | undefined {
+		const deps = this.acp;
+		const failover = deps?.failover;
+		const record = this.store.get(id);
+		if (!deps || !failover || !record || !live.acp || record.model !== live.acp.state.model.id || record.closed || !isAcpProvider(record.provider)) return undefined;
+		const current = acpProfileOf(record.model);
+		if (deps.legacy?.pending(id, current)) return undefined;
+		if (!failover.switches(live.acp.kind, failure)) return undefined;
+		const tried = new Set([...(live.acpTried ?? []), current]);
+		const next = failover.next(deps.profiles.failoverCandidates(), current, tried);
+		if (!next) return undefined;
+		const offered = deps.profiles.catalogs.get(next.id)?.models.map((m) => m.value);
+		let model = modelOnAccount(record.model, next.id, offered);
+		if (this.registry.isModelHidden?.(record.provider, model) || !this.registry.models.getModel(record.provider, model)) model = next.id;
+		if (!this.registry.models.getModel(record.provider, model)) return undefined;
+		return { provider: record.provider, model, profile: next.id };
+	}
+
+	/**
+	 * After a CLI turn that failed because the account spent its usage limit (or lost its login), with that CLI's
+	 * automatic switching on: moves the chat to the next account in priority order and asks the same prompt again there,
+	 * with the recent transcript (the other account's CLI keeps no memory of this chat). The failed reply stays in the
+	 * transcript as it happened; the new attempt is a turn marked as a switch (`<pipaya-switch>`), which the apps show as
+	 * a line, not as a message the person wrote. Repeats while accounts are left, never going back to one this run used.
+	 * The session stays on the new account afterwards.
+	 */
+	private async recoverOnOtherAccount(id: string, live: Live): Promise<{ attempted: boolean; error?: string | null; interrupted?: boolean }> {
+		let attempted = false;
+		for (let hop = 0; hop < MAX_ACCOUNT_SWITCHES; hop++) {
+			const failure = live.acpFailure;
+			live.acpFailure = undefined;
+			if (!failure || failure.kind === "other" || live.forceStopped || live.stopCause) break;
+			const messages = live.agent.state.messages;
+			const last = messages[messages.length - 1];
+			if (last?.role !== "assistant" || last.stopReason !== "error") break;
+			const prompt = promptOfLastTurn(messages);
+			if (!prompt) break;
+			const target = this.failoverTarget(id, live, failure);
+			if (!target) break;
+			const record = this.store.get(id);
+			const model = this.registry.models.getModel(target.provider, target.model);
+			if (!record || !model) break;
+			const from = acpProfileOf(record.model);
+			live.acpTried = new Set([...(live.acpTried ?? []), from, target.profile]);
+			const queued = [...(live.acp?.followUpQueue.messages ?? [])];
+			const fromName = this.accountName(from);
+			const toName = this.accountName(target.profile);
+			attempted = true;
+			this.bus.publish(id, "run_retrying", { attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "limit" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
+			// the session is on the other account from now on (the same model of the CLI when it offers it)
+			const updated = this.store.update(id, { provider: target.provider, model: target.model, serviceTier: this.startingTier(target.provider, target.model) });
+			if (!updated) break;
+			this.bus.publish(id, "session_updated", this.view(updated));
+			this.acpWarmFailedAt.delete(id);
+			const modes = live.acp?.executionModes;
+			// the spent account's CLI ends; the next one starts now
+			live.unsubscribe();
+			try {
+				this.attachAcpAgent(updated, model, live);
+				if (live.acp && modes && (modes.current || modes.permission)) live.acp.restoreOnNextPrompt = modes;
+			} catch (e) {
+				return { attempted, error: e instanceof Error ? e.message : String(e) };
+			}
+			for (const q of queued) live.agent.followUp(q);
+			const carried = this.accountSwitchNote(id);
+			// the message as the person sent it (an earlier switch's marker and note left out)
+			const body = (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
+				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
+			const content = [...(carried ? [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }] : []), ...body];
+			const retry = { role: "user" as const, content, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } };
+			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
+			try {
+				await live.agent.prompt(retry);
+			} catch (e) {
+				return { attempted, error: e instanceof Error ? e.message : String(e) };
+			}
+		}
+		return { attempted, error: null };
+	}
+
+	/**
+	 * An account's CLI must start again (its outbound proxy changed): idle chats on it end their CLI now, running ones
+	 * when their run ends (`retireAcp`); the next prompt starts it with the new settings. Returns how many chats it touched.
+	 */
+	restartAcpProfile(profileId: string): number {
+		let n = 0;
+		for (const [id, live] of this.live) {
+			if (!live.acp) continue;
+			const record = this.store.get(id);
+			if (!record || !isAcpProvider(record.provider) || acpProfileOf(record.model) !== profileId) continue;
+			n++;
+			if (live.running) {
+				live.retireAcp = true;
+				continue;
+			}
+			this.dispose(id);
+		}
+		return n;
+	}
+
+	/** An account's name for a notice: its own (never the internal id). */
+	private accountName(profileId: string): string {
+		const p = this.acp?.profiles.get(profileId);
+		return p ? publicLabel(p) : "another account";
+	}
+
+	/**
+	 * What the account a chat switched to is told: that it continues a conversation another account of the same CLI
+	 * started, and the transcript before the prompt it is asked again (the summary of an earlier compaction first).
+	 */
+	private accountSwitchNote(id: string): string | null {
+		const compaction = this.store.latestCompaction(id);
+		const after = compaction?.uptoSeq ?? -1;
+		const messages = recentMessages((before) => this.store.messages(id, { tail: 50, before, after }), HANDOFF_MAX_CHARS * 2);
+		// everything from the prompt being asked again on (it goes along itself) is left out
+		const asked = messages.findLastIndex((m) => (m.message as { role?: string }).role === "user" && !isSwitchPrompt(m.message));
+		const earlier = asked >= 0 ? messages.slice(0, asked) : messages;
+		const body = handoffContext(compaction?.summary ?? null, earlier, HANDOFF_MAX_CHARS);
+		// what the previous account already did on this message before it stopped (files it changed are still changed)
+		const started = asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX) : "";
+		return [
+			SWITCH_HINT_HEAD,
+			...(body.trim() ? ["The conversation so far (older messages left out):", body] : []),
+			...(started.trim() ? ["What the previous account had already done on this message before it stopped:", started] : []),
+		].join("\n\n");
+	}
+
+	/**
 	 * Applies skill on/off and AGENTS.md changes to an idle session before its next run: rewrites the leading system
 	 * message (which backs `agent.state.systemPrompt`). Nothing happens (and the provider's prompt cache is untouched)
 	 * unless the enabled skills or the instruction files actually changed.
@@ -2315,7 +3126,8 @@ export class SessionManager {
 		if (!snapshot) return;
 		const skills = this.currentSkills(id, snapshot);
 		const { instructions } = this.currentInstructions(snapshot);
-		const mcpGuides = this.currentMcpGuides(id, snapshot);
+		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
+		const mcpGuides = this.currentMcpGuides(id, snapshot, rendered);
 		const key = promptKey(skills, instructions, mcpGuides);
 		if (key === live.promptKey) return;
 		const prompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
@@ -2327,6 +3139,7 @@ export class SessionManager {
 			if (sys) live.agent.state.messages = [sys, ...live.agent.state.messages];
 		}
 		live.promptKey = key;
+		live.promptInstructionKeys = rendered.instructionKeys;
 	}
 
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
@@ -2334,18 +3147,66 @@ export class SessionManager {
 		return buildTools(enabledTools(this.toolPlan(names, id)), cwd, [], this.toolContext(id, readTracker, cwd), this.sessionToolDefs(id));
 	}
 
+	private bridgeToolNames(id: string): string[] {
+		const record = this.store.get(id);
+		if (!record || record.closed || !isAcpProvider(record.provider) || !this.live.get(id)?.acp) return [];
+		const image = this.imageModel?.resolve();
+		return enabledTools(this.toolPlan(record.tools, id)).filter((name) => ACP_BRIDGE_TOOLS.has(name) && (name !== IMAGE_TOOL || image));
+	}
+
+	private buildBridgeTools(id: string, names: string[], live?: Live) {
+		const dir = live?.toolsDir ?? workDirOf(this.get(id));
+		return buildTools(names, dir, [], this.toolContext(id, live?.readTracker ?? new Map(), dir), this.sessionToolDefs(id));
+	}
+
+	bridgeTools(id: string) {
+		const live = this.live.get(id);
+		if (!live?.acp) return [];
+		live.acp.bridgeAttached();
+		return this.buildBridgeTools(id, this.bridgeToolNames(id), live?.acp ? live : undefined).map((tool) => ({
+			name: tool.name, description: ACP_BRIDGE_TOOLS.get(tool.name), inputSchema: tool.parameters,
+		}));
+	}
+
+	async callBridgeTool(id: string, toolCallId: string, name: string, args: unknown, signal: AbortSignal) {
+		const chat = this.live.get(id);
+		// a chat's tools live only during a turn
+		const live = chat?.acp ? chat : undefined;
+		if (!live || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		live.acp!.bridgeAttached();
+		const runSignal = live.acp!.turnSignal;
+		if (!live.running || !runSignal || runSignal.aborted) throw conflict("Tool calls require an active agent turn");
+		signal = AbortSignal.any([signal, runSignal]);
+		signal.throwIfAborted();
+		const [tool] = this.buildBridgeTools(id, [name], live);
+		if (!tool) throw badRequest("Tool is not available in this session");
+		const params = parse(tool.parameters, args);
+		const toolCall = { id: toolCallId, name };
+		const blocked = await this.extensionToolCall(id, { toolCall, args: params });
+		signal.throwIfAborted();
+		if (blocked) throw badRequest(blocked.reason);
+		if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
+		const result = await tool.execute(toolCallId, params, signal);
+		signal.throwIfAborted();
+		const transformed = await this.extensionToolResult(id, { toolCall, args: params, result, isError: result.isError ?? false });
+		signal.throwIfAborted();
+		return { ...result, ...transformed };
+	}
+
 	private toolPlan(names: string[], sessionId?: string) {
-		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId)], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
-	private systemPromptList(provider?: string, modelId?: string): SystemPromptEntry[] {
+	private systemPromptList(provider?: string, modelId?: string, anthropicOAuth?: boolean): SystemPromptEntry[] {
 		const m = provider && modelId ? this.registry.models.getModel(provider, modelId) : undefined;
 		const hooks = (["before_agent_start", "context", "input"] as const).filter((h) => this.ext?.has(h));
 		const sm = this.systemModel?.get();
 		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, {
 			hasExtensions: !!this.ext,
 			extensionHooks: hooks,
+			anthropicOAuth,
 			systemModelPrompts: sm?.prompts,
 			systemModelTasks: sm?.tasks,
 			systemModelActive: this.systemModel ? this.systemModel.resolve() !== null : undefined,
@@ -2415,6 +3276,7 @@ export class SessionManager {
 				spillDir: this.spillDir(sessionId),
 				bgBash: this.bgBash.forSession(sessionId),
 				fileCheckpoint: this.fileCheckpointHooks(sessionId),
+				mcpInstructionsAtDispatch: this.mcpInstructionsAtDispatch(() => this.sessionInstructionsGate(sessionId)),
 			} : { bgBash: null }),
 			delegate: (_toolCallId, input, signal, progress) => this.delegate(sessionId, input, signal, progress),
 			delegateRoles: () => this.delegatePolicy().roles,
@@ -2434,6 +3296,7 @@ export class SessionManager {
 			schedules: this.scheduleOps(sessionId),
 			goals: this.goalOps(sessionId),
 			mcp: this.mcpOps(),
+			sidebar: this.sidebarOps(),
 			workdir: {
 				show: () => this.workdirOps.show(sessionId),
 				move: (path) => this.moveWorkdir(sessionId, path, "agent").note,
@@ -2510,9 +3373,16 @@ export class SessionManager {
 		}
 		const model = this.registry.models.getModel(provider, modelId);
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
+		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
+		const cli = isAcpProvider(provider);
+		if (cli && (!this.acp || provider !== "acp-claude" || !cliDelegateEnabled())) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
+		this.assertVisibleModel(provider, modelId);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
+		// MCP server instructions this subagent has seen in its own context (the parent session's state does not apply).
+		const seenInstructions = new Set<string>();
+		const instructionsGate: McpInstructionsGateState = { seen: (k) => seenInstructions.has(k), markSeen: (k) => seenInstructions.add(k), step: {} };
 		const tools = buildTools(names, workDirOf(rec), [], {
 			sessionId,
 			canSeeImages: () => model.input.includes("image"),
@@ -2520,6 +3390,7 @@ export class SessionManager {
 			spillDir: this.spillDir(sessionId),
 			bgBash: null,
 			fileCheckpoint: this.fileCheckpointHooks(sessionId),
+			mcpInstructionsAtDispatch: this.mcpInstructionsAtDispatch(() => instructionsGate),
 		}, defs2);
 		const cap = Math.min(def.maxTurns, pol.maxTurns);
 		const tier = this.subagentTier(rec, provider, modelId);
@@ -2531,7 +3402,7 @@ export class SessionManager {
 		let startedAt = 0, stopping = false;
 		const agent = new Agent({
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
@@ -2552,7 +3423,7 @@ export class SessionManager {
 				repeatCount = !read ? 0 : read === lastRead ? repeatCount + 1 : 1;
 				lastRead = read;
 			},
-			beforeToolCall: async (c) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c),
+			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate }),
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
 		agent.subscribe((e) => {
@@ -2584,14 +3455,14 @@ export class SessionManager {
 						continueRun: () => agent.continue(),
 					});
 					const fallbackSettings = this.fallbackModel;
-					if (!stopping && !retrySignal.aborted && fallbackSettings) {
+					if (!cli && !stopping && !retrySignal.aborted && fallbackSettings) {
 						await recoverWithFallback({
 							getLastMessage: () => agent.state.messages[agent.state.messages.length - 1],
 							resolveFallback: async () => {
 								const active = agent.state.model;
 								const fb = fallbackSettings.resolve({ provider: active.provider, model: active.id });
 								const fbModel = fb && this.registry.models.getModel(fb.provider, fb.model);
-								if (!fb || !fbModel || !(await this.registry.models.checkAuth(fb.provider))) return null;
+								if (!fb || !fbModel || isAcpProvider(fb.provider) || !(await this.registry.models.checkAuth(fb.provider))) return null;
 								return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 							},
 							sleep: async (delayMs) => {
@@ -2659,7 +3530,7 @@ export class SessionManager {
 	}
 
 	/** `tool_call` hooks + built-in bash guard. Shared by the session agent and its subagents so a policy cannot be sidestepped. */
-	private async extensionToolCall(sessionId: string, { toolCall, args }: { toolCall: { id: string; name: string }; args: unknown }): Promise<{ block: true; reason: string } | undefined> {
+	private async extensionToolCall(sessionId: string, { toolCall, args, assistantMessage }: { toolCall: { id: string; name: string }; args: unknown; assistantMessage?: unknown }, signal?: AbortSignal, opts: { instructionsGate?: McpInstructionsGateState } = {}): Promise<{ block: true; reason: string } | undefined> {
 		if (this.ext?.has("tool_call")) {
 			let blocked: { block: true; reason: string } | undefined;
 			await this.ext.emit("tool_call", { sessionId, toolCallId: toolCall.id, toolName: toolCall.name, args }, sessionId, (r) => {
@@ -2672,12 +3543,17 @@ export class SessionManager {
 			const reason = cmd ? this.guard.check(cmd) : null;
 			if (reason) return { block: true, reason };
 		}
-		return undefined;
+		// Subagents pass their own gate state (their context is separate from the session's).
+		const gate = opts.instructionsGate ?? this.sessionInstructionsGate(sessionId);
+		return gate ? this.mcpInstructionsGate(toolCall.name, assistantMessage, gate, signal) : undefined;
 	}
 
 	/** `tool_result` hooks: each extension sees what the previous one returned. */
 	private async extensionToolResult(sessionId: string, { toolCall, args, result, isError }: { toolCall: { id: string; name: string }; args: unknown; result: { content: unknown; details?: unknown }; isError: boolean }) {
 		if (!this.ext?.has("tool_result")) return undefined;
+		// An MCP call held for unseen server instructions (marked seen already) reaches the model unchanged; the marker is
+		// set by McpManager only (remote results always carry `{ server, tool }`), so it counts only for an MCP tool.
+		if ((result.details as { mcpInstructionsHeld?: unknown } | undefined)?.mcpInstructionsHeld === true && this.mcp?.serverOfTool(toolCall.name)) return undefined;
 		let out: { content?: any[]; details?: unknown; isError?: boolean } | undefined;
 		let content = result.content as any[];
 		let details = result.details as unknown;
@@ -2701,7 +3577,8 @@ export class SessionManager {
 
 	/** Session-scoped tool definitions, adding `mcp_search` when active MCP tools are in deferred mode. */
 	private sessionToolDefs(sessionId?: string): Record<string, ToolDef> {
-		const defs = this.toolDefs();
+		let defs = this.toolDefs();
+		if (this.mcp && !defs[MCP_SKILL_TOOL] && this.mcp.serverSkillCatalog().length) defs = { ...defs, [MCP_SKILL_TOOL]: this.mcp.skillToolDef() };
 		if (!this.mcp?.isDeferred() || defs[MCP_SEARCH_TOOL]) return defs;
 		const sid = sessionId ?? "preview";
 		return {
@@ -2725,7 +3602,8 @@ export class SessionManager {
 	/** Per-run system prompt tweaks, cache-safe pruning, ephemeral goal note, and the `context` hook (never stored). */
 	private async transformContext(sessionId: string, messages: AgentMessage[]): Promise<AgentMessage[]> {
 		const live = this.live.get(sessionId);
-		let out = messages;
+		// First, on the raw transcript, so the picture keys match the ones recoverFromImageLimit chose.
+		let out = live?.omittedImages ? omitImages(messages, live.omittedImages) : messages;
 		const sys = live?.runSystem;
 		if (sys && out[0]?.role === "system") {
 			const head = out[0] as { content?: unknown };
@@ -2795,8 +3673,10 @@ export class SessionManager {
 		return out;
 	}
 
+	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId: number }>();
+
 	private onAgentEvent(sessionId: string, live: Live, event: AgentEvent): void {
-		this.forwardToExtensions(sessionId, event);
+		this.forwardToExtensions(sessionId, event, live.stopCause);
 		const pub = (type: string, data: unknown, opts: { ephemeral?: boolean; persistData?: unknown } = {}) =>
 			this.bus.publish(sessionId, type, data, opts);
 
@@ -2809,7 +3689,7 @@ export class SessionManager {
 				pub(event.type, event);
 				return;
 			case "tool_execution_update":
-				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, partialResult: event.partialResult }, { ephemeral: true });
+				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
@@ -2827,6 +3707,8 @@ export class SessionManager {
 				);
 				return;
 			case "message_end": {
+				// the agent answered: a handoff note it was given has arrived
+				if (event.message.role === "assistant" && hasAssistantOutputOrTools(event.message)) this.handoffNotes.clear(sessionId);
 				if (live.pendingPrompt && event.message.role === "user") {
 					live.pendingPrompt = undefined;
 					this.store.clearPendingPrompt(sessionId);
@@ -2884,7 +3766,8 @@ export class SessionManager {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}
 				}
-				pub("message_end", { seq, message: stripToolMessageImages(event.message) });
+				const published = pub("message_end", { seq, message: stripToolMessageImages(event.message) });
+				if (live.acp && (event.message.role === "toolResult" || (event.message.role === "assistant" && event.message.stopReason === "toolUse"))) this.acpToolMessages.set(event.message, { seq, eventId: published.id });
 				this.ext?.notify("message_end", { sessionId, message: event.message, seq }, sessionId);
 				return;
 			}
@@ -2983,12 +3866,12 @@ export class SessionManager {
 		return tools;
 	}
 
-	private forwardToExtensions(sessionId: string, event: AgentEvent): void {
+	private forwardToExtensions(sessionId: string, event: AgentEvent, stopCause?: RunStopCause): void {
 		const ext = this.ext;
 		if (!ext) return;
 		switch (event.type) {
 			case "agent_start": ext.notify("agent_start", { sessionId }, sessionId); return;
-			case "agent_end": ext.notify("agent_end", { sessionId, messageCount: event.messages.length }, sessionId); return;
+			case "agent_end": ext.notify("agent_end", { sessionId, messageCount: event.messages.length, ...(stopCause ? { stopCause } : {}) }, sessionId); return;
 			case "turn_start": ext.notify("turn_start", { sessionId }, sessionId); return;
 			case "turn_end": ext.notify("turn_end", { sessionId, message: event.message }, sessionId); return;
 			default: return;
@@ -3000,7 +3883,7 @@ export class SessionManager {
 		if (Date.now() - this.chatModelsAt < 5_000) return;
 		try {
 			const all = await this.registry.models.getAvailable();
-			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
+			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.registry.isModelHidden?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
 			this.chatModelsAt = Date.now();
 		} catch { /* keep the last list: the tool text only loses its hint */ }
 	}
@@ -3016,17 +3899,29 @@ export class SessionManager {
 		return this.registry.models.getModel(model.slice(0, i), model.slice(i + 1)) ? { provider: model.slice(0, i), model: model.slice(i + 1) } : { provider, model };
 	}
 
+	private assertVisibleModel(provider: string, model: string): void {
+		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
+	}
+
 	private async resolveModel(provider?: string, model?: string): Promise<{ provider: string; model: string }> {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
 		const p = provider ?? defaults?.provider;
+		// A CLI chosen without an explicit account starts on the highest-priority eligible account. An explicit
+		// profile (including the server's default model when no provider was selected) remains a deliberate pin.
+		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as "agy" | "claude" | "codex"]?.enabled) {
+			const first = this.acp.profiles.failoverCandidates().find(c => `acp-${c.agent}` === provider && c.enabled && c.autoSwitch && !c.pending && !c.broken && !c.signedOut && !this.acp?.failover?.spentUntil(c.id) && !this.registry.isModelHidden?.(provider!, c.id));
+			if (!first) throw badRequest("no account is currently available for automatic switching");
+			return { provider, model: first.id };
+		}
 		const m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
 		if (p && m) {
 			if (!this.registry.models.getModel(p, m)) throw badRequest(`unknown model ${p}/${m}${this.availableModelsHint()}`);
+			this.assertVisibleModel(p, m);
 			if (!(await this.registry.models.checkAuth(p))) throw badRequest(`provider ${p} is not configured; set its API key first`);
 			return { provider: p, model: m };
 		}
-		const available = await this.registry.models.getAvailable(p);
+		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.registry.isModelHidden?.(m.provider, m.id));
 		const pick = m ? available.find((x) => x.id === m) : available[0];
 		if (!pick) {
 			throw badRequest("no usable model is registered: add an endpoint and model via PUT /configuration/providers/:id, then save its API key if required");
@@ -3099,6 +3994,7 @@ export class SessionManager {
 		this.describer.clear(id);
 		this.suggester.clear(id, { forgetBackoff: all });
 		this.workdirOps.clearNote(id);
+		this.acpWarmFailedAt.delete(id);
 		if (all) {
 			this.delegates.forget(id);
 			this.peers.forget(id);
@@ -3124,7 +4020,7 @@ export class SessionManager {
 				!live.running &&
 				!live.compacting &&
 				!live.deferred?.length &&
-				(this.activeSends.get(id) ?? 0) === 0 &&
+				(this.activeSends.get(id) ?? 0) === 0 && !this.terminalImports.has(id) &&
 				now - live.lastActive > IDLE_EVICT_MS
 			) {
 				this.dispose(id);
@@ -3134,6 +4030,17 @@ export class SessionManager {
 		this.describer.pruneFailed(now);
 		this.suggester.pruneFailed(now);
 	}
+}
+
+/** Stop waiting for preparation or extension work without requiring the callback to cooperate. */
+async function raceAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return task;
+	const stopped = Promise.withResolvers<never>();
+	const abort = () => stopped.reject(signal.reason);
+	if (signal.aborted) abort();
+	else signal.addEventListener("abort", abort, { once: true });
+	try { return await Promise.race([task, stopped.promise]); }
+	finally { signal.removeEventListener("abort", abort); }
 }
 
 /**

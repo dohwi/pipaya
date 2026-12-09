@@ -96,6 +96,7 @@ const sdk = Object.freeze({
   tools: Object.freeze({ registerRenderer: (toolName, fn) => register('tools.registerRenderer', toolName, fn), removeRenderer: toolName => rpc('tools.removeRenderer', toolName) }),
   messages: Object.freeze({ registerRenderer: (entryType, fn) => register('messages.registerRenderer', entryType, fn), removeRenderer: entryType => rpc('messages.removeRenderer', entryType), setHeader: pattern => rpc('messages.setHeader', pattern), clearHeader: () => rpc('messages.clearHeader') }),
   sessionLabels: Object.freeze({ set: labels => rpc('sessionLabels.set', labels) }),
+  accountLimits: Object.freeze({ set: accounts => rpc('accountLimits.set', accounts), clear: () => rpc('accountLimits.clear') }),
   mentions: Object.freeze({ set: items => rpc('mentions.set', items) }),
   components: Object.freeze({ setData: value => rpc('components.setData', value === undefined ? null : value) }),
   slots: Object.freeze({ set: (slot, id, spec) => rpc('slots.set', slot, id, spec), remove: (slot, id) => rpc('slots.remove', slot, id) }),

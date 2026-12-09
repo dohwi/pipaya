@@ -41,6 +41,7 @@
 	import Palette from "./components/shell/Palette.svelte";
 	import NoServer from "./components/shell/NoServer.svelte";
 	import Toasts from "./components/shell/Toasts.svelte";
+	import LimitWatch from "./components/limits/LimitWatch.svelte";
 	import RowMenu from "./components/ui/RowMenu.svelte";
 	import { registerContextMenu } from "./lib/context-menu";
 	import Lazy, { preload } from "./components/ui/Lazy.svelte";
@@ -58,6 +59,7 @@
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
 	import RewindDialog from "./components/chat/RewindDialog.svelte";
+	import HandoffDialog from "./components/chat/HandoffDialog.svelte";
 	import { guardWindowClose } from "./lib/window-close";
 	import { createAttention } from "./lib/attention";
 	import { summarize } from "./lib/activity";
@@ -71,13 +73,14 @@
 	import { notifications } from "./lib/notifications";
 	import { nativePushAdapter } from "./lib/native-push";
 	import { t } from "./lib/i18n";
+	import { needsCliChatUpdate } from "./lib/agent-family";
 	import { isTauri } from "./lib/tauri";
 	import { notificationPlatform } from "./lib/notifications";
 	import { listenForPairingLinks } from "./lib/pairing-intake";
 
 	// Load the transcript of every session on screen (all panes of the open group on a wide screen), drop the rest.
 	$effect(() => {
-		const ids = app.visibleIds;
+		const ids = app.visibleIds.filter(id => !needsCliChatUpdate(app.session(id)));
 		untrack(() => { app.syncChats(ids); });
 	});
 	const mobile = ["android", "ios"].includes(notificationPlatform());
@@ -629,6 +632,7 @@
 <RowMenu bind:this={contextMenu} />
 <MentionHoverCard />
 <Toasts />
+<LimitWatch />
 <UpdateBanner />
 <ChordStrip />
 <ExtensionMount slot="app.overlay" />
@@ -637,6 +641,7 @@
 <ExtensionDialog />
 <SessionCloseConfirm />
 <RewindDialog />
+<HandoffDialog />
 <CloseConfirm />
 
 <style>

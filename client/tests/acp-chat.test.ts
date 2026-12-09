@@ -1,0 +1,161 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { compileModule } from "svelte/compiler";
+import ts from "typescript";
+import { EVENT_TYPES, type Api } from "../src/lib/api";
+import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
+import type { AcpState, PipayaEvent } from "../src/lib/types";
+
+
+let ChatState: typeof ChatStateType;
+let dir: string;
+beforeAll(async () => {
+	// Compile the real rune module with Svelte, rather than substituting fake $state globals.
+	const tmp = resolve("../tmp");
+	await mkdir(tmp, { recursive: true });
+	dir = await mkdtemp(join(tmp, "acp-chat-"));
+	const build = await Bun.build({
+		entrypoints: [resolve("src/lib/chat.svelte.ts")], target: "bun",
+		plugins: [{ name: "runes", setup(builder) {
+			builder.onResolve({ filter: /\/src\/lib\/api\.ts$/ }, ({ path }) => ({ path, external: true }));
+			builder.onLoad({ filter: /chat\.svelte\.ts$/ }, async ({ path }) => {
+				const source = ts.transpileModule(await Bun.file(path).text(), {
+					compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+				}).outputText;
+				return { contents: compileModule(source.replace('from "./api"', `from ${JSON.stringify(resolve("src/lib/api.ts"))}`), { filename: path, generate: "client" }).js.code, loader: "js" };
+			});
+		} }],
+	});
+	if (!build.success) throw new Error(build.logs.join("\n"));
+	const file = join(dir, "chat.mjs");
+	await writeFile(file, await build.outputs[0]!.text());
+	ChatState = (await import(file)).ChatState;
+});
+afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
+
+const idle: AcpState = { modes: [], currentMode: null, commands: [], plan: [] };
+const live: AcpState = {
+	modes: [{ id: "plan", name: "Plan" }], currentMode: "plan",
+	commands: [{ name: "review", description: "Review changes" }],
+	plan: [{ content: "Read project", status: "in_progress" }], context: { used: 0, size: 128000 },
+};
+const snapshot = (acp?: AcpState) => ({ status: { acp, running: false, pendingToolCalls: [], streamingMessage: null }, usage: {} });
+const event = (type: PipayaEvent["type"], data: unknown, sessionId = "s"): PipayaEvent => ({ id: 1, sessionId, type, data, ts: Date.now() });
+const setup = (getSession: () => Promise<unknown> = async () => snapshot()) => new ChatState("s", {
+	getSession, tailMessages: async () => [], questions: async () => [], sessionCheckpoints: async () => [],
+} as unknown as Api);
+
+describe("ACP chat state", () => {
+	test("is listened for exactly once, and replaces state only in the receiving chat", async () => {
+		expect(EVENT_TYPES.filter((name) => name === "acp_state")).toHaveLength(1);
+		const chat = setup(async () => snapshot(live));
+		const other = setup();
+		await Promise.all([chat.load(), other.load()]);
+		expect(chat.acp).toEqual(live);
+		chat.apply(event("acp_state", { acp: idle }));
+		expect(chat.acp).toEqual(idle);
+		expect(other.acp).toBeUndefined();
+	});
+
+	test("a slower status snapshot never overwrites live state during load or reconnect", async () => {
+		let finish!: (value: ReturnType<typeof snapshot>) => void;
+		const chat = setup(() => new Promise((resolve) => { finish = resolve; }));
+		const loading = chat.load();
+		chat.apply(event("acp_state", { acp: live }));
+		finish(snapshot(idle));
+		await loading;
+		expect(chat.acp).toEqual(live);
+
+		const catchingUp = chat.catchUp();
+		chat.apply(event("acp_state", { acp: idle }));
+		finish(snapshot(live));
+		await catchingUp;
+		expect(chat.acp).toEqual(idle);
+
+		const closed = chat.catchUp();
+		finish(snapshot());
+		await closed;
+		expect(chat.acp).toBeUndefined();
+	});
+
+	test("only plain argument objects reach tool cards from final messages, stream deltas or partial updates", () => {
+		for (const raw of [undefined, null, false, 0, "", "{bad}", [1], new Date(), { n: 0, flagged: false }, Object.assign(Object.create(null), { a: 1 })]) {
+			const chat = setup(); const expected = raw && typeof raw === "object" && !(raw instanceof Date) && !Array.isArray(raw) ? raw : {};
+			const call = { type: "toolCall", id: "x", name: "read", arguments: raw };
+			chat.apply(event("message_update", { event: { type: "toolcall_end", contentIndex: 0, toolCall: call } }));
+			const first = () => { const item = chat.items[0]; return item?.kind === "assistant" ? item.blocks[0] : null; };
+			expect(first()).toMatchObject({ type: "tool", args: expected });
+			chat.apply(event("message_end", { seq: 1, message: { role: "assistant", content: [call] } }));
+			expect(first()).toMatchObject({ type: "tool", args: expected });
+			chat.apply(event("tool_execution_update", { toolCallId: "x", args: raw }));
+			expect(chat.tools.x?.args).toEqual(raw === undefined ? undefined : expected);
+		}
+	});
+
+	test("a bridge question without a matching CLI tool id is answerable once, until resolved", () => {
+		const chat = setup();
+		chat.apply(event("question_requested", { toolCallId: "request", question: "Which option?" }));
+		expect(chat.unattachedQuestions.map(q => q.id)).toEqual(["request"]);
+		chat.apply(event("message_end", { seq: 1, message: { role: "assistant", content: [{ type: "toolCall", id: "request", name: "bash", arguments: {} }] } }));
+		expect(chat.unattachedQuestions).toEqual([]);
+		chat.apply(event("question_requested", { toolCallId: "other", question: "Continue?" }));
+		chat.apply(event("question_resolved", { toolCallId: "other" }));
+		expect(chat.unattachedQuestions).toEqual([]);
+	});
+
+	test("uses the latest ACP tool name, args and details without losing partial output", () => {
+		const chat = setup();
+		const toolCallId = "t";
+		chat.apply(event("tool_execution_start", { toolCallId, toolName: "acp_tool", args: { title: "Editing" } }));
+		chat.apply(event("tool_execution_update", { toolCallId, partialResult: { content: [{ type: "text", text: "Ready" }] } }));
+		chat.apply(event("tool_execution_update", { toolCallId, toolName: "edit", args: { path: "a.ts", oldText: "", newText: "new" } }));
+		expect(chat.tools[toolCallId]).toMatchObject({ toolName: "edit", args: { path: "a.ts", oldText: "", newText: "new" }, output: "Ready" });
+		const details = { acp: { kind: "edit", title: "Edited", status: "completed", locations: [{ path: "a.ts", line: 1 }] } };
+		chat.apply(event("tool_execution_end", { toolCallId, result: { content: [], details } }));
+		expect(chat.tools[toolCallId]?.state).toBe("done");
+		expect(JSON.parse(JSON.stringify(chat.tools[toolCallId]?.details))).toEqual(details);
+	});
+});
+
+test("the newest ACP status read wins across catch-up and context refresh", async () => {
+	const resolvers: ((value: ReturnType<typeof snapshot>) => void)[] = [];
+	const chat = setup(() => new Promise((resolve) => { resolvers.push(resolve); }));
+	const initial = chat.load();
+	resolvers.shift()!(snapshot(live));
+	await initial;
+	const slow = chat.catchUp();
+	const newer = chat.refreshContext();
+	const finishSlow = resolvers.shift()!;
+	resolvers.shift()!(snapshot());
+	await newer;
+	finishSlow(snapshot(live));
+	await slow;
+	expect(chat.acp).toBeUndefined();
+});
+
+test("eviction invalidates in-flight loads and context refreshes without publishing status", async () => {
+	const resolvers: ((value: ReturnType<typeof snapshot>) => void)[] = [];
+	const published: string[] = [];
+	const chat = new ChatState("evicted", {
+		getSession: () => new Promise((resolve) => { resolvers.push(resolve); }), tailMessages: async () => [], questions: async () => [],
+	} as unknown as Api, (_chat, kind) => { published.push(kind); });
+	const load = chat.load();
+	const refresh = chat.refreshContext();
+	chat.dispose();
+	for (const finish of resolvers) finish(snapshot(live));
+	await Promise.all([load, refresh]);
+	expect(published).toEqual([]);
+	expect(chat.acp).toBeUndefined();
+	expect(chat.ready).toBe(false);
+});
+
+test("a cursor-visible ACP revision replaces a finished block's name, args and parent without clearing its result", () => {
+	const chat = setup();
+	chat.apply(event("message_end", { seq: 1, message: { role: "assistant", content: [{ type: "toolCall", id: "c", name: "read", arguments: { path: "old", acpParentId: "p" } }] } }));
+	chat.apply(event("message_end", { seq: 2, message: { role: "toolResult", toolCallId: "c", toolName: "read", content: [{ type: "text", text: "result" }] } }));
+	chat.apply({ ...event("tool_execution_update", { toolCallId: "c", toolName: "grep", args: { pattern: "new" }, partialResult: null }), id: 3 });
+	const item = chat.items[0];
+	expect(item?.kind === "assistant" && item.blocks[0]).toEqual({ type: "tool", id: "c", name: "grep", args: { pattern: "new" } });
+	expect(chat.tools.c).toMatchObject({ state: "done", output: "result" });
+});

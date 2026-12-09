@@ -1,4 +1,4 @@
-import type { EventType } from "@shared/events";
+import type { EventType as SharedEventType } from "@shared/events";
 import type { GoalStatus } from "@shared/goals";
 import { THINKING_LEVELS, type ThinkingLevel } from "@shared/thinking";
 
@@ -141,6 +141,7 @@ export interface FallbackModelSettingsInfo { settings: FallbackModelSettings; de
 
 
 export interface Session {
+	runtime?: "acp" | "acp-tty";
 	id: string;
 	title: string;
 	/** How other sessions address this one (`@name`); unique among all sessions, a closed one keeps its own */
@@ -316,6 +317,8 @@ export interface McpServer {
 	allowTools?: string[];
 	denyTools?: string[];
 	skills?: string[];
+	/** Explicit opt-in to discover and read server-provided skills (default off). */
+	allowSkills?: boolean;
 }
 
 export interface McpServerInfo extends McpServer {
@@ -409,6 +412,127 @@ export interface GuardInfo {
 	defaults: GuardSettings;
 }
 
+/** An official agent CLI a session can run on (model `acp/<id>`), with its own login folder. The server names the agents. */
+export interface AcpProfileInput {
+	id: string;
+	label: string;
+	agent: string;
+	configDir?: string;
+	enabled: boolean;
+	/** The name follows the signed-in account's email (until renamed). */
+	autoLabel?: boolean;
+	/** CLI model values left out of the model picker (the account's own default always stays). */
+	hiddenModels?: string[];
+	/** Per-model settings by CLI model value (`default` = the account's own entry, which takes no alias). */
+	modelOptions?: Record<string, AcpModelOptions>;
+	/**
+	 * Outbound proxy the account's CLI goes out through (`http://`, `https://`, `socks5://`, `socks5h://`). The server
+	 * answers with the password masked; sending that back keeps the stored one. Empty = the server's own way out.
+	 */
+	proxy?: string;
+	/** Takes part in automatic account switching (absent = yes). */
+	autoSwitch?: boolean;
+}
+/** One CLI model's own settings, as the connection page keeps them for an API model. */
+export interface AcpModelOptions {
+	/** Shown instead of the CLI's own name. */
+	name?: string;
+	/** Where a new chat on this model starts (only a strength the CLI offers for it). */
+	defaultThinkingLevel?: ThinkingLevel;
+	/** Fast mode a new chat starts with: `priority` on, `default` off (only on a model the CLI offers it for). */
+	defaultServiceTier?: "default" | "priority";
+}
+/** What one CLI model offers, as the CLI reported it while that model was selected. */
+export interface AcpModelCaps {
+	/** pipaya strengths the CLI offers for it; empty = no strength to choose. */
+	levels: ThinkingLevel[];
+	/** The CLI has its fast mode on this model. */
+	fast: boolean;
+	/** Read from this very model (false: the account-wide list stands in until a chat or refresh reads it). */
+	known: boolean;
+}
+export interface AcpProfile extends AcpProfileInput {
+	/** Safe menu/catalog name. Older servers omit it; use `id`, not the private `label`. */
+	publicLabel?: string;
+	/** Owner-only alias from an unverified CLI account hint. Never use as an identifier or public label. */
+	accountAlias?: string;
+	agentName: string;
+	configDir: string;
+	/** Explicit override only; `configDir` above is the effective path. */
+	configDirOverride?: string;
+	/** The CLI's provider id in the model list (one per CLI). */
+	provider: string;
+	model: string;
+	/** The models this account's CLI offered when last asked; `efforts` are its reasoning strengths. */
+	models: { defaultModel?: { id: string; name: string } & Partial<AcpModelCaps>; list: ({ id: string; value: string; name: string; description?: string; hidden: boolean } & Partial<AcpModelCaps>)[]; base?: AcpModelCaps; efforts: string[]; fetchedAt: number | null; loading: boolean };
+	autoLabel: boolean;
+	hiddenModels: string[];
+	/** Older servers omit it. */
+	modelOptions?: Record<string, AcpModelOptions>;
+	/** Who the profile's folder is signed in as (read from the CLI's own files); null = not known yet. */
+	account: { email: string; organization?: string; plan?: string } | null;
+	/** Other profiles of the same CLI signed in as this account. */
+	sameAccountAs: string[];
+	binary: { found: boolean; command: string; path?: string; install: string };
+	loginCommand: string;
+	/** Older servers omit it (no automatic switching): read as true. */
+	autoSwitch?: boolean;
+	/** Left out of automatic switching until `until` (epoch ms): its usage limit was spent in a chat. */
+	spent?: { until: number; reason: "limit" | "auth" };
+	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
+	setup: { installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string; /** added in the apps and not signed in yet: removed when nobody signs in for five minutes */ pending?: boolean; /** the CLI failed to start or died the last time it was used; cleared once it works again */ fault?: { message: string; at: number } };
+}
+/** A profile's in-app login: the server runs the official CLI's login and relays its link, code and question. */
+export interface AcpLoginState {
+	id: string;
+	profileId: string;
+	status: "running" | "done" | "error" | "cancelled";
+	url?: string;
+	userCode?: string;
+	needsCode: boolean;
+	/** Remaining time for the current challenge (older servers omit this). */
+	expiresInMs?: number;
+	output: string[];
+	error?: string;
+}
+
+/** How one agent CLI compacts its own context (every account of it); null = the CLI's own default. */
+export interface AcpCompactionEntry {
+	/** Compacts on its own when the context fills. */
+	auto: boolean;
+	/** Compacts once the context reaches this percent of the window (only earlier than the CLI's own threshold). */
+	thresholdPercent: number | null;
+	/** Compacts once the context holds this many tokens. */
+	tokenLimit: number | null;
+}
+/** Which of those settings a CLI has a switch for (the server says; only these are shown). */
+export interface AcpCompactionCaps { auto: boolean; percent: boolean; tokens: boolean }
+/** By CLI id. */
+export type AcpCompaction = Record<string, AcpCompactionEntry>;
+/** A save names only the CLIs, and of those only the fields, it changes. */
+export type AcpCompactionPatch = Record<string, Partial<AcpCompactionEntry>>;
+
+/** Automatic account switching of one CLI: a chat whose account spent its limit goes on with the next account. */
+export interface AcpFailoverEntry {
+	enabled: boolean;
+	/** Also switch when the chat's account turns out signed out. */
+	onSignedOut: boolean;
+}
+/** By CLI id; a save names only what it changes. */
+export type AcpFailoverPatch = Record<string, Partial<AcpFailoverEntry>>;
+/** An account's way out to the internet, as the server sees it from there. */
+export interface ProxyCheck { ok: boolean; ip?: string; error?: string; durationMs: number; via: "proxy" | "direct" }
+
+export interface AcpProfilesInfo {
+	profiles: AcpProfile[];
+	/** Older servers omit it (no compaction settings for CLIs). */
+	compaction?: AcpCompaction;
+	/** Older servers omit it (no automatic account switching). */
+	failover?: Record<string, AcpFailoverEntry>;
+	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
+	agents: { id: string; name: string; provider: string; icon: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
+}
+
 export type TemplateScope = "global" | "project";
 
 export interface TemplateInfo {
@@ -443,11 +567,22 @@ export interface CompactionResult {
 	context: ContextUsage;
 }
 
+export interface AcpState {
+	bridgeWarning?: "not_listed" | "unavailable";
+	model?: { id: string; name: string };
+	modes: { id: string; name: string; description?: string; elevated?: boolean }[];
+	currentMode: string | null;
+	commands: { name: string; description: string; hint?: string }[];
+	plan: { content: string; status: "pending" | "in_progress" | "completed"; priority?: string }[];
+	context?: { used: number; size: number };
+}
+
 export interface SessionDetail extends Session {
 	/** Absent when the session's model is no longer registered. */
 	context?: ContextUsage;
 	compaction?: { supported: boolean; autoEnabled: boolean };
 	status: {
+		acp?: AcpState;
 		running: boolean;
 		/** Includes manual and automatic compaction. */
 		compacting: boolean;
@@ -505,6 +640,14 @@ export interface ModelInfo {
 	icon?: string;
 	/** A usable credential exists for this model's provider */
 	configured: boolean;
+	/** Client-side: the agent CLI account a model runs on, as the picker groups it ("<CLI> - me@x.com"). */
+	account?: string;
+	/** Client-side: that account's own name alone ("me@x.com", "me@x.com (2)"), for places that show the CLI apart. */
+	accountName?: string;
+	cliDefaultModel?: { id: string; name: string };
+	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
+	agentFamily?: string;
+	cliDelegate?: boolean;
 	/** false = the connection's own model list no longer has it. */
 	available: boolean;
 }
@@ -514,14 +657,20 @@ export interface ProviderInfo {
 	name: string;
 	configured: boolean;
 	storedCredential: string | null;
-	/** "api_key": the provider has an interactive key setup (several fields); otherwise a plain key. No OAuth. */
-	loginMethods?: "api_key"[];
+	/** Email of the signed-in (OAuth) account, when the provider reveals one */
+	accountEmail?: string;
+	/** "api_key": interactive key setup, "oauth": browser/device sign-in */
+	loginMethods?: ("api_key" | "oauth")[];
+	oauthLabel?: string;
+	/** Takes an API key (false: a subscription sign-in only) */
+	apiKey?: boolean;
 	/** Ships with the SDK (false = user-defined endpoint or extension) */
 	builtin?: boolean;
 }
 
 export type LoginEvent =
 	| { type: "info"; message: string; links?: { url: string; label?: string }[] }
+	| { type: "auth_url"; url: string; instructions?: string }
 	| { type: "device_code"; userCode: string; verificationUri: string }
 	| { type: "progress"; message: string };
 export type LoginPrompt = { id: number; message: string; placeholder?: string } & (
@@ -531,7 +680,7 @@ export type LoginPrompt = { id: number; message: string; placeholder?: string } 
 export interface LoginState {
 	id: string;
 	providerId: string;
-	type: "api_key";
+	type: "api_key" | "oauth";
 	status: "running" | "done" | "error" | "cancelled";
 	events: LoginEvent[];
 	prompt: LoginPrompt | null;
@@ -616,14 +765,53 @@ export interface CustomProviderInput {
 	authRequired: boolean;
 	/** Most requests this connection runs at once (every session, subagent and helper); more wait in line. Absent = no limit. */
 	maxConcurrent?: number;
+	/** Outbound proxy for every request of the connection (http/https). "" = none; absent = keep the saved one. The mask keeps the saved password. */
+	proxy?: string;
+	/** The API keys in priority order (absent = keep the saved ones). Saved keys go by `id`; a new one carries its `key`. */
+	keys?: CustomProviderKeyInput[];
 	models: CustomModel[];
 }
 
-export interface CustomProvider extends CustomProviderInput {
+/** One key in a save: a saved key by `id` (its secret kept unless `key` is typed), or a new one with its `key`. */
+export interface CustomProviderKeyInput {
+	id?: string;
+	label?: string;
+	key?: string;
+	/** The key's own proxy, which wins over the connection's. "" = none. */
+	proxy?: string;
+}
+
+/** One saved key as the server shows it: never the secret. */
+export interface CustomProviderKey {
+	id: string;
+	label?: string;
+	/** The key's last four characters ("…a1b2") */
+	hint: string;
+	/** The key's own proxy, password masked */
+	proxy?: string;
+	/** Skipped until then (ms since the epoch) after a rate limit, used-up credit or rejected key */
+	coolingUntil?: number;
+	/** The key saved the old way (PUT /providers/:id/credential) */
+	primary?: true;
+}
+
+export interface CustomProvider extends Omit<CustomProviderInput, "keys"> {
 	id: string;
 	/** A usable credential exists (or none is required) */
 	configured: boolean;
 	hasStoredKey: boolean;
+	/** Usable keys in priority order (absent on older servers) */
+	keys?: CustomProviderKey[];
+}
+
+/** The public IP a connection's requests leave from (POST /configuration/providers/:id/proxy-check). */
+export interface ProxyCheckResult {
+	ok: boolean;
+	durationMs: number;
+	ip?: string;
+	error?: string;
+	/** The check went through a proxy (false = the server's own way out) */
+	proxied: boolean;
 }
 
 export interface ModelSelection {
@@ -654,7 +842,9 @@ export interface DirListing {
 	truncated: boolean;
 }
 
+export interface EndpointDefault { provider: string; profile?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier }
 export interface ConfigurationInfo {
+	endpointDefaults?: EndpointDefault[];
 	providers: CustomProvider[];
 	workdir?: WorkdirInfo;
 	/** Saved on the server; null = none */
@@ -778,6 +968,7 @@ export interface ToolCallBlock {
 }
 
 export interface UserMessage {
+	pipayaAccountSwitch?: UserItem["switched"];
 	role: "user";
 	content: string | (TextBlock | ImageBlock)[];
 	timestamp: number;
@@ -824,7 +1015,7 @@ export type AgentMessage = UserMessage | AssistantMessage | ToolResultMessage;
 
 /* ---------- event envelope ---------- */
 
-export type { EventType };
+export type EventType = SharedEventType | "acp_state";
 
 export interface PipayaEvent<T = any> {
 	id: number;
@@ -851,6 +1042,9 @@ export interface MessageNote { text: string; call: string; collapse?: boolean; d
 export type ToolState = "pending" | "awaiting_input" | "running" | "done" | "error" | "skipped";
 
 export interface ToolRun {
+	/** Latest ACP tool metadata while the call is streaming. */
+	args?: Record<string, unknown>;
+	toolName?: string;
 	state: ToolState;
 	/** Streaming output while running, final output once done. */
 	output: string;
@@ -880,6 +1074,11 @@ export interface UserItem {
 	scheduled?: boolean;
 	/** Sent by the conversation's goal to keep working (the server stores a `pipaya-goal` block with it) */
 	goal?: boolean;
+	/**
+	 * The person's message asked again on another account of the same agent CLI after automatic switching (a
+	 * `pipaya-switch` block: the accounts' names and why). Shown as a line, not as a message the person wrote again.
+	 */
+	switched?: { from: string; to: string; reason: "limit" | "auth" };
 	ts: number;
 	fresh?: boolean;
 }

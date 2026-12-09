@@ -12,10 +12,17 @@
 	import PairInstallConfirm from "./PairInstallConfirm.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import VersionBump from "./VersionBump.svelte";
-	import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchCatalog, fetchPackage, fetchStars, formatStars, localizedDescription, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchCatalog, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
 	import type { ExtensionPackage } from "../../lib/extensions/schema";
 	import type { ExtensionSource } from "../../lib/extensions/source";
 	import { app } from "../../lib/store.svelte";
+	import { openExternal } from "../../lib/tauri";
+
+	/** Opens the code page in the system browser (Tauri) or a new tab, never inside the app's own webview. */
+	function openPage(e: MouseEvent, url: string) {
+		e.preventDefault();
+		void openExternal(url);
+	}
 
 	let { api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
 
@@ -190,6 +197,8 @@
 				{@const have = installed(entry.id)}
 				{@const repo = repoLoc(entry)?.repo}
 				{@const star = repo ? stars[repo] : undefined}
+				{@const page = entryPageUrl(entry)}
+				{@const onGithub = !!page?.startsWith("https://github.com/")}
 				{@const desc = localizedDescription(entry, getLang())}
 				{@const newer = have ? compareVersions(entry.version, have.version) > 0 : false}
 				<li class="item">
@@ -198,19 +207,23 @@
 						{#if pairOf(entry)}{@const other = pairOf(entry)}
 							<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
 						{/if}
+						{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
 						{#if newer}<Badge tone="ok">{t("새 버전")}</Badge>{:else if have || (entry.kind === "server" && serverHave[entry.id])}<Badge tone="ok">{t("설치됨")}</Badge>{/if}
 						{#if newer && have}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
 					</div>
 					{#if desc}<p class="desc">{desc}</p>{/if}
+					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
 					<div class="foot">
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}
 							{#if entry.license}<span>{entry.license}</span>{/if}
 							{#if star !== undefined}<span class="star" title={t("GitHub 스타")}><Icon name="star" />{formatStars(star)}</span>{/if}
+							{#if page}<a class="page" href={page} target="_blank" rel="noopener noreferrer" title={page} onclick={(e) => openPage(e, page)}><Icon name={onGithub ? "repo" : "globe"} />{onGithub ? "GitHub" : t("홈페이지")}</a>{/if}
 						</p>
 						{#if entry.kind === "client"}
 							<div class="acts">
-								{#if !have || newer}
+								<!-- a retired extension is not offered to new users; one already installed keeps its update -->
+								{#if (!have && !entry.deprecated) || newer}
 									<Button variant={newer ? "update" : "primary"} size="sm" disabled={!!working} onclick={() => startClient(entry)}>
 										{working === entry.id ? t("받는 중…") : newer ? t("업데이트") : t("설치")}
 									</Button>
@@ -230,6 +243,15 @@
 							</div>
 						{/if}
 					</div>
+					{#if entry.deprecated && entry.replacedBy && (have || serverHave[entry.id])}
+						{@const next = catalog?.extensions.find((e) => e.id === entry.replacedBy)}
+						{#if next && !installed(next.id) && !serverHave[next.id]}
+							<Notice tone="warn" size="sm" role="status">
+								{t("‘{name}’ 확장으로 바꾸세요", { name: next.name })}
+								{#snippet action()}<button type="button" disabled={!!working} onclick={() => (next.kind === "client" ? startClient(next) : startServer(next))}>{t("설치")}</button>{/snippet}
+							</Notice>
+						{/if}
+					{/if}
 					{#if entry.kind === "client" && have && askingServer !== entry.id}
 						{@const s = serverOf(entry)}
 						{#if s && !serverHave[s.id] && api}
@@ -287,8 +309,16 @@
 	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; }
 	.star { display: inline-flex; align-items: center; gap: 4px; }
 	.star :global(svg) { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+	/* the code link reads as a link: same grey as the facts, underlined on hover */
+	.page { display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none; border-radius: 4px; }
+	.page:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+	.page :global(svg) { width: 12px; height: 12px; }
 	.list :global(.btn svg) { width: 14px; height: 14px; flex: none; stroke-width: 2; }
 	.desc { margin: 0; flex: 1; color: var(--text-dim); overflow-wrap: anywhere; }
+	/* why it was retired: a smaller line under the description, which still says what it does */
+	.desc.retired { flex: none; font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); }
+	/* a retired card stays readable but steps back behind the live ones */
+	.item:has(.retired) { background: transparent; }
 	.foot :global(.btn) { flex: none; }
 	.acts { display: flex; align-items: center; gap: 4px; flex: none; }
 	.none { grid-column: 1 / -1; list-style: none; }

@@ -798,6 +798,13 @@ input[type="range"]:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: -1px;
 }
+/* a multi-line field: grows with its rows and keeps the one-line field's 12px gutter plus 8px above the first line
+   (without it the text sat on the top border, as the proxy field did) */
+textarea.field {
+	height: auto;
+	padding: 8px 12px;
+	resize: vertical;
+}
 
 /* select: same field chrome, custom chevron (native arrow and popup-button look differ per OS) */
 select.field {

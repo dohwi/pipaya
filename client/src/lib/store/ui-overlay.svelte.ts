@@ -5,6 +5,7 @@
 import type { SettingsFocus } from "../settings-focus";
 import type { SettingsSectionAlias, SettingsTabId } from "../settings-search";
 import type { PaletteSpec } from "../store-model";
+import type { ThinkingLevel } from "../types";
 import type { AnnotationDraft, ImageEncoding } from "../images";
 
 /** What a video player carries from one surface to another (inline <-> viewer) so playback continues seamlessly. */
@@ -47,6 +48,17 @@ export interface RewindDialogTarget {
   userText: string;
 }
 
+/** "Continue in another agent": the conversation, and (once picked) the model of the other agent family. */
+export interface HandoffTarget {
+  serverId: string;
+  sessionId: string;
+  title: string;
+  /** null while the model is still to be picked (opened from the row menu) */
+  model: { provider: string; model: string; thinkingLevel?: ThinkingLevel } | null;
+  /** Sent with the request: a retry or double click gets the session the first one made */
+  requestId: string;
+}
+
 /** Custom folder-picking dialog (e.g. changing a hand-made project's main working folder). */
 export interface DirPickerSpec {
   serverId: string;
@@ -63,6 +75,8 @@ export class UiOverlayState {
   serverForm = $state<string | "new" | null>(null);
   /** Turn file-rewind confirmation dialog target (`null` = closed). */
   rewindDialog = $state<RewindDialogTarget | null>(null);
+  /** "Continue in another agent" (pick a model, then confirm), `null` = closed. */
+  handoff = $state<HandoffTarget | null>(null);
   /** The tab overview (the folder's tabs as a grid of cards, behind the tab count button) is open. */
   tabOverview = $state(false);
   /** The server whose conversation list (close / delete) is open, or null. */
@@ -101,6 +115,8 @@ export class UiOverlayState {
   settingsServer = $state<string | "new" | null>(null);
   settingsDirect = false;
   settingsFocus = $state<SettingsFocus | null>(null);
+  /** Counts `openSettings` calls, so an open settings window follows a second request for the same place. */
+  settingsSeq = $state(0);
 
   skillsDialog = $state<{ cwd: string; sessionId: string | null; skill?: string } | null>(null);
   mcpDialog = $state(false);
@@ -185,6 +201,7 @@ export class UiOverlayState {
     this.settingsDirect = tab !== undefined;
     this.settingsTab = tab ?? "general";
     this.settingsServer = server;
+    this.settingsSeq++;
     this.settingsOpen = true;
   }
 

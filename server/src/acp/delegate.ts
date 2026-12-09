@@ -1,0 +1,204 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+	createAssistantMessageEventStream,
+	getCurrentTools,
+	type AssistantMessage,
+	type TranscriptContext,
+	type Model,
+	type Api,
+	type SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
+import { cliDelegateEnabled } from "./delegate-capability.ts";
+import { forceKillProcess } from "../bg-bash.ts";
+import type { AcpProfiles } from "./profiles.ts";
+
+// Use the official CLI solely for inference. The ordinary pipaya agent loop, never the CLI,
+// dispatches any tool proposal, including its role validation, hooks and command guard.
+// Permission prompts alone don't provide this boundary. Do not add an adapter without a
+// native tool-free mode that also disables hooks, skills and inherited MCP servers.
+export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions) {
+	const out = createAssistantMessageEventStream();
+	const msg: AssistantMessage = {
+		role: "assistant",
+		model: model.id,
+		provider: model.provider,
+		api: model.api,
+		content: [],
+		stopReason: "stop",
+		timestamp: Date.now(),
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+	};
+	void (async () => {
+		if (!cliDelegateEnabled()) throw new Error("CLI delegation requires an operator-approved unmanaged CLI installation");
+		const { profile, value } = profiles.resolveModel(model.id);
+		if (model.provider !== "acp-claude" || profile.agent !== "claude")
+			throw new Error("This CLI cannot enforce the delegate tool boundary");
+		const launch = profiles.launch(profile.id);
+		const env: Record<string, string> = {};
+		for (const k of [
+			"HOME",
+			"USERPROFILE",
+			"PATH",
+			"Path",
+			"SystemRoot",
+			"TMPDIR",
+			"TMP",
+			"TEMP",
+			"LANG",
+			"CLAUDE_CONFIG_DIR",
+			"BUN_BE_BUN",
+		])
+			if (launch.env[k]) env[k] = launch.env[k]!;
+		const baseArgs = [...launch.args, "--cli", "--setting-sources", "", "--settings", JSON.stringify({ disableAllHooks: true })];
+		const args = [
+			...baseArgs,
+			"--print",
+			"--safe-mode",
+			"--restricted",
+			"--tools",
+			"",
+			"--strict-mcp-config",
+			"--disable-slash-commands",
+			"--no-session-persistence",
+			"--permission-mode",
+			"dontAsk",
+			"--max-turns",
+			"1",
+			"--output-format",
+			"json",
+			"--system-prompt",
+			'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"} or {"tool":"an available pipaya tool name","arguments":{...}}. Request at most one tool; pipaya executes it. Never claim to have executed a tool yourself.',
+		];
+		if (value) args.push("--model", value);
+		if (opts?.reasoning && ["low", "medium", "high", "xhigh", "max"].includes(opts.reasoning)) args.push("--effort", opts.reasoning);
+		const tools = getCurrentTools(ctx.messages);
+		// Exclude base64 blobs and provider-specific opaque fields from the CLI text transport.
+		if (ctx.messages.some((m) => typeof m.content !== "string" && m.content.some((b) => b.type === "image")))
+			throw new Error("CLI delegate accepts text only");
+		const transcript = ctx.messages.map((m) => ({
+			role: m.role,
+			...("toolName" in m && { toolName: m.toolName }),
+			content:
+				typeof m.content === "string"
+					? m.content
+					: m.content.map((b) =>
+							b.type === "image"
+								? "[image omitted: text-only CLI worker]"
+								: b.type === "toolCall"
+									? { tool: b.name, arguments: b.arguments }
+									: b.type === "text"
+										? b.text
+										: "",
+						),
+		}));
+		const input = Buffer.from(JSON.stringify({ transcript, tools }));
+		if (input.length > 4 * 1024 * 1024) throw new Error("CLI delegate input exceeds 4 MiB");
+		opts?.signal?.throwIfAborted();
+		const grouped = process.platform !== "win32";
+		const cwd = await mkdtemp(join(tmpdir(), "pipaya-cli-delegate-"));
+		try {
+			opts?.signal?.throwIfAborted();
+			const status = Bun.spawn(
+				[launch.command, ...baseArgs, "--restricted", "--safe-mode", "--strict-mcp-config", "auth", "status", "--json"],
+				{ windowsHide: true, cwd, env, detached: grouped, stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+			);
+			const stopStatus = () => forceKillProcess(status, grouped);
+			opts?.signal?.addEventListener("abort", stopStatus, { once: true });
+			const statusTimer = setTimeout(stopStatus, 15000);
+			try {
+				if ((await status.exited) !== 0) throw new Error("Claude Code profile is not signed in or does not support restricted mode");
+			} finally {
+				clearTimeout(statusTimer);
+				opts?.signal?.removeEventListener("abort", stopStatus);
+			}
+			opts?.signal?.throwIfAborted();
+			const child = Bun.spawn([launch.command, ...args], { windowsHide: true, cwd, env, detached: grouped, stdin: input, stdout: "pipe", stderr: "ignore" });
+			const reader = child.stdout.getReader();
+			const kill = () => {
+				forceKillProcess(child, grouped);
+				void reader.cancel().catch(() => {});
+			};
+			opts?.signal?.addEventListener("abort", kill, { once: true });
+			try {
+				const chunks: Buffer[] = [];
+				let size = 0;
+				for (;;) {
+					const { done, value: chunk } = await reader.read();
+					if (done) break;
+					size += chunk.length;
+					if (size > 1024 * 1024) {
+						kill();
+						throw new Error("CLI delegate output exceeds 1 MiB");
+					}
+					chunks.push(Buffer.from(chunk));
+				}
+				if ((await child.exited) !== 0)
+					throw new Error("Claude Code failed to run in restricted print mode; check the profile login and CLI version");
+				opts?.signal?.throwIfAborted();
+				const reply = JSON.parse(Buffer.concat(chunks).toString());
+				if (reply.is_error || typeof reply.result !== "string") throw new Error("Claude Code did not return a result");
+				const choice = JSON.parse(reply.result);
+				if (typeof choice.answer === "string" && !("tool" in choice)) msg.content.push({ type: "text", text: choice.answer });
+				else if (
+					typeof choice.tool === "string" &&
+					tools.some((t) => t.name === choice.tool) &&
+					choice.arguments &&
+					typeof choice.arguments === "object" &&
+					!Array.isArray(choice.arguments)
+				) {
+					msg.content.push({ type: "toolCall", name: choice.tool, arguments: choice.arguments, id: randomUUID() });
+					msg.stopReason = "toolUse";
+				} else throw new Error("CLI returned an invalid answer or requested an unavailable role tool");
+				const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0);
+				msg.usage.input = count(reply.usage?.input_tokens);
+				msg.usage.output = count(reply.usage?.output_tokens);
+				msg.usage.cacheRead = count(reply.usage?.cache_read_input_tokens);
+				msg.usage.cacheWrite = count(reply.usage?.cache_creation_input_tokens);
+				msg.usage.totalTokens = msg.usage.input + msg.usage.output + msg.usage.cacheRead + msg.usage.cacheWrite;
+				out.push({ type: "start", partial: msg });
+				const block = msg.content[0]!;
+				if (block.type === "text") {
+					out.push({ type: "text_start", contentIndex: 0, partial: msg });
+					out.push({ type: "text_delta", contentIndex: 0, delta: block.text, partial: msg });
+					out.push({ type: "text_end", contentIndex: 0, content: block.text, partial: msg });
+				} else if (block.type === "toolCall") {
+					out.push({ type: "toolcall_start", contentIndex: 0, partial: msg });
+					out.push({ type: "toolcall_end", contentIndex: 0, toolCall: block, partial: msg });
+				}
+				out.push({ type: "done", reason: msg.stopReason === "toolUse" ? "toolUse" : "stop", message: msg });
+				out.end(msg);
+			} finally {
+				opts?.signal?.removeEventListener("abort", kill);
+				if (child.exitCode === null) {
+					kill();
+					await child.exited;
+				}
+				reader.releaseLock();
+			}
+		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
+	})().catch((e: unknown) => {
+		msg.stopReason = opts?.signal?.aborted ? "aborted" : "error";
+		// Never surface raw stdout, parser excerpts, command lines, or profile paths.
+		msg.errorMessage =
+			e instanceof SyntaxError
+				? "Invalid response from CLI delegate"
+				: e instanceof Error && /^(CLI |Claude Code |This CLI )/.test(e.message)
+					? e.message
+					: "CLI delegate did not complete";
+		out.push({ type: "error", reason: msg.stopReason, error: msg });
+		out.end(msg);
+	});
+	return out;
+}

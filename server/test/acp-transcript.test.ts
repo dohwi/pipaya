@@ -1,0 +1,144 @@
+import { describe, expect, test } from "bun:test";
+import { newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
+
+/**
+ * What an agent CLI replays of a conversation on `session/load` becomes pi messages, so turns made in the CLI's own
+ * terminal show in the chat afterwards; only the turns the transcript does not hold yet are added.
+ */
+const meta = { provider: "acp-claude", model: "claude1" };
+const user = (text: string) => ({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+describe("replayTurns", () => {
+	test("prompts, words, thoughts and tool calls become messages in the order a live turn records them", () => {
+		const turns = replayTurns([
+			{ sessionUpdate: "available_commands_update", availableCommands: [] },
+			agent("before any prompt"),
+			user("fix "), user("the bug"),
+			{ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hmm" } },
+			agent("Looking."),
+			{ sessionUpdate: "tool_call", toolCallId: "t1", kind: "read", title: "Read a", rawInput: { path: "a" }, status: "pending" },
+			{ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "abc" } }] },
+			{ sessionUpdate: "plan", entries: [] },
+			agent("Done"), agent("."),
+			user("thanks"),
+			agent("welcome"),
+		], meta, 1000);
+		expect(turns.map((t) => t.text)).toEqual(["fix ", "thanks"]);
+		const [first, second] = turns;
+		expect(first!.messages.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+		const [u, a1, r, a2] = first!.messages as any[];
+		expect(u.content).toEqual([{ type: "text", text: "fix the bug" }]);
+		expect(a1.content).toEqual([{ type: "thinking", thinking: "hmm" }, { type: "text", text: "Looking." }, { type: "toolCall", id: "t1", name: "read", arguments: { path: "a" } }]);
+		expect(a1.stopReason).toBe("toolUse");
+		expect(a1.provider).toBe("acp-claude");
+		expect(r).toMatchObject({ toolCallId: "t1", toolName: "read", isError: false, content: [{ type: "text", text: "abc" }] });
+		expect(a2.content).toEqual([{ type: "text", text: "Done." }]);
+		expect(a2.stopReason).toBe("stop");
+		expect(second!.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+		// oldest first, each later than the one before
+		const times = turns.flatMap((t) => t.messages.map((m) => m.timestamp));
+		expect([...times].sort((x, y) => x - y)).toEqual(times);
+	});
+
+	test("a failed tool is an error result; a call never finished stays a call with its result as replayed", () => {
+		const [turn] = replayTurns([
+			user("run it"),
+			{ sessionUpdate: "tool_call", toolCallId: "x", kind: "execute", title: "Run", rawInput: { command: "false" } },
+			{ sessionUpdate: "tool_call_update", toolCallId: "x", status: "failed" },
+			{ sessionUpdate: "tool_call", toolCallId: "y", kind: "execute", title: "Run", rawInput: { command: "sleep" } },
+		], meta);
+		const results = turn!.messages.filter((m) => m.role === "toolResult") as any[];
+		expect(results.map((m) => [m.toolCallId, m.isError])).toEqual([["x", true], ["y", false]]);
+		expect(turn!.messages.at(-1)!.role).toBe("toolResult");
+	});
+
+	test("an image prompt keeps its picture; an unanswered last prompt is still a turn; an empty one is not", () => {
+		const turns = replayTurns([
+			user(""),
+			user("look"), { sessionUpdate: "user_message_chunk", content: { type: "image", data: "YQ==", mimeType: "image/png" } },
+			agent("a cat"),
+			user("and now?"),
+		], meta);
+		expect(turns.map((t) => t.text)).toEqual(["look", "and now?"]);
+		expect((turns[0]!.messages[0] as any).content).toEqual([{ type: "text", text: "look" }, { type: "image", data: "YQ==", mimeType: "image/png" }]);
+		expect(turns[1]!.messages.map((m) => m.role)).toEqual(["user"]);
+	});
+
+	test("interruption markers close unfinished tools, not the next prompt or prompt matching", () => {
+		const turns = replayTurns([user("first"), { sessionUpdate: "tool_call", toolCallId: "incomplete", kind: "read", status: "in_progress" },
+			user("[Request interrupted by user for tool use]"), user("second"), user("[Request interrupted by user]"),
+			user("third"), agent("complete")], meta);
+		expect(turns.map((t) => t.text)).toEqual(["first", "second", "third"]);
+		expect(turns[0]?.messages.slice(1)).toMatchObject([
+			{ role: "assistant", stopReason: "aborted" },
+			{ role: "toolResult", isError: true, content: [{ text: "interrupted" }] },
+		]);
+		expect(turns[1]?.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		expect(newTurns(turns, ["first", "second"])).toEqual([turns[2]!]);
+	});
+
+	test("consecutive message IDs separate prompts even when the first has no answer", () => {
+		const turns = replayTurns([{ ...user("first"), messageId: "1" }, { ...user("second"), messageId: "2" }, agent("answer")], meta);
+		expect(turns.map((t) => t.text)).toEqual(["first", "second"]);
+		expect(turns[0]?.messages.map((m) => m.role)).toEqual(["user"]);
+	});
+
+	test("nothing replayed, or no prompt at all, is no turn", () => {
+		expect(replayTurns([], meta)).toEqual([]);
+		expect(replayTurns([agent("hello"), { sessionUpdate: "tool_call_update", toolCallId: "nope" }], meta)).toEqual([]);
+	});
+});
+
+describe("newTurns", () => {
+	const turns = (...texts: string[]) => texts.map((text) => ({ text, messages: [] }));
+
+	test("turns after the newest prompt the transcript holds are new", () => {
+		expect(newTurns(turns("a", "b", "c", "d"), ["a", "b"]).map((t) => t.text)).toEqual(["c", "d"]);
+		expect(newTurns(turns("a", "b"), ["a", "b"])).toEqual([]);
+	});
+
+	test("a conversation started in the terminal is new as a whole", () => {
+		expect(newTurns(turns("x", "y"), []).map((t) => t.text)).toEqual(["x", "y"]);
+		expect(newTurns(turns("x", "y"), ["something else"]).map((t) => t.text)).toEqual(["x", "y"]);
+	});
+
+	test("a repeated prompt matches where the prompt before it agrees too", () => {
+		// chat: a, continue; terminal: b, continue
+		expect(newTurns(turns("a", "continue", "b", "continue"), ["a", "continue"]).map((t) => t.text)).toEqual(["b", "continue"]);
+	});
+
+	test("pipaya's own additions to a stored prompt (hints, notes) still match the CLI's copy", () => {
+		expect(newTurns(turns("fix it\n<pipaya-hint>x</pipaya-hint>", "next"), ["fix it"]).map((t) => t.text)).toEqual(["next"]);
+		expect(newTurns(turns("fix it", "next"), ["fix it\n\n[note]"]).map((t) => t.text)).toEqual(["next"]);
+	});
+
+	test("promptText reads the first text of a user message only", () => {
+		expect(promptText({ role: "user", content: "plain" })).toBe("plain");
+		expect(promptText({ role: "user", content: [{ type: "image" }, { type: "text", text: "t" }] })).toBe("t");
+		expect(promptText({ role: "assistant", content: [{ type: "text", text: "t" }] })).toBe("");
+		expect(promptText({ role: "user", content: [] })).toBe("");
+	});
+});
+
+describe("newTurns, harder cases", () => {
+	const turns = (...texts: string[]) => texts.map((text) => ({ text, messages: [] }));
+	test("a newest prompt that never reached the CLI falls back to an older one lined up with its predecessor", () => {
+		expect(newTurns(turns("a", "b", "t1", "t2"), ["a", "b", "failed send"]).map((t) => t.text)).toEqual(["t1", "t2"]);
+	});
+	test("an older prompt alone at the replay's start never matches a later stored copy", () => {
+		// stored: hi, x, hi (newest not replayed); replay: hi, y — the first "hi" is stored prompt 0, not 2
+		expect(newTurns(turns("hi", "y"), ["hi", "x", "hi", "lost"]).map((t) => t.text)).toEqual(["y"]);
+	});
+	test("nothing lines up: the chat's own conversation skips as many turns as it stored", () => {
+		expect(newTurns(turns("A", "B", "C"), ["a", "b"], 2).map((t) => t.text)).toEqual(["C"]);
+		expect(newTurns(turns("A"), ["a", "b"], 2)).toEqual([]);
+	});
+});
+
+test("a newest prompt the CLI never got, equal to its first, does not bring the whole conversation again", () => {
+	const turns = (...texts: string[]) => texts.map((text) => ({ text, messages: [] }));
+	expect(newTurns(turns("say hello", "fix", "thanks"), ["say hello", "fix", "thanks", "say hello"], 4)).toEqual([]);
+	// after a compaction the transcript starts mid-conversation
+	expect(newTurns(turns("p1", "p2", "p3", "t1"), ["p2", "p3"]).map((t) => t.text)).toEqual(["t1"]);
+});

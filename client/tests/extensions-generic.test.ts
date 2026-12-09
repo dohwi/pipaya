@@ -242,7 +242,9 @@ describe("renderers, SDK surface and brand neutrality", () => {
 		const hits: string[] = [];
 		for await (const file of new Glob("**/*").scan({ cwd: "src", onlyFiles: true })) {
 			if (/\.(png|jpe?g|gif|webp|ico|icns|woff2?)$/i.test(file) || LOGO_FILES.has(file)) continue;
-			if (pattern.test(await Bun.file(`src/${file}`).text())) hits.push(file);
+			const code = await Bun.file(`src/${file}`).text();
+			// The first-party GET /acp/usage contract calls its result array `quotas`; it is independent of extensions.
+			if (pattern.test(file === "lib/api.ts" ? code.replace(/\bquotas\b/g, "") : code)) hits.push(file);
 		}
 		expect(hits).toEqual([]);
 	});

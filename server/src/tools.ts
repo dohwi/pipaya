@@ -11,7 +11,9 @@ import { commandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
 import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
+import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
+import { sidebarTool, type SidebarOps } from "./sidebar-tool.ts";
 import {
 	BG_BASH_JOB_TOOL,
 	BG_RING_BUFFER_BYTES,
@@ -84,7 +86,7 @@ export interface ToolContext {
 		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean }): Promise<string>;
 		read(from: string, count: number, detail?: boolean): string;
 		list(): string;
-		abort(name: string): string;
+		abort(name: string): Promise<string>;
 		answer(name: string, a: { answer?: string | null; answers?: (string | null)[]; toolCallId?: string }): string;
 		create(input: PeerCreateInput): Promise<string>;
 		manage(name: string, action: ManageAction, a?: ManageArgs): string;
@@ -92,10 +94,18 @@ export interface ToolContext {
 	};
 	/** Scheduled tasks (`schedule`). */
 	schedules?: ScheduleOps;
+	/** The shared sidebar arrangement (`sidebar`): projects, pins, names, order. */
+	sidebar?: SidebarOps;
 	/** Per-session goal (`goal`). */
 	goals?: GoalOps;
 	/** MCP servers (`mcp`). */
 	mcp?: McpOps;
+	/**
+	 * Last check of an MCP tool call against the exact connection it is about to be sent on (also after an automatic
+	 * reconnect): returns the text to give the model instead of executing when that connection's server instructions
+	 * were not seen in this context. Missing = no check (previews, direct calls).
+	 */
+	mcpInstructionsAtDispatch?: McpInstructionsAtDispatch;
 	/** The session's working folder (`workdir`): where it works now, and moving it to another working tree of its repository. */
 	workdir?: {
 		show(): string;
@@ -397,7 +407,7 @@ async function runProcess(
 	// the shell. This needs no `setsid` binary, which macOS does not ship.
 	const grouped = process.platform !== "win32";
 	const startedAt = Date.now();
-	const proc = Bun.spawn(cmd, { cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
+	const proc = Bun.spawn(cmd, { windowsHide: true, cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
 	let timedOut = false;
 	let aborted = false;
 	let killRequested = false;
@@ -550,7 +560,7 @@ async function runProcessSplit(
 	opts: { cwd: string; timeoutMs: number; signal?: AbortSignal; maxCaptureBytes?: number },
 ): Promise<SplitProcResult> {
 	const grouped = process.platform !== "win32";
-	const proc = Bun.spawn(cmd, { cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
+	const proc = Bun.spawn(cmd, { windowsHide: true, cwd: opts.cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", env: childEnv(), detached: grouped });
 	let timedOut = false;
 	let aborted = false;
 	let killedAt = 0;
@@ -1646,8 +1656,8 @@ const globTool: ToolDef = {
 };
 
 const commandShell = pickCommandShell();
-const BASH_DESCRIPTION = `Run a shell command in the working directory. Output is capped at 50KB (tail kept). Default timeout ${DEFAULT_BASH_TIMEOUT_S}s. Set \`background: true\` to start a long-running command immediately and manage it with \`${BG_BASH_JOB_TOOL}\`, or \`backgroundOnTimeout: true\` to keep running in the background if timeout is reached.${shellNote(commandShell)}`;
-const BASH_DESCRIPTION_NO_BG = `Run a shell command in the working directory. Output is capped at 50KB (tail kept). Default timeout ${DEFAULT_BASH_TIMEOUT_S}s.${shellNote(commandShell)}`;
+const BASH_DESCRIPTION_NO_BG = `Run a shell command in the working directory. Foreground output over 50KB shows a head and tail preview and a path to the captured output when spill storage is available; otherwise only the tail is kept. Default timeout ${DEFAULT_BASH_TIMEOUT_S}s.${shellNote(commandShell)}`;
+const BASH_DESCRIPTION = `${BASH_DESCRIPTION_NO_BG} Set \`background: true\` to start a long-running command immediately and manage it with \`${BG_BASH_JOB_TOOL}\`, or \`backgroundOnTimeout: true\` to keep running in the background if timeout is reached.`;
 
 const bashTool: ToolDef = {
 	name: "bash",
@@ -1911,7 +1921,7 @@ const peerTool: ToolDef = {
 					case "send": return text(await peers.send(need(p.to, "to", a), need(p.message, "message", a), { mode: p.mode, notify: p.notify }), { action: a, to: p.to });
 					case "read": return text(peers.read(name(), p.count ?? 10, p.detail), { action: a, name: p.name });
 					case "list": return text(peers.list(), { action: a });
-					case "abort": return text(peers.abort(name()), { action: a, name: p.name });
+					case "abort": return text(await peers.abort(name()), { action: a, name: p.name });
 					case "answer": return text(peers.answer(name(), { answer: p.answer, answers: p.answers, toolCallId: p.toolCallId }), { action: a, name: p.name });
 					case "create": {
 						const { action: _a, name: _n, to: _t, count: _c, detail: _d, answer: _an, answers: _as, toolCallId: _tc, text: _x, newName: _nn, group: _g, members: _m, groupName: _gn, ...rest } = p;
@@ -2011,14 +2021,14 @@ const workdirTool: ToolDef = {
 
 const PEER_DEFS = [peerTool];
 /** Built-in tools the user may switch off in the settings; every other built-in tool is locked on. */
-export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name];
+export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name];
 /** Tools every session gets whatever list it was created with (the other sessions must always be reachable). */
 export const PEER_TOOLS = PEER_DEFS.map((t) => t.name);
 /** Tools every session gets, locked on: moving between working trees is part of how the session works, not an option. */
 export const ALWAYS_TOOLS = [WORKDIR_TOOL];
 
 export const TOOL_DEFS: Record<string, ToolDef> = Object.fromEntries(
-	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, workdirTool].map((t) => [t.name, t]),
+	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, workdirTool].map((t) => [t.name, t]),
 );
 export const DEFAULT_TOOLS = Object.keys(TOOL_DEFS);
 

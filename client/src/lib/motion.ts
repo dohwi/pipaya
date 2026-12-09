@@ -153,6 +153,20 @@ export function surfaceOut(node: Element, { y = 8 }: { y?: number } = {}) {
 	return { duration: ms("fast"), easing: easeExit, css: (_: number, u: number) => css(surfaceFrame(u, y, "out"), o) };
 }
 
+/**
+ * A surface swiped away: carries on sideways from where the finger let go (`from`, px) to past its own width, fading out.
+ * Same duration and exit curve as `surfaceOut`, so a swipe and a timeout leave at the same pace.
+ */
+export function swipeOut(node: Element, { from = 0, dir = 1 }: { from?: number; dir?: -1 | 1 } = {}) {
+	const o = targetOpacity(node);
+	const to = dir * ((node as HTMLElement).offsetWidth || 320);
+	return {
+		duration: ms("fast"),
+		easing: easeExit,
+		css: (t: number, u: number) => `opacity:${(t * o).toFixed(3)};transform:translateX(${(from + (to - from) * u).toFixed(2)}px)`,
+	};
+}
+
 /* ---------- panes: the content under a tab strip. Slides a little from the side the new tab is on. ---------- */
 export function paneIn(_node: Element, { x = 0 }: { x?: number } = {}) {
 	return { duration: ms("normal"), easing: easeEnter, css: (t: number, u: number) => `opacity:${t.toFixed(3)};transform:translateX(${(u * x).toFixed(2)}px)` };

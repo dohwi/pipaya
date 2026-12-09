@@ -15,12 +15,14 @@
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
+	import LimitStrip from "../limits/LimitStrip.svelte";
 	import { hoverScope } from "../../lib/hover-scope";
 	import { treeKeys } from "../../lib/tree-keys";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
 	import { activityOf, type Activity } from "../../lib/activity";
+	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import { tilde } from "../../lib/format";
@@ -514,20 +516,22 @@
 		newMenuEntries(platformName(n.platform), {
 			chat: () => app.openIn(n.server.id, { workdir: path }),
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
+			launch: app.launchActions(n.server.id, path),
 		});
 	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.hover(e, newKey(key), newItems(n, path));
+		rowMenu?.hover(e, newKey(key), () => newItems(n, path));
 	};
 	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.click(e, newKey(key), newItems(n, path));
+		rowMenu?.click(e, newKey(key), () => newItems(n, path));
 	};
 	/** The workdir value `openIn` expects: "." for the server default, else the absolute path */
 
 	/** What the entries of a row's "more" menu do, scoped to that row's server so background servers work without switching. */
-	const rowActionsFor = (n: Node): RowActions => {
+	const rowActionsFor = (n: Node, target: MenuTarget): RowActions => {
 		const sid = n.server.id;
+		const session = target.kind === "session" ? app.sessionAny(target.x.id, sid) : undefined;
 		const arrangeShortcut = app.prefs.bindings.arrangePanes ? formatCombo(app.prefs.bindings.arrangePanes) : undefined;
 		return {
 			renameTab: (id, title) => startRename(id, title, sid),
@@ -542,12 +546,13 @@
 			leaveGroup: (id) => void app.leaveGroup(id, sid),
 			togglePin: (id) => app.sidebar.toggleTabPinned(sid, id),
 			isPinned: (id) => app.sidebar.isTabPinned(sid, id),
-			schedule: n.current ? (id) => app.openScheduleFor(id) : undefined,
-			toggleScheduled: app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
+			schedule: n.current && canScheduleSession(session) ? (id) => app.openScheduleFor(id) : undefined,
+			toggleScheduled: (session?.scheduled || canScheduleSession(session)) && app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
+			handoff: (x) => app.askHandoff(x.id, null, sid),
 		};
 	};
-	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n), member);
+	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n, target), member);
 	let rowMenu: ReturnType<typeof RowMenu> | undefined = $state();
 	/** Id of the session or group whose menu is open (its button stays highlighted). */
 	let menuId = $state<string | null>(null);
@@ -606,6 +611,7 @@
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
+			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => (dir ? app.sidebar.toggleDir(key, inProject) : app.sidebar.toggleFolded(key)),
 			togglePin: path === null ? undefined : () => app.sidebar.togglePinned(n.server.id, path),
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
@@ -692,6 +698,7 @@
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
+			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
 			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,
@@ -801,6 +808,7 @@
 		</div>
 	</div>
 	<ExtensionMount slot="sidebar.top" />
+	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 
 	<div class="listwrap vfade">
 	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: OPEN_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>

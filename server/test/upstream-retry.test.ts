@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context } from "@earendil-works/pi-ai";
-import { classifyUpstreamError, completeWithUpstreamRetry, isProxyWarmupError, isTransientUpstreamError, isZeroOutputError, retryReason, withUpstreamRetry } from "../src/upstream-retry.ts";
+import { classifyUpstreamError, completeWithUpstreamRetry, isImageLimitError, isProxyWarmupError, isTransientUpstreamError, isZeroOutputError, retryReason, withUpstreamRetry } from "../src/upstream-retry.ts";
 
 const msg = (over: Partial<AssistantMessage>): AssistantMessage =>
 	({ role: "assistant", content: [], stopReason: "stop", timestamp: 0, ...over }) as AssistantMessage;
@@ -409,4 +409,41 @@ test("proxy warm-up errors retry through restarts and respect maxWarmupRetries",
 	);
 	expect(compRecovered.stopReason).toBe("stop");
 	expect(throwCalls).toBe(3);
+});
+
+test("payload-size and explicit picture-limit refusals are recognised and never retried blindly", () => {
+	const refused = [
+		'413 {"error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}',
+		"github-copilot API error (413): failed to parse request",
+		"413 Request Entity Too Large",
+		"400 Too many images in request. Max is 100.",
+		"400 messages.3.content.1.image.source.base64: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes",
+		"400 Invalid request: number of images exceeds the limit of 20",
+		"400 At most 20 images per request",
+		"400 maximum of 20 images per request",
+		"400 Request exceeds the maximum number of images (20)",
+		"HTTP 413: request too large",
+		"400 image dimensions exceed max allowed size for many-image requests: 2000 pixels",
+		"Request payload size exceeds the limit: 20971520 bytes.",
+		'400: {"message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"}',
+	];
+	for (const errorMessage of refused) {
+		const m = msg({ stopReason: "error", errorMessage });
+		expect(isImageLimitError(m)).toBe(true);
+		expect(classifyUpstreamError(m)).toBe("permanent");
+	}
+	for (const errorMessage of [
+		"prompt is too long: 213462 tokens > 200000 maximum", // token overflow: compaction's job
+		"413 tokens over the context window",
+		"400 invalid_request_error: messages.1.content: tool_use ids must be unique",
+		"429 Too many requests, rate limit for images exceeded",
+		"429 Too many images per minute",
+		"502 Bad Gateway: upstream previously returned 413 Payload Too Large",
+		"openai API error (503): image too large for the queue, max 5 MB",
+		"502 Bad Gateway: upstream said 413 earlier",
+		"the image could not be decoded",
+		"",
+	]) expect(isImageLimitError(msg({ stopReason: "error", errorMessage }))).toBe(false);
+	expect(isImageLimitError(msg({ stopReason: "stop", errorMessage: "413 Request Entity Too Large" }))).toBe(false);
+	expect(isImageLimitError(undefined)).toBe(false);
 });

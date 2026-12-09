@@ -147,7 +147,7 @@ export async function installFromGit(id: string, src: GitSource, extensionsDir: 
 		const backup = join(extensionsDir, `.${id}.backup-${nonce}`);
 		try {
 			const git = async (...args: string[]) => {
-				const p = Bun.spawn(["git", ...args], { stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+				const p = Bun.spawn(["git", ...args], { windowsHide: true, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 				let timedOut = false;
 				const timer = setTimeout(() => { timedOut = true; p.kill(); }, GIT_TIMEOUT_MS);
 				try {

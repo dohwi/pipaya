@@ -43,6 +43,7 @@ host ─execute(token,arg)─▶ Worker handler (command, action, panel event)
 | Own page in Settings (Svelte) | `replaces["extension.settings"]`, `mounts` slot `extension.page.top`, a field's `component` | `InstalledDetail` / `ServerDetail` / `SettingsForm`, owners only (`OWNED_PAGE_NAMES`) | `ui-components` | `extensions-host` ("own page") |
 | Server extension's own Svelte page | `pipaya.components/mounts/replaces` (server package.json) | `lib/extensions/own-ui*.ts`, `ServerDetail` consent notice; sources `GET /server-extensions/:name/ui` | per-device agreement bound to the sources' hash | `extensions-own-ui`, `extensions-page`, server `extension-page` |
 | Header/footer slot | `sdk.slots.*` | `ExtensionSlot.svelte` (`Header`, `Pane`) | `slots`, 2 | `slots` |
+| Account limits | `sdk.accountLimits.*` | `limits/LimitStrip.svelte` (`Header`, phone `Sidebar`), `LimitSheet.svelte` | `limitSets`, 50 accounts | `account-limits` |
 | Pre-send filter | `sdk.composerFilter.*` | `Composer.svelte` submit | `composer-filter`, 2 s | `filterComposer` |
 | Shortcut | `sdk.shortcuts.*`, or `shortcuts` of the `pipaya` kit in a component | `lib/actions.ts` `onShortcut` (after app shortcuts); editable list in `Shortcuts.svelte` | `shortcuts`, 10 per extension | `shortcutFor`, `pressShortcut`/`releaseShortcut`, `shortcutList`, `setShortcutCombo`/`resetShortcutCombo(s)`, `registerComponentShortcut`; rules in `lib/extensions/shortcuts.ts` |
 | Dialog | `sdk.dialog.*` | `ExtensionDialog.svelte` | `dialogs`, one at a time | `store.askExtension` |
@@ -74,7 +75,7 @@ Global limits: 50 extensions, 1 MiB package, 512 KiB code, 16,000-char settings 
 | `labels.ts` | `permissionLabels` (consent text per permission; the type forces one for each) |
 | `http.ts` / `transport.ts` / `net.ts` | `http` (GET JSON) / `http-write` / `network` (`NetClient`, public URLs; `network-local` for this machine/LAN/tailnet, see `local-address.ts`) |
 | `configuration.ts` / `fingerprint.ts` | config export/import/backup/approval; canonical JSON + SHA-256 |
-| `marketplace.ts` | catalog parsing and install (`DEFAULT_MARKETPLACE_URL`) |
+| `marketplace.ts` | catalog parsing and install (`DEFAULT_MARKETPLACE_URL`): the canary client reads `canary-index.json`, stable reads `index.json`; previews use the same package and permission checks |
 | `panes.ts` | `paneAdapter` for `sdk.panes` |
 | `layout-spec.ts` | `parseLayout`: an extension's layout tree, validated (no app imports, so the host can use it) |
 | `workspace.ts` / `workspace-spec.ts` | `workspaceAdapter` for `sdk.workspace` / the settings tabs and dialogs it accepts |

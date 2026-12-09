@@ -9,7 +9,7 @@
 	 *  tone     card = a tinted box (inside a dialog body), plain = bare centred text (inside a menu or a list that has its own frame),
 	 *           dashed = an outlined slot (the page itself is empty)
 	 *  compact  tighter padding (12px) for a line in a picker list or a small dialog list
-	 * A page-level empty state with an icon and a call to action is `Welcome`/`EmptyHero`, not this.
+	 * The greeting above the empty chat composer is `EmptyHero`, not this.
 	 */
 	let {
 		loading = false,

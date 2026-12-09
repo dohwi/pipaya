@@ -10,7 +10,7 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { modelSetting } from "../../lib/model-setting.svelte";
-	import ModelField from "./ModelField.svelte";
+	import ServerModelField from "./ServerModelField.svelte";
 	import type { CompactionPrompt, CompactionPromptStyle, CompactionSettings, CompactionSettingsInfo, ModelInfo, ProviderInfo } from "../../lib/types";
 
 	const FALLBACK_PROMPT: CompactionPrompt = { style: "default", instructions: "", override: null };
@@ -36,7 +36,6 @@
 	/** The saved model's connection exists but has no usable key (its models are then missing from the list). */
 	const noKey = $derived(Boolean(settings?.model) && providers.some((p) => p.id === settings!.model!.provider && !p.configured));
 	const def = $derived(setting.defaults);
-	const own = $derived(serverId === app.serverId); // favourites are the open server's
 
 	const supportsPrompt = $derived(settings?.prompt !== undefined);
 	const supportsTokens = $derived(settings?.keepRecentTokens !== undefined && settings?.summaryMaxTokens !== undefined);
@@ -139,21 +138,17 @@
 		<div class="section-label">{t("컨텍스트 압축 모델")}</div>
 		<div class="crow">
 			<div class="cfield">
-				<ModelField
-				conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
+				<ServerModelField
+					{serverId}
 					{models}
 					{providers}
 					value={s.model}
 					level={s.model?.thinkingLevel ?? null}
-					favs={own ? app.favModels : []}
-					onfav={own ? (p, id) => app.toggleFavModel(p, id) : undefined}
-					onmove={own ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
 					allowUnset
 					unsetLabel={t("대화 모델 그대로 사용")}
 					placeholder={t("대화 모델 그대로 사용")}
 					disabled={setting.busy}
-					invalid={Boolean(s.model) && (noKey || !info || !info.configured)}
-					label={t("압축 모델")}
+					label={t("컨텍스트 압축 모델")}
 					onpick={(c) => void setting.save({ ...s, model: c })}
 				/>
 			</div>

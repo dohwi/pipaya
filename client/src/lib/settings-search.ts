@@ -1,4 +1,6 @@
 import { msg, t } from "./i18n";
+import { builtInToolNames, toolLabel, toolSearchText } from "./tool-settings";
+import type { ToolsInfo } from "./types";
 
 /**
  * The settings window's sections. `server: false` ones are common to every server (the nav's top group, "내 설정" first); `server: true` ones belong to the chosen server (the group below).
@@ -16,7 +18,7 @@ export const SETTINGS_TABS = [
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "info", label: msg("서버"), icon: "server", sub: msg("연결 정보 · 버전 · 접속 기기"), server: true, cluster: "server" },
-	{ id: "models", label: msg("모델"), icon: "key", sub: msg("모델 연결 · 기본 모델 · 이미지 모델"), server: true, cluster: "agent" },
+	{ id: "models", label: msg("모델"), icon: "key", sub: msg("일반 · PI SDK · CLI 계정 · API"), server: true, cluster: "agent" },
 	{ id: "tools", label: msg("에이전트"), icon: "widgets", sub: msg("도구 · 서브에이전트 · 명령 보호"), server: true, cluster: "agent" },
 	{ id: "mcp", label: msg("MCP"), icon: "plug", sub: msg("MCP 서버 연결"), server: true, cluster: "agent" },
 	{ id: "sessions", label: msg("대화"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
@@ -25,10 +27,29 @@ export const SETTINGS_TABS = [
 ] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
-/** Legacy / sub-tab ids accepted by `openSettings(...)` and routed into their parent section. */
-export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "templates" | "voice";
+/**
+ * Legacy / sub-tab ids accepted by `openSettings(...)` and routed into their parent section. Under "모델": `defaults`
+ * (the server-wide model choices, which take any model), `pisdk` (subscription sign-ins through the PI SDK), `api`,
+ * `acp` (the first agent CLI) and `acp:<agent>` (one CLI's accounts).
+ */
+export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "defaults" | "pisdk" | "api" | "acp" | `acp:${string}` | "templates" | "voice";
+
+/** The "모델" sub-tabs: PI SDK sign-ins, API connections, then one per agent CLI (`acp:<agent>`; "acp" = the first one). */
+export type ModelsSub = "defaults" | "pisdk" | "api" | "acp" | `acp:${string}`;
+export const isModelsSub = (v: string | undefined): v is ModelsSub => v === "defaults" || v === "pisdk" || v === "api" || v === "acp" || (!!v && /^acp:[a-z0-9-]+$/.test(v));
+
+/**
+ * The "모델" sub-tab to show: a CLI id the server does not name (yet, or anymore) waits on "acp:<id>" while the list
+ * loads, then falls back to API. "acp" alone opens the first CLI once the names are in.
+ */
+export function shownModelsSub(want: ModelsSub, clis: readonly string[] | null): ModelsSub {
+	if (want === "acp") return clis?.[0] ? `acp:${clis[0]}` : clis ? "api" : "acp";
+	if (want.startsWith("acp:") && clis && !clis.includes(want.slice(4))) return "api";
+	return want;
+}
 
 export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: string } {
+	if (isModelsSub(raw)) return { tab: "models", sub: raw };
 	switch (raw) {
 		case "servers": return { tab: "info" };
 		case "devices": return { tab: "info", sub: "devices" };
@@ -43,6 +64,17 @@ export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: str
 
 /** A server's own sections need the server to answer; only "서버" (info: address, token) stays open while it is offline. */
 export const needsOnlineServer = (id: string) => SETTINGS_TABS.some((x) => x.id === id && x.server) && id !== "info";
+
+/**
+ * The section shown as the server drops and comes back. Offline, a section that needs the server gives way to "info" and
+ * is remembered (`parked`); once online again it comes back, unless the person picked another section meanwhile. A phone
+ * that went to the browser to sign in reconnects on return, and must land on the section it left, not on "서버".
+ */
+export function offlineTab(s: { tab: string; parked: string | null; online: boolean }): { tab: string; parked: string | null } {
+	if (!s.online && needsOnlineServer(s.tab)) return { tab: "info", parked: s.tab };
+	if (s.online && s.parked) return { tab: s.tab === "info" ? s.parked : s.tab, parked: null };
+	return { tab: s.tab, parked: s.parked };
+}
 
 /** Settings that are not a tab of their own; `words` are what a person may type to find them (any language). */
 export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; words: string }[] = [
@@ -65,17 +97,22 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "general", label: msg("안전 모드"), words: "safe mode extensions off disable troubleshoot 안전 모드 확장 중지 문제 해결" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("업데이트"), words: "update version 버전" }, // i18n-ok: search words in either language
 	{ tab: "keys", label: msg("입력창 기본 편집 단축키 우선"), words: "shortcut input terminal native cursor arrow cmd ctrl edit line start end 입력창 터미널 기본 편집 커서 화살표 단축키 네이티브 줄 처음 끝" }, // i18n-ok: search words in either language
+	{ tab: "keys", label: msg("입력 중에도 음성 입력 단축키 사용"), words: "voice microphone dictation shortcut input composer terminal focus typing 음성 마이크 받아쓰기 단축키 입력창 터미널 포커스 입력 중" }, // i18n-ok: search words in either language
 	{ tab: "info", sub: "devices", label: msg("접속 기기"), words: "device phone qr pair mobile 기기 폰 모바일 페어링 연결 링크" }, // i18n-ok: search words in either language
-	{ tab: "models", label: msg("모델 연결"), words: "model provider key api 모델 연결 키 프로바이더" }, // i18n-ok: search words in either language
-	{ tab: "models", label: msg("컨텍스트 압축 모델"), words: "compaction compact summary auto threshold keep recent tokens max prompt style 컨텍스트 압축 모델 요약 자동 기준 보존 토큰 최대 길이 프롬프트 스타일 지침" }, // i18n-ok: search words in either language
-	{ tab: "models", label: msg("시스템 모델"), words: "system model title purpose session name group handle refresh periodic interval prompt style language follow-up suggestions 시스템 모델 대화 제목 역할 세션 이름 그룹 이름 코드네임 중간 자동 갱신 주기 간격 프롬프트 스타일 언어 지침 다음 질문 추천 개수" }, // i18n-ok: search words in either language
-	{ tab: "models", label: msg("폴백 모델"), words: "fallback retry zero output model 폴백 모델 대체 우회 재시도 무응답" }, // i18n-ok: search words in either language
-	{ tab: "models", label: msg("이미지 모델"), words: "image model picture draw generate 이미지 모델 그림 생성" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "api", label: msg("모델 연결"), words: "model provider key api 모델 연결 키 프로바이더" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("새 대화 기본 모델"), words: "default model new chat start reasoning thinking speed 기본 모델 새 대화 시작 추론 강도 속도" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "pisdk", label: msg("PI SDK 로그인"), words: "pi sdk oauth subscription login sign in pro max plus 구독 로그인 계정" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("컨텍스트 압축 모델"), words: "compaction compact summary auto threshold keep recent tokens max prompt style 컨텍스트 압축 모델 요약 자동 기준 보존 토큰 최대 길이 프롬프트 스타일 지침" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("시스템 모델"), words: "system model title purpose session name group handle refresh periodic interval prompt style language follow-up suggestions 시스템 모델 대화 제목 역할 세션 이름 그룹 이름 코드네임 중간 자동 갱신 주기 간격 프롬프트 스타일 언어 지침 다음 질문 추천 개수" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("폴백 모델"), words: "fallback retry zero output model 폴백 모델 대체 우회 재시도 무응답" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("이미지 모델"), words: "image model picture draw generate 이미지 모델 그림 생성" }, // i18n-ok: search words in either language
 	{ tab: "tools", label: msg("에이전트 도구"), words: "tools agent permission 도구 에이전트" }, // i18n-ok: search words in either language
-	{ tab: "tools", label: msg("서브에이전트 위임"), words: "subagent sub-agent delegate helper role 서브에이전트 위임 역할 도우미" }, // i18n-ok: search words in either language; "helper / 도우미" was the old name
 	{ tab: "tools", sub: "guard", label: msg("명령 보호"), words: "guard bash rm find delete mkfs wipefs blkdiscard sgdisk dd tee fork bomb chmod chown chgrp 명령 보호 차단 보안 안전 삭제 디스크 포크 권한" }, // i18n-ok: search words in either language
 	{ tab: "tools", sub: "guard", label: msg("추가 명령 보호"), words: "curl wget sh remote script shutdown reboot poweroff halt systemctl init git push force --force -f 원격 스크립트 종료 재부팅 강제 푸시" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "acp", label: msg("에이전트 CLI 계정"), words: "acp agent cli profile code codex agy login account subscription model hide show compaction compact auto threshold token limit 에이전트 CLI 프로필 코덱스 로그인 계정 구독 모델 숨기기 표시 압축 자동 기준 토큰" }, // i18n-ok: search words in either language
 	{ tab: "mcp", label: msg("MCP 서버"), words: "mcp server tool 도구 서버 연결" }, // i18n-ok: search words in either language
+	{ tab: "sessions", label: msg("CLI 권한 모드"), words: "cli permission mode accept edits approval 수정 자동 승인 권한 계획 모드" }, // i18n-ok: bilingual search terms
+	{ tab: "sessions", label: msg("새 대화 기본 연결"), words: "new chat session default launch recent cli api model profile 새 대화 기본 연결 최근 모델 프로필" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("기본 작업 폴더"), words: "folder workdir directory workspace cwd default 기본 폴더 작업 폴더 작업 디렉터리 워크스페이스" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("기본 시스템 프롬프트"), words: "system prompt default base instructions custom override 기본 시스템 프롬프트 지침 수정 커스텀" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("에이전트 간 대화는 알림 안 함"), words: "quiet peers agent notification mute policy 에이전트 간 대화 알림 안 함 정책 끄기" }, // i18n-ok: search words in either language
@@ -98,7 +135,7 @@ export interface Hit {
 	title: string;
 	where: string;
 	combo?: string;
-	target: { tab: SettingsTabId; sub?: string; keyFilter?: string };
+	target: { tab: SettingsTabId; sub?: string; keyFilter?: string; tool?: string };
 }
 
 export interface ShortcutEntry {
@@ -111,7 +148,7 @@ export interface ShortcutEntry {
 }
 
 /** One list for the search box: sections, loose settings and shortcuts that match. */
-export function searchSettings(words: readonly string[], opts: { hasServer: boolean; serverOnline?: boolean; shortcuts: readonly ShortcutEntry[] }): Hit[] {
+export function searchSettings(words: readonly string[], opts: { hasServer: boolean; serverOnline?: boolean; tools?: Pick<ToolsInfo, "toggleable" | "locked"> | null; shortcuts: readonly ShortcutEntry[] }): Hit[] {
 	if (!words.length) return [];
 	const out: Hit[] = [];
 	const tabName = (id: SettingsTabId) => t(SETTINGS_TABS.find((x) => x.id === id)!.label);
@@ -126,32 +163,20 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 		if (opts.serverOnline === false && (needsOnlineServer(x.tab) || x.sub === "devices")) continue;
 		if (matches(words, `${t(x.label)} ${x.label} ${x.words}`)) out.push({ key: `item:${x.label}`, title: t(x.label), where: tabName(x.tab), target: { tab: x.tab, ...(x.sub ? { sub: x.sub } : {}) } });
 	}
+	if (opts.hasServer && opts.serverOnline !== false) {
+		const names = opts.tools ? new Set([...opts.tools.toggleable, ...opts.tools.locked]) : builtInToolNames;
+		for (const name of names) {
+			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
+			if (matches(words, `${toolSearchText(name)} ${aliases}`)) {
+				const hit: Hit = { key: `tool:${name}`, title: toolLabel(name), where: t("에이전트 도구"), target: { tab: "tools", tool: name } };
+				if (words.length === 1 && words[0] === norm(name)) out.unshift(hit);
+				else out.push(hit);
+			}
+		}
+	}
 	for (const a of opts.shortcuts) {
 		if (matches(words, `${t(a.label)} ${a.label} ${a.hint ? t(a.hint) : ""} ${a.combo} ${a.shown}`))
 			out.push({ key: `key:${a.id}`, title: t(a.label), where: tabName("keys"), combo: a.shown, target: { tab: "keys", keyFilter: t(a.label) } });
 	}
 	return out;
-}
-
-/** What each agent tool lets the agent do. A name without an entry (a tool added by an extension) shows as it is. */
-export function toolLabel(name: string): string {
-	switch (name) {
-		case "read": return t("파일 읽기 (read)");
-		case "write": return t("파일 만들기 · 덮어쓰기 (write)");
-		case "edit": return t("파일 일부 수정 (edit)");
-		case "ls": return t("폴더 목록 (ls)");
-		case "grep": return t("내용 검색 (grep)");
-		case "glob": return t("파일 경로 검색 (glob)");
-		case "bash": return t("셸 명령 실행 (bash)");
-		case "bash_job": return t("백그라운드 셸 작업 관리 (bash_job)");
-		case "ask_user": return t("사용자에게 질문하고 답을 기다림 (ask_user)");
-		case "peer": return t("다른 대화와 소통·관리: 메시지·읽기·목록·생성·중지·답변·그룹 (peer)");
-		case "delegate": return t("일회성 서브에이전트에게 작업 위임 (delegate)");
-		case "schedule": return t("예약 작업 만들기·변경·삭제 (schedule)");
-		case "goal": return t("세션 목표 조회·설정·완료 판정 (goal)");
-		case "mcp": return t("MCP 서버 조회·추가·변경·삭제 (mcp)");
-		case "generate_image": return t("이미지 생성 (generate_image)");
-		case "workdir": return t("작업 폴더 확인·이동 (workdir)");
-		default: return name;
-	}
 }

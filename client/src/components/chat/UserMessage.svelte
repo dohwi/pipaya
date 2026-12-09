@@ -1,5 +1,6 @@
 <script lang="ts">
 	import IconButton from "../ui/IconButton.svelte";
+	import { isAcpChat } from "../../lib/agent-family";
 	import { t } from "../../lib/i18n";
 	import { duration, fullTime } from "../../lib/format";
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
@@ -194,7 +195,7 @@
 		{#if !pane.readonly && item.seq !== null && session && item.text}
 			<IconButton icon="fork" label={t("여기서 분기해 다시 쓰기")} tip size="sm" onclick={() => app.branchEdit(session.id, item.seq!, item.text)} />
 		{/if}
-		{#if checkpoint && session && item.seq !== null}
+		{#if checkpoint && session && !isAcpChat(session) && item.seq !== null}
 			<IconButton icon="undo" label={t("파일 되돌리기")} tip size="sm" disabled={working} onclick={() => app.openRewind(session.id, item.seq!, item.text)} />
 		{/if}
 		{#if item.ts || elapsed}

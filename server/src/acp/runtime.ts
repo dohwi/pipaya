@@ -1,0 +1,135 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { QuestionManager } from "../questions.ts";
+import type { SkillRef } from "../skills.ts";
+import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
+import type { AcpBridge, AcpBridgeOpen } from "./bridge.ts";
+import { resetFromReading, type AcpFailover } from "./failover.ts";
+import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
+import type { AcpLegacyTty } from "./legacy-tty.ts";
+import { provisionSessionProfile } from "./provision.ts";
+import type { AcpProfiles } from "./profiles.ts";
+import type { AcpSessionIds } from "./session-ids.ts";
+
+/** What SessionManager needs to run a session on an agent CLI instead of pi's own loop. */
+export interface AcpRuntimeDeps {
+	profiles: AcpProfiles;
+	ids: AcpSessionIds;
+	questions: QuestionManager;
+	skills: (cwd: string, id: string) => SkillRef[];
+	home?: string;
+	mcpServers: () => AcpMcpServer[];
+	/** The models a CLI offers changed (re-register the providers so the picker shows them). */
+	onCatalogChange?: () => void;
+	bridge?: AcpBridge;
+	/** Conversations carried over from the retired terminal mode: reopened strictly, never replaced by a new one. */
+	legacy?: AcpLegacyTty;
+	/** Automatic account switching (settings and which accounts are spent); without it a chat stays on its account. */
+	failover?: AcpFailover;
+	/** Last limit reading of an account (when it comes back after its limit was spent). */
+	quotaReading?: (profileId: string) => import("./quota.ts").AcpQuotaReading | undefined;
+	log?: (msg: string) => void;
+}
+
+/** "Allow once" is what a person picks by default when they just want the work to go on. */
+const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
+/** An answer that also drops every later approval (Claude's plan exit "Yes, and bypass permissions"): never the recommended one, and labelled. */
+const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-_ ]?access|dangerously/i.test(`${o.optionId} ${o.name}`);
+
+/**
+ * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
+ * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
+ * when the CLI's switch is on and the account spent its usage limit.
+ */
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
+	const { profile, value } = deps.profiles.resolveModel(input.model.id);
+	const profileId = profile.id;
+	const launch = deps.profiles.launch(profileId);
+	const bridge = input.bridge?.entry;
+	const configDir = deps.profiles.configDir(profile);
+	const agy = launch.profile.agent === "agy";
+	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
+	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
+	const entry = agy && bridge ? { ...bridge, name: "pipaya_session" } : bridge;
+	const beforeStart = async () => {
+		await input.waitForClose();
+		if (input.bridge?.signal.aborted) return;
+		provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
+			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
+	};
+	const servers = deps.mcpServers();
+	return new AcpAgent({
+		sessionId: input.sessionId,
+		cwd: input.cwd,
+		kind: launch.profile.agent,
+		launch: { command: launch.command, args: launch.args, env: launch.env },
+		model: input.model,
+		messages: input.messages,
+		beforeStart,
+		onDropQueued: input.onDropQueued,
+		mcpServers: entry ? [...servers.filter(({ name }) => name !== entry.name), entry] : servers,
+		bridgeInstructions: PIPAYA_MCP_INSTRUCTIONS,
+		expectBridge: !!entry,
+		promptNote: input.promptNote,
+		onState: input.onState,
+		onToolCallChanged: input.onToolCallChanged,
+		bridgeBearer: input.bridge?.bearer,
+		...(value ? { modelValue: value } : {}),
+		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? deps.ids.get(input.sessionId, profileId),
+		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
+		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId),
+		// what the CLI reports when a session opens is the freshest list: keep it for the picker. A new conversation, read
+		// before any choice was sent, shows the CLI's own default as a probe would, so it also counts as one.
+		onCatalog: (c, fresh) => {
+			const before = deps.profiles.catalogs.get(profileId);
+			deps.profiles.catalogs.set(profileId, c, fresh === true);
+			const after = deps.profiles.catalogs.get(profileId);
+			// what a model offers is learnt as chats select it: a new model, strength list or fast switch re-registers the models
+			if (JSON.stringify([after?.models, after?.efforts, after?.perModel]) !== JSON.stringify([before?.models, before?.efforts, before?.perModel])) deps.onCatalogChange?.();
+		},
+		// a CLI that fails to start or dies shows as broken in the settings until it works again
+		onHealth: (h) => deps.profiles.report(profileId, h),
+		// a spent limit takes the account out of automatic switching until it resets (a lost login is known from its status)
+		onTurnFailure: (f) => {
+			if (f.kind === "limit") deps.failover?.mark(profileId, "limit", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
+			input.onTurnFailure?.(f);
+		},
+		holdQueueOn: input.holdQueueOn,
+		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
+		log: deps.log,
+	});
+}
+
+/** The agent asks before a tool runs: shown to the person as a question with the agent's own options. */
+export async function askPermission(questions: QuestionManager, sessionId: string, req: AcpPermissionRequest, signal: AbortSignal): Promise<string | null> {
+	if (!req.options.length) return null;
+	const labels = uniqueLabels(req.options.map((o) => o.name || o.kind || o.optionId));
+	const recommended = req.options.findIndex((o) => RECOMMENDED_KINDS.includes(o.kind) && !dropsApprovals(o));
+	const warn = req.options.map((o) => dropsApprovals(o) ? "Turns off every later approval for this session" : "");
+	const outcome = await questions.ask({
+		sessionId,
+		// the CLI's own call id: the client shows the question on that call's card (a prefixed id had no card, so it never showed)
+		toolCallId: req.toolCallId,
+		question: req.title ? `Allow: ${req.title}?` : "Allow this action?",
+		options: labels,
+		...(recommended >= 0 ? { recommended: labels[recommended] } : {}),
+		...(warn.some(Boolean) ? { descriptions: warn } : {}),
+		allowFreeText: false,
+	}, signal);
+	if (outcome.status !== "answered") return null;
+	const i = labels.indexOf(outcome.answer);
+	// "left to you" or anything unexpected: refuse rather than guess a permission
+	return i >= 0 ? req.options[i]!.optionId : null;
+}
+
+/** The client keys answer buttons by text, so two options with the same name get a suffix. */
+export function uniqueLabels(names: string[]): string[] {
+	const used = new Set<string>();
+	return names.map((n) => {
+		let label = n;
+		for (let i = 2; used.has(label); i++) label = `${n} (${i})`;
+		used.add(label);
+		return label;
+	});
+}

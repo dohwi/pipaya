@@ -29,6 +29,7 @@
 		unsetLabel,
 		disabled = false,
 		placeholder,
+		shownName, nextTurn = false, nextConnection = false,
 		label,
 		variant = "field",
 		open = $bindable(false),
@@ -50,6 +51,7 @@
 		unsetLabel?: string;
 		disabled?: boolean;
 		placeholder?: string;
+		shownName?: string; nextTurn?: boolean; nextConnection?: boolean;
 		/** the dialog's title, and the button's accessible name in a form */
 		label: string;
 		variant?: "field" | "inline";
@@ -80,7 +82,7 @@
 	title={variant === "inline" ? label : undefined}
 >
 	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline" || Boolean(current?.icon)} /></span>{/if}
-	<span class="mname">{shown}</span>
+	<span class="mname">{shownName ?? shown}</span>
 	{#if current?.reasoning && level}<span class="tag think" data-level={level}>{level}</span>{/if}
 	{#if takesTier(current) && tier}<span class="tag speed">{tierLabel(tier)}</span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
@@ -89,6 +91,8 @@
 
 {#if open}
 	<ModelPickerModal
+		{nextTurn} {nextConnection}
+		concreteOnly={variant === "inline"}
 		closeShortcut={variant === "inline" ? "modelPicker" : undefined}
 		{models}
 		{providers}

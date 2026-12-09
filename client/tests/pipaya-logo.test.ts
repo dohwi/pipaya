@@ -83,17 +83,15 @@ describe("no extension hook reaches the logo", () => {
 		const manifest = { id: "my.brand", name: "Brand", version: "1.0.0", sdkVersion: 1, permissions: ["ui-components"] };
 		expect(parsePackage({ manifest, components: { B: "<b>x</b>" }, replaces: { "sidebar.brand": "B" } }).replaces).toEqual({ "sidebar.brand": "B" });
 	});
-	test("the logo's places carry no part or extension slot, and the empty screens keep the mark outside their part", () => {
+	test("the sidebar brand is protected and the empty composer has no mark", () => {
 		const sidebar = readFileSync("src/components/shell/Sidebar.svelte", "utf8");
 		const row = sidebar.slice(sidebar.indexOf('<div class="brandrow"'), sidebar.indexOf("</div>", sidebar.indexOf('<div class="brandrow"')));
 		expect(row).toContain("data-logo-frame");
 		expect(row).not.toMatch(/ExtensionPart|ExtensionMount|data-part/);
-		for (const f of ["src/components/shell/Welcome.svelte", "src/components/chat/EmptyHero.svelte"]) {
-			const src = readFileSync(f, "utf8");
-			const part = src.slice(src.indexOf("<ExtensionPart"), src.indexOf("</ExtensionPart>"));
-			expect(part).not.toContain("PipayaMark");
-			expect(src).toMatch(/class="face" data-logo-frame/);
-		}
+		const greeting = readFileSync("src/components/chat/EmptyHero.svelte", "utf8");
+		expect(greeting).not.toContain("PipayaMark");
+		expect(greeting).toContain('"pane.welcome"');
+		expect(greeting).toContain('"pane.empty"');
 		expect(readFileSync("src/components/shell/Pane.svelte", "utf8")).not.toContain("ExtensionPart");
 	});
 	test("every brand placement is tagged for the style guard", () => {

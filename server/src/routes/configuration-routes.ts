@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
-import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
+import type { ProviderLogins } from "../provider-login.ts";
+import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, EndpointDefaultBody, EndpointDefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, ProxyCheckBody, ProxyCheckResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
 import { IdParams, Ok, Tier, errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { EventBus } from "../events.ts";
@@ -54,7 +55,7 @@ const CatalogResult = Type.Object({
 });
 
 /** Authenticated configuration API for any client. No assets or frontend build. */
-export function registerConfigurationRoutes(server: FastifyInstance, config: Configuration, bus: EventBus, home: string = homedir()): void {
+export function registerConfigurationRoutes(server: FastifyInstance, config: Configuration, bus: EventBus, home: string = homedir(), logins?: ProviderLogins): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	config.onModelsChanged = (id) => bus.publish(null, "configuration_updated", { scope: "provider", id, action: "saved" });
 	app.get("/configuration", {
@@ -161,7 +162,8 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 	app.put("/configuration/providers/:id", {
 		schema: { params: IdParams, body: CustomProviderBody, response: { 200: CustomProviderPublic, ...errors(400, 401, 409, 502) } },
 		handler: async (req) => {
-			const saved = await config.save(req.params.id, req.body);
+			const save = () => config.save(req.params.id, req.body);
+			const saved = await (logins ? logins.whileChanging(req.params.id, save) : save());
 			bus.publish(null, "configuration_updated", { scope: "provider", id: req.params.id, action: "saved" });
 			return saved;
 		},
@@ -177,10 +179,18 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 			return refreshed;
 		},
 	});
+	app.post("/configuration/providers/:id/proxy-check", {
+		schema: {
+			description: "The public IP the connection's requests leave from: through `proxy` when given (not saved), else the key's own proxy or the connection's; without any, the server's own address",
+			params: IdParams, body: ProxyCheckBody, response: { 200: ProxyCheckResult, ...errors(400, 401, 404) },
+		},
+		handler: async (req) => config.proxyCheck(req.params.id, req.body),
+	});
 	app.delete("/configuration/providers/:id", {
 		schema: { params: IdParams, response: { 200: Ok, ...errors(401, 404, 409) } },
 		handler: async (req) => {
-			await config.delete(req.params.id);
+			const remove = () => config.delete(req.params.id);
+			await (logins ? logins.whileChanging(req.params.id, remove) : remove());
 			bus.publish(null, "configuration_updated", { scope: "provider", id: req.params.id, action: "deleted" });
 			return { ok: true };
 		},
@@ -191,6 +201,14 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 			const defaults = await config.setDefaults(req.body);
 			bus.publish(null, "configuration_updated", { scope: "defaults", ...defaults });
 			return defaults;
+		},
+	});
+	app.put("/configuration/endpoint-default", {
+		schema: { body: EndpointDefaultBody, response: { 200: EndpointDefaultsResult, ...errors(400, 401, 403, 413) } },
+		handler: async (req) => {
+			const result = await config.setEndpointDefault(req.body);
+			bus.publish(null, "configuration_updated", { scope: "endpoint-default" });
+			return result;
 		},
 	});
 	app.put("/configuration/workdir", {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { compareVersions, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
+import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
 
 const pkg = { manifest: { id: "demo", name: "Demo", version: "1.0.0", sdkVersion: 1, permissions: [] }, code: "// demo" };
 const body = JSON.stringify(pkg);
@@ -13,7 +13,30 @@ const serve = (text: string, status = 200) => { globalThis.fetch = (async () => 
 const C40 = "a".repeat(40);
 const gitEntry = (id: string, source: unknown) => ({ id, kind: "server", name: id, version: "0.1.0", description: "d", source });
 
+test("the app's build channel picks the public catalog, not the connected server", () => {
+  const file = process.env.VITE_PIPAYA_CHANNEL === "canary" ? "canary-index.json" : "index.json";
+  expect(DEFAULT_MARKETPLACE_URL).toBe(`https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${file}`);
+});
+
 describe("parseCatalog", () => {
+  test("a retired entry keeps its reason and an in-catalog replacement, and is listed after the live ones", () => {
+    const url = (id: string, more: Record<string, unknown> = {}) => ({ id, kind: "client", name: id, version: "1.0.0", description: "d", source: { type: "url", url: `https://e.test/${id}.json` }, ...more });
+    const c = parseCatalog({ name: "m", extensions: [
+      url("old", { deprecated: "  Use new  ", replacedBy: "new" }),
+      url("gone", { deprecated: "x", replacedBy: "missing" }),
+      url("self", { deprecated: "x", replacedBy: "self" }),
+      url("loose", { replacedBy: "new" }),
+      url("blank", { deprecated: " ", replacedBy: "new" }),
+      url("new"),
+    ] });
+    expect(c.extensions.map((e) => e.id)).toEqual(["loose", "blank", "new", "old", "gone", "self"]);
+    const by = Object.fromEntries(c.extensions.map((e) => [e.id, e]));
+    expect([by.old!.deprecated, by.old!.replacedBy]).toEqual(["Use new", "new"]);
+    expect(by.gone!.replacedBy).toBeUndefined();
+    expect(by.self!.replacedBy).toBeUndefined();
+    expect([by.loose!.deprecated, by.loose!.replacedBy]).toEqual([undefined, undefined]);
+    expect(by.blank!.deprecated).toBeUndefined();
+  });
   test("a server extension in its own repository is read with its pinned commit", () => {
     const c = parseCatalog({ name: "m", extensions: [gitEntry("solo", { type: "git", repo: "me/pipaya-extension-solo", ref: "v0.1.0", commit: C40.toUpperCase() })] });
     expect(c.extensions[0]?.source).toEqual({ type: "git", repo: "me/pipaya-extension-solo", ref: "v0.1.0", commit: C40 });
@@ -96,7 +119,7 @@ test("compareVersions", () => {
   expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
 });
 
-import { formatStars, localizedDescription, parseCatalog as pc, repoLoc } from "../src/lib/extensions/marketplace";
+import { entryPageUrl, formatStars, localizedDescription, parseCatalog as pc, repoLoc } from "../src/lib/extensions/marketplace";
 import { describe as d2, expect as e2, test as t2 } from "bun:test";
 
 d2("marketplace card helpers", () => {
@@ -115,6 +138,14 @@ d2("marketplace card helpers", () => {
   t2("repo detection", () => {
     const other = { ...base, homepage: "https://github.com/someone/ext/tree/v1/dir", source: { type: "path", path: "x" } } as MarketEntry;
     e2(repoLoc(other)).toEqual({ repo: "someone/ext", ref: "v1", dir: "dir" });
+  });
+  t2("entryPageUrl: git folder at its tag, https homepage, else none", () => {
+    e2(entryPageUrl({ ...base, source: { type: "git", repo: "o/r", dir: "a/b", ref: "srv-v1.2", commit: "a".repeat(40) } } as MarketEntry)).toBe("https://github.com/o/r/tree/srv-v1.2/a/b");
+    e2(entryPageUrl({ ...base, source: { type: "git", repo: "o/r", ref: "release/v1", commit: "a".repeat(40) } } as MarketEntry)).toBe("https://github.com/o/r/tree/release/v1");
+    e2(entryPageUrl({ ...base, homepage: "https://github.com/o/r/tree/v1/x", source: { type: "path", path: "x" } } as MarketEntry)).toBe("https://github.com/o/r/tree/v1/x");
+    e2(entryPageUrl({ ...base, homepage: "http://localhost/x", source: { type: "path", path: "x" } } as MarketEntry)).toBeUndefined();
+    e2(entryPageUrl({ ...base, homepage: "", source: { type: "path", path: "x" } } as MarketEntry)).toBeUndefined();
+    e2(entryPageUrl({ ...base, source: { type: "path", path: "x" } } as MarketEntry)).toBeUndefined();
   });
   t2("formatStars", () => { e2(formatStars(950)).toBe("950"); e2(formatStars(1200)).toBe("1.2k"); });
 });

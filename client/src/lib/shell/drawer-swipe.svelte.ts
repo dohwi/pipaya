@@ -119,6 +119,10 @@ export class DrawerSwipeController {
 				}
 			}
 		} else {
+			// inside the open drawer, a row that scrolls sideways (the account-limit strip) takes the swipe for itself;
+			// the backdrop and every other part still close it
+			const el = typeof Element !== "undefined" && e.target instanceof Element ? e.target : null;
+			if (el && scrollsSideways(el)) return;
 			this.drawerW = this.hooks.getDrawerWidth(openSide) || 320;
 		}
 

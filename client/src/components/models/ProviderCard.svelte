@@ -1,4 +1,5 @@
 <script lang="ts">
+	import EndpointDefaultField from "./EndpointDefaultField.svelte";
 	import { focusOnDesktop } from "../../lib/focus";
 	import Button from "../ui/Button.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -14,6 +15,7 @@
 	 * tests and details live inside the Edit modal (`ConnectionForm`).
 	 */
 	let {
+		serverId,
 		p,
 		busy,
 		keying,
@@ -27,6 +29,7 @@
 		onedit,
 		onremove,
 	}: {
+		serverId: string;
 		p: CustomProvider;
 		busy: boolean;
 		keying: boolean;
@@ -70,6 +73,7 @@
 		{/if}
 	</div>
 
+	<EndpointDefaultField {serverId} endpoint={{provider:p.id}} />
 	<div class="actions">
 		{#if p.authRequired}
 			{#if p.hasStoredKey}

@@ -433,6 +433,39 @@ describe("shell/drawer-swipe", () => {
     expect(state.left).toBe(false);
   });
 
+  test("a sideways scroller inside the open drawer keeps the swipe; elsewhere the swipe still closes it", () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { Element: g.Element, getComputedStyle: g.getComputedStyle, document: g.document };
+    class FakeEl {
+      constructor(public scrollWidth: number, public clientWidth: number, public parentElement: FakeEl | null = null) {}
+      closest() { return null; }
+    }
+    const body = new FakeEl(0, 0);
+    g.Element = FakeEl;
+    g.document = { body, querySelector: () => null };
+    g.getComputedStyle = (el: FakeEl) => ({ overflowX: el.scrollWidth > 0 ? "auto" : "visible" });
+    try {
+      const { state, ctrl } = setup();
+      state.left = true;
+      const strip = new FakeEl(408, 319, body);
+      const meter = new FakeEl(0, 0, strip);
+      ctrl.start(mkTouch(250, 100, 0, meter));
+      ctrl.move(mkTouch(150, 100, 30, meter));
+      ctrl.end();
+      expect(state.left).toBe(true);
+
+      // a strip that fits (nothing to scroll) does not hold the swipe back
+      const fits = new FakeEl(300, 319, body);
+      ctrl.start(mkTouch(250, 100, 100, new FakeEl(0, 0, fits)));
+      ctrl.move(mkTouch(200, 100, 116, fits));
+      ctrl.move(mkTouch(60, 100, 150, fits));
+      ctrl.end();
+      expect(state.left).toBe(false);
+    } finally {
+      Object.assign(g, saved);
+    }
+  });
+
   test("enforces opening angle guard, flick min distance, and scroll cooldown", () => {
     const { state, ctrl } = setup();
 

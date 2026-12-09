@@ -9,7 +9,7 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { modelSetting } from "../../lib/model-setting.svelte";
-	import ModelField from "./ModelField.svelte";
+	import ServerModelField from "./ServerModelField.svelte";
 	import type {
 		FollowUpStyle,
 		GroupNameStyle,
@@ -207,7 +207,6 @@
 	const info = $derived(settings?.model ? models.find((m) => m.provider === settings!.model!.provider && m.id === settings!.model!.model) : undefined);
 	/** The saved model's connection exists but has no usable key (its models are then missing from the list). */
 	const noKey = $derived(Boolean(settings?.model) && providers.some((p) => p.id === settings!.model!.provider && !p.configured));
-	const own = $derived(serverId === app.serverId); // favourites are the open server's
 
 	const saveSettings = (next: {
 		model: SystemModelSettings["model"];
@@ -324,20 +323,16 @@
 	{@const s = settings}
 	<section class="set-group">
 		<div class="section-label">{t("시스템 모델")}</div>
-		<ModelField
-			conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
+		<ServerModelField
+			{serverId}
 			{models}
 			{providers}
 			value={s.model}
 			level={s.model?.thinkingLevel ?? null}
-			favs={own ? app.favModels : []}
-			onfav={own ? (p, id) => app.toggleFavModel(p, id) : undefined}
-			onmove={own ? (p, id, dir, keys) => app.moveFavModel(p, id, dir, keys) : undefined}
 			allowUnset
 			unsetLabel={t("사용 안 함")}
 			placeholder={t("사용 안 함")}
 			disabled={setting.busy}
-			invalid={Boolean(s.model) && (noKey || !info || !info.configured)}
 			label={t("시스템 모델")}
 			onpick={(c) => saveSettings({ model: c })}
 		/>

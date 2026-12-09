@@ -1,3 +1,4 @@
+import { isAcpProvider } from "./acp/profiles.ts";
 import { codenamePrefixOf } from "./member-names.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
 import { reasoningOption, type ModelRegistry } from "./models.ts";
@@ -105,7 +106,8 @@ export class SessionDescriber {
 		const settings = this.deps.systemModel?.get();
 		if (!target || !settings || this.deps.isClosing() || this.describing.has(id)) return;
 		const record = this.deps.store.get(id);
-		if (!record) return;
+		// an agent CLI runs on a subscription; a title from the system model would cost API tokens (the auto title stays)
+		if (!record || isAcpProvider(record.provider)) return;
 		if (Date.now() - (this.failedAt.get(id) ?? 0) < DESCRIBE_RETRY_MS) return;
 		const firstText = first ?? this.firstUserText(id) ?? latest;
 		if (!firstText.trim()) return;
@@ -232,7 +234,7 @@ export class SessionDescriber {
 		const settings = this.deps.systemModel?.get();
 		if (!target || !settings || settings.refreshEvery <= 0 || this.deps.isClosing() || this.describing.has(id)) return;
 		const record = this.deps.store.get(id);
-		if (!record) return;
+		if (!record || isAcpProvider(record.provider)) return;
 		if (Date.now() - (this.failedAt.get(id) ?? 0) < DESCRIBE_RETRY_MS) return;
 
 		const state = this.deps.store.describeState(id);

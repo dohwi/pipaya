@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { mapRows } from "./json-column.ts";
+import { mapRows, parseJson } from "./json-column.ts";
+import { acpProfileOf } from "./agent-family.ts";
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { createProvider, getSupportedThinkingLevels, type Model, type ProviderStreams } from "@earendil-works/pi-ai";
@@ -19,13 +20,32 @@ import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, isInside } from "./tools.ts";
 import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
+import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
 import { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
+import { checkProxy, HTTP_PROXY_SCHEMES, maskProxyUrl, normalizeProxyUrl, PROXY_URL_MAX, proxiedFetch, restoreProxyPassword } from "./proxy-url.ts";
+import { ConnectionKeys, keyHint, MAX_CONNECTION_KEYS, PRIMARY_KEY_ID, withKeyFailover, withKeyImages, type PublicKey } from "./connection-keys.ts";
+import { randomUUID } from "node:crypto";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 
 /** Upper bound of a connection's or model's request limit (a seat count, not a throughput knob). */
 export const MAX_CONCURRENT_LIMIT = 64;
+
+const KeyInput = Type.Object({
+	id: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]+$", description: "A saved key's id (from the connection's `keys`); left out = a new key" })),
+	label: Type.Optional(Type.String({ maxLength: 60 })),
+	key: Type.Optional(Type.String({ maxLength: 2000, description: "The secret. Required for a new key; for a saved one, left out or empty keeps it. Never sent back." })),
+	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "This key's own outbound proxy (wins over the connection's). Empty = none (the connection's applies)." })),
+}, { additionalProperties: false });
+export const PublicConnectionKey = Type.Object({
+	id: Type.String(),
+	label: Type.Optional(Type.String()),
+	hint: Type.String({ description: "The key's last four characters, e.g. …a1b2" }),
+	proxy: Type.Optional(Type.String({ description: "The key's own proxy, password masked" })),
+	coolingUntil: Type.Optional(Type.Integer({ description: "Skipped until then (ms since the epoch) after a rate limit, quota or key error" })),
+	primary: Type.Optional(Type.Literal(true)),
+});
 
 export const CustomProviderBody = Type.Object({
 	name: Type.String({ minLength: 1, maxLength: 100 }),
@@ -33,6 +53,8 @@ export const CustomProviderBody = Type.Object({
 	api: Type.Union([Type.Literal("openai-completions"), Type.Literal("openai-responses"), Type.Literal("anthropic-messages")]),
 	authRequired: Type.Boolean(),
 	maxConcurrent: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT, description: "Most requests this connection runs at once, across every session, subagent and helper call; more wait in line instead of being sent. Left out = no limit." })),
+	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "Outbound proxy every request of this connection goes through (http://user:pass@host:port; http/https only). Empty = none; left out = keep the saved one. A password sent as the mask the server answers with keeps the saved one." })),
+	keys: Type.Optional(Type.Array(KeyInput, { maxItems: MAX_CONNECTION_KEYS, description: "The connection's API keys in priority order: a request runs on the first one that is not cooling down and moves to the next when the upstream refuses it (rate limit, quota, rejected key) before any output. Keys left out are deleted; left out entirely = keep the saved keys. `primary` is the key saved with PUT /providers/:id/credential." })),
 	models: Type.Array(Type.Object({
 		id: Type.String({ minLength: 1, maxLength: 200 }),
 		name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
@@ -91,7 +113,17 @@ export const DiscoverBody = Type.Object({
 	api: CustomProviderBody.properties.api,
 	providerId: Type.Optional(Type.String({ description: "Existing connection whose stored API key is used for the request" })),
 	apiKey: Type.Optional(Type.String({ maxLength: 2000, description: "A key typed into the form but not saved yet; used instead of the stored one. Never stored or logged." })),
+	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "A proxy typed into the form but not saved yet (the mask keeps the saved password). Left out = the connection's saved proxy." })),
+	keyProxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "The own proxy of the key row `apiKey` was typed into, which wins over `proxy` (as it will once saved). Empty = that row has none." })),
 }, { additionalProperties: false });
+export const ProxyCheckBody = Type.Object({
+	keyId: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "Check the way out of this key (its own proxy, else the connection's)" })),
+	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "A proxy typed but not saved yet; empty = check without a proxy" })),
+}, { additionalProperties: false });
+export const ProxyCheckResult = Type.Object({
+	ok: Type.Boolean(), durationMs: Type.Integer(), ip: Type.Optional(Type.String()), error: Type.Optional(Type.String()),
+	proxied: Type.Boolean({ description: "The check went through a proxy (false = the server's own way out)" }),
+});
 export const DiscoverResult = Type.Object({ models: Type.Array(Type.Object({ id: Type.String(), name: Type.Optional(Type.String()) })) });
 export const Selection = Type.Object({ provider: Type.String({ minLength: 1 }), model: Type.String({ minLength: 1 }) }, { additionalProperties: false });
 /** What new sessions start with: a model and, optionally, the thinking level to start it at. */
@@ -102,6 +134,15 @@ export const DefaultSelection = Type.Object({
 	serviceTier: OptionalTier,
 }, { additionalProperties: false });
 export const DefaultsBody = Type.Union([DefaultSelection, Type.Null()]);
+const EndpointScope = {
+	provider: Type.String({ minLength: 1, maxLength: 128, pattern: "\\S" }),
+	profile: Type.Optional(AcpProfileSchema.properties.id),
+};
+const EndpointModelId = Type.String({ minLength: 1, maxLength: 512, pattern: "\\S" });
+const EndpointDefault = Type.Object({ ...EndpointScope, model: EndpointModelId, thinkingLevel: Type.Optional(Thinking), serviceTier: Type.Optional(Tier) }, { additionalProperties: false });
+export const EndpointDefaultBody = Type.Object({ ...EndpointScope, model: Type.Union([EndpointModelId, Type.Null()]), thinkingLevel: Type.Optional(Thinking), serviceTier: OptionalTier }, { additionalProperties: false });
+export const EndpointDefaultsResult = Type.Object({ endpointDefaults: Type.Array(EndpointDefault) });
+type EndpointDefaultSelection = Static<typeof EndpointDefault>;
 /** Where a model's reasoning strengths come from (response only): the owner's own list, a catalog match by name, or the plain default. */
 export const ThinkingSource = Type.Object({
 	kind: Type.Union([Type.Literal("custom"), Type.Literal("catalog"), Type.Literal("default")]),
@@ -115,6 +156,8 @@ const PublicModel = Type.Object({
 });
 export const CustomProviderPublic = Type.Object({
 	...CustomProviderBody.properties,
+	proxy: Type.Optional(Type.String({ description: "The connection's proxy, password masked" })),
+	keys: Type.Array(PublicConnectionKey),
 	models: Type.Array(PublicModel),
 	id: Type.String(),
 	configured: Type.Boolean(),
@@ -156,9 +199,10 @@ export const ToolsInfo = Type.Object({
 	locked: Type.Array(Type.String(), { description: "Built-in tools that always stay on" }),
 	disabled: Type.Array(Type.String()),
 });
-export const ConfigurationResult = Type.Object({ providers: Type.Array(CustomProviderPublic), ...DefaultsResult.properties, workdir: WorkdirInfo, tools: Type.Optional(ToolsInfo) });
+export const ConfigurationResult = Type.Object({ providers: Type.Array(CustomProviderPublic), ...DefaultsResult.properties, ...EndpointDefaultsResult.properties, workdir: WorkdirInfo, tools: Type.Optional(ToolsInfo) });
 export const ConnectionResult = Type.Object({ ok: Type.Boolean(), durationMs: Type.Integer(), text: Type.Optional(Type.String()), error: Type.Optional(Type.String()) });
-export type CustomProvider = Static<typeof CustomProviderBody> & { id: string };
+/** A connection as stored in `custom_providers`: its keys and proxy live in connection-keys.ts, never in this row. */
+export type CustomProvider = Omit<Static<typeof CustomProviderBody>, "keys" | "proxy"> & { id: string };
 export type ModelSelection = Static<typeof Selection>;
 export type DefaultModelSelection = Static<typeof DefaultSelection>;
 
@@ -221,7 +265,7 @@ async function readBoundedJson(res: Response, maxBytes: number): Promise<unknown
 }
 
 /** GET {baseUrl}/models. Throws a 400 with a readable reason when the list cannot be read. */
-async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], apiKey?: string): Promise<{ id: string; name?: string }[]> {
+async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], apiKey?: string, proxy?: string): Promise<{ id: string; name?: string }[]> {
 	let url: URL;
 	try { url = new URL(baseUrl); } catch { throw badRequest("baseUrl must be a valid HTTP(S) URL"); }
 	if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -235,9 +279,9 @@ async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], 
 	const target = `${url.toString().replace(/\/$/, "")}/models`;
 	let res: Response;
 	try {
-		res = await fetch(target, { headers, signal: AbortSignal.timeout(10_000), redirect: "error" });
+		res = await (proxy ? proxiedFetch(proxy) : fetch)(target, { headers, signal: AbortSignal.timeout(10_000), redirect: "error" });
 	} catch {
-		throw badRequest("Could not reach the endpoint's /models. Check the URL and that the server is running.");
+		throw badRequest(proxy ? "Could not reach the endpoint's /models through the proxy. Check the proxy, the URL and that the server is running." : "Could not reach the endpoint's /models. Check the URL and that the server is running.");
 	}
 	if (res.status === 401 || res.status === 403) throw badRequest("The endpoint rejected the request (401/403). Check the API key.");
 	if (!res.ok) throw badRequest(`The endpoint's /models answered ${res.status}. It may not offer a model list; add models by hand.`);
@@ -275,6 +319,9 @@ export class Configuration {
 	/** Images owners uploaded as model icons. */
 	readonly images: ModelIcons;
 
+	/** Each connection's API keys (beyond the primary credential), their order, proxies and cool-downs. */
+	readonly keys: ConnectionKeys;
+
 	/** The OpenRouter model list the settings screens autocomplete from: live when it can be fetched, cached for hours. */
 	readonly catalog: OpenRouterCatalog;
 
@@ -288,7 +335,11 @@ export class Configuration {
 	) {
 		this.images = new ModelIcons(db);
 		this.catalog = createOpenRouterCatalog(cfg.dataDir);
+		this.keys = new ConnectionKeys(db, credentials);
 		for (const p of this.list()) {
+			const row = this.db.query("SELECT data FROM settings WHERE key = ?").get(`upstream_missing:${p.id}`) as { data: string } | null;
+			const missing = row ? parseJson<unknown>(row.data, null) : null;
+			if (Array.isArray(missing)) this.missing.set(p.id, new Set(missing.filter((id): id is string => typeof id === "string")));
 			this.registry.models.setProvider(this.buildProvider(p));
 			void this.ensureCustomPin(p.id, httpOriginOf(p.baseUrl)).catch(() => {});
 		}
@@ -381,15 +432,24 @@ export class Configuration {
 
 	list(): CustomProvider[] {
 		const rows = this.db.query("SELECT id, data FROM custom_providers ORDER BY id").all() as { id: string; data: string }[];
-		return mapRows(rows, (r) => ({ ...JSON.parse(r.data), id: r.id }) as CustomProvider);
+		return mapRows(rows, (r) => {
+			const { keys: _keys, proxy: _proxy, ...p } = JSON.parse(r.data) as CustomProvider & { keys?: unknown; proxy?: unknown };
+			return { ...p, id: r.id } as CustomProvider;
+		});
 	}
 
 	/** Remove uploaded icon images that no model uses (recent ones stay). */
 	pruneIcons() { this.images.prune(this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [m.icon] : [])))); }
 
+	/** Icons from models this class does not own (agent CLI profiles), merged under the custom ones. */
+	extraIcons: () => ReadonlyMap<string, string> = () => new Map();
+
 	/** `provider/model` -> chosen icon, for the models that have one. */
 	icons(): Map<string, string> {
-		return new Map(this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [[`${p.id}/${m.id}`, m.icon] as [string, string]] : []))));
+		return new Map([
+			...this.extraIcons(),
+			...this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [[`${p.id}/${m.id}`, m.icon] as [string, string]] : []))),
+		]);
 	}
 
 	private get(id: string): CustomProvider | undefined { return this.list().find((p) => p.id === id); }
@@ -456,14 +516,75 @@ export class Configuration {
 			? { provider: this.cfg.defaultProvider, model: this.cfg.defaultModel } : null);
 		if (!selection) return null;
 		const model = this.registry.models.getModel(selection.provider, selection.model);
-		if (!model) return null;
+		if (!model || this.registry.isModelHidden?.(selection.provider, selection.model)) return null;
 		const own = modelDefaultTier(model);
 		return selection.serviceTier === undefined && own ? { ...selection, serviceTier: own } : selection;
 	}
 
+	canLaunchProfile?: (provider: string, profile: string) => boolean;
+
+	private isEndpointModel({ provider, profile, model }: EndpointDefaultSelection): boolean {
+		const found = this.registry.models.getModel(provider, model);
+		return !!found && found.provider === provider &&
+			(isAcpProvider(provider) ? profile !== undefined && profile === acpProfileOf(model) && this.canLaunchProfile?.(provider, profile) === true : profile === undefined) &&
+			!this.isUnavailable(provider, model) && !this.registry.isModelHidden?.(provider, model) &&
+			!this.registry.isImageModel?.(provider, model);
+	}
+
+	/** Only a reasoning model takes a strength, and only one the model picker lists for it. */
+	private acceptsThinking(provider: string, model: string, level: ThinkingLevel): boolean {
+		const found = this.registry.models.getModel(provider, model);
+		return !!found?.reasoning && (getSupportedThinkingLevels(found) as string[]).includes(level);
+	}
+
+	private async availableEndpointModels(provider: string) {
+		const source = this.registry.models.getProvider(provider);
+		const models = await this.registry.models.getAvailable(provider).catch(() => []);
+		const ids = new Set(models.filter((m) => m.provider === provider).map((m) => m.id));
+		// Check the same provider that resolved availability, not a replacement with overlapping model IDs.
+		return (id: string) => this.registry.models.getProvider(provider) === source && ids.has(id);
+	}
+
+	private savedEndpointDefaults(): EndpointDefaultSelection[] {
+		const rows = this.db.query("SELECT data FROM settings WHERE key GLOB 'endpoint_default:*' ORDER BY key").all() as { data: string }[];
+		return mapRows(rows, (row) => JSON.parse(row.data) as unknown)
+			.filter((s): s is EndpointDefaultSelection => Value.Check(EndpointDefault, s) && this.isEndpointModel(s));
+	}
+
+	private async endpointDefaults(): Promise<EndpointDefaultSelection[]> {
+		const providers = new Set(this.savedEndpointDefaults().map((s) => s.provider));
+		if (!providers.size) return [];
+		const available = new Map(await Promise.all([...providers].map(async (p) => [p, await this.availableEndpointModels(p)] as const)));
+		// A setting or model can disappear while checking provider auth. Re-read before returning launch defaults.
+		return this.savedEndpointDefaults().filter((s) => available.get(s.provider)?.(s.model));
+	}
+
+	async setEndpointDefault({ provider, profile, model, thinkingLevel, serviceTier }: Static<typeof EndpointDefaultBody>) {
+		if (isAcpProvider(provider) !== (profile !== undefined)) throw badRequest("an agent CLI endpoint requires its base profile; API endpoints do not have profiles");
+		// One row per exact endpoint; concurrent writes never replace another endpoint's setting.
+		const key = `endpoint_default:${JSON.stringify([provider, profile ?? null])}`;
+		if (model === null) {
+			// Reset is idempotent even if the saved model or endpoint no longer exists.
+			this.db.query("DELETE FROM settings WHERE key = $key").run({ key });
+		} else {
+			// null ("automatic") is the same as no speed: the model's own default applies, as for the server default
+			const selection = { provider, ...(profile === undefined ? {} : { profile }), model, ...(thinkingLevel === undefined ? {} : { thinkingLevel }), ...(serviceTier ? { serviceTier } : {}) };
+			const invalid = () => badRequest("choose an active chat model from the same endpoint");
+			if (!this.isEndpointModel(selection)) throw invalid();
+			if (thinkingLevel !== undefined && !this.acceptsThinking(provider, model, thinkingLevel)) throw badRequest("the model does not accept this reasoning strength");
+			if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+			const available = await this.availableEndpointModels(provider);
+			if (!available(model) || !this.isEndpointModel(selection)) throw invalid();
+			this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data")
+				.run({ key, data: JSON.stringify(selection) });
+		}
+		return { endpointDefaults: await this.endpointDefaults() };
+	}
+
 	async snapshot() {
+		const [providers, endpointDefaults] = await Promise.all([Promise.all(this.list().map((p) => this.describe(p))), this.endpointDefaults()]);
 		return {
-			providers: await Promise.all(this.list().map((p) => this.describe(p))),
+			providers, endpointDefaults,
 			defaults: this.defaults(), effectiveDefaults: this.effectiveDefaults(), workdir: this.workdirInfo(), tools: this.toolsInfo(),
 		};
 	}
@@ -499,21 +620,63 @@ export class Configuration {
 		return (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
 	}
 
-	private credentialMatchesOrigin(
-		cred: (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined,
-		expectedOrigin: string | null,
-	): cred is { type: "api_key"; key: string; origin: string } {
-		if (!cred || cred.type !== "api_key" || typeof cred.key !== "string" || !cred.key) return false;
-		return Boolean(cred.origin && expectedOrigin && cred.origin === expectedOrigin);
-	}
-
 	async describe(p: CustomProvider) {
 		const expectedOrigin = httpOriginOf(p.baseUrl);
 		const c = await this.ensureCustomPin(p.id, expectedOrigin);
-		const validKey = this.credentialMatchesOrigin(c, expectedOrigin);
-		const authOk = c?.type === "api_key" ? validKey || !p.authRequired : Boolean(await this.registry.models.checkAuth(p.id));
+		const keys = await this.publicKeys(p.id, expectedOrigin);
+		const authOk = c?.type === "api_key" || keys.length ? keys.length > 0 || !p.authRequired : Boolean(await this.registry.models.checkAuth(p.id));
 		const models = p.models.map((m) => ({ ...m, thinkingSource: this.thinkingSource(p.id, m), ...(this.isUnavailable(p.id, m.id) ? { unavailable: true } : {}) }));
-		return { ...p, models, configured: authOk, hasStoredKey: validKey };
+		const proxy = maskProxyUrl(this.keys.proxy(p.id));
+		return { ...p, ...(proxy ? { proxy } : {}), keys, models, configured: authOk, hasStoredKey: keys.length > 0 };
+	}
+
+	/** The connection's usable keys as the apps see them: no secret, the proxy's password masked, the cool-down if any. */
+	private async publicKeys(id: string, origin: string | null): Promise<PublicKey[]> {
+		return (await this.keys.slots(id, origin)).map((s) => {
+			const proxy = maskProxyUrl(s.ownProxy);
+			const until = this.keys.cooldowns.get(id, s.id);
+			return { id: s.id, ...(s.label ? { label: s.label } : {}), hint: keyHint(s.key), ...(proxy ? { proxy } : {}), ...(until ? { coolingUntil: until } : {}), ...(s.id === PRIMARY_KEY_ID ? { primary: true as const } : {}) };
+		});
+	}
+
+	/**
+	 * Check a save's keys and proxies before anything is written, and say what to write: the connection proxy, the key
+	 * rows in order (new secrets included), and what happens to the primary credential. Nothing here touches the database.
+	 */
+	private async planKeys(id: string, origin: string, sameOrigin: boolean, input: Static<typeof CustomProviderBody>) {
+		const savedProxy = this.keys.proxy(id);
+		const proxy = input.proxy === undefined ? savedProxy : restoreProxyPassword(normalizeProxyUrl(input.proxy, HTTP_PROXY_SCHEMES), savedProxy);
+		if (!input.keys) return { proxy };
+		const saved = new Map(this.keys.rows(id).map((r) => [r.id, r]));
+		const primaryNow = sameOrigin ? (await this.keys.slots(id, origin)).find((s) => s.id === PRIMARY_KEY_ID) : undefined;
+		const seen = new Set<string>();
+		const rows: { id: string; label?: string; key?: string; proxy?: string; origin?: string }[] = [];
+		let primaryKey: string | undefined;
+		let keepPrimary = false;
+		for (const [i, k] of input.keys.entries()) {
+			const label = k.label?.trim() || undefined;
+			const secret = k.key?.trim() || undefined;
+			if (k.id && seen.has(k.id)) throw badRequest(`key ${i + 1}: the same key is listed twice`);
+			// The base URL moved to another host: saved keys stay behind (they must never reach the new one), typed ones go along.
+			if (k.id && !sameOrigin && !secret) continue;
+			const before = k.id && sameOrigin ? saved.get(k.id) : undefined;
+			if (k.id && k.id !== PRIMARY_KEY_ID && !(before && sameOrigin && before.origin === origin && before.key)) throw badRequest(`key ${i + 1}: this saved key no longer exists (reload the connection)`);
+			if (k.id === PRIMARY_KEY_ID && !primaryNow && !secret) throw badRequest(`key ${i + 1}: this saved key no longer exists (reload the connection)`);
+			if (!k.id && !secret) throw badRequest(`key ${i + 1}: enter the API key`);
+			let keyProxy: string | undefined;
+			try { keyProxy = restoreProxyPassword(normalizeProxyUrl(k.proxy, HTTP_PROXY_SCHEMES), before?.proxy); }
+			catch (e) { throw badRequest(`key ${i + 1}: ${e instanceof Error ? e.message : String(e)}`); }
+			const rid = k.id ?? `k${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+			seen.add(rid);
+			if (rid === PRIMARY_KEY_ID) {
+				keepPrimary = true;
+				if (secret) primaryKey = secret;
+				rows.push({ id: rid, ...(label ? { label } : {}), ...(keyProxy ? { proxy: keyProxy } : {}) });
+			} else {
+				rows.push({ id: rid, ...(label ? { label } : {}), key: secret ?? before!.key!, ...(keyProxy ? { proxy: keyProxy } : {}), origin });
+			}
+		}
+		return { proxy, rows, primaryKey, dropPrimary: !keepPrimary };
 	}
 
 	private knownProviderOrigin(id: string): string | null {
@@ -524,7 +687,7 @@ export class Configuration {
 	}
 
 	async save(id: string, input: Static<typeof CustomProviderBody>) {
-		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id)) {
+		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id)) {
 			throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64, not reserved)");
 		}
 		let url: URL;
@@ -556,23 +719,43 @@ export class Configuration {
 			if (!m.reasoning || m.imageGeneration) throw badRequest(`${m.id.trim()}: only a reasoning model can have a default thinking level`);
 			if (!supportedLevelsFor(this.catalog, m).includes(m.defaultThinkingLevel)) throw badRequest(`${m.id.trim()}: the default thinking level must be one of ${supportedLevelsFor(this.catalog, m).join(", ")}`);
 		}
-		const p: CustomProvider = { ...input, id, name: input.name.trim(), baseUrl: url.toString().replace(/\/$/, ""), models: input.models.map((m) => ({ ...m, id: m.id.trim() })) };
+		const { keys: _keys, proxy: _proxy, ...fields } = input;
+		const p: CustomProvider = { ...fields, id, name: input.name.trim(), baseUrl: url.toString().replace(/\/$/, ""), models: input.models.map((m) => ({ ...m, id: m.id.trim() })) };
 		const defaultModel = this.effectiveDefaults();
 		if (defaultModel?.provider === id && !ids.includes(defaultModel.model)) throw conflict("cannot remove the default model; change defaults first");
 		const off = input.models.find((m) => m.disabled && defaultModel?.provider === id && defaultModel.model === m.id.trim());
 		if (off) throw conflict("cannot disable the default model; change defaults first");
 		const previousOrigin = this.knownProviderOrigin(id);
+		const plan = await this.planKeys(id, url.origin, previousOrigin === url.origin, input);
 		const runtime = this.buildProvider(p); // build before writing so invalid configs never persist
 		await this.ensureCustomPin(id, previousOrigin);
 		// Changing a provider's origin (or shadowing a built-in provider with a different origin) must never forward the old API key to the new host.
-		if (previousOrigin !== url.origin && (await this.credentials.read(id)) !== undefined) {
-			await this.credentials.deleteIf(id, (c) => c?.type !== "api_key" || (c as { origin?: string }).origin !== url.origin);
-		}
+		await this.credentials.deleteIf(id, (c) => c?.type === "oauth" || (previousOrigin !== url.origin && c?.type === "api_key" && (c as { origin?: string }).origin !== url.origin));
+		const previous = this.get(id);
+		const missing = this.missing.get(id);
 		this.db.query("INSERT INTO custom_providers (id, data) VALUES ($id, $data) ON CONFLICT(id) DO UPDATE SET data = $data")
 			.run({ id, data: JSON.stringify(p) });
+		this.keys.setProxy(id, plan.proxy);
+		if (previousOrigin !== url.origin) this.keys.cooldowns.clear(id);
+		if (plan.rows) {
+			this.keys.writeRows(id, plan.rows);
+			for (const k of this.keys.rows(id)) if (!plan.rows.some((r) => r.id === k.id)) this.keys.cooldowns.clear(id, k.id);
+			if (plan.primaryKey) {
+				const key = plan.primaryKey;
+				await this.credentials.modify(id, async () => ({ type: "api_key", key, origin: url.origin } as import("@earendil-works/pi-ai").Credential));
+				this.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+			} else if (plan.dropPrimary) {
+				await this.credentials.deleteIf(id, (c) => c?.type === "api_key");
+				this.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+			}
+		} else this.keys.dropOtherOrigins(id, url.origin, previousOrigin !== url.origin);
 		this.registry.models.setProvider(runtime);
+		this.publishedRefresh.set(id, ++this.nextRefresh);
 		this.pruneIcons();
-		this.missing.delete(id);
+		if (missing) {
+			const sameListing = previous?.baseUrl === p.baseUrl && previous.api === p.api;
+			this.setMissing(id, new Set(sameListing ? p.models.filter((m) => m.fromUpstream && missing.has(m.id)).map((m) => m.id) : []));
+		}
 		this.checkedAt.delete(id);
 		return this.describe(p);
 	}
@@ -583,21 +766,62 @@ export class Configuration {
 		const targetOrigin = httpOriginOf(input.baseUrl);
 		const storedOrigin = input.providerId ? this.knownProviderOrigin(input.providerId) : null;
 		const canReuseStoredKey = Boolean(input.providerId && !input.apiKey?.trim() && targetOrigin && storedOrigin && targetOrigin === storedOrigin);
-		const key = canReuseStoredKey ? await this.ensureCustomPin(input.providerId!, storedOrigin) : undefined;
-		const apiKey = input.apiKey?.trim() || (this.credentialMatchesOrigin(key, targetOrigin) ? key.key : undefined);
-		return { models: await fetchUpstreamModels(input.baseUrl, input.api, apiKey) };
+		if (canReuseStoredKey) await this.ensureCustomPin(input.providerId!, storedOrigin);
+		const slot = canReuseStoredKey ? await this.keys.first(input.providerId!, targetOrigin) : undefined;
+		const apiKey = input.apiKey?.trim() || slot?.key;
+		// Saved proxies (and their passwords) only for the same connection at the same address: a mask typed for another
+		// host never restores a password, and a connection moving elsewhere does not take its old proxy along unasked.
+		const sameConnection = Boolean(input.providerId && this.get(input.providerId) && targetOrigin && targetOrigin === storedOrigin);
+		const savedProxy = sameConnection ? this.keys.proxy(input.providerId!) : undefined;
+		const connectionProxy = input.proxy === undefined ? savedProxy : restoreProxyPassword(normalizeProxyUrl(input.proxy, HTTP_PROXY_SCHEMES), savedProxy);
+		// A typed key goes out exactly as its row will once saved: the row's own proxy first, else the connection's.
+		// A stored key leaves through its own proxy, else the connection's.
+		const typedRowProxy = input.apiKey?.trim() && input.keyProxy !== undefined ? restoreProxyPassword(normalizeProxyUrl(input.keyProxy, HTTP_PROXY_SCHEMES), undefined) : undefined; // an unsaved row has no saved password: a mask is refused
+		const proxy = input.apiKey?.trim() ? (typedRowProxy ?? connectionProxy) : (slot?.ownProxy ?? connectionProxy);
+		return { models: await fetchUpstreamModels(input.baseUrl, input.api, apiKey, proxy) };
+	}
+
+	/**
+	 * The public IP a connection's requests leave from: through `proxy` when one is typed (the mask keeps the saved
+	 * password), else through the key's own proxy or the connection's. No proxy = the server's own address.
+	 */
+	async proxyCheck(id: string, body: Static<typeof ProxyCheckBody>): Promise<Static<typeof ProxyCheckResult>> {
+		if (!this.get(id)) throw notFound("custom provider");
+		const connection = this.keys.proxy(id);
+		let saved = connection;
+		if (body.keyId) {
+			const row = this.keys.rows(id).find((r) => r.id === body.keyId);
+			if (!row && body.keyId !== PRIMARY_KEY_ID) throw notFound("key");
+			saved = row?.proxy ?? (body.proxy === undefined ? connection : undefined);
+		}
+		const url = body.proxy === undefined ? saved : restoreProxyPassword(normalizeProxyUrl(body.proxy, HTTP_PROXY_SCHEMES), saved ?? connection);
+		return { ...(await checkProxy(url)), proxied: Boolean(url) };
 	}
 
 	/* ---------- keeping the model lists current ---------- */
 
-	/** Models of `fromUpstream` connections that the upstream's list no longer contains (memory only: rebuilt by the next refresh, e.g. at startup). */
+	/** Models last known to be missing upstream. Preserve that knowledge until a successful refresh. */
 	private missing = new Map<string, Set<string>>();
 	private checkedAt = new Map<string, number>();
+	private publishedRefresh = new Map<string, number>();
+	private nextRefresh = 0;
 	private refreshing: Promise<void> | null = null;
 	/** Called after a background refresh changed a connection's models, so clients reload. */
 	onModelsChanged?: (providerId: string) => void;
 
 	isUnavailable(providerId: string, modelId: string): boolean { return this.missing.get(providerId)?.has(modelId) ?? false; }
+
+	private setMissing(provider: string, models: Set<string>): void {
+		const key = `upstream_missing:${provider}`;
+		if (models.size) {
+			this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data")
+				.run({ key, data: JSON.stringify([...models]) });
+			this.missing.set(provider, models);
+		} else {
+			this.db.query("DELETE FROM settings WHERE key = ?").run(key);
+			this.missing.delete(provider);
+		}
+	}
 
 	/** Re-read the model list of every connection that was not checked for a minute, in the background. Never throws. */
 	refreshStale(): Promise<void> {
@@ -623,26 +847,28 @@ export class Configuration {
 			return false;
 		}
 		this.checkedAt.set(id, Date.now());
-		const c = (await this.credentials.read(id)) as (import("@earendil-works/pi-ai").Credential & { origin?: string }) | undefined;
-		const apiKey = this.credentialMatchesOrigin(c, httpOriginOf(p.baseUrl)) ? c.key : undefined;
+		const revision = ++this.nextRefresh;
+		const slot = await this.keys.first(id, httpOriginOf(p.baseUrl));
+		const apiKey = slot?.key;
 		if (p.authRequired && !apiKey) {
 			if (strict) throw badRequest("This connection needs an API key before its model list can be read.");
 			return false;
 		}
 		let listed: { id: string; name?: string }[];
-		try { listed = await fetchUpstreamModels(p.baseUrl, p.api, apiKey); } catch (e) {
+		try { listed = await fetchUpstreamModels(p.baseUrl, p.api, apiKey, this.keys.proxyFor(id, slot)); } catch (e) {
 			if (strict) throw e;
 			return false;
 		}
-		if (!this.open) return false;
-		const current = this.get(id); // the connection may have been edited while waiting
+		if (!this.open || revision < (this.publishedRefresh.get(id) ?? 0)) return false;
+		const current = this.get(id);
 		if (!current) return false;
+		this.publishedRefresh.set(id, revision);
 		const ids = new Set(listed.map((m) => m.id));
 		const have = new Set(current.models.map((m) => m.id));
 		const gone = new Set(current.models.filter((m) => m.fromUpstream && !ids.has(m.id)).map((m) => m.id));
 		const before = this.missing.get(id);
 		let changed = gone.size !== (before?.size ?? 0) || [...gone].some((m) => !before?.has(m));
-		this.missing.set(id, gone);
+		if (changed) this.setMissing(id, gone);
 		// A model typed in by hand that the upstream does list is one of its own from now on, so it is flagged if it ever disappears.
 		const adopted = current.models.some((m) => !m.fromUpstream && ids.has(m.id));
 		const room = Math.max(0, MAX_MODELS - current.models.length);
@@ -682,10 +908,12 @@ export class Configuration {
 				throw conflict("provider became referenced by a settings model", { code: "provider_in_use", inUse: this.usedBy() });
 			}
 			this.db.query("DELETE FROM custom_providers WHERE id = $id").run({ id });
+			this.keys.deleteAll(id);
 		});
 		this.pruneIcons();
-		this.missing.delete(id);
+		this.setMissing(id, new Set());
 		this.checkedAt.delete(id);
+		this.publishedRefresh.delete(id);
 		this.registry.models.deleteProvider(id);
 		const builtin = builtinProvider(id); // a custom endpoint may have shadowed a built-in provider: bring it back
 		if (builtin) this.registry.models.setProvider(builtin);
@@ -693,6 +921,7 @@ export class Configuration {
 
 	async setDefaults(selection: DefaultModelSelection | null) {
 		if (selection && !this.registry.models.getModel(selection.provider, selection.model)) throw badRequest("unknown provider/model");
+		if (selection && this.registry.isModelHidden?.(selection.provider, selection.model)) throw badRequest("model is hidden from new selections");
 		if (selection && this.registry.isImageModel?.(selection.provider, selection.model)) throw badRequest("an image model cannot be the chat default; set it as the image model instead");
 		if (selection?.serviceTier) await checkServiceTier(this.registry, selection.provider, selection.model, selection.serviceTier);
 		if (selection) this.db.query("INSERT INTO settings (key, data) VALUES ('default_model', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(selection) });
@@ -756,8 +985,23 @@ export class Configuration {
 			contextWindow: m.contextWindow, maxTokens: m.maxTokens,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		}));
+		const origin = httpOriginOf(p.baseUrl);
+		const keySource = {
+			scope: p.id,
+			slots: () => this.keys.slots(p.id, origin),
+			proxyFor: (slot: Parameters<ConnectionKeys["proxyFor"]>[1]) => this.keys.proxyFor(p.id, slot),
+			cooldowns: this.keys.cooldowns,
+			// The model's own address, not this closure's: a model object (or this provider) kept from before a base URL
+			// change must never carry the connection's current keys or proxy to its old host, nor its old ones to the new.
+			allows: (m: { baseUrl: string }) => {
+				const current = httpOriginOf(this.get(p.id)?.baseUrl);
+				return !!current && current === origin && httpOriginOf(m.baseUrl) === current;
+			},
+			onCooldown: (slot: { id: string; label?: string }, kind: string, ms: number) => console.warn(`[keys] ${p.id}: key ${slot.label ?? slot.id} paused for ${Math.round(ms / 1000)}s (${kind})`),
+		};
 		return createProvider({
-			id: p.id, name: p.name, baseUrl: p.baseUrl, models, api: implementations[p.api](), images: { "openrouter-images": openrouterImagesApi(), "openai-images": openAIImages },
+			id: p.id, name: p.name, baseUrl: p.baseUrl, models, api: withKeyFailover(implementations[p.api](), keySource),
+			images: { "openrouter-images": withKeyImages(openrouterImagesApi(), keySource), "openai-images": withKeyImages(openAIImages, keySource) },
 			auth: { apiKey: {
 				name: `${p.name} API key`,
 				resolve: async ({ credential }) => {
@@ -769,7 +1013,9 @@ export class Configuration {
 							pinned = (await this.ensureCustomPin(p.id, savedOrigin)) as typeof pinned;
 						}
 					}
-					const usableKey = pinned?.key && pinned.origin && runtimeOrigin && pinned.origin === runtimeOrigin ? pinned.key : undefined;
+					// Any of the connection's keys makes it usable; which one a request runs on is picked by withKeyFailover.
+					const usableKey = (pinned?.key && pinned.origin && runtimeOrigin && pinned.origin === runtimeOrigin ? pinned.key : undefined)
+						?? (await this.keys.slots(p.id, runtimeOrigin))[0]?.key;
 					if (p.authRequired && !usableKey) return undefined;
 					// OpenAI SDK needs a nonempty apiKey even on keyless local endpoints.
 					return { auth: { apiKey: usableKey ?? "keyless-local" } };

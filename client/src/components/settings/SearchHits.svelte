@@ -43,6 +43,8 @@
 	}
 	/* whole-pixel line boxes: with the body's 1.55 each hit was 37.69px and the list drifted off the pixel grid */
 	.ht {
+		min-width: 0;
+		overflow-wrap: anywhere;
 		font-size: var(--fs-md);
 		line-height: 20px;
 	}

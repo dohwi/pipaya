@@ -10,8 +10,13 @@
 	 * `model`: the OpenRouter catalog id whose speeds are looked up. `offered`: a proxy model's own speeds (its owner listed
 	 * them), so nothing is looked up. `proxy`: the speed goes to a proxy, not OpenRouter (only the hint changes).
 	 */
-	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, label = t("응답 속도"), onchange }: {
-		api: Api; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
+	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, inline = false, label = t("응답 속도"), onchange }: {
+		/** Only needed to look speeds up in the catalog (`lookup` without `offered`). */
+		api?: Api | null; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
+		/** An agent CLI model: fast is the CLI's own fast mode, switched on the CLI (nothing goes to a proxy). */
+		cli?: boolean;
+		/** a row of the model picker's options panel: the label beside the ladder (the panel draws the box), the hint under it */
+		inline?: boolean;
 	} = $props();
 	let tiers = $state<ServiceTier[]>([]);
 	let failed = $state(false);
@@ -25,7 +30,7 @@
 	const paid = (id: ServiceTier) => id === "priority" || id === "ultrafast";
 	$effect(() => {
 		tiers = []; failed = false; loaded = false;
-		if (!lookup || offered?.length) return;
+		if (!lookup || offered?.length || !api) return;
 		const controller = new AbortController();
 		api.scoped(controller.signal).catalogTiers(model).then(result => {
 			if (!controller.signal.aborted) { tiers = result.tiers; loaded = true; }
@@ -36,13 +41,13 @@
 
 <!-- a proxy model that follows a catalog entry without speeds has nothing to choose: no row with only auto and standard -->
 {#if onchange && (lookup || proxy || value) && !(viaProxy && !own && loaded && !tiers.length && !value)}
-	<div class="tier-row" use:recentreOn={`${loaded}:${choices.join(",")}`}>
-		<div class="section-label">{label}</div>
+	<div class={inline ? "opt-row" : "tier-row"} use:recentreOn={`${loaded}:${choices.join(",")}`}>
+		<div class={inline ? "opt-label" : "section-label"}>{label}</div>
 		<div class="stack">
-		<Ladder {label} value={value ?? "auto"}
+		<Ladder {label} bare={inline} value={value ?? "auto"}
 			options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
 			onchange={id => onchange?.(id === "auto" ? null : id)} />
-		<small class="hint">{proxy ? t("자동은 속도를 보내지 않아 프록시 기본을 따르고, 표준은 가속을 끕니다.") : t("자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.")}{#if choices.some(paid)}{" "}{t("고속 등급은 추가 요금이 들 수 있습니다.")}{/if}</small>
+		<small class="hint">{cli ? t("fast는 CLI의 고속 모드를 켜고 표준은 끕니다. 자동은 CLI 설정을 그대로 둡니다.") : proxy ? t("자동은 속도를 보내지 않아 프록시 기본을 따르고, 표준은 가속을 끕니다.") : t("자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.")}{#if cli}{" "}{t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.")}{:else if choices.some(paid)}{" "}{t("고속 등급은 추가 요금이 들 수 있습니다.")}{/if}</small>
 		</div>
 	</div>
 {:else if !onchange && tiers.length}
@@ -52,6 +57,7 @@
 
 <style>
 	/* label, ladder, then its hint 4px under it: the same stack as the effort ladders on the model page */
+	/* inline: .opt-row / .opt-label are laid out by the model picker's options panel (ModelPickerModal .opts) */
 	.tier-row { display: grid; gap: 8px; }
 	.stack { display: grid; gap: 4px; }
 	/* whole-pixel line box: the body's 1.55 left the modal height fractional (547.38px) */

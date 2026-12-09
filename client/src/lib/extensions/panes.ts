@@ -1,6 +1,8 @@
 import type { app as AppStore } from "../store.svelte";
 import { measure, panesOf, resizePane, swap, type Edge, type Layout } from "../layout";
 import { isTerminalId } from "../terminal";
+import { bareModelId } from "../model-name";
+import { isAcpProvider } from "../agent-family";
 import type { ThinkingLevel } from "../types";
 import { LocalizedError, t } from "../i18n";
 
@@ -175,7 +177,16 @@ export function paneAdapter(app: typeof AppStore): PaneAdapter {
       app.zoomId = id;
     },
     models() {
-      return app.models.filter(m => m.configured && m.available !== false).map(m => ({ provider: m.provider, id: m.id, name: m.name, reasoning: m.reasoning, thinkingLevels: m.thinkingLevels ?? null, vision: m.vision, contextWindow: m.contextWindow }));
+      // an agent CLI model's name here is its account's email (the owner's own view): an extension gets the CLI's model
+      // name alone, like the server's public catalog never gives it the email (the account's own entry: its default)
+      // (before the accounts are read the server's name is "<account> · <model>" or the bare account name: cut it too)
+      const nameOf = (m: (typeof app.models)[number]) => {
+        if (!isAcpProvider(m.provider)) return m.name;
+        if (!m.id.includes("/")) return bareModelId(m.provider, m.id);
+        const cut = m.name.indexOf(" · ");
+        return m.accountName ? m.name : (cut >= 0 ? m.name.slice(cut + 3) : "") || bareModelId(m.provider, m.id);
+      };
+      return app.models.filter(m => m.configured && m.available !== false).map(m => ({ provider: m.provider, id: m.id, name: nameOf(m), reasoning: m.reasoning, thinkingLevels: m.thinkingLevels ?? null, vision: m.vision, contextWindow: m.contextWindow }));
     },
     async configure(id, settings) {
       sessionOnly(id);

@@ -1,12 +1,15 @@
 <script lang="ts">
+	import { isAcpProvider } from "../../lib/agent-family";
 	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { reflow } from "../../lib/motion";
-	import { toolLabel } from "../../lib/settings-search";
+	import { groupTools, toolLabel, toolTooltip } from "../../lib/tool-settings";
 	import { Api, errorText } from "../../lib/api";
+	import { fetchNamedModels } from "../../lib/session-launch";
+	import { modelRefHintOf, modelRefName } from "../../lib/model-name";
 	import { app } from "../../lib/store.svelte";
-	import type { DelegateMode, DelegatePolicy, DelegateRoles, ModelInfo, SubagentInfo, ToolsInfo } from "../../lib/types";
+	import type { DelegateMode, DelegatePolicy, DelegateRoles, ModelInfo, ProviderInfo, SubagentInfo, ToolsInfo } from "../../lib/types";
 	import SubagentsPanel from "../agent/SubagentsPanel.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -48,12 +51,18 @@
 	/** A load that finished for another server is not this server's. */
 	const shown = $derived(cfg && cfg.id === serverId ? cfg : null);
 
-	let models = $state<{ id: string; list: ModelInfo[] } | null>(null);
+	let models = $state<{ id: string; list: ModelInfo[]; providers: ProviderInfo[] } | null>(null);
 	$effect(() => {
 		const id = serverId;
-		apiOf(id)?.models().then((list) => (models = { id, list: list.filter((m) => !m.imageGeneration) })).catch(() => {});
+		const a = apiOf(id);
+		if (!a) return;
+		// CLI models named by their account, never the internal profile id; connections by name for the picker's groups
+		void Promise.all([fetchNamedModels(a), a.providers().catch(() => [])])
+			.then(([list, providers]) => (models = { id, providers, list: list.filter((m) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true)) }))
+			.catch(() => {});
 	});
 	const modelList = $derived(models && models.id === serverId ? models.list : []);
+	const providerList = $derived(models && models.id === serverId ? models.providers : []);
 
 	/** Compact global role summary + separate management modal (like ProviderCard -> ConnectionForm). */
 	let rolesOpen = $state(false);
@@ -149,52 +158,64 @@
 			error = errorText(e);
 		}
 	}
-	type ToolRow = { name: string; on: boolean; locked: boolean };
-	const toolRows = $derived.by((): ToolRow[] => {
-		const info = shown?.tools;
-		if (!info) return [];
-		const lockedSet = new Set(info.locked);
-		const rows: ToolRow[] = [
-			...info.toggleable.filter((name) => !lockedSet.has(name)).map((name) => ({ name, on: !info.disabled.includes(name), locked: false })),
-			...info.locked.map((name) => ({ name, on: true, locked: true })),
-		];
-		return sortActiveFirst(rows, (r) => (!r.on ? 2 : r.locked ? 1 : 0));
-	});
+	const toolList = $derived(shown?.tools ? groupTools(shown.tools) : null);
 	type AllowlistRow = { key: string; label: string; switchLabel: string; hint: string; on: boolean; missing: boolean };
 	const allowlistRows = $derived.by((): AllowlistRow[] => {
 		const d = shown?.tools?.delegate;
 		if (!d || d.policy !== "allowlist") return [];
 		const present: AllowlistRow[] = modelList.map((m) => {
 			const key = `${m.provider}/${m.id}`;
-			return { key, label: m.name.trim() || m.id, switchLabel: m.name.trim() || key, hint: key, on: d.models.includes(key), missing: false };
+			// an agent CLI model is told apart by its account ("<CLI> - me@x.com"), not by its id, which holds the internal profile id
+			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : m.name.trim() || key, hint: m.account ?? key, on: d.models.includes(key), missing: false };
 		});
 		const known = new Set(present.map((r) => r.key));
 		const missing: AllowlistRow[] = d.models
 			.filter((key) => !known.has(key))
-			.map((key) => ({ key, label: key, switchLabel: key, hint: t("연결에서 사라진 모델"), on: true, missing: true }));
+			// an agent CLI model's key holds the account's internal id: it is named by what is left of it
+			.map((key) => { const label = modelRefHintOf(key) || modelRefName([], key); return { key, label, switchLabel: label, hint: t("연결에서 사라진 모델"), on: true, missing: true }; });
 		return sortActiveFirst([...present, ...missing], (r) => (!r.on ? 2 : r.missing ? 1 : 0));
 	});
 </script>
 
-<section class="set-group">
+<section class="set-group" data-focus="tools" aria-label={t("에이전트 도구")}>
 	<div class="section-label">{t("에이전트 도구")}</div>
-	{#if shown?.tools}
-		{#each toolRows as row (row.name)}
-			<div animate:reflow>
-				<SettingRow label={toolLabel(row.name)} dim={row.locked}>
-					<Switch checked={row.on} disabled={row.locked} label={row.name} onchange={(on) => { if (!row.locked) void save(row.name, on); }} />
-				</SettingRow>
+	{#if toolList}
+		{#each toolList as group (group.id)}
+			<div class="tool-group" role="group" aria-label={t(group.label)}>
+				<div class="tool-group-title">{t(group.label)}</div>
+				{#if group.locked.length}
+					<div class="locked-tools">
+						<div class="hint locked-names">
+							{#each group.locked as name, i (name)}
+								<!-- svelte-ignore a11y_no_noninteractive_tabindex: tool search can focus this summary item, but Tab skips it -->
+								<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} title={toolTooltip(name)}>{name}</span>{i < group.locked.length - 1 ? ", " : ""}
+							{/each}
+						</div>
+						<Badge size="sm">{t("항상 켜짐")}</Badge>
+					</div>
+				{/if}
+				{#each group.rows as row (row.name)}
+					<div class="tool-row" data-tool={row.name} title={toolTooltip(row.name)}>
+						<SettingRow label={toolLabel(row.name)}>
+							<Switch checked={row.on} label={toolLabel(row.name)} onchange={(on) => void save(row.name, on)} />
+						</SettingRow>
+					</div>
+				{/each}
 			</div>
 		{/each}
+		{#if toolList.some(({ rows }) => rows.length > 0)}
+			<p class="hint tool-note">{t("CLI(ACP) 대화에서는 켜진 pipaya 도구 중 협업·자동화·이미지 생성만 쓸 수 있습니다.")}</p>
+		{/if}
+	{:else if !error}
+		<span class="hint">{shown ? t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요") : t("불러오는 중…")}</span>
 	{/if}
-	{#if error}<span class="hint danger">{error}</span>{/if}
-	<span class="hint">{t("끈 도구는 이 서버의 모든 대화에서 쓰지 않습니다")}{#if shown?.tools?.locked.length} · {t("흐린 도구는 끌 수 없습니다")}{/if}</span>
+	{#if error}<span class="hint danger" role="alert">{error}</span>{/if}
 </section>
 
 {#if shown?.tools?.delegate && shown.tools.toggleable.includes("delegate")}
 	{@const d = shown.tools.delegate}
 	<section class="set-group" data-focus="delegate">
-		<div class="section-label">{t("서브에이전트 위임 (delegate)")}</div>
+		<div class="section-label">{t("서브에이전트 위임 설정")}</div>
 		<SettingRow label={t("서브에이전트 역할")} hint={roleHint[d.roles]}>
 			<Segmented size="sm" full={false} label={t("서브에이전트 역할 선택")} value={d.roles} options={roleModes} onchange={(id) => saveDelegate({ roles: id })} />
 		</SettingRow>
@@ -262,7 +283,7 @@
 			<IconButton icon="retry" label={t("새로고침")} tip onclick={() => rolesRefresh++} />
 		{/snippet}
 		<DialogBody gap>
-			<SubagentsPanel {serverId} models={modelList} globalOnly refresh={rolesRefresh} bind:count={modalCount} bare />
+			<SubagentsPanel {serverId} models={modelList} providers={providerList} globalOnly refresh={rolesRefresh} bind:count={modalCount} bare />
 		</DialogBody>
 	</Modal>
 {/if}
@@ -272,6 +293,53 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+	}
+	.tool-group {
+		border-top: 1px solid var(--border);
+		padding-top: 8px;
+		min-width: 0;
+	}
+	.locked-tools {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 16px;
+		padding-block: 4px;
+	}
+	.locked-tools :global(.badge) {
+		flex: none;
+	}
+	.locked-names {
+		min-width: 0;
+		line-height: 16px;
+		overflow-wrap: anywhere;
+	}
+	.tool-group-title {
+		color: var(--text-dim);
+		font-size: var(--fs-sm);
+		font-weight: 600;
+		line-height: 20px;
+	}
+	.tool-row {
+		padding-block: 4px;
+		overflow-wrap: anywhere;
+	}
+	.tool-note {
+		margin: 0;
+		line-height: 16px;
+	}
+	@media (pointer: coarse) {
+		.tool-row {
+			display: grid;
+			align-items: center;
+			min-height: 44px; /* match Switch's 44px touch target without overlapping its neighbours */
+		}
+		.tool-row :global(.sw.tap::after) {
+			/* Grow to the left, not past the shared right edge. */
+			inset-inline-start: auto;
+			inset-inline-end: 0;
+			transform: translateY(-50%);
+		}
 	}
 	.roles-card {
 		display: flex;

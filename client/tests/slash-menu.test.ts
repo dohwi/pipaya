@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fileRows, folderRows, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, slashPinKey, slashRows, slashScopeOf, starredFirst } from "../src/lib/slash-menu";
+import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, slashPinKey, slashRows, slashScopeOf, starredFirst } from "../src/lib/slash-menu";
 
 describe("pinned slash entries", () => {
 	const sk = (name: string) => ({ skill: { name, description: name } });
@@ -323,4 +323,29 @@ describe("keys of an open menu", () => {
 	test("other keys are not the menu's", () => {
 		expect(at("a")).toBeNull();
 	});
+});
+
+
+test("CLI commands have their own unpinned group and defer to built-ins and aliases", () => {
+	const commands = [
+		{ name: "Model", description: "CLI model" }, { name: "reopen", description: "CLI reopen" },
+		{ name: "review_changes", description: "Review changes", hint: "[branch]" },
+		{ name: "Review_Changes", description: "Duplicate" }, { name: "help", description: "Help" },
+	];
+	const builtin = { command: { name: "model", desc: "App model" } };
+	const cli = matchCliCommands(commands, "", ["model", "reopen"]);
+	const rows = slashRows([builtin, ...cli], undefined, ["cli:review_changes"]);
+	expect(rows.slice(1)).toEqual([
+		{ id: "cli:review_changes", text: "/review_changes", args: "[branch]", desc: "Review changes", group: "CLI 명령" },
+		{ id: "cli:help", text: "/help", args: undefined, desc: "Help", group: "CLI 명령" },
+	]);
+	expect(rows[0]?.id).toBe("model");
+	expect(matchCliCommands(commands, "review_", [])).toEqual([{ cli: commands[2]! }]);
+	expect(isCliCommandMessage(commands, "/review_changes main\nwith notes")).toBe(true);
+	expect(isCliCommandMessage(commands, " /review_changes main\nwith notes")).toBe(false);
+	expect(isCliCommandMessage(commands, "/review_changes_extra")).toBe(false);
+	expect(isCliCommandMessage(commands, "run /review_changes")).toBe(false);
+	expect(preserveCliIndentation(commands, " \n/review_changes main")).toBe(true);
+	expect(preserveCliIndentation(commands, "/review_changes main")).toBe(false);
+	expect(preserveCliIndentation(commands, " /unadvertised")).toBe(false);
 });

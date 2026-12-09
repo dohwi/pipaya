@@ -11,7 +11,7 @@ import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { SessionStore } from "../store.ts";
-import { stripToolMessageImages } from "../tool-images.ts";
+import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { UnreadTracker } from "../unread.ts";
 
@@ -31,7 +31,7 @@ export interface SessionRoutesDeps {
 
 /** Workspace, session lifecycle, messaging, compaction, context, and ask_user question routes. */
 export function registerSessionRoutes(server: FastifyInstance, deps: SessionRoutesDeps): void {
-	const { sessions, store, unread, questions, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit, extensionCallerOf } = deps;
+	const { sessions, store, unread, questions, credentials, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit, extensionCallerOf } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	app.get("/workspace", {
@@ -63,7 +63,8 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions", {
 		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 502) } },
 		handler: async (req, reply) => {
-			return reply.status(201).send(await sessions.create(req.body, null, { extensionCaller: Boolean(extensionCallerOf?.has(req.raw)) }));
+			const extensionCaller = Boolean(extensionCallerOf?.has(req.raw));
+			return reply.status(201).send(await sessions.create(req.body, null, { extensionCaller, warm: !extensionCaller }));
 		},
 	});
 	app.get("/sessions", {
@@ -72,7 +73,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			const limit = req.query.limit ?? 50;
 			const list = store.list({ limit: limit + 1, before: req.query.before, beforeId: req.query.beforeId, closed: req.query.closed });
 			const cursor = list.length > limit ? list[limit - 1] : null;
-			return { sessions: list.slice(0, limit), nextBefore: cursor?.updatedAt ?? null, nextBeforeId: cursor?.id ?? null };
+			return { sessions: list.slice(0, limit).map((record) => sessions.view(record)), nextBefore: cursor?.updatedAt ?? null, nextBeforeId: cursor?.id ?? null };
 		},
 	});
 	app.post("/sessions/delete", {
@@ -116,9 +117,14 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			response: { 200: S.SessionContext, ...S.errors(401, 404) },
 		},
 		handler: async (req) => {
-			sessions.get(req.params.id);
+			// The Claude Code identity line is only added for a subscription (OAuth) sign-in, not an API key.
+			const provider = sessions.get(req.params.id).provider;
+			const credential = await credentials.read(provider).catch(() => undefined);
 			await sessions.refreshChatModels();
-			return sessions.context(req.params.id, { includeBreakdown: req.query.breakdown !== "0" });
+			return sessions.context(req.params.id, {
+				anthropicOAuth: credential?.type === "oauth",
+				includeBreakdown: req.query.breakdown !== "0",
+			});
 		},
 	});
 	app.get("/context", {
@@ -175,6 +181,22 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return reply.status(204).send();
 		},
 	});
+	app.post("/sessions/:id/acp/mode", {
+		schema: { params: S.IdParams, body: Type.Object({ modeId: Type.String({ minLength: 1 }) }), response: { 200: Type.Object({ ok: Type.Literal(true) }), ...S.errors(400, 401, 403, 404, 409) } },
+		handler: async (req) => {
+			await sessions.setAcpMode(req.params.id, req.body.modeId);
+			req.log.info({ modeId: req.body.modeId }, "ACP mode changed");
+			return { ok: true as const };
+		},
+	});
+	// the app calls this when a CLI chat is opened or typed in: its CLI starts before the prompt instead of after it
+	app.post("/sessions/:id/acp/warm", {
+		schema: { params: S.IdParams, response: { 200: Type.Object({ warm: Type.Boolean() }), ...S.errors(401, 404) } },
+		handler: async (req) => {
+			sessions.get(req.params.id);
+			return { warm: sessions.warmAcp(req.params.id) };
+		},
+	});
 	app.get("/sessions/:id/status", {
 		schema: { params: S.IdParams, response: { 200: S.SessionStatus, ...S.errors(401, 404) } },
 		handler: async (req) => sessions.status(req.params.id),
@@ -188,14 +210,14 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.post("/sessions/:id/abort", {
 		schema: { params: S.IdParams, response: { 200: Type.Object({ aborted: Type.Boolean() }), ...S.errors(401, 404) } },
-		handler: async (req) => ({ aborted: sessions.abort(req.params.id) }),
+		handler: async (req) => ({ aborted: await sessions.abortAndWait(req.params.id) }),
 	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },
 		handler: async (req) => ({ cancelled: sessions.cancelQueued(req.params.id, req.body.mode, req.body.text, req.body.deferred) }),
 	});
 	app.post("/sessions/:id/retry", {
-		schema: { params: S.IdParams, response: { 202: Type.Object({ accepted: Type.Literal("retry") }), ...S.errors(401, 404, 409) } },
+		schema: { params: S.IdParams, response: { 202: Type.Object({ accepted: Type.Literal("retry") }), ...S.errors(400, 401, 404, 409) } },
 		handler: async (req, reply) => {
 			sessions.retry(req.params.id);
 			return reply.status(202).send({ accepted: "retry" });
@@ -204,6 +226,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions/:id/fork", {
 		schema: { params: S.IdParams, body: S.ForkBody, response: { 201: S.Session, ...S.errors(400, 401, 404) } },
 		handler: async (req, reply) => reply.status(201).send(await sessions.fork(req.params.id, req.body.atSeq, req.body.title)),
+	});
+	/** Continue in another agent family: a new session seeded with a summary (a model switch across families is refused). */
+	app.post("/sessions/:id/handoff", {
+		schema: { params: S.IdParams, body: S.HandoffBody, response: { 201: S.Session, ...S.errors(400, 401, 404, 409) } },
+		handler: async (req, reply) => reply.status(201).send(await sessions.handoff(req.params.id, req.body)),
 	});
 	app.get("/sessions/:id/checkpoints", {
 		schema: { params: S.IdParams, response: { 200: S.CheckpointList, ...S.errors(401, 404) } },
@@ -317,7 +344,12 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.get(req.params.id);
 			const { after, limit, tail, before, turn, omitToolImages } = req.query;
 			const rows = store.messages(req.params.id, tail ? { after, tail, before, wholeTurn: turn === true } : { after, limit: limit ?? 1000 });
-			return { messages: omitToolImages ? rows.map((r) => ({ ...r, message: stripToolMessageImages(r.message) })) : rows };
+			return { messages: omitToolImages ? rows.map((r) => {
+				const msg = r.message;
+				// ACP can return in-memory images without a corresponding workspace file.
+				const acp = msg.role === "toolResult" && msg.details && typeof msg.details === "object" && "acp" in msg.details;
+				return { ...r, message: acp ? stripOversizedToolResultImages(msg) : stripToolMessageImages(msg) };
+			}) : rows };
 		},
 	});
 	app.get("/questions", {

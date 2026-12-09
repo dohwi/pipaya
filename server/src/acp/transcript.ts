@@ -1,0 +1,249 @@
+import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
+import type { Wire } from "./rpc.ts";
+
+const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
+const num = (value: unknown): number | undefined => typeof value === "number" && Number.isFinite(value) ? value : undefined;
+const object = (value: unknown): Wire => value && typeof value === "object" && !Array.isArray(value) ? value as Wire : {};
+
+export function contentText(value: Wire | undefined): string {
+	if (value?.type === "resource_link" && typeof value.uri === "string") return `[${str(value.name) ?? value.uri}](${value.uri})`;
+	return value?.type === "text" ? str(value.text) ?? "" : `[${str(value?.type) ?? "content"}]`;
+}
+
+function outputText(value: unknown): string {
+	if (value == null) return "";
+	if (typeof value === "string") return value;
+	if (Array.isArray(value)) return value.map(v => v?.type === "text" ? str(v.text) ?? "" : `[${str(v?.type) ?? "structured tool output"}]`).join("\n");
+	if (typeof value === "object") {
+		const raw = object(value);
+		if (typeof raw.text === "string") return raw.text;
+		if (typeof raw.message === "string") return raw.message;
+		if (typeof raw.content === "string" || Array.isArray(raw.content)) return outputText(raw.content);
+		// Never dump an opaque SDK envelope (it may contain auth metadata or base64 data).
+		return "[structured tool output]";
+	}
+	return String(value);
+}
+
+export function mapTool(id: string, u: Wire, provider = "") {
+	const kind = str(u.kind) ?? "other", title = str(u.title) ?? "";
+	const raw = object(u.rawInput);
+	const locations = Array.isArray(u.locations) ? u.locations.flatMap((l: Wire) => {
+		if (typeof l?.path !== "string") return [];
+		const line = num(l.line);
+		return [{ path: l.path as string, ...(line !== undefined ? { line } : {}) }];
+	}) : undefined;
+	const path = str(raw.file_path) ?? str(raw.path) ?? locations?.[0]?.path;
+	const blocks: Wire[] = Array.isArray(u.content) ? u.content : [];
+	const diffs = blocks.filter(b => b?.type === "diff" && typeof b.path === "string");
+	let name: string, args: ToolCall["arguments"];
+	const native = nativeTask(provider, u);
+	if (native) {
+		name = "subagent";
+		args = Object.fromEntries(Object.entries(native).filter((v): v is [string, string] => typeof v[1] === "string"));
+	} else switch (kind) {
+		case "execute": {
+			const cmd = raw.command ?? raw.cmd ?? raw.args;
+			name = "bash"; args = { command: str(cmd) ?? (Array.isArray(cmd) ? cmd.filter((x: unknown) => typeof x === "string").join(" ") : title) }; break;
+		}
+		case "read": {
+			const offset = num(raw.offset), limit = num(raw.limit);
+			name = "read"; args = { path: path ?? "", ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}) }; break;
+		}
+		case "edit": {
+			const [first, ...rest] = diffs;
+			const texts = (d: Wire) => ({ oldText: str(d.oldText) ?? "", newText: str(d.newText) ?? "" });
+			name = first ? "edit" : "write";
+			const multiFile = first && rest.some(d => d.path !== first.path);
+			args = multiFile ? { edits: diffs.map(d => ({ path: d.path, ...texts(d) })) }
+				: first ? { path: first.path, ...texts(first), ...(rest.length ? { edits: rest.map(texts) } : {}) } : { path: path ?? "" }; break;
+		}
+		case "delete": case "move": name = "edit"; args = { path: path ?? "" }; break;
+		case "search": name = "grep"; args = { pattern: str(raw.pattern) ?? str(raw.query) ?? title, ...(path !== undefined ? { path } : {}) }; break;
+		case "fetch": name = "fetch"; args = { url: str(raw.url) ?? title }; break;
+		default: name = "acp_tool"; args = { ...raw, title };
+	}
+	// Parentage is transport metadata, never inferred from a raw tool argument.
+	delete args.acpParentId;
+	const parent = parentCall(u) ?? (provider === "acp-codex" ? str(u.codexParentId) : undefined);
+	if (parent && parent !== id) args.acpParentId = parent;
+	const call: ToolCall = { type: "toolCall", id, name, arguments: args };
+	const details = { acp: { kind, title, status: str(u.status) ?? "pending", ...(locations ? { locations } : {}) } };
+	const content: (TextContent | ImageContent)[] = [];
+	let text = "", remaining = native ? Infinity : 20000;
+	const flush = () => { if (text) content.push({ type: "text", text }); text = ""; };
+	for (const b of blocks) {
+		const c = b?.content;
+		if (b?.type === "content" && c?.type === "image" && typeof c.data === "string" && typeof c.mimeType === "string") {
+			flush(); content.push({ type: "image", data: c.data, mimeType: c.mimeType }); continue;
+		}
+		const line = b?.type === "content" ? contentText(c) : b?.type === "diff" ? `diff ${str(b.path) ?? ""}\n${(str(b.newText) ?? "").slice(0, 4000)}`
+			: b?.type === "terminal" ? `[terminal ${str(b.terminalId) ?? ""}]` : "";
+		const add = (text && line ? `\n${line}` : line).slice(0, remaining);
+		remaining -= add.length; text += add;
+	}
+	flush();
+	if (!content.some(b => b.type === "text" && b.text.trim())) {
+		const raw = outputText(u.rawOutput ?? (native ? u._meta?.claudeCode?.toolResponse?.content : undefined));
+		// Images are part of the report, but cannot supply the CLI's textual explanation.
+		const fallback = raw.trim() ? (native || raw.length <= 20000 ? raw : `${raw.slice(0, 20000)}\n[…]`) : u.status === "failed" ? "interrupted" : "";
+		if (fallback) return { call, details, content: [...content.filter(b => b.type === "image"), { type: "text" as const, text: fallback }] };
+	}
+	return { call, details, content: content.length ? content : [{ type: "text" as const, text: "" }] };
+}
+
+const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+
+/** The two synthetic user messages Claude writes when an active response/tool is interrupted. */
+export const claudeInterruptMarker = (text: unknown): boolean => text === "[Request interrupted by user]" || text === "[Request interrupted by user for tool use]";
+
+/** One user prompt of a replayed conversation and the answer that followed it, as pi messages. */
+export interface ReplayedTurn { text: string; messages: (UserMessage | AssistantMessage | ToolResultMessage)[] }
+
+/**
+ * Rebuilds the conversation an agent CLI replays on `session/load` (its `session/update`s, oldest first) as pi messages,
+ * one entry per user prompt. Tool calls become `toolCall` blocks with their results after the message that made them,
+ * as a live turn records them. Updates before the first prompt (and plan, mode or usage updates) are left out.
+ */
+export function replayTurns(updates: Wire[], meta: { provider: string; model: string }, now = Date.now()): ReplayedTurn[] {
+	const turns: ReplayedTurn[] = [];
+	let turn: ReplayedTurn | undefined;
+	let user: UserMessage | undefined;
+	let reply: AssistantMessage | undefined;
+	let userMessageId: string | undefined;
+	const calls = new Map<string, { wire: Wire; call: ToolCall; result?: ToolResultMessage }>();
+	const codex = new CodexOutcomes();
+	const revise = (id: string, patch: Wire) => {
+		const entry = calls.get(id);
+		if (!entry) return;
+		entry.wire = mergeTool(meta.provider, entry.wire, patch);
+		if (meta.provider === "acp-codex") entry.wire = codex.withParent(entry.wire);
+		const { call, details, content } = mapTool(id, entry.wire, meta.provider);
+		Object.assign(entry.call, call);
+		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" });
+	};
+	let pending: string[] = [];
+	let at = now - updates.length;
+	const closeReply = (stop: "stop" | "toolUse" | "aborted") => {
+		if (!reply || !turn) return;
+		reply.stopReason = stop === "aborted" ? stop : pending.length ? "toolUse" : stop;
+		turn.messages.push(reply);
+		for (const id of pending) {
+			const entry = calls.get(id)!;
+			const status = str(entry.wire.status);
+			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
+			if (interrupted) entry.wire = { ...entry.wire, status: "failed" };
+			const { content, details } = mapTool(id, entry.wire, meta.provider);
+			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
+		}
+		reply = undefined; pending = [];
+	};
+	const answer = (): AssistantMessage | undefined => {
+		if (!turn) return undefined;
+		if (user) { turn.messages.push(user); user = undefined; }
+		return reply ??= { role: "assistant" as const, api: "acp", provider: meta.provider, model: meta.model, content: [], timestamp: at++, usage: emptyUsage(), stopReason: "stop" };
+	};
+	const abortTurn = () => {
+		const m = answer();
+		if (!m) return;
+		m.errorMessage = "aborted";
+		closeReply("aborted");
+		turn = undefined;
+	};
+	for (const u of updates) {
+		// Child text/inner prompts are not words said by the parent or by the person.
+		if (u && parentCall(u) && ["agent_thought_chunk", "agent_message_chunk", "user_message_chunk"].includes(u.sessionUpdate)) continue;
+		switch (u?.sessionUpdate) {
+			case "user_message_chunk": {
+				const c = object(u.content);
+				if (c.type === "text" && claudeInterruptMarker(c.text)) { abortTurn(); break; }
+				const messageId = str(u.messageId);
+				if (!user || (messageId !== undefined && userMessageId !== undefined && messageId !== userMessageId)) {
+					if (user && turn) turn.messages.push(user);
+					closeReply("stop");
+					user = { role: "user", content: [], timestamp: at++ };
+					turn = { text: "", messages: [] };
+					turns.push(turn);
+				}
+				userMessageId = messageId;
+				const parts = user.content as (TextContent | ImageContent)[];
+				if (c.type === "image" && typeof c.data === "string" && c.data && typeof c.mimeType === "string") parts.push({ type: "image", data: c.data, mimeType: c.mimeType });
+				else {
+					const text = contentText(c);
+					if (!text) break;
+					const last = parts.at(-1);
+					if (last?.type === "text") last.text += text; else parts.push({ type: "text", text });
+					if (!turn!.text) turn!.text = text;
+				}
+				break;
+			}
+			case "agent_message_chunk": case "agent_thought_chunk": {
+				if (!turn) break;
+				// words after tool calls start the next message, after the calls' results
+				if (pending.length) closeReply("toolUse");
+				const m = answer()!;
+				const text = contentText(object(u.content));
+				if (!text) break;
+				const last = m.content.at(-1);
+				if (u.sessionUpdate === "agent_message_chunk") {
+					if (last?.type === "text") last.text += text; else m.content.push({ type: "text", text });
+				} else if (last?.type === "thinking") last.thinking += text; else m.content.push({ type: "thinking", thinking: text });
+				break;
+			}
+			case "tool_call": case "tool_call_update": {
+				const id = u.toolCallId;
+				if (typeof id !== "string") break;
+				if (calls.has(id)) revise(id, u);
+				else {
+					if (!turn) break;
+					const m = answer()!;
+					const patch = meta.provider === "acp-codex" ? codex.withParent(u) : u;
+					const wire = mergeTool(meta.provider, {}, patch);
+					const { call } = mapTool(id, wire, meta.provider);
+					calls.set(id, { wire, call });
+					m.content.push(call); pending.push(id);
+				}
+				if (meta.provider === "acp-codex") codex.observe(calls.get(id)!.wire, revise);
+				break;
+			}
+		}
+	}
+	if (user && turn) turn.messages.push(user);
+	closeReply("stop");
+	// a prompt the CLI shows nothing for (an empty or local command) is not a turn of the conversation
+	return turns.filter((t) => t.text.trim() || t.messages.some((m) => m.role !== "user"));
+}
+
+/** The text a person typed for a stored user message: its first text part. */
+export function promptText(message: { role: string; content?: unknown }): string {
+	if (message.role !== "user") return "";
+	if (typeof message.content === "string") return message.content;
+	const first = Array.isArray(message.content) ? message.content.find((b: Wire) => b?.type === "text") : undefined;
+	return typeof first?.text === "string" ? first.text : "";
+}
+
+const samePrompt = (replayed: string, stored: string) => {
+	const a = replayed.trim(), b = stored.trim();
+	return !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a));
+};
+
+/**
+ * The replayed turns the transcript does not hold yet: those after the replayed copy of a stored prompt. The newest
+ * stored prompt is looked for first, then older ones (the newest never reached the CLI, its send failed); each matches
+ * only where the prompt before it lines up too, so a repeated "continue" cannot match the wrong turn. When none matches, the turns
+ * after the first `unmatched` are new: 0 for a conversation the transcript never held (started in the terminal), the
+ * number of stored prompts for one the chat began (the CLI wrote its prompts differently), so the chat's own turns are
+ * never added a second time.
+ */
+export function newTurns(turns: ReplayedTurn[], storedPrompts: string[], unmatched = 0): ReplayedTurn[] {
+	const prompts = storedPrompts.filter((p) => p.trim());
+	// the oldest stored prompt has nothing before it to compare (a compaction may have dropped what was)
+	const prevAgrees = (i: number, s: number) => s === 0 || (i > 0 && samePrompt(turns[i - 1]!.text, prompts[s - 1]!));
+	for (let s = prompts.length - 1; s >= 0; s--) {
+		for (let i = turns.length - 1; i >= 0; i--) {
+			if (samePrompt(turns[i]!.text, prompts[s]!) && prevAgrees(i, s)) return turns.slice(i + 1);
+		}
+	}
+	return turns.slice(Math.min(unmatched, turns.length));
+}

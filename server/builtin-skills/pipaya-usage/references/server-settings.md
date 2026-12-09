@@ -15,7 +15,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${PIPAYA_PORT:-8787
 
 For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always read the current value with `GET` first so you preserve existing fields when a `PUT` replaces an object.
 
-- **Auth scope**: most settings routes accept any valid Bearer token (admin or paired device). **Admin-only** routes (`403` for paired devices) are `/pairing`, `/devices/tokens*`, `POST /server-extensions/install`, `POST /server-extensions/reload`, `DELETE /server-extensions/:extension`, mutating `/mcp*`, and `/server/update`.
+- **Auth scope**: most settings routes accept any valid Bearer token (admin or paired device). **Admin-only** routes (`403` for paired devices) are `/pairing`, `/devices/tokens*`, `POST /server-extensions/install`, `POST /server-extensions/reload`, `DELETE /server-extensions/:extension`, mutating `/mcp*`, mutating agent CLI routes (`/acp/*`, see `agent-cli.md`), and `/server/update`.
 - **Secrets hygiene**: never put real API keys or tokens in tool call arguments or chat messages (they are recorded in the transcript). When adding a provider or voice key, configure non-secret fields or guide the user to enter the key in Settings.
 
 ## Core configuration and models
@@ -41,10 +41,10 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 |---|---|---|
 | `GET` | `/providers` | Built-in and custom providers with auth status and login methods |
 | `POST` | `/configuration/discover` | `{ baseUrl, api, providerId?, apiKey? }` — query upstream `/models` (omit `apiKey` if stored on `providerId`) |
-| `PUT` | `/configuration/providers/:id` | `{ name, baseUrl, api, authRequired, maxConcurrent?, models: [{ id, name?, contextWindow, maxTokens, reasoning, vision, imageGeneration?, imageApi?, icon?, disabled?, fromUpstream?, thinkingLevels?, catalogId?, defaultThinkingLevel?, defaultServiceTier?, serviceTiers?, maxConcurrent? }] }`. `maxConcurrent` (1–64, optional): most requests at once for the connection / one model, server-wide; extra ones wait in line |
+| `PUT` | `/configuration/providers/:id` | `{ name, baseUrl, api, authRequired, maxConcurrent?, models: [{ id, name?, contextWindow, maxTokens, reasoning, vision, imageGeneration?, imageApi?, icon?, disabled?, fromUpstream?, thinkingLevels?, catalogId?, defaultThinkingLevel?, defaultServiceTier?, serviceTiers?, maxConcurrent? }] }`. `maxConcurrent` (1–64, optional; unset = no limit): most requests at once, counted server-wide across every chat, subagent, `/btw`, helper call and image generation. On the connection it is shared by all its models; on a model it is a tighter limit inside that. Extra requests wait in line (the chat shows that it is waiting) instead of being sent and hitting `429` |
 | `POST` | `/configuration/providers/:id/refresh` | Refresh upstream model list for a custom provider |
 | `DELETE` | `/configuration/providers/:id` | Delete an unreferenced custom provider |
-| `DELETE` | `/providers/:id/credential` | Remove a stored provider credential (for adding API keys, direct the user to **Settings → Providers**; subscription/OAuth logins are not supported) |
+| `DELETE` | `/providers/:id/credential` | Remove a stored provider credential (for adding keys or OAuth logins, direct the user to **Settings → Models** (PI SDK for subscription sign-ins, API for keys)) |
 
 ## Compaction, execution guard, and retention
 
@@ -72,7 +72,7 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 
 These are read once when the server process starts (changing them requires restarting the server):
 
-`PIPAYA_HOST` (default `127.0.0.1`), `PIPAYA_PORT` (`8787`), `PIPAYA_DATA_DIR` (`~/.pipaya`), `PIPAYA_DB`, `PIPAYA_TOKEN`, `PIPAYA_WORKSPACE`, `PIPAYA_RESTRICT_WORKSPACE` (`1`), `PIPAYA_PROVIDER`, `PIPAYA_MODEL`, `PIPAYA_LOG_LEVEL`, `PIPAYA_CORS_ORIGINS`, `PIPAYA_PUSH_FCM` (`0` disables), `PIPAYA_TERMINAL` (`0` disables), `PIPAYA_MAX_SESSIONS`, `PIPAYA_DEVICE_TOKEN_IDLE_DAYS`.
+`PIPAYA_HOST` (default `127.0.0.1`), `PIPAYA_PORT` (`8787`), `PIPAYA_DATA_DIR` (`~/.pipaya`), `PIPAYA_DB`, `PIPAYA_TOKEN`, `PIPAYA_WORKSPACE`, `PIPAYA_RESTRICT_WORKSPACE` (`1`), `PIPAYA_PROVIDER`, `PIPAYA_MODEL`, `PIPAYA_LOG_LEVEL`, `PIPAYA_CORS_ORIGINS`, `PIPAYA_PUSH_FCM` (`0` disables), `PIPAYA_TERMINAL` (`0` disables), `PIPAYA_MAX_SESSIONS`, `PIPAYA_DEVICE_TOKEN_IDLE_DAYS`, `PIPAYA_CLI_DELEGATE` (`unmanaged-claude` lets subagents run on a Claude Code CLI account; see `agent-cli.md`).
 
 ## Source map
 

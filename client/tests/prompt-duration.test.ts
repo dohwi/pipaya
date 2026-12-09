@@ -53,6 +53,18 @@ describe("promptDurations", () => {
 		expect(out[5]).toEqual({ elapsedMs: 3_000, endedAt: 53_000 });
 	});
 
+	test("a prompt asked again on another account belongs to the prompt it repeats", () => {
+		const units: TranscriptUnit[] = [
+			user(1_000),
+			turn({ ts: 1_500, durationMs: 500 }),
+			{ kind: "user", item: { ts: 3_000, switched: { from: "A", to: "B", reason: "limit" } } },
+			turn({ ts: 3_500, durationMs: 4_000 }),
+		];
+		const out = promptDurations(units, {}, false);
+		expect(out[0]).toEqual({ elapsedMs: 6_500, endedAt: 7_500 });
+		expect(out[2]).toBeUndefined();
+	});
+
 	test("hides duration for the active trailing prompt while running, keeping earlier completed prompts", () => {
 		const units: TranscriptUnit[] = [
 			user(1_000),

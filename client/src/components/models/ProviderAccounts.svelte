@@ -1,13 +1,15 @@
 <script lang="ts">
+	import EndpointDefaultField from "./EndpointDefaultField.svelte";
 	import Button from "../ui/Button.svelte";
 	import { localeTag, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { Api, errorText } from "../../lib/api";
+	import { keyAccounts } from "../../lib/pi-sdk";
 	import type { ProviderInfo } from "../../lib/types";
 
-	/** Built-in providers that have a stored API key. Adding one happens in ConnectModal. */
+	/** Built-in providers with a stored API key (subscription sign-ins are listed on the PI SDK tab). Adding one happens in ConnectModal. */
 	let { serverId, refresh = 0, onchange }: { serverId: string; refresh?: number; onchange?: () => void } = $props();
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const api = () => (server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
@@ -17,7 +19,7 @@
 	let busy = $state(false);
 	let seq = 0;
 
-	const connected = $derived(providers.filter((p) => p.builtin && p.storedCredential).sort((a, b) => a.name.localeCompare(b.name, localeTag())));
+	const connected = $derived(keyAccounts(providers).sort((a, b) => a.name.localeCompare(b.name, localeTag())));
 
 	async function load() {
 		const a = api();
@@ -67,11 +69,14 @@
 		{#each connected as p (p.id)}
 			<li data-provider={p.id}>
 				<div class="meta">
-					<span class="pname">{p.name}</span>
-					<div class="tags">
-						<Badge variant="outline" size="sm" mono>API KEY</Badge>
-						{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
+					<div class="head">
+						<span class="pname">{p.name}</span>
+						<div class="tags">
+							<Badge variant="outline" size="sm" mono>API KEY</Badge>
+							{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
+						</div>
 					</div>
+					<EndpointDefaultField {serverId} endpoint={{provider:p.id}} />
 				</div>
 				<Button size="sm" class="act" disabled={busy} onclick={() => logout(p)}>{t("연결 해제")}</Button>
 			</li>
@@ -83,8 +88,9 @@
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
 	li { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 12px; border-radius: var(--radius-sm); background: var(--item-bg, var(--bg)); }
+	.meta { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 	/* name and tags share one line; they wrap only when the row is too narrow */
-	.meta { flex: 1 1 160px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+	.head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 	.pname { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; }
 	.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 	li :global(.act) { flex: none; margin-left: auto; white-space: nowrap; }

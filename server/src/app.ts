@@ -22,7 +22,22 @@ import { autoNameGroup, groupInfo, parseThinkingLevel, sessionInfo, TeardownStac
 import { registerSystemModelRoutes } from "./routes/system-model-routes.ts";
 import { FallbackModelSettings } from "./fallback-model.ts";
 import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
+import { registerAcpRoutes } from "./routes/acp-routes.ts";
+import { AcpQuotas } from "./acp/quota.ts";
+import { AcpFailover } from "./acp/failover.ts";
+import { AcpRefresher } from "./acp/refresh.ts";
+import { acpProfileOf } from "./agent-family.ts";
+import { AcpLogins } from "./acp/login.ts";
+import { AcpProfiles, isAcpProvider } from "./acp/profiles.ts";
+import { AcpTools } from "./acp/tools.ts";
+import { AcpBridge, acpBridgeBaseUrl } from "./acp/bridge.ts";
+import { registerAcpBridgeRoutes } from "./routes/acp-bridge-routes.ts";
+import { registerAcpLegacyTtyRoutes } from "./routes/acp-legacy-routes.ts";
+import { AcpLegacyTty } from "./acp/legacy-tty.ts";
+import { AcpSessionIds } from "./acp/session-ids.ts";
+import { assertProfileAgentsKept } from "./agent-family.ts";
 import { TOGGLEABLE_TOOLS } from "./tools.ts";
+import { MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { IMAGE_TOOL, ImageModelSettings } from "./image-generation.ts";
 import { registerImageModelRoutes } from "./routes/image-model-routes.ts";
 import { VoiceSettings, realtimeSocketOf, VOICE_REALTIME_CREDENTIAL_ID, voiceOriginOf, type RealtimeSettingsValue } from "./voice-input.ts";
@@ -31,6 +46,7 @@ import { probeRealtime, registerRealtimeVoice, type RealtimeTarget } from "./voi
 import { ExtensionSettings } from "./extension-settings.ts";
 import { registerExtensionSettingsRoutes } from "./routes/extension-settings-routes.ts";
 import { ClientSettings } from "./client-settings.ts";
+import type { SidebarValue } from "./sidebar-tool.ts";
 import { registerClientSettingsRoutes } from "./routes/client-settings-routes.ts";
 import { DeviceTokens } from "./device-tokens.ts";
 import { Pairing } from "./pairing.ts";
@@ -123,6 +139,14 @@ export interface BuildOptions {
 	shutdownStopMs?: number;
 	/** Self-update wiring (tests replace git, the installer and the restart); defaults to this checkout and a SIGTERM restart. */
 	selfUpdate?: Partial<SelfUpdateOptions>;
+	/** Where agent CLIs (claude-agent-acp, codex-acp, agy) are looked up first (tests put a fake agent here); PATH and node_modules/.bin follow. */
+	acpBinDirs?: string[];
+	/** Override the local ACP MCP endpoint origin (e.g. HTTP test harnesses). */
+	acpBridgeBaseUrl?: string;
+	/** Downloads of the Antigravity CLI (tests stub the release server). */
+	acpFetch?: typeof fetch;
+	/** How often accounts added in the apps and never signed in are looked at for removal (tests shorten it). */
+	acpPendingSweepMs?: number;
 }
 
 /** The closing text of the latest assistant message: what a person wants to see in a notification. */
@@ -220,9 +244,110 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const guard = new GuardSettings(db, join(cfg.dataDir, "extensions", "guard", "settings.json"));
 	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
+	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
+	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
+	const acpQuotas = new AcpQuotas({ command: (id) => acpProfiles.quotaCommand(id) });
+	// Automatic account switching per CLI (acp/failover.ts): which accounts spent their limit, shown in the settings.
+	const acpFailover = new AcpFailover(db);
+	acpProfiles.spentOf = (id) => {
+		const s = acpFailover.spentUntil(id);
+		return s ? { until: s.until, reason: s.why } : undefined;
+	};
+	const acpLogins = new AcpLogins((id, status) => {
+		acpProfiles.forgetStatus(id);
+		acpQuotas.forget(id);
+		if (status === "done") {
+			acpProfiles.clearFault(id);
+			acpProfiles.settle(id);
+			acpFailover.clear(id); // signed in anew: maybe another account, with its own limit
+		}
+		bus.publish(null, "configuration_updated", { scope: "acp" });
+		// a new login can see other models (another plan): read what the account offers now
+		if (status === "done") acpProfiles.refreshModels(id, () => bus.publish(null, "configuration_updated", { scope: "acp" }));
+	});
+	teardown.onClose(() => acpLogins.close());
+	teardown.onClose(() => acpProfiles.close());
+	// "계정 추가" left unsigned for five minutes goes away again (acp/profiles.ts addPending), also after a restart.
+	let sweeping = false;
+	const expirePending = async () => {
+		if (sweeping) return;
+		sweeping = true;
+		try {
+			// not while it signs in, nor while the server is still installing its CLI (the sign-in starts after that)
+			const gone = await acpProfiles.expirePending((p) => acpLogins.active(p.id) !== undefined || acpProfiles.tools.installing(p.agent));
+			if (!gone.length) return;
+			for (const id of gone) {
+				acpLogins.invalidate(id);
+				acpQuotas.forget(id);
+			}
+			bus.publish(null, "configuration_updated", { scope: "acp" });
+		} catch (e) {
+			server.log.warn(`could not remove accounts left unsigned: ${e instanceof Error ? e.message : String(e)}`);
+		} finally {
+			sweeping = false;
+		}
+	};
+	const pendingSweep = setInterval(() => void expirePending(), opts.acpPendingSweepMs ?? 20_000);
+	pendingSweep.unref?.();
+	teardown.onClose(() => clearInterval(pendingSweep));
+	const registerAcp = () => {
+		const hidden = acpProfiles.hiddenModelKeys();
+		registry.isModelHidden = (provider, model) => hidden.has(`${provider}/${model}`);
+		// a CLI with no account switched on is not a provider at all (nothing to list, nothing to name in the picker)
+		for (const p of acpProfiles.providers()) {
+			if (p.getModels().length) registry.models.setProvider(p);
+			else if (registry.models.getProvider(p.id)) registry.models.deleteProvider(p.id);
+		}
+		bus.publish(null, "configuration_updated", { scope: "acp" });
+	};
+	registerAcp();
+	configuration.extraIcons = () => acpProfiles.icons();
+	configuration.canLaunchProfile = (provider, profile) => acpProfiles.canLaunch(provider, profile);
+	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
+	// agent CLI sessions once shown in the retired terminal mode go on as chats, in the CLI's same conversation
+	const acpLegacy = new AcpLegacyTty(db);
+	acpLegacy.migrate({
+		agentOf: (pid) => acpProfiles.get(pid)?.agent,
+		configDir: (pid) => { const p = acpProfiles.get(pid); return p ? acpProfiles.configDir(p) : undefined; },
+		cwdsOf: (sid) => { const r = store.get(sid); return r ? [...new Set([workDirOf(r), r.cwd])] : []; },
+		log: (m) => server.log.info(m),
+	});
+	sessions.attachAcp({
+		bridge: acpBridge,
+		profiles: acpProfiles,
+		ids: new AcpSessionIds(db),
+		questions,
+		skills: (cwd, id) => skills.active(cwd, id),
+		home: opts.home,
+		mcpServers: () => mcp.acpServers(),
+		onCatalogChange: registerAcp,
+		legacy: acpLegacy,
+		failover: acpFailover,
+		quotaReading: (id) => acpQuotas.cached(id),
+		log: (m) => server.log.warn(m),
+	});
+	// A conversation is bound to its profile's CLI and folder: changing either under one is refused (agent-family.ts).
+	acpProfiles.guardChanges((before, after) =>
+		assertProfileAgentsKept(
+			before,
+			after,
+			(pid) => (db.query("SELECT COUNT(*) AS n FROM acp_sessions WHERE profile_id = $pid").get({ pid }) as { n: number }).n + acpLegacy.count(pid),
+			(pid) => {
+				const n = db.query("DELETE FROM acp_sessions WHERE profile_id = $pid").run({ pid }).changes + acpLegacy.forgetProfile(pid);
+				server.log.warn(`agent profile ${pid} was added again: ${n} conversation(s) under it start a fresh CLI session`);
+			},
+		),
+	);
+	// a CLI breaking or mending is news for the settings only (the model list does not change)
+	acpProfiles.listenHealth(() => bus.publish(null, "configuration_updated", { scope: "acp" }));
+	acpProfiles.listen(() => registerAcp());
+	bus.subscribe((e) => {
+		if (e.type === "session_deleted") acpLegacy.done((e.data as { id: string }).id);
+	});
 	teardown.onClose(async () => {
 		sessions.shutdown();
-		await sessions.idle();
+		try { await sessions.idle(); }
+		finally { acpBridge.close(); }
 	});
 	const busy = (id: string) => sessions.isRunning(id) || questions.list(id).length > 0;
 	const info = (r: NonNullable<ReturnType<typeof store.get>>) => sessionInfo(r, { running: sessions.isRunning(r.id), busy: busy(r.id) });
@@ -313,7 +438,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => configuration.close());
 	// A group pane shows a session or a terminal; terminal ids carry their own prefix so the two never clash.
 	// generate_image can be switched off like an extension tool, while an image model makes it exist at all.
-	configuration.setSwitchableSource(() => [...TOGGLEABLE_TOOLS, ...extensions.switchableTools(), ...(imageModel.resolve() ? [IMAGE_TOOL] : [])]);
+	configuration.setSwitchableSource(() => [...TOGGLEABLE_TOOLS, MCP_SKILL_TOOL, ...extensions.switchableTools(), ...(imageModel.resolve() ? [IMAGE_TOOL] : [])]);
 	const groups = new GroupManager(
 		db,
 		bus,
@@ -442,8 +567,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		configuration,
 		registry,
 		corsPolicy,
+		acpOwnerNames: () => acpProfiles.ownerModelNames(),
 	});
-	registerProviderRoutes(server, { db, registry, credentials, configuration, bus });
+	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf });
+	teardown.onClose(() => providerLogins.close());
 	registerSessionRoutes(server, {
 		sessions,
 		store,
@@ -471,7 +598,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		},
 	);
 	registerNotificationRoutes(server, notifications, id => store.get(id) !== undefined, (raw) => deviceOf.get(raw) ?? null);
-	registerConfigurationRoutes(server, configuration, bus, opts.home);
+	registerConfigurationRoutes(server, configuration, bus, opts.home, providerLogins);
 	registerLlmRoutes(server, modelRoles, llm, bus);
 	registerCompactionRoutes(server, compactionSettings, bus);
 	const retention = new Retention(
@@ -521,6 +648,16 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	bus.subscribe((e) => { if (e.type === "session_deleted") goals.onSessionDeleted((e.data as { id: string }).id); });
 	registerGoalRoutes(server, goals);
 	sessions.setGoals(goals);
+	sessions.setSidebar({
+		read: () => {
+			const v = clientSettings.get("sidebar")?.value;
+			return v && typeof v === "object" && !Array.isArray(v) ? (v as SidebarValue) : {};
+		},
+		write: (value) => {
+			const res = clientSettings.put("sidebar", value, undefined);
+			if (res.applied) bus.publish(null, "client_settings_updated", { key: "sidebar", updatedAt: res.updatedAt, origin: "agent" });
+		},
+	});
 	registerSystemModelRoutes(
 		server,
 		systemModel,
@@ -529,6 +666,41 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
+	// Agent-CLI limits and model lists kept fresh in the background (acp/refresh.ts); apps hear of a changed limit live.
+	const acpRefresher = new AcpRefresher({
+		profiles: async () => {
+			await Promise.race([acpProfiles.refreshStatus(), Bun.sleep(5_000)]);
+			return acpProfiles.list().map((p) => {
+				const v = acpProfiles.view(p, undefined, false);
+				return { id: p.id, enabled: p.enabled, loggedIn: v.setup.loggedIn, fault: !!v.setup.fault, modelsFetchedAt: v.models.fetchedAt, modelsLoading: v.models.loading };
+			});
+		},
+		refreshModels: (id) => { acpProfiles.refreshModels(id); },
+		quotas: acpQuotas,
+		refreshConnections: () => { void configuration.refreshStale(); },
+		updateTools: () => { void acpProfiles.tools.updateAgy(); },
+	});
+	acpQuotas.listen((profileId) => {
+		// a reading with room again on every window brings a spent account back into automatic switching
+		acpFailover.noteReading(profileId, acpQuotas.cached(profileId));
+		bus.publish(null, "acp_usage_updated", { profileId }, { ephemeral: true });
+	});
+	acpFailover.listen(() => bus.publish(null, "configuration_updated", { scope: "acp" }));
+	const runningAccounts = new Map<string, string>();
+	bus.subscribe((e) => {
+		if (!e.sessionId || (e.type !== "run_started" && e.type !== "run_finished" && e.type !== "session_updated")) return;
+		const prev = runningAccounts.get(e.sessionId);
+		if (!prev && e.type !== "run_started") return;
+		const r = e.type === "run_finished" ? undefined : store.get(e.sessionId);
+		const next = r && isAcpProvider(r.provider) ? acpProfileOf(r.model) : undefined;
+		if (next === prev) return;
+		if (next) runningAccounts.set(e.sessionId, next); else runningAccounts.delete(e.sessionId);
+		if (prev && ![...runningAccounts.values()].includes(prev)) acpRefresher.noteRun(prev, true);
+		if (next) acpRefresher.noteRun(next, false);
+	});
+	acpRefresher.start();
+	teardown.onClose(() => acpRefresher.stop());
+	registerAcpRoutes(server, acpProfiles, acpLogins, bus, { extensionCallerOf, deviceOf }, acpQuotas, acpRefresher, acpFailover, (id) => sessions.restartAcpProfile(id));
 	registerImageModelRoutes(server, imageModel, bus);
 	// Realtime voice input: its own address and key (Settings > Voice), so any OpenAI-compatible Realtime server works.
 	const realtimeTarget = async (rt: RealtimeSettingsValue): Promise<RealtimeTarget | { error: string }> => {
@@ -601,6 +773,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);
+	registerAcpBridgeRoutes(server, acpBridge, sessions);
 	registerExtensionSettingsRoutes(
 		server,
 		extensionSettings,
@@ -614,6 +787,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
 	await registerWebSocket(server, { bus, sessions, questions }, opts.websocket);
 	registerTerminalRoutes(server, terminals);
+	registerAcpLegacyTtyRoutes(server, sessions);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).
 	registerRealtimeVoice(server, voice, realtimeTarget, opts.realtimeConnect);
 

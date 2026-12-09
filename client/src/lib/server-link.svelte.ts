@@ -4,13 +4,14 @@ import type { RepoInfo } from "./projects";
 import { workDir } from "./nav";
 import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
-import { settingsProblems, type SettingsProblem } from "./settings-problems";
+import { cliFaults, settingsProblems, type CliFault, type SettingsProblem } from "./settings-problems";
 import { emptyLinkData, type LinkData } from "./server-link-model";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
+import { accountNamedModels, launchChoices, launchProfileOf, type LaunchProfile } from "./session-launch";
 import type { TerminalInfo, TerminalSupport } from "./terminal";
 import type {
-	CompactionSettings, CustomProvider, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
+	CompactionSettings, CustomProvider, EndpointDefault, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
 } from "./types";
 
 export type NetState = "idle" | "connecting" | "online" | "offline" | "unauthorized" | "incompatible";
@@ -107,16 +108,59 @@ export class ServerLink {
 	 * project. Asked for folders not seen yet; empty on a server from before projects (every folder then stands alone).
 	 */
 	repos = $state<Record<string, RepoInfo | null>>({});
-	models = $state<ModelInfo[]>([]);
+	private launchProfiles = $state<LaunchProfile[]>([]);
+	/** The catalog as the server sent it. */
+	private rawModels = $state<ModelInfo[]>([]);
+	/** The catalog with each agent CLI account named after its account ("<CLI> - me@x.com"), never its internal id. */
+	get models(): ModelInfo[] { return this.namedModels; }
+	set models(models: ModelInfo[]) { this.rawModels = models; }
+	private namedModels = $derived(accountNamedModels(this.rawModels, this.launchProfiles));
 	/** Models indexed by `provider\0id` so badges and the graph view do not scan the catalog per session. */
 	modelByKey: Map<string, ModelInfo> = $derived(new Map(this.models.map((m) => [`${m.provider}\u0000${m.id}`, m] as const)));
 	providers = $state<ProviderInfo[]>([]);
+	private launchProfilesRequest: Promise<void> | undefined;
+	launchChoices = $derived(launchChoices(this.models, this.providers, this.launchProfiles));
+	/** Each agent CLI's display name by its model-list provider (`acp-<agent>`), as the server names it. */
+	agentNames: Map<string, string> = $derived(new Map(this.launchProfiles.map((p) => [p.provider, p.agentName] as const)));
+
+	/** Only keep the display name, id and launch status; never cache other account or login metadata here. */
+	refreshLaunchProfiles(replace = false): Promise<void> {
+		if (this.launchProfilesRequest && !replace) return this.launchProfilesRequest;
+		if (!this.rawModels.some((m) => m.api === "acp") && !replace) return Promise.resolve();
+		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
+			if (this.launchProfilesRequest !== req || this.stopped) return;
+			this.launchProfiles = profiles.map(launchProfileOf);
+		}).catch(() => {
+			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];
+		}).finally(() => {
+			if (this.launchProfilesRequest === req) this.launchProfilesRequest = undefined;
+		});
+		return this.launchProfilesRequest = req;
+	}
+
+	/** Switched-on agent CLI accounts whose CLI failed to start or died when last used (the settings flag them). */
+	cliFaults: CliFault[] = $derived(cliFaults(this.launchProfiles));
+
+	get loadingLaunchProfiles(): boolean { return !!this.launchProfilesRequest; }
+
+	/** Follow refreshes superseded by ACP changes, without letting an event storm block launching indefinitely. */
+	async waitForLaunchProfiles(): Promise<void> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 6_000); });
+		try {
+			while (this.launchProfilesRequest && !this.stopped) {
+				if (!(await Promise.race([this.launchProfilesRequest.then(() => true), deadline]))) break;
+			}
+		} finally { clearTimeout(timer); }
+	}
+
 	/** Providers indexed by id for O(1) name and endpoint lookups. */
 	providerById: Map<string, ProviderInfo> = $derived(new Map(this.providers.map((p) => [p.id, p] as const)));
 	tools = $state<ToolInfo[]>([]);
 	workspace = $state<WorkspaceInfo | null>(null);
 	workdirInfo = $state<WorkdirInfo | null>(null);
 	toolsInfo = $state<ToolsInfo | null>(null);
+	endpointDefaults = $state<EndpointDefault[] | undefined>(undefined);
 	serverDefault = $state<DefaultModelSelection | null>(null);
 	/** The connections the owner added (address, API format, key), from `/configuration`; empty on a server without it. */
 	customProviders = $state<CustomProvider[]>([]);
@@ -648,6 +692,7 @@ export class ServerLink {
 			this.providers = providers;
 			this.tools = tools.tools;
 			this.serverDefault = config?.effectiveDefaults ?? null;
+			this.endpointDefaults = config?.endpointDefaults;
 			this.customProviders = config?.providers ?? [];
 			this.workdirInfo = config?.workdir ?? null;
 			this.toolsInfo = config?.tools ?? null;
@@ -730,6 +775,7 @@ export class ServerLink {
 			this.providers = providers;
 			this.models = models;
 			this.serverDefault = config?.effectiveDefaults ?? null;
+			this.endpointDefaults = config?.endpointDefaults;
 			if (config) this.customProviders = config.providers;
 			if (config?.workdir) this.workdirInfo = config.workdir;
 			if (config?.tools) this.toolsInfo = config.tools;

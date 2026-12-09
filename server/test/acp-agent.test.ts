@@ -1,0 +1,338 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentEvent } from "@earendil-works/pi-agent-core";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { AcpAgent, type AcpAgentOptions } from "../src/acp/agent.ts";
+
+const launch = { command: process.execPath, args: [import.meta.dir + "/fixtures/fake-acp-agent.ts"], env: {} };
+const agents: AcpAgent[] = [];
+afterEach(async () => { for (const agent of agents.splice(0)) await agent.dispose(); });
+function setup(opts: Partial<AcpAgentOptions> = {}) {
+	const agent = new AcpAgent({ sessionId: "p1", cwd: import.meta.dir, kind: "agy", launch,
+		model: { api: "acp", provider: `acp-${opts.kind ?? "agy"}`, id: "agy1", name: "AGY 1", baseUrl: "", reasoning: false, input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, maxTokens: 1000, contextWindow: 2000 },
+		messages: [], mcpServers: [], askPermission: async () => null, ...opts });
+	agents.push(agent); const events: AgentEvent[] = [];
+	agent.subscribe(e => { events.push(e); });
+	return { agent, events, last: () => agent.state.messages.at(-1) as AssistantMessage };
+}
+test("streams text deltas and emits ordered pi boundaries", async () => {
+	const { agent, events, last } = setup(); await agent.prompt("say hello");
+	expect(events.map(e => e.type)).toEqual(["agent_start", "turn_start", "message_start", "message_end", "message_start", ...Array(5).fill("message_update"), "message_end", "turn_end", "agent_end"]);
+	const deltas = events.filter(e => e.type === "message_update").map(e => e.assistantMessageEvent);
+	expect(deltas.map(e => e.type)).toEqual(["start", "text_start", "text_delta", "text_delta", "text_end"]);
+	expect(deltas.filter(e => e.type === "text_delta").map(e => e.delta)).toEqual(["hel", "lo"]);
+	expect(last()).toMatchObject({ role: "assistant", provider: "acp-agy", model: "agy1", api: "acp", stopReason: "stop", content: [{ type: "text", text: "hello" }], usage: { input: 0, totalTokens: 0 } });
+});
+test("thinking blocks and session context usage", async () => {
+	const { agent, last } = setup(); await agent.prompt("think"); expect(last().content).toEqual([{ type: "thinking", thinking: "thinking" }]);
+	await agent.prompt("usage"); expect(last().usage.totalTokens).toBe(31);
+});
+test("maps calls, results and subsequent assistant turn", async () => {
+	const { agent, events } = setup(); await agent.prompt("use tool");
+	expect(agent.state.messages[1]).toMatchObject({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "a", name: "read", arguments: { path: "a" } }] });
+	expect(agent.state.messages[2]).toMatchObject({ role: "toolResult", toolName: "read", isError: false, content: [{ type: "text", text: "abc" }] });
+	expect(events.filter(e => e.type.startsWith("tool_")).map(e => e.type)).toEqual(["tool_execution_start", "tool_execution_update", "tool_execution_end"]);
+	expect(events.filter(e => e.type === "turn_end")[0]?.toolResults).toEqual(agent.state.messages.filter(m => m.role === "toolResult")); expect(agent.state.pendingToolCalls.size).toBe(0);
+});
+test("batches adjacent calls and interrupts unfinished tools", async () => {
+	const { agent } = setup(); await agent.prompt("interrupt tools"); expect((agent.state.messages[1] as AssistantMessage).content.length).toBe(2);
+	expect(agent.state.messages.filter(m => m.role === "toolResult" && m.isError)).toHaveLength(2);
+});
+for (const choice of ["yes", null, "invalid", "throws"]) test(`permission answer: ${choice}`, async () => {
+	let requests = 0;
+	const { agent, last } = setup({ askPermission: async (req, signal) => {
+		requests++; expect(req.title).toBe("Run?"); expect(req.toolCallId).toBe("a"); expect(signal.aborted).toBe(false);
+		if (choice === "throws") throw new Error("test"); return choice;
+	} });
+	await agent.prompt("ask permission"); expect(requests).toBe(1); expect(last().content).toEqual([{ type: "text", text: choice === "yes" ? choice : "cancelled" }]);
+});
+for (const choice of ["yes", "no", null]) test(`a call asked about before it is reported gets one card that carries the question: ${choice}`, async () => {
+	const seen: string[] = [];
+	const { agent, events } = setup({ askPermission: async (req) => {
+		// the card is already there when the question goes out, under the same id
+		seen.push(...events.filter(e => e.type === "tool_execution_start").map(e => `${e.toolCallId}:${e.toolName}`));
+		expect(req.toolCallId).toBe("x");
+		return choice;
+	} });
+	await agent.prompt("ask then run");
+	expect(seen).toEqual(["x:bash"]);
+	const calls = agent.state.messages.flatMap(m => m.role === "assistant" ? m.content.filter(c => c.type === "toolCall") : []);
+	// once the CLI reports the call, what it says (the full command) replaces what the question carried
+	expect(calls).toEqual([{ type: "toolCall", id: "x", name: "bash", arguments: { command: choice === "yes" ? "ls -la" : "ls" } }]);
+	const results = agent.state.messages.filter(m => m.role === "toolResult");
+	expect(results).toHaveLength(1);
+	expect(events.filter(e => e.type === "tool_execution_end")).toHaveLength(1);
+	if (choice === "yes") expect(results[0]).toMatchObject({ toolCallId: "x", isError: false, content: [{ type: "text", text: "listing" }] });
+	else expect(results[0]).toMatchObject({ toolCallId: "x", isError: true, content: [{ type: "text", text: "not allowed" }] });
+	expect(agent.state.pendingToolCalls.size).toBe(0);
+});
+test("aborts hanging turn; rejects concurrent prompts", async () => {
+	const { agent, last } = setup(); agent.subscribe(e => { if (e.type === "message_update") agent.abort(); });
+	const pending = agent.prompt("hang"); await expect(agent.prompt("other")).rejects.toThrow("already running");
+	await pending; expect(last().stopReason).toBe("aborted"); expect(agent.state.isStreaming).toBe(false);
+});
+test("abort before process startup cannot send the prompt or carry a follow-up to the next run", async () => {
+	const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+	const { agent, events, last } = setup({ beforeStart: () => { entered.resolve(); return ready.promise; } });
+	const pending = agent.prompt("would have run");
+	await entered.promise;
+	agent.abort(); agent.abort();
+	expect(() => agent.followUp({ role: "user", content: "late", timestamp: 0 })).toThrow(/cannot accept follow-ups/);
+	ready.resolve();
+	await pending;
+	expect(events.filter(e => e.type === "agent_end")).toHaveLength(1);
+	expect(last().stopReason).toBe("aborted");
+	await agent.prompt("say hello");
+	expect(last().content).toEqual([{ type: "text", text: "hello" }]);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["would have run", "say hello"]);
+});
+
+test("dispose while waiting for unanswered permission", async () => {
+	const asked = Promise.withResolvers<void>();
+	const { agent, last } = setup({ askPermission: () => { asked.resolve(); return new Promise(() => {}); } });
+	const pending = agent.prompt("ask permission"); await asked.promise; await agent.dispose(); await pending;
+	expect(last().stopReason).toBe("aborted"); await expect(agent.prompt("other")).rejects.toThrow("disposed");
+});
+test("crash surfaces exit code and stderr, next turn restarts", async () => {
+	const ids: string[] = []; const { agent, last } = setup({ onSessionId: id => ids.push(id) }); await agent.prompt("crash");
+	expect(last()).toMatchObject({ stopReason: "error", errorMessage: "agent process exited (code 3): synthetic crash diagnostic" });
+	await agent.prompt("say hello"); expect(last().stopReason).toBe("stop"); expect(ids).toEqual(["fake-1", "fake-1"]);
+});
+test("not logged in reports the profile-specific action", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_AUTH: "1" } } }); await agent.prompt("need auth");
+	expect(last().stopReason).toBe("error"); expect(last().errorMessage).toContain("agy profile is not logged in");
+	const late = setup(); await late.agent.prompt("prompt needs auth");
+	expect(late.last().stopReason).toBe("error"); expect(late.last().errorMessage).toContain("profile is not logged in");
+});
+test("follow-up and steer run within one agent run", async () => {
+	const { agent, events } = setup(); const pending = agent.prompt("say hello");
+	for (const content of ["second", "third"]) agent.steer({ role: "user", content, timestamp: 0 });
+	await pending; expect(events.filter(e => e.type === "agent_start")).toHaveLength(1);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "second", "third"]);
+});
+test("picking another model while answering applies to the queued turn, not the current answer", async () => {
+	const asked = Promise.withResolvers<void>(), answer = Promise.withResolvers<string | null>();
+	const { agent, last } = setup({ askPermission: () => { asked.resolve(); return answer.promise; } });
+	const run = agent.prompt("ask permission");
+	await asked.promise;
+	expect(agent.acpState?.model?.id).toBe("default");
+	agent.selectNextModel({ ...agent.state.model, id: "agy1/big" }, "big");
+	agent.followUp({ role: "user", content: "which model", timestamp: 0 });
+	answer.resolve("yes"); await run;
+	// the call asked about, the reply to it, then the queued turn on the new model
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).model)).toEqual(["agy1", "agy1", "agy1/big"]);
+	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
+	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
+});
+test("warming starts the CLI and sends the model once; the prompt reuses that process without a second start", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "acp-warm-")), log = join(dir, "life");
+	try {
+		const { agent, last } = setup({ modelValue: "big", launch: { ...launch, env: { FAKE_ACP_LIFECYCLE: log } } });
+		expect(agent.warmed).toBe(false);
+		const warming = agent.warm();
+		expect(agent.warmed).toBe(true);
+		// a prompt sent while the warm-up is still opening waits for that same start and the choices it sends
+		const prompting = agent.prompt("which model");
+		await warming; await prompting;
+		expect(last().content).toEqual([{ type: "text", text: "big/default" }]);
+		await agent.warm(); // already running: nothing new
+		const lines = readFileSync(log, "utf8").trim().split("\n");
+		expect(lines.filter(l => l.startsWith("open"))).toHaveLength(1);
+		expect(lines.filter(l => l.startsWith("set model=big"))).toHaveLength(1);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test("a failed warm-up leaves the next prompt to start the CLI again and report why", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_AUTH: "1" } } });
+	await expect(agent.warm()).rejects.toThrow(/not logged in/);
+	expect(agent.warmed).toBe(false);
+	await agent.prompt("say hello");
+	expect(last().errorMessage).toMatch(/not logged in/);
+});
+test("warming a disposed or running agent does nothing", async () => {
+	const { agent } = setup();
+	const asked = Promise.withResolvers<void>();
+	const running = setup({ askPermission: () => { asked.resolve(); return new Promise(() => {}); } }).agent;
+	const run = running.prompt("ask permission"); await asked.promise;
+	await running.warm(); // a turn is under way: no second writer of the model choices
+	running.abort(); await run;
+	await agent.dispose(); await agent.warm();
+	expect(agent.warmed).toBe(false);
+});
+test("an explicit model is never silently ignored when the CLI offers no selector", async () => {
+	const { agent, last } = setup({ modelValue:"big", launch:{ ...launch, env:{FAKE_ACP_NO_MODELS:"1"} } });
+	await agent.prompt("which model"); expect(last().errorMessage).toContain("did not offer a model selector");
+});
+for (const id of ["resume", "missing"]) test(`load ${id}: discard replay or fall back to new`, async () => {
+	let saved = ""; const { agent } = setup({ resumeSessionId: id, onSessionId: s => { saved = s; } }); await agent.prompt("");
+	expect(saved).toBe(id === "missing" ? "fake-1" : id); expect(agent.state.messages.length).toBe(2);
+});
+test("unsupported fs methods reply method-not-found", async () => {
+	const { agent, last } = setup(); await agent.prompt("read file"); expect(last().content).toEqual([{ type: "text", text: "-32601" }]);
+});
+test("oversized frame terminates the connection", async () => {
+	const { agent, last } = setup(); await agent.prompt("too large"); expect(last().errorMessage).toContain("oversized frame");
+});
+test("dispose terminates child", async () => {
+	const { agent, last } = setup(); await agent.prompt("pid"); const block = last().content[0];
+	if (block?.type !== "text") throw new Error("missing pid"); const pid = Number(block.text);
+	expect(process.kill(pid, 0)).toBe(true); await agent.dispose(); expect(() => process.kill(pid, 0)).toThrow();
+});
+test("uncooperative prompt is killed after cancellation grace", async () => {
+	const { agent, last } = setup();
+	const off = agent.subscribe(e => { if (e.type === "message_update") agent.abort(); });
+	await agent.prompt("ignore cancel"); expect(last().stopReason).toBe("aborted");
+	off(); await agent.prompt("say hello"); expect(last().stopReason).toBe("stop");
+}, 10000);
+
+test("ignores load replay and publishes modes, commands, plans, usage and refreshed effort", async () => {
+	const catalogs: unknown[] = [];
+	const { agent } = setup({ resumeSessionId: "resume", onCatalog: c => catalogs.push(c) });
+	await agent.prompt("which mode");
+	expect(agent.acpState).toMatchObject({ currentMode: "normal", modes: [{ id: "normal" }, { id: "review" }], plan: [] });
+	await agent.prompt("publish CLI state");
+	expect(agent.acpState).toMatchObject({ currentMode: "review", plan: [{ content: "Check config", status: "in_progress", priority: "high" }], context: { used: 0, size: 100 } });
+	expect(agent.acpState?.commands[0]).toEqual({ name: "cli-echo", description: "Echo with the CLI", hint: "what to echo" });
+	expect(catalogs.at(-1)).toMatchObject({ efforts: [{ value: "default" }, { value: "low" }, { value: "high" }] });
+	await agent.setMode("normal");
+	expect(agent.acpState?.currentMode).toBe("normal");
+});
+
+test("uses the config option when the CLI offers mode as a category", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_CONFIG_MODE: "1" } } });
+	await agent.prompt("which mode");
+	await agent.setMode("review");
+	expect(agent.acpState?.currentMode).toBe("review");
+	await agent.prompt("which mode");
+	expect(last().content).toEqual([{ type: "text", text: "review" }]);
+});
+
+test("offers Codex's separate plan switch in the same mode list and flags modes that drop approvals", async () => {
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_CONFIG_MODE: "1", FAKE_ACP_COLLAB: "1" } } });
+	await agent.prompt("which collaboration");
+	expect(agent.acpState?.modes.map(m => m.id)).toEqual(["normal", "review", "agent-full-access", "pipaya-collab:plan"]);
+	expect(agent.acpState?.modes.find(m => m.id === "agent-full-access")?.elevated).toBe(true);
+	expect(agent.acpState?.modes.find(m => m.id === "normal")?.elevated).toBeUndefined();
+	expect(agent.acpState?.modes.at(-1)).toEqual({ id: "pipaya-collab:plan", name: "Plan", description: "Plan before making changes" });
+	await agent.setMode("pipaya-collab:plan");
+	expect(agent.acpState?.currentMode).toBe("pipaya-collab:plan");
+	await agent.prompt("which collaboration");
+	expect(last().content).toEqual([{ type: "text", text: "normal/plan" }]);
+	// picking the permission mode it already had leaves plan only
+	await agent.setMode("normal");
+	expect(agent.acpState?.currentMode).toBe("normal");
+	await agent.prompt("which collaboration");
+	expect(last().content).toEqual([{ type: "text", text: "normal/default" }]);
+	// from plan to another permission mode: both change
+	await agent.setMode("pipaya-collab:plan");
+	await agent.setMode("review");
+	await agent.prompt("which collaboration");
+	expect(last().content).toEqual([{ type: "text", text: "review/default" }]);
+	expect(agent.acpState?.currentMode).toBe("review");
+	await expect(agent.setMode("pipaya-collab:bogus")).rejects.toThrow("unknown ACP mode");
+});
+
+test("a CLI without a plan switch gets no prefixed modes", async () => {
+	const { agent } = setup({ launch: { ...launch, env: { FAKE_ACP_CONFIG_MODE: "1" } } });
+	await agent.prompt("say hello");
+	expect(agent.acpState?.modes.some(m => m.id.startsWith("pipaya-collab:"))).toBe(false);
+});
+
+test("filters explicitly unsupported HTTP MCP servers on new and load", async () => {
+	for (const resumeSessionId of [undefined, "resume"]) {
+		const logs: string[] = [];
+		const { agent, last } = setup({ resumeSessionId, launch: { ...launch, env: { FAKE_ACP_NO_HTTP: "1" } },
+			mcpServers: [{ name: "http-server", type: "http", url: "https://example.test/mcp", headers: [] }, { name: "stdio-server", command: "example", args: [], env: [] }], log: m => logs.push(m) });
+		await agent.prompt("show MCP names");
+		expect(last().content).toEqual([{ type: "text", text: "stdio-server" }]);
+		expect(logs).toEqual(["ACP agent does not support HTTP MCP; skipped http-server"]);
+	}
+});
+
+
+test("keeps commands advertised before session/new returns", async () => {
+	const { agent } = setup({ launch: { ...launch, env: { FAKE_ACP_EARLY_COMMANDS: "1" } } });
+	await agent.prompt("say hello");
+	expect(agent.acpState?.commands).toEqual([{ name: "early", description: "Before open" }]);
+});
+
+
+test("drops transcript notifications in the same chunk after a prompt response", async () => {
+	const { agent, last, events } = setup();
+	await agent.prompt("late updates");
+	expect(last().content).toEqual([{ type: "text", text: "in time" }]);
+	expect(events.some(e => e.type === "tool_execution_start")).toBe(false);
+});
+
+test("retains load-time commands and modes without replaying stored messages or plans", async () => {
+	const { agent, last } = setup({ resumeSessionId: "resume", launch: { ...launch, env: { FAKE_ACP_LOAD_STATE: "1" } } });
+	await agent.prompt("say hello");
+	expect(agent.acpState).toMatchObject({ commands: [{ name: "resumed" }], currentMode: "review", plan: [] });
+	expect(last().content).toEqual([{ type: "text", text: "hello" }]);
+});
+
+test("keeps all paths and hunks for a multi-file ACP edit", async () => {
+	const { mapTool } = await import("../src/acp/transcript.ts");
+	const { call } = mapTool("edit", { kind: "edit", content: [
+		{ type: "diff", path: "a", oldText: "old", newText: "new" },
+		{ type: "diff", path: "b", oldText: null, newText: "created" },
+	] });
+	expect(call.arguments).toEqual({ edits: [{ path: "a", oldText: "old", newText: "new" }, { path: "b", oldText: "", newText: "created" }] });
+});
+
+test("a missing bridge reports once, a late discovery clears it and does not warn again", async () => {
+	for (const expectBridge of [true, false]) {
+		const logs: string[] = [];
+		const { agent } = setup({ expectBridge, log: msg => logs.push(msg) });
+		await agent.prompt("say hello"); await agent.prompt("say hello");
+		expect(agent.acpState?.bridgeWarning).toBe(expectBridge ? "not_listed" : "unavailable");
+		expect(logs.filter(m => m.includes("pipaya MCP"))).toHaveLength(1);
+		agent.bridgeAttached(); await agent.prompt("say hello");
+		expect(agent.acpState?.bridgeWarning).toBeUndefined();
+	}
+});
+
+test("native content streamed before a status-only finish is the live report", async () => {
+	const { agent } = setup(); await agent.prompt("native content report");
+	expect(agent.state.messages[2]).toMatchObject({ role: "toolResult", isError: false, content: [{ text: "report" }] });
+});
+
+test("Codex child activity can finish after turn cleanup using its normalized parent id", async () => {
+	const revised = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "codex", onToolCallChanged: m => { if (m.role === "toolResult" && m.toolCallId === "read") revised.resolve(); } });
+	await agent.prompt("late Codex child");
+	await revised.promise;
+	expect(agent.state.messages.find(m => m.role === "assistant")).toMatchObject({ content: [{ id: "spawn" }] });
+	expect(agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === "read")).toMatchObject({ isError: false, content: [{ text: "late child report" }] });
+});
+
+test("a local abort racing end_turn does not warn about bridge discovery", async () => {
+	const logs: string[] = [];
+	const { agent, last } = setup({ expectBridge: true, log: s => logs.push(s) });
+	const off = agent.subscribe(e => { if (e.type === "message_update") agent.abort(); });
+	await agent.prompt("say hello"); off();
+	expect(last().stopReason).toBe("aborted");
+	expect(agent.acpState?.bridgeWarning).toBeUndefined();
+	expect(logs.some(s => s.includes("pipaya MCP"))).toBe(false);
+	await agent.prompt("say hello"); expect(agent.acpState?.bridgeWarning).toBe("not_listed");
+});
+
+test("a live args refinement with an input preview does not clear interrupted output", async () => {
+	const revised = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "claude", onToolCallChanged: (_m, call) => { if (call?.arguments.task === "refined") revised.resolve(); } });
+	await agent.prompt("late input preview"); await revised.promise;
+	expect(agent.state.messages[2]).toMatchObject({ toolCallId: "p", isError: true, content: [{ text: "interrupted" }] });
+});
+
+test("late native identity and non-native hook-only updates cannot blank a live interruption", async () => {
+	const received = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "claude", onToolCallChanged: (_m, call) => { if (call?.arguments.path === "done") received.resolve(); } });
+	await agent.prompt("late result projections"); await received.promise;
+	const results = agent.state.messages.filter(m => m.role === "toolResult");
+	expect(results).toMatchObject([
+		{ toolCallId: "late-task", toolName: "subagent", isError: true, content: [{ text: "interrupted" }] },
+		{ toolCallId: "read", toolName: "read", isError: true, content: [{ text: "interrupted" }] },
+	]);
+});

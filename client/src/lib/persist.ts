@@ -10,10 +10,12 @@ export const K = {
   theme: "pipaya.theme",
   active: "pipaya.active", // per server: pipaya.active.<serverId>
   draft: "pipaya.draft",
+  nextConnections: "pipaya.composer.nextConnections", // unsent cross-connection model choices keyed by server and session
   drafts: "pipaya.composer.drafts", // unsent composer text per session ("" = new chat): { <sessionId>: { text, reply, at } }
   sidebar: "pipaya.sidebar", // "1" when collapsed (desktop)
   sidebarW: "pipaya.sidebar.w", // desktop width in px
   dock: "pipaya.dock", // true when right extension dock is collapsed (desktop)
+  sessionLaunch: "pipaya.session.launch", // per server: default and recent { provider, model }
   workdir: "pipaya.workdir", // per server: pipaya.workdir.<serverId>
   sound: "pipaya.sound", // notification sounds on/off
   volume: "pipaya.volume2", // notification volume, 0-200 (100 = base loudness)
@@ -36,6 +38,7 @@ export const K = {
   reducedMotion: "pipaya.motion.reduced", // in-app reduced motion: "system" | "on"
   keys: "pipaya.keys", // shortcut overrides: { <action>: combo | "" }
   nativeInputKeys: "pipaya.keys.nativeInput", // prefer OS text-editing shortcuts (Cmd/Ctrl+Arrow, etc.) in text fields: true | false
+  voiceKeyInInputs: "pipaya.keys.voiceInInputs", // the voice input shortcut also fires from a focused text field or terminal: true | false
   settingsFold: "pipaya.settings.fold", // settings sections folded or unfolded by the user: { <tabId>: true (folded) | false }
   folded: "pipaya.folded", // sidebar tree nodes collapsed: "<serverId>", "project\u0000<serverId>\u0000<root>", "group\u0000<groupId>"
   openDirs: "pipaya.opendirs", // sidebar folders opened to list their tabs (folders start folded): ["<serverId>\u0000<workdir>", ...]
@@ -52,6 +55,10 @@ export const K = {
   dirOrder: "pipaya.dirorder", // sidebar directory order set by dragging: { <serverId>: [cwd, ...] }
   projects: "pipaya.projects", // hand-made sidebar projects: { <serverId>: [{ id, name, dirs: [cwd, ...] }, ...] }
   hints: "pipaya.hints.seen", // one-time touch hints already shown on this device: ["mic-hold", "steer-hold", ...]
+  limitStrip: "pipaya.limits.strip", // account limit strip in the header (sidebar top on a phone): "auto" | "off"
+  limitAlert: "pipaya.limits.alert", // toast when a window's remaining share drops to this percent: 0 (never) | 10 | 20 | 30
+  limitHidden: "pipaya.limits.hidden", // limit strip tiles left out: [tile id, ...] 
+  limitView: "pipaya.limits.view", // where the limit strip and sheet were: { <serverId>: { strip, sheet, open: [account key, ...] } }
   ungrouped: "pipaya.ungrouped", // folders taken out of their git repository's project: { <serverId>: [cwd, ...] }
 };
 

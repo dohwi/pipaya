@@ -1,3 +1,4 @@
+import { isAcpProvider } from "./acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
@@ -351,6 +352,7 @@ export class SystemModelSettings {
 			refreshEvery: input.refreshEvery ?? prev.refreshEvery,
 			prompts,
 		};
+		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the system model");
 		if (next.model && !this.registry.models.getModel(next.model.provider, next.model.model)) {
 			throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
 		}
@@ -381,7 +383,8 @@ export class SystemModelSettings {
 	/** The configured model while it still exists; a deleted one simply turns the feature off. */
 	resolve(): ModelChoiceValue | null {
 		const chosen = this.get().model;
-		return chosen && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
+		// titles and summaries need a model API; an agent CLI profile has none
+		return chosen && !isAcpProvider(chosen.provider) && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
 	}
 
 	/** Whether a specific system-model task toggle is enabled. */
@@ -394,7 +397,7 @@ export class SystemModelSettings {
 		const current = this.get();
 		if (!current.tasks[task]) return null;
 		const chosen = current.model;
-		return chosen && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
+		return chosen && !isAcpProvider(chosen.provider) && this.registry.models.getModel(chosen.provider, chosen.model) ? chosen : null;
 	}
 }
 

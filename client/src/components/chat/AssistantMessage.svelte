@@ -1,7 +1,10 @@
 <script lang="ts">
 	import IconButton from "../ui/IconButton.svelte";
+	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
 	import Markdown from "./Markdown.svelte";
+	import QuestionReply from "./QuestionReply.svelte";
+	import ToolCard from "./ToolCard.svelte";
 	import WorkBox from "./WorkBox.svelte";
 	import ModelLogo from "../models/ModelLogo.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -15,7 +18,7 @@
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
 	import { formatRunError } from "../../lib/chat.svelte";
 	import { canContinueRun, plainTextOf, replyActions, segmentsOf, type Segment } from "../../lib/reply-blocks";
-	import { modelDisplayName } from "../../lib/model-name";
+	import { modelDisplayName, modelRefHint } from "../../lib/model-name";
 	import { replySpeed, tierLabel } from "../../lib/service-tier";
 	import type { AssistantItem, Session } from "../../lib/types";
 	import { tapTitle } from "../../lib/touch-hints";
@@ -58,6 +61,7 @@
 	const chat = $derived(pane.chat ?? app.chatOf(paneId));
 	const canContinue = $derived(
 		!pane.readonly &&
+			!isAcpChat(session) &&
 			canContinueRun({
 				ready: chat?.ready ?? true,
 				running: chat?.running ?? false,
@@ -82,12 +86,13 @@
 	const hasSpeed = $derived(speed.kind !== "none");
 	/** "1.2k 토큰 · $0.0042 · 3.4s", each part only when known: the details the line shows only with the buttons. */
 	const statsMore = $derived([tokens ? t("{n} 토큰", { n: compact(tokens) }) : "", costLabel, took ? duration(took) : ""].filter(Boolean).join(" · "));
-	const ref = $derived(tail?.model ? (tail.provider ? `${tail.provider}/${tail.model}` : tail.model) : "");
+	// an agent CLI model is told apart by its account ("<CLI> - me@x.com"), never by its id (it holds the account's internal id)
+	const ref = $derived(tail?.model ? modelRefHint(tail.provider, tail.model) || tailModel?.account || "" : "");
 	/** The full line on hover, with the provider and the exact token count, for when the pane cuts it short. */
 	const statsTitle = $derived(
 		[
 			// the registered name with the exact provider/id it stands for, so the tooltip still tells two same-named models apart
-			tail?.model ? (modelName !== tail.model ? `${modelName} (${ref})` : ref) : "",
+			tail?.model ? (!ref ? modelName : modelName !== tail.model ? `${modelName} (${ref})` : ref) : "",
 			level ? `${t("추론 강도")} ${level}` : "",
 			speed.kind === "fell"
 				? t("요청한 속도 {asked}, 실제 처리 {served}", { asked: tierLabel(speed.asked), served: tierLabel(speed.served) })
@@ -112,6 +117,17 @@
 		{#each segments as seg, n (seg.i)}
 			{#if seg.kind === "work"}
 				<WorkBox steps={seg.steps} live={n === liveSeg} />
+			{:else if seg.kind === "subagent"}
+				<ToolCard id={seg.call.id} name={seg.call.name} args={seg.call.args}>
+					{#each seg.children as child (child.id)}
+						<ToolCard id={child.id} name={child.name} args={child.args} externalQuestion />
+					{/each}
+				</ToolCard>
+				{#each seg.children as child (child.id)}
+					{#if chat?.tools[child.id]?.state === "awaiting_input" && chat.tools[child.id]?.question}
+						<QuestionReply id={child.id} {paneId} question={chat.tools[child.id]!.question!} />
+					{/if}
+				{/each}
 			{:else}
 				<Markdown text={seg.text} streaming={live && n === segments.length - 1} sessionId={session?.id ?? null} mentions />
 				{#if n < segments.length - 1 && blockTs[seg.i]}

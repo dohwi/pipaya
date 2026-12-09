@@ -1,3 +1,4 @@
+import { ACP_BRIDGE_PATH } from "./acp/bridge.ts";
 import { TERMINAL_SOCKET } from "./routes/terminal-routes.ts";
 import { REALTIME_SOCKET } from "./voice-realtime.ts";
 
@@ -25,6 +26,27 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/mcp/:name" && (method === "PATCH" || method === "DELETE")) ||
 	(path === "/mcp/reload" && method === "POST") ||
 	(path === "/guard" && method === "PUT") ||
+	// makes the server reach any address typed in (a proxy) and reports what came back
+	(path === "/configuration/providers/:id/proxy-check" && method === "POST") ||
+	// a connection's address, proxy and keys decide where its saved API keys are sent: creating, editing, deleting a
+	// connection, re-reading its model list and reading one through a typed proxy (or with the saved keys) stay with the owner
+	(path === "/configuration/providers/:id" && (method === "PUT" || method === "DELETE")) ||
+	(path === "/configuration/providers/:id/refresh" && method === "POST") ||
+	(path === "/configuration/discover" && method === "POST") ||
+	// agent profiles pick which agent CLI the server starts and the folder that holds its login
+	(path === "/sessions/:id/acp/mode" && method === "POST") ||
+	((path === "/acp/profiles" || path === "/acp/settings" || path === "/acp/compaction" || path === "/acp/failover") && method === "PUT") ||
+	// an account's outbound address and its place in automatic switching are the owner's
+	path === "/acp/profiles/:id/proxy-check" ||
+	path === "/acp/profiles/:id/available" ||
+	// installing an agent CLI and logging a profile in run programs on the server and bind accounts to it
+	path === "/acp/profiles/add" ||
+	path === "/acp/tools/:agent/install" ||
+	path === "/acp/profiles/:id/login" ||
+	path === "/acp/profiles/:id/models" ||
+	path === "/acp/refresh" ||
+	path === "/acp/profiles/:id/check" ||
+	path.startsWith("/acp/logins/") ||
 	path === "/server/update";
 
 /**
@@ -35,6 +57,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 export const isExtensionForbiddenRoute = (method: string, path: string): boolean =>
 	isAdminOnlyRoute(method, path) ||
 	path === PUBLIC_PAIRING_PATH ||
+	path === ACP_BRIDGE_PATH ||
 	path === "/x/*" ||
 	path.startsWith("/x/") ||
 	path === "/extensions/settings" ||
@@ -54,6 +77,9 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/mcp" ||
 	path.startsWith("/mcp/") ||
 	(path === "/guard" && method !== "GET") ||
+	(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && method === "GET")) ||
+	path === "/sessions/:id/acp/mode" ||
+	path === "/sessions/:id/acp/warm" ||
 	path === "/sessions/:id/questions/:toolCallId" ||
 	/^\/sessions\/[^/]+\/questions\//.test(path) ||
 	path === "/sessions/:id/files" ||
@@ -71,6 +97,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/terminals" ||
 	path.startsWith("/terminals/") ||
 	TERMINAL_SOCKET.test(path) ||
+	path === "/sessions/:id/runtime" ||
 	path === "/stream-tickets" ||
 	path === "/notifications" ||
 	path.startsWith("/notifications/") ||

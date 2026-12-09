@@ -26,6 +26,8 @@ export interface SessionRecord {
 	 */
 	activeDir?: string | null;
 	provider: string;
+	/** Derived on read, not stored: the current agent CLI display mode. */
+	runtime?: "acp";
 	model: string;
 	thinkingLevel: ThinkingLevel;
 	serviceTier?: ServiceTier | null;

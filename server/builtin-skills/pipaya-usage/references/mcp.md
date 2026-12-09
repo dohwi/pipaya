@@ -15,6 +15,8 @@ Use the built-in `mcp` tool whenever it is enabled in the session — it works i
 
 When `add`, `update`, `enable`, or `reload` succeeds, the server connects immediately and the new `mcp_<server>_<tool>` tools become available on the next turn.
 
+If a connected server's connection closes on its own (a stdio process exits or crashes), its tools stay listed and the next call restarts it once for all waiting calls; a call that was running when it closed fails and is **not** retried (it may or may not have run). After the restart only the tools it lists again (under the current `allowTools`/`denyTools`) are sent, and new or changed server instructions are shown before use. If it cannot start again, it shows `error` and its tools are removed.
+
 ### Common recipes
 
 - **Python (`uvx`)**: `transport: "stdio"`, `command: "uvx"`, `args: ["mcp-for-blender"]`.
@@ -30,6 +32,22 @@ When `add`, `update`, `enable`, or `reload` succeeds, the server connects immedi
 - **Deferred mode (> 15 total MCP tools)**: attached skill bodies are injected automatically into the `mcp_search` tool result the first time a session loads tools from that server (and re-displayed whenever `mcp_search(loadServer: "<name>")` is called explicitly).
 - **Non-deferred mode (≤ 15 total MCP tools)**: attached skills are listed in `<mcp_guides>` in the system prompt so the agent reads them before first use.
 - **Tip**: mark dedicated MCP guide skills with `disable-model-invocation: true` (manual-only) so they don't clutter `<available_skills>` in unrelated chats, while still auto-delivering whenever their attached MCP server is used.
+
+### Server-sent instructions (`InitializeResult.instructions`)
+
+- When an MCP server sends `instructions` in its initialize response, pipaya shows them to the model as **untrusted usage hints** scoped to that server's tools: escaped, wrapped in `<mcp_server_instructions server=".." trust="untrusted">`, capped (4k chars per server, 8k total in the system prompt). They never override the user, system/developer instructions, AGENTS.md, policies or tool permissions. Attached guide skills (above) are separate and unchanged.
+- Kept in memory for the current connection only (cleared on reconnect/error, never written to the DB, tool cache or logs).
+- **Deferred mode**: shown in the `mcp_search` result the first time a session loads that server's tools; later loads show a one-line pointer; `mcp_search(loadServer: "<name>")` re-shows them.
+- **Non-deferred mode**: inlined in the system prompt for servers that have at least one tool offered (respects `allowTools`/`denyTools` and switched-off tools).
+- **Before first use**: if a tool is called before its server's instructions were seen in the current context (lazy stdio start, changed after reconnect, after compaction, cut by the size cap), that call is **not executed**; the result shows the instructions and the model calls again. This is checked again on the exact connection the call is sent on, so a reconnect between the check and the call (HTTP session expiry, reload, config change) that brings new or changed instructions also holds the call; the automatic retry after an HTTP session expiry still runs when the instructions are unchanged (or absent on both sides). If the server cannot connect, the call reports the connection error.
+- **No dedicated off switch**: to stop a server's instructions, disable the server or hide all of its tools (`allowTools: []`). Fix bad instructions on the server side.
+
+### Skills served by the MCP server (`allowSkills`, MCP Skills extension)
+
+- **Off by default, including existing servers.** Enable “Allow server-provided skills” on a trusted server in Settings → MCP servers, or call `mcp(action="update", name=..., allowSkills=true)`. `false` or `null` revokes access without reconnecting. Servers without opt-in are never probed. Settings → Tools can separately hide `mcp_skill` globally.
+- After connecting, opted-in servers advertising `io.modelcontextprotocol/skills` are listed; servers advertising only `resources` get a compatibility probe (Python SDK on protocol 2025-11-25). Discovery does not delay tool loading or require the server to offer tools. The client keeps metadata only, for up to 32 skills per server. It refreshes on reconnect and resource list changes and discards incomplete listings.
+- In either tool mode the agent sees bounded, escaped descriptions in `<available_skills source="mcp" trust="untrusted">`. `mcp_skill(name="<server>:<skill>", path=...)` reads `SKILL.md` or another listed file on demand. Resources must have canonical URIs and a manifest with byte lengths and SHA-256 digests; dynamic resources are skipped. Reads are limited to 2 MiB and checked against the current connection and manifest before returning any text.
+- Separate from attached guide skills (`skills`, above), which are local, trusted skill files you choose.
 
 ### Secrets hygiene
 

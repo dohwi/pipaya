@@ -13,6 +13,7 @@
 	import PickerModal from "../ui/PickerModal.svelte";
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
+	import { chatModelOptions } from "../../lib/chat-model-options";
 	import { capsOf } from "../../lib/model-caps";
 	import { THINKING_LEVELS, type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
@@ -26,6 +27,7 @@
 	 * `allowUnset` adds a first row that reports `null` ("use the default"), with `unsetLabel` as its text.
 	 */
 	let {
+		concreteOnly = false, nextTurn = false, nextConnection = false,
 		models,
 		providers = [],
 		value,
@@ -44,6 +46,7 @@
 		closeShortcut,
 		onclose,
 	}: {
+		concreteOnly?: boolean; nextTurn?: boolean; nextConnection?: boolean;
 		models: ModelInfo[];
 		providers?: ProviderInfo[];
 		value: { provider: string; model: string } | null;
@@ -67,6 +70,8 @@
 
 	const levels: ThinkingLevel[] = [...THINKING_LEVELS];
 
+	let saving = $state(false);
+	let failed = $state(false);
 	let filter = $state("");
 	/** What is chosen now. Every click (model, strength, unset) is applied at once through `onpick`; the dialog stays open. */
 	// svelte-ignore state_referenced_locally
@@ -77,10 +82,14 @@
 	const key = (p: string, id: string) => `${p}\u0000${id}`;
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
-	const matches = (m: ModelInfo) => !filter || `${providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
-	const info = $derived(sel ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : undefined);
+	// an agent CLI account's models sit under the account ("<CLI> - me@x.com"), as in the composer, not under the bare CLI
+	const options = $derived(concreteOnly ? chatModelOptions(models, providerName) : models.map(model => ({ model, name: model.name, groupId: model.account ? `${model.provider}\0${model.account}` : model.provider, group: model.account ?? providerName(model.provider) })));
+	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
+	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
+	const matches = (m: ModelInfo) => !filter || `${labels.get(key(m.provider, m.id))?.group ?? providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
+	const info = $derived(sel ? labels.get(key(sel.provider, sel.model))?.model : undefined);
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
-	const reasoning = $derived(info ? info.reasoning : models.some((m) => m.reasoning));
+	const reasoning = $derived(info ? info.reasoning : !concreteOnly && models.some((m) => m.reasoning));
 	/** Only the strengths this model accepts. */
 	const available = $derived<ThinkingLevel[]>(info?.thinkingLevels.length ? levels.filter((l) => info.thinkingLevels.includes(l)) : levels);
 	/** The highlighted strength, moved to the nearest supported one when the model does not accept it. */
@@ -94,17 +103,19 @@
 
 	const groups = $derived.by(() => {
 		const by = new Map<string, ModelInfo[]>();
-		for (const m of models) {
-			if (!by.has(m.provider)) by.set(m.provider, []);
-			by.get(m.provider)!.push(m);
+		const names = new Map<string, string>();
+		for (const {model, groupId, group} of options) {
+			names.set(groupId, group);
+			if (!by.has(groupId)) by.set(groupId, []);
+			by.get(groupId)!.push(model);
 		}
 		return [...by.entries()]
 			// models the upstream no longer lists go last in their group (the connection card does the same)
-			.map(([id, list]) => ({ id, name: providerName(id), configured: list.some((m) => m.configured), models: [...list].sort((a, b) => Number(a.available === false) - Number(b.available === false)) }))
+			.map(([id, list]) => ({ id, name: names.get(id)!, configured: list.some((m) => m.configured), models: [...list].sort((a, b) => Number(a.available === false) - Number(b.available === false)) }))
 			.sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name, localeTag()));
 	});
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
-	const starred = $derived(favs.map((k) => models.find((m) => key(m.provider, m.id) === k)).filter((m): m is ModelInfo => !!m && matches(m)));
+	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && matches(m)));
 	/** Arrows only when there is an order to change: two or more favorites on screen. */
 	const movable = $derived(!!onmove && !!onfav && starred.length > 1);
 	let favEl = $state<HTMLElement | null>(null);
@@ -136,12 +147,23 @@
 	const tipOf = (m: ModelInfo) => `${capsOf(m).map((c) => t(c.label)).join(" · ")}\n${limits(m)}`;
 	const same = (m: ModelInfo) => !!sel && sel.provider === m.provider && sel.model === m.id;
 	const selectedTier = $derived(sel?.provider === value?.provider && sel?.model === value?.model ? tier : null);
-	function apply(speed = selectedTier, inherit = false) {
+	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
+	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
+	async function apply(speed = selectedTier, inherit = false) {
 		if (!sel) return onpick(null);
-		onpick({ provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}) });
+		if (concreteOnly) { saving = true; failed = false; }
+		try {
+			const ok: unknown = await onpick({ provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}) });
+			if (concreteOnly && ok === false) failed = true;
+		} catch (e) {
+			if (!concreteOnly) throw e;
+			failed = true;
+		} finally {
+			if (concreteOnly) { saving = false; if (failed) { sel = value; lvl = level; } }
+		}
 	}
 	function choose(m: ModelInfo) {
-		if (!m.configured || m.available === false || same(m)) return;
+		if (saving || !m.configured || m.available === false || same(m)) return;
 		sel = { provider: m.provider, model: m.id };
 		// A model that names its own starting strength starts there; one that does not keeps the choice made here.
 		if (m.defaultThinkingLevel) lvl = null;
@@ -154,7 +176,7 @@
 		apply();
 	}
 	function strength(l: ThinkingLevel) {
-		if (l === shownLvl) return;
+		if (saving || l === shownLvl) return;
 		lvl = l;
 		apply();
 	}
@@ -162,10 +184,10 @@
 
 {#snippet opt(m: ModelInfo, inFavs: boolean)}
 	{@const fav = isFav(m)}
-	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={!m.configured || m.available === false} onclick={() => choose(m)}>
+	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={saving || !m.configured || m.available === false} onclick={() => choose(m)}>
 		{#snippet lead()}<ModelLogo {conn} icon={m.icon} provider={m.provider} model={m.id} size={20} colored={Boolean(m.icon)} />{/snippet}
-		{#snippet name()}{m.name}{/snippet}
-		{#snippet meta()}{#if inFavs}<span>{providerName(m.provider)}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
+		{#snippet name()}{rowName(m)}{/snippet}
+		{#snippet meta()}{#if inFavs}<span>{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
 		{#snippet trailing()}
 			{#if inFavs && movable}
 				{@const i = starred.indexOf(m)}
@@ -187,7 +209,7 @@
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
 <!-- wide and tall on a desktop: long model names and account labels fit, and the reasoning/tier rows below leave room for more than a few rows (phones get the bottom sheet) -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? concreteOnly && !filter ? t("선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.") : t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		{#if allowUnset}
 			<PickerOption selected={!sel} onclick={unset}>
@@ -201,7 +223,9 @@
 			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
-				{#each starred as m (m.provider + m.id)}{@render opt(m, true)}{/each}
+				{#each starred as m (key(m.provider, m.id))}
+					{@render opt(m, true)}
+				{/each}
 			</div>
 		{/if}
 		{#each shown as g (g.id)}
@@ -211,14 +235,22 @@
 	{/snippet}
 
 	{#snippet after()}
-		{#if reasoning}
-		<div class="sec" in:collapseIn out:collapseOut>
-			<div class="section-label">{t("추론 강도")}</div>
-			<Ladder label={t("추론 강도")} options={available.map((l) => ({ id: l, label: l, level: l }))} value={shownLvl} disabled={!sel} onchange={strength} />
+		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
+		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
+		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
+		{#if reasoning || showsTier}
+		<!-- one panel for the chosen model's options: each row's name beside its steps, so the two read as one block -->
+		<div class="opts" in:collapseIn out:collapseOut>
+			{#if reasoning}
+			<div class="opt-row">
+				<div class="opt-label">{t("추론 강도")}</div>
+				<Ladder bare label={t("추론 강도")} options={available.map((l) => ({ id: l, label: l, level: l }))} value={shownLvl} disabled={!sel} onchange={strength} />
+			</div>
+			{/if}
+			{#if showsTier && info}
+				{#key info.provider + ":" + info.id}<TierOptions inline api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={apply} />{/key}
+			{/if}
 		</div>
-		{/if}
-		{#if tierApi && info && (takesTier(info) || selectedTier) && !info.imageGeneration}
-			{#key info.provider + ":" + info.id}<TierOptions api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} value={selectedTier} onchange={apply} />{/key}
 		{/if}
 	{/snippet}
 
@@ -332,12 +364,46 @@
 		fill: currentColor;
 		stroke-width: 1.8;
 	}
-	.sec {
+	/* the options panel: one box for strength and speed, a hairline between the rows */
+	/* the rows share one name column as wide as the longest name ("Reasoning effort" in English), through subgrid */
+	.opts {
 		flex: none;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
+		display: grid;
+		grid-template-columns: max-content minmax(0, 1fr);
+		column-gap: 16px;
+		padding: 0 11px; /* + the 1px border = the list rows' 12px inset: the names start on the model names' line */
+		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
 		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	.opts :global(.opt-row) {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: start;
+		row-gap: 4px;
+		padding: 12px 0;
+	}
+	.opts :global(.opt-row + .opt-row) {
+		border-top: 1px solid var(--border);
+	}
+	.opts :global(.opt-label) {
+		padding-top: 2px; /* the 20px line box's centre on the ladder's node centre (4px step inset + half the 16px node) */
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		font-weight: 500;
+		color: var(--text-dim);
+		white-space: nowrap;
+	}
+	/* a phone has no room for a name column beside seven steps: the name goes above them */
+	@media (max-width: 640px) {
+		.opts {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.opts :global(.opt-label) {
+			padding-top: 0;
+		}
 	}
 	.manage {
 		display: inline-flex;
