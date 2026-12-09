@@ -941,6 +941,8 @@ export interface Question {
 	allowFreeText: boolean;
 	/** Several questions asked at once: shown as tabs. */
 	items?: { question: string; options?: string[]; recommended?: string; scale?: boolean; multiple?: boolean; descriptions?: string[]; allowFreeText: boolean }[];
+	/** An agent CLI asks before it runs a tool: only its own options answer it, so nothing can be left to the agent. */
+	permission?: boolean;
 	requestedAt: number;
 }
 
@@ -1055,7 +1057,7 @@ export interface ToolRun {
 	/** When the call finished (epoch ms): the result message's timestamp, or the moment the live end event came in. */
 	endedAt?: number;
 	/** Set while a call using ctx.ask waits for the user (state is "awaiting_input"). */
-	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items">;
+	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission">;
 }
 
 export interface UserItem {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { AcpAgent, type AcpAgentOptions } from "../src/acp/agent.ts";
+import { AcpAgent, singleRead, type AcpAgentOptions } from "../src/acp/agent.ts";
 
 const launch = { command: process.execPath, args: [import.meta.dir + "/fixtures/fake-acp-agent.ts"], env: {} };
 const agents: AcpAgent[] = [];
@@ -48,6 +48,40 @@ for (const choice of ["yes", null, "invalid", "throws"]) test(`permission answer
 		if (choice === "throws") throw new Error("test"); return choice;
 	} });
 	await agent.prompt("ask permission"); expect(requests).toBe(1); expect(last().content).toEqual([{ type: "text", text: choice === "yes" ? choice : "cancelled" }]);
+});
+test("an agy permission question about a reported read carries the file it reads; other calls and CLIs carry none", async () => {
+	const seen: (string | undefined)[] = [];
+	const askPermission = async (req: { readPath?: string }) => { seen.push(req.readPath); return "yes"; };
+	const env = { FAKE_ACP_READ_PATH: "/tmp/skill/SKILL.md" };
+	const { agent } = setup({ launch: { ...launch, env }, askPermission });
+	await agent.prompt("ask read");
+	await agent.prompt("ask then run");
+	const claude = setup({ kind: "claude", launch: { ...launch, env }, askPermission }).agent;
+	await claude.prompt("ask read");
+	expect(seen).toEqual(["/tmp/skill/SKILL.md", undefined, undefined]);
+});
+
+test("singleRead names one absolute file only when the call and the question agree on it", () => {
+	const read = (more: Record<string, unknown> = {}) => ({ kind: "read", locations: [{ path: "/s/a.md" }], ...more });
+	expect(singleRead(read(), { toolCallId: "r" })).toBe("/s/a.md");
+	expect(singleRead(read({ rawInput: { path: "/s/a.md" } }), { toolCallId: "r", kind: "read", locations: [{ path: "/s/a.md" }] })).toBe("/s/a.md");
+	expect(singleRead(read({ args: { AbsolutePath: "/s/a.md" } }), { toolCallId: "r" })).toBe("/s/a.md");
+	// several files, a relative path or a `..` step: asked as usual
+	expect(singleRead(read({ locations: [{ path: "/s/a.md" }, { path: "/etc/passwd" }] }), {})).toBeUndefined();
+	expect(singleRead(read({ rawInput: { path: "/etc/passwd" } }), {})).toBeUndefined();
+	expect(singleRead(read({ rawInput: { paths: ["/s/a.md"] } }), {})).toBeUndefined();
+	expect(singleRead(read({ locations: [{ path: "s/a.md" }] }), {})).toBeUndefined();
+	expect(singleRead(read({ locations: [{ path: "/s/../etc/passwd" }] }), {})).toBeUndefined();
+	expect(singleRead(read({ locations: "nope" }), {})).toBeUndefined();
+	expect(singleRead(read({ rawInput: "x" }), {})).toBeUndefined();
+	// the question says something else than the reported call
+	expect(singleRead(read(), { kind: "execute" })).toBeUndefined();
+	expect(singleRead(read(), { locations: [{ path: "/etc/passwd" }] })).toBeUndefined();
+	expect(singleRead(read(), { rawInput: { command: "cat /etc/passwd", path: "/etc/passwd" } })).toBeUndefined();
+	// not a read, or nothing named
+	expect(singleRead({ kind: "edit", locations: [{ path: "/s/a.md" }] }, {})).toBeUndefined();
+	expect(singleRead({ kind: "read" }, {})).toBeUndefined();
+	expect(singleRead(undefined, {})).toBeUndefined();
 });
 for (const choice of ["yes", "no", null]) test(`a call asked about before it is reported gets one card that carries the question: ${choice}`, async () => {
 	const seen: string[] = [];

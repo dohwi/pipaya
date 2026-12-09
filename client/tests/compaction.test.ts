@@ -229,6 +229,14 @@ describe("ask_user questions", () => {
 		expect(run.question?.question).toBe("Which one?");
 		expect([...(run.question?.options ?? [])]).toEqual(["red", "blue"]);
 		expect(run.question?.allowFreeText).toBe(false);
+		expect(run.question?.permission).toBeUndefined();
+	});
+
+	test("a CLI's permission question keeps its mark (the card then offers only its own options)", async () => {
+		const { chat } = setup();
+		await chat.load();
+		chat.apply(event("question_requested", { sessionId: "session", ...asked, permission: true, requestedAt: 1 }));
+		expect(chat.tools.c1!.question?.permission).toBe(true);
 	});
 
 	test("answering lets the tool run on and drops the question", async () => {

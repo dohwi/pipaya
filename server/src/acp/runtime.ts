@@ -1,3 +1,5 @@
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, sep } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { QuestionManager } from "../questions.ts";
@@ -52,10 +54,12 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
 	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
 	const entry = agy && bridge ? { ...bridge, name: "pipaya_session" } : bridge;
+	// the skill folders this start linked into the profile: reads inside them need no question (see readsLinkedSkill)
+	let skillRoots: string[] = [];
 	const beforeStart = async () => {
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
-		provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
+		skillRoots = provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
 	const servers = deps.mcpServers();
@@ -96,9 +100,31 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 			input.onTurnFailure?.(f);
 		},
 		holdQueueOn: input.holdQueueOn,
-		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
+		askPermission: (req, signal) => {
+			// reading a skill pipaya linked into the profile is what the skill is for: never a question (agy asks for every file outside the folder)
+			const allow = req.readPath && readsLinkedSkill(req.readPath, skillRoots) ? allowOnce(req.options) : undefined;
+			return allow ? Promise.resolve(allow.optionId) : askPermission(deps.questions, input.sessionId, req, signal);
+		},
 		log: deps.log,
 	});
+}
+
+/** The CLI's plain "allow this once" answer, if it offers one. */
+export const allowOnce = (options: AcpPermissionRequest["options"]) => options.find((o) => o.kind === "allow_once" && !dropsApprovals(o));
+
+/**
+ * The file sits inside one of the skill folders linked into the CLI's profile (`roots`: their real paths), reached
+ * through the profile's link or directly. Only an absolute path with no `..` step counts: the CLI then opens what is
+ * checked here (a `..` after a link would climb out of the link's target, not out of the link).
+ */
+export function readsLinkedSkill(path: string, roots: readonly string[]): boolean {
+	if (!roots.length || !isAbsolute(path) || path.split(/[\\/]/).includes("..")) return false;
+	let file: string;
+	try {
+		file = realpathSync(path);
+		if (!statSync(file).isFile()) return false;
+	} catch { return false; }
+	return roots.some((dir) => file.startsWith(dir.endsWith(sep) ? dir : dir + sep));
 }
 
 /** The agent asks before a tool runs: shown to the person as a question with the agent's own options. */
@@ -116,6 +142,7 @@ export async function askPermission(questions: QuestionManager, sessionId: strin
 		...(recommended >= 0 ? { recommended: labels[recommended] } : {}),
 		...(warn.some(Boolean) ? { descriptions: warn } : {}),
 		allowFreeText: false,
+		permission: true,
 	}, signal);
 	if (outcome.status !== "answered") return null;
 	const i = labels.indexOf(outcome.answer);

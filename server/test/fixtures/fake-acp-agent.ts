@@ -175,6 +175,15 @@ for await (const line of createInterface({ input: process.stdin })) {
 				const note = params.prompt.find((p: { text?: string }) => p.text?.includes("This chat continues on another account"))?.text ?? "no note";
 				text(note.includes("first question") ? "note has history" : "note without history"); done(id); break;
 			}
+			// like Antigravity reading a file outside the folder: the call is reported, then asked about
+			const readTarget = input === "ask read" ? process.env.FAKE_ACP_READ_PATH ?? "/etc/hostname" : input?.startsWith("ask read ") ? input.slice(9) : undefined;
+			if (readTarget !== undefined) {
+				hanging = id;
+				update("tool_call", { toolCallId: "r", kind: "read", title: "File", status: "pending", locations: [{ path: readTarget }] });
+				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "r", title: "File" }, options: [
+					{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "Deny" }] } });
+				continue;
+			}
 			switch (input) {
 				case "use pipaya": case "use pipaya with model": {
 					if (!pipaya?.command) { text("no pipaya stdio server in session/new"); break; }
