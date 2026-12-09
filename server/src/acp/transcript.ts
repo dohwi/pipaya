@@ -1,4 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { bridgeToolName } from "./bridge.ts";
 import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
@@ -39,7 +40,12 @@ export function mapTool(id: string, u: Wire, provider = "") {
 	const diffs = blocks.filter(b => b?.type === "diff" && typeof b.path === "string");
 	let name: string, args: ToolCall["arguments"];
 	const native = nativeTask(provider, u);
-	if (native) {
+	const bridge = bridgeToolName(provider, u);
+	if (bridge) {
+		name = bridge;
+		args = { ...(provider === "acp-codex" ? object(raw.arguments) : object(u.rawInput ?? (provider === "acp-agy" ? u.args : undefined))) };
+		delete args.toolSummary;
+	} else if (native) {
 		name = "subagent";
 		args = Object.fromEntries(Object.entries(native).filter((v): v is [string, string] => typeof v[1] === "string"));
 	} else switch (kind) {
@@ -62,7 +68,7 @@ export function mapTool(id: string, u: Wire, provider = "") {
 		case "delete": case "move": name = "edit"; args = { path: path ?? "" }; break;
 		case "search": name = "grep"; args = { pattern: str(raw.pattern) ?? str(raw.query) ?? title, ...(path !== undefined ? { path } : {}) }; break;
 		case "fetch": name = "fetch"; args = { url: str(raw.url) ?? title }; break;
-		default: name = "acp_tool"; args = { ...raw, title };
+		default: name = "acp_tool"; args = { title, ...raw };
 	}
 	// Parentage is transport metadata, never inferred from a raw tool argument.
 	delete args.acpParentId;

@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isLoopback } from "../auth-throttle.ts";
 import type { AcpMcpServer } from "./agent.ts";
+import type { Wire } from "./rpc.ts";
 
 export type AcpBridgeEntry = Extract<AcpMcpServer, { command: string }>;
 
 export const ACP_BRIDGE_PROXY_FLAG = "--acp-bridge-proxy";
 export const ACP_BRIDGE_PATH = "/mcp/session/:id";
+export const ACP_BRIDGE_SERVER = "pipaya";
+export const ACP_AGY_BRIDGE_SERVER = "pipaya_session";
 /**
  * The retired terminal mode's hook command. Antigravity profiles may still list it in their hooks.json until the next
  * chat start cleans it up, so the binary keeps answering it by doing nothing (rather than booting another server).
@@ -149,7 +152,7 @@ export class AcpBridge {
 		this.live.set(id, { expected: Buffer.from(authorization), lease, revoke });
 		const [command, ...prefix] = selfCommand("./bridge-proxy.ts", ACP_BRIDGE_PROXY_FLAG);
 		return {
-			entry: { name: "pipaya", command: command!, args: [...prefix, path], env: [] },
+			entry: { name: ACP_BRIDGE_SERVER, command: command!, args: [...prefix, path], env: [] },
 			bearer, revoke, leasePath: path, privateFile, url, signal: lifecycle.signal,
 		};
 	}
@@ -170,3 +173,30 @@ export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["generate_image", "Generate or edit an image and save it in the workspace."],
 	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer."],
 ]);
+
+/**
+ * Identify the CLI's exact, server-qualified tool name, never a name from model-controlled arguments.
+ * Codex's renderer sets kind `execute` for MCP too, so require its MCP input envelope as well as its exact title.
+ * Other adapters report `other` (or omit kind); if both title and name are present, they must agree.
+ */
+export function bridgeToolName(provider: string, call: Wire): string | undefined {
+	const { kind, name, title, rawInput } = call;
+	for (const tool of ACP_BRIDGE_TOOLS.keys()) {
+		if (provider === "acp-codex") {
+			if ((kind === undefined || kind === "execute") && name === undefined && title === `${ACP_BRIDGE_SERVER}: ${tool}` &&
+				rawInput?.server === ACP_BRIDGE_SERVER && rawInput?.tool === tool && Object.hasOwn(rawInput, "arguments")) return tool;
+		} else if (kind === undefined || kind === "other") {
+			if (provider === "acp-agy") {
+				const qualified = `mcp_${ACP_AGY_BRIDGE_SERVER}_${tool}`;
+				if ((name === qualified || title === `Run ${qualified}`) && (name === undefined || name === qualified) &&
+					(title === undefined || title === `Run ${qualified}`)) return tool;
+			} else if (provider === "acp-claude") {
+				const qualified = `mcp__${ACP_BRIDGE_SERVER}__${tool}`;
+				const metaName = call._meta?.claudeCode?.toolName;
+				if ((name === qualified || metaName === qualified || title === qualified) && (name === undefined || name === qualified) &&
+					(metaName === undefined || metaName === qualified) && (title === undefined || title === qualified || title === `${ACP_BRIDGE_SERVER}: ${tool}`)) return tool;
+			}
+		}
+	}
+	return undefined;
+}

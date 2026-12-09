@@ -5,11 +5,11 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { QuestionManager } from "../questions.ts";
 import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
-import type { AcpBridge, AcpBridgeOpen } from "./bridge.ts";
+import { ACP_AGY_BRIDGE_SERVER, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
 import { resetFromReading, type AcpFailover } from "./failover.ts";
 import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
-import { provisionSessionProfile } from "./provision.ts";
+import { agyProfileMcpNames, provisionSessionProfile } from "./provision.ts";
 import type { AcpProfiles } from "./profiles.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
 
@@ -43,7 +43,7 @@ const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -53,16 +53,18 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	const agy = launch.profile.agent === "agy";
 	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
 	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
-	const entry = agy && bridge ? { ...bridge, name: "pipaya_session" } : bridge;
+	const entry = agy && bridge ? { ...bridge, name: ACP_AGY_BRIDGE_SERVER } : bridge;
 	// the skill folders this start linked into the profile: reads inside them need no question (see readsLinkedSkill)
 	let skillRoots: string[] = [];
+	let profileMcpNames: string[] | undefined;
 	const beforeStart = async () => {
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
 		skillRoots = provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
+		if (agy && entry) profileMcpNames = agyProfileMcpNames(configDir);
 	};
-	const servers = deps.mcpServers();
+	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
 	return new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
@@ -72,7 +74,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		messages: input.messages,
 		beforeStart,
 		onDropQueued: input.onDropQueued,
-		mcpServers: entry ? [...servers.filter(({ name }) => name !== entry.name), entry] : servers,
+		mcpServers: entry ? [...servers, entry] : servers,
 		bridgeInstructions: PIPAYA_MCP_INSTRUCTIONS,
 		expectBridge: !!entry,
 		promptNote: input.promptNote,
@@ -101,12 +103,28 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		},
 		holdQueueOn: input.holdQueueOn,
 		askPermission: (req, signal) => {
-			// reading a skill pipaya linked into the profile is what the skill is for: never a question (agy asks for every file outside the folder)
-			const allow = req.readPath && readsLinkedSkill(req.readPath, skillRoots) ? allowOnce(req.options) : undefined;
+			// This lease serves only the session's enabled bridge tools, which still run through pipaya's own policy.
+			const pipayaTool = req.bridgeTool && input.bridge && !input.bridge.signal.aborted && input.bridgeToolNames().includes(req.bridgeTool) &&
+				(!agy || unambiguousAgyBridgeTool(req.bridgeTool, servers, profileMcpNames, agyProfileMcpNames(configDir)));
+			// agy also asks to read linked skill files; those were linked specifically so the CLI can read them.
+			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
+			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
 			return allow ? Promise.resolve(allow.optionId) : askPermission(deps.questions, input.sessionId, req, signal);
 		},
 		log: deps.log,
 	});
+}
+
+/**
+ * Antigravity flattens the server and tool with `_`. If another configured server could supply the
+ * same label (including a profile-level server with the bridge's name), leave the approval to the user.
+ * Check the profile before launch and at approval, since the adapter may have loaded either configuration.
+ * This assumes the profile is not rewritten and reverted while the adapter is loading it.
+ */
+function unambiguousAgyBridgeTool(tool: string, servers: AcpMcpServer[], before: string[] | undefined, current: string[] | undefined): boolean {
+	if (!before || !current) return false;
+	const label = `${ACP_AGY_BRIDGE_SERVER}_${tool}`;
+	return ![...before, ...current, ...servers.map(({ name }) => name)].some((name) => label.startsWith(`${name.toLowerCase().replaceAll("-", "_")}_`));
 }
 
 /** The CLI's plain "allow this once" answer, if it offers one. */

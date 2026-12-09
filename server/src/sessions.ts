@@ -2938,6 +2938,7 @@ export class SessionManager {
 		try {
 			acp = createAcpAgent(deps, {
 				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
+				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,

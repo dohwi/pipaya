@@ -2,6 +2,7 @@ import type { AgentEvent, AgentMessage, AgentState } from "@earendil-works/pi-ag
 import type { Api, AssistantMessage, AssistantMessageEvent, ImageContent, Model, StopReason, ToolCall, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE } from "../session-helpers.ts";
+import { bridgeToolName } from "./bridge.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
@@ -17,6 +18,8 @@ export interface AcpPermissionRequest {
 	toolCallId: string; title: string; options: { optionId: string; name: string; kind: string }[];
 	/** The one absolute file an Antigravity call only reads (see singleRead); unset for anything else. */
 	readPath?: string;
+	/** An exact bridge-tool identity on the permission request, consistent with any earlier call report. */
+	bridgeTool?: string;
 }
 /** A carried-over conversation could not be reopened; the session's next send tries again. */
 export class AcpResumeError extends Error {}
@@ -453,15 +456,20 @@ export class AcpAgent {
 		if (!signal || signal.aborted || !this.accepting || params.sessionId !== this.id) return cancelled;
 		const { toolCall, options } = params;
 		if (typeof toolCall?.toolCallId !== "string" || !Array.isArray(options) || !options.every(o => typeof o?.optionId === "string" && typeof o.name === "string" && typeof o.kind === "string")) return cancelled;
+		if (new Set(options.map((o) => o.optionId)).size !== options.length) return cancelled;
+		const reported = this.calls.get(toolCall.toolCallId)?.wire;
+		const provider = this.state.model.provider;
+		const requestedBridgeTool = bridgeToolName(provider, toolCall);
+		const bridgeTool = requestedBridgeTool && (!reported || bridgeToolName(provider, reported) === requestedBridgeTool) ? requestedBridgeTool : undefined;
 		// The question is answered on the call's own card (same id), so a call the CLI asks about before reporting it gets one now
-		if (!this.calls.has(toolCall.toolCallId)) this.addCall({ ...toolCall, sessionUpdate: "tool_call", status: "pending" }, true);
+		if (!reported) this.addCall({ ...toolCall, sessionUpdate: "tool_call", status: "pending" }, true);
 		this.flushCalls();
 		let cancel!: () => void;
 		const aborted = new Promise<null>(resolve => { cancel = () => resolve(null); });
 		signal.addEventListener("abort", cancel, { once: true });
 		try {
 			const readPath = this.kind === "agy" ? singleRead(this.calls.get(toolCall.toolCallId)?.wire, toolCall) : undefined;
-			const optionId = await Promise.race([aborted, this.opts.askPermission({ toolCallId: toolCall.toolCallId, title: toolCall.title ?? "Tool permission", options, ...(readPath ? { readPath } : {}) }, signal)]);
+			const optionId = await Promise.race([aborted, this.opts.askPermission({ toolCallId: toolCall.toolCallId, title: toolCall.title ?? "Tool permission", options, ...(readPath ? { readPath } : {}), ...(bridgeTool ? { bridgeTool } : {}) }, signal)]);
 			const picked = signal.aborted ? undefined : options.find(o => o.optionId === optionId);
 			if (!picked || picked.kind.startsWith("reject")) this.settleRefused(toolCall.toolCallId);
 			return picked ? { outcome: { outcome: "selected", optionId } } : cancelled;

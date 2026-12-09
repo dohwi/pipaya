@@ -176,11 +176,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 				text(note.includes("first question") ? "note has history" : "note without history"); done(id); break;
 			}
 			// like Antigravity reading a file outside the folder: the call is reported, then asked about
-			const readTarget = input === "ask read" ? process.env.FAKE_ACP_READ_PATH ?? "/etc/hostname" : input?.startsWith("ask read ") ? input.slice(9) : undefined;
+			const readFirst = input?.startsWith("ask read first ");
+			const readTarget = readFirst ? input?.slice("ask read first ".length) : input === "ask read" ? process.env.FAKE_ACP_READ_PATH ?? "/etc/hostname" : input?.startsWith("ask read ") ? input.slice(9) : undefined;
 			if (readTarget !== undefined) {
 				hanging = id;
-				update("tool_call", { toolCallId: "r", kind: "read", title: "File", status: "pending", locations: [{ path: readTarget }] });
-				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "r", title: "File" }, options: [
+				const read = { toolCallId: "r", kind: "read", title: "File", locations: [{ path: readTarget }] };
+				if (!readFirst) update("tool_call", { ...read, status: "pending" });
+				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: readFirst ? read : { toolCallId: "r", title: "File" }, options: [
 					{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "Deny" }] } });
 				continue;
 			}
@@ -199,6 +201,20 @@ for await (const line of createInterface({ input: process.stdin })) {
 				} finally { await client.close(); }
 				done(id);
 				break;
+			}
+			if (input?.startsWith("ask agy tool ")) {
+				const scenario = input.slice("ask agy tool ".length);
+				const title = scenario === "other-server" ? "Run mcp_pipaya_sessionx_schedule" : "Run mcp_pipaya_session_schedule";
+				const toolCall = { toolCallId: "bridge", kind: "other", title, rawInput: { action: "create", title: "probe-x", toolSummary: "creating" } };
+				if (scenario === "conflict") update("tool_call", { ...toolCall, title: "Run mcp_pipaya_session_goal" });
+				hanging = id;
+				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall, options: [
+					{ optionId: "deny", kind: "reject_once", name: "Deny" },
+					{ optionId: "always", kind: "allow_always", name: "Always allow" },
+					{ optionId: "bypass", kind: "allow_once", name: "Yes, and bypass permissions" },
+					...(scenario === "no-once" ? [] : [{ optionId: "once", kind: "allow_once", name: "Allow once" }]),
+				] } });
+				continue;
 			}
 			switch (input) {
 				case "use pipaya": case "use pipaya with model": {
