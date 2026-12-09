@@ -107,6 +107,17 @@ test("used up: a main window at 0% (5-hour or weekly, in any pool); a per-model 
 	expect(one([{ ...w5(10), group: "G" }, { ...wk(100), group: "C" }])).toBe(true);
 	expect(one([w5(100)], { status: "error" })).toBe(false);
 	expect(one([])).toBe(false);
+	// a feature pool beside the account's own windows (Codex GPT Image) decides nothing, full or empty
+	const image = (used: number) => ({ label: "1-day", group: "GPT Image", usedPercent: used, windowMinutes: 1440 });
+	expect(one([wk(40), image(100)])).toBe(false);
+	expect(one([wk(100), image(0)])).toBe(true);
+});
+
+test("a feature pool beside the main windows stays off the tile and gets its own heading in the popover", () => {
+	const a = acct("codex", "x", [{ label: "Weekly", usedPercent: 100, windowMinutes: 10080 }, { label: "1-day", group: "GPT Image", usedPercent: 0, windowMinutes: 1440 }]);
+	const t1 = tile("Codex", [a]);
+	expect(rem(t1)).toEqual([[0]]);
+	expect(summaryRows(t1).map((r) => [r.pool, r.label, r.remaining])).toEqual([["", "Weekly", 0], ["GPT Image", "Daily", 100]]);
 });
 
 test("resetIn counts down in days, hours and minutes, and says nothing for a past or missing time", () => {

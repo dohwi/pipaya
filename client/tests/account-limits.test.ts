@@ -69,3 +69,9 @@ test("5-hour reads above weekly within each pool, pools keep their order", () =>
 	expect(limits.map(l => `${l.group}:${l.remaining}`)).toEqual(["Gemini:100", "Gemini:99", "Claude:94", "Claude:97", "Claude:95", "Claude:96"]);
 	expect(windowSummary(limits).map(l => l.window)).toEqual(["5 h", "Weekly", "Monthly"]);
 });
+import { windowName } from "../src/lib/account-limits";
+
+test("window names by length are translated; a tool's own name is kept", () => {
+	expect(["5-hour", "Weekly", "Weekly · Opus", "1-day", "30-day", "Monthly", "3-day", "2-hour", "90-minute", "Limit", "GPT Image", "", "1-days"].map(windowName))
+		.toEqual(["5 h", "Weekly", "Weekly · Opus", "Daily", "Monthly", "Monthly", "3 days", "2 h", "90 min", "Limit", "GPT Image", "", "1-days"]);
+});
