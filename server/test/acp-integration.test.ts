@@ -2,13 +2,14 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpBridge, acpBridgeBaseUrl, isAcpBridgePeer } from "../src/acp/bridge.ts";
 import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 import { redactSecrets } from "../src/acp/rpc.ts";
-import { askPermission, uniqueLabels } from "../src/acp/runtime.ts";
+import { allowOnce, askPermission, readsLinkedSkill, uniqueLabels } from "../src/acp/runtime.ts";
+import { LEFT_TO_AGENT } from "../src/questions.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { CONTINUATION_PROMPT } from "../src/goals.ts";
@@ -283,6 +284,41 @@ describe("set up from the apps", () => {
 			if (originalSession) await api("DELETE", `/sessions/${originalSession}`);
 			await api("PUT", "/acp/profiles", { profiles: PROFILES });
 			rmSync(cli, { force: true });
+		}
+	});
+
+	test("Antigravity reading a skill pipaya linked into its profile is let through; any other file is still asked", async () => {
+		const profiles = [...PROFILES, { id: "agyread", label: "Agy read", agent: "agy", enabled: true }];
+		const cli = join(bin, "agy");
+		const skillDir = join(dir, "home", ".agents", "skills", "notes");
+		mkdirSync(skillDir, { recursive: true });
+		writeFileSync(join(skillDir, "SKILL.md"), "---\nname: notes\ndescription: Notes skill\n---\nbody");
+		writeFileSync(join(dir, "outside.md"), "x");
+		writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))} "$@"\n`, { mode: 0o755 });
+		let id: string | undefined;
+		try {
+			expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
+			id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agyread" })).json.id as string;
+			const linked = join(dir, "acp-profiles", "agyread", ".gemini", "config", "skills", "notes", "SKILL.md");
+			await api("POST", `/sessions/${id}/messages`, { text: `ask read ${linked}` });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "yes" }]);
+			// a file outside every linked skill is asked about as before, marked as the CLI's permission question
+			await api("POST", `/sessions/${id}/messages`, { text: `ask read ${join(dir, "outside.md")}` });
+			let q: any;
+			for (let i = 0; i < 200 && !q; i++) {
+				q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				if (!q) await Bun.sleep(20);
+			}
+			expect(q).toMatchObject({ toolCallId: "r", permission: true, options: ["Allow", "Deny"] });
+			// left to the agent: refused, never guessed
+			expect((await api("POST", `/sessions/${id}/questions/r`, { answer: null })).status).toBe(200);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "cancelled" }]);
+		} finally {
+			if (id) await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/acp/profiles", { profiles: PROFILES });
+			rmSync(cli, { force: true }); rmSync(join(dir, "home", ".agents", "skills", "notes"), { recursive: true, force: true });
 		}
 	});
 
@@ -1242,6 +1278,47 @@ describe("helpers", () => {
 		expect(asked.toolCallId).toBe("a");
 		expect(asked.descriptions).toBeUndefined();
 		expect(asked.recommended).toBe("Allow");
+		// marked as the CLI's permission question: the client offers no "left to the agent" answer for it
+		expect(asked.permission).toBe(true);
+	});
+
+	test("a left-to-the-agent answer to a permission question refuses it", async () => {
+		const questions = { ask: async () => ({ status: "answered", answer: LEFT_TO_AGENT }) } as any;
+		expect(await askPermission(questions, "s1", { toolCallId: "a", title: "Run?", options: [{ optionId: "y", kind: "allow_once", name: "Allow" }] }, new AbortController().signal)).toBeNull();
+	});
+
+	test("reads inside a linked skill folder are recognised; relative paths, `..`, escapes and other files are not", () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "acp-skill-read-")));
+		try {
+			const skill = join(root, "builtin", "usage"), profile = join(root, "profile", "skills");
+			mkdirSync(join(skill, "references"), { recursive: true }); mkdirSync(profile, { recursive: true }); mkdirSync(join(root, "other"));
+			writeFileSync(join(skill, "SKILL.md"), "x"); writeFileSync(join(skill, "references", "a.md"), "x");
+			writeFileSync(join(root, "secret.md"), "x"); writeFileSync(join(root, "builtin", "outside.md"), "x");
+			// the CLI reads through the link pipaya put in its profile
+			symlinkSync(skill, join(profile, "usage"), "dir");
+			// a link inside the skill that points out of it is followed, then refused
+			symlinkSync(join(root, "secret.md"), join(skill, "escape.md"));
+			const roots = [skill];
+			expect(readsLinkedSkill(join(profile, "usage", "references", "a.md"), roots)).toBe(true);
+			expect(readsLinkedSkill(join(skill, "SKILL.md"), roots)).toBe(true);
+			expect(readsLinkedSkill("builtin/usage/SKILL.md", roots)).toBe(false);
+			expect(readsLinkedSkill(join(skill, "escape.md"), roots)).toBe(false);
+			// `..` after the profile link climbs out of the link's target, so it is never let through
+			expect(readsLinkedSkill(`${profile}/usage/../outside.md`, roots)).toBe(false);
+			expect(readsLinkedSkill(`${skill}/references/../SKILL.md`, roots)).toBe(false);
+			expect(readsLinkedSkill(join(skill, "missing.md"), roots)).toBe(false);
+			expect(readsLinkedSkill(skill, roots)).toBe(false);
+			expect(readsLinkedSkill(join(root, "builtin", "usage-other", "x"), roots)).toBe(false);
+			expect(readsLinkedSkill("", roots)).toBe(false);
+			expect(readsLinkedSkill(join(skill, "SKILL.md"), [])).toBe(false);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("allowOnce picks the plain allow-once answer, never one that drops approvals", () => {
+		expect(allowOnce([{ optionId: "a", kind: "allow_always", name: "Always" }, { optionId: "o", kind: "allow_once", name: "Allow" }])?.optionId).toBe("o");
+		expect(allowOnce([{ optionId: "b", kind: "allow_once", name: "Yes, and bypass permissions" }])).toBeUndefined();
+		expect(allowOnce([{ optionId: "n", kind: "reject_once", name: "Deny" }])).toBeUndefined();
+		expect(allowOnce([])).toBeUndefined();
 	});
 });
 

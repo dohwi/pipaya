@@ -15,6 +15,8 @@ export type AcpMcpServer =
 	| { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
 export interface AcpPermissionRequest {
 	toolCallId: string; title: string; options: { optionId: string; name: string; kind: string }[];
+	/** The one absolute file an Antigravity call only reads (see singleRead); unset for anything else. */
+	readPath?: string;
 }
 /** A carried-over conversation could not be reopened; the session's next send tries again. */
 export class AcpResumeError extends Error {}
@@ -74,6 +76,30 @@ const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite
 const REPLAY_MAX = 50_000;
 const stops: Record<string, StopReason> = { end_turn: "stop", max_tokens: "length", max_turn_requests: "length", refusal: "error", cancelled: "aborted" };
 type Listener = (event: AgentEvent, signal: AbortSignal) => void | Promise<void>;
+
+/**
+ * The one file a call only reads, when nothing about it is ambiguous: the reported call and the permission request both
+ * say `read` (the request may leave it out), every path either names is the same absolute path, with no `..` step.
+ * Anything else (several files, a relative path, a request that says something different) gives undefined.
+ */
+export function singleRead(reported: Wire | undefined, asked: Wire): string | undefined {
+	if (reported?.kind !== "read" || (asked.kind !== undefined && asked.kind !== "read")) return undefined;
+	const paths = new Set<unknown>();
+	for (const w of [reported, asked]) {
+		if (w.locations !== undefined) {
+			if (!Array.isArray(w.locations)) return undefined;
+			for (const l of w.locations) paths.add(l?.path);
+		}
+		for (const raw of [w.rawInput, w.args]) {
+			if (raw === undefined || raw === null) continue;
+			if (typeof raw !== "object") return undefined;
+			for (const key of ["path", "file_path", "absolute_path", "paths", "file_paths", "AbsolutePath"]) if (key in raw) paths.add(raw[key]);
+		}
+	}
+	if (paths.size !== 1) return undefined;
+	const [path] = paths;
+	return typeof path === "string" && path.startsWith("/") && !path.split("/").includes("..") ? path : undefined;
+}
 
 export class AcpAgent {
 	readonly state: State;
@@ -434,7 +460,8 @@ export class AcpAgent {
 		const aborted = new Promise<null>(resolve => { cancel = () => resolve(null); });
 		signal.addEventListener("abort", cancel, { once: true });
 		try {
-			const optionId = await Promise.race([aborted, this.opts.askPermission({ toolCallId: toolCall.toolCallId, title: toolCall.title ?? "Tool permission", options }, signal)]);
+			const readPath = this.kind === "agy" ? singleRead(this.calls.get(toolCall.toolCallId)?.wire, toolCall) : undefined;
+			const optionId = await Promise.race([aborted, this.opts.askPermission({ toolCallId: toolCall.toolCallId, title: toolCall.title ?? "Tool permission", options, ...(readPath ? { readPath } : {}) }, signal)]);
 			const picked = signal.aborted ? undefined : options.find(o => o.optionId === optionId);
 			if (!picked || picked.kind.startsWith("reject")) this.settleRefused(toolCall.toolCallId);
 			return picked ? { outcome: { outcome: "selected", optionId } } : cancelled;

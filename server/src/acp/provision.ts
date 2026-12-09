@@ -64,6 +64,8 @@ export interface ProvisionResult {
 	linked: string[];
 	/** Paths that exist and are not pipaya's: left as they are. */
 	kept: string[];
+	/** Real folders of the skills linked into the profile and pipaya's after this run (the CLI reads them through the links). */
+	skillRoots?: string[];
 	removed: string[];
 }
 
@@ -90,13 +92,15 @@ function removeAgyHook(configDir: string, command: string): boolean {
 const SKILL_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 /** Links the person's skills and instructions into the profile before its CLI starts. */
+/** Returns the real folders of the skills linked in (none when the setup failed). */
 export function provisionSessionProfile(input: Omit<ProvisionInput, "home" | "mcp"> & {
 	profileId: string; home?: string; log?: (msg: string) => void;
-}): void {
+}): string[] {
 	try {
-		provisionProfile({ ...input, home: input.home ?? homedir() });
+		return provisionProfile({ ...input, home: input.home ?? homedir() }).skillRoots ?? [];
 	} catch (e) {
 		input.log?.(`agent CLI setup of ${input.profileId} failed: ${e instanceof Error ? e.message : String(e)}`);
+		return [];
 	}
 }
 
@@ -105,7 +109,8 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 	const layout = agentLayout(input.agent, input.configDir);
 	const manifest = readManifest(input.configDir);
 	const owned = new Set(manifest.links);
-	const out: ProvisionResult = { linked: [], kept: [], removed: [] };
+	const out: ProvisionResult = { linked: [], kept: [], removed: [], skillRoots: [] };
+	const skillLinks = new Set<string>();
 	const wanted = new Map<string, string>(); // link path (relative to configDir) → target
 
 	const global = join(input.home, ".agents", "AGENTS.md");
@@ -120,7 +125,9 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 		if (!real) continue;
 		if (nativeSkills && inside(nativeSkills, real)) continue;
 		seen.add(s.name);
-		wanted.set(rel(input.configDir, join(layout.skillsDir, s.name)), real);
+		const link = rel(input.configDir, join(layout.skillsDir, s.name));
+		wanted.set(link, real);
+		skillLinks.add(link);
 	}
 
 	for (const [link, target] of wanted) {
@@ -135,11 +142,13 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 		} catch { /* missing */ }
 		if (exists && !owned.has(link)) { out.kept.push(abs); continue; }
 		if (exists && current === null) { out.kept.push(abs); owned.delete(link); continue; } // replaced by a real file or folder since
-		if (current === target) continue;
-		if (exists) unlinkSync(abs);
-		symlinkSync(target, abs, isDir(target) ? "dir" : "file");
-		owned.add(link);
-		out.linked.push(abs);
+		if (current !== target) {
+			if (exists) unlinkSync(abs);
+			symlinkSync(target, abs, isDir(target) ? "dir" : "file");
+			owned.add(link);
+			out.linked.push(abs);
+		}
+		if (skillLinks.has(link)) out.skillRoots!.push(target);
 	}
 	for (const link of [...owned]) {
 		if (wanted.has(link)) continue;

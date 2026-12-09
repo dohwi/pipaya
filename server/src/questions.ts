@@ -28,6 +28,8 @@ export interface QuestionRequest {
 	allowFreeText: boolean;
 	/** Set when several questions were asked at once; one entry per question, in order. */
 	items?: QuestionItem[];
+	/** An agent CLI asks before it runs a tool: only its own options answer it (nothing is left to the agent). */
+	permission?: boolean;
 	requestedAt: number;
 }
 

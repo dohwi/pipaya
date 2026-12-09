@@ -14,7 +14,7 @@ export const lang = (tag: string | undefined | null): Lang => (tag ?? "").toLowe
 
 const WORDS = {
   ko: {
-    done: "작업 완료", failed: "작업 실패", question: "답변 필요",
+    done: "작업 완료", failed: "작업 실패", question: "답변 필요", permission: "권한 요청",
     noAnswer: "작업이 끝났습니다", noReason: "원인을 알 수 없는 오류로 멈췄습니다",
     shutdown: "서버가 종료되어 작업이 중단되었습니다",
     restart: "서버가 예기치 않게 멈춰 작업이 중단되었습니다",
@@ -23,7 +23,7 @@ const WORDS = {
     took: (s: string) => `${s} 걸림`, test: "시험 알림", testBody: "이 알림이 보이면 알림이 정상입니다",
   },
   en: {
-    done: "Done", failed: "Failed", question: "Answer needed",
+    done: "Done", failed: "Failed", question: "Answer needed", permission: "Permission needed",
     noAnswer: "The task has finished", noReason: "Stopped by an unknown error",
     shutdown: SHUTDOWN_RUN_ERROR,
     restart: RESTART_RUN_ERROR,
@@ -77,9 +77,10 @@ export function runText(f: RunFacts, l: Lang): Text {
   return { title: head("✅", w.done, f.title), body: `${lead}${took}` };
 }
 
-export function questionText(f: { title: string; question: string }, l: Lang): Text {
+/** `permission`: an agent CLI asks before it runs a tool (not the agent's ask_user question), so the title says so. */
+export function questionText(f: { title: string; question: string; permission?: boolean }, l: Lang): Text {
   const w = WORDS[l];
-  return { title: head("❓", w.question, f.title), body: f.question.trim() ? preview(f.question, 140) : w.asks };
+  return { title: f.permission ? head("🔐", w.permission, f.title) : head("❓", w.question, f.title), body: f.question.trim() ? preview(f.question, 140) : w.asks };
 }
 
 export const testText = (l: Lang): Text => ({ title: `🔔 ${WORDS[l].test}`, body: WORDS[l].testBody });
