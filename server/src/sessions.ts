@@ -3339,12 +3339,20 @@ export class SessionManager {
 		return !isAcpProvider(provider) || (!!this.acp && provider === "acp-claude" && cliDelegateEnabled());
 	}
 
-	/** The API model a subagent of an agent-CLI chat runs on when neither the call nor its role names one. */
-	private delegateStandIn(): { provider: string; model: string } | null {
-		const usable = (c: { provider: string; model: string } | null | undefined) =>
-			c && !isAcpProvider(c.provider) && this.registry.models.getModel(c.provider, c.model) && !this.registry.isImageModel?.(c.provider, c.model) && !this.registry.isModelHidden?.(c.provider, c.model)
-				? { provider: c.provider, model: c.model } : null;
-		return usable(this.registry.defaultSelection?.()) ?? usable(this.fallbackModel?.resolve());
+	/**
+	 * The API model a subagent of an agent-CLI chat runs on when neither the call nor its role names one: the new-chat
+	 * default, else the fallback model (with the fallback's own strength), each only when it is a visible chat model whose
+	 * provider is signed in. `allowlist`/`defined` delegate policies govern the call's `model` argument, not this choice.
+	 */
+	private async delegateStandIn(): Promise<{ provider: string; model: string; thinkingLevel?: ThinkingLevel } | null> {
+		const usable = async (c: { provider: string; model: string } | null | undefined) =>
+			!!c && !isAcpProvider(c.provider) && !!this.registry.models.getModel(c.provider, c.model) && !this.registry.isImageModel?.(c.provider, c.model)
+			&& !this.registry.isModelHidden?.(c.provider, c.model) && !!(await this.registry.models.checkAuth(c.provider));
+		const def = this.registry.defaultSelection?.();
+		if (def && await usable(def)) return { provider: def.provider, model: def.model };
+		const fb = this.fallbackModel?.resolve();
+		if (fb && await usable(fb)) return { provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) };
+		return null;
 	}
 
 	/**
@@ -3375,10 +3383,14 @@ export class SessionManager {
 		if (!spec && !this.cliCanDelegate(provider)) {
 			// A chat on an agent CLI that cannot run headless subagents: a subagent with no model of its own runs on the
 			// new-chat default model, else the fallback model, instead of inheriting a model it can never use.
-			const alt = this.delegateStandIn();
-			if (!alt) throw badRequest(`this chat runs on an agent CLI, which cannot run subagents; pass \`model\` (an API model) or set a default or fallback API model${this.availableModelsHint()}`);
+			const alt = await this.delegateStandIn();
+			if (!alt) {
+				const remedy = pol.policy === "defined" ? "use a role that names an API model" : "pass `model` (an API model) or use a role that names one";
+				throw badRequest(`this chat runs on an agent CLI, which cannot run subagents; ${remedy}, or set a signed-in default or fallback API model`);
+			}
 			provider = alt.provider;
 			modelId = alt.model;
+			if (!def.thinking) requestedThinking ??= alt.thinkingLevel;
 		}
 		if (spec) {
 			const split = this.splitSpec(undefined, spec, rec.provider);

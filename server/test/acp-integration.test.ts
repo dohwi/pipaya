@@ -901,14 +901,20 @@ describe("agent CLI sessions", () => {
 			// no API default and no fallback: a clear refusal that says what to do
 			const refused = await ask();
 			expect(refused.startsWith("ERROR ")).toBe(true);
-			expect(refused).toContain("pass `model`");
+			expect(refused).toContain("use a role that names an API model");
 			expect((await api("PUT", "/configuration/providers/deleg-echo", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL] })).status).toBe(200);
+			// the fallback alone serves too
+			expect((await api("PUT", "/fallback-model", { model: { provider: "deleg-echo", model: ECHO_MODEL.id } })).status).toBe(200);
+			expect(await ask()).toContain("PONG from api");
+			expect((await api("PUT", "/fallback-model", { model: null })).status).toBe(200);
+			const before = upstream.requests.length;
 			expect((await api("PUT", "/configuration/defaults", { provider: "deleg-echo", model: ECHO_MODEL.id })).status).toBe(200);
 			expect(await ask()).toContain("PONG from api");
-			expect(upstream.requests.some((r) => r.path.endsWith("/chat/completions"))).toBe(true);
+			expect(upstream.requests.length).toBeGreaterThan(before);
 		} finally {
 			await api("DELETE", `/sessions/${id}`);
 			await api("PUT", "/configuration/defaults", null);
+			await api("PUT", "/fallback-model", { model: null });
 			await api("DELETE", "/configuration/providers/deleg-echo");
 			rmSync(join(ws, ".agents", "subagents", "probe.md"), { force: true });
 			upstream.stop();
