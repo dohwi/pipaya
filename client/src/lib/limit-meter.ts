@@ -24,7 +24,7 @@ export interface MeterBar {
 export interface MeterColumn {
 	/** The pool it stands for, as the CLI named it; empty for a tile without pools. */
 	pool: string;
-	/** Two bars (5-hour over weekly) when both are known, else one. */
+	/** Two bars (5-hour over weekly) when both are known; without either, up to two other windows (monthly ones). */
 	bars: MeterBar[];
 	color: string;
 }
@@ -34,6 +34,8 @@ const SHORT = 300;
 const WEEK = 10_080;
 /** At most this many pools side by side: a third would not fit the tile. */
 const MAX_POOLS = 2;
+/** At most this many bars in a column: the tile's slot holds two. */
+const MAX_BARS = 2;
 const left = (w: Window | undefined): number | null =>
 	w && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100 ? 100 - w.usedPercent : null;
 const isShort = (w: Window) => w.windowMinutes === SHORT || w.label === "5-hour";
@@ -59,9 +61,10 @@ export function meterColumns(tile: LimitTile, mark: LimitMark | null = tileMark(
 		const week = mean(per.map((ws) => left(ws.find(isWeek))));
 		if (short !== null && week !== null) return { pool, bars: [bar(short), bar(week)], color };
 		if (short !== null || week !== null) return { pool, bars: [bar(short ?? week)], color };
-		// neither a 5-hour nor a weekly window (a monthly allowance): the tightest window it has
-		const tight = mean(per.map((ws) => ws.reduce<number | null>((m, w) => { const l = left(w); return l === null ? m : m === null ? l : Math.min(m, l); }, null)));
-		return { pool, bars: [bar(tight)], color };
+		// neither a 5-hour nor a weekly window (monthly allowances): the first two it reports, one bar each, by name
+		const labels = [...new Set(per.flatMap((ws) => ws.filter((w) => left(w) !== null).map((w) => w.label)))].slice(0, MAX_BARS);
+		const bars = labels.map((label) => bar(mean(per.map((ws) => left(ws.find((w) => w.label === label))))));
+		return { pool, bars: bars.length ? bars : [bar(null)], color };
 	};
 	const empty: MeterColumn = { pool: "", bars: [bar(null)], color: poolColor(mark, undefined) };
 	const main = column((w) => !w.group, "");
