@@ -271,6 +271,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 					break;
 				}
 				case "spawn status only": update("tool_call_update", { toolCallId: "spawn", status: "completed" }); break;
+				case "correct wait": update("tool_call_update", { toolCallId: "wait", status: "failed", rawOutput: "wait corrected",
+					rawInput: { agentsStates: { child: { status: "completed", message: "corrected child" } } } }); break;
+				case "completed wait at teardown": {
+					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: spawnInput, status: "completed" });
+					update("tool_call", { toolCallId: "wait", title: "wait", rawInput: spawnInput, status: "completed" });
+					process.once("SIGTERM", () => { waitReport("after dispose"); setTimeout(() => process.exit(0), 25); });
+					break;
+				}
 				case "revise wait": waitReport("next report"); break;
 				case "early Codex activity": {
 					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: { ...spawnInput, receiverThreadIds: [] } });

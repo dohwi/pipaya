@@ -110,6 +110,8 @@ export function singleRead(reported: Wire | undefined, asked: Wire): string | un
 	return typeof path === "string" && path.startsWith("/") && !path.split("/").includes("..") ? path : undefined;
 }
 
+type CompletedWait = { senderThreadId: string; receiverThreadIds: string[]; message: WeakRef<AssistantMessage>; result: WeakRef<ToolResultMessage> };
+
 export class AcpAgent {
 	readonly state: State;
 	private listeners = new Set<Listener>();
@@ -149,7 +151,7 @@ export class AcpAgent {
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
 	private calls = new Map<string, AcpCallEntry>();
-	private readonly completedWaits = new Map<string, { senderThreadId: string; receiverThreadIds: string[] }>();
+	private readonly completedWaits = new Map<string, CompletedWait>();
 	private codex = new CodexOutcomes();
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
@@ -352,7 +354,7 @@ export class AcpAgent {
 		}
 	}
 	private onUpdate(method: string, params: Wire) {
-		if (method !== "session/update") return;
+		if (this.disposed || method !== "session/update") return;
 		if (!this.ready) {
 			// Keep only the newest command/mode updates on open; the transcript replay is kept apart for `open()`.
 			const kind = params.update?.sessionUpdate;
@@ -394,13 +396,13 @@ export class AcpAgent {
 		if (this.kind === "codex" && u.sessionUpdate === "tool_call_update") {
 			const wait = this.completedWaits.get(u.toolCallId);
 			if (wait) {
-				this.observeCodex({ ...u, rawInput: { ...wait, ...u.rawInput } });
+				this.updateCompletedWait(u, wait);
 				return;
 			}
 		}
 		if (!this.accepting) {
 			// A late result may repair an existing card, never start another turn or run a tool.
-			if (!this.disposed && u.sessionUpdate === "tool_call_update" && this.calls.has(u.toolCallId)) this.toolUpdate(u);
+			if (u.sessionUpdate === "tool_call_update" && this.calls.has(u.toolCallId)) this.toolUpdate(u);
 			return;
 		}
 		if (parentCall(u) && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk")) return;
@@ -478,7 +480,7 @@ export class AcpAgent {
 		}
 		if (observe && this.kind === "codex") {
 			this.observeCodex(entry.wire);
-			if (entry.result && entry.wire.title === "wait" && entry.wire.status === "completed") this.compactWait(u.toolCallId, entry.wire);
+			if (entry.result && entry.wire.title === "wait" && (entry.wire.status === "completed" || this.completedWaits.has(u.toolCallId))) this.compactWait(u.toolCallId, entry);
 		}
 	}
 	private async incoming(method: string, params: Wire): Promise<Wire> {
@@ -553,11 +555,33 @@ export class AcpAgent {
 		}
 		return pending;
 	}
-	private compactWait(id: string, wire: Wire) {
-		const raw = wire.rawInput;
-		if (typeof raw?.senderThreadId !== "string" || !Array.isArray(raw.receiverThreadIds)) return;
-		this.completedWaits.set(id, { senderThreadId: raw.senderThreadId, receiverThreadIds: raw.receiverThreadIds });
+	private compactWait(id: string, entry: AcpCallEntry) {
+		const raw = entry.wire.rawInput;
+		if (!entry.result || typeof raw?.senderThreadId !== "string" || !Array.isArray(raw.receiverThreadIds)) return;
+		this.completedWaits.set(id, { senderThreadId: raw.senderThreadId, receiverThreadIds: raw.receiverThreadIds,
+			message: new WeakRef(entry.message), result: new WeakRef(entry.result) });
+		if (this.completedWaits.size > 256) this.completedWaits.delete(this.completedWaits.keys().next().value!);
 		this.calls.delete(id);
+	}
+	private updateCompletedWait(u: Wire, wait: CompletedWait) {
+		const id = u.toolCallId;
+		let message = wait.message.deref(), result = wait.result.deref();
+		// The projected transcript owns live cards. Only compacted messages can need a DB read.
+		if (!message || !result) for (const m of this.opts.archivedCalls?.([id]) ?? []) {
+			if (m.role === "assistant") {
+				message = m.provider === this.state.model.provider && acpProfileOf(m.model) === acpProfileOf(this.state.model.id) ? m : undefined;
+				result = undefined;
+			} else if (message && m.role === "toolResult" && m.toolCallId === id) result = m;
+		}
+		const call = message?.content.find((b): b is ToolCall => b.type === "toolCall" && b.id === id);
+		const patch = { ...u, rawInput: { senderThreadId: wait.senderThreadId, receiverThreadIds: wait.receiverThreadIds, ...u.rawInput } };
+		if (!message || !call || !result) { this.observeCodex(patch); return; }
+		const { acpTitle, acpParentId, ...rawInput } = call.arguments;
+		const wire = { ...(result.details as Wire)?.acp, title: acpTitle ?? "wait", codexParentId: acpParentId, rawInput };
+		// Rehydrate only while applying this correction. Carry the original output through sparse patches.
+		this.calls.set(id, { wire, call, message, result, keepStoredReport: true });
+		patch.rawInput = { ...rawInput, ...patch.rawInput };
+		this.toolUpdate(patch);
 	}
 	private retainNativeCalls() {
 		for (const [id, { call, wire }] of this.calls) {
@@ -606,8 +630,8 @@ export class AcpAgent {
 				}
 			}
 		}
-		if (this.kind === "codex") for (const [id, { wire }] of this.calls) {
-			if (wire.title === "wait" && wire.status === "completed") this.compactWait(id, wire);
+		if (this.kind === "codex") for (const [id, entry] of this.calls) {
+			if (entry.wire.title === "wait" && entry.wire.status === "completed") this.compactWait(id, entry);
 		}
 		return fresh;
 	}

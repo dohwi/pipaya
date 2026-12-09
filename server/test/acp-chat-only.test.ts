@@ -354,8 +354,11 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 			await startApp();
 			await api("POST", `/sessions/${id}/messages`, { text: "spawn status only" }); await idle(id);
 			expect((await rows())[0]).toMatchObject({ seq, message: { content: [{ text: "late report" }] } });
-			await api("POST", `/sessions/${id}/messages`, { text: "revise wait" }); await idle(id);
-			expect(await rows()).toMatchObject([{ seq, message: { toolCallId: "spawn", content: [{ text: "next report" }] } }, { message: { toolCallId: "wait" } }]);
+			await api("POST", `/sessions/${id}/messages`, { text: "correct wait" }); await idle(id);
+			expect(await rows()).toMatchObject([
+				{ seq, message: { toolCallId: "spawn", content: [{ text: "corrected child" }] } },
+				{ message: { toolCallId: "wait", content: [{ text: "wait corrected" }], isError: true } },
+			]);
 		} finally {
 			rmSync(join(dir, "acp-profiles", "codex1", ".fake-history/fake-1.json"), { force: true });
 			if (app) await api("DELETE", `/sessions/${id}`);

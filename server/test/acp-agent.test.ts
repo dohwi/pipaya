@@ -351,6 +351,15 @@ test("a wait completed after the turn hands its report back to the retained Code
 	]);
 });
 
+test.skipIf(process.platform === "win32")("a buffered completed-wait update cannot revise a card during dispose", async () => {
+	const revisions: string[] = [];
+	const { agent } = setup({ kind: "codex", onToolCallChanged: m => revisions.push(m.role) });
+	await agent.prompt("completed wait at teardown");
+	revisions.length = 0;
+	await agent.dispose();
+	expect(revisions).toEqual([]);
+});
+
 test("a finished Codex activity gains its parent when the spawn identifies its receiver after the turn", async () => {
 	const parented = Promise.withResolvers<void>();
 	const { agent } = setup({ kind: "codex", onToolCallChanged: (_m, call) => { if (call?.id === "read" && call.arguments.acpParentId) parented.resolve(); } });
