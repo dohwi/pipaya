@@ -14,7 +14,7 @@ import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { CONTINUATION_PROMPT } from "../src/goals.ts";
 import { GOAL_NOTE } from "../src/session-helpers.ts";
-import { echoProviderBody } from "./support/openai-upstream.ts";
+import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 /**
  * The whole path of an agent-CLI session through the app: profile → model acp-<agent>/<id> → session → prompt → the fake ACP
@@ -852,14 +852,67 @@ describe("agent CLI sessions", () => {
 	test("compaction and scheduled runs are refused", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
+		// refused when made, rather than failing at every run
 		const sched = await api("POST", "/schedules", { sessionId: id, prompt: "ping", kind: "once", runAt: Date.now() + 60 * 60_000 });
-		expect(sched.status).toBe(201);
-		const run = await api("POST", `/schedules/${sched.json.id}/run`);
+		expect(sched.status).toBe(400);
+		expect(JSON.stringify(sched.json)).toContain("agent CLI");
+		expect((await api("GET", "/schedules")).json.schedules ?? []).not.toContainEqual(expect.objectContaining({ sessionId: id }));
+		// a task made while the session was on an API model (older rows) still fails at run time and reaches nothing
+		const db = new Database(join(dir, "db.sqlite"));
+		try {
+			db.query(`INSERT INTO scheduled_tasks (id, session_id, title, prompt, kind, run_at, every_ms, enabled, next_run_at, fail_count, created_at, updated_at)
+				VALUES ('legacy-acp', $sid, NULL, 'ping', 'once', $at, NULL, 1, $at, 0, $now, $now)`).run({ $sid: id, $at: Date.now() + 3_600_000, $now: Date.now() });
+		} finally { db.close(); }
+		const run = await api("POST", "/schedules/legacy-acp/run");
 		expect(run.status).toBe(200);
-		// recorded as a failure (so repeated tries switch the task off), and nothing reached the agent CLI
 		expect(run.json).toMatchObject({ lastStatus: "error" });
 		expect(run.json.lastError).toContain("agent CLI");
 		expect(await transcript(id)).toEqual([]);
+		// switching such a task back on is refused too
+		expect((await api("PATCH", "/schedules/legacy-acp", { enabled: false })).status).toBe(200);
+		expect((await api("PATCH", "/schedules/legacy-acp", { enabled: true, runAt: Date.now() + 3_600_000 })).status).toBe(400);
+		await api("DELETE", "/schedules/legacy-acp");
+		await api("DELETE", `/sessions/${id}`);
+	});
+
+	test("the bridge's schedule tool refuses a task for its own agent CLI chat", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya schedule ${JSON.stringify({ action: "create", prompt: "noop", inMinutes: 600 })}` });
+			await untilIdle(id);
+			const reply = (await transcript(id)).at(-1)?.content[0]?.text as string;
+			expect(reply.startsWith("ERROR ")).toBe(true);
+			expect(reply).toContain("agent CLI");
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("a subagent of an agent CLI chat with no model of its own runs on the default API model", async () => {
+		const upstream = startEchoUpstream(() => ({ text: "PONG from api" }));
+		// a role with no model of its own: the subagent would inherit the chat's CLI model
+		mkdirSync(join(ws, ".agents", "subagents"), { recursive: true });
+		writeFileSync(join(ws, ".agents", "subagents", "probe.md"), "---\ndescription: probe\n---\nAnswer briefly.");
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const ask = async () => {
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya delegate ${JSON.stringify({ role: "probe", task: "say PONG" })}` });
+			await untilIdle(id);
+			return (await transcript(id)).at(-1)?.content[0]?.text as string;
+		};
+		try {
+			// no API default and no fallback: a clear refusal that says what to do
+			const refused = await ask();
+			expect(refused.startsWith("ERROR ")).toBe(true);
+			expect(refused).toContain("pass `model`");
+			expect((await api("PUT", "/configuration/providers/deleg-echo", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL] })).status).toBe(200);
+			expect((await api("PUT", "/configuration/defaults", { provider: "deleg-echo", model: ECHO_MODEL.id })).status).toBe(200);
+			expect(await ask()).toContain("PONG from api");
+			expect(upstream.requests.some((r) => r.path.endsWith("/chat/completions"))).toBe(true);
+		} finally {
+			await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/configuration/defaults", null);
+			await api("DELETE", "/configuration/providers/deleg-echo");
+			rmSync(join(ws, ".agents", "subagents", "probe.md"), { force: true });
+			upstream.stop();
+		}
 	});
 
 	test("deleting the session ends its agent process", async () => {

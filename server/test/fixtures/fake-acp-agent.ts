@@ -184,6 +184,22 @@ for await (const line of createInterface({ input: process.stdin })) {
 					{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "Deny" }] } });
 				continue;
 			}
+			// "call pipaya <tool> <json args>": one bridge call, its result's text as the reply
+			const bridgeCall = /^call pipaya (\w+) (.+)$/s.exec(input);
+			if (bridgeCall) {
+				if (!pipaya?.command) { text("no pipaya stdio server in session/new"); done(id); break; }
+				const [{ Client }, { StdioClientTransport }] = await Promise.all([
+					import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/stdio.js"),
+				]);
+				const client = new Client({ name: "fake-acp-agent", version: "1" });
+				try {
+					await client.connect(new StdioClientTransport({ command: pipaya.command, args: pipaya.args, env: Object.fromEntries(pipaya.env.map(({ name, value }) => [name, value])) }));
+					const result = await client.callTool({ name: bridgeCall[1]!, arguments: JSON.parse(bridgeCall[2]!) });
+					text(`${result.isError ? "ERROR " : ""}${(result.content as { text?: string }[])[0]?.text ?? ""}`);
+				} finally { await client.close(); }
+				done(id);
+				break;
+			}
 			switch (input) {
 				case "use pipaya": case "use pipaya with model": {
 					if (!pipaya?.command) { text("no pipaya stdio server in session/new"); break; }

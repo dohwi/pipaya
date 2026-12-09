@@ -613,7 +613,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	);
 	registerRetentionRoutes(server, retention, bus);
 	let bootWarmupDone = false;
-	const scheduler = new Scheduler(db, { session: (id) => store.get(id), isRunning: (id) => sessions.isRunning(id), send: (id, input) => sessions.send(id, input) }, {
+	const scheduler = new Scheduler(db, { session: (id) => store.get(id), canSchedule: (provider) => !isAcpProvider(provider), isRunning: (id) => sessions.isRunning(id), send: (id, input) => sessions.send(id, input) }, {
 		deferRun: () => updater.isPending || !bootWarmupDone,
 		onChange: (c) => bus.publish(null, "schedules_updated", c, { ephemeral: true }),
 		log: (m) => server.log.info(m),
