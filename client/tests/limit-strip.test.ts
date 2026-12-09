@@ -7,7 +7,7 @@ const store = new Map<string, string>();
 	removeItem: (k: string) => void store.delete(k),
 };
 
-const { accountTiles, activeAccounts, familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+const { accountTiles, activeAccounts, familyLabel, inUseAccounts, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
 type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
 
 const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
@@ -88,6 +88,29 @@ test("tiles: an extension source keeps its own label", () => {
 	// an extension naming its provider like a CLI still gets its own tile, apart from the CLI's
 	const spoof = parseExtensionLimits("example.relay", [{ id: "s", provider: "alpha", windows: [{ label: "5-hour", usedPercent: 99 }] }]);
 	expect(limitTiles([acct("alpha", "a", [10]), ...spoof]).map((x) => [x.label, x.remaining])).toEqual([["Alpha", 90], ["alpha", 1]]);
+});
+
+test("an extension marks its account in use: only a literal true counts, and it leads its tile next to the CLIs' own", () => {
+	const raw = [
+		{ id: "a", provider: "P", inUse: false, windows: [{ label: "5-hour", usedPercent: 10 }] },
+		{ id: "b", provider: "P", inUse: true, windows: [{ label: "5-hour", usedPercent: 50 }] },
+		{ id: "c", provider: "P", inUse: "yes", windows: [{ label: "5-hour", usedPercent: 20 }] },
+		{ id: "d", provider: "P", inUse: 1, windows: [{ label: "5-hour", usedPercent: 30 }] },
+		{ id: "e", provider: "P", windows: [{ label: "5-hour", usedPercent: 40 }] },
+	];
+	const ext = parseExtensionLimits("example.relay", raw);
+	expect(ext.map((a) => a.inUse === true)).toEqual([false, true, false, false, false]);
+	expect(ext.filter((a) => "inUse" in a).map((a) => a.profileId)).toEqual(["b"]);
+	const cli = new Set(["acp-claude\0p1"]);
+	const active = inUseAccounts(cli, ext);
+	expect([...active].sort()).toEqual(["acp-claude\0p1", "ext:example.relay\0b"]);
+	expect([...inUseAccounts(new Set(), [])]).toEqual([]);
+	// the marked one comes first; the rest keep the order the extension gave
+	const [tile] = limitTiles(ext);
+	expect(accountTiles(tile!, active).map((x) => x.id)).toEqual(["ext:example.relay\0b", "ext:example.relay\0a", "ext:example.relay\0c", "ext:example.relay\0d", "ext:example.relay\0e"]);
+	// a used-up account stays behind the usable ones even when marked in use
+	const spent = parseExtensionLimits("example.relay", [{ id: "x", provider: "P", windows: [{ label: "5-hour", usedPercent: 10 }] }, { id: "y", provider: "P", inUse: true, windows: [{ label: "5-hour", usedPercent: 100 }] }]);
+	expect(accountTiles(limitTiles(spent)[0]!, inUseAccounts(new Set(), spent)).map((x) => x.id)).toEqual(["ext:example.relay\0x", "ext:example.relay\0y"]);
 });
 
 test("alerts: once per window until it fills up again, never when off", () => {

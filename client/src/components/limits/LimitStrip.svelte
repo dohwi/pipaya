@@ -6,7 +6,7 @@
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { manifestName } from "../../lib/extensions/translations";
-	import { accountTiles, activeAccounts, agentLabel, familyLabel, limitTiles, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
+	import { accountTiles, activeAccounts, agentLabel, familyLabel, inUseAccounts, limitTiles, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
@@ -45,8 +45,9 @@
 	/** The popover's tile and where its meter is; `pinned` = opened by a click, so only a click elsewhere or Esc closes it. */
 	let pop = $state<{ id: string; rect: DOMRect; pinned: boolean } | null>(null);
 	/** Every meter the strip draws, by its id: a one-account tile itself, or one account of a tile with several. */
-	/** The account each CLI is working on now (the open chat's, else the latest chat's): first among its meters. */
-	const active = $derived(activeAccounts(app.sessions, app.activeId));
+	/** The account each CLI is working on now (the open chat's, else the latest chat's), and the ones an extension marks
+	    in use: first among their tile's meters and framed. */
+	const active = $derived(inUseAccounts(activeAccounts(app.sessions, app.activeId), limitBoard.accounts));
 	const meterList = $derived(tiles.flatMap((tile) => accountTiles(tile, active).map((one, i, all) => ({ one, tile, index: i, total: all.length }))));
 	const popMeter = $derived(pop ? meterList.find((m) => m.one.id === pop!.id) : undefined);
 	const popTile = $derived(popMeter?.one);

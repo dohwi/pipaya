@@ -29,6 +29,8 @@ export interface LimitAccount extends AccountLimits {
 	source: string;
 	/** The tile's name an extension gave (its provider); CLI tiles take the server's name instead. */
 	provider?: string;
+	/** An extension says this account is the one its source works on now (CLI accounts: see activeAccounts). */
+	inUse?: boolean;
 }
 
 export interface LimitTile {
@@ -102,6 +104,10 @@ export function activeAccounts(sessions: readonly Pick<Session, "id" | "provider
 	}
 	return new Set([...pick.values()].map((p) => p.key));
 }
+
+/** The accounts in use: the CLIs' (activeAccounts) plus every one an extension marked `inUse`. */
+export const inUseAccounts = (cli: ReadonlySet<string>, accounts: readonly LimitAccount[]): Set<string> =>
+	new Set([...cli, ...accounts.filter((a) => a.inUse).map((a) => a.key)]);
 
 /** Every tile id the accounts give, hidden or not (the settings list). */
 export const tileIds = (accounts: LimitAccount[], names: ReadonlyMap<string, string> = new Map()): { id: string; label: string }[] =>
@@ -255,6 +261,7 @@ export function parseExtensionLimits(owner: string, raw: unknown): LimitAccount[
 			status,
 			windows: status === "ok" ? windows : [],
 			...(checked !== undefined && checked > 0 ? { checkedAt: checked } : {}),
+			...(o.inUse === true ? { inUse: true } : {}),
 		});
 	}
 	return out;

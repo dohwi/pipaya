@@ -21,7 +21,7 @@
 		tile: LimitTile;
 		/** The account it stands for, when its CLI has several (each gets a meter of its own). */
 		account?: string;
-		/** That account is the one its CLI works on now (said to screen readers; it already sits first). */
+		/** That account is the one its source works on now: it sits first, framed in blue, and screen readers say so. */
 		inUse?: boolean;
 		open?: boolean;
 		onpick: (e: MouseEvent) => void;
@@ -51,6 +51,7 @@
 
 	class:none={tile.remaining === null}
 	class:off
+	class:inuse={inUse}
 	data-tone={tile.tone}
 	data-tile={tile.id}
 	aria-label={aria}
@@ -94,6 +95,11 @@
 		border-radius: var(--radius-sm);
 		scroll-snap-align: start;
 		transition: background var(--motion-fast) var(--ease);
+	}
+	/* the account in use among several: a 1px blue (--info) frame, the CLIProxy console's "current account" look, drawn
+	   as an inset ring so it never moves the layout or covers the focus outline */
+	.meter.inuse {
+		box-shadow: inset 0 0 0 1px var(--info);
 	}
 	.meter[aria-expanded="true"] {
 		background: var(--bg-hover);
