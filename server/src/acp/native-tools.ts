@@ -28,7 +28,7 @@ export function nativeTask(provider: string, u: Wire) {
 // acquire its native name or prompt several patches after the CLI showed its input preview.
 const inputDisplay = Symbol("possible input display");
 type BufferedTool = Wire & { [inputDisplay]?: boolean };
-const explicitOutput = (u: Wire) => u.rawOutput != null || u._meta?.claudeCode?.toolResponse?.content != null;
+export const explicitOutput = (u: Wire) => u.rawOutput != null || u._meta?.claudeCode?.toolResponse?.content != null;
 
 export function mergeTool(provider: string, previous: BufferedTool, u: Wire): BufferedTool {
 	const next = { ...previous, ...u };
@@ -52,15 +52,16 @@ export function mergeTool(provider: string, previous: BufferedTool, u: Wire): Bu
 /** A Codex wait reports outcomes keyed by receiver thread, not by the id of the original spawn tool. */
 export class CodexOutcomes {
 	private readonly calls = new Map<string, { id: string; outcomeSeen: boolean }>();
-	private readonly unmatched = new Map<string, Set<string>>();
+	// id -> thread, oldest first. Unknown receiver activity must not pin every historical call.
+	private readonly unmatched = new Map<string, string>();
+	unmatchedActivity(id: string) { return this.unmatched.has(id); }
 	withParent(u: Wire): Wire {
 		const thread = u.rawInput?.agentThreadId;
 		if (typeof thread !== "string" || !thread) return u;
 		const parent = this.calls.get(thread);
 		if (!parent) {
-			let ids = this.unmatched.get(thread);
-			if (!ids) this.unmatched.set(thread, ids = new Set());
-			ids.add(u.toolCallId);
+			this.unmatched.set(u.toolCallId, thread);
+			if (this.unmatched.size > 256) this.unmatched.delete(this.unmatched.keys().next().value!);
 		}
 		return parent ? { ...u, codexParentId: parent.id } : u;
 	}
@@ -70,8 +71,10 @@ export class CodexOutcomes {
 		if (u.title === "spawnAgent") for (const thread of raw.receiverThreadIds) {
 			if (typeof thread !== "string" || !thread || this.calls.get(thread)?.id === u.toolCallId) continue;
 			this.calls.set(thread, { id: u.toolCallId, outcomeSeen: false });
-			for (const id of this.unmatched.get(thread) ?? []) revise(id, { codexParentId: u.toolCallId });
-			this.unmatched.delete(thread);
+			for (const [id, receiver] of this.unmatched) if (receiver === thread) {
+				this.unmatched.delete(id);
+				revise(id, { codexParentId: u.toolCallId });
+			}
 		}
 		for (const [thread, s] of Object.entries(raw.agentsStates ?? {})) {
 			const call = this.calls.get(thread), state = s as Wire | null;

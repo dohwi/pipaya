@@ -270,6 +270,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					if (input === "late Codex wait") { done(id); await Bun.sleep(30); waitReport("late report"); continue; }
 					break;
 				}
+				case "spawn status only": update("tool_call_update", { toolCallId: "spawn", status: "completed" }); break;
 				case "revise wait": waitReport("next report"); break;
 				case "early Codex activity": {
 					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: { ...spawnInput, receiverThreadIds: [] } });

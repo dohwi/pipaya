@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mapTool, replayTurns } from "../src/acp/transcript.ts";
-import { mergeTool } from "../src/acp/native-tools.ts";
+import { CodexOutcomes, mergeTool } from "../src/acp/native-tools.ts";
 
 const block = (text: string) => ({ type: "content", content: { type: "text", text } });
 const provider = "acp-claude";
@@ -152,4 +152,15 @@ test("raw output supplies text beside images or instead of whitespace, but never
 		expect(show([block(" "), img, block("\n")])).toEqual([image, raw]);
 		expect(show([img, block("display")])).toEqual([image, { type: "text", text: "display" }]);
 	}
+});
+
+test("unmatched activity has a bounded oldest-first window across receiver threads", () => {
+	const codex = new CodexOutcomes();
+	for (let i = 0; i < 257; i++) codex.withParent({ toolCallId: String(i), rawInput: { agentThreadId: i % 2 ? "a" : "b" } });
+	const repaired: string[] = [];
+	codex.observe({ title: "spawnAgent", toolCallId: "spawn", rawInput: { senderThreadId: "root", receiverThreadIds: ["a", "b"] } }, id => repaired.push(id));
+	expect(repaired).toHaveLength(256);
+	expect(repaired).not.toContain("0");
+	expect(repaired).toContain("256");
+	expect(codex.unmatchedActivity("256")).toBe(false);
 });

@@ -56,6 +56,7 @@ import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { promptText } from "./acp/transcript.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, publicLabel } from "./acp/profiles.ts";
@@ -391,7 +392,10 @@ export class SessionManager {
 		if (!model) return false;
 		const live = this.ensureLive(record);
 		let fresh: Awaited<ReturnType<NonNullable<typeof live.acp>["open"]>>;
-		try { fresh = await live.acp?.open(sameConversation); }
+		try {
+			const prompts = this.store.projection(id).messages.map(({ message }) => promptText(message)).filter(Boolean);
+			fresh = await live.acp?.open({ prompts, sameConversation });
+		}
 		catch (e) {
 			// the next send builds a fresh CLI process and tries the same conversation again
 			if (this.live.get(id) === live && !live.running) this.dispose(id);
@@ -3028,13 +3032,17 @@ export class SessionManager {
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
+				archivedCalls: ids => this.store.archivedCalls(record.id, ids).map(({ seq, message }) => {
+					this.acpToolMessages.set(message, { seq });
+					return message;
+				}),
 				onToolCallChanged: (message, revised) => {
 					const saved = this.acpToolMessages.get(message);
 					if (!saved) return;
 					const { seq } = saved;
-					const eventId = saved.eventId ??= this.bus.messageEndId(record.id, seq);
+					if (saved.eventId === undefined) saved.eventId = this.bus.messageEndId(record.id, seq) ?? null;
 					this.store.replaceMessage(record.id, seq, message);
-					if (eventId !== undefined) this.bus.replaceMessageEnd(eventId, { seq, message: stripToolMessageImages(message) });
+					if (saved.eventId !== null) this.bus.replaceMessageEnd(saved.eventId, { seq, message: stripToolMessageImages(message) });
 					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null });
 					if (message.role === "toolResult") {
 						const result = { content: message.content, details: message.details };
@@ -3814,7 +3822,7 @@ export class SessionManager {
 		return out;
 	}
 
-	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId?: number }>();
+	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId?: number | null }>();
 
 	private onAgentEvent(sessionId: string, live: Live, event: AgentEvent): void {
 		this.forwardToExtensions(sessionId, event, live.stopCause);
