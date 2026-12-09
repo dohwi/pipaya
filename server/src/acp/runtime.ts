@@ -5,7 +5,7 @@ import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
 import type { AcpBridge, AcpBridgeOpen } from "./bridge.ts";
 import { resetFromReading, type AcpFailover } from "./failover.ts";
-import { LEASE_ENV } from "./bridge-proxy.ts";
+import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
 import type { AcpProfiles } from "./profiles.ts";
@@ -49,25 +49,28 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	const bridge = input.bridge?.entry;
 	const configDir = deps.profiles.configDir(profile);
 	const agy = launch.profile.agent === "agy";
-	const env = { ...launch.env };
-	if (agy && input.bridge) env[LEASE_ENV] = input.bridge.leasePath;
+	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
+	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
+	const entry = agy && bridge ? { ...bridge, name: "pipaya_session" } : bridge;
 	const beforeStart = async () => {
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
 		provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
-			bridge: input.bridge, home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
+			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
 	const servers = deps.mcpServers();
 	return new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
 		kind: launch.profile.agent,
-		launch: { command: launch.command, args: launch.args, env },
+		launch: { command: launch.command, args: launch.args, env: launch.env },
 		model: input.model,
 		messages: input.messages,
 		beforeStart,
 		onDropQueued: input.onDropQueued,
-		mcpServers: bridge && !agy ? [...servers.filter(({ name }) => name !== bridge.name), bridge] : servers,
+		mcpServers: entry ? [...servers.filter(({ name }) => name !== entry.name), entry] : servers,
+		bridgeInstructions: PIPAYA_MCP_INSTRUCTIONS,
+		expectBridge: !!entry,
 		promptNote: input.promptNote,
 		onState: input.onState,
 		onToolCallChanged: input.onToolCallChanged,

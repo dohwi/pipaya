@@ -5,6 +5,8 @@
  * `node scripts/extract-i18n.cjs` lists keys that are used but missing here, and keys that are here but unused.
  */
 export const en: Record<string, string> = {
+	"이 대화에서는 아직 pipaya 도구 연결을 확인하지 못했어요. 새 대화는 대화 목록에서 직접 만들 수 있어요.": "We couldn't confirm that pipaya tools are connected to this chat yet. You can start a new chat from the chat list.",
+	"이 대화에는 pipaya 도구가 연결되지 않았어요. 여기서는 작업을 예약할 수 없지만, 새 대화는 대화 목록에서 직접 만들 수 있어요.": "Pipaya tools aren't connected to this chat. You can't schedule tasks here, but you can start a new chat from the chat list.",
 	/* ---- continue in another agent (handoff) ---- */
 	"잔량": "Remaining",
 	"부족": "low",

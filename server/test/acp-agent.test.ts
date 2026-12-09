@@ -11,7 +11,7 @@ const agents: AcpAgent[] = [];
 afterEach(async () => { for (const agent of agents.splice(0)) await agent.dispose(); });
 function setup(opts: Partial<AcpAgentOptions> = {}) {
 	const agent = new AcpAgent({ sessionId: "p1", cwd: import.meta.dir, kind: "agy", launch,
-		model: { api: "acp", provider: "acp-agy", id: "agy1", name: "AGY 1", baseUrl: "", reasoning: false, input: ["text"],
+		model: { api: "acp", provider: `acp-${opts.kind ?? "agy"}`, id: "agy1", name: "AGY 1", baseUrl: "", reasoning: false, input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, maxTokens: 1000, contextWindow: 2000 },
 		messages: [], mcpServers: [], askPermission: async () => null, ...opts });
 	agents.push(agent); const events: AgentEvent[] = [];
@@ -280,4 +280,59 @@ test("keeps all paths and hunks for a multi-file ACP edit", async () => {
 		{ type: "diff", path: "b", oldText: null, newText: "created" },
 	] });
 	expect(call.arguments).toEqual({ edits: [{ path: "a", oldText: "old", newText: "new" }, { path: "b", oldText: "", newText: "created" }] });
+});
+
+test("a missing bridge reports once, a late discovery clears it and does not warn again", async () => {
+	for (const expectBridge of [true, false]) {
+		const logs: string[] = [];
+		const { agent } = setup({ expectBridge, log: msg => logs.push(msg) });
+		await agent.prompt("say hello"); await agent.prompt("say hello");
+		expect(agent.acpState?.bridgeWarning).toBe(expectBridge ? "not_listed" : "unavailable");
+		expect(logs.filter(m => m.includes("pipaya MCP"))).toHaveLength(1);
+		agent.bridgeAttached(); await agent.prompt("say hello");
+		expect(agent.acpState?.bridgeWarning).toBeUndefined();
+	}
+});
+
+test("native content streamed before a status-only finish is the live report", async () => {
+	const { agent } = setup(); await agent.prompt("native content report");
+	expect(agent.state.messages[2]).toMatchObject({ role: "toolResult", isError: false, content: [{ text: "report" }] });
+});
+
+test("Codex child activity can finish after turn cleanup using its normalized parent id", async () => {
+	const revised = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "codex", onToolCallChanged: m => { if (m.role === "toolResult" && m.toolCallId === "read") revised.resolve(); } });
+	await agent.prompt("late Codex child");
+	await revised.promise;
+	expect(agent.state.messages.find(m => m.role === "assistant")).toMatchObject({ content: [{ id: "spawn" }] });
+	expect(agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === "read")).toMatchObject({ isError: false, content: [{ text: "late child report" }] });
+});
+
+test("a local abort racing end_turn does not warn about bridge discovery", async () => {
+	const logs: string[] = [];
+	const { agent, last } = setup({ expectBridge: true, log: s => logs.push(s) });
+	const off = agent.subscribe(e => { if (e.type === "message_update") agent.abort(); });
+	await agent.prompt("say hello"); off();
+	expect(last().stopReason).toBe("aborted");
+	expect(agent.acpState?.bridgeWarning).toBeUndefined();
+	expect(logs.some(s => s.includes("pipaya MCP"))).toBe(false);
+	await agent.prompt("say hello"); expect(agent.acpState?.bridgeWarning).toBe("not_listed");
+});
+
+test("a live args refinement with an input preview does not clear interrupted output", async () => {
+	const revised = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "claude", onToolCallChanged: (_m, call) => { if (call?.arguments.task === "refined") revised.resolve(); } });
+	await agent.prompt("late input preview"); await revised.promise;
+	expect(agent.state.messages[2]).toMatchObject({ toolCallId: "p", isError: true, content: [{ text: "interrupted" }] });
+});
+
+test("late native identity and non-native hook-only updates cannot blank a live interruption", async () => {
+	const received = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "claude", onToolCallChanged: (_m, call) => { if (call?.arguments.path === "done") received.resolve(); } });
+	await agent.prompt("late result projections"); await received.promise;
+	const results = agent.state.messages.filter(m => m.role === "toolResult");
+	expect(results).toMatchObject([
+		{ toolCallId: "late-task", toolName: "subagent", isError: true, content: [{ text: "interrupted" }] },
+		{ toolCallId: "read", toolName: "read", isError: true, content: [{ text: "interrupted" }] },
+	]);
 });

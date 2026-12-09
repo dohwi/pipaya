@@ -102,7 +102,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		case "session/new":
 			openedBy = "new";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
-			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
+			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name));
 			if (process.env.FAKE_ACP_EARLY_COMMANDS) update("available_commands_update", { availableCommands: [{ name: "early", description: "Before open" }] });
 			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions(), modes: modes() } }); break;
 		case "session/set_mode":
@@ -126,7 +126,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			if (params.sessionId === "missing" || (process.env.FAKE_ACP_LOAD_FAIL && params.sessionId === process.env.FAKE_ACP_LOAD_FAIL)) { send({ id, error: { code: -32602, message: "not found" } }); break; }
 			openedBy = "load";
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
-			pipaya = params.mcpServers?.find((server: { name: string }) => server.name === "pipaya");
+			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name));
 			sessionId = params.sessionId;
 			{
 				// what the CLI saved of this conversation (a test writes it as the TUI would have): replayed as updates
@@ -196,6 +196,48 @@ for await (const line of createInterface({ input: process.stdin })) {
 					text(header.slice(0, 16)); text(header.slice(16));
 					break;
 				}
+				case "native content report": {
+					const block = (text: string) => [{ type: "content", content: { type: "text", text } }];
+					update("tool_call", { toolCallId: "p", name: "invoke_subagent", content: block("preview") });
+					update("tool_call_update", { toolCallId: "p", content: block("report") });
+					update("tool_call_update", { toolCallId: "p", status: "completed" });
+					break;
+				}
+				case "late Codex child": {
+					update("tool_call", { toolCallId: "spawn", title: "spawnAgent", rawInput: { senderThreadId: "root", receiverThreadIds: ["child"] }, status: "completed" });
+					update("tool_call", { toolCallId: "read", kind: "read" });
+					update("tool_call_update", { toolCallId: "read", rawInput: { agentThreadId: "child", path: "a" } });
+					done(id); await Bun.sleep(30);
+					update("tool_call_update", { toolCallId: "read", status: "completed", rawOutput: "late child report" });
+					continue;
+				}
+				case "late result projections": {
+					const parent = { claudeCode: { parentToolUseId: "parent" } };
+					for (const toolCallId of ["late-task", "read"]) update("tool_call", { toolCallId, _meta: parent });
+					done(id); await Bun.sleep(30);
+					update("tool_call_update", { toolCallId: "late-task", rawInput: { prompt: "inspect" }, content: [{ type: "content", content: { type: "text", text: "inspect" } }] });
+					update("tool_call_update", { toolCallId: "late-task", _meta: { claudeCode: { toolName: "Task" } } });
+					update("tool_call_update", { toolCallId: "read", _meta: { claudeCode: { toolName: "Read", toolResponse: { content: "hook-only" } } } });
+					// A final visible refinement lets the test wait for all the preceding frames.
+					update("tool_call_update", { toolCallId: "read", kind: "read", rawInput: { path: "done" } });
+					continue;
+				}
+				case "late input preview": {
+					update("tool_call", { toolCallId: "p", name: "Task" });
+					done(id); await Bun.sleep(30);
+					update("tool_call_update", { toolCallId: "p", rawInput: { prompt: "refined" }, content: [{ type: "content", content: { type: "text", text: "refined" } }] });
+					continue;
+				}
+				case "native handback": {
+					const toolCallId = "native";
+					update("tool_call_update", { toolCallId, _meta: { claudeCode: { toolName: "Agent" } }, rawInput: { prompt: "Inspect" } });
+					update("tool_call_update", { toolCallId, status: "failed", rawOutput: "first" });
+					text("Parent reply"); done(id);
+					await Bun.sleep(40);
+					update("tool_call_update", { toolCallId, status: "completed", rawInput: { prompt: "Refined" }, rawOutput: [{ type: "text", text: "late handback" }] });
+					continue;
+				}
+				case "bridge guidance": text(params.prompt.find((p: { text?: string }) => p.text?.includes("pipaya's peer"))?.text ?? "no hint"); break;
 				case "late updates": {
 					text("in time");
 					const late = (update: object) => ({ method: "session/update", params: { sessionId, update } });

@@ -568,6 +568,7 @@ export interface CompactionResult {
 }
 
 export interface AcpState {
+	bridgeWarning?: "not_listed" | "unavailable";
 	model?: { id: string; name: string };
 	modes: { id: string; name: string; description?: string; elevated?: boolean }[];
 	currentMode: string | null;

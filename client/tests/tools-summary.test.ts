@@ -146,3 +146,9 @@ describe("toolSummary for custom / MCP tools", () => {
 		expect(summarizeGenericArgs({ query: "x".repeat(200) }).length).toBeLessThanOrEqual(91);
 	});
 });
+
+
+test("the native subagent summary is just the task, separate from the role heading", () => {
+	expect(toolSummary("subagent", { role: "Explore", model: "sonnet", task: "Check scope\nDetails" })).toBe("Check scope");
+	expect(toolSummary("subagent", { role: "Explore" })).toBe("");
+});

@@ -5,6 +5,7 @@ import { GOAL_NOTE } from "../session-helpers.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
+import { CodexOutcomes, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
 import { contentText, mapTool } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
@@ -24,6 +25,8 @@ export interface AcpAgentOptions {
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
+	bridgeInstructions?: string;
+	expectBridge?: boolean;
 	promptNote?: () => string | null;
 	beforeStart?: () => void | Promise<void>;
 	onDropQueued?: () => void;
@@ -36,7 +39,7 @@ export interface AcpAgentOptions {
 	mustResume?: () => boolean;
 	/** What the CLI offered when the session opened (models, efforts). */
 	onState?: (acp: AcpState) => void;
-	onToolCallChanged?: (message: AssistantMessage) => void;
+	onToolCallChanged?: (message: AssistantMessage | ToolResultMessage, revisedCall?: ToolCall) => void;
 	/** `fresh`: read from a new conversation before any choice was sent, so `currentModel` is the CLI's own default. */
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">, fresh?: boolean) => void;
 	/** Whether the CLI started and answered (ok), says it is not logged in (auth), or failed to start or died (fault). */
@@ -79,6 +82,19 @@ export class AcpAgent {
 	private rpc?: AcpRpc;
 	private id?: string;
 	private ready = false;
+	private sentBridgeInstructions = false;
+	private bridgeSeen = false;
+	/** Called only by authenticated tools/list or tools/call on this live session. */
+	bridgeAttached() {
+		this.bridgeSeen = true;
+		if (this.liveState?.bridgeWarning) this.patchState({ bridgeWarning: undefined });
+	}
+	private checkBridge() {
+		if (this.opts.expectBridge === undefined || this.bridgeSeen || this.liveState?.bridgeWarning) return;
+		const bridgeWarning = this.opts.expectBridge ? "not_listed" : "unavailable";
+		this.patchState({ bridgeWarning });
+		this.opts.log?.(`ACP session ${this.opts.sessionId}: pipaya MCP ${bridgeWarning}`);
+	}
 	private lastPromptNote?: string | null;
 	private accepting = false;
 	private disposed = false;
@@ -97,7 +113,8 @@ export class AcpAgent {
 	private deltaCarry = "";
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
-	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage }>();
+	private calls = new Map<string, { call: ToolCall; wire: Wire; message: AssistantMessage; result?: ToolResultMessage }>();
+	private codex = new CodexOutcomes();
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
@@ -221,10 +238,11 @@ export class AcpAgent {
 	}
 	private finishCall(id: string, isError: boolean) {
 		const entry = this.calls.get(id)!;
-		const { call, content, details } = mapTool(id, entry.wire);
-		this.state.pendingToolCalls.delete(id); this.calls.delete(id); this.askedFirst.delete(id);
+		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider);
+		this.state.pendingToolCalls.delete(id); this.askedFirst.delete(id);
 		this.emit({ type: "tool_execution_end", toolCallId: id, toolName: call.name, result: { content, details }, isError });
 		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
+		entry.result = message;
 		this.results.push(message); this.emit({ type: "message_start", message }); this.record(message);
 	}
 	private advanceTurn() {
@@ -334,29 +352,37 @@ export class AcpAgent {
 				return;
 			case "config_option_update": this.absorb(u); return;
 		}
-		if (!this.accepting) return;
+		if (!this.accepting) {
+			// A late result may repair an existing card, never start another turn or run a tool.
+			if (!this.disposed && u.sessionUpdate === "tool_call_update" && this.calls.has(u.toolCallId)) this.toolUpdate(u);
+			return;
+		}
+		if (parentCall(u) && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk")) return;
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk": case "agent_thought_chunk":
 				this.flushCalls(); this.advanceTurn(); this.chunk(u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking", contentText(u.content)); break;
 			case "tool_call": this.addCall(u); break;
-			case "tool_call_update": this.toolUpdate(u); break;
+			case "tool_call_update": if (this.calls.has(u.toolCallId)) this.toolUpdate(u); else this.addCall(u); break;
 		}
 	}
 	private addCall(u: Wire, asked = false) {
 		if (typeof u.toolCallId !== "string") return;
 		if (this.calls.has(u.toolCallId)) {
 			// the CLI reports a call it asked about first: what it says now fills in the card made for the question
-			if (this.askedFirst.delete(u.toolCallId)) this.toolUpdate(u);
+			this.askedFirst.delete(u.toolCallId); this.toolUpdate(u);
 			return;
 		}
 		this.sawTool = true;
 		if (asked) this.askedFirst.add(u.toolCallId);
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
-		const { call } = mapTool(u.toolCallId, u);
-		this.calls.set(call.id, { call, wire: u, message: m });
+		if (this.kind === "codex") u = this.codex.withParent(u);
+		const wire = mergeTool(this.state.model.provider, {}, u);
+		const { call } = mapTool(u.toolCallId, wire, this.state.model.provider);
+		this.calls.set(call.id, { call, wire, message: m });
 		m.content.push(call); this.batch.push(call);
 		clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
-		if (u.status === "completed" || u.status === "failed" || u.content?.length) this.toolUpdate(u);
+		if (finalStatus(u.status) || u.content?.length || u.rawOutput != null) this.toolUpdate(u);
+		else if (this.kind === "codex") this.observeCodex(u);
 	}
 	/**
 	 * A card made only for a permission question that was refused or cancelled closes at once: the CLI will not run or report
@@ -368,18 +394,31 @@ export class AcpAgent {
 		entry.wire = { ...entry.wire, status: "failed", content: [{ type: "content", content: { type: "text", text: "not allowed" } }] };
 		this.finishCall(id, true);
 	}
-	private toolUpdate(u: Wire) {
+	private observeCodex(u: Wire) {
+		this.codex.observe(u, (id, patch) => this.toolUpdate({ toolCallId: id, ...patch }, false));
+	}
+	private toolUpdate(u: Wire, observe = true) {
 		this.flushCalls(); const entry = this.calls.get(u.toolCallId);
 		if (!entry) return;
-		entry.wire = { ...entry.wire, ...u };
-		const { call, content, details } = mapTool(u.toolCallId, entry.wire);
+		entry.wire = mergeTool(this.state.model.provider, entry.wire, u);
+		if (this.kind === "codex") entry.wire = this.codex.withParent(entry.wire);
+		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider);
 		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
 			Object.assign(entry.call, call);
-			this.opts.onToolCallChanged?.(entry.message);
+			this.opts.onToolCallChanged?.(entry.message, call);
 		}
-		this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: call.arguments,
-			partialResult: { content, details } });
-		if (u.status === "completed" || u.status === "failed") this.finishCall(u.toolCallId, u.status === "failed");
+		if (entry.result) {
+			const isError = entry.wire.status === "failed";
+			if (entry.result.isError !== isError || entry.result.toolName !== call.name || JSON.stringify(content) !== JSON.stringify(entry.result.content) || JSON.stringify(details) !== JSON.stringify(entry.result.details)) {
+				Object.assign(entry.result, { toolName: call.name, content, details, isError });
+				this.opts.onToolCallChanged?.(entry.result);
+			}
+		} else {
+			this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: call.arguments,
+				partialResult: { content, details } });
+			if (finalStatus(entry.wire.status)) this.finishCall(u.toolCallId, entry.wire.status === "failed");
+		}
+		if (observe && this.kind === "codex") this.observeCodex(entry.wire);
 	}
 	private async incoming(method: string, params: Wire): Promise<Wire> {
 		if (method !== "session/request_permission") throw new RpcError(-32601, "Method not found");
@@ -454,8 +493,11 @@ export class AcpAgent {
 		if (this.disposed) throw new Error("ACP agent disposed");
 		this.controller?.signal.throwIfAborted();
 		this.ready = false;
+		this.calls.clear(); this.codex = new CodexOutcomes();
 		this.liveState = undefined;
 		this.lastPromptNote = undefined;
+		this.sentBridgeInstructions = false;
+		this.bridgeSeen = false;
 		let rpc: AcpRpc;
 		try { rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer); }
 		catch (e) {
@@ -568,6 +610,7 @@ export class AcpAgent {
 		if (choice) this.state.model = choice.model;
 		this.sawTool = false;
 		this.used = 0; this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message);
+		let receivedStop = false;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
 			if (message.role !== "user") throw new Error("ACP prompts require a user message");
@@ -578,6 +621,10 @@ export class AcpAgent {
 			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
 			await this.restoreModes(); this.controller!.signal.throwIfAborted();
+			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !prompt.some(p => p.type === "text" && p.text?.trimStart().startsWith("/"))) {
+				prompt.push({ type: "text", text: `<pipaya-hint>${this.opts.bridgeInstructions}</pipaya-hint>` });
+				this.sentBridgeInstructions = true;
+			}
 			const note = this.opts.promptNote?.();
 			// Automatic continuations must carry the objective even when it has not changed.
 			const goalContinuation = prompt.some((part) => part.type === "text" && part.text === GOAL_NOTE);
@@ -588,6 +635,7 @@ export class AcpAgent {
 			this.turnController = new AbortController();
 			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			reason = stops[res.stopReason] ?? "error";
+			receivedStop = true;
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
 		} catch (e) {
 			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
@@ -599,17 +647,22 @@ export class AcpAgent {
 		}
 		finally { this.closeTurn(); }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
+		else if (receivedStop) this.checkBridge();
 		// A partially executed turn is not safe to repeat on another account.
 		if (this.sawTool) failure = undefined;
 		this.lastFailure = reason === "error" ? failure : undefined;
 		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure); } catch { /* a listener never breaks the turn */ } }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {
+			if (entry.result) continue;
 			// a call only known from an allowed permission question that the CLI never reported: allowed, not interrupted
 			const allowed = this.askedFirst.has(id) && reason !== "aborted";
-			entry.wire = { ...entry.wire, status: allowed ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: allowed ? "allowed" : "interrupted" } }] };
+			entry.wire = { ...entry.wire, status: allowed ? "completed" : "failed" };
+			if (allowed && entry.wire.rawOutput == null) entry.wire.rawOutput = "allowed";
 			this.finishCall(id, !allowed);
 		}
+		// CLI tool ids identify calls in this conversation. Only native launches can receive delayed handbacks.
+		for (const [id, entry] of this.calls) if (entry.call.name !== "subagent" && !entry.call.arguments.acpParentId) this.calls.delete(id);
 		this.advanceTurn(); this.state.errorMessage = error;
 		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;

@@ -1,6 +1,7 @@
 import type { AssistantBlock, Step, StopReason } from "./types";
 
-export type Segment = { kind: "text"; text: string; i: number } | { kind: "work"; steps: Step[]; i: number };
+type ToolBlock = Extract<AssistantBlock, { type: "tool" }>;
+export type Segment = { kind: "subagent"; call: ToolBlock; children: ToolBlock[]; i: number } | { kind: "text"; text: string; i: number } | { kind: "work"; steps: Step[]; i: number };
 
 /**
  * A reply's blocks as the rows it renders: text keeps its place, and the thoughts and tool calls between two pieces of
@@ -12,7 +13,28 @@ export type Segment = { kind: "text"; text: string; i: number } | { kind: "work"
  */
 export function segmentsOf(blocks: readonly AssistantBlock[], live: boolean, prev: readonly Segment[] = []): Segment[] {
 	const out: Segment[] = [];
+	// A child can arrive before its parent, or after text split their work into different boxes.
+	// Orphans stay visible. Nested helpers fold into the nearest top-level helper in this reply.
+	const tools = new Map(blocks.flatMap(b => b.type === "tool" ? [[b.id, b] as const] : []));
+	const grouped = new Map<string, ToolBlock[]>();
+	const folded = new Set<ToolBlock>();
+	for (const b of tools.values()) {
+		let parent = b.args.acpParentId;
+		if (typeof parent !== "string") continue;
+		const visited = new Set([b.id]);
+		let root: ToolBlock | undefined;
+		while (typeof parent === "string" && visited.size <= 32 && !visited.has(parent)) {
+			const owner = tools.get(parent);
+			if (owner?.name !== "subagent") break;
+			visited.add(parent); root = owner; parent = owner.args.acpParentId;
+		}
+		if (!root || visited.size > 32 || (typeof parent === "string" && visited.has(parent))) continue;
+		const children = grouped.get(root.id) ?? [];
+		children.push(b); grouped.set(root.id, children); folded.add(b);
+	}
 	blocks.forEach((block, i) => {
+		if (block.type === "tool" && folded.has(block)) return;
+		if (block.type === "tool" && block.name === "subagent") return void out.push({ kind: "subagent", call: block, children: grouped.get(block.id) ?? [], i });
 		if (block.type === "text") return void out.push({ kind: "text", text: block.text, i });
 		const step: Step = block.type === "thinking" ? { kind: "think", text: block.text, done: block.done } : { kind: "tool", id: block.id, name: block.name, args: block.args };
 		const last = out[out.length - 1];
@@ -28,6 +50,7 @@ const sameStep = (a: Step, b: Step): boolean =>
 
 function sameSegment(a: Segment, b: Segment): boolean {
 	if (a.i !== b.i) return false;
+	if (a.kind === "subagent") return b.kind === "subagent" && a.call === b.call && a.children.length === b.children.length && a.children.every((child, i) => child === b.children[i]);
 	if (a.kind === "text") return b.kind === "text" && a.text === b.text;
 	return b.kind === "work" && a.steps.length === b.steps.length && a.steps.every((s, k) => sameStep(s, b.steps[k]!));
 }

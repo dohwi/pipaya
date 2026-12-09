@@ -394,6 +394,24 @@ describe("agent CLI sessions", () => {
 		} finally { leases.mockRestore(); await api("DELETE", path); }
 	});
 
+	test("a delayed subagent handback repairs the original result in history and replay", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "native handback" });
+			await untilIdle(id);
+			for (let i = 0; i < 100 && (await transcript(id))[2]?.content[0]?.text !== "late handback"; i++) await Bun.sleep(10);
+			const messages = await transcript(id);
+			expect(messages.filter(m => m.role === "toolResult")).toHaveLength(1);
+			expect(messages[2]).toMatchObject({ toolName: "subagent", isError: false });
+			expect(messages.at(-1)?.content).toEqual([{ type: "text", text: "Parent reply" }]);
+			const replay = app.bus.history({ sessionId: id, after: 0, limit: 100 });
+			const cursor = replay.find(e => e.type === "agent_end")!.id;
+			const revisions = app.bus.history({ sessionId: id, after: cursor, limit: 100 });
+			expect(revisions.find(e => e.type === "tool_execution_update")?.data).toMatchObject({ toolCallId: "native", toolName: "subagent", args: { task: "Refined" }, partialResult: null });
+			expect(replay.find(e => e.type === "message_end" && (e.data as { seq?: number }).seq === 2)?.data).toMatchObject({ message: { content: [{ text: "late handback" }], isError: false } });
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("tool updates replace stored and replayed args and emit image and resource blocks", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		const seen: unknown[] = [];

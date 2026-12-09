@@ -44,7 +44,7 @@ export const isImageTool = (name: string) => name === IMAGE_TOOL;
 export const toolIcon = (name: string, args: Record<string, unknown> = {}): ToolIcon => {
 	const kind = toolKind(name, args);
 	if (kind !== "other") return LOOK[kind].icon;
-	if (name === "delegate") return "bot";
+	if (name === "delegate" || name === "subagent") return "bot";
 	if (name === "schedule") return "clock";
 	if (name === "goal") return "target";
 	if (name === "workdir") return "fork";
@@ -204,6 +204,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 			const n = Array.isArray(args.edits) ? args.edits.length : 0;
 			return n > 1 ? `${str(args.path)} (${n})` : str(args.path);
 		}
+		case "subagent": return clip(firstLine(str(args.task)), 90);
 		case "delegate":
 			return clip(`${str(args.role)}: ${firstLine(str(args.task))}`, 90);
 		case "peer": {

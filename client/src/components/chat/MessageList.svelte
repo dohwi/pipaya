@@ -14,6 +14,7 @@
 	import { tick, untrack } from "svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Message from "./Message.svelte";
+	import QuestionReply from "./QuestionReply.svelte";
 	import FollowUpSuggestions from "./FollowUpSuggestions.svelte";
 	import WorkBox from "./WorkBox.svelte";
 	import type { ChatState } from "../../lib/chat.svelte";
@@ -491,6 +492,12 @@
 					</svelte:boundary>
 				</div>
 			{/each}
+			{#each chat.unattachedQuestions as q (q.id)}
+				<QuestionReply id={q.id} paneId={pane.id} question={q.question} />
+			{/each}
+			{#if chat.acp?.bridgeWarning}
+				<div class="notice-row"><Notice tone="warn" role="status">{chat.acp.bridgeWarning === "not_listed" ? t("이 대화에서는 아직 pipaya 도구 연결을 확인하지 못했어요. 새 대화는 대화 목록에서 직접 만들 수 있어요.") : t("이 대화에는 pipaya 도구가 연결되지 않았어요. 여기서는 작업을 예약할 수 없지만, 새 대화는 대화 목록에서 직접 만들 수 있어요.")}</Notice></div>
+			{/if}
 			{#if waitingFirst}
 				<div class="row wait">
 					<div class="content"><WorkBox steps={[]} live /></div>

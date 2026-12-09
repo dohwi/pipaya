@@ -93,6 +93,17 @@ describe("ACP chat state", () => {
 		}
 	});
 
+	test("a bridge question without a matching CLI tool id is answerable once, until resolved", () => {
+		const chat = setup();
+		chat.apply(event("question_requested", { toolCallId: "request", question: "Which option?" }));
+		expect(chat.unattachedQuestions.map(q => q.id)).toEqual(["request"]);
+		chat.apply(event("message_end", { seq: 1, message: { role: "assistant", content: [{ type: "toolCall", id: "request", name: "bash", arguments: {} }] } }));
+		expect(chat.unattachedQuestions).toEqual([]);
+		chat.apply(event("question_requested", { toolCallId: "other", question: "Continue?" }));
+		chat.apply(event("question_resolved", { toolCallId: "other" }));
+		expect(chat.unattachedQuestions).toEqual([]);
+	});
+
 	test("uses the latest ACP tool name, args and details without losing partial output", () => {
 		const chat = setup();
 		const toolCallId = "t";
@@ -137,4 +148,14 @@ test("eviction invalidates in-flight loads and context refreshes without publish
 	expect(published).toEqual([]);
 	expect(chat.acp).toBeUndefined();
 	expect(chat.ready).toBe(false);
+});
+
+test("a cursor-visible ACP revision replaces a finished block's name, args and parent without clearing its result", () => {
+	const chat = setup();
+	chat.apply(event("message_end", { seq: 1, message: { role: "assistant", content: [{ type: "toolCall", id: "c", name: "read", arguments: { path: "old", acpParentId: "p" } }] } }));
+	chat.apply(event("message_end", { seq: 2, message: { role: "toolResult", toolCallId: "c", toolName: "read", content: [{ type: "text", text: "result" }] } }));
+	chat.apply({ ...event("tool_execution_update", { toolCallId: "c", toolName: "grep", args: { pattern: "new" }, partialResult: null }), id: 3 });
+	const item = chat.items[0];
+	expect(item?.kind === "assistant" && item.blocks[0]).toEqual({ type: "tool", id: "c", name: "grep", args: { pattern: "new" } });
+	expect(chat.tools.c).toMatchObject({ state: "done", output: "result" });
 });
