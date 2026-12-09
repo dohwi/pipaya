@@ -204,7 +204,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 			const n = Array.isArray(args.edits) ? args.edits.length : 0;
 			return n > 1 ? `${str(args.path)} (${n})` : str(args.path);
 		}
-		case "subagent": return clip([str(args.role) || str(args.model), firstLine(str(args.task))].filter(Boolean).join(": "), 90);
+		case "subagent": return clip(firstLine(str(args.task)), 90);
 		case "delegate":
 			return clip(`${str(args.role)}: ${firstLine(str(args.task))}`, 90);
 		case "peer": {

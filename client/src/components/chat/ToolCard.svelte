@@ -29,6 +29,8 @@
 	const locations = $derived(acpToolLocations(run.details));
 	let open = $state(false);
 
+	const native = $derived(name === "subagent");
+	const heading = $derived(native ? [t("서브에이전트"), str(args.role).trim()].filter(Boolean).join(" · ") : toolLabel(name, args));
 	const summary = $derived(toolSummary(name, args));
 	/** A shell summary drops its leading `cd <folder> &&`; hovering it still says the whole line, folder included */
 	const fullLine = $derived(name === "bash" && splitCd(str(args.command)).dir ? str(args.command).split("\n", 1)[0] : undefined);
@@ -240,8 +242,8 @@
 	<!-- One quiet line, built like the work box's own summary line above it: icon, what, how it went, time, arrow -->
 	<button class="head" data-fold-toggle onclick={() => (open = !open)} aria-expanded={open}>
 		<span class="kind"><Icon name={toolIcon(name, args)} /></span>
-		<span class="name mono" class:shimmer={working}>{toolLabel(name, args)}</span>
-		{#if summary}<span class="sum mono" title={fullLine}>{summary}</span>{/if}
+		<span class="name" class:mono={!native} class:shimmer={working} title={native ? heading : undefined}>{heading}</span>
+		{#if summary && !(native && open && delegateView)}<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{summary}</span>{/if}
 		<span class="meta">
 			{#if editDiffs.length > 0 && (editTotals.added || editTotals.removed)}
 				<span class="stat mono" aria-label={`+${editTotals.added} -${editTotals.removed}`}>
@@ -526,7 +528,7 @@
 								<span class="jlabel">{delegateRole}</span>
 							</button>
 						{:else}
-							<span class="codebar-title mono"><Icon name="bot" /><span class="jlabel">{str(args.role) || "subagent"}</span></span>
+							<span class="codebar-title mono"><Icon name="bot" /><span class="jlabel">{str(args.role) || t("서브에이전트")}</span></span>
 						{/if}
 						{#if delegateModel || delegateTurns != null}
 							<span class="codebar-meta mono">
