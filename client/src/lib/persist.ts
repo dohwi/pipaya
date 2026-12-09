@@ -32,6 +32,7 @@ export const K = {
   mentionClick: "pipaya.click.mention", // @mention click action: "peek" | "open"
   graphClick: "pipaya.click.graph", // graph session click action: "peek" | "open"
   noticeClick: "pipaya.click.notice", // done/failed toast notice click action: "peek" | "open"
+  seasonal: "pipaya.seasonal", // winter decorations on the empty chat screen (snow, snowman): true | false
   mentionHover: "pipaya.hover.mention", // show floating hover preview card on @mentions: true | false
   sendKey: "pipaya.input.sendKey", // desktop composer send key: "enter" | "mod-enter"
   runningEnter: "pipaya.input.runningEnter", // primary send-key action while agent is running: "steer" | "queue"

@@ -2691,6 +2691,8 @@ export const en: Record<string, string> = {
 	"완료 알림 클릭": "Clicking completion notices",
 	"화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭": "Action when clicking a done, failed, or needs-response notice banner. {mod}+click does the opposite",
 	"멘션 미리 보기 카드": "Mention hover preview card",
+	"새 채팅 효과": "New chat effect",
+	"새 대화 화면에 배경 효과를 보여 줍니다": "Show a background effect on a new chat",
 	"@대화 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다": "Show a compact status and recent message preview card when hovering over an @chat tag",
 	"입력": "Input",
 	"보내기 키": "Send key",
