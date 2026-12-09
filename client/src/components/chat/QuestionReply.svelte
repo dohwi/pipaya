@@ -19,10 +19,10 @@
 	const paged = $derived(!!items && items.length > MAX_CIRCLES);
 	let tab = $state(0);
 	/**
-	 * One per question, by index. `undefined`: not answered yet. `null`: left to the agent ("알아서 정해 줘").
+	 * One per question, by index. `undefined`: not answered yet.
 	 * A string: the answer; a multiple-choice one holds its picks one per line, as the server expects.
 	 */
-	let answers = $state<(string | null | undefined)[]>([]);
+	let answers = $state<(string | undefined)[]>([]);
 	const cur = $derived(items ? items[tab]! : question);
 	/** A repeated option is one choice (and a repeated key would crash the list): the first one stays. */
 	const options = $derived(unique(cur.options ?? []));
@@ -30,7 +30,6 @@
 	const descOf = (o: string) => (cur.descriptions?.length === cur.options?.length ? cur.descriptions?.[cur.options!.indexOf(o)]?.trim() : "") || "";
 	const described = $derived(options.some((o) => descOf(o)));
 	const answered = (i: number) => answers[i] !== undefined && answers[i] !== "";
-	const left = (i: number) => answers[i] === null;
 
 	/**
 	 * Several picks: the options toggle, and a "선택 완료" button sends them (it shows how many). A typed answer is one
@@ -76,8 +75,8 @@
 		typed = q.multiple ? free.join(", ") : typeof saved === "string" && !q.options?.includes(saved) ? saved : "";
 	}
 
-	/** Records the current question's answer (null = left to the agent) and moves on, or sends when nothing is missing. */
-	function settle(a: string | null) {
+	/** Records the current question's answer and moves on, or sends when nothing is missing. */
+	function settle(a: string) {
 		if (!items) {
 			void app.answerQuestion(id, a, paneId ?? undefined);
 			typed = "";
@@ -86,13 +85,13 @@
 		}
 		answers[tab] = a;
 		// Next unanswered question after this one, else the first unanswered one before it (answers can be given in any order)
-		const next = items.findIndex((_, i) => i > tab && !answered(i) && !left(i));
-		const gap = next >= 0 ? next : items.findIndex((_, i) => !answered(i) && !left(i));
+		const next = items.findIndex((_, i) => i > tab && !answered(i));
+		const gap = next >= 0 ? next : items.findIndex((_, i) => !answered(i));
 		if (gap >= 0) go(gap);
 		else {
 			typed = "";
 			// The last missing answer sends everything at once.
-			void app.answerQuestion(id, items.map((_, i) => (left(i) ? null : (answers[i] as string).trim())), paneId ?? undefined);
+			void app.answerQuestion(id, items.map((_, i) => (answers[i] as string).trim()), paneId ?? undefined);
 		}
 	}
 
@@ -113,16 +112,16 @@
 		<!-- many questions: "3 / 8" between two arrows (a row of circles would not fit a phone) -->
 		<div class="pager" role="group" aria-label={t("질문 {n}개", { n: items!.length })}>
 			<button class="nav tap" disabled={tab === 0} aria-label={t("이전 질문")} onclick={() => go(tab - 1)}><Icon name="chevron-left" /></button>
-			<span class="where mono" class:done={answered(tab) || left(tab)}>{tab + 1} / {items!.length}</span>
+			<span class="where mono" class:done={answered(tab)}>{tab + 1} / {items!.length}</span>
 			<button class="nav tap" disabled={tab === items!.length - 1} aria-label={t("다음 질문")} onclick={() => go(tab + 1)}><Icon name="chevron-right" /></button>
 		</div>
 	{:else}
 		<!-- a few questions: numbered circles joined by a line, centred. Answered = green check, here = filled, ahead = outline. -->
 		<div class="stepper" role="tablist" aria-label={t("질문 {n}개", { n: items!.length })}>
 			{#each items! as it, i (i)}
-				{#if i > 0}<span class="link" class:done={answered(i - 1) || left(i - 1)} aria-hidden="true"></span>{/if}
-				<button class="step tap" class:on={i === tab} class:filled={answered(i) || left(i)} role="tab" aria-selected={i === tab} aria-label={`${i + 1}. ${it.question}`} title={left(i) ? `${it.question} · ${t("에이전트에게 맡김")}` : it.question} onclick={() => go(i)}>
-					{#if left(i)}<Icon name="sparkles" />{:else if answered(i)}<Icon name="check" />{:else}{i + 1}{/if}
+				{#if i > 0}<span class="link" class:done={answered(i - 1)} aria-hidden="true"></span>{/if}
+				<button class="step tap" class:on={i === tab} class:filled={answered(i)} role="tab" aria-selected={i === tab} aria-label={`${i + 1}. ${it.question}`} title={it.question} onclick={() => go(i)}>
+					{#if answered(i)}<Icon name="check" />{:else}{i + 1}{/if}
 				</button>
 			{/each}
 		</div>
@@ -175,17 +174,13 @@
 			{/if}
 		</div>
 	{/if}
-	<div class="foot">
-		<!-- the agent decides (its recommendation when it gave one): an outlined button like the options, never a second primary -->
-		<Button size="sm" class={["leave", left(tab) && "on"]} aria-pressed={items ? left(tab) : undefined} onclick={() => settle(null)} title={cur.recommended ? t("추천: {option}", { option: cur.recommended }) : undefined}>
-			<Icon name="sparkles" />{t("알아서 정해 줘")}
-		</Button>
-		{#if cur.multiple}
+	{#if cur.multiple}
+		<div class="foot">
 			<Button variant="primary" size="sm" disabled={!multiAnswer.length} onclick={sendPicks}>
 				{multiAnswer.length ? t("{n}개 선택 완료", { n: multiAnswer.length }) : t("선택 완료")}
 			</Button>
-		{/if}
-	</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -374,23 +369,12 @@
 		line-height: 16px;
 		color: var(--text-dim);
 	}
-	/* the last line: "leave it to the agent" on the left, the multiple-choice send button on the right */
+	/* the last line of a multiple-choice question: its send button, on the right */
 	.foot {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
+		justify-content: flex-end;
 		gap: 8px;
-	}
-	/* the sparkle in the card's warn colour: the same mark as a recommended option, so it reads "the agent's pick" */
-	.foot :global(.btn.leave svg) {
-		width: 14px;
-		height: 14px;
-		color: var(--warn);
-	}
-	/* chosen on a tab of several questions: the picked option's look (a clear border) */
-	.foot :global(.btn.leave.on) {
-		border-color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--text);
 	}
 	/* the recommended answer looks like every other button (so it never reads as "already chosen"); only a small sparkle
 	   leads its text. The sparkle is part of the text, so a long answer wraps around it and nothing is covered. */
