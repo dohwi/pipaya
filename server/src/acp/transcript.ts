@@ -1,5 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { CodexOutcomes, finalStatus, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
+import { CodexOutcomes, mergeTool, nativeTask, parentCall, replacesFallback } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
@@ -118,7 +118,7 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		if (!entry) return;
 		entry.wire = mergeTool(meta.provider, entry.wire, patch);
 		if (meta.provider === "acp-codex") entry.wire = codex.withParent(entry.wire);
-		if (finalStatus(patch.status) || patch.rawOutput != null || patch.content?.length) entry.emptyText = undefined;
+		if (replacesFallback(patch, entry.wire)) entry.emptyText = undefined;
 		const { call, details, content } = mapTool(id, entry.wire, meta.provider, entry.emptyText);
 		Object.assign(entry.call, call);
 		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" });

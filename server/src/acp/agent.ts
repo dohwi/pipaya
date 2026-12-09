@@ -5,7 +5,7 @@ import { GOAL_NOTE } from "../session-helpers.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
-import { CodexOutcomes, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
+import { CodexOutcomes, finalStatus, mergeTool, parentCall, replacesFallback } from "./native-tools.ts";
 import { contentText, mapTool } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
@@ -402,7 +402,7 @@ export class AcpAgent {
 		if (!entry) return;
 		entry.wire = mergeTool(this.state.model.provider, entry.wire, u);
 		if (this.kind === "codex") entry.wire = this.codex.withParent(entry.wire);
-		if (finalStatus(u.status) || u.rawOutput != null || u.content?.length) entry.emptyText = undefined;
+		if (replacesFallback(u, entry.wire)) entry.emptyText = undefined;
 		const { call, content, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, entry.emptyText);
 		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
 			Object.assign(entry.call, call);

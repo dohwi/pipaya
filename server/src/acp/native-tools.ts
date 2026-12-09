@@ -24,19 +24,30 @@ export function nativeTask(provider: string, u: Wire) {
 	return undefined;
 }
 
-/** Updates are patches. Claude can send the prompt as start content and then only rawOutput on completion. */
-export function mergeTool(provider: string, previous: Wire, u: Wire): Wire {
+// Keep the origin of buffered content, not just the latest patch's type/args. A tool may
+// acquire its native name or prompt several patches after the CLI showed its input preview.
+const inputDisplay = Symbol("possible input display");
+type BufferedTool = Wire & { [inputDisplay]?: boolean };
+const explicitOutput = (u: Wire) => u.rawOutput != null || u._meta?.claudeCode?.toolResponse?.content != null;
+
+/** A dismissed input preview is not a result. Share this decision between live and replay. */
+export const replacesFallback = (patch: Wire, merged: Wire) => finalStatus(patch.status) || explicitOutput(patch)
+	|| (!!patch.content?.length && patch.content === merged.content);
+
+export function mergeTool(provider: string, previous: BufferedTool, u: Wire): BufferedTool {
 	const next = { ...previous, ...u };
 	if (previous._meta || u._meta) next._meta = { ...previous._meta, ...u._meta, claudeCode: { ...previous._meta?.claudeCode, ...u._meta?.claudeCode } };
 	if (finalStatus(previous.status) && !finalStatus(u.status)) next.status = previous.status;
+	const output = explicitOutput(u);
+	if (u.content?.length) next[inputDisplay] = !output && !finalStatus(u.status) && (u.sessionUpdate === "tool_call" || u.rawInput != null || u.args != null);
 	const native = nativeTask(provider, next);
 	if (native) {
-		// `content` in the accumulated call is output only: the launch preview belongs to
-		// rawInput/task. A status-only patch must never decide whether earlier text was output.
-		const output = u.rawOutput != null || u._meta?.claudeCode?.toolResponse?.content != null;
-		const preview = !output && !finalStatus(u.status) && (u.rawInput != null || u.args != null || u.sessionUpdate === "tool_call")
-			&& u.content?.length === 1 && u.content[0]?.content?.text === native.task;
-		next.content = !preview && u.content?.length ? u.content : output ? undefined : previous.content;
+		const matchesTask = (content: Wire[] | undefined) => content?.length === 1 && content[0]?.content?.text === native.task;
+		const buffered = previous[inputDisplay] && matchesTask(previous.content) ? undefined : previous.content;
+		const preview = next[inputDisplay] && matchesTask(u.content);
+		const accepted = u.content?.length && !preview;
+		next.content = accepted ? u.content : output ? undefined : buffered;
+		if (!accepted) next[inputDisplay] = !!next.content && previous[inputDisplay];
 		if (u.rawOutput == null) next.rawOutput = previous.rawOutput;
 	}
 	return next;
@@ -44,20 +55,26 @@ export function mergeTool(provider: string, previous: Wire, u: Wire): Wire {
 
 /** A Codex wait reports outcomes keyed by receiver thread, not by the id of the original spawn tool. */
 export class CodexOutcomes {
-	private readonly calls = new Map<string, string>();
+	private readonly calls = new Map<string, { id: string; outcomeSeen: boolean }>();
 	withParent(u: Wire): Wire {
 		const parent = this.calls.get(u.rawInput?.agentThreadId);
-		return parent ? { ...u, codexParentId: parent } : u;
+		return parent ? { ...u, codexParentId: parent.id } : u;
 	}
 	observe(u: Wire, revise: (id: string, patch: Wire) => void) {
 		const raw = u.rawInput;
 		if (!raw || typeof raw.senderThreadId !== "string" || !Array.isArray(raw.receiverThreadIds)) return;
-		if (u.title === "spawnAgent") for (const id of raw.receiverThreadIds) if (typeof id === "string" && id) this.calls.set(id, u.toolCallId);
+		if (u.title === "spawnAgent") for (const thread of raw.receiverThreadIds) {
+			if (typeof thread === "string" && thread && this.calls.get(thread)?.id !== u.toolCallId) this.calls.set(thread, { id: u.toolCallId, outcomeSeen: false });
+		}
 		for (const [thread, s] of Object.entries(raw.agentsStates ?? {})) {
 			const call = this.calls.get(thread), state = s as Wire | null;
-			// shutdown and notFound concern the thread, not the task it already reported.
-			if (!call || !state || !["completed", "errored", "interrupted"].includes(state.status)) continue;
-			revise(call, { status: state.status === "completed" ? "completed" : "failed", rawOutput: string(state.message) || state.status });
+			if (!call || !state) continue;
+			// Disappearance without a task report is a fallback failure. It cannot supersede
+			// an outcome, but a real report arriving after it still wins.
+			const disappeared = state.status === "shutdown" || state.status === "notFound";
+			if (disappeared ? call.outcomeSeen : !["completed", "errored", "interrupted"].includes(state.status)) continue;
+			call.outcomeSeen = true;
+			revise(call.id, { status: state.status === "completed" ? "completed" : "failed", rawOutput: string(state.message) || state.status });
 		}
 	}
 }

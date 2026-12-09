@@ -318,3 +318,10 @@ test("a local abort racing end_turn does not warn about bridge discovery", async
 	expect(logs.some(s => s.includes("pipaya MCP"))).toBe(false);
 	await agent.prompt("say hello"); expect(agent.acpState?.bridgeWarning).toBe("not_listed");
 });
+
+test("a live args refinement with an input preview does not clear interrupted output", async () => {
+	const revised = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "claude", onToolCallChanged: (_m, call) => { if (call?.arguments.task === "refined") revised.resolve(); } });
+	await agent.prompt("late input preview"); await revised.promise;
+	expect(agent.state.messages[2]).toMatchObject({ toolCallId: "p", isError: true, content: [{ text: "interrupted" }] });
+});

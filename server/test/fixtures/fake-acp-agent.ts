@@ -211,6 +211,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 					update("tool_call_update", { toolCallId: "read", status: "completed", rawOutput: "late child report" });
 					continue;
 				}
+				case "late input preview": {
+					update("tool_call", { toolCallId: "p", name: "Task" });
+					done(id); await Bun.sleep(30);
+					update("tool_call_update", { toolCallId: "p", rawInput: { prompt: "refined" }, content: [{ type: "content", content: { type: "text", text: "refined" } }] });
+					continue;
+				}
 				case "native handback": {
 					const toolCallId = "native";
 					update("tool_call_update", { toolCallId, _meta: { claudeCode: { toolName: "Agent" } }, rawInput: { prompt: "Inspect" } });

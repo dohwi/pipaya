@@ -83,3 +83,29 @@ test("an args-only revision of an interrupted call keeps its displayed interrupt
 		{ sessionUpdate: "tool_call_update", toolCallId: "p", rawInput: { prompt: "refined" } }], { provider, model: "m" });
 	expect(turn?.messages[2]).toMatchObject({ isError: true, content: [{ text: "interrupted" }] });
 });
+
+test("Codex thread disappearance before a report is a failure, but a later task report wins", () => {
+	for (const status of ["shutdown", "notFound"]) for (const handback of [false, true]) {
+		const report = (title: string, child?: object) => ({ sessionUpdate: "tool_call", toolCallId: title, title, status: "completed",
+			rawInput: { senderThreadId: "root", receiverThreadIds: ["child"], agentsStates: child ? { child } : {} } });
+		const [turn] = replayTurns([prompt, report("spawnAgent"), report("closeAgent", { status }), ...(handback ? [report("wait", { status: "completed", message: "restored" })] : [])], { provider: "acp-codex", model: "m" });
+		expect(turn?.messages[2]).toMatchObject({ toolCallId: "spawnAgent", isError: !handback, content: [{ text: handback ? "restored" : status }] });
+	}
+});
+
+test("late native identity reclassifies buffered input, never a content-only report (even the same text)", () => {
+	for (const output of [undefined, "report", "inspect"]) {
+		const patch = { sessionUpdate: "tool_call_update", toolCallId: "p" };
+		const [turn] = replayTurns([prompt, { ...patch, sessionUpdate: "tool_call", content: [block("inspect")] },
+			{ ...patch, rawInput: { prompt: "inspect" } }, ...(output ? [{ ...patch, content: [block(output)] }] : []),
+			{ ...patch, _meta: { claudeCode: { toolName: "Task" } } }, { ...patch, status: "completed" }], { provider, model: "m" });
+		expect(turn?.messages[2]).toMatchObject({ toolName: "subagent", isError: false, content: [{ text: output ?? "" }] });
+	}
+});
+
+test("replay ignores repeated input display when revising an interrupted call", () => {
+	const [turn] = replayTurns([prompt, { sessionUpdate: "tool_call", toolCallId: "p", name: "Task" },
+		{ sessionUpdate: "user_message_chunk", content: { type: "text", text: "[Request interrupted by user]" } },
+		{ sessionUpdate: "tool_call_update", toolCallId: "p", rawInput: { prompt: "refined" }, content: [block("refined")] }], { provider, model: "m" });
+	expect(turn?.messages[2]).toMatchObject({ toolCallId: "p", isError: true, content: [{ text: "interrupted" }] });
+});
