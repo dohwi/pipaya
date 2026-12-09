@@ -212,6 +212,7 @@
 	--modal-w-xl: 720px;
 	--modal-w-2xl: 920px;
 	--modal-w-3xl: 1080px;
+	--modal-h-scale: 1; /* grows every dialog's height cap on tall screens; a fixed px height opts in with calc(… * var(--modal-h-scale)) */
 	/* lightbox (always dark media stage) and subtle surface shadows */
 	--lb-scrim: rgba(0, 0, 0, 0.82);
 	--lb-top-fade: rgba(0, 0, 0, 0.5);
@@ -2425,4 +2426,25 @@ html.dnd {
 	opacity: 0.45;
 	cursor: default;
 	pointer-events: none;
+}
+
+/* Big screens: list and workspace dialogs (L and up) open wider and taller instead of a small card in a sea of scrim. Forms
+   (XS–M) keep their reading width. Real-pixel queries, so a zoomed-in UI that fills the window stays on the base sizes. */
+@media (min-width: 1440px) and (min-height: 860px) {
+	:root {
+		--modal-w-l: 640px;
+		--modal-w-xl: 840px;
+		--modal-w-2xl: 1040px;
+		--modal-w-3xl: 1200px;
+		--modal-h-scale: 1.15;
+	}
+}
+@media (min-width: 1920px) and (min-height: 1040px) {
+	:root {
+		--modal-w-l: 720px;
+		--modal-w-xl: 960px;
+		--modal-w-2xl: 1160px;
+		--modal-w-3xl: 1360px;
+		--modal-h-scale: 1.3;
+	}
 }

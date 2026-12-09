@@ -64,7 +64,7 @@
 	);
 </script>
 
-<Modal {onclose} title={t("계정 잔량")} {sub} width="s" portal>
+<Modal {onclose} title={t("계정 잔량")} {sub} width="xl" maxHeight="760px" portal>
 	{#snippet headerActions()}
 		<IconButton icon="retry" size="sm" label={t("잔량 다시 조회")} tip disabled={limitBoard.refreshing} onclick={() => void limitBoard.retry()} />
 	{/snippet}
@@ -88,6 +88,7 @@
 						<h3 class="label" title={g.tile.label}>{g.tile.label}</h3>
 						{#if g.accounts.length > 1 && groups.length > 1}<span class="count">{t("계정 {n}개", { n: g.accounts.length })}</span>{/if}
 					</div>
+					<div class="accts">
 					{#each g.accounts as a (a.key)}
 						<div class="acct" class:off={a.off} role="group" aria-label={a.name} title={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 							<div class="who">
@@ -103,6 +104,7 @@
 							{/if}
 						</div>
 					{/each}
+					</div>
 				</section>
 			{/each}
 		</DialogBody>
@@ -171,6 +173,13 @@
 		line-height: 16px;
 		font-variant-numeric: tabular-nums;
 		color: var(--text-faint);
+	}
+	/* accounts side by side once the dialog is wide enough (two at XL, more on big screens); one column on phones */
+	.accts {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+		gap: 8px;
+		align-items: start;
 	}
 	/* one account: the dialog's hairline tinted card (ListItem's), 12px inside its border */
 	.acct {
