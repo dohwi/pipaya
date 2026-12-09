@@ -50,6 +50,8 @@ export interface CreateSessionInput {
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
 	serviceTier?: import("./openrouter-catalog.ts").ServiceTier | null;
+	/** An agent CLI chat kept on the account its model names (see SessionRecord.accountPinned) */
+	accountPinned?: boolean;
 	systemPrompt?: string;
 	tools?: string[];
 	scheduled?: boolean;

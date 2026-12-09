@@ -1,3 +1,4 @@
+import { keepAccount, sameChoice } from "./acp-auto";
 import { usageChanged } from "./account-limit-view.svelte";
 import {
   Api,
@@ -1060,6 +1061,8 @@ class AppStore {
     if (!id || !source || !this.link) return this.configure(patch, id);
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
+    // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
+    if (patch.model !== undefined) patch = { ...patch, model: keepAccount(this.models, { provider: source.provider, model: source.model }, { provider: patch.provider ?? previous.provider, model: patch.model }) };
     const choice = { ...previous, ...patch };
     if (choice.provider !== previous.provider || choice.model !== previous.model) choice.serviceTier = patch.serviceTier;
     const key = this.sendKey(this.serverId, id);
@@ -1083,6 +1086,7 @@ class AppStore {
           model: s.model,
           thinkingLevel: normalizeThinking(s.thinkingLevel),
           serviceTier: s.serviceTier,
+          ...(s.accountPinned ? { accountPinned: true } : {}),
         }
       : this.draft;
   }
@@ -2717,6 +2721,7 @@ class AppStore {
         model: d.model,
         thinkingLevel: selection ? normalizeThinking(selection.thinkingLevel) : d.thinkingLevel,
         serviceTier: d.serviceTier,
+        ...(selection?.accountPinned ? { accountPinned: true } : {}),
       });
       if (this.links[sid] !== link) return;
       this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
@@ -3077,7 +3082,7 @@ class AppStore {
           ? { session: await api.getSession(pending.destination), kind: "handedOff" }
           : await handoffOrSwitch(api, sourceId, { ...pending.choice, requestId: pending.requestId, snapshot: true });
         if (tx.abort.signal.aborted || this.link !== link || this.nextConnection(sourceId) !== pending) return false;
-        if (session.provider !== pending.choice.provider || session.model !== pending.choice.model) throw new Error(t("변경하지 못했습니다"));
+        if (!sameChoice(session, pending.choice)) throw new Error(t("변경하지 못했습니다"));
         const i = this.sessions.findIndex(s => s.id === session.id);
         if (i >= 0) this.sessions[i] = session; else this.sessions.unshift(session);
         to = session.id;
@@ -3103,6 +3108,7 @@ class AppStore {
           model: d.model,
           thinkingLevel: normalizeThinking(d.thinkingLevel),
           serviceTier: d.serviceTier,
+          ...(d.accountPinned ? { accountPinned: true } : {}),
         });
         if (tx.abort.signal.aborted) return false;
         // Switched servers while createSession was slow: do not attach the old server's session to the new server.
@@ -3862,7 +3868,7 @@ class AppStore {
     if (!d.model) return void this.toastNoModel();
     if (!this.guardGroupLimit(this.groupOf(target))) return;
     try {
-      const made = await api.createSession({ cwd, provider: d.provider, model: d.model, thinkingLevel: normalizeThinking(d.thinkingLevel), serviceTier: d.serviceTier });
+      const made = await api.createSession({ cwd, provider: d.provider, model: d.model, thinkingLevel: normalizeThinking(d.thinkingLevel), serviceTier: d.serviceTier, ...(d.accountPinned ? { accountPinned: true } : {}) });
       if (!this.sessions.some((x) => x.id === made.id)) this.sessions.unshift(made);
       await this.dropSession(made.id, target, zone);
     } catch (e) {

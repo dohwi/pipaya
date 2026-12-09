@@ -59,7 +59,7 @@ import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
-import { isAcpProvider, publicLabel } from "./acp/profiles.ts";
+import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
@@ -750,6 +750,7 @@ export class SessionManager {
 	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
+		const auto = isAutoModel(input.model);
 		const { provider, model } = await this.resolveModel(input.provider, input.model);
 		this.assertChatModel(provider, model);
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
@@ -769,6 +770,7 @@ export class SessionManager {
 			provider,
 			model,
 			thinkingLevel: input.thinkingLevel ?? this.defaultThinkingLevel(provider, model),
+			...(isAcpProvider(provider) && input.accountPinned && !auto ? { accountPinned: true } : {}),
 			systemPrompt: input.systemPrompt ?? this.defaultSystemPrompt(),
 			tools,
 			parentId,
@@ -1216,7 +1218,17 @@ export class SessionManager {
 	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
 		const current = this.get(id);
 		if (patch.model !== undefined && patch.provider === undefined) patch = { ...patch, ...this.splitSpec(undefined, patch.model, current.provider) };
+		// "any account" goes on the account the chat is on when that one can run the model, so a chat keeps its memory
+		if (isAutoModel(patch.model)) {
+			const provider = patch.provider ?? current.provider;
+			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
+		}
 		const clean: SessionPatch = { ...patch };
+		// only an agent CLI chat has an account to keep; moving to an API model drops the mark
+		if (!isAcpProvider(patch.provider ?? current.provider)) {
+			delete clean.accountPinned;
+			if (current.accountPinned) clean.accountPinned = false;
+		}
 
 		if (patch.provider !== undefined || patch.model !== undefined) {
 			const provider = patch.provider ?? current.provider;
@@ -1425,7 +1437,7 @@ export class SessionManager {
 	 * session in the same place, whose first message carries a summary of this one (or, without a system model, the end
 	 * of its transcript). The source stays as it is.
 	 */
-	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean; requestId?: string }): Promise<SessionRecord> {
+	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean; snapshot?: boolean; requestId?: string }): Promise<SessionRecord> {
 		// The same request (a double click, a retry after a lost reply) gets the session the first one made.
 		const key = target.requestId ? `${id}\0${target.requestId}` : undefined;
 		const known = key ? this.handoffRequests.get(key) : undefined;
@@ -1442,14 +1454,15 @@ export class SessionManager {
 		}
 	}
 
-	private async handoffInner(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean }): Promise<string> {
+	private async handoffInner(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean; snapshot?: boolean }): Promise<string> {
 		const src = this.get(id);
 		const assertIdle = () => {
 			if (this.rewinding.has(id)) throw conflict("cannot hand off while the session is rewinding");
 			if (!target.snapshot && this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
 		};
 		assertIdle();
-		const { provider, model } = await this.resolveModel(target.provider, target.model);
+		// "any account" of the CLI the chat is on means another account of it: the same one is a model switch, not a handoff
+		const { provider, model } = await this.resolveModel(target.provider, target.model, { exclude: isAcpProvider(src.provider) ? acpProfileOf(src.model) : undefined });
 		this.assertChatModel(provider, model);
 		if (sameAgentFamily(src, { provider, model })) throw badRequest("the target model runs on the same agent; switch the session's model instead");
 		// code empty_source: nothing to carry over, so a client switches the model of this session instead
@@ -1462,7 +1475,7 @@ export class SessionManager {
 		assertIdle();
 		if (!target.snapshot && this.historyRevision(id) !== revision) throw conflict("the conversation changed while it was summarized; hand it off again", { reason: "changed" });
 		const copy = await this.create(
-			{ title: now.title, cwd: now.cwd, provider, model, serviceTier: target.serviceTier, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}) },
+			{ title: now.title, cwd: now.cwd, provider, model, serviceTier: target.serviceTier, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}), ...(target.accountPinned && !isAutoModel(target.model) ? { accountPinned: true } : {}) },
 			now.id,
 		);
 		// a terminal session gets the note in its inbox: the person pastes it as the first input (nothing types on its own)
@@ -3089,6 +3102,8 @@ export class SessionManager {
 		const failover = deps?.failover;
 		const record = this.store.get(id);
 		if (!deps || !failover || !record || !live.acp || record.model !== live.acp.state.model.id || record.closed || !isAcpProvider(record.provider)) return undefined;
+		// a chat put on this account by hand stays there (the person chose it, e.g. to keep another account's limit)
+		if (record.accountPinned) return undefined;
 		const current = acpProfileOf(record.model);
 		if (deps.legacy?.pending(id, current)) return undefined;
 		if (!failover.switches(live.acp.kind, failure)) return undefined;
@@ -4052,7 +4067,22 @@ export class SessionManager {
 		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
 	}
 
-	private async resolveModel(provider?: string, model?: string): Promise<{ provider: string; model: string }> {
+	/**
+	 * The account's own model id for an "auto" model ("*" then "/<value>", listed once for all accounts of a CLI): the first account
+	 * in the settings order that can run it now (`keep` first, `exclude` never). 400 when no account can.
+	 */
+	private accountFor(provider: string, model: string, opts: { keep?: string; exclude?: string } = {}): string {
+		const deps = this.acp;
+		if (!deps || !isAcpProvider(provider) || provider === "acp") throw badRequest(`unknown model ${provider}/${model}`);
+		const cut = model.indexOf("/");
+		const value = cut < 0 ? undefined : model.slice(cut + 1) || undefined;
+		const spent = (id: string) => !!deps.failover?.spentUntil(id);
+		const pick = deps.profiles.pickAccount(provider.slice(4) as AcpAgentKind, value, { ...opts, spent });
+		if (!pick) throw badRequest("no account of this agent CLI can run this model now (signed out, used up or switched off)");
+		return value ? `${pick.id}/${value}` : pick.id;
+	}
+
+	private async resolveModel(provider?: string, model?: string, opts: { exclude?: string } = {}): Promise<{ provider: string; model: string }> {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
 		const p = provider ?? defaults?.provider;
@@ -4063,7 +4093,9 @@ export class SessionManager {
 			if (!first) throw badRequest("no account is currently available for automatic switching");
 			return { provider, model: first.id };
 		}
-		const m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
+		let m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
+		// a saved default may be "any account" too
+		if (p && isAutoModel(m)) m = this.accountFor(p, m!, opts);
 		if (p && m) {
 			if (!this.registry.models.getModel(p, m)) throw badRequest(`unknown model ${p}/${m}${this.availableModelsHint()}`);
 			this.assertVisibleModel(p, m);

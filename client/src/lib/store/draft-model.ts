@@ -66,6 +66,9 @@ export function applyDraftPatch(
   if (patch.serviceTier === undefined && (next.provider !== current.provider || next.model !== current.model)) {
     next.serviceTier = startingTierOf(models, serverDefault, next.provider, next.model);
   }
+  // an account kept by hand belongs to the model it was chosen with
+  if (patch.accountPinned === undefined && (next.provider !== current.provider || next.model !== current.model)) delete next.accountPinned;
+  if (!next.accountPinned) delete next.accountPinned;
   return next;
 }
 

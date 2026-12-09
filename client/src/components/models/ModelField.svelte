@@ -21,6 +21,8 @@
 		models,
 		providers = [],
 		value,
+		pinned = false,
+		account,
 		level = null,
 		tier = null,
 		tierApi,
@@ -43,6 +45,10 @@
 		models: ModelInfo[];
 		providers?: ProviderInfo[];
 		value: { provider: string; model: string } | null;
+		/** An agent CLI chat kept on the account `value` names (the picker's account row) */
+		pinned?: boolean;
+		/** inline: the agent CLI account the chat runs on, when its CLI has several (a tag after the strength and speed) */
+		account?: string;
 		level?: ThinkingLevel | null;
 		tier?: ServiceTier | null;
 		tierApi?: Api | null;
@@ -56,7 +62,7 @@
 		label: string;
 		variant?: "field" | "inline";
 		open?: boolean;
-		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null } | null) => void;
+		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => void;
 		onfav?: (provider: string, id: string) => void;
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
 		onmanage?: () => void;
@@ -85,6 +91,7 @@
 	<span class="mname">{shownName ?? shown}</span>
 	{#if current?.reasoning && level}<span class="tag think" data-level={level}>{level}</span>{/if}
 	{#if takesTier(current) && tier}<span class="tag speed">{tierLabel(tier)}</span>{/if}
+	{#if account}<span class="tag acct" title={pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
 </button>
@@ -97,6 +104,7 @@
 		{models}
 		{providers}
 		{value}
+		{pinned}
 		{level}
 		{tier}
 		{tierApi}
@@ -190,6 +198,22 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* the account tag: a long email shortens instead of pushing the model name out; the pin glyph 12px, 4px before the name */
+	.tag.acct {
+		gap: 4px;
+		max-width: 160px;
+		font-weight: 500;
+	}
+	.tag.acct :global(svg) {
+		flex: none;
+		width: 12px;
+		height: 12px;
+	}
+	.acct-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	/* Match the speed selector without changing chip dimensions or tinting it like reasoning. */
 	.tag.speed {

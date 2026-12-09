@@ -35,6 +35,8 @@ export interface Draft {
   model: string;
   thinkingLevel: ThinkingLevel;
   serviceTier?: ServiceTier | null;
+  /** An agent CLI model chosen with its account (kept there, no automatic switching); absent = the account is automatic */
+  accountPinned?: boolean;
 }
 
 export interface Server {

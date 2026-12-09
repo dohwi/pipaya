@@ -186,6 +186,8 @@ export interface CreateSessionInput {
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
 	serviceTier?: ServiceTier | null;
+	/** Agent CLI model: keep the chat on the account its model names (only sent as true; servers before it refuse unknown fields) */
+	accountPinned?: boolean;
 	systemPrompt?: string;
 	tools?: string[];
 	scheduled?: boolean;
@@ -197,6 +199,7 @@ export interface PatchSessionInput {
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
 	serviceTier?: ServiceTier | null;
+	accountPinned?: boolean;
 	closed?: boolean;
 	scheduled?: boolean;
 	/** Move the session to another working tree (main checkout or worktree) of its repository; null: back to its own folder */
@@ -918,7 +921,7 @@ export class Api {
 	forkSession = (id: string, atSeq?: number, title?: string) =>
 		this.req<Session>("POST", `/sessions/${id}/fork`, { atSeq, title });
 	/** Continue the conversation in another agent family: a new session whose first prompt carries a summary of this one. */
-	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean; requestId?: string }) =>
+	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean; snapshot?: boolean; requestId?: string }) =>
 		this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/handoff`, target, undefined, 120_000);
 	sessionCheckpoints = (id: string) =>
 		this.req<{ turns: CheckpointTurnSummary[] }>("GET", `/sessions/${encodeURIComponent(id)}/checkpoints`);

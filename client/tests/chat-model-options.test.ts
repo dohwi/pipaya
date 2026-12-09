@@ -29,3 +29,14 @@ test("the owner's catalog (accounts by email) groups under '<CLI> - <email>' bef
 	const rows = list([cli("agy-1", "me@x.test"), cli("agy-1/neon", "me@x.test · Gemini Neon")]);
 	expect(rows.map(r => [r.name, r.group])).toEqual([["Gemini Neon", "Antigravity - me@x.test"]]);
 });
+
+test("a CLI model every account offers shows once, under the CLI; one only some account offers keeps its account row", () => {
+	const auto = (value: string, name: string) => m("acp-agy", `*/${value}`, name, { acpAuto: true });
+	const rows = list([
+		auto("neon", "Gemini Neon"),
+		{ ...cli("agy-1/neon", "Neon"), account: "Antigravity - a@x.test" } as ModelInfo,
+		{ ...cli("agy-2/neon", "Neon"), account: "Antigravity - b@x.test" } as ModelInfo,
+		{ ...cli("agy-2/only", "Only B"), account: "Antigravity - b@x.test" } as ModelInfo,
+	]);
+	expect(rows.map(r => [r.name, r.group, r.model.id])).toEqual([["Gemini Neon", "Antigravity", "*/neon"], ["Only B", "Antigravity - b@x.test", "agy-2/only"]]);
+});
