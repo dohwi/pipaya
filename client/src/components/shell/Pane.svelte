@@ -12,6 +12,7 @@
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
 	import AgentBadge from "./AgentBadge.svelte";
 	import EmptyHero from "../chat/EmptyHero.svelte";
+	import Snow from "../chat/Snow.svelte";
 	import MessageList from "../chat/MessageList.svelte";
 	import FindBar from "../chat/FindBar.svelte";
 	import BtwPopover from "../chat/BtwPopover.svelte";
@@ -195,6 +196,8 @@
 	{:else if needsCliChatUpdate(session)}
 		<div class="gone">{#if id}<SessionToasts {id} />{/if}{t("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.")}</div>
 	{:else}
+	<!-- over the whole pane (input included) so the snow falls past the composer to the bottom edge; settings → 화면 → 새 채팅 효과 turns it off -->
+	{#if centered && app.prefs.seasonal}<Snow />{/if}
 
 	<ExtensionMount slot="pane.top" props={{ paneId: id }} />
 	<div class="body">

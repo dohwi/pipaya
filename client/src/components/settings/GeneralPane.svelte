@@ -97,6 +97,9 @@
 	<SettingRow label={t("작업 내역 펼쳐 두기")} hint={workHint}>
 		<Switch checked={app.prefs.expandWork} label={t("작업 내역 펼쳐 두기")} onchange={(on) => app.prefs.setExpandWork(on)} />
 	</SettingRow>
+	<SettingRow label={t("새 채팅 효과")} hint={t("새 대화 화면에 배경 효과를 보여 줍니다")}>
+		<Switch checked={app.prefs.seasonal} label={t("새 채팅 효과")} onchange={(on) => app.prefs.setSeasonal(on)} />
+	</SettingRow>
 	<SettingRow label={t("동작 줄이기")} hint={t("그래프 흐름 애니메이션과 화면 전환 효과를 줄입니다")}>
 		<Segmented size="sm" full={false} label={t("동작 줄이기")} value={app.prefs.reducedMotion} onchange={(id) => app.prefs.setReducedMotion(id)} options={reducedMotionOptions} />
 	</SettingRow>
