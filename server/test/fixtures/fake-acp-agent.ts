@@ -202,11 +202,16 @@ for await (const line of createInterface({ input: process.stdin })) {
 				done(id);
 				break;
 			}
-			if (input?.startsWith("ask agy tool ")) {
-				const scenario = input.slice("ask agy tool ".length);
-				const title = scenario === "other-server" ? "Run mcp_pipaya_sessionx_schedule" : "Run mcp_pipaya_session_schedule";
-				const toolCall = { toolCallId: "bridge", kind: "other", title, rawInput: { action: "create", title: "probe-x", toolSummary: "creating" } };
-				if (scenario === "conflict") update("tool_call", { ...toolCall, title: "Run mcp_pipaya_session_goal" });
+			const permission = /^ask (agy|claude) bridge (.+)$/.exec(input);
+			if (permission) {
+				const [, cli, scenario] = permission;
+				const agy = cli === "agy";
+				const title = agy ? "Run mcp_pipaya_session_schedule" : "mcp__pipaya__schedule";
+				const identity = agy
+					? (scenario === "collision" ? { name: "mcp_pipaya_session_schedule" } : {})
+					: (scenario === "title-only" ? {} : { _meta: { claudeCode: { toolName: "mcp__pipaya__schedule" } } });
+				const toolCall = { toolCallId: "bridge", kind: "other", title, ...identity, rawInput: { action: "create", title: "probe-x", toolSummary: "creating" } };
+				if (scenario === "conflict") update("tool_call", { ...toolCall, title: "mcp__pipaya__goal", _meta: { claudeCode: { toolName: "mcp__pipaya__goal" } } });
 				hanging = id;
 				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall, options: [
 					{ optionId: "deny", kind: "reject_once", name: "Deny" },

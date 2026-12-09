@@ -28,8 +28,8 @@ function outputText(value: unknown): string {
 }
 
 export function mapTool(id: string, u: Wire, provider = "") {
-	const kind = str(u.kind) ?? "other", title = str(u.title) ?? "";
-	const raw = object(u.rawInput);
+	const kind = str(u.kind) ?? "other", title = str(u.title) ?? str(u.name) ?? "";
+	const raw = object(u.rawInput ?? (provider === "acp-agy" ? u.args : undefined));
 	const locations = Array.isArray(u.locations) ? u.locations.flatMap((l: Wire) => {
 		if (typeof l?.path !== "string") return [];
 		const line = num(l.line);
@@ -43,7 +43,7 @@ export function mapTool(id: string, u: Wire, provider = "") {
 	const bridge = bridgeToolName(provider, u);
 	if (bridge) {
 		name = bridge;
-		args = { ...(provider === "acp-codex" ? object(raw.arguments) : object(u.rawInput ?? (provider === "acp-agy" ? u.args : undefined))) };
+		args = { ...(provider === "acp-codex" ? object(raw.arguments) : raw) };
 		delete args.toolSummary;
 	} else if (native) {
 		name = "subagent";
@@ -68,7 +68,8 @@ export function mapTool(id: string, u: Wire, provider = "") {
 		case "delete": case "move": name = "edit"; args = { path: path ?? "" }; break;
 		case "search": name = "grep"; args = { pattern: str(raw.pattern) ?? str(raw.query) ?? title, ...(path !== undefined ? { path } : {}) }; break;
 		case "fetch": name = "fetch"; args = { url: str(raw.url) ?? title }; break;
-		default: name = "acp_tool"; args = { title, ...raw };
+		// A reserved heading travels with the call from its first live update; raw title is an ordinary argument.
+		default: name = "acp_tool"; args = { ...raw, acpTitle: title };
 	}
 	// Parentage is transport metadata, never inferred from a raw tool argument.
 	delete args.acpParentId;

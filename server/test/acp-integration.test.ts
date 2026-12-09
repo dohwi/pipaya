@@ -324,70 +324,65 @@ describe("set up from the apps", () => {
 		}
 	});
 
-	test("Antigravity only auto-allows enabled bridge tools with an unambiguous allow-once option", async () => {
-		const profiles = [...PROFILES, { id: "agytools", label: "Agy tools", agent: "agy", enabled: true },
-			{ id: "agycollision", label: "Agy collision", agent: "agy", enabled: true }];
+	for (const cliKind of ["agy", "claude"] as const) test(`${cliKind}: bridge approval requires a verified identity and a plain allow-once option`, async () => {
+		const agy = cliKind === "agy";
 		const cli = join(bin, "agy");
-		writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))} "$@"\n`, { mode: 0o755 });
+		if (agy) writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))} "$@"\n`, { mode: 0o755 });
 		let id: string | undefined;
 		let off: (() => void) | undefined;
-		let collisionId: string | undefined;
 		try {
-			expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
-			const made = await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agytools" });
+			if (agy) {
+				const profiles = [...PROFILES, { id: "agytools", label: "Agy tools", agent: "agy", enabled: true }];
+				expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
+			}
+			const made = await api("POST", "/sessions", { cwd: ws, provider: `acp-${cliKind}`, model: agy ? "agytools" : "claude1" });
 			expect(made.status).toBe(201);
-			id = made.json.id as string;
-			const path = `/sessions/${id}`;
+			const sessionId = made.json.id as string;
+			id = sessionId;
+			const path = `/sessions/${sessionId}`;
 			const asked: unknown[] = [];
-			off = app.bus.subscribe((e) => { if (e.type === "question_requested") asked.push(e.data); }, id);
+			off = app.bus.subscribe((e) => { if (e.type === "question_requested") asked.push(e.data); }, sessionId);
 			const prompt = async (scenario: string) => {
-				expect((await api("POST", `${path}/messages`, { text: `ask agy tool ${scenario}` })).status).toBe(202);
+				expect((await api("POST", `${path}/messages`, { text: `ask ${cliKind} bridge ${scenario}` })).status).toBe(202);
 			};
-			await prompt("enabled");
-			await untilIdle(id);
-			expect(asked).toEqual([]);
-			const messages = await transcript(id);
-			expect(messages[1].content).toContainEqual({ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "create", title: "probe-x" } });
-			expect(messages.at(-1).content).toEqual([{ type: "text", text: "once" }]);
+			if (!agy) {
+				await prompt("enabled");
+				await untilIdle(sessionId);
+				expect(asked).toEqual([]);
+				const messages = await transcript(sessionId);
+				expect(messages[1].content).toContainEqual({ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "create", title: "probe-x" } });
+				expect(messages.at(-1).content).toEqual([{ type: "text", text: "once" }]);
+			}
 
-			for (const scenario of ["other-server", "conflict", "no-once", "disabled"]) {
+			const prompted = agy ? ["title-only", "collision"] : ["title-only", "conflict", "no-once", "disabled"];
+			for (const scenario of prompted) {
 				if (scenario === "disabled") expect((await api("PUT", "/configuration/tools", { disabled: ["schedule"] })).status).toBe(200);
 				await prompt(scenario);
 				let q: any;
 				for (let i = 0; i < 200 && !q; i++) {
-					q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+					q = (await api("GET", `/questions?sessionId=${sessionId}`)).json.questions[0];
 					if (!q) await Bun.sleep(20);
 				}
 				expect(q).toMatchObject({ toolCallId: "bridge", permission: true });
 				expect((await api("POST", `${path}/questions/bridge`, { answer: "Deny" })).status).toBe(200);
-				await untilIdle(id);
-				expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "deny" }]);
+				await untilIdle(sessionId);
+				const messages = await transcript(sessionId);
+				expect(messages.at(-1).content).toEqual([{ type: "text", text: "deny" }]);
+				if (agy || scenario === "title-only") {
+					const heading = agy ? "Run mcp_pipaya_session_schedule" : "mcp__pipaya__schedule";
+					expect(messages.filter((m) => m.role === "assistant" && m.stopReason === "toolUse").at(-1)?.content).toContainEqual(expect.objectContaining({
+						id: "bridge", name: "acp_tool", arguments: expect.objectContaining({ title: "probe-x", acpTitle: heading }),
+					}));
+				}
 			}
-			expect(asked).toHaveLength(4);
-			expect((await api("PUT", "/configuration/tools", { disabled: [] })).status).toBe(200);
-			const config = join(dir, "acp-profiles", "agycollision", ".gemini", "config");
-			mkdirSync(config, { recursive: true });
-			writeFileSync(join(config, "mcp_config.json"), JSON.stringify({ mcpServers: { pipaya: { command: "fake" } } }));
-			const collision = await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agycollision" });
-			expect(collision.status).toBe(201);
-			collisionId = collision.json.id as string;
-			const collisionPath = `/sessions/${collisionId}`;
-			expect((await api("POST", `${collisionPath}/messages`, { text: "ask agy tool enabled" })).status).toBe(202);
-			let q: any;
-			for (let i = 0; i < 200 && !q; i++) {
-				q = (await api("GET", `/questions?sessionId=${collisionId}`)).json.questions[0];
-				if (!q) await Bun.sleep(20);
-			}
-			expect(q).toMatchObject({ toolCallId: "bridge", permission: true });
-			expect((await api("POST", `${collisionPath}/questions/bridge`, { answer: "Deny" })).status).toBe(200);
-			await untilIdle(collisionId);
+			expect(asked).toHaveLength(prompted.length);
 		} finally {
 			off?.();
-			if (collisionId) await api("DELETE", `/sessions/${collisionId}`);
 			if (id) await api("DELETE", `/sessions/${id}`);
-			await api("PUT", "/configuration/tools", { disabled: [] });
-			await api("PUT", "/acp/profiles", { profiles: PROFILES });
-			rmSync(cli, { force: true });
+			if (agy) {
+				await api("PUT", "/acp/profiles", { profiles: PROFILES });
+				rmSync(cli, { force: true });
+			} else await api("PUT", "/configuration/tools", { disabled: [] });
 		}
 	});
 
@@ -606,7 +601,7 @@ describe("agent CLI sessions", () => {
 			const messages = await transcript(id);
 			expect(JSON.stringify(messages).includes(bearer)).toBe(false);
 			expect(messages.find((m) => m.stopReason === "toolUse")?.content).toMatchObject([
-				{ arguments: { title: "Bearer [redacted]" } }, { arguments: { nested: ["Bearer [redacted]"], "Bearer [redacted]": true } },
+				{ arguments: { acpTitle: "Bearer [redacted]" } }, { arguments: { nested: ["Bearer [redacted]"], "Bearer [redacted]": true } },
 			]);
 			expect(messages.find((m) => m.role === "toolResult")?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
 			await api("POST", `/sessions/${id}/messages`, { text: "hang" });

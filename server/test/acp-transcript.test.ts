@@ -13,9 +13,6 @@ describe("bridge tool cards", () => {
 	const args = { action: "create", title: "probe-x", prompt: "check", inMinutes: 5 };
 	const rawInput = { ...args, toolSummary: "display only" };
 	const cases = [
-		["acp-agy", { kind: "other", title: "Run mcp_pipaya_session_schedule", rawInput }],
-		["acp-agy", { name: "mcp_pipaya_session_schedule", title: "Run mcp_pipaya_session_schedule", args: rawInput }],
-		["acp-claude", { kind: "other", title: "mcp__pipaya__schedule", rawInput }],
 		["acp-claude", { kind: "other", name: "mcp__pipaya__schedule", title: "pipaya: schedule", rawInput }],
 		["acp-claude", { title: "pipaya: schedule", _meta: { claudeCode: { toolName: "mcp__pipaya__schedule" } }, rawInput }],
 		["acp-codex", { kind: "execute", title: "pipaya: schedule", rawInput: { server: "pipaya", tool: "schedule", arguments: rawInput } }],
@@ -31,12 +28,19 @@ describe("bridge tool cards", () => {
 
 	test("unknown or similar names stay generic; raw titles are never overwritten", () => {
 		for (const title of ["Run mcp_pipaya_session_unknown", "Run mcp_pipaya_sessionx_schedule", "Run mcp_pipaya_session_schedule\n"]) {
-			expect(mapTool("t", { title, rawInput }, "acp-agy").call).toMatchObject({ name: "acp_tool", arguments: rawInput });
+			expect(mapTool("t", { title, rawInput }, "acp-agy").call).toMatchObject({ name: "acp_tool", arguments: { ...rawInput, acpTitle: title } });
+		}
+		for (const [provider, wire] of [
+			["acp-claude", { title: "mcp__pipaya__schedule" }],
+			["acp-claude", { title: "pipaya: schedule", name: "mcp__pipaya__schedule", _meta: { claudeCode: { mcpServer: { name: "other" } } } }],
+			["acp-agy", { title: "Run mcp_pipaya_session_schedule", name: "mcp_pipaya_session_schedule" }],
+		] as const) {
+			expect(mapTool("t", { ...wire, rawInput }, provider).call).toMatchObject({ name: "acp_tool", arguments: { ...rawInput, acpTitle: wire.title } });
 		}
 		for (const title of ["", null, false, 0]) {
-			expect(mapTool("t", { title: "CLI heading", rawInput: { title } }).call.arguments).toEqual({ title });
+			expect(mapTool("t", { title: "CLI heading", rawInput: { title, acpTitle: "raw" } }).call.arguments).toEqual({ title, acpTitle: "CLI heading" });
 		}
-		expect(mapTool("t", { title: "CLI heading" }).call.arguments).toEqual({ title: "CLI heading" });
+		expect(mapTool("t", { title: "CLI heading" }).call.arguments).toEqual({ acpTitle: "CLI heading" });
 		expect(mapTool("t", { title: "mcp__pipaya__schedule", _meta: { claudeCode: { toolName: "Task" } } }, "acp-claude").call.name).toBe("subagent");
 		expect(mapTool("t", { kind: "execute", title: "pipaya: schedule", rawInput: { command: "pipaya: schedule" } }, "acp-codex").call.name).toBe("bash");
 	});

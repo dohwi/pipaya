@@ -157,6 +157,10 @@ test("ACP fallback cards show their title and compact raw arguments, with option
 	const args = { title: "Inspect symbols\nSecond line", query: "some symbol", offset: 0, exact: false };
 	expect(toolSummary("acp_tool", args)).toBe("Inspect symbols");
 	expect(toolSummary("acp_tool", { title: null })).toBe("");
+	const withHeading = { title: "raw title", acpTitle: "CLI heading\nDetails" };
+	expect(toolSummary("acp_tool", withHeading)).toBe("CLI heading");
+	expect(toolSummary("acp_tool", { title: "raw title", acpTitle: "" })).toBe("");
+	expect(formatAcpArgs(withHeading).rows.map(({ key, value }) => [key, value])).toEqual([["title", "raw title"]]);
 	expect(formatAcpArgs(args).rows.map(({ key, value }) => [key, value])).toEqual([
 		["query", "some symbol"], ["offset", "0"], ["exact", "false"],
 	]);

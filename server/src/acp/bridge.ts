@@ -175,9 +175,9 @@ export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * Identify the CLI's exact, server-qualified tool name, never a name from model-controlled arguments.
- * Codex's renderer sets kind `execute` for MCP too, so require its MCP input envelope as well as its exact title.
- * Other adapters report `other` (or omit kind); if both title and name are present, they must agree.
+ * A display title never establishes identity. Claude emits a qualified tool name separately;
+ * Codex's MCP reporter pairs its heading with a server/tool/arguments envelope. Antigravity's
+ * flattened name is ambiguous even when supplied in `name`, so never map or trust it.
  */
 export function bridgeToolName(provider: string, call: Wire): string | undefined {
 	const { kind, name, title, rawInput } = call;
@@ -185,17 +185,12 @@ export function bridgeToolName(provider: string, call: Wire): string | undefined
 		if (provider === "acp-codex") {
 			if ((kind === undefined || kind === "execute") && name === undefined && title === `${ACP_BRIDGE_SERVER}: ${tool}` &&
 				rawInput?.server === ACP_BRIDGE_SERVER && rawInput?.tool === tool && Object.hasOwn(rawInput, "arguments")) return tool;
-		} else if (kind === undefined || kind === "other") {
-			if (provider === "acp-agy") {
-				const qualified = `mcp_${ACP_AGY_BRIDGE_SERVER}_${tool}`;
-				if ((name === qualified || title === `Run ${qualified}`) && (name === undefined || name === qualified) &&
-					(title === undefined || title === `Run ${qualified}`)) return tool;
-			} else if (provider === "acp-claude") {
-				const qualified = `mcp__${ACP_BRIDGE_SERVER}__${tool}`;
-				const metaName = call._meta?.claudeCode?.toolName;
-				if ((name === qualified || metaName === qualified || title === qualified) && (name === undefined || name === qualified) &&
-					(metaName === undefined || metaName === qualified) && (title === undefined || title === qualified || title === `${ACP_BRIDGE_SERVER}: ${tool}`)) return tool;
-			}
+		} else if (provider === "acp-claude" && (kind === undefined || kind === "other")) {
+			const qualified = `mcp__${ACP_BRIDGE_SERVER}__${tool}`;
+			const { toolName: metaName, mcpServer } = call._meta?.claudeCode ?? {};
+			if ((name === qualified || metaName === qualified) && (name === undefined || name === qualified) &&
+				(metaName === undefined || metaName === qualified) && (mcpServer === undefined || mcpServer?.name === ACP_BRIDGE_SERVER) &&
+				(title === undefined || title === qualified || title === `${ACP_BRIDGE_SERVER}: ${tool}`)) return tool;
 		}
 	}
 	return undefined;

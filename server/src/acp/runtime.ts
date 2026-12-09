@@ -9,7 +9,7 @@ import { ACP_AGY_BRIDGE_SERVER, type AcpBridge, type AcpBridgeOpen } from "./bri
 import { resetFromReading, type AcpFailover } from "./failover.ts";
 import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
-import { agyProfileMcpNames, provisionSessionProfile } from "./provision.ts";
+import { provisionSessionProfile } from "./provision.ts";
 import type { AcpProfiles } from "./profiles.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
 
@@ -56,13 +56,11 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	const entry = agy && bridge ? { ...bridge, name: ACP_AGY_BRIDGE_SERVER } : bridge;
 	// the skill folders this start linked into the profile: reads inside them need no question (see readsLinkedSkill)
 	let skillRoots: string[] = [];
-	let profileMcpNames: string[] | undefined;
 	const beforeStart = async () => {
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
 		skillRoots = provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
-		if (agy && entry) profileMcpNames = agyProfileMcpNames(configDir);
 	};
 	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
 	return new AcpAgent({
@@ -104,8 +102,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		holdQueueOn: input.holdQueueOn,
 		askPermission: (req, signal) => {
 			// This lease serves only the session's enabled bridge tools, which still run through pipaya's own policy.
-			const pipayaTool = req.bridgeTool && input.bridge && !input.bridge.signal.aborted && input.bridgeToolNames().includes(req.bridgeTool) &&
-				(!agy || unambiguousAgyBridgeTool(req.bridgeTool, servers, profileMcpNames, agyProfileMcpNames(configDir)));
+			const pipayaTool = req.bridgeTool && input.bridge && !input.bridge.signal.aborted && input.bridgeToolNames().includes(req.bridgeTool);
 			// agy also asks to read linked skill files; those were linked specifically so the CLI can read them.
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
@@ -113,18 +110,6 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		},
 		log: deps.log,
 	});
-}
-
-/**
- * Antigravity flattens the server and tool with `_`. If another configured server could supply the
- * same label (including a profile-level server with the bridge's name), leave the approval to the user.
- * Check the profile before launch and at approval, since the adapter may have loaded either configuration.
- * This assumes the profile is not rewritten and reverted while the adapter is loading it.
- */
-function unambiguousAgyBridgeTool(tool: string, servers: AcpMcpServer[], before: string[] | undefined, current: string[] | undefined): boolean {
-	if (!before || !current) return false;
-	const label = `${ACP_AGY_BRIDGE_SERVER}_${tool}`;
-	return ![...before, ...current, ...servers.map(({ name }) => name)].some((name) => label.startsWith(`${name.toLowerCase().replaceAll("-", "_")}_`));
 }
 
 /** The CLI's plain "allow this once" answer, if it offers one. */

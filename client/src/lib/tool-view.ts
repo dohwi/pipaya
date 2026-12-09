@@ -255,7 +255,7 @@ export function formatAcpArgs(args: Record<string, unknown>): { rows: KvRow[]; o
 		return array ? `[${parts.join(", ")}]` : `{${parts.join(", ")}}`;
 	};
 	for (const key in args) {
-		if (!Object.hasOwn(args, key) || key === "title") continue;
+		if (!Object.hasOwn(args, key) || key === "acpTitle" || (key === "title" && typeof args.acpTitle !== "string")) continue;
 		if (rows.length === 12 || budget <= 0) { omitted = true; break; }
 		const value = shorten(preview(args[key]), 800);
 		rows.push({ key: shorten(key, 80), value, multiline: value.includes("\n") || value.length > 80 });

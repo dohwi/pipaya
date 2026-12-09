@@ -186,8 +186,11 @@ export function summarizeGenericArgs(args: Record<string, unknown>): string {
 export function toolSummary(name: string, args: Record<string, unknown>): string {
 	if (toolKind(name, args) === "skill") return "";
 	switch (name) {
-		case "acp_tool":
-			return clip(firstLine(typeof args.title === "string" ? args.title.trim() : ""), 90);
+		case "acp_tool": {
+			// Older transcripts put the heading in title, not in the reserved ACP field.
+			const heading = typeof args.acpTitle === "string" ? args.acpTitle : args.title;
+			return clip(firstLine(typeof heading === "string" ? heading.trim() : ""), 90);
+		}
 		case "bash":
 			return splitCd(str(args.command)).rest;
 		case IMAGE_TOOL:

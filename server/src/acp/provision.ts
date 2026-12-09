@@ -172,22 +172,6 @@ export function provisionProfile(input: ProvisionInput): ProvisionResult {
 	return out;
 }
 
-/** Profile-level names that Antigravity can combine with ACP's per-session MCP servers. Unknown means do not infer trust. */
-export function agyProfileMcpNames(configDir: string): string[] | undefined {
-	const path = agentLayout("agy", configDir).mcpConfig!;
-	try {
-		if (!entryExists(path)) return [];
-		if (!safeDirectory(dirname(path), false)) return undefined;
-		const text = readRegular(path);
-		if (!text.trim()) return [];
-		const config = JSON.parse(text);
-		if (!config || typeof config !== "object" || Array.isArray(config)) return undefined;
-		const servers = config.mcpServers;
-		if (servers === undefined) return [];
-		return servers && typeof servers === "object" && !Array.isArray(servers) ? Object.keys(servers) : undefined;
-	} catch { return undefined; }
-}
-
 /** Update one managed config entry; malformed files, symlinks, and unchanged configs are left alone. */
 function updateJsonObject(file: string, create: boolean, update: (config: Record<string, unknown>) => boolean): boolean {
 	if (!safeDirectory(dirname(file), create)) return false;
