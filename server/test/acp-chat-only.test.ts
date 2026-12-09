@@ -63,6 +63,9 @@ const saveHistory = (profile: string, conversation: string, updates: object[]) =
 const user = (text: string) => ({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 
+const compact = (db: Database, id: string) => db.query(`INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, created_at)
+	SELECT ?, MAX(seq), 'old chat summary', 42, 1 FROM messages WHERE session_id = ?`).run(id, id);
+
 /** The rows the retired terminal mode left behind, written straight into the database as an older server would have. */
 function seedLegacy(db: Database) {
 	db.exec(`CREATE TABLE IF NOT EXISTS acp_tty_sessions (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, profile_id TEXT NOT NULL, conversation TEXT NOT NULL, updated_at INTEGER NOT NULL)`);
@@ -182,6 +185,8 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		ids.loadFails = await create("codex1", "acp-codex");
 		ids.moved = await create("codex1", "acp-codex");
 		ids.chatSame = await create("claude1");
+		await api("POST", `/sessions/${ids.chatSame}/messages`, { text: "old compacted turn" });
+		await idle(ids.chatSame);
 		// a chat turn on the session later switched to the terminal: its chat conversation is fake-1
 		await api("POST", `/sessions/${ids.chatPicked}/messages`, { text: "say hello" });
 		await idle(ids.chatPicked);
@@ -207,7 +212,8 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		tty.run(ids.moved!, "claude1", "66666666-6666-4666-8666-666666666666");
 		// switched back to the chat earlier, which took the terminal's conversation over: still reopened strictly
 		tty.run(ids.chatSame!, "claude1", "88888888-8888-4888-8888-888888888888");
-		db.query("INSERT INTO acp_sessions (session_id, profile_id, acp_session_id, updated_at) VALUES (?, 'claude1', '88888888-8888-4888-8888-888888888888', 1)").run(ids.chatSame!);
+		db.query("UPDATE acp_sessions SET acp_session_id = '88888888-8888-4888-8888-888888888888' WHERE session_id = ?").run(ids.chatSame!);
+		compact(db, ids.chatSame!);
 		db.query("INSERT INTO acp_session_runtime (session_id, mode) VALUES (?, 'chat')").run(ids.chatSame!);
 		db.query("INSERT INTO acp_tty_inbox (id, session_id, sender, text, created_at) VALUES ('i1', ?, 'peer', 'kept', 1)").run(ids.codexTerm!);
 		db.close();
@@ -262,7 +268,8 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 
 		await api("POST", `/sessions/${ids.chatSame}/messages`, { text: "say hello" });
 		await idle(ids.chatSame!);
-		expect(await texts(ids.chatSame!)).toEqual(["user:said before the switch back", "assistant:ok", "user:say hello", "assistant:hello"]);
+		// Its summary represents the compacted turn, not another stored prompt to skip on import.
+		expect((await texts(ids.chatSame!)).slice(-4)).toEqual(["user:said before the switch back", "assistant:ok", "user:say hello", "assistant:hello"]);
 
 		await api("POST", `/sessions/${ids.codexTerm}/messages`, { text: "say hello" });
 		await idle(ids.codexTerm!);
@@ -300,6 +307,62 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 		expect((await api("POST", `/sessions/${ids.loadFails}/messages`, { text: "say hello" })).json).toEqual({ accepted: "prompt" });
 		await idle(ids.loadFails!);
 		expect(await texts(ids.loadFails!)).toEqual(["user:before", "assistant:earlier", "user:say hello", "assistant:hello"]);
+	}, 20_000);
+
+	for (const duringLoad of [false, true]) test(`a Codex handback ${duringLoad ? "during" : "after"} load revises the original stored spawn without a new card`, async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id;
+		const conversation = "fake-1";
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "spawn and wait" }); await idle(id);
+			await stopApp();
+			const rawInput = { senderThreadId: "root", receiverThreadIds: ["child"], prompt: "inspect" };
+			saveHistory("codex1", conversation, [user("spawn and wait"),
+				{ sessionUpdate: "tool_call", toolCallId: "spawn", title: "spawnAgent", rawInput, status: "completed" },
+				{ sessionUpdate: "tool_call", toolCallId: "wait", title: "wait", rawInput },
+				...(duringLoad ? [{ sessionUpdate: "tool_call_update", toolCallId: "wait", status: "completed", rawInput: { ...rawInput, agentsStates: { child: { status: "completed", message: "idle report" } } } }] : [])]);
+			if (!duringLoad) process.env.FAKE_ACP_LOAD_HANDBACK = "1";
+			await startApp();
+			expect((await api("POST", `/sessions/${id}/acp/warm`)).json.warm).toBe(true);
+			const results = async () => ((await api("GET", `/sessions/${id}/messages`)).json.messages as any[]).filter(r => r.message.role === "toolResult");
+			await until(async () => (await results())[0]?.message.content[0]?.text === "idle report", "idle handback");
+			await api("POST", `/sessions/${id}/messages`, { text: "revise wait" }); await idle(id);
+			const rows = await results();
+			expect(rows).toMatchObject([{ message: { toolCallId: "spawn", content: [{ text: "next report" }] } }, { message: { toolCallId: "wait", isError: false } }]);
+			const events = app!.bus.history({ sessionId: id, after: 0, limit: 100 });
+			expect(events.filter(e => e.type === "tool_execution_start")).toHaveLength(2);
+			expect(events.find(e => e.type === "message_end" && (e.data as { seq: number }).seq === rows[0].seq)?.data).toMatchObject({ message: { content: [{ text: "next report" }] } });
+		} finally {
+			delete process.env.FAKE_ACP_LOAD_HANDBACK;
+			rmSync(join(dir, "acp-profiles", "codex1", ".fake-history", `${conversation}.json`), { force: true });
+			if (app) await api("DELETE", `/sessions/${id}`);
+		}
+	}, 20_000);
+
+	test("a pre-compaction report survives a restart and status-only update until a new report arrives", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id;
+		const rows = async () => ((await api("GET", `/sessions/${id}/messages`)).json.messages as any[]).filter(r => r.message.role === "toolResult");
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "late Codex wait" }); await idle(id);
+			await until(async () => (await rows())[0]?.message.content[0]?.text === "late report", "saved handback");
+			const seq = (await rows())[0].seq;
+			await stopApp();
+			const db = new Database(cfg.dbPath); compact(db, id); db.close();
+			const rawInput = { senderThreadId: "root", receiverThreadIds: ["child"], prompt: "inspect" };
+			saveHistory("codex1", "fake-1", [user("late Codex wait"),
+				{ sessionUpdate: "tool_call", toolCallId: "spawn", title: "spawnAgent", rawInput, status: "completed" },
+				{ sessionUpdate: "tool_call", toolCallId: "wait", title: "wait", rawInput, status: "completed" }]);
+			await startApp();
+			await api("POST", `/sessions/${id}/messages`, { text: "spawn status only" }); await idle(id);
+			expect((await rows())[0]).toMatchObject({ seq, message: { content: [{ text: "late report" }] } });
+			await api("POST", `/sessions/${id}/messages`, { text: "correct wait" }); await idle(id);
+			expect(await rows()).toMatchObject([
+				{ seq, message: { toolCallId: "spawn", content: [{ text: "corrected child" }] } },
+				{ message: { toolCallId: "wait", content: [{ text: "wait corrected" }], isError: true } },
+			]);
+		} finally {
+			rmSync(join(dir, "acp-profiles", "codex1", ".fake-history/fake-1.json"), { force: true });
+			if (app) await api("DELETE", `/sessions/${id}`);
+		}
 	}, 20_000);
 
 	test("the migration runs once: rows written after it are not picked up", async () => {

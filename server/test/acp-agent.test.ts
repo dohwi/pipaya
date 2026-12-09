@@ -342,6 +342,33 @@ test("Codex child activity can finish after turn cleanup using its normalized pa
 	expect(agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === "read")).toMatchObject({ isError: false, content: [{ text: "late child report" }] });
 });
 
+test("a wait completed after the turn hands its report back to the retained Codex spawn", async () => {
+	const reported = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "codex", onToolCallChanged: m => { if (m.role === "toolResult" && m.toolCallId === "spawn") reported.resolve(); } });
+	await agent.prompt("late Codex wait"); await reported.promise;
+	expect(agent.state.messages.filter(m => m.role === "toolResult")).toMatchObject([
+		{ toolCallId: "spawn", content: [{ text: "late report" }] }, { toolCallId: "wait", isError: false },
+	]);
+});
+
+test.skipIf(process.platform === "win32")("a buffered completed-wait update cannot revise a card during dispose", async () => {
+	const revisions: string[] = [];
+	const { agent } = setup({ kind: "codex", onToolCallChanged: m => revisions.push(m.role) });
+	await agent.prompt("completed wait at teardown");
+	revisions.length = 0;
+	await agent.dispose();
+	expect(revisions).toEqual([]);
+});
+
+test("a finished Codex activity gains its parent when the spawn identifies its receiver after the turn", async () => {
+	const parented = Promise.withResolvers<void>();
+	const { agent } = setup({ kind: "codex", onToolCallChanged: (_m, call) => { if (call?.id === "read" && call.arguments.acpParentId) parented.resolve(); } });
+	await agent.prompt("early Codex activity"); await parented.promise;
+	const children = agent.state.messages.flatMap(m => m.role === "assistant" ? m.content.filter(b => b.type === "toolCall" && b.id === "read") : []);
+	expect(children).toMatchObject([{ arguments: { path: "a", acpParentId: "spawn" } }]);
+	expect(agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === "read")).toMatchObject({ content: [{ text: "done" }] });
+});
+
 test("a local abort racing end_turn does not warn about bridge discovery", async () => {
 	const logs: string[] = [];
 	const { agent, last } = setup({ expectBridge: true, log: s => logs.push(s) });

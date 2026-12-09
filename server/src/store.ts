@@ -563,6 +563,18 @@ export class SessionStore {
 			.map((r) => toStored(r as MessageRow));
 	}
 
+	/** Original native tool cards hidden by compaction, without loading unrelated archived outputs. */
+	archivedCalls(sessionId: string, ids: string[]): StoredMessage[] {
+		const compacted = this.latestCompaction(sessionId);
+		if (!compacted || !ids.length) return [];
+		return this.db.query(`WITH ids(id) AS (SELECT value FROM json_each($ids))
+			SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq <= $upto AND (
+				(role = 'toolResult' AND json_extract(data, '$.toolCallId') IN ids) OR
+				(role = 'assistant' AND EXISTS (SELECT 1 FROM json_each(data, '$.content') b
+					WHERE b.type = 'object' AND json_extract(b.value, '$.type') = 'toolCall' AND json_extract(b.value, '$.id') IN ids)))
+			ORDER BY seq`).all({ sid: sessionId, upto: compacted.uptoSeq, ids: JSON.stringify(ids) }).map(r => toStored(r as MessageRow));
+	}
+
 	/** Only the toolResult messages of one tool, filtered in SQL so other messages are never parsed. */
 	toolResults(sessionId: string, toolName: string): StoredMessage[] {
 		return this.db
