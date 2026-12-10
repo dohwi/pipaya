@@ -396,10 +396,10 @@
 		stroke: none;
 	}
 
-	/* the answer chosen for this question: a clear border and a check */
+	/* the answer chosen for this question: filled like any chosen cell or row (--bg-active), a stronger hairline, a check */
 	.opts :global(.btn.opt.picked) {
-		border-color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--text);
+		border-color: var(--border-strong);
+		background: var(--bg-active);
 	}
 	.opts :global(.btn.opt > svg:last-child) {
 		flex: none;
