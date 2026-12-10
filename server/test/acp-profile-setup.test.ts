@@ -340,6 +340,18 @@ describe("agent CLIs as subagents", () => {
 			expect(r.content[0].text).toStartWith("verified fixture");
 			expect(r.details).toMatchObject({ model: "acp-agy/agy1/big", turns: 2 });
 			expect(readFileSync(join(dir, "agy-seen.json.prompt"), "utf8")).toContain("agy-worker-sentinel");
+			// independent lookups come in one step: pipaya runs both, the model sees both results in one call
+			writeFileSync(join(ws, "other.txt"), "agy-second-sentinel");
+			const many = await delegate("CALL-MANY inspect two files", "gem");
+			expect(many.isError).toBe(false);
+			expect(many.content[0].text).toBe("results:2");
+			expect(many.details).toMatchObject({ turns: 2 });
+			const prompt = readFileSync(join(dir, "agy-seen.json.prompt"), "utf8");
+			expect(prompt).toContain("agy-worker-sentinel");
+			expect(prompt).toContain("agy-second-sentinel");
+			// more than the cap in one step is refused, not run
+			const tooMany = await delegate("CALL-TOO-MANY", "gem");
+			expect(tooMany.isError).toBe(true);
 			// the model list says so: subagent pickers offer it
 			const models = (await api("GET", "/models")).json.models as { provider: string; id: string; cliDelegate?: boolean }[];
 			expect(models.filter((m) => m.provider === "acp-agy").every((m) => m.cliDelegate === true)).toBe(true);

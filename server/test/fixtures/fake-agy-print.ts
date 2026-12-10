@@ -42,7 +42,11 @@ step({ step_index: 0, state: "DONE", step_type: "user_input" });
 switch (mode) {
 	case "answer": {
 		const tools = /"tools":\[\{"name":"(\w+)"/.exec(prompt);
-		const reply = prompt.includes("toolResult") ? { answer: "verified fixture" } : prompt.includes("CALL-TOOL") && tools ? { tool: tools[1], arguments: { path: "sample.txt" } } : { answer: "hello from agy" };
+		const read = (path: string) => ({ tool: tools?.[1], arguments: { path } });
+		const reply = prompt.includes("toolResult") ? { answer: prompt.includes("CALL-MANY") ? `results:${(prompt.match(/"toolResult"/g) ?? []).length}` : "verified fixture" }
+			: prompt.includes("CALL-TOO-MANY") && tools ? { calls: Array.from({ length: 9 }, () => read("sample.txt")) }
+			: prompt.includes("CALL-MANY") && tools ? { calls: [read("sample.txt"), read("other.txt")] }
+			: prompt.includes("CALL-TOOL") && tools ? { tool: tools[1], arguments: { path: "sample.txt" } } : { answer: "hello from agy" };
 		step({ step_index: 1, state: "DONE", step_type: "agent_response", text_delta: JSON.stringify(reply) });
 		result({ status: "SUCCESS", response: mode === "answer" && prompt.includes("FENCED") ? `\`\`\`json\n${JSON.stringify(reply)}\n\`\`\`` : JSON.stringify(reply), num_turns: 1 });
 		break;

@@ -41,29 +41,28 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		},
 	};
-	const finish = (choice: { answer?: unknown; tool?: unknown; arguments?: unknown }, tools: ReturnType<typeof getCurrentTools>, usage: AssistantMessage["usage"]) => {
-		if (typeof choice.answer === "string" && !("tool" in choice)) msg.content.push({ type: "text", text: choice.answer });
-		else if (
-			typeof choice.tool === "string" &&
-			tools.some((t) => t.name === choice.tool) &&
-			choice.arguments &&
-			typeof choice.arguments === "object" &&
-			!Array.isArray(choice.arguments)
-		) {
-			msg.content.push({ type: "toolCall", name: choice.tool, arguments: choice.arguments as Extract<AssistantMessage["content"][number], { type: "toolCall" }>["arguments"], id: randomUUID() });
+	const finish = (choice: { answer?: unknown; tool?: unknown; arguments?: unknown; calls?: unknown }, tools: ReturnType<typeof getCurrentTools>, usage: AssistantMessage["usage"]) => {
+		type Call = { tool?: unknown; arguments?: unknown };
+		const valid = (c: Call) => typeof c.tool === "string" && tools.some((t) => t.name === c.tool) && !!c.arguments && typeof c.arguments === "object" && !Array.isArray(c.arguments);
+		// several independent tools in one step ({"calls":[...]}, at most MAX_CALLS) or one ({"tool":...}): pipaya runs them all
+		const calls: Call[] | undefined = Array.isArray(choice.calls) ? (choice.calls as Call[]) : typeof choice.tool === "string" ? [choice] : undefined;
+		if (typeof choice.answer === "string" && !calls) msg.content.push({ type: "text", text: choice.answer });
+		else if (calls && calls.length >= 1 && calls.length <= MAX_CALLS && calls.every(valid)) {
+			for (const c of calls) msg.content.push({ type: "toolCall", name: c.tool as string, arguments: c.arguments as Extract<AssistantMessage["content"][number], { type: "toolCall" }>["arguments"], id: randomUUID() });
 			msg.stopReason = "toolUse";
 		} else throw new Error("CLI returned an invalid answer or requested an unavailable role tool");
 		msg.usage = usage;
 		out.push({ type: "start", partial: msg });
-		const block = msg.content[0]!;
-		if (block.type === "text") {
-			out.push({ type: "text_start", contentIndex: 0, partial: msg });
-			out.push({ type: "text_delta", contentIndex: 0, delta: block.text, partial: msg });
-			out.push({ type: "text_end", contentIndex: 0, content: block.text, partial: msg });
-		} else if (block.type === "toolCall") {
-			out.push({ type: "toolcall_start", contentIndex: 0, partial: msg });
-			out.push({ type: "toolcall_end", contentIndex: 0, toolCall: block, partial: msg });
-		}
+		msg.content.forEach((block, i) => {
+			if (block.type === "text") {
+				out.push({ type: "text_start", contentIndex: i, partial: msg });
+				out.push({ type: "text_delta", contentIndex: i, delta: block.text, partial: msg });
+				out.push({ type: "text_end", contentIndex: i, content: block.text, partial: msg });
+			} else if (block.type === "toolCall") {
+				out.push({ type: "toolcall_start", contentIndex: i, partial: msg });
+				out.push({ type: "toolcall_end", contentIndex: i, toolCall: block, partial: msg });
+			}
+		});
 		out.push({ type: "done", reason: msg.stopReason === "toolUse" ? "toolUse" : "stop", message: msg });
 		out.end(msg);
 	};
@@ -202,8 +201,10 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 	return out;
 }
 
+/** Tools one model step may ask for at once: independent lookups go out together instead of one call per model turn. */
+const MAX_CALLS = 8;
 const DELEGATE_SYSTEM =
-	'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"} or {"tool":"an available pipaya tool name","arguments":{...}}. Request at most one tool; pipaya executes it. Never claim to have executed a tool yourself.';
+	'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"}, or {"calls":[{"tool":"an available pipaya tool name","arguments":{...}}, ...]} to run up to 8 tools. Each step re-reads the whole transcript, so ask for every independent lookup you need now in one step (several greps, reads of several files) instead of one per step; only order calls across steps when one needs the result of another. pipaya executes them and returns all results. Never claim to have executed a tool yourself.';
 
 /** The subagent's conversation as plain JSON for a CLI's text transport: no base64 blobs, no provider-specific fields. */
 function delegateTranscript(ctx: TranscriptContext) {
