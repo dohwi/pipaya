@@ -47,7 +47,7 @@ cd logo && python3 -m http.server 4747 --bind 0.0.0.0
 - 출시용 양모 펠트 원본은 `felt/{stable,canary}-{tile,mark}.png`다. Stable은 초록 잎·노란 열매, Canary는 주황 잎·노란 열매다. 둘 다 크림 타일, 갈색 줄기, 링 없는 열매를 사용한다.
 - `color` 로고(사이드바·레일·온보딩·빈 화면 마크), 웹 파비콘·Apple Touch·웹 알림은 빌드의 `VITE_PIPAYA_CHANNEL`로 `client/public/brand/{stable,canary}/`에서 선택한다. 기능 아이콘·워드마크는 기존 단색 SVG를 유지한다. 현재 웹 매니페스트나 서비스 워커는 없다.
 - Windows 앱·바로가기·작업표시줄은 같은 PE 아이콘 그룹을 사용한다. `icon.ico`는 투명 여백을 덧붙이지 않고 마스터에서 직접 만든 16/20/22/24/32/40/48/64/128/256px 프레임이다. NSIS 설치/제거 EXE용 `installer.ico`는 별도 DIB 프레임이며, 릴리스에서 앱과 설치 EXE 리소스를 실제로 읽어 검사한다. Windows와 macOS에 앱 자체 트레이/템플릿 아이콘 기능은 없다.
-- `icon.icns`는 Dock 여백을, Linux는 투명 PNG를, iOS·Apple Touch는 시스템 마스킹용 불투명 캔버스를 사용한다. `release-config.ts`와 `prepare-android.ts`가 채널별 네이티브 세트를 고른다. 현재 공개 릴리스 타깃은 Windows·macOS·Android다.
+- `icon.icns`는 Apple 템플릿대로 1024px 캔버스 안 824px 연속 곡률 타일(반지름 185.4)을 완전 불투명으로 채운다. 펠트 마스터는 alpha가 약 251이라 그대로 쓰면 macOS 26이 회색 판에 가둔다. Linux는 투명 PNG를, iOS·Apple Touch는 시스템 마스킹용 불투명 캔버스를 사용한다. `release-config.ts`와 `prepare-android.ts`가 채널별 네이티브 세트를 고른다. 현재 공개 릴리스 타깃은 Windows·macOS·Android다.
 - Android adaptive 전경은 투명 마크를 66dp 안전 원 안에 배치한다. 레거시·원형 런처와 시스템 시작 화면은 런처 아이콘을 사용한다. 상태 표시줄 알림 아이콘은 투명 마크의 알파에서 만든 단색 실루엣이다.
 
 ### 다시 만들기

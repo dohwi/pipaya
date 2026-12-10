@@ -16,6 +16,14 @@ RESAMPLE = Image.Resampling.LANCZOS
 # At 100/125/150/200% Windows uses 16/20/24/32 and 32/40/48/64 slots.
 WIN_SIZES = (16, 20, 22, 24, 32, 40, 48, 64, 128, 256)
 DENSITIES = {'mdpi': 1, 'hdpi': 1.5, 'xhdpi': 2, 'xxhdpi': 3, 'xxxhdpi': 4}
+# Apple's macOS icon template: an 824px continuous-corner tile (radius 185.4) on a 1024px canvas.
+MAC_CANVAS, MAC_TILE, MAC_RADIUS = 1024, 824, 185.4
+# One continuous corner in radii, (along the edge being left, along the next edge), as drawn by iOS/macOS.
+CORNER_EDGE = 1.52866483
+CORNER = [((1.08849323, 0), (0.86840689, 0), (0.66993427, 0.065496)),
+          ((0.63149399, 0.074911),),
+          ((0.37282392, 0.16905899), (0.16906013, 0.37282401), (0.07491176, 0.63149399)),
+          ((0, 0.86840701), (0, 1.08849299), (0, CORNER_EDGE))]
 
 
 def square(image, size):
@@ -31,6 +39,42 @@ def centered(image, size):
     frame = Image.new('RGBA', (size, size))
     frame.paste(image, ((size - image.width) // 2, (size - image.height) // 2))
     return frame
+
+
+def mac_shape(size, radius, scale=4):
+    """Anti-aliased coverage of Apple's continuous-corner tile, `size` px square."""
+    s, r = size * scale, radius * scale
+    # Corners clockwise from top-left: origin, direction along the incoming edge, direction along the outgoing edge.
+    corners = [((0, 0), (0, 1), (1, 0)), ((s, 0), (-1, 0), (0, 1)), ((s, s), (0, -1), (-1, 0)), ((0, s), (1, 0), (0, -1))]
+    points = []
+    for (ox, oy), (ax, ay), (bx, by) in corners:
+        def at(u, v):
+            return ox + (ax * u + bx * v) * r, oy + (ay * u + by * v) * r
+        current = (CORNER_EDGE, 0)
+        points.append(at(*current))
+        for segment in CORNER:
+            if len(segment) == 1:
+                current = segment[0]
+                points.append(at(*current))
+                continue
+            p0, (p1, p2, p3) = current, segment
+            for i in range(1, 33):
+                t = i / 32
+                u = (1-t)**3 * p0[0] + 3*(1-t)**2*t * p1[0] + 3*(1-t)*t**2 * p2[0] + t**3 * p3[0]
+                v = (1-t)**3 * p0[1] + 3*(1-t)**2*t * p1[1] + 3*(1-t)*t**2 * p2[1] + t**3 * p3[1]
+                points.append(at(u, v))
+            current = p3
+    mask = Image.new('L', (s, s))
+    ImageDraw.Draw(mask).polygon(points, fill=255)
+    return mask.resize((size, size), Image.Resampling.BOX)
+
+
+def mac_tile(opaque):
+    """Fully opaque art cut to Apple's tile. macOS 26 boxes an .icns in a grey plate when its pixels leave
+    that shape or its body is even slightly translucent (the felt master is alpha ~251)."""
+    tile = square(opaque, MAC_TILE).convert('RGBA')
+    tile.putalpha(mac_shape(MAC_TILE, MAC_RADIUS))
+    return centered(tile, MAC_CANVAS)
 
 
 def ico(path, frames, bitmap=False):
@@ -63,8 +107,7 @@ def desktop(tile, opaque, out):
         tauri_icon(opaque, path / 'opaque')
         for file in (path / 'opaque' / 'ios').glob('*.png'):
             save(Image.open(file).convert('RGB'), out / 'ios' / file.name)
-        # Finder/Dock specify an optical tile inside the 1024px canvas; the native tile already has its corners.
-        tauri_icon(centered(square(tile, 824), 1024), path / 'mac')
+        tauri_icon(mac_tile(opaque), path / 'mac')
         shutil.copyfile(path / 'mac' / 'icon.icns', out / 'icon.icns')
 
 
