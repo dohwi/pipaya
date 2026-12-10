@@ -58,6 +58,7 @@ import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_
 import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
 import { cliDelegate } from "./acp/delegate.ts";
+import { AgyPrewarm, AgyReady } from "./acp/delegate-agy.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
@@ -2297,6 +2298,8 @@ export class SessionManager {
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
 		await Promise.all([...this.acpClosingById.values()]);
+		// agy subagent processes a detached run still holds (with a login copy in their folder): stop and remove them
+		await AgyReady.closeAll();
 	}
 
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
@@ -3569,9 +3572,11 @@ export class SessionManager {
 		let turns = 0, repeatCount = 0;
 		let lastRead: string | undefined, limit: SubagentLimit | undefined;
 		let startedAt = 0, stopping = false;
+		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
+		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
 		const agent = new Agent({
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
@@ -3652,8 +3657,8 @@ export class SessionManager {
 					}
 				} finally { release(); }
 			},
-			() => { stopping = true; retryStop.abort(); agent.abort(); }, signal, this.delegateTimeoutMs,
-		);
+			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, this.delegateTimeoutMs,
+		).finally(async () => { await prewarm?.close(); });
 		if (outcome === "cancelled" || signal?.aborted) throw new Error("delegate aborted");
 		const timedOut = outcome === "deadline";
 		if (timedOut) limit = "deadline";
