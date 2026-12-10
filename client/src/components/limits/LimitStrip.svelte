@@ -46,7 +46,7 @@
 	let pop = $state<{ id: string; rect: DOMRect; pinned: boolean } | null>(null);
 	/** Every meter the strip draws, by its id: a one-account tile itself, or one account of a tile with several. */
 	/** The account each CLI is working on now (the open chat's, else the latest chat's), and the ones an extension marks
-	    in use: first among their tile's meters and framed. */
+	    in use: first among their tile's meters. */
 	const active = $derived(inUseAccounts(activeAccounts(app.sessions, app.activeId), limitBoard.accounts));
 	const meterList = $derived(tiles.flatMap((tile) => accountTiles(tile, active).map((one, i, all) => ({ one, tile, index: i, total: all.length }))));
 	const popMeter = $derived(pop ? meterList.find((m) => m.one.id === pop!.id) : undefined);
