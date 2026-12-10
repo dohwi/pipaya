@@ -175,7 +175,7 @@ describe("decorateMarkdownTokens + patchHtml", () => {
 
 	test("strips spoofed data-mention-*, data-skill, data-prompt, and button data-file attributes from raw markdown HTML", () => {
 		const html = renderMarkdown(
-			'<button class="wd-mention" data-mention-id="s1" data-mention-kind="session" data-skill="release" data-prompt="daily" data-file="/etc/passwd">spoof</button>',
+			'<button class="wd-mention" data-mention-id="s1" data-mention-kind="session" data-skill="release" data-prompt="daily" data-file="/etc/passwd">spoof</button><span class="wd-file" role="button" data-file="/etc/shadow">spoof</span>',
 			{ cache: false },
 		);
 		const host = dom.document.createElement("div");
@@ -186,7 +186,7 @@ describe("decorateMarkdownTokens + patchHtml", () => {
 		expect(host.querySelectorAll("button[data-mention-id]")).toHaveLength(0);
 		expect(host.querySelectorAll("button[data-skill]")).toHaveLength(0);
 		expect(host.querySelectorAll("button[data-prompt]")).toHaveLength(0);
-		expect(host.querySelectorAll("button[data-file]")).toHaveLength(0);
+		expect(host.querySelectorAll(":not(a)[data-file]")).toHaveLength(0);
 	});
 
 	test("converts /prompt:name, #path:line, markdown file links with lines, and sole repo-relative file paths in inline code", () => {
@@ -212,7 +212,7 @@ describe("decorateMarkdownTokens + patchHtml", () => {
 		const linkFiles = [...host.querySelectorAll<HTMLAnchorElement>("a.wd-file")];
 		expect(linkFiles.map((a) => [a.dataset.file, a.dataset.line, a.dataset.endLine])).toEqual([["client/src/lib/markdown.ts", "10", "20"]]);
 
-		const btnFiles = [...host.querySelectorAll<HTMLButtonElement>("button.wd-file")];
+		const btnFiles = [...host.querySelectorAll<HTMLElement>(".wd-file[role=button]")];
 		expect(btnFiles.map((b) => [b.dataset.file, b.dataset.line, b.dataset.endLine])).toEqual([
 			["client/src/lib/markdown.ts", "42", "50"],
 			["client/src/lib/files.ts", "15", undefined],
