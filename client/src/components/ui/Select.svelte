@@ -33,13 +33,13 @@
 		size = "md",
 		width = "100%",
 		mono = false,
-		chip = false,
+		cell = false,
 		prefix,
 		note,
 		autoopen = false,
 	}: {
-		/** `level`: a reasoning level whose colour (app.css `data-level`) the option and, when chosen, a chip carry; `color` any other */
-		/** `short`: what a chip shows when the option is chosen (the list keeps the full `label`) */
+		/** `level`: a reasoning level whose colour (app.css `data-level`) the option and, when chosen, a cell carry; `color` any other */
+		/** `short`: what a cell shows when the option is chosen (the list keeps the full `label`) */
 		options: { value: T; label: string; short?: string; hint?: string; disabled?: boolean; level?: string; color?: string }[];
 		value: T | string;
 		onchange: (value: T) => void;
@@ -59,11 +59,12 @@
 		width?: string;
 		mono?: boolean;
 		/**
-		 * A compact pill (28px) that reads "<prefix> <choice> ▾", for a bar of a few options under a list (the model picker's
-		 * account, strength and speed): the chosen option's colour tints it. Its list is as wide as its content.
+		 * One cell of an option bar (the model picker's account, strength and speed): "<prefix> <choice> ▾" centred in a
+		 * borderless 34px cell that fills its slot; the bar draws the frame and the hairlines between cells. The chosen
+		 * option's colour tints the choice. Its list is as wide as its content.
 		 */
-		chip?: boolean;
-		/** chip: the setting's name before the choice ("계정") */
+		cell?: boolean;
+		/** cell: the setting's name before the choice ("계정") */
 		prefix?: string;
 		/** a line at the bottom of the open list (what the choices mean, a cost) */
 		note?: string;
@@ -226,7 +227,7 @@
 <svelte:window onpointerdown={outside} {onresize} />
 <svelte:document onscrollcapture={onscroll} />
 
-<div class="sel" class:sm={size === "sm"} class:chip class:open class:invalid class:disabled class:mono class:wide={editable} bind:this={root} style:--sel-w={width}>
+<div class="sel" class:sm={size === "sm"} class:cell class:open class:invalid class:disabled class:mono class:wide={editable} bind:this={root} style:--sel-w={width}>
 	{#if editable}
 		<div class="trigger edit" bind:this={trigger}>
 			<input
@@ -273,7 +274,7 @@
 			{onkeydown}
 			onblur={onblur}
 		>
-			{#if chip}
+			{#if cell}
 				{#if prefix}<span class="pre">{prefix}</span>{/if}
 				<span class="text val" data-level={tint?.level} style:--lv={tint?.color}>{tint?.short ?? (shown || placeholder)}</span>
 			{:else}
@@ -402,19 +403,37 @@
 	.text.ph {
 		color: var(--text-faint);
 	}
-	/* chip: a 28px pill, "<name> <choice> ▾"; the name quiet, the choice in its colour (a strength's) or the text colour */
-	.chip .trigger {
-		height: 28px;
+	/* cell: "<name> <choice> ▾" centred in a borderless 34px cell; the bar around it draws the frame (rule 8: no box in a box) */
+	.cell {
+		width: 100%;
+		min-width: 0;
+	}
+	.cell .trigger {
+		justify-content: center;
 		gap: 4px;
-		padding: 0 6px 0 10px;
-		border-color: var(--border);
-		border-radius: var(--radius-pill);
-		background: var(--bg);
+		height: var(--control-h-sm);
+		padding: 0 12px;
+		border: 0;
+		border-radius: inherit;
+		background: transparent;
 		font-size: var(--fs-sm);
 		line-height: 20px;
 	}
-	.chip {
-		width: auto;
+	/* open: the cell fills like a pressed row, no ring (a square ring on a middle cell reads as a stray box); the keyboard
+	   focus ring stays, drawn inside the cell so the bar's frame and the hairline beside it stay visible */
+	.cell .trigger:focus-within,
+	.cell.open .trigger {
+		outline: none;
+	}
+	.cell.open .trigger {
+		background: var(--bg-active);
+	}
+	.cell .trigger:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+	.cell .text {
+		flex: 0 1 auto;
 	}
 	.pre {
 		flex: none;
@@ -424,7 +443,11 @@
 		font-weight: 600;
 		color: var(--lv, var(--text));
 	}
-	.chip .chev :global(svg) {
+	/* the chevron box as wide as its 14px glyph, so the group "name choice ▾" centres on its ink, not on a padded box */
+	.cell .chev {
+		width: 14px;
+	}
+	.cell .chev :global(svg) {
 		width: 14px;
 		height: 14px;
 	}
@@ -507,7 +530,7 @@
 	.opt.on {
 		font-weight: 600;
 	}
-	/* a strength (or a costly speed) is named in its colour, as on the chip */
+	/* a strength (or a costly speed) is named in its colour, as on the cell */
 	.opt.tinted .ol {
 		color: var(--lv);
 	}
