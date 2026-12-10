@@ -93,7 +93,15 @@
 	.bare .rail {
 		left: calc(100% / (2 * var(--n)));
 		right: calc(100% / (2 * var(--n)));
-		top: 11px; /* 4 node inset + 8 (half the 16px node) - 1 (half the 2px rail) */
+		top: 9px; /* 2 node inset + 8 (half the 16px node) - 1 (half the 2px rail) */
+	}
+	/* in the panel the steps sit tight: node, 2px, a 16px name (40px a row instead of 52px) */
+	.bare .step {
+		gap: 2px;
+		padding: 2px 0;
+	}
+	.bare .name {
+		line-height: 16px;
 	}
 	/* from the first node's centre to the last one's: half a column in from each side of the 4px padding */
 	.rail {

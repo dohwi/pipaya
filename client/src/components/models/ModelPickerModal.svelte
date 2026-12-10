@@ -283,10 +283,11 @@
 		<div class="opts" in:collapseIn out:collapseOut>
 			{#if auto && accountChoices.length}
 			<div class="opt-row">
-				<div class="opt-label">{t("계정")}</div>
+				<div class="opt-label beside-control">{t("계정")}</div>
 				<div class="acct">
 					<Select size="sm" width="min(100%, 320px)" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} disabled={saving} onchange={account} />
-					<small class="hint">{pin ? t("이 계정에서만 실행합니다. 사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : t("설정의 계정 순서대로 처음 사용할 수 있는 계정에서 실행합니다. 진행 중인 대화는 현재 계정을 유지하며, 자동 계정 전환을 켜 두면 사용량 한도에 도달할 때만 바뀝니다.")}</small>
+					<!-- "자동" says it in the dropdown; only a kept account needs the warning that it will not move -->
+					{#if pin}<small class="hint">{t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.")}</small>{/if}
 				</div>
 			</div>
 			{/if}
@@ -432,13 +433,13 @@
 		grid-template-columns: subgrid;
 		align-items: start;
 		row-gap: 4px;
-		padding: 12px 0;
+		padding: 8px 0;
 	}
 	.opts :global(.opt-row + .opt-row) {
 		border-top: 1px solid var(--border);
 	}
 	.opts :global(.opt-label) {
-		padding-top: 2px; /* the 20px line box's centre on the ladder's node centre (4px step inset + half the 16px node) */
+		padding-top: 0; /* the 20px line box's centre on the ladder's node centre (2px step inset + half the 16px node) */
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		font-weight: 500;
@@ -451,6 +452,15 @@
 			grid-template-columns: minmax(0, 1fr);
 		}
 		.opts :global(.opt-label) {
+			padding-top: 0;
+		}
+	}
+	/* beside the 34px dropdown: the 20px name on its centre line (7px down); on a phone the name is above it */
+	.opts .opt-label.beside-control {
+		padding-top: 7px;
+	}
+	@media (max-width: 640px) {
+		.opts .opt-label.beside-control {
 			padding-top: 0;
 		}
 	}
