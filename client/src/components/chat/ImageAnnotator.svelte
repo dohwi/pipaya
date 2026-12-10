@@ -682,7 +682,7 @@
 		line-height: 24px;
 	}
 	.editor :global(.seg > button) {
-		height: 40px;
+		height: 38px; /* a 40px bar less its 1px frame */
 		width: 40px;
 		padding: 0;
 	}
@@ -691,23 +691,23 @@
 		height: 18px;
 	}
 	/* Colour and weight are one strip: a single track with a hairline between the two groups, no gap of empty space. */
+	/* Colour and weight are one bar: the two groups share the frame, a hairline between them like between any two cells. */
 	.ink {
 		gap: 0;
-		padding: 4px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-control);
 		background: var(--bg);
+		overflow: hidden;
 	}
 	.ink :global(.seg) {
-		padding: 0;
 		border: 0;
+		border-radius: 0;
 		background: none;
 	}
 	.divider {
 		flex: none;
+		align-self: stretch;
 		width: 1px;
-		height: 24px;
-		margin: 0 4px;
 		background: var(--border);
 	}
 	.zoom {

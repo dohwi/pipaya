@@ -5,8 +5,8 @@
 
 	/**
 	 * One choice out of a few, with the sliding marker (lib/sliding-indicator.ts) and arrow keys (lib/roving.ts).
-	 *  - `variant="fill"`: the compact pill track (`.seg` in app.css), for a mode switch;
-	 *  - `variant="ring"`: the same track with a hairline around the selection;
+	 *  - `variant="fill"`: one framed bar of cells with hairlines between them (`.seg` in app.css), the chosen cell filled;
+	 *  - `variant="ring"`: the same bar with a hairline around the chosen cell;
 	 *  - `variant="cards"`: equal-width outlined cards, for a setting (language, theme);
 	 *  - `variant="underline"`: text tabs over a hairline with a sliding 2px bar, for the sections of a page (use with `tabs`).
 	 * `tabs`: the options switch what is shown below (role=tablist/tab); otherwise they are a pressed-button group.
@@ -43,7 +43,7 @@
 			? { selector: "button.on", variant: "outline" as const, radius: "var(--radius-control)", mirror: ["data-tone"] }
 			: variant === "underline"
 				? { selector: "button.on", variant, edge: "bottom" as const, thickness: 2 }
-				: { selector: "button.on", variant, radius: size === "sm" ? "calc(var(--radius-control) - 3px)" : "calc(var(--radius) - 3px)" },
+				: { selector: "button.on", variant: variant === "ring" ? ("ring" as const) : ("fill" as const), radius: "0" }, // a cell's fill: square, the frame clips its outer corners
 	);
 	const box = $derived(variant === "cards" ? "cards" : variant === "underline" ? "utabs" : "seg");
 </script>
