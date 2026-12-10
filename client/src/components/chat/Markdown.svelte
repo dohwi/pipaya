@@ -35,7 +35,7 @@
 		for (const [root, entry] of markdownCopyRoots) {
 			if (!root.isConnected) continue;
 			const ctx = entry.getContext();
-			const selector = ctx.mentions ? ".wd-audio-wrap[data-wd-copy-src], a[data-file], button[data-file]" : ".wd-audio-wrap[data-wd-copy-src], a[data-file]";
+			const selector = ctx.mentions ? ".wd-audio-wrap[data-wd-copy-src], a[data-file], .wd-file[role=button][data-file]" : ".wd-audio-wrap[data-wd-copy-src], a[data-file]";
 			const target = findCopyTarget(root, selector);
 			if (!target) continue;
 			e.preventDefault();
@@ -654,7 +654,7 @@
 				return;
 			}
 		}
-		const file = el.closest<HTMLElement>(mentions ? "a[data-file], button[data-file]" : "a[data-file]");
+		const file = el.closest<HTMLElement>(mentions ? "a[data-file], .wd-file[role=button][data-file]" : "a[data-file]");
 		if (file) {
 			e.preventDefault();
 			const path = file.dataset.file;
@@ -743,6 +743,12 @@
 	}
 	function onKeyDown(e: KeyboardEvent) {
 		if (e.key !== "Enter" && e.key !== " ") return;
+		const fileChip = mentions ? (e.target as HTMLElement | null)?.closest<HTMLElement>(".wd-file[role=button]") : null;
+		if (fileChip) {
+			e.preventDefault();
+			fileChip.click();
+			return;
+		}
 		const retry = (e.target as HTMLElement | null)?.closest<HTMLElement>(".wd-img.missing[data-wd-src], .wd-media.missing[data-wd-src]");
 		if (retry && media) {
 			e.preventDefault();
@@ -756,8 +762,10 @@
 <div class="md" class:streaming bind:this={root} onclick={onClick} oncontextmenu={onContextMenu} onpointerover={onPointerOver} onpointerout={onPointerOut} onkeydown={onKeyDown} use:patchHtml={patchInput}></div>
 
 <style>
-	/* Korean wraps between words like the rest of the app (app.css keep-all); only a word wider than the line breaks */
+	/* A message body fills its line: Korean breaks between syllables (not app.css keep-all, which left a long Korean word's
+	   width empty at the right edge), and a word wider than the line breaks anywhere */
 	.md {
+		word-break: normal;
 		overflow-wrap: anywhere;
 		line-height: 24px; /* whole-pixel line box (vs body's 23.25px) so streaming growth keeps scroll heights integer */
 	}
@@ -916,13 +924,13 @@
 		max-width: 100%;
 		border-radius: var(--radius);
 	}
-	/* Matches TokenText's `.tok.file` chip: monochrome file glyph, atomic inline-flex, directory shrinks before basename. */
-	.md :global(:is(a, button).wd-file) {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		max-width: 100%;
-		padding: 1px 0.4em; /* em sides scale with the text, like inline code and TokenText */
+	/* Matches TokenText's `.tok.file` chip: monochrome file glyph, an inline box that continues the line and wraps its path
+	   at the right edge instead of jumping whole to the next line. Sliced, not cloned: Chrome breaks the line without the
+	   cloned end padding, so a cloned fragment ran 5px past the column; a sliced one ends flush, open at the break. */
+	.md :global(:is(a, span).wd-file) {
+		display: inline;
+		padding: 1px 0.4em; /* inline box: font content area 18 + 2 = the 20px chip; em sides scale with the text */
+		word-break: break-all; /* a path has no word to keep: fill the line, then continue on the next */
 		border-radius: var(--radius-xs);
 		background: color-mix(in srgb, var(--mark-file) 12%, transparent);
 		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mark-file) 22%, transparent);
@@ -937,9 +945,11 @@
 		cursor: pointer;
 		transition: none; /* instant hover tint avoids GPU background-color layer promotion snapping inline chips by 1px */
 	}
-	.md :global(:is(a, button).wd-file::before) {
+	.md :global(:is(a, span).wd-file::before) {
 		content: "";
-		flex: none;
+		display: inline-block;
+		margin-right: 4px;
+		vertical-align: -1px; /* measured: glyph centre on the label's ink */
 		width: 12px;
 		height: 12px;
 		background: currentColor;
@@ -947,30 +957,8 @@
 		-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 3h7l5 5v13H7zM14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
 		mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 3h7l5 5v13H7zM14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
 	}
-	.md :global(:is(a, button).wd-file .wd-lbl) {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.md :global(:is(a, button).wd-file .wd-path) {
-		display: inline-flex;
-		min-width: 0;
-	}
-	.md :global(:is(a, button).wd-file .wd-dir) {
-		flex: 0 999999 auto;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	.md :global(:is(a, span).wd-file .wd-dir) {
 		opacity: 0.68;
-	}
-	.md :global(:is(a, button).wd-file .wd-base) {
-		flex: 0 1 auto;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.md :global(a.wd-file code) {
 		padding: 0;
@@ -980,7 +968,7 @@
 		line-height: inherit;
 	}
 	@media (hover: hover) {
-		.md :global(:is(a, button).wd-file:hover) {
+		.md :global(:is(a, span).wd-file:hover) {
 			background: color-mix(in srgb, var(--mark-file) 22%, transparent);
 		}
 	}

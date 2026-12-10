@@ -47,7 +47,7 @@
 
 {#snippet fileLabel(raw: string)}{@const ref = splitFileRef(raw)}{@const suffix = formatFileLine(ref.line, ref.endLine)}{@const fp = splitFilePath(ref.path)}{#if fp}<span class="path"><span class="dir">{fp.dir}</span><span class="base">{fp.base}{suffix}</span></span>{:else}<span class="tlabel">{raw}</span>{/if}{/snippet}
 
-{#each parts as p, i (i)}{#if p.kind === "mention" && mentionIdx.resolve(p.name!)}{@const target = scopeTarget(mentionIdx.resolve(p.name!)!)}{#if isSelfTarget(target)}<span class="tok mention self" title={t("현재 대화")}><span class="tlabel">{p.text}</span></span>{:else}{@const act = app.mentionActivity(target)}<button type="button" class="tok mention" class:closed={target.kind === "session" && target.closed} data-activity={act !== "idle" ? act : undefined} aria-label={target.kind === "group" ? t("{name} 그룹 열기", { name: p.text }) : target.closed ? t("{name} 닫힌 대화 보기", { name: p.text }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: p.text }) : t("{name} 대화 미리 보기", { name: p.text })} onclick={(e) => { hideMentionHover(); app.openMention(target, { mod: e.ctrlKey || e.metaKey }); }} oncontextmenu={(e) => openMentionMenu(e, target, { label: p.text, currentSessionId: sessionId })} onpointerenter={(e) => { if (e.pointerType === "mouse") showMentionHover(e.currentTarget, target, p.text); }} onpointerleave={(e) => { if (e.pointerType === "mouse") scheduleMentionHoverHide(); }}>{#if act !== "idle"}<span class="mdot" data-activity={act}></span>{/if}<span class="tlabel">{p.text}</span></button>{/if}{:else if p.kind === "mention"}<span class="tok mention" title={p.text}><span class="tlabel">{p.text}</span></span>{:else if p.kind === "image"}<button type="button" class="tok image" title={t("이미지 크게 보기")} onclick={() => openImage(Number(p.name))}><Icon name="image" /><span class="tlabel">{p.text.slice(1)}</span></button>{:else if p.kind === "file" && sessionId && paneServer === app.serverId}<button type="button" class="tok file" title={t("{name} 미리 보기", { name: p.name! })} onclick={() => openFile(p.name!)}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</button>{:else if p.kind === "file"}<span class="tok file" title={p.name!}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</span>{:else if p.kind === "skill"}<button type="button" class="tok skill" title={t("스킬 {name} 보기", { name: p.name! })} onclick={() => app.openSkills(sessionId, p.name!)}><Icon name="skill" /><span class="tlabel">{p.text}</span></button>{:else if p.kind === "prompt"}<button type="button" class="tok skill" title={t("프롬프트 {name} 보기", { name: p.name! })} onclick={() => app.openTemplates(sessionId)}><Icon name="prompt" /><span class="tlabel">{p.text}</span></button>{:else}{p.text}{/if}{/each}
+{#each parts as p, i (i)}{#if p.kind === "mention" && mentionIdx.resolve(p.name!)}{@const target = scopeTarget(mentionIdx.resolve(p.name!)!)}{#if isSelfTarget(target)}<span class="tok mention self" title={t("현재 대화")}><span class="tlabel">{p.text}</span></span>{:else}{@const act = app.mentionActivity(target)}<button type="button" class="tok mention" class:closed={target.kind === "session" && target.closed} data-activity={act !== "idle" ? act : undefined} aria-label={target.kind === "group" ? t("{name} 그룹 열기", { name: p.text }) : target.closed ? t("{name} 닫힌 대화 보기", { name: p.text }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: p.text }) : t("{name} 대화 미리 보기", { name: p.text })} onclick={(e) => { hideMentionHover(); app.openMention(target, { mod: e.ctrlKey || e.metaKey }); }} oncontextmenu={(e) => openMentionMenu(e, target, { label: p.text, currentSessionId: sessionId })} onpointerenter={(e) => { if (e.pointerType === "mouse") showMentionHover(e.currentTarget, target, p.text); }} onpointerleave={(e) => { if (e.pointerType === "mouse") scheduleMentionHoverHide(); }}>{#if act !== "idle"}<span class="mdot" data-activity={act}></span>{/if}<span class="tlabel">{p.text}</span></button>{/if}{:else if p.kind === "mention"}<span class="tok mention" title={p.text}><span class="tlabel">{p.text}</span></span>{:else if p.kind === "image"}<button type="button" class="tok image" title={t("이미지 크게 보기")} onclick={() => openImage(Number(p.name))}><Icon name="image" /><span class="tlabel">{p.text.slice(1)}</span></button>{:else if p.kind === "file" && sessionId && paneServer === app.serverId}<!-- a span, not a <button>: a button is one inline-block, so a long path jumped whole to the next line --><span role="button" tabindex="0" class="tok file" title={t("{name} 미리 보기", { name: p.name! })} onclick={() => openFile(p.name!)} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFile(p.name!); } }}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</span>{:else if p.kind === "file"}<span class="tok file" title={p.name!}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</span>{:else if p.kind === "skill"}<button type="button" class="tok skill" title={t("스킬 {name} 보기", { name: p.name! })} onclick={() => app.openSkills(sessionId, p.name!)}><Icon name="skill" /><span class="tlabel">{p.text}</span></button>{:else if p.kind === "prompt"}<button type="button" class="tok skill" title={t("프롬프트 {name} 보기", { name: p.name! })} onclick={() => app.openTemplates(sessionId)}><Icon name="prompt" /><span class="tlabel">{p.text}</span></button>{:else}{p.text}{/if}{/each}
 
 <style>
 	/* Shaped like inline code in a reply (Markdown.svelte): 4px corners (--radius-xs), em padding so the chip grows with its text, a hairline
@@ -143,6 +143,22 @@
 	.image {
 		--hue: var(--mark-img);
 	}
+	/* A #path continues the line and wraps its path at the right edge, like the reply's .wd-file (Markdown.svelte), instead
+	   of jumping whole to the next line with an ellipsised directory. Sliced, so a fragment ends flush at the break. */
+	.tok.file {
+		display: inline;
+		word-break: break-all; /* a path has no word to keep */
+	}
+	.tok.file :global(svg) {
+		display: inline-block;
+		margin-right: 4px;
+		vertical-align: -1px; /* measured: glyph centre on the label's ink */
+	}
+	.tok.file :is(.path, .dir, .base, .tlabel) {
+		display: inline;
+		overflow: visible;
+		white-space: inherit;
+	}
 	.skill {
 		--hue: var(--accent);
 		font-weight: 600;
@@ -154,11 +170,11 @@
 		height: 12px;
 		opacity: 0.7;
 	}
-	button.tok {
+	:is(button, [role="button"]).tok {
 		cursor: pointer;
 	}
 	@media (hover: hover) {
-		button.tok:hover {
+		:is(button, [role="button"]).tok:hover {
 			background: color-mix(in srgb, var(--hue) 22%, transparent);
 		}
 	}
