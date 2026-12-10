@@ -11,14 +11,14 @@
 	 * `model`: the OpenRouter catalog id whose speeds are looked up. `offered`: a proxy model's own speeds (its owner listed
 	 * them), so nothing is looked up. `proxy`: the speed goes to a proxy, not OpenRouter (only the hint changes).
 	 */
-	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, chip = false, autoopen = false, label = t("응답 속도"), disabled = false, onchange }: {
+	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, cell = false, autoopen = false, label = t("응답 속도"), disabled = false, onchange }: {
 		/** Only needed to look speeds up in the catalog (`lookup` without `offered`). */
 		api?: Api | null; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
 		/** An agent CLI model: fast is the CLI's own fast mode, switched on the CLI (nothing goes to a proxy). */
 		cli?: boolean;
-		/** the model picker's option bar: a "속도 <choice> ▾" chip whose list carries the hint */
-		chip?: boolean;
-		/** chip: open its menu on mount */
+		/** the model picker's option bar: a "속도 <choice> ▾" cell whose list carries the hint */
+		cell?: boolean;
+		/** cell: open its menu on mount */
 		autoopen?: boolean;
 		disabled?: boolean;
 	} = $props();
@@ -47,8 +47,8 @@
 
 <!-- a proxy model that follows a catalog entry without speeds has nothing to choose: no row with only auto and standard -->
 {#if onchange && (lookup || proxy || value) && !(viaProxy && !own && loaded && !tiers.length && !value)}
-	{#if chip}
-		<Select chip size="sm" prefix={t("속도")} {label} {disabled} value={value ?? "auto"}
+	{#if cell}
+		<Select cell size="sm" prefix={t("속도")} {label} {disabled} value={value ?? "auto"}
 			options={[{ value: "auto", label: t("자동") }, ...choices.map(id => ({ value: id as string, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ value: value as string, label: tierLabel(value), disabled: true }] : [])]}
 			note={hint} {autoopen}
 			onchange={id => onchange?.(id === "auto" ? null : (id as ServiceTier))} />
@@ -66,7 +66,7 @@
 {:else if !onchange && tiers.length}
 	<p class="hint note">{t("OpenRouter 응답 등급: {tiers}. 속도는 OpenRouter에 직접 연결할 때만 고를 수 있습니다.", { tiers: tiers.map(tierLabel).join(", ") })}</p>
 {/if}
-{#if failed && !chip}<small class="hint">{t("응답 등급을 확인하지 못했습니다.")}</small>{/if}
+{#if failed && !cell}<small class="hint">{t("응답 등급을 확인하지 못했습니다.")}</small>{/if}
 
 <style>
 	/* label, ladder, then its hint 4px under it: the same stack as the effort ladders on the model page */

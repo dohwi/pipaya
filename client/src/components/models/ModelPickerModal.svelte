@@ -284,20 +284,20 @@
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
 		{#if (reasoning && sel) || showsTier || (auto && accountChoices.length)}
-		<!-- the chosen model's options in one line of chips under the list: the list keeps the dialog's height; each chip
-		     opens its own short menu (what the choices mean sits at the menu's foot) -->
+		<!-- the chosen model's options in one framed bar under the list, split into equal cells: the list keeps the dialog's
+		     height; each cell opens its own short menu (what the choices mean sits at the menu's foot) -->
 		<div class="optbar" role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
 				<span class="acct-chip" title={pin ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>
-					<Select chip size="sm" prefix={t("계정")} label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} disabled={saving} onchange={account} autoopen={opening === "account"}
+					<Select cell size="sm" prefix={t("계정")} label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} disabled={saving} onchange={account} autoopen={opening === "account"}
 						note={t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.")} />
 				</span>
 			{/if}
 			{#if reasoning && sel}
-				<Select chip size="sm" prefix={t("추론")} label={t("추론 강도")} options={available.map((l) => ({ value: l, label: l, level: l }))} value={shownLvl ?? ""} disabled={saving} onchange={(l) => strength(l as ThinkingLevel)} autoopen={opening === "level"} />
+				<Select cell size="sm" prefix={t("추론")} label={t("추론 강도")} options={available.map((l) => ({ value: l, label: l, level: l }))} value={shownLvl ?? ""} disabled={saving} onchange={(l) => strength(l as ThinkingLevel)} autoopen={opening === "level"} />
 			{/if}
 			{#if showsTier && info}
-				{#key info.provider + ":" + info.id}<TierOptions chip api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} disabled={saving} onchange={apply} autoopen={opening === "tier"} />{/key}
+				{#key info.provider + ":" + info.id}<TierOptions cell api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} disabled={saving} onchange={apply} autoopen={opening === "tier"} />{/key}
 			{/if}
 		</div>
 		{/if}
@@ -413,19 +413,41 @@
 		fill: currentColor;
 		stroke-width: 1.8;
 	}
-	/* the option bar: one line of chips under the list (wraps on a narrow phone), 8px apart */
+	/* the option bar: one 36px frame the width of the list, equal cells with a hairline between them, each cell's
+	   "name choice ▾" centred in it (Select `cell`); one or two options share the width the same way */
 	.optbar {
 		flex: none;
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px;
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-control);
+		background: var(--bg-side);
 	}
-	/* a long account email shortens instead of pushing the other chips to a second line */
+	.optbar > :global(*) {
+		border-radius: 0;
+	}
+	.optbar > :global(* + *) {
+		border-left: 1px solid var(--border);
+	}
+	/* the outer cells round with the frame, so their hover fill and focus ring follow its corners (10px less the 1px border) */
+	.optbar > :global(:first-child) {
+		border-top-left-radius: calc(var(--radius-control) - 1px);
+		border-bottom-left-radius: calc(var(--radius-control) - 1px);
+	}
+	.optbar > :global(:last-child) {
+		border-top-right-radius: calc(var(--radius-control) - 1px);
+		border-bottom-right-radius: calc(var(--radius-control) - 1px);
+	}
+	@media (hover: hover) {
+		.optbar :global(button.trigger:hover:not(:disabled)) {
+			background: var(--bg-hover);
+		}
+	}
+	/* the account cell: a pinned account's email shortens inside its third */
 	.acct-chip {
-		display: inline-flex;
+		display: flex;
 		min-width: 0;
-		max-width: min(100%, 280px);
 	}
 	.manage {
 		display: inline-flex;
