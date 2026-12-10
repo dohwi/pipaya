@@ -43,7 +43,24 @@ switch (mode) {
 	case "answer": {
 		const tools = /"tools":\[\{"name":"(\w+)"/.exec(prompt);
 		const read = (path: string) => ({ tool: tools?.[1], arguments: { path } });
-		const reply = prompt.includes("toolResult") ? { answer: prompt.includes("CALL-MANY") ? `results:${(prompt.match(/"toolResult"/g) ?? []).length}` : "verified fixture" }
+		const results = (prompt.match(/"toolResult"/g) ?? []).length;
+		// TWO-STEPS: read a big file, then (with a note) read it again, then answer with what the second step saw
+		if (prompt.includes("TWO-STEPS") && tools) {
+			const reply = results === 0 ? { calls: [read("big.txt")] }
+				: results === 1 ? { note: "big.txt starts with BIG-HEAD", calls: [read("big.txt")] }
+				: { answer: `seen:${prompt.includes("already read in an earlier step")}:${prompt.includes("big.txt starts with BIG-HEAD")}:${prompt.length}` };
+			step({ step_index: 1, state: "DONE", step_type: "agent_response", text_delta: JSON.stringify(reply) });
+			result({ status: "SUCCESS", response: JSON.stringify(reply), num_turns: 1 });
+			break;
+		}
+		// NATIVE-ONCE: the first try reaches for agy's own tool (refused), the retry answers
+		if (prompt.includes("NATIVE-ONCE") && !prompt.includes("Your previous attempt called a tool yourself")) {
+			// what agy 1.5.28 reports when the workspace hook refuses a tool before it runs: the step starts, then is refused
+			step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
+			step({ step_index: 2, state: "ERROR", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: pipaya subagent: no native tools" } } });
+			await new Promise(() => {});
+		}
+		const reply = prompt.includes("NATIVE-ONCE") ? { answer: "retried" } : prompt.includes("toolResult") ? { answer: prompt.includes("CALL-MANY") ? `results:${(prompt.match(/"toolResult"/g) ?? []).length}` : "verified fixture" }
 			: prompt.includes("CALL-TOO-MANY") && tools ? { calls: Array.from({ length: 9 }, () => read("sample.txt")) }
 			: prompt.includes("CALL-MANY") && tools ? { calls: [read("sample.txt"), read("other.txt")] }
 			: prompt.includes("CALL-TOOL") && tools ? { tool: tools[1], arguments: { path: "sample.txt" } } : { answer: "hello from agy" };
@@ -51,6 +68,38 @@ switch (mode) {
 		result({ status: "SUCCESS", response: mode === "answer" && prompt.includes("FENCED") ? `\`\`\`json\n${JSON.stringify(reply)}\n\`\`\`` : JSON.stringify(reply), num_turns: 1 });
 		break;
 	}
+	case "refused-step":
+		// agy 1.5.28: the tool step starts, then the hook's refusal follows
+		step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
+		step({ step_index: 2, state: "ERROR", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: pipaya subagent: no native tools" } } });
+		await new Promise(() => {});
+		break;
+	case "parallel-refused":
+		// two tools started at once, both refused by the hook before running
+		step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
+		step({ step_index: 3, state: "ACTIVE", step_type: "tool", tool_name: "grep", tool_info: { name: "grep" } });
+		step({ step_index: 2, state: "ERROR", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: pipaya subagent: no native tools" } } });
+		step({ step_index: 3, state: "ERROR", step_type: "tool", tool_name: "grep", tool_info: { name: "grep", error: { type: "TOOL_ERROR", message: 'unknown tool: "grep" — check spelling' } } });
+		await new Promise(() => {});
+		break;
+	case "one-of-two-ran":
+		step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
+		step({ step_index: 3, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
+		step({ step_index: 2, state: "ERROR", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: pipaya subagent: no native tools" } } });
+		step({ step_index: 3, state: "DONE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task", output: "ran" } });
+		await new Promise(() => {});
+		break;
+	case "unrelated-after-tool":
+		step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
+		// a refusal-looking message, but for another step: not this step's verdict
+		step({ step_index: 3, state: "ERROR", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: pipaya subagent: no native tools" } } });
+		await new Promise(() => {});
+		break;
+	case "unknown-tool":
+		step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "grep", tool_info: { name: "grep" } });
+		step({ step_index: 2, state: "ERROR", step_type: "tool", tool_name: "grep", tool_info: { name: "grep", error: { type: "TOOL_ERROR", message: 'unknown tool: "grep" — check spelling' } } });
+		await new Promise(() => {});
+		break;
 	case "tool-step":
 		step({ step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "run_command", tool_info: { name: "run_command" } });
 		writeFileSync(join(process.cwd(), "ran.txt"), "x");

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AGY_DELEGATE_AGENT, AGY_DENY_COMMAND, AGY_DENY_HOOKS, agyChoice, agyDelegatePlatform, byteCappedLines, reapAgyDelegateDirs, runAgyInference, versionAtLeast } from "../src/acp/delegate-agy.ts";
+import { AGY_DELEGATE_AGENT, AGY_DENY_COMMAND, AGY_DENY_HOOKS, AgyNativeToolError, AgyPrewarm, AgyReady, agyChoice, agyDelegatePlatform, byteCappedLines, reapAgyDelegateDirs, runAgyInference, versionAtLeast } from "../src/acp/delegate-agy.ts";
 import type { AcpProfile } from "../src/acp/profiles.ts";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy-print.ts");
@@ -213,5 +213,136 @@ describe("Antigravity as a subagent model", () => {
 		const got: string[] = [];
 		for await (const l of byteCappedLines(ok, 1000, () => {})) got.push(l);
 		expect(got).toEqual(["a", "bc", "한"]);
+	});
+	test("only a refusal reported from the deny hook may be tried again; any other tool step fails outright", async () => {
+		await expect(run("refused-step")).rejects.toBeInstanceOf(AgyNativeToolError);
+		// pipaya's own tool names called as agy tools: agy has no such tool, nothing ran
+		await expect(run("unknown-tool")).rejects.toBeInstanceOf(AgyNativeToolError);
+		// a tool step whose outcome is unknown (the hook may have let it through) or a denied action is no retry
+		await expect(run("tool-step")).rejects.not.toBeInstanceOf(AgyNativeToolError);
+		await expect(run("tool-step")).rejects.toThrow("tried to run a tool");
+		await expect(run("denied")).rejects.not.toBeInstanceOf(AgyNativeToolError);
+		await expect(run("two-turns")).rejects.not.toBeInstanceOf(AgyNativeToolError);
+		expect(leftovers()).toEqual([]);
+	});
+
+	describe("starting the next process ahead", () => {
+		const deps = { managed: [] as string[], version: async () => "1.5.28" };
+		const procs = () => readdirSync(root).filter((n) => n.startsWith("run-")).length;
+		const open = { value: "gemini-4-neon", effort: "low" };
+
+		test("each step gets a started process; the next one is ready by the following step", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+			const pre = new AgyPrewarm(profiles(), deps);
+			for (let i = 0; i < 3; i++) {
+				const ready = await pre.take("agyt", open, undefined);
+				expect((await ready.run("hi", undefined)).text).toContain("answer");
+			}
+			// the first step starts its own; the second and third find one started ahead
+			expect(pre.hits).toBe(2);
+			// one spare is waiting; closing the run stops it and removes its folder
+			expect(procs()).toBe(1);
+			await pre.close();
+			expect(procs()).toBe(0);
+		});
+
+		test("another model or effort never reuses the spare", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+			const pre = new AgyPrewarm(profiles(), deps);
+			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			await (await pre.take("agyt", { ...open, effort: "high" }, undefined)).run("hi", undefined);
+			expect(pre.hits).toBe(0);
+			const seen = JSON.parse(readFileSync(log, "utf8"));
+			expect(seen.args).toContain("high");
+			await pre.close();
+			// the mismatched spare is closed in the background: give it a moment
+			for (let i = 0; i < 50 && procs(); i++) await Bun.sleep(20);
+			expect(procs()).toBe(0);
+		});
+
+		test("closing while the spare is still starting stops it too", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+			const pre = new AgyPrewarm(profiles(), deps);
+			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			await pre.close();
+			expect(procs()).toBe(0);
+			// a closed run starts nothing more
+			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			expect(procs()).toBe(0);
+		});
+
+		test("a new login between steps means a new process, never the spare started with the old one", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+			const token = join(profileHome, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+			const pre = new AgyPrewarm(profiles(), deps);
+			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			rmSync(token); writeFileSync(token, "TOKEN-OTHER-ACCOUNT");
+			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			expect(pre.hits).toBe(0);
+			await pre.close();
+			expect(procs()).toBe(0);
+			writeFileSync(token, "TOKEN-FIXTURE");
+		});
+
+		test("an abort while waiting for the spare stops it; close waits until every process is gone", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+			const pre = new AgyPrewarm(profiles(), deps);
+			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			const ac = new AbortController();
+			ac.abort();
+			await expect(pre.take("agyt", open, ac.signal)).rejects.toThrow();
+			// close twice at once: both wait for the same cleanup
+			await Promise.all([pre.close(), pre.close()]);
+			expect(procs()).toBe(0);
+		});
+
+		test("an abort after the spare is ready closes it instead of leaving it behind", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+			const pre = new AgyPrewarm(profiles(), deps);
+			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			// give the spare time to finish starting, then abort the step that would take it
+			for (let i = 0; i < 100 && procs() < 1; i++) await Bun.sleep(20);
+			await Bun.sleep(300);
+			const ac = new AbortController();
+			const p = pre.take("agyt", open, ac.signal);
+			ac.abort();
+			await expect(p).rejects.toThrow();
+			expect(procs()).toBe(0);
+			await pre.close();
+		});
+
+		test("shutdown stops every agy process still alive, with its folder", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+			const pre = new AgyPrewarm(profiles(), deps);
+			const held = await pre.take("agyt", open, undefined);
+			expect(procs()).toBeGreaterThan(0);
+			await AgyReady.closeAll();
+			expect(procs()).toBe(0);
+			await expect(held.run("hi", undefined)).rejects.toThrow();
+			await pre.close();
+		});
+
+		test("several tools started at once may be retried only when every one was refused", async () => {
+			await expect(run("parallel-refused")).rejects.toBeInstanceOf(AgyNativeToolError);
+			await expect(run("one-of-two-ran")).rejects.not.toBeInstanceOf(AgyNativeToolError);
+		});
+
+		test("a tool step followed by anything but its own refusal is no retry", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "unrelated-after-tool", log }));
+			await expect(run("unrelated-after-tool")).rejects.not.toBeInstanceOf(AgyNativeToolError);
+		});
+
+		test("an abort during a step kills that process and leaves no folder behind", async () => {
+			writeFileSync(control, JSON.stringify({ mode: "hang", log }));
+			const pre = new AgyPrewarm(profiles(), deps);
+			const ac = new AbortController();
+			const ready = await pre.take("agyt", open, ac.signal);
+			const p = ready.run("hi", ac.signal);
+			setTimeout(() => ac.abort(), 100);
+			await expect(p).rejects.toThrow();
+			// the step's own process is gone at once; the spare goes with the run
+			await pre.close();
+			expect(procs()).toBe(0);
+		});
 	});
 });

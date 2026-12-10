@@ -352,6 +352,19 @@ describe("agent CLIs as subagents", () => {
 			// more than the cap in one step is refused, not run
 			const tooMany = await delegate("CALL-TOO-MANY", "gem");
 			expect(tooMany.isError).toBe(true);
+			// a result the model already answered after goes in shortened; its note stays whole; the latest result is full
+			writeFileSync(join(ws, "big.txt"), `BIG-HEAD ${"x".repeat(20_000)}`);
+			const two = await delegate("TWO-STEPS", "gem");
+			expect(two.isError).toBe(false);
+			const [, cutSeen, noteSeen, size] = (two.content[0].text as string).split(":");
+			expect(cutSeen).toBe("true");
+			expect(noteSeen).toBe("true");
+			// one full read (capped at 12k) plus one shortened, not two full reads
+			expect(Number(size)).toBeLessThan(20_000);
+			// agy reaching for a tool of its own is refused; the step is tried once more and can still succeed
+			const native = await delegate("NATIVE-ONCE", "gem");
+			expect(native.isError).toBe(false);
+			expect(native.content[0].text).toBe("retried");
 			// the model list says so: subagent pickers offer it
 			const models = (await api("GET", "/models")).json.models as { provider: string; id: string; cliDelegate?: boolean }[];
 			expect(models.filter((m) => m.provider === "acp-agy").every((m) => m.cliDelegate === true)).toBe(true);
