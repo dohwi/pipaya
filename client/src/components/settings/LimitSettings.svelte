@@ -15,10 +15,10 @@
 
 <section class="set-group">
 	<div class="section-label">{t("계정 잔량")}</div>
-	<SettingRow label={t("잔량 표시줄")} hint={t("에이전트 CLI 계정과 확장이 전달한 계정의 잔량을 상단 바(휴대폰은 사이드바 위)에 항상 표시합니다")}>
+	<SettingRow label={t("잔량 표시줄")} hint={t("에이전트 CLI·PI SDK 구독 계정과 확장이 전달한 계정의 잔량을 상단 바(휴대폰은 사이드바 위)에 항상 표시합니다")}>
 		<Switch checked={!off} label={t("잔량 표시줄")} onchange={(on) => app.prefs.setLimitStrip(on ? "auto" : "off")} />
 	</SettingRow>
-	<SettingRow label={t("잔량 부족 알림")} hint={t("에이전트 CLI 계정의 구간별 잔량이 이 값 아래로 떨어지면 한 번 알립니다")}>
+	<SettingRow label={t("잔량 부족 알림")} hint={t("에이전트 CLI·PI SDK 구독 계정의 구간별 잔량이 이 값 아래로 떨어지면 한 번 알립니다")}>
 		<Segmented size="sm" full={false} label={t("잔량 부족 알림")} value={String(app.prefs.limitAlert)} onchange={(id) => app.prefs.setLimitAlert(Number(id) as LimitAlertAt)} options={alertOptions} />
 	</SettingRow>
 	{#each tiles as tile (tile.id)}

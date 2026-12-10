@@ -185,3 +185,30 @@ test("family label: CLI for the app's own, the shared tile prefix for an extensi
 	expect(familyLabel("x.relay", ["Alpha"])).toBe("x.relay");
 	expect(familyLabel("x.relay", [], "Relay")).toBe("Relay");
 });
+
+test("pi SDK subscriptions: their own tiles named by the provider, under one PI SDK family, and they warn like the CLIs", async () => {
+	const { piAccounts } = await import("../src/lib/limit-strip");
+	const readings = new Map([
+		["pi-anthropic\0anthropic", { profileId: "anthropic", agent: "anthropic", label: "me@example.com", provider: "Anthropic", status: "ok" as const, windows: [{ label: "5-hour", usedPercent: 80, windowMinutes: 300 }] }],
+		["pi-openai-codex\0openai-codex", { profileId: "openai-codex", agent: "openai-codex", label: "", provider: "", status: "error" as const, windows: [] }],
+	]);
+	const accounts = piAccounts(readings);
+	expect(accounts.map((a) => [a.key, a.tile, a.name, a.provider, a.source])).toEqual([
+		["pi-anthropic\0anthropic", "pi:anthropic", "me@example.com", "Anthropic", "pi"],
+		// no name from the server: the provider id, never an empty label
+		["pi-openai-codex\0openai-codex", "pi:openai-codex", "openai-codex", "openai-codex", "pi"],
+	]);
+	// a CLI with the same maker keeps its own tile
+	const cli = acct("claude", "p1", [10]);
+	const tiles = limitTiles([cli, ...accounts]);
+	expect(tiles.map((t) => [t.id, t.label])).toEqual([["claude", "Claude"], ["pi:anthropic", "Anthropic"], ["pi:openai-codex", "openai-codex"]]);
+	expect(tiles[1]!.remaining).toBe(20);
+	expect(familyLabel("pi", ["Anthropic", "OpenAI Codex"])).toBe("PI SDK");
+	const seen = new Map<string, number | null>();
+	expect(limitAlerts(accounts, 30, seen)).toEqual([]); // first reading
+	const lower = piAccounts(new Map([["pi-anthropic\0anthropic", { ...readings.get("pi-anthropic\0anthropic")!, windows: [{ label: "5-hour", usedPercent: 95, windowMinutes: 300 }] }]]));
+	expect(limitAlerts(lower, 30, new Map([...seen])).length).toBe(0); // already under the line at first sight
+	const fresh = new Map<string, number | null>();
+	limitAlerts(piAccounts(new Map([["pi-anthropic\0anthropic", { ...readings.get("pi-anthropic\0anthropic")!, windows: [{ label: "5-hour", usedPercent: 50, windowMinutes: 300 }] }]])), 30, fresh);
+	expect(limitAlerts(lower, 30, fresh).map((x) => x.remaining)).toEqual([5]);
+});

@@ -873,6 +873,8 @@ export class Api {
 		this.req<{ cwd: string; families: CommandFamily[] }>("GET", `/server-extensions/commands${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, undefined, signal);
 	guard = (signal?: AbortSignal) => this.req<GuardInfo>("GET", "/guard", undefined, signal);
 	acpUsage = (refresh = false) => this.req<{ quotas: AccountLimits[] }>("GET", refresh ? "/acp/usage?refresh=1" : "/acp/usage", undefined, undefined, 90_000).then(result => result.quotas);
+	/** Plan limits of the subscriptions signed in through the pi SDK (`agent` is the provider id). A server from before it answers 404. */
+	providerUsage = (refresh = false) => this.req<{ quotas: AccountLimits[] }>("GET", refresh ? "/providers/usage?refresh=1" : "/providers/usage", undefined, undefined, 30_000).then(result => result.quotas);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
