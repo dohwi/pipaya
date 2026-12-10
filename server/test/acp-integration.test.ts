@@ -789,6 +789,36 @@ describe("agent CLI sessions", () => {
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
 	});
 
+	test("with ask_user switched off a CLI's approval is answered without a question", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).status).toBe(200);
+			// a plain allow-once answer is picked, nobody is asked
+			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "yes" }]);
+			// an answer that would also drop every later approval is never picked: the plain allow-once one is
+			await api("POST", `/sessions/${id}/messages`, { text: "ask exit plan" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "exit-plan-default" }]);
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
+			// switched on again: asked as before
+			expect((await api("PUT", "/configuration/tools", { disabled: [] })).status).toBe(200);
+			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+			let q: any;
+			for (let i = 0; i < 200 && !q; i++) {
+				q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				if (!q) await Bun.sleep(20);
+			}
+			expect(q).toMatchObject({ permission: true, options: ["Allow"] });
+			expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+			await untilIdle(id);
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [] });
+			await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
 	test("an ACP watcher does not receive a permission notice it already answered", async () => {
 		const make = async () => (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		const [watcher, asker] = [await make(), await make()];
