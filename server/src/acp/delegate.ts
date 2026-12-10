@@ -12,6 +12,9 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { cliDelegateEnabled } from "./delegate-capability.ts";
+import { AgyDelegateError, agyChoice, runAgyInference } from "./delegate-agy.ts";
+import { capsOf, effortFor } from "./catalog.ts";
+import type { ThinkingLevel } from "../shared/thinking.ts";
 import { forceKillProcess } from "../bg-bash.ts";
 import type { AcpProfiles } from "./profiles.ts";
 
@@ -38,9 +41,49 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		},
 	};
+	const finish = (choice: { answer?: unknown; tool?: unknown; arguments?: unknown }, tools: ReturnType<typeof getCurrentTools>, usage: AssistantMessage["usage"]) => {
+		if (typeof choice.answer === "string" && !("tool" in choice)) msg.content.push({ type: "text", text: choice.answer });
+		else if (
+			typeof choice.tool === "string" &&
+			tools.some((t) => t.name === choice.tool) &&
+			choice.arguments &&
+			typeof choice.arguments === "object" &&
+			!Array.isArray(choice.arguments)
+		) {
+			msg.content.push({ type: "toolCall", name: choice.tool, arguments: choice.arguments as Extract<AssistantMessage["content"][number], { type: "toolCall" }>["arguments"], id: randomUUID() });
+			msg.stopReason = "toolUse";
+		} else throw new Error("CLI returned an invalid answer or requested an unavailable role tool");
+		msg.usage = usage;
+		out.push({ type: "start", partial: msg });
+		const block = msg.content[0]!;
+		if (block.type === "text") {
+			out.push({ type: "text_start", contentIndex: 0, partial: msg });
+			out.push({ type: "text_delta", contentIndex: 0, delta: block.text, partial: msg });
+			out.push({ type: "text_end", contentIndex: 0, content: block.text, partial: msg });
+		} else if (block.type === "toolCall") {
+			out.push({ type: "toolcall_start", contentIndex: 0, partial: msg });
+			out.push({ type: "toolcall_end", contentIndex: 0, toolCall: block, partial: msg });
+		}
+		out.push({ type: "done", reason: msg.stopReason === "toolUse" ? "toolUse" : "stop", message: msg });
+		out.end(msg);
+	};
 	void (async () => {
-		if (!cliDelegateEnabled()) throw new Error("CLI delegation requires an operator-approved unmanaged CLI installation");
 		const { profile, value } = profiles.resolveModel(model.id);
+		const tools = getCurrentTools(ctx.messages);
+		const { transcript } = delegateTranscript(ctx);
+		if (model.provider === "acp-agy" && profile.agent === "agy") {
+			// the account itself ("<profile>", no model) runs the CLI's default model, as last read from it
+			const catalog = profiles.catalogs.get(profile.id);
+			const pick = value ?? catalog?.defaultModel ?? catalog?.currentModel;
+			if (!pick) throw new Error("CLI delegate needs an Antigravity model: open the account's model list once, or pick a model");
+			// only an effort this model offers (agy refuses others); none known leaves agy's own default
+			const effort = effortFor(opts?.reasoning as ThinkingLevel | undefined, capsOf(catalog, pick).efforts);
+			const prompt = `${DELEGATE_SYSTEM}\n\nReply with the JSON object only, no code fence and no other text.\n\nINPUT JSON:\n${JSON.stringify({ transcript, tools })}`;
+			const run = await runAgyInference(profiles, profile.id, { prompt, value: pick, ...(effort ? { effort } : {}) }, opts?.signal);
+			finish(agyChoice(run.text) as Record<string, unknown>, tools, { ...msg.usage, input: run.usage.input, output: run.usage.output, cacheRead: run.usage.cacheRead, totalTokens: run.usage.input + run.usage.output + run.usage.cacheRead });
+			return;
+		}
+		if (!cliDelegateEnabled()) throw new Error("CLI delegation requires an operator-approved unmanaged CLI installation");
 		if (model.provider !== "acp-claude" || profile.agent !== "claude")
 			throw new Error("This CLI cannot enforce the delegate tool boundary");
 		const launch = profiles.launch(profile.id);
@@ -77,30 +120,10 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			"--output-format",
 			"json",
 			"--system-prompt",
-			'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"} or {"tool":"an available pipaya tool name","arguments":{...}}. Request at most one tool; pipaya executes it. Never claim to have executed a tool yourself.',
+			DELEGATE_SYSTEM,
 		];
 		if (value) args.push("--model", value);
 		if (opts?.reasoning && ["low", "medium", "high", "xhigh", "max"].includes(opts.reasoning)) args.push("--effort", opts.reasoning);
-		const tools = getCurrentTools(ctx.messages);
-		// Exclude base64 blobs and provider-specific opaque fields from the CLI text transport.
-		if (ctx.messages.some((m) => typeof m.content !== "string" && m.content.some((b) => b.type === "image")))
-			throw new Error("CLI delegate accepts text only");
-		const transcript = ctx.messages.map((m) => ({
-			role: m.role,
-			...("toolName" in m && { toolName: m.toolName }),
-			content:
-				typeof m.content === "string"
-					? m.content
-					: m.content.map((b) =>
-							b.type === "image"
-								? "[image omitted: text-only CLI worker]"
-								: b.type === "toolCall"
-									? { tool: b.name, arguments: b.arguments }
-									: b.type === "text"
-										? b.text
-										: "",
-						),
-		}));
 		const input = Buffer.from(JSON.stringify({ transcript, tools }));
 		if (input.length > 4 * 1024 * 1024) throw new Error("CLI delegate input exceeds 4 MiB");
 		opts?.signal?.throwIfAborted();
@@ -147,36 +170,10 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 				opts?.signal?.throwIfAborted();
 				const reply = JSON.parse(Buffer.concat(chunks).toString());
 				if (reply.is_error || typeof reply.result !== "string") throw new Error("Claude Code did not return a result");
-				const choice = JSON.parse(reply.result);
-				if (typeof choice.answer === "string" && !("tool" in choice)) msg.content.push({ type: "text", text: choice.answer });
-				else if (
-					typeof choice.tool === "string" &&
-					tools.some((t) => t.name === choice.tool) &&
-					choice.arguments &&
-					typeof choice.arguments === "object" &&
-					!Array.isArray(choice.arguments)
-				) {
-					msg.content.push({ type: "toolCall", name: choice.tool, arguments: choice.arguments, id: randomUUID() });
-					msg.stopReason = "toolUse";
-				} else throw new Error("CLI returned an invalid answer or requested an unavailable role tool");
 				const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0);
-				msg.usage.input = count(reply.usage?.input_tokens);
-				msg.usage.output = count(reply.usage?.output_tokens);
-				msg.usage.cacheRead = count(reply.usage?.cache_read_input_tokens);
-				msg.usage.cacheWrite = count(reply.usage?.cache_creation_input_tokens);
-				msg.usage.totalTokens = msg.usage.input + msg.usage.output + msg.usage.cacheRead + msg.usage.cacheWrite;
-				out.push({ type: "start", partial: msg });
-				const block = msg.content[0]!;
-				if (block.type === "text") {
-					out.push({ type: "text_start", contentIndex: 0, partial: msg });
-					out.push({ type: "text_delta", contentIndex: 0, delta: block.text, partial: msg });
-					out.push({ type: "text_end", contentIndex: 0, content: block.text, partial: msg });
-				} else if (block.type === "toolCall") {
-					out.push({ type: "toolcall_start", contentIndex: 0, partial: msg });
-					out.push({ type: "toolcall_end", contentIndex: 0, toolCall: block, partial: msg });
-				}
-				out.push({ type: "done", reason: msg.stopReason === "toolUse" ? "toolUse" : "stop", message: msg });
-				out.end(msg);
+				const usage = { ...msg.usage, input: count(reply.usage?.input_tokens), output: count(reply.usage?.output_tokens), cacheRead: count(reply.usage?.cache_read_input_tokens), cacheWrite: count(reply.usage?.cache_creation_input_tokens) };
+				usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+				finish(JSON.parse(reply.result), tools, usage);
 			} finally {
 				opts?.signal?.removeEventListener("abort", kill);
 				if (child.exitCode === null) {
@@ -194,11 +191,29 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		msg.errorMessage =
 			e instanceof SyntaxError
 				? "Invalid response from CLI delegate"
-				: e instanceof Error && /^(CLI |Claude Code |This CLI )/.test(e.message)
+				: e instanceof AgyDelegateError || (e instanceof Error && /^(CLI |Claude Code |This CLI )/.test(e.message))
 					? e.message
 					: "CLI delegate did not complete";
 		out.push({ type: "error", reason: msg.stopReason, error: msg });
 		out.end(msg);
 	});
 	return out;
+}
+
+const DELEGATE_SYSTEM =
+	'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"} or {"tool":"an available pipaya tool name","arguments":{...}}. Request at most one tool; pipaya executes it. Never claim to have executed a tool yourself.';
+
+/** The subagent's conversation as plain JSON for a CLI's text transport: no base64 blobs, no provider-specific fields. */
+function delegateTranscript(ctx: TranscriptContext) {
+	if (ctx.messages.some((m) => typeof m.content !== "string" && m.content.some((b) => b.type === "image")))
+		throw new Error("CLI delegate accepts text only");
+	const transcript = ctx.messages.map((m) => ({
+		role: m.role,
+		...("toolName" in m && { toolName: m.toolName }),
+		content:
+			typeof m.content === "string"
+				? m.content
+				: m.content.map((b) => (b.type === "toolCall" ? { tool: b.name, arguments: b.arguments } : b.type === "text" ? b.text : "")),
+	}));
+	return { transcript };
 }

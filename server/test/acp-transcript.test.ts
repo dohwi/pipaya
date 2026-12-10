@@ -37,6 +37,23 @@ describe("bridge tool cards", () => {
 		}
 	});
 
+	test("Antigravity MCP calls: pipaya's own by server field, others generic and never a shell command", () => {
+		const call = (ServerName: string, ToolName = "schedule", extra: Record<string, unknown> = {}) =>
+			({ kind: "execute", name: "call_mcp_tool", title: `MCP Tool ${ToolName}`, rawInput: { ServerName, ToolName, Arguments: args }, ...extra });
+		expect(mapTool("t", call("pipaya_session"), "acp-agy").call).toEqual({ type: "toolCall", id: "t", name: "schedule", arguments: args });
+		// agy also reports the same envelope in `args` (no rawInput)
+		const { rawInput, ...noRaw } = call("pipaya_session");
+		expect(mapTool("t", { ...noRaw, args: rawInput }, "acp-agy").call.name).toBe("schedule");
+		for (const wire of [call("pipaya"), call("pipaya_sessionx"), call("pipaya_session", "unknown"), call("linkwarden", "list_collections")]) {
+			expect(mapTool("t", wire, "acp-agy").call).toEqual({ type: "toolCall", id: "t", name: "acp_tool", arguments: { ...args, acpTitle: wire.title } });
+		}
+		// a different tool name or a non-object Arguments is not an MCP envelope
+		expect(mapTool("t", call("pipaya_session", "schedule", { name: "run_command" }), "acp-agy").call.name).not.toBe("schedule");
+		expect(mapTool("t", { kind: "execute", name: "call_mcp_tool", title: "x", rawInput: { ServerName: "pipaya_session", ToolName: "schedule", Arguments: ["a"] } }, "acp-agy").call.name).not.toBe("schedule");
+		// other CLIs never read the agy envelope
+		expect(mapTool("t", call("pipaya_session"), "acp-claude").call.name).toBe("bash");
+	});
+
 	test("unknown or similar names stay generic; raw titles are never overwritten", () => {
 		for (const title of ["Run mcp_pipaya_session_unknown", "Run mcp_pipaya_sessionx_schedule", "Run mcp_pipaya_session_schedule\n"]) {
 			expect(mapTool("t", { title, rawInput }, "acp-agy").call).toMatchObject({ name: "acp_tool", arguments: { ...rawInput, acpTitle: title } });
