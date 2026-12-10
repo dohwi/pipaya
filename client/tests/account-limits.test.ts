@@ -74,6 +74,9 @@ import { windowName } from "../src/lib/account-limits";
 test("window names by length are translated; a tool's own name is kept", () => {
 	expect(["5-hour", "Weekly", "Weekly · Opus", "1-day", "30-day", "Monthly", "3-day", "2-hour", "90-minute", "Limit", "GPT Image", "", "1-days"].map(windowName))
 		.toEqual(["5 h", "Weekly", "Weekly · Opus", "Daily", "Monthly", "Monthly", "3 days", "2 h", "90 min", "Limit", "GPT Image", "", "1-days"]);
+	// kind · scope: the kind translated, the scope kept; an unknown kind keeps the whole name
+	expect(["Monthly · API", "1-day · Flash", "5-hour · Pro", "Credits · API", " · API", "Weekly · "].map(windowName))
+		.toEqual(["Monthly · API", "Daily · Flash", "5 h · Pro", "Credits · API", " · API", "Weekly · "]);
 });
 
 test("amountText: spent over the allowance, cents only when there are some, plain digits for an unknown or missing code", async () => {
