@@ -69,13 +69,19 @@ export function orderWindows<W extends Window>(windows: readonly W[]): W[] {
 }
 
 /**
- * A window's name for people. The CLIs and extensions name windows in English by kind ("5-hour", "Weekly",
- * "Weekly · Opus") or by length ("1-day", "30-day", "2-hour", "Limit"); anything else is the tool's own name, kept.
+ * A window's name for people. The CLIs and extensions name windows in English by kind ("5-hour", "Weekly", "Monthly")
+ * or by length ("1-day", "30-day", "2-hour", "Limit"), a scoped one as kind · scope ("Weekly · Opus", "Monthly · API":
+ * the kind translated, the scope kept); anything else is the tool's own name, kept.
  */
 export function windowName(label: string): string {
+	const dot = label.indexOf(" · ");
+	if (dot > 0) {
+		const kind = label.slice(0, dot);
+		const named = windowName(kind);
+		return named === kind ? label : `${named} · ${label.slice(dot + 3)}`;
+	}
 	if (label === "5-hour") return t("{n}시간", { n: 5 });
 	if (label === "Weekly") return t("주간");
-	if (label.startsWith("Weekly · ")) return `${t("주간")} · ${label.slice(9)}`;
 	if (label === "Monthly" || label === "30-day") return t("월간");
 	if (label === "1-day") return t("일간");
 	if (label === "Limit") return t("한도");
