@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Check the checked-in release art and its platform-specific exports (Pillow)."""
+import importlib.util
 import math
 from pathlib import Path
 
 from PIL import Image
+
+_spec = importlib.util.spec_from_file_location('make_icons', Path(__file__).with_name('make-icons.py'))
+_make = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_make)
+mac_shape = _make.mac_shape
 
 CLIENT = Path(__file__).resolve().parents[1]
 TAURI = CLIENT / 'src-tauri'
@@ -36,6 +42,12 @@ def validate(channel):
     mac = Image.open(icons / 'icon.icns').convert('RGBA')
     assert mac.size == (1024, 1024)
     assert alpha(mac).getbbox() == (100, 100, 924, 924)
+    # macOS 26 puts an .icns in a grey plate unless it fills Apple's tile opaquely and stays inside it.
+    shape = Image.new('L', mac.size)
+    shape.paste(mac_shape(824, 185.4), (100, 100))
+    body = shape.point(lambda a: 255 if a == 255 else 0)
+    assert mac.getchannel('A').histogram(body)[:255] == [0] * 255, channel
+    assert mac.getchannel('A').histogram(shape.point(lambda a: 255 if a == 0 else 0))[1:] == [0] * 255, channel
     ios = Image.open(icons / 'ios' / 'AppIcon-512@2x.png')
     assert ios.mode == 'RGB' and ios.size == (1024, 1024)
     assert Image.open(web / 'apple-icon.png').mode == 'RGB'
