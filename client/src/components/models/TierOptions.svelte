@@ -28,6 +28,8 @@
 	const choices = $derived<ServiceTier[]>(own ? ORDER.filter(id => id === "default" || offered!.includes(id)) : lookup ? ORDER.filter(id => id === "default" || tiers.includes(id)) : []);
 	/** The tiers that may cost extra carry the warn colour when chosen; the rest the text colour. */
 	const paid = (id: ServiceTier) => id === "priority" || id === "ultrafast";
+	/** what auto, standard and fast mean here (under the ladder; in the picker's panel, the name's tooltip) */
+	const hint = $derived((cli ? t("fast는 CLI의 고속 모드를 켜고 표준은 끕니다. 자동은 CLI 설정을 그대로 둡니다.") : proxy ? t("자동은 속도를 보내지 않아 프록시 기본을 따르고, 표준은 가속을 끕니다.") : t("자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.")) + (cli ? " " + t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : choices.some(paid) ? " " + t("고속 등급은 추가 요금이 들 수 있습니다.") : ""));
 	$effect(() => {
 		tiers = []; failed = false; loaded = false;
 		if (!lookup || offered?.length || !api) return;
@@ -42,12 +44,14 @@
 <!-- a proxy model that follows a catalog entry without speeds has nothing to choose: no row with only auto and standard -->
 {#if onchange && (lookup || proxy || value) && !(viaProxy && !own && loaded && !tiers.length && !value)}
 	<div class={inline ? "opt-row" : "tier-row"} use:recentreOn={`${loaded}:${choices.join(",")}`}>
-		<div class={inline ? "opt-label" : "section-label"}>{label}</div>
+		<div class={inline ? "opt-label" : "section-label"} title={inline ? hint : undefined}>{label}</div>
 		<div class="stack">
 		<Ladder {label} bare={inline} value={value ?? "auto"}
 			options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
 			onchange={id => onchange?.(id === "auto" ? null : id)} />
-		<small class="hint">{cli ? t("fast는 CLI의 고속 모드를 켜고 표준은 끕니다. 자동은 CLI 설정을 그대로 둡니다.") : proxy ? t("자동은 속도를 보내지 않아 프록시 기본을 따르고, 표준은 가속을 끕니다.") : t("자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.")}{#if cli}{" "}{t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.")}{:else if choices.some(paid)}{" "}{t("고속 등급은 추가 요금이 들 수 있습니다.")}{/if}</small>
+		{#if !inline}<small class="hint">{hint}</small>
+		<!-- in the picker's panel only the cost of a fast choice is said, once it is chosen -->
+		{:else if value && paid(value)}<small class="hint">{cli ? t("fast는 요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
 		</div>
 	</div>
 {:else if !onchange && tiers.length}

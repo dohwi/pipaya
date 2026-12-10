@@ -2906,8 +2906,8 @@ export const en: Record<string, string> = {
 	"{n}번째 API 키를 입력하세요.": "Enter API key {n}.",
 	"{n}번째 API 키: {error}": "API key {n}: {error}",
 	"자동 · 현재 {name}": "Auto · now {name}",
-	"이 계정에서만 실행합니다. 사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.": "Runs on this account only. It does not switch to another account when the usage limit is reached.",
-	"설정의 계정 순서대로 처음 사용할 수 있는 계정에서 실행합니다. 진행 중인 대화는 현재 계정을 유지하며, 자동 계정 전환을 켜 두면 사용량 한도에 도달할 때만 바뀝니다.": "Runs on the first available account in the order set in Settings. A conversation stays on its current account, and only changes when it reaches the usage limit while automatic account switching is on.",
 	"{name} 계정에 고정": "Pinned to {name}",
 	"{name} 계정 (자동)": "{name} (automatic)",
+	"사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.": "It does not switch to another account when the usage limit is reached.",
+	"fast는 요금제에 따라 사용량이 더 빨리 줄 수 있습니다.": "Fast can use up your plan's usage faster.",
 };
