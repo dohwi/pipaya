@@ -7,7 +7,7 @@
 	 *  - one choice (`value` + `onchange`): the chosen cell fills in its colour, arrow keys move it (one Tab stop, like `Segmented`);
 	 *  - several (`selected` + `ontoggle`): each cell is its own toggle, filled when on.
 	 * Colour: `level` sets `data-level` (the reasoning colours in app.css), `color` any other CSS colour; neither = the text colour.
-	 * The name carries the colour on every cell, so the order still reads as a scale before anything is chosen.
+	 * Only the chosen cell (and the one under the pointer) shows its colour, so a row of seven strengths stays calm.
 	 */
 	/** `marked`: a step to point at without choosing it (the agent's recommendation): a warn-coloured ring and name until it is chosen. */
 	type Option = { id: T; label: string; level?: string; color?: string; disabled?: boolean; title?: string; marked?: boolean };
@@ -43,7 +43,6 @@
 			type="button"
 			class="step tap"
 			class:marked={o.marked}
-			class:tinted={!!o.color}
 			data-level={o.level}
 			data-roving={multi ? undefined : ""}
 			style:--lv={o.color ?? (o.level ? undefined : "var(--text)")}
@@ -59,13 +58,13 @@
 </div>
 
 <style>
-	/* Equal cells on every width (390px phone, eight steps: 44px each, "minimal" in 11px fits), so nothing wraps or scrolls. */
+	/* The same quiet bar as `Segmented` (app.css .seg): a --border frame, equal cells, a short hairline between them,
+	   32px tall. Names stay quiet until chosen; the chosen cell fills softly in its colour and names itself in it. */
 	.ladder {
 		display: grid;
 		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-		border: 1px solid var(--border-strong);
+		border: 1px solid var(--border);
 		border-radius: var(--radius-control);
-		background: var(--bg);
 		overflow: hidden; /* the outer cells' fills keep to the frame's corners */
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
@@ -80,7 +79,7 @@
 		align-items: center;
 		justify-content: center;
 		min-width: 0;
-		height: 38px; /* a field's 40 less the 1px frame top and bottom */
+		height: 30px; /* 32 less the 1px frame top and bottom */
 		padding: 0 4px;
 		background: none;
 		border: 0;
@@ -88,23 +87,24 @@
 		color: var(--text-dim);
 		transition: background var(--motion-fast) var(--ease-std), color var(--motion-fast) var(--ease-std);
 	}
-	/* the hairline between cells, over both fills so it never vanishes beside a chosen one */
+	/* a short hairline between cells, gone beside the chosen one (it would only cut its fill) */
 	.step + .step::before {
 		content: "";
 		position: absolute;
 		inset-block: 0;
 		left: -1px;
 		width: 1px;
+		height: 16px;
+		margin-block: auto; /* the middle 16px of the cell */
 		background: var(--border);
 		pointer-events: none;
 	}
+	.step[aria-pressed="true"]::before,
+	.step[aria-pressed="true"] + .step::before {
+		opacity: 0;
+	}
 	.step:focus-visible {
 		outline-offset: -2px; /* inside the cell: the frame clips anything outside it */
-	}
-	/* a strength or a costly speed names itself in its colour on every cell; a plain step (auto, standard) stays quiet */
-	.step[data-level],
-	.step.tinted {
-		color: color-mix(in srgb, var(--lv) 80%, var(--text-dim));
 	}
 	.name {
 		min-width: 0;
@@ -117,20 +117,18 @@
 	}
 	@media (hover: hover) {
 		.step:hover:not(:disabled) {
-			background: var(--bg-hover);
 			color: var(--lv);
 		}
 	}
 	.step[aria-pressed="true"] {
-		background: color-mix(in srgb, var(--lv) 16%, transparent);
+		background: color-mix(in srgb, var(--lv) 12%, transparent);
 		color: var(--lv);
 	}
 	.step[aria-pressed="true"] .name {
-		font-weight: 650;
+		font-weight: 600;
 	}
 	.step.marked[aria-pressed="false"] {
 		color: var(--warn);
-		box-shadow: inset 0 0 0 1px var(--warn);
 	}
 	/* a step that cannot change (the last one a model offers, a speed it no longer lists) stays as drawn, not greyed */
 	.step:disabled {
@@ -140,14 +138,13 @@
 		.name {
 			font-size: var(--fs-xs);
 		}
-		/* seven or eight steps (the strengths, "자동" before them) on a 390px phone: 11px names */
-		.dense .name {
-			font-size: var(--fs-2xs);
-			letter-spacing: -0.01em;
-		}
-		/* cells as wide as their names need ("minimal" wider than "off"), still filling the row, so the long ones breathe */
+		/* seven or eight steps (the strengths, "자동" before them) on a 390px phone: 11px names in cells as wide as their
+		   names ("minimal" wider than "off"), still filling the row */
 		.dense {
 			grid-template-columns: repeat(var(--n), auto);
+		}
+		.dense .name {
+			font-size: var(--fs-2xs);
 		}
 		.dense .step {
 			padding: 0 4px;

@@ -1182,17 +1182,17 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 
 /* Segmented control (SegmentedControl): one track, one sliding marker. Pair with use:slidingIndicator.
    Inner radius = outer radius - padding. Variants: .full stretches, .sm is the compact 32px size. */
-/* Segmented (fill/ring): the model picker's option bar shape. One framed bar, the options side by side in cells with a
-   hairline between them (no gap, no inner track), each label centred in its cell; the chosen cell fills, the fill slides
-   (lib/sliding-indicator). md: 40px (a field's height) · sm: 34px (a small dropdown's), so a bar sits level with either. */
+/* Segmented (fill/ring): one quiet framed bar, the options side by side in equal cells with a short hairline between
+   them, each label centred; the chosen cell fills (the fill slides, lib/sliding-indicator). Kept light: a --border frame,
+   13px labels, 32px (md) / 28px (sm) tall, so a choice never outweighs the field or the text beside it. */
 .seg {
 	position: relative;
 	display: inline-grid; /* equal cells, each as wide as the widest label */
 	grid-auto-flow: column;
 	grid-auto-columns: 1fr;
-	border: 1px solid var(--border-strong);
+	border: 1px solid var(--border);
 	border-radius: var(--radius-control);
-	background: var(--bg);
+	background: transparent;
 	overflow: hidden; /* the outer cells' fills keep to the frame's corners */
 }
 .seg.full {
@@ -1209,36 +1209,42 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 	justify-content: center;
 	gap: 8px;
 	min-width: 0;
-	height: 38px; /* 40 less the 1px frame top and bottom */
+	height: 30px; /* 32 less the 1px frame top and bottom */
 	line-height: 20px; /* whole-pixel line box, not the body's 1.55 (20.15px) */
-	padding: 0 16px;
+	padding: 0 12px;
 	color: var(--text-dim);
-	font-size: var(--fs-md);
+	font-size: var(--fs-sm);
 	font-weight: 500;
 	white-space: nowrap;
 	transition: color var(--motion-fast) var(--ease-std);
 }
-/* the hairline between cells, drawn over both fills so it never vanishes beside the chosen one */
+/* a short hairline between cells (the middle 16px), so the bar reads as one piece, not a grid */
 .seg > button + button::before {
 	content: "";
 	position: absolute;
 	inset-block: 0;
 	left: -1px;
 	width: 1px;
+	height: 16px;
+	margin-block: auto; /* the middle 16px of the cell */
 	background: var(--border);
 	pointer-events: none;
+}
+/* beside a chosen cell the hairline would only cut its fill: it goes */
+.seg > button.on::before,
+.seg > button.on + button::before {
+	opacity: 0;
 }
 .seg > button:focus-visible {
 	outline-offset: -2px; /* inside the cell: the frame clips anything outside it */
 }
 .seg.sm > button {
-	height: 32px; /* 34 less the frame */
-	padding: 0 12px;
+	height: 26px; /* 28 less the frame */
+	padding: 0 10px;
 }
 @media (hover: hover) {
 	.seg > button:hover:not(:disabled) {
 		color: var(--text);
-		background: var(--bg-hover);
 	}
 }
 .seg > button.on {

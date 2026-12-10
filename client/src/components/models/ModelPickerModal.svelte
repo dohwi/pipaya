@@ -413,7 +413,7 @@
 		fill: currentColor;
 		stroke-width: 1.8;
 	}
-	/* the option bar: one 36px frame the width of the list, equal cells with a hairline between them, each cell's
+	/* the option bar: one 32px frame the width of the list, equal cells with a short hairline between them, each cell's
 	   "name choice ▾" centred in it (Select `cell`); one or two options share the width the same way */
 	.optbar {
 		flex: none;
@@ -422,13 +422,24 @@
 		grid-auto-columns: minmax(0, 1fr);
 		border: 1px solid var(--border);
 		border-radius: var(--radius-control);
-		background: var(--bg-side);
 	}
 	.optbar > :global(*) {
 		border-radius: 0;
 	}
+	/* a short hairline between cells, like Segmented's */
 	.optbar > :global(* + *) {
-		border-left: 1px solid var(--border);
+		position: relative;
+	}
+	.optbar > :global(* + *)::before {
+		content: "";
+		position: absolute;
+		inset-block: 0;
+		left: 0;
+		width: 1px;
+		height: 16px;
+		margin-block: auto; /* the middle 16px of the cell */
+		background: var(--border);
+		pointer-events: none;
 	}
 	/* the outer cells round with the frame, so their hover fill and focus ring follow its corners (10px less the 1px border) */
 	.optbar > :global(:first-child) {

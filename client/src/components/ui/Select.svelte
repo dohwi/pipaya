@@ -60,7 +60,7 @@
 		mono?: boolean;
 		/**
 		 * One cell of an option bar (the model picker's account, strength and speed): "<prefix> <choice> ▾" centred in a
-		 * borderless 34px cell that fills its slot; the bar draws the frame and the hairlines between cells. The chosen
+		 * borderless 30px cell that fills its slot; the bar draws the frame and the hairlines between cells. The chosen
 		 * option's colour tints the choice. Its list is as wide as its content.
 		 */
 		cell?: boolean;
@@ -403,7 +403,7 @@
 	.text.ph {
 		color: var(--text-faint);
 	}
-	/* cell: "<name> <choice> ▾" centred in a borderless 34px cell; the bar around it draws the frame (rule 8: no box in a box) */
+	/* cell: "<name> <choice> ▾" centred in a borderless 30px cell; the bar around it draws the frame (rule 8: no box in a box) */
 	.cell {
 		width: 100%;
 		min-width: 0;
@@ -411,7 +411,7 @@
 	.cell .trigger {
 		justify-content: center;
 		gap: 4px;
-		height: var(--control-h-sm);
+		height: 30px; /* a 32px bar less its frame, like Segmented's */
 		padding: 0 12px;
 		border: 0;
 		border-radius: inherit;
