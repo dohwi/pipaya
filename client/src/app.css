@@ -1182,19 +1182,23 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 
 /* Segmented control (SegmentedControl): one track, one sliding marker. Pair with use:slidingIndicator.
    Inner radius = outer radius - padding. Variants: .full stretches, .sm is the compact 32px size. */
+/* Segmented (fill/ring): the model picker's option bar shape. One framed bar, the options side by side in cells with a
+   hairline between them (no gap, no inner track), each label centred in its cell; the chosen cell fills, the fill slides
+   (lib/sliding-indicator). md: 40px (a field's height) · sm: 34px (a small dropdown's), so a bar sits level with either. */
 .seg {
 	position: relative;
-	display: inline-flex;
-	gap: 4px;
-	padding: 4px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
+	display: inline-grid; /* equal cells, each as wide as the widest label */
+	grid-auto-flow: column;
+	grid-auto-columns: 1fr;
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-control);
 	background: var(--bg);
+	overflow: hidden; /* the outer cells' fills keep to the frame's corners */
 }
 .seg.full {
 	display: grid;
 	grid-auto-flow: column;
-	grid-auto-columns: 1fr;
+	grid-auto-columns: minmax(0, 1fr);
 	width: 100%;
 }
 .seg > button {
@@ -1203,37 +1207,43 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	height: 34px;
+	gap: 8px;
+	min-width: 0;
+	height: 38px; /* 40 less the 1px frame top and bottom */
 	line-height: 20px; /* whole-pixel line box, not the body's 1.55 (20.15px) */
-	padding: 0 12px;
-	border-radius: calc(var(--radius) - 3px);
+	padding: 0 16px;
 	color: var(--text-dim);
-	font-size: var(--fs-sm);
-	font-weight: 550;
+	font-size: var(--fs-md);
+	font-weight: 500;
 	white-space: nowrap;
 	transition: color var(--motion-fast) var(--ease-std);
 }
-/* .sm sits next to a small dropdown in a settings row, so it takes the dropdown's look: the same 34px height (1 border + 2 padding + 28),
-   border, corner and text size. Inner corner = outer - border - padding. */
-.seg.sm {
-	gap: 2px;
-	padding: 2px;
-	border-color: var(--border-strong);
-	border-radius: var(--radius-control);
+/* the hairline between cells, drawn over both fills so it never vanishes beside the chosen one */
+.seg > button + button::before {
+	content: "";
+	position: absolute;
+	inset-block: 0;
+	left: -1px;
+	width: 1px;
+	background: var(--border);
+	pointer-events: none;
+}
+.seg > button:focus-visible {
+	outline-offset: -2px; /* inside the cell: the frame clips anything outside it */
 }
 .seg.sm > button {
-	height: 28px;
+	height: 32px; /* 34 less the frame */
 	padding: 0 12px;
-	border-radius: calc(var(--radius-control) - 3px);
-	font-size: var(--fs-md);
 }
 @media (hover: hover) {
 	.seg > button:hover:not(:disabled) {
 		color: var(--text);
+		background: var(--bg-hover);
 	}
 }
 .seg > button.on {
 	color: var(--text);
+	font-weight: 600;
 	background: var(--bg-active);
 }
 .seg:is([data-indicator-ready]) > button.on {
