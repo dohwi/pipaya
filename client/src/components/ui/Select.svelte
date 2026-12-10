@@ -33,8 +33,14 @@
 		size = "md",
 		width = "100%",
 		mono = false,
+		cell = false,
+		prefix,
+		note,
+		autoopen = false,
 	}: {
-		options: { value: T; label: string; hint?: string; disabled?: boolean }[];
+		/** `level`: a reasoning level whose colour (app.css `data-level`) the option and, when chosen, a cell carry; `color` any other */
+		/** `short`: what a cell shows when the option is chosen (the list keeps the full `label`) */
+		options: { value: T; label: string; short?: string; hint?: string; disabled?: boolean; level?: string; color?: string }[];
 		value: T | string;
 		onchange: (value: T) => void;
 		/** editable only: the text as it is typed, before it is committed */
@@ -52,6 +58,18 @@
 		/** any CSS width; the list is at least as wide as the trigger */
 		width?: string;
 		mono?: boolean;
+		/**
+		 * One cell of an option bar (the model picker's account, strength and speed): "<prefix> <choice> ▾" centred in a
+		 * borderless 30px cell that fills its slot; the bar draws the frame and the hairlines between cells. The chosen
+		 * option's colour tints the choice. Its list is as wide as its content.
+		 */
+		cell?: boolean;
+		/** cell: the setting's name before the choice ("계정") */
+		prefix?: string;
+		/** a line at the bottom of the open list (what the choices mean, a cost) */
+		note?: string;
+		/** open (and focus) on mount: a click on a part of another control that stands for this choice */
+		autoopen?: boolean;
 	} = $props();
 
 	const uid = $props.id();
@@ -70,21 +88,22 @@
 	/** Options with a hint stack it under the label: a long hint (a CLI mode's sentence) wraps instead of pushing the label out. */
 	const hinted = $derived(options.some((o) => o.hint));
 	const shown = $derived(selected >= 0 ? options[selected]!.label : editable ? String(value ?? "") : "");
+	const tint = $derived(selected >= 0 ? options[selected]! : undefined);
 
 	function place() {
 		if (!trigger) return;
 		const r = trigger.getBoundingClientRect();
 		const below = window.innerHeight - r.bottom - 12;
 		const above = r.top - 12;
-		const want = Math.min(280, options.length * (hinted ? 54 : 35) + 10);
+		const want = Math.min(320, options.length * (hinted ? 54 : 35) + 10 + (note ? 48 : 0));
 		const up = below < want && above > below;
 		// hinted lists get a fixed width so the hints wrap there; any list stays 8px inside the window
-		const w = Math.min(Math.max(r.width, hinted ? 280 : 160), window.innerWidth - 16);
+		const w = Math.min(Math.max(r.width, hinted || note ? 280 : 160), window.innerWidth - 16);
 		pos = {
 			left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)),
 			top: up ? r.top - 6 : r.bottom + 6,
 			width: w,
-			maxHeight: Math.max(120, Math.min(280, up ? above : below)),
+			maxHeight: Math.max(120, Math.min(note ? 320 : 280, up ? above : below)),
 			up,
 		};
 	}
@@ -96,6 +115,12 @@
 		await tick();
 		reveal();
 	}
+	$effect(() => {
+		if (!autoopen || !trigger) return;
+		// after the dialog around it has placed itself, so the list opens where the trigger ends up
+		const id = requestAnimationFrame(() => { trigger?.focus(); void show(); });
+		return () => cancelAnimationFrame(id);
+	});
 	function hide() {
 		open = false;
 		active = -1;
@@ -202,7 +227,7 @@
 <svelte:window onpointerdown={outside} {onresize} />
 <svelte:document onscrollcapture={onscroll} />
 
-<div class="sel" class:sm={size === "sm"} class:open class:invalid class:disabled class:mono class:wide={editable} bind:this={root} style:--sel-w={width}>
+<div class="sel" class:sm={size === "sm"} class:cell class:open class:invalid class:disabled class:mono class:wide={editable} bind:this={root} style:--sel-w={width}>
 	{#if editable}
 		<div class="trigger edit" bind:this={trigger}>
 			<input
@@ -249,7 +274,12 @@
 			{onkeydown}
 			onblur={onblur}
 		>
-			<span class="text" class:ph={!shown}>{shown || placeholder}</span>
+			{#if cell}
+				{#if prefix}<span class="pre">{prefix}</span>{/if}
+				<span class="text val" data-level={tint?.level} style:--lv={tint?.color}>{tint?.short ?? (shown || placeholder)}</span>
+			{:else}
+				<span class="text" class:ph={!shown}>{shown || placeholder}</span>
+			{/if}
 			<span class="chev"><Icon name="chevron-down" /></span>
 		</button>
 	{/if}
@@ -271,7 +301,7 @@
 		style:top={pos.up ? undefined : `${pos.top}px`}
 		style:bottom={pos.up ? `${window.innerHeight - pos.top}px` : undefined}
 		style:min-width="{pos.width}px"
-		style:width={hinted ? `${pos.width}px` : undefined}
+		style:width={hinted || note ? `${pos.width}px` : undefined}
 		style:max-height="{pos.maxHeight}px"
 		onpointerdown={(e) => e.preventDefault()}
 	>
@@ -288,6 +318,9 @@
 				aria-disabled={o.disabled ? "true" : undefined}
 				onpointermove={() => !o.disabled && (active = i)}
 				onclick={() => pick(i)}
+				data-level={o.level}
+				style:--lv={o.color}
+				class:tinted={!!o.level || !!o.color}
 			>
 				{#if hinted}
 					<span class="otx"><span class="ol">{o.label}</span>{#if o.hint}<span class="oh">{o.hint}</span>{/if}</span>
@@ -298,6 +331,7 @@
 			</div>
 		{/each}
 		</div>
+		{#if note}<p class="note">{note}</p>{/if}
 	</div>
 {/if}
 
@@ -369,6 +403,54 @@
 	.text.ph {
 		color: var(--text-faint);
 	}
+	/* cell: "<name> <choice> ▾" centred in a borderless 30px cell; the bar around it draws the frame (rule 8: no box in a box) */
+	.cell {
+		width: 100%;
+		min-width: 0;
+	}
+	.cell .trigger {
+		justify-content: center;
+		gap: 4px;
+		height: 30px; /* a 32px bar less its frame, like Segmented's */
+		padding: 0 12px;
+		border: 0;
+		border-radius: inherit;
+		background: transparent;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+	}
+	/* open: the cell fills like a pressed row, no ring (a square ring on a middle cell reads as a stray box); the keyboard
+	   focus ring stays, drawn inside the cell so the bar's frame and the hairline beside it stay visible */
+	.cell .trigger:focus-within,
+	.cell.open .trigger {
+		outline: none;
+	}
+	.cell.open .trigger {
+		background: var(--bg-active);
+	}
+	.cell .trigger:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+	.cell .text {
+		flex: 0 1 auto;
+	}
+	.pre {
+		flex: none;
+		color: var(--text-faint);
+	}
+	.val {
+		font-weight: 600;
+		color: var(--lv, var(--text));
+	}
+	/* the chevron box as wide as its 14px glyph, so the group "name choice ▾" centres on its ink, not on a padded box */
+	.cell .chev {
+		width: 14px;
+	}
+	.cell .chev :global(svg) {
+		width: 14px;
+		height: 14px;
+	}
 	.edit input {
 		flex: 1;
 		min-width: 0;
@@ -403,6 +485,8 @@
 	.list {
 		position: fixed;
 		z-index: var(--z-dropdown);
+		display: flex;
+		flex-direction: column;
 		overflow: hidden;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
@@ -445,6 +529,19 @@
 	}
 	.opt.on {
 		font-weight: 600;
+	}
+	/* a strength (or a costly speed) is named in its colour, as on the cell */
+	.opt.tinted .ol {
+		color: var(--lv);
+	}
+	.note {
+		flex: none;
+		margin: 0;
+		padding: 8px 12px;
+		border-top: 1px solid var(--border);
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-faint);
 	}
 	.opt[aria-disabled="true"] {
 		color: var(--disabled-fg);

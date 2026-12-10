@@ -13,7 +13,7 @@ export interface NotificationInput { title: string; body?: string; kind?: string
 /** What a built-in notice is about. The words are chosen per receiving device, so one event can read in two languages. */
 export type BuiltinFacts =
   | { type: "run"; title: string; status: "ok" | "error"; answer?: string; error?: string | null; durationMs?: number }
-  | { type: "question"; title: string; question: string };
+  | { type: "question"; title: string; question: string; permission?: boolean };
 /** Wording for one device. Anything that is not a built-in notice keeps the title and body it was sent with. */
 export function wording(p: { title: string; body?: string; facts?: BuiltinFacts }, l: Lang): Text {
   if (p.facts?.type === "run") return runText(p.facts, l);
@@ -352,8 +352,8 @@ export class NotificationService {
   private factsFor(e: PipayaEvent, kind: NotificationKind): BuiltinFacts {
     const title = this.sessions?.title(e.sessionId!) ?? "";
     if (kind === "user_request") {
-      const d = e.data as { question?: unknown };
-      return { type: "question", title, question: typeof d.question === "string" ? d.question : "" };
+      const d = e.data as { question?: unknown; permission?: unknown };
+      return { type: "question", title, question: typeof d.question === "string" ? d.question : "", ...(d.permission === true ? { permission: true } : {}) };
     }
     const d = e.data as { error?: string | null; durationMs?: number };
     return { type: "run", title, status: kind === "task_failed" ? "error" : "ok", answer: kind === "task_completed" ? this.sessions?.lastAnswer(e.sessionId!) : undefined, error: d.error, durationMs: d.durationMs };

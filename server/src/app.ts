@@ -66,6 +66,7 @@ import { convertToIncrementalAutoVacuum, maintainDb, openDb } from "./db.ts";
 import { badRequest, HttpError, notFound } from "./errors.ts";
 import { EventBus } from "./events.ts";
 import { createModelRegistry, describeModels } from "./models.ts";
+import { ProviderLimits } from "./provider-limits.ts";
 import { SessionManager } from "./sessions.ts";
 import { McpManager } from "./mcp.ts";
 import { registerMcpRoutes } from "./routes/mcp-routes.ts";
@@ -204,7 +205,15 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => unread.dispose());
 	notifications.onLook = (ids) => unread.read(ids);
 	const credentials = new SqliteCredentialStore(db);
-	const registry = createModelRegistry(credentials);
+	// assigned right below: the registry's observer and the reader need each other
+	let providerLimits: ProviderLimits | undefined;
+	const registry = createModelRegistry(credentials, () => providerLimits);
+	providerLimits = new ProviderLimits({ models: () => registry.models, credential: (id) => credentials.read(id) });
+	providerLimits.listen((id) => bus.publish(null, "acp_usage_updated", { profileId: `pi:${id}` }, { ephemeral: true }));
+	// a new login (or a sign-out, or an API key in its place) starts over: the old account's numbers must not stay
+	bus.subscribe((e) => { if (e.type === "provider_updated") providerLimits?.forget(String((e.data as { id?: unknown })?.id ?? "")); });
+	providerLimits.start();
+	teardown.onClose(() => providerLimits?.stop());
 	const questions = new QuestionManager(bus);
 	const skills = new SkillService(db, { home: opts.home, builtin: opts.builtinSkills, defaultWorkdir: () => configuration.defaultWorkdir() });
 	const modelRoles = new ModelRoles(db, registry);
@@ -569,7 +578,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		corsPolicy,
 		acpOwnerNames: () => acpProfiles.ownerModelNames(),
 	});
-	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf });
+	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf, providerLimits });
 	teardown.onClose(() => providerLogins.close());
 	registerSessionRoutes(server, {
 		sessions,
@@ -613,7 +622,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	);
 	registerRetentionRoutes(server, retention, bus);
 	let bootWarmupDone = false;
-	const scheduler = new Scheduler(db, { session: (id) => store.get(id), isRunning: (id) => sessions.isRunning(id), send: (id, input) => sessions.send(id, input) }, {
+	const scheduler = new Scheduler(db, { session: (id) => store.get(id), canSchedule: (provider) => !isAcpProvider(provider), isRunning: (id) => sessions.isRunning(id), send: (id, input) => sessions.send(id, input) }, {
 		deferRun: () => updater.isPending || !bootWarmupDone,
 		onChange: (c) => bus.publish(null, "schedules_updated", c, { ephemeral: true }),
 		log: (m) => server.log.info(m),

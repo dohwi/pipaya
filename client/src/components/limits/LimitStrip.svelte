@@ -6,7 +6,7 @@
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { manifestName } from "../../lib/extensions/translations";
-	import { accountTiles, activeAccounts, agentLabel, familyLabel, limitTiles, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
+	import { accountTiles, activeAccounts, agentLabel, familyLabel, inUseAccounts, limitTiles, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
@@ -45,8 +45,9 @@
 	/** The popover's tile and where its meter is; `pinned` = opened by a click, so only a click elsewhere or Esc closes it. */
 	let pop = $state<{ id: string; rect: DOMRect; pinned: boolean } | null>(null);
 	/** Every meter the strip draws, by its id: a one-account tile itself, or one account of a tile with several. */
-	/** The account each CLI is working on now (the open chat's, else the latest chat's): first among its meters. */
-	const active = $derived(activeAccounts(app.sessions, app.activeId));
+	/** The account each CLI is working on now (the open chat's, else the latest chat's), and the ones an extension marks
+	    in use: first among their tile's meters. */
+	const active = $derived(inUseAccounts(activeAccounts(app.sessions, app.activeId), limitBoard.accounts));
 	const meterList = $derived(tiles.flatMap((tile) => accountTiles(tile, active).map((one, i, all) => ({ one, tile, index: i, total: all.length }))));
 	const popMeter = $derived(pop ? meterList.find((m) => m.one.id === pop!.id) : undefined);
 	const popTile = $derived(popMeter?.one);
@@ -140,14 +141,13 @@
 	{#key server}
 		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each families as fam (fam.source)}
-				<!-- one source's tiles on a shared tint when there are several sources, so a proxy's tiles read apart from the CLIs'; the popover names the source -->
-				<div class="family" class:boxed={families.length > 1} data-source={fam.source} role={families.length > 1 ? "group" : undefined} aria-label={families.length > 1 ? fam.label : undefined}>
+				<!-- each source's tiles on a shared tint, even when it is the only one, so the strip reads the same with one source or many
+				     and a proxy's tiles stand apart from the CLIs'; the popover names the source -->
+				<div class="family" data-source={fam.source} role="group" aria-label={fam.label}>
 					{#each fam.tiles as tile (tile.id)}
 						{@const ms = metersOf(tile)}
-						{@const held = ms.length > 1 && families.length < 2}
-						<!-- several accounts of one CLI: a meter each (plans differ, so no mean), held together on a tint only when no source box
-						     already holds them (one box level, never a box in a box) -->
-						<div class="accts" class:boxed={held} role={ms.length > 1 ? "group" : undefined} aria-label={ms.length > 1 ? t("{name} 계정 {n}개", { name: tile.label, n: ms.length }) : undefined}>
+						<!-- several accounts of one CLI: a meter each (plans differ, so no mean), inside the source box (one box level, never a box in a box) -->
+						<div class="accts" role={ms.length > 1 ? "group" : undefined} aria-label={ms.length > 1 ? t("{name} 계정 {n}개", { name: tile.label, n: ms.length }) : undefined}>
 							{#each ms as m (m.one.id)}
 								<LimitMeter
 									tile={m.one}
@@ -186,22 +186,20 @@
 		scroll-snap-type: x proximity;
 		scrollbar-width: none;
 	}
+	/* each source on a tint plus a hairline: the page-to-sidebar step (--bg-side) alone was too faint to see on the dark header */
 	.family {
 		flex: none;
 		display: flex;
 		align-items: center;
-	}
-	/* a tint plus a hairline: the page-to-sidebar step (--bg-side) alone was too faint to see on the dark header */
-	.family.boxed {
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border);
 		background: color-mix(in srgb, var(--text) 5%, transparent);
 	}
-	.family.boxed :global(.meter[aria-expanded="true"]) {
+	.family :global(.meter[aria-expanded="true"]) {
 		background: color-mix(in srgb, var(--text) 10%, transparent);
 	}
 	@media (hover: hover) {
-		.family.boxed :global(.meter:hover) {
+		.family :global(.meter:hover) {
 			background: color-mix(in srgb, var(--text) 10%, transparent);
 		}
 	}
@@ -209,25 +207,6 @@
 		flex: none;
 		display: flex;
 		align-items: center;
-	}
-	/* one CLI's accounts: the family box's tint and hairline, so they read as one tile split per account */
-	.accts.boxed {
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: color-mix(in srgb, var(--text) 5%, transparent);
-	}
-	.accts.boxed + .accts.boxed,
-	.accts + .accts.boxed,
-	.accts.boxed + .accts {
-		margin-left: 4px; /* the strip's own gap between groups */
-	}
-	.accts.boxed :global(.meter[aria-expanded="true"]) {
-		background: color-mix(in srgb, var(--text) 10%, transparent);
-	}
-	@media (hover: hover) {
-		.accts.boxed :global(.meter:hover) {
-			background: color-mix(in srgb, var(--text) 10%, transparent);
-		}
 	}
 	.strip::-webkit-scrollbar {
 		display: none;
@@ -243,9 +222,5 @@
 		padding: 4px 12px;
 		scroll-padding-inline: 12px; /* snap the first meter to the gutter, not to the pane edge */
 		border-bottom: 1px solid var(--border);
-	}
-	/* the first meter's mark on the gutter: its 8px padding bleeds out */
-	.sidebar > .family:not(.boxed):first-child > .accts:not(.boxed):first-child {
-		margin-left: -5px; /* the meter's own 5px inset, so its bars start on the 12px gutter (a box keeps its edge there) */
 	}
 </style>

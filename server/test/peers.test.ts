@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
@@ -24,7 +24,12 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 	beforeAll(async () => {
 		dir = mkdtempSync(join(tmpdir(), "pipaya-peers-"));
 		upstream = startEchoUpstream();
-		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "t.db"), token: "t", workspaceRoot: join(dir, "ws"), logLevel: "silent" }, { strictResponses: true, extensionDirs: [] });
+		const bin = join(dir, "bin");
+		mkdirSync(bin);
+		const cli = join(bin, "claude-agent-acp");
+		writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))} "$@"\n`);
+		chmodSync(cli, 0o755);
+		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "t.db"), token: "t", workspaceRoot: join(dir, "ws"), logLevel: "silent" }, { strictResponses: true, extensionDirs: [], acpBinDirs: [bin] });
 		await app.server.listen({ host: "0.0.0.0", port: 0 });
 		base = `http://127.0.0.1:${(app.server.server.address() as { port: number }).port}`;
 		await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl));
@@ -266,6 +271,46 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 		expect((await api("GET", `/sessions/${worker}/status`)).status).toBe(200);
 	});
 
+	test("cancel_queued with steer mode lists and recalls an ACP steer stored as a follow-up", async () => {
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }] })).status).toBe(200);
+		const boss = await mk();
+		const target = await api("POST", "/sessions", { provider: "acp-claude", model: "claude1" });
+		expect(target.status).toBe(201);
+		const { id, name } = target.json as { id: string; name: string };
+		const queue = (mode?: "steer" | "follow_up", text?: string) => app.sessions.peers.manage(boss, name, "cancel_queued", { mode, text });
+		try {
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "hang" })).status).toBe(202);
+			const steer = await api("POST", `/sessions/${id}/messages`, { mode: "steer", text: "take this steer back" });
+			expect(steer.status).toBe(202);
+			expect(steer.json.accepted).toBe("follow_up");
+			expect(queue("steer")).toContain("- follow_up: take this steer back");
+			expect(queue("steer")).toBe(queue("follow_up"));
+			expect(queue("steer", "this steer")).toBe(`Took back the queued follow_up message of @${name}.`);
+			expect(queue()).toBe(`Nothing is queued for @${name}.`);
+		} finally {
+			await api("POST", `/sessions/${id}/abort`);
+			await idle(id);
+		}
+	});
+
+	test("cancel_queued with steer mode does not match API follow-ups", async () => {
+		const [boss, target] = [await mk(), await mk()];
+		const name = await nameOf(target);
+		const queue = (mode?: "steer" | "follow_up", text?: string) => app.sessions.peers.manage(boss, name, "cancel_queued", { mode, text });
+		try {
+			await api("POST", `/sessions/${target}/messages`, { text: `!ask_user {"question":"Hold the turn?"}` });
+			for (let i = 0; i < 100 && !(await api("GET", `/questions?sessionId=${target}`)).json.questions.length; i++) await Bun.sleep(25);
+			expect((await api("GET", `/questions?sessionId=${target}`)).json.questions).toHaveLength(1);
+			expect((await api("POST", `/sessions/${target}/messages`, { mode: "follow_up", text: "normal follow-up" })).status).toBe(202);
+			expect(queue("steer")).toBe(`Nothing is queued for @${name}.`);
+			expect(() => queue("steer", "normal")).toThrow(/queued message containing/);
+			expect(queue("follow_up")).toContain("- follow_up: normal follow-up");
+		} finally {
+			await api("POST", `/sessions/${target}/abort`);
+			await idle(target);
+		}
+	});
+
 	test("peer_group builds, extends and dissolves a group", async () => {
 		const [boss, a, b] = [await mk(), await mk(), await mk()];
 		const call = async (args: unknown) => { await api("POST", `/sessions/${boss}/messages`, { text: `!peer ${JSON.stringify(args)}` }); await idle(boss); };
@@ -338,9 +383,9 @@ describe("PeerService.forget", () => {
 		(svc as any).sends.set("s2", 1);
 		expect(svc.settleRun("s1", "user", "ok")).toBe("user");
 		expect((svc as any).chains.has("s1")).toBe(true);
-		(svc as any).reported.add("s1:tc-1");
-		(svc as any).reported.add("s1:tc-2");
-		(svc as any).reported.add("s2:tc-1");
+		(svc as any).reported.set("s1:tc-1", {});
+		(svc as any).reported.set("s1:tc-2", {});
+		(svc as any).reported.set("s2:tc-1", {});
 
 		svc.forget("s1");
 		expect((svc as any).sends.has("s1")).toBe(false);

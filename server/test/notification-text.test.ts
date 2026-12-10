@@ -46,6 +46,10 @@ describe("question notification", () => {
     expect(t.title).toBe("❓ 답변 필요 · 정리"); expect(t.body).toBe("어느 브랜치에 병합할까요?");
   });
   test("an empty question still says what is waiting", () => { expect(questionText({ title: "", question: " " }, "en")).toEqual({ title: "❓ Answer needed", body: "Waiting for your answer" }); });
+  test("a CLI's permission question says it is a permission, not the agent's question", () => {
+    expect(questionText({ title: "정리", question: "Allow: File a.md?", permission: true }, "ko").title).toBe("🔐 권한 요청 · 정리");
+    expect(questionText({ title: "", question: "Allow: File a.md?", permission: true }, "en")).toEqual({ title: "🔐 Permission needed", body: "Allow: File a.md?" });
+  });
 });
 
 test("language: Korean tags and nothing else", () => {

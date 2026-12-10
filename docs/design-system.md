@@ -53,10 +53,25 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 ### Which control (toggle, choice, state)
 
 - **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` lead or a switch row). Never a chip or pill that stays pressed.
-- **One of a few is `Segmented`** (`fill` for a mode, `cards` for a setting). A list of many is a picker (`PickerOption`).
-- **An ordered strength or speed is a `Ladder`** (steps on a rail). Several ladders that belong to one choice (the model picker's
-  strength and speed) share one bordered panel: one row each, the name in a shared `max-content` column beside the steps
-  (subgrid), a hairline between rows, the ladders `bare` (no own box, steps at most 80px apart). On a phone the name goes above.
+- **Every choice of a few is one quiet framed bar of cells** (the model picker's option bar is the model): a 1px
+  `--border` frame with `--radius-control`, no fill of its own, equal cells side by side with a short 16px hairline
+  between them (gone beside the chosen cell), each label centred in 13px; the chosen cell fills (`--bg-active`, a
+  strength in its own `data-level` colour at 12%) and the fill slides. 32px tall (md), 28px (sm), so a choice never
+  outweighs the field or text beside it. Focus rings sit inside the cell (`outline-offset: -2px`).
+  - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
+    picker (`PickerOption`).
+  - **An ordered strength or speed is a `Ladder`** (the same bar; names stay quiet, only the chosen and hovered step
+    show their colour, so seven strengths do not shout) where it is the thing being set (a model's page, a sheet of its defaults). Seven or more steps on
+    a phone: 11px names, cells as wide as their names (`auto` columns) so "minimal" keeps its room.
+  - **A one-of list whose options carry a description** (an extension's `select` dialog, an agent's question with
+    descriptions) stays a list of rows, drawn like `PickerOption`: no frame per row, the chosen row fills
+    (`--bg-active`), the hovered one tints. An answered question button fills the same way (no white ring).
+  - **In a picker whose job is a list** (the model picker), the chosen item's options are that bar under the list,
+    the list's width and 32px tall, made of `Select cell`s ("계정 자동 ▾ │ 추론 high ▾ │ 속도 자동 ▾"): the list
+    keeps the dialog's height, each cell opens a short menu, and what the choices mean is the menu's `note`, never a
+    standing paragraph. A cell shows the chosen option's `short` text and colour; an open cell fills instead of
+    drawing a ring.
+    The composer's model button carries the same options as tags; a tag opens the picker with its menu already open.
 - **A state or category you only read is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made
   `.chip` / `.pill` / `.tag` spans with their own colours, no leading dot inside the badge (the tone already says it). Pass `title` directly on `<Badge>` instead of wrapping it in a bare `<span>`, which breaks flex centring.
 - Chips that stay pressed are only for filters and multi-pick from a long list (`FilterChip`: quick folders, a role's tools).
@@ -191,7 +206,9 @@ When you add an icon or a button to a sidebar row: pick the column it belongs to
   `scripts/ui-lint.py` flags a literal px radius above 3.
   Containers step up (10 → 12 → 16) so nested corners stay concentric.
 - Type: `--fs-2xs` 11 … `--fs-2xl` 20. Inputs are at least `--fs-lg` 16 on iOS (smaller zooms the page).
-- Dialog widths: `--modal-w-s/m/l/xl` = 420 / 480 / 560 / 720, with `--modal-gutter` 24 to the screen edge.
+- Dialog widths: `--modal-w-xs/s/m/l/xl/2xl/3xl` = 360 / 420 / 480 / 560 / 720 / 920 / 1080, with `--modal-gutter` 24 to the screen edge.
+  Big screens grow L and up (and every dialog's height cap via `--modal-h-scale`): ≥1440×860 → 640 / 840 / 1040 / 1200, ×1.15;
+  ≥1920×1040 → 720 / 960 / 1160 / 1360, ×1.3. Forms (XS–M) keep their width. A list dialog uses L or XL, not S.
 - Stacking: page layers `--z-popover` 20, `--z-dock` 25, `--z-droplayer` 30, `--z-notice` 40 (a pane's own toasts), `--z-drawer-scrim` / `--z-drawer` 49 / 50;
   dialogs `--z-scrim-1..5` / `--z-modal-1..5`; above them `--z-toast` 100 (the global toast strip), `--z-dropdown` 110, `--z-lightbox` 120, `--z-tooltip` 130.
   Anything that crosses components uses a token; a raw 0-9 stays inside one component (`ui-lint` flags anything higher without a comment).

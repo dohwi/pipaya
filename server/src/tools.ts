@@ -79,6 +79,8 @@ export interface ToolContext {
 	delegateModels?(): { policy: "defined" | "allowlist" | "any"; models: string[] };
 	/** The chat models a new session or subagent may run on now, as provider/model (returned by `peer(action="list_models")`). */
 	chatModels?(): readonly string[];
+	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
+	noDelegateProviders?(): readonly string[];
 	/** Whether the `peer` tool is enabled for this session (controls whether `delegate` references `peer(action="list_models")`). */
 	peerEnabled?(): boolean;
 	/** Other sessions of this server (`peer`). */
@@ -1876,7 +1878,7 @@ const peerTool: ToolDef = {
 				"send (to, message, mode?, notify?): message another active session, or every other session of a group when `to` is a group name. It runs independently, sees only what you write, and does not answer unless you ask it to reply with peer send. mode only matters when the target is working: follow_up (default) is delivered after its run, steer is injected into the run now. notify true: you get one report when the target ends its run.",
 				"read (name, count?, detail?): what the session recently said and did, text only, newest last; detail also shows tool call arguments and results.",
 				"list: every other open session with name, working or idle, title, branch and directory.",
-				"list_models: configured chat models (provider/model) available for create, set, and delegate.",
+				"list_models: configured chat models (provider/model) for create and set; delegate takes them too, except agent CLI providers marked in the list.",
 				"abort (name): stop what it is doing right now, like the user pressing stop. Only when it is stuck or going the wrong way; prefer send with mode steer first.",
 				"answer (name, answer | answers, toolCallId?): answer the ask_user question it waits on. Answer only what you can decide with what you know; anything that needs the user's judgment goes back to the user.",
 				"create (message, title?, purpose?, cwd?, provider?, model?, thinkingLevel?, notify?): start a new session on `message` and get its @name back. Include all the context it needs; it sees nothing else. You get a report when it ends or asks (notify defaults to true). The directory defaults to yours; for code changes give each session its own git worktree.",
@@ -1911,8 +1913,11 @@ const peerTool: ToolDef = {
 			async execute(_id, p) {
 				const a: PeerAction = p.action;
 				if (a === "list_models") {
-					const list = modelList(ctx?.chatModels?.() ?? []);
-					return text(list ? `Available chat models (provider: models): ${list}` : "No chat models are configured.", { action: a });
+					const ids = ctx?.chatModels?.() ?? [];
+					const list = modelList(ids);
+					const cli = (ctx?.noDelegateProviders?.() ?? []).filter((p) => ids.some((id) => id.startsWith(`${p}/`)));
+					const note = cli.length ? ` (${cli.join(", ")}: sessions only, not for delegate)` : "";
+					return text(list ? `Available chat models (provider: models): ${list}${note}` : "No chat models are configured.", { action: a });
 				}
 				const peers = ctx?.peers;
 				if (!peers) throw new Error("messaging other sessions is not available in this session");

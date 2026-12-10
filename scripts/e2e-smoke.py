@@ -210,6 +210,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
             check_centered_input()
+            check_new_chat_effect()
 
         def check_centered_input():
             pane = page.locator('.pane.centered')
@@ -225,6 +226,24 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
             assert 0 < box['top'] - title['bottom'] <= 25, boxes
 
+        def check_new_chat_effect():
+            # on by default on the empty screen, never in the way of the composer
+            fx = page.locator('.pane.centered .winter')
+            expect(fx).to_have_count(1)
+            expect(fx.locator('.snowman')).to_be_visible()
+            assert fx.locator('.flake').count() > 0
+            assert composer().evaluate("e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!hit && e.contains(hit); }"), "new chat effect covers the composer"
+            # reduced motion: the falling stops, the still scene stays
+            def moving():
+                return fx.evaluate("w => [getComputedStyle(w.querySelector('.flake')).display, getComputedStyle(w.querySelector('.snowman')).animationName]")
+            assert moving() != ["none", "none"], moving()
+            page.evaluate("document.documentElement.dataset.reducedMotion = 'true'")
+            try:
+                assert moving() == ["none", "none"], moving()
+                expect(fx.locator('.snowman')).to_be_visible()
+            finally:
+                page.evaluate("delete document.documentElement.dataset.reducedMotion")
+
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
 
@@ -236,6 +255,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_text("Echo: hello smoke")).to_be_visible()
             expect(page.locator('.pane.centered')).to_have_count(0)
             expect(page.get_by_role("heading", name="무엇을 해볼까요?")).to_have_count(0)
+            expect(page.locator('.winter')).to_have_count(0)  # the new chat effect leaves with the first message
             wrap = page.locator('[data-part="composer"]')
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")

@@ -24,6 +24,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "@earendil-works/pi-agent-core@1.7.0": "patches/@earendil-works%2Fpi-agent-core@1.7.0.patch",
+  },
   "overrides": {
     "@google-cloud/firestore": "^9.4.1",
     "@hono/node-server": "^2.1.6",

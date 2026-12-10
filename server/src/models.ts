@@ -7,6 +7,7 @@ import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
 import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
 import { gateModels } from "./concurrency-gate.ts";
+import { observeModels, type ProviderLimits } from "./provider-limits.ts";
 
 /** Match the actual transport destination, not the provider name (custom connections can shadow built-ins). */
 export const isOpenRouterChat = (m: Pick<Model<Api>, "api" | "baseUrl"> | undefined) => !!m && /^https:\/\/(?:us\.|eu\.)?openrouter\.ai\/api(?:\/v1)?\/?$/.test(m.baseUrl) && ["openai-completions", "openai-responses", "anthropic-messages"].includes(m.api);
@@ -142,9 +143,11 @@ export function modelDefaultTier(m: Model<Api> | undefined): ServiceTier | undef
 /**
  * Starts with every pi-ai built-in provider (OpenAI, Anthropic, Google, OpenRouter, Copilot …); Configuration adds the user's own endpoints on top.
  * Every request goes through the concurrency gate, so a connection's request limit holds across all sessions and helpers.
+ * `limits` hears the subscription providers' responses for their plan limits (provider-limits.ts).
  */
-export function createModelRegistry(credentials: CredentialStore): ModelRegistry {
-	return { models: gateModels(builtinModels({ credentials })) };
+export function createModelRegistry(credentials: CredentialStore, limits?: () => Pick<ProviderLimits, "observeHeaders" | "observeEvent"> | undefined): ModelRegistry {
+	const base = builtinModels({ credentials });
+	return { models: gateModels(limits ? observeModels(base, limits) : base) };
 }
 
 /** A fresh copy of the built-in provider with this id, if there is one (a custom endpoint may have replaced it). */
@@ -180,6 +183,8 @@ export interface ModelInfo {
 	available: boolean;
 	/** Which agent keeps a chat's memory with this model ("pi" for every API model, "acp:…" per agent CLI profile) */
 	agentFamily: string;
+	/** An agent CLI model listed once for all accounts of its CLI ("*" then "/<value>"): a chat on it runs on whichever account can */
+	acpAuto?: boolean;
 	cliDelegate?: boolean;
 }
 
@@ -206,6 +211,7 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		configured: available.has(`${m.provider}/${m.id}`),
 		available: !unavailable(m.provider, m.id),
 		agentFamily: agentFamily(m.provider, m.id),
+		...((m as { acpAuto?: unknown }).acpAuto === true ? { acpAuto: true } : {}),
 		...(m.provider === "acp-claude" && cliDelegateEnabled() ? { cliDelegate: true } : {}),
 	}));
 }

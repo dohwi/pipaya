@@ -45,8 +45,15 @@ test("pool-less windows are the main ones, even when pooled ones exist too", () 
 	expect(rem(tile("Alpha", [acct("alpha", "a", [w5(40), wk(10, "Pool B")])]))).toEqual([[60]]);
 });
 
-test("a tile with only other windows (monthly) shows the tightest one", () => {
-	expect(rem(tile("Alpha", [acct("alpha", "a", [{ label: "Monthly", usedPercent: 35, windowMinutes: 43200 }, { label: "API monthly", usedPercent: 80, windowMinutes: null }])]))).toEqual([[20]]);
+test("a tile with only other windows (monthly) shows the first two, one bar each, in the order given", () => {
+	const monthly = (used: number): Win => ({ label: "Monthly", usedPercent: used, windowMinutes: 43200 });
+	const api = (used: number): Win => ({ label: "API monthly", usedPercent: used, windowMinutes: null });
+	expect(rem(tile("Alpha", [acct("alpha", "a", [monthly(35), api(80)])]))).toEqual([[65, 20]]);
+	// the mean per window name over the tile's accounts; an account without one of them does not count as 0%
+	expect(rem(tile("Alpha", [acct("alpha", "a", [monthly(20), api(80)]), acct("alpha", "b", [monthly(40)])]))).toEqual([[70, 20]]);
+	// a third window stays in the popover; a window without a reading takes no bar
+	expect(rem(tile("Alpha", [acct("alpha", "a", [api(10), { label: "Daily", usedPercent: Number.NaN, windowMinutes: 1440 }, monthly(0), { label: "Extra", usedPercent: 50, windowMinutes: null }])]))).toEqual([[90, 100]]);
+	expect(rem(tile("Alpha", [acct("alpha", "a", [monthly(30)])]))).toEqual([[70]]);
 });
 
 test("bars carry the app's low tones", () => {
@@ -100,6 +107,17 @@ test("used up: a main window at 0% (5-hour or weekly, in any pool); a per-model 
 	expect(one([{ ...w5(10), group: "G" }, { ...wk(100), group: "C" }])).toBe(true);
 	expect(one([w5(100)], { status: "error" })).toBe(false);
 	expect(one([])).toBe(false);
+	// a feature pool beside the account's own windows (Codex GPT Image) decides nothing, full or empty
+	const image = (used: number) => ({ label: "1-day", group: "GPT Image", usedPercent: used, windowMinutes: 1440 });
+	expect(one([wk(40), image(100)])).toBe(false);
+	expect(one([wk(100), image(0)])).toBe(true);
+});
+
+test("a feature pool beside the main windows stays off the tile and gets its own heading in the popover", () => {
+	const a = acct("codex", "x", [{ label: "Weekly", usedPercent: 100, windowMinutes: 10080 }, { label: "1-day", group: "GPT Image", usedPercent: 0, windowMinutes: 1440 }]);
+	const t1 = tile("Codex", [a]);
+	expect(rem(t1)).toEqual([[0]]);
+	expect(summaryRows(t1).map((r) => [r.pool, r.label, r.remaining])).toEqual([["", "Weekly", 0], ["GPT Image", "Daily", 100]]);
 });
 
 test("resetIn counts down in days, hours and minutes, and says nothing for a past or missing time", () => {

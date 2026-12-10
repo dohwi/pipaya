@@ -539,6 +539,17 @@ describe("delegate tool", () => {
 		expect(modelList(Array.from({ length: 45 }, (_, i) => `p/m${i}`))).toEndWith("(and 5 more)");
 	});
 
+	test("peer(action=list_models) marks agent CLI providers that delegate cannot use, only when listed", async () => {
+		const text = async (ctx: object) => (await buildTools(["peer"], dir, [], ctx)[0]!.execute("c", { action: "list_models" })).content.map((c: any) => c.text ?? "").join("");
+		const ids = () => ["api/a", "acp-agy/agy-1/neon", "acp-claude/claude1"];
+		const marked = await text({ chatModels: ids, noDelegateProviders: () => ["acp-agy", "acp-codex"] });
+		expect(marked).toContain("acp-agy: agy-1/neon");
+		expect(marked).toEndWith("(acp-agy: sessions only, not for delegate)");
+		expect(await text({ chatModels: ids, noDelegateProviders: () => [] })).not.toContain("not for delegate");
+		expect(await text({ chatModels: ids })).not.toContain("not for delegate");
+		expect(await text({ chatModels: () => [], noDelegateProviders: () => ["acp-agy"] })).toContain("No chat models");
+	});
+
 	test("a running session's peer tool supports list_models and keeps its schema cache-stable", async () => {
 		const id = (await api("POST", "/sessions", {})).json.id as string;
 		const n = upstream.requests.length;
@@ -571,6 +582,60 @@ describe("delegate tool", () => {
 		expect(again.find((t) => t.name === "delegate")!.enabled).toBe(true);
 	});
 });
+
+test("zero-output recovery does not send chat or delegate work to a hidden fallback", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pipaya-hidden-fallback-"));
+	def(join(dir, "home", ".agents", "subagents"), "explore", "tools: [read]");
+	const task = "delegate zero output";
+	const prompt = "chat zero output";
+	const firstUserText = (body: any) => {
+		const content = body.messages.find((m: any) => m.role === "user")?.content;
+		return typeof content === "string" ? content : content?.find((part: any) => part.type === "text")?.text;
+	};
+	const primary = startEchoUpstream((body) => {
+		if ([task, prompt].includes(firstUserText(body))) {
+			return Response.json({ error: { message: "upstream stream closed with zero output" } }, { status: 502 });
+		}
+	});
+	const fallback = startEchoUpstream();
+	const app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "t.db"), token: "t", workspaceRoot: join(dir, "ws"), logLevel: "silent" }, { strictResponses: true, extensionDirs: [], home: join(dir, "home") });
+	const api = async (method: "GET" | "POST" | "PUT", url: string, payload?: Record<string, unknown>) =>
+		app.server.inject({ method, url, headers: { authorization: "Bearer t" }, payload });
+	try {
+		expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(primary.baseUrl))).statusCode).toBe(200);
+		expect((await api("PUT", "/configuration/providers/fallback", echoProviderBody(fallback.baseUrl))).statusCode).toBe(200);
+		expect((await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id })).statusCode).toBe(200);
+		expect((await api("PUT", "/fallback-model", { model: { provider: "fallback", model: ECHO_MODEL.id } })).statusCode).toBe(200);
+		// Production currently only hides ACP profiles. Simulate a registered API model hidden after selection.
+		const registry = app.sessions["registry"];
+		const isModelHidden = registry.isModelHidden;
+		registry.isModelHidden = (provider, model) => provider === "fallback" || !!isModelHidden?.(provider, model);
+
+		const run = async (text: string) => {
+			const id = (await api("POST", "/sessions", {})).json().id as string;
+			expect((await api("POST", `/sessions/${id}/messages`, { text })).statusCode).toBe(202);
+			for (let i = 0; i < 500; i++) {
+				if (!(await api("GET", `/sessions/${id}/status`)).json().running) {
+					return ((await api("GET", `/sessions/${id}/messages`)).json().messages as any[]).map((m) => m.message);
+				}
+				await Bun.sleep(25);
+			}
+			throw new Error("session did not become idle");
+		};
+		const [chat, parent] = await Promise.all([run(prompt), run(`!delegate ${JSON.stringify({ role: "explore", task })}`)]);
+		expect(fallback.requests).toHaveLength(0);
+		for (const text of [task, prompt]) expect(primary.requests.filter((r) => firstUserText(r.body) === text)).toHaveLength(3);
+		expect(chat.at(-1)).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("zero output") });
+		const result = parent.find((m) => m.role === "toolResult" && m.toolName === "delegate");
+		expect(result?.isError).toBe(true);
+		expect(JSON.stringify(result?.content)).toContain("zero output");
+	} finally {
+		await app.close();
+		primary.stop();
+		fallback.stop();
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, { timeout: 20_000 });
 
 describe("delegate usage in the session totals", () => {
 	test("the subagent's tokens are added to the calling session", async () => {

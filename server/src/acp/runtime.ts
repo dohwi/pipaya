@@ -1,9 +1,11 @@
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, sep } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { QuestionManager } from "../questions.ts";
 import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
-import type { AcpBridge, AcpBridgeOpen } from "./bridge.ts";
+import { ACP_AGY_BRIDGE_SERVER, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
 import { resetFromReading, type AcpFailover } from "./failover.ts";
 import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
@@ -41,7 +43,7 @@ const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -51,14 +53,17 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	const agy = launch.profile.agent === "agy";
 	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
 	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
-	const entry = agy && bridge ? { ...bridge, name: "pipaya_session" } : bridge;
+	const codexBridge = launch.profile.agent === "codex" ? bridge : undefined;
+	const entry = codexBridge ? undefined : agy && bridge ? { ...bridge, name: ACP_AGY_BRIDGE_SERVER } : bridge;
+	// the skill folders this start linked into the profile: reads inside them need no question (see readsLinkedSkill)
+	let skillRoots: string[] = [];
 	const beforeStart = async () => {
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
-		provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
+		skillRoots = provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
-	const servers = deps.mcpServers();
+	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
 	return new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
@@ -68,11 +73,13 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		messages: input.messages,
 		beforeStart,
 		onDropQueued: input.onDropQueued,
-		mcpServers: entry ? [...servers.filter(({ name }) => name !== entry.name), entry] : servers,
-		bridgeInstructions: PIPAYA_MCP_INSTRUCTIONS,
-		expectBridge: !!entry,
+		mcpServers: entry ? [...servers, entry] : servers,
+		bridgeInstructions: bridge && PIPAYA_MCP_INSTRUCTIONS,
+		expectBridge: !!bridge,
+		codexBridge,
 		promptNote: input.promptNote,
 		onState: input.onState,
+		archivedCalls: input.archivedCalls,
 		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,
 		...(value ? { modelValue: value } : {}),
@@ -96,9 +103,34 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 			input.onTurnFailure?.(f);
 		},
 		holdQueueOn: input.holdQueueOn,
-		askPermission: (req, signal) => askPermission(deps.questions, input.sessionId, req, signal),
+		askPermission: (req, signal) => {
+			// This lease serves only the session's enabled bridge tools, which still run through pipaya's own policy.
+			const pipayaTool = req.bridgeTool && input.bridge && !input.bridge.signal.aborted && input.bridgeToolNames().includes(req.bridgeTool);
+			// agy also asks to read linked skill files; those were linked specifically so the CLI can read them.
+			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
+			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
+			return allow ? Promise.resolve(allow.optionId) : askPermission(deps.questions, input.sessionId, req, signal);
+		},
 		log: deps.log,
 	});
+}
+
+/** The CLI's plain "allow this once" answer, if it offers one. */
+export const allowOnce = (options: AcpPermissionRequest["options"]) => options.find((o) => o.kind === "allow_once" && !dropsApprovals(o));
+
+/**
+ * The file sits inside one of the skill folders linked into the CLI's profile (`roots`: their real paths), reached
+ * through the profile's link or directly. Only an absolute path with no `..` step counts: the CLI then opens what is
+ * checked here (a `..` after a link would climb out of the link's target, not out of the link).
+ */
+export function readsLinkedSkill(path: string, roots: readonly string[]): boolean {
+	if (!roots.length || !isAbsolute(path) || path.split(/[\\/]/).includes("..")) return false;
+	let file: string;
+	try {
+		file = realpathSync(path);
+		if (!statSync(file).isFile()) return false;
+	} catch { return false; }
+	return roots.some((dir) => file.startsWith(dir.endsWith(sep) ? dir : dir + sep));
 }
 
 /** The agent asks before a tool runs: shown to the person as a question with the agent's own options. */
@@ -116,6 +148,7 @@ export async function askPermission(questions: QuestionManager, sessionId: strin
 		...(recommended >= 0 ? { recommended: labels[recommended] } : {}),
 		...(warn.some(Boolean) ? { descriptions: warn } : {}),
 		allowFreeText: false,
+		permission: true,
 	}, signal);
 	if (outcome.status !== "answered") return null;
 	const i = labels.indexOf(outcome.answer);

@@ -906,8 +906,31 @@ export class AcpProfiles {
 		return !this.closed && !this.faults.has(id) && this.canLaunch(provider, id);
 	}
 
+	/**
+	 * The account an "auto" model ("*" then "/<value>", see `AUTO_ACCOUNT`) runs on: the first account of the CLI, in priority
+	 * (settings) order, that offers the model and can run now: switched on, signed in as far as is known, not broken, not
+	 * spent (`spent`). Accounts left out of automatic switching come after the others. `keep` (the account a chat is on)
+	 * wins whenever it offers the model, spent or not (switching moves it at the turn), so changing models in a chat does
+	 * not change its account; `exclude` is never picked.
+	 * undefined when no account can run it.
+	 */
+	pickAccount(agent: AcpAgentKind, value: string | undefined, opts: { keep?: string; exclude?: string; spent?: (id: string) => boolean } = {}): AcpProfile | undefined {
+		// the chat's own account stays while it offers the model at all: a spent one is left to automatic switching at the turn
+		const kept = opts.keep === undefined ? undefined : this.get(opts.keep);
+		if (kept && kept.agent === agent && kept.enabled && kept.id !== opts.exclude && (value === undefined || offersModel(kept, this.catalogs.get(kept.id), value))) return kept;
+		const usable = this.list().filter((p) => {
+			if (p.agent !== agent || !p.enabled || p.pendingSince !== undefined || p.id === opts.exclude) return false;
+			if (this.faults.has(p.id) || opts.spent?.(p.id)) return false;
+			const dir = this.configDir(p);
+			if (!this.resolve(p.agent, dir) || this.status.get(this.statusKey(p.agent, dir))?.loggedIn === false) return false;
+			return value === undefined || offersModel(p, this.catalogs.get(p.id), value);
+		});
+		return usable.find((p) => p.autoSwitch !== false) ?? usable[0];
+	}
+
 	/** The profile and the CLI model value behind a model id `<profile>` or `<profile>/<value>`. */
 	resolveModel(modelId: string): { profile: AcpProfile; value?: string; catalog?: AcpCatalog } {
+		if (isAutoModel(modelId)) throw badRequest("an automatic account model is resolved to an account before it runs");
 		const cut = modelId.indexOf("/");
 		const id = cut < 0 ? modelId : modelId.slice(0, cut);
 		const profile = this.get(id);
@@ -931,6 +954,7 @@ export class AcpProfiles {
 	icons(): Map<string, string> {
 		const out = new Map<string, string>();
 		for (const p of this.list()) for (const m of this.models(p)) out.set(`${m.provider}/${m.id}`, AGENT_SPECS[p.agent].icon);
+		for (const agent of ACP_AGENT_KINDS) for (const m of this.autoModels(agent)) out.set(`${m.provider}/${m.id}`, AGENT_SPECS[agent].icon);
 		return out;
 	}
 
@@ -952,6 +976,30 @@ export class AcpProfiles {
 	}
 
 	/**
+	 * One model per CLI model for a CLI with two or more accounts switched on: "*" then "/<value>", "whichever account can run it"
+	 * (`pickAccount`), so the picker lists the model once instead of once per account. Its name, strengths, fast mode and
+	 * starting choices are those of the first account (in priority order) that offers it. A session never keeps this id:
+	 * it is turned into an account's own model id when the session is created or switched to it.
+	 */
+	autoModels(agent: AcpAgentKind): Model<typeof ACP_API>[] {
+		const accounts = this.list().filter((p) => p.agent === agent && p.enabled && p.pendingSince === undefined);
+		if (accounts.length < 2) return [];
+		const out = new Map<string, Model<typeof ACP_API>>();
+		for (const p of accounts) {
+			const c = this.catalogs.get(p.id);
+			const hidden = new Set(p.hiddenModels ?? []);
+			for (const m of c?.models ?? []) {
+				if (m.value === "default" || hidden.has(m.value) || out.has(m.value)) continue;
+				const caps = capsOf(c, m.value);
+				const o = Object.hasOwn(p.modelOptions ?? {}, m.value) ? p.modelOptions![m.value] : undefined;
+				const model = acpModel({ ...p, id: AUTO_ACCOUNT }, { value: m.value, name: o?.name || m.name, levels: levelsOf(caps.efforts), fast: caps.fast, defaultThinkingLevel: o?.defaultThinkingLevel, defaultServiceTier: o?.defaultServiceTier });
+				out.set(m.value, { ...model, name: o?.name || m.name || m.value, acpAuto: true } as Model<typeof ACP_API>);
+			}
+		}
+		return [...out.values()];
+	}
+
+	/**
 	 * The names the owner's apps show (`GET /models` with the admin token): each account by its own name (its email once
 	 * signed in), as in the settings. The registry keeps `publicLabel` names for everyone else. Keyed `provider/id`.
 	 */
@@ -967,7 +1015,7 @@ export class AcpProfiles {
 		return ACP_AGENT_KINDS.map((agent) => createProvider({
 			id: acpProviderId(agent),
 			name: AGENT_SPECS[agent].provider,
-			models: enabled.filter((p) => p.agent === agent).flatMap((p) => this.models(p)),
+			models: [...enabled.filter((p) => p.agent === agent).flatMap((p) => this.models(p)), ...this.autoModels(agent)],
 			api: { stream: refuseStream, streamSimple: refuseStream },
 			auth: { apiKey: { name: "Agent CLI login (per profile)", resolve: async () => ({ auth: { apiKey: "acp" } }) } },
 		}));
@@ -999,6 +1047,19 @@ export function acpModel(p: Pick<AcpProfile, "id" | "label" | "agent" | "autoLab
 
 /** What binds a profile's conversations: the CLI and the folder it keeps them in. */
 export type ProfileBinding = { id: string; agent: string; dir: string };
+
+/**
+ * The account part of an "auto" model id ("*" then "/<value>"): run the CLI model on whichever account can (`pickAccount`). A
+ * profile id never starts with it (`PROFILE_ID`), so it cannot name an account.
+ */
+export const AUTO_ACCOUNT = "*";
+export const isAutoModel = (model: string | undefined): boolean => !!model && (model === AUTO_ACCOUNT || model.startsWith(`${AUTO_ACCOUNT}/`));
+
+/** Whether the account offers this CLI model: listed by its CLI (or not read yet) and not hidden from its picker. */
+function offersModel(p: AcpProfile, c: AcpCatalog | undefined, value: string): boolean {
+	if (p.hiddenModels?.includes(value)) return false;
+	return !c?.models.length || c.models.some((m) => m.value === value);
+}
 
 export function isAcpProvider(provider: string | undefined): boolean {
 	return provider === LEGACY_PROVIDER_ID || (!!provider && ACP_AGENT_KINDS.some((a) => provider === acpProviderId(a)));

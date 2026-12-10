@@ -7,7 +7,7 @@ const store = new Map<string, string>();
 	removeItem: (k: string) => void store.delete(k),
 };
 
-const { accountTiles, activeAccounts, familyLabel, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+const { accountTiles, activeAccounts, familyLabel, inUseAccounts, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
 type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
 
 const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
@@ -90,6 +90,29 @@ test("tiles: an extension source keeps its own label", () => {
 	expect(limitTiles([acct("alpha", "a", [10]), ...spoof]).map((x) => [x.label, x.remaining])).toEqual([["Alpha", 90], ["alpha", 1]]);
 });
 
+test("an extension marks its account in use: only a literal true counts, and it leads its tile next to the CLIs' own", () => {
+	const raw = [
+		{ id: "a", provider: "P", inUse: false, windows: [{ label: "5-hour", usedPercent: 10 }] },
+		{ id: "b", provider: "P", inUse: true, windows: [{ label: "5-hour", usedPercent: 50 }] },
+		{ id: "c", provider: "P", inUse: "yes", windows: [{ label: "5-hour", usedPercent: 20 }] },
+		{ id: "d", provider: "P", inUse: 1, windows: [{ label: "5-hour", usedPercent: 30 }] },
+		{ id: "e", provider: "P", windows: [{ label: "5-hour", usedPercent: 40 }] },
+	];
+	const ext = parseExtensionLimits("example.relay", raw);
+	expect(ext.map((a) => a.inUse === true)).toEqual([false, true, false, false, false]);
+	expect(ext.filter((a) => "inUse" in a).map((a) => a.profileId)).toEqual(["b"]);
+	const cli = new Set(["acp-claude\0p1"]);
+	const active = inUseAccounts(cli, ext);
+	expect([...active].sort()).toEqual(["acp-claude\0p1", "ext:example.relay\0b"]);
+	expect([...inUseAccounts(new Set(), [])]).toEqual([]);
+	// the marked one comes first; the rest keep the order the extension gave
+	const [tile] = limitTiles(ext);
+	expect(accountTiles(tile!, active).map((x) => x.id)).toEqual(["ext:example.relay\0b", "ext:example.relay\0a", "ext:example.relay\0c", "ext:example.relay\0d", "ext:example.relay\0e"]);
+	// a used-up account stays behind the usable ones even when marked in use
+	const spent = parseExtensionLimits("example.relay", [{ id: "x", provider: "P", windows: [{ label: "5-hour", usedPercent: 10 }] }, { id: "y", provider: "P", inUse: true, windows: [{ label: "5-hour", usedPercent: 100 }] }]);
+	expect(accountTiles(limitTiles(spent)[0]!, inUseAccounts(new Set(), spent)).map((x) => x.id)).toEqual(["ext:example.relay\0x", "ext:example.relay\0y"]);
+});
+
 test("alerts: once per window until it fills up again, never when off", () => {
 	const seen = new Map<string, number | null>();
 	const low = [acct("alpha", "a", [95])];
@@ -161,4 +184,31 @@ test("family label: CLI for the app's own, the shared tile prefix for an extensi
 	expect(familyLabel("x.relay", ["Alpha"], "  ")).toBe("x.relay");
 	expect(familyLabel("x.relay", ["Alpha"])).toBe("x.relay");
 	expect(familyLabel("x.relay", [], "Relay")).toBe("Relay");
+});
+
+test("pi SDK subscriptions: their own tiles named by the provider, under one PI SDK family, and they warn like the CLIs", async () => {
+	const { piAccounts } = await import("../src/lib/limit-strip");
+	const readings = new Map([
+		["pi-anthropic\0anthropic", { profileId: "anthropic", agent: "anthropic", label: "me@example.com", provider: "Anthropic", status: "ok" as const, windows: [{ label: "5-hour", usedPercent: 80, windowMinutes: 300 }] }],
+		["pi-openai-codex\0openai-codex", { profileId: "openai-codex", agent: "openai-codex", label: "", provider: "", status: "error" as const, windows: [] }],
+	]);
+	const accounts = piAccounts(readings);
+	expect(accounts.map((a) => [a.key, a.tile, a.name, a.provider, a.source])).toEqual([
+		["pi-anthropic\0anthropic", "pi:anthropic", "me@example.com", "Anthropic", "pi"],
+		// no name from the server: the provider id, never an empty label
+		["pi-openai-codex\0openai-codex", "pi:openai-codex", "openai-codex", "openai-codex", "pi"],
+	]);
+	// a CLI with the same maker keeps its own tile
+	const cli = acct("claude", "p1", [10]);
+	const tiles = limitTiles([cli, ...accounts]);
+	expect(tiles.map((t) => [t.id, t.label])).toEqual([["claude", "Claude"], ["pi:anthropic", "Anthropic"], ["pi:openai-codex", "openai-codex"]]);
+	expect(tiles[1]!.remaining).toBe(20);
+	expect(familyLabel("pi", ["Anthropic", "OpenAI Codex"])).toBe("PI SDK");
+	const seen = new Map<string, number | null>();
+	expect(limitAlerts(accounts, 30, seen)).toEqual([]); // first reading
+	const lower = piAccounts(new Map([["pi-anthropic\0anthropic", { ...readings.get("pi-anthropic\0anthropic")!, windows: [{ label: "5-hour", usedPercent: 95, windowMinutes: 300 }] }]]));
+	expect(limitAlerts(lower, 30, new Map([...seen])).length).toBe(0); // already under the line at first sight
+	const fresh = new Map<string, number | null>();
+	limitAlerts(piAccounts(new Map([["pi-anthropic\0anthropic", { ...readings.get("pi-anthropic\0anthropic")!, windows: [{ label: "5-hour", usedPercent: 50, windowMinutes: 300 }] }]])), 30, fresh);
+	expect(limitAlerts(lower, 30, fresh).map((x) => x.remaining)).toEqual([5]);
 });

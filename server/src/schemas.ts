@@ -52,6 +52,7 @@ const sessionFields = {
 	model: Type.String(),
 	thinkingLevel: Thinking,
 	serviceTier: OptionalTier,
+	accountPinned: Type.Optional(Type.Boolean({ description: "Agent CLI chats: kept on the account its model names (chosen by account); automatic account switching leaves it there. Picking an automatic model (`*/<model>`, see ModelInfo.acpAuto) clears it" })),
 	systemPrompt: Type.String(),
 	tools: Type.Array(Type.String()),
 	parentId: Nullable(Type.String()),
@@ -202,6 +203,7 @@ export const CreateSessionBody = Type.Object({
 	model: Type.Optional(Type.String()),
 	thinkingLevel: Type.Optional(Thinking),
 	serviceTier: OptionalTier,
+	accountPinned: Type.Optional(Type.Boolean({ description: "Agent CLI chats: kept on the account its model names (chosen by account); automatic account switching leaves it there. Picking an automatic model (`*/<model>`, see ModelInfo.acpAuto) clears it" })),
 	systemPrompt: Type.Optional(Type.String({ maxLength: 100_000 })),
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Defaults to all tools. See GET /tools." })),
 	scheduled: Type.Optional(Type.Boolean({ description: "Mark the session as dedicated to scheduled tasks (separate from regular folders in the sidebar)" })),
@@ -231,6 +233,7 @@ export const PatchSessionBody = Type.Object({
 	model: Type.Optional(Type.String()),
 	thinkingLevel: Type.Optional(Thinking),
 	serviceTier: OptionalTier,
+	accountPinned: Type.Optional(Type.Boolean({ description: "Agent CLI chats: kept on the account its model names (chosen by account); automatic account switching leaves it there. Picking an automatic model (`*/<model>`, see ModelInfo.acpAuto) clears it" })),
 	systemPrompt: Type.Optional(Type.String({ maxLength: 100_000, description: "Only before the first message (else 409)" })),
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Only before the first message (else 409)" })),
 	closed: Type.Optional(Type.Boolean({ description: "true closes the session (aborting any run); false resumes it" })),
@@ -280,6 +283,7 @@ export const ForkBody = Type.Object({
 export const HandoffBody = Type.Object({
 	snapshot: Type.Optional(Type.Boolean({ description: "Use already recorded context immediately, including while the source is working" })),
 	serviceTier: OptionalTier,
+	accountPinned: Type.Optional(Type.Boolean({ description: "Agent CLI target: keep the new session on the account its model names (see Session.accountPinned)" })),
 	provider: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
 	model: Type.String({ minLength: 1, maxLength: 400, description: "Model of another agent family (an API model, or an agent CLI profile)" }),
 	thinkingLevel: Type.Optional(Thinking),
@@ -416,6 +420,7 @@ export const QuestionRequest = Type.Object({
 	descriptions: Type.Optional(Type.Array(Type.String(), { description: "One line per option, same order as `options`" })),
 	allowFreeText: Type.Boolean(),
 	items: Type.Optional(Type.Array(QuestionItem, { description: "Present when several questions were asked at once" })),
+	permission: Type.Optional(Type.Boolean({ description: "An agent CLI asks before it runs a tool: answer with one of its options (a null answer refuses)" })),
 	requestedAt: Type.Integer(),
 });
 export const QuestionList = Type.Object({ questions: Type.Array(QuestionRequest) });
@@ -441,6 +446,7 @@ export const ModelInfo = Type.Object({
 	vision: Type.Boolean(),
 	cliDelegate: Type.Optional(Type.Boolean({ description: "This CLI supports restricted headless delegation" })),
 	agentFamily: Type.Optional(Type.String({ description: "Which agent keeps a chat's memory with this model: \"pi\" for every API model, \"acp:<provider>:<profile>\" per agent CLI profile. A session with messages switches only within its family (else 400 agent_locked; continue with POST /sessions/:id/handoff)" })),
+	acpAuto: Type.Optional(Type.Boolean({ description: "An agent CLI model listed once for all accounts of its CLI (id `*/<model>`): a session created with or switched to it is put on an account that can run it (the one it is on when that can, else the first in the settings order), and its `model` then names that account" })),
 	imageGeneration: Type.Boolean({ description: "Makes pictures instead of text. It cannot run a chat (409 image_model_not_chat); set it as the image model (GET/PUT /image-model) and agents draw with the generate_image tool" }),
 	icon: Type.Optional(Type.String({ description: "Brand mark chosen for this model in its connection settings" })),
 	defaultThinkingLevel: Type.Optional(Thinking),

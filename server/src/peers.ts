@@ -111,6 +111,7 @@ export interface PeerHost {
 		mode: "prompt" | "steer" | "follow_up" | "auto",
 		busyMode?: "steer" | "follow_up",
 		onAccepted?: () => void,
+		questionNotice?: QuestionRequest,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean } | void>;
 	/** Change a session's name and tell the clients. */
 	rename(id: string, name: string): void;
@@ -122,6 +123,8 @@ export interface PeerHost {
 	onQuestion(fn: (id: string, q: QuestionRequest) => void): void;
 	/** Optional: calls `fn` whenever a pending question is resolved, so `reported` can be pruned immediately. */
 	onQuestionResolved?(fn: (id: string, toolCallId: string) => void): void;
+	/** Retract queued question notices, optionally only for the resolved tool call. */
+	retractQuestions?(id: string, toolCallId?: string): void;
 	/** Questions a session is waiting on. */
 	questions(id: string): QuestionRequest[];
 	/** Answer a waiting question; false when nothing matched or the answer is invalid. */
@@ -133,8 +136,8 @@ export interface PeerHost {
 	remove(id: string): void;
 	/** Drop one not-yet-delivered steer/follow_up message. */
 	cancelQueued(id: string, mode: "steer" | "follow_up", text: string): boolean;
-	/** Texts still waiting in a session's queues. */
-	queued(id: string): { mode: "steer" | "follow_up"; text: string }[];
+	/** Texts still waiting in a session's queues, optionally filtered by the target's effective queue mode. */
+	queued(id: string, mode?: "steer" | "follow_up"): { mode: "steer" | "follow_up"; text: string }[];
 	groupOps: GroupOps;
 	/** Optional: live ephemeral signal emitted after a peer handoff succeeds. */
 	onPeerEvent?(ev: PeerEventData): void;
@@ -148,7 +151,7 @@ export class PeerService {
 	private repliedTo = new Map<string, Set<string>>();
 
 	/** Questions already reported to a watcher (`sessionId:toolCallId`), so a restart or replay cannot report one twice. */
-	private reported = new Set<string>();
+	private reported = new Map<string, QuestionRequest>();
 
 	/** Backoff delays (ms) when a watcher transiently rejects delivery with 409 (e.g. mid-rewind). */
 	private readonly tellRetryDelays = [50, 100, 200, 400, 800];
@@ -177,6 +180,13 @@ export class PeerService {
 	/** Removes a resolved question from `reported` so long-running servers do not accumulate stale keys. */
 	onQuestionResolved(id: string, toolCallId: string): void {
 		this.reported.delete(`${id}:${toolCallId}`);
+		this.host.retractQuestions?.(id, toolCallId);
+	}
+
+	isQuestionNoticePending(q: QuestionRequest): boolean {
+		const asker = this.host.store.get(q.sessionId);
+		return !!asker && !asker.closed && this.reported.get(`${q.sessionId}:${q.toolCallId}`) === q
+			&& this.host.questions(q.sessionId).includes(q);
 	}
 
 	private emitPeerEvent(ev: PeerEventData): void {
@@ -193,8 +203,9 @@ export class PeerService {
 		return !String(err.message ?? "").toLowerCase().includes("closed");
 	}
 
-	private async tell(watcher: string, body: string, ev?: { from: string; kind: "report" | "question" }): Promise<boolean> {
+	private async tell(watcher: string, body: string, ev?: { from: string; kind: "report" | "question" }, questionNotice?: QuestionRequest): Promise<boolean> {
 		for (let attempt = 0; ; attempt++) {
+			if (questionNotice && this.reported.get(`${questionNotice.sessionId}:${questionNotice.toolCallId}`) !== questionNotice) return false;
 			let r: SessionRecord | undefined;
 			try {
 				r = this.host.store.get(watcher);
@@ -203,7 +214,7 @@ export class PeerService {
 			}
 			if (!r || r.closed) return false;
 			try {
-				await this.host.deliver(watcher, body, "auto");
+				await this.host.deliver(watcher, body, "auto", undefined, undefined, questionNotice);
 				if (ev) this.emitPeerEvent({ from: ev.from, to: watcher, kind: ev.kind });
 				return true;
 			} catch (e) {
@@ -222,7 +233,7 @@ export class PeerService {
 		// Prune any stale reported keys for this session that are no longer waiting.
 		const activeIds = new Set(this.host.questions(id).map((x) => `${id}:${x.toolCallId}`));
 		const prefix = `${id}:`;
-		for (const k of this.reported) {
+		for (const k of this.reported.keys()) {
 			if (k.startsWith(prefix) && !activeIds.has(k) && k !== `${id}:${q.toolCallId}`) this.reported.delete(k);
 		}
 		const target = this.host.store.get(id);
@@ -231,13 +242,13 @@ export class PeerService {
 		if (!watching.length) return;
 		const key = `${id}:${q.toolCallId}`;
 		if (this.reported.has(key)) return;
-		this.reported.add(key);
+		this.reported.set(key, q);
 		const name = target.name ?? "session";
 		const items = q.items?.length ? q.items : [{ question: q.question, options: q.options, recommended: q.recommended, multiple: q.multiple, allowFreeText: q.allowFreeText }];
 		const lines = items.map((it, i) => `${items.length > 1 ? `${i + 1}. ` : ""}${oneLine(it.question, 500)}${it.options?.length ? ` [options: ${it.options.join(" | ")}]` : ""}${it.recommended ? ` (recommended: ${it.recommended})` : ""}${it.multiple ? " (several may be picked: one per line)" : it.allowFreeText ? "" : " (pick one option)"}`);
 		const body = `[from the server: @${name} is waiting for an answer and does nothing until it gets one. No reply to this message needed.]\n${lines.join("\n")}\nAnswer it with peer(action=answer) (name: ${name}) if you can decide with what you know; if it needs the user's judgment, ask the user instead.`;
-		void Promise.all(watching.map((w) => this.tell(w, body, { from: id, kind: "question" }))).then((results) => {
-			if (results.every((ok) => !ok)) this.reported.delete(key);
+		void Promise.all(watching.map((w) => this.tell(w, body, { from: id, kind: "question" }, q))).then((results) => {
+			if (this.reported.get(key) === q && results.every((ok) => !ok)) this.reported.delete(key);
 		});
 	}
 
@@ -316,7 +327,8 @@ export class PeerService {
 		this.chains.delete(id);
 		this.repliedTo.delete(id);
 		const prefix = `${id}:`;
-		for (const k of this.reported) if (k.startsWith(prefix)) this.reported.delete(k);
+		for (const k of this.reported.keys()) if (k.startsWith(prefix)) this.reported.delete(k);
+		this.host.retractQuestions?.(id);
 		for (const w of watchers) {
 			if (this.chains.has(w) && !this.hasPendingWatches(w) && !this.host.isRunning(w)) {
 				this.chains.delete(w);
@@ -513,7 +525,7 @@ export class PeerService {
 				return `Deleted @${peer.name}.`;
 			}
 			case "cancel_queued": {
-				const queue = this.host.queued(peer.id).filter((q) => !a.mode || q.mode === a.mode);
+				const queue = this.host.queued(peer.id, a.mode);
 				if (!a.text) return queue.length ? `Queued for @${peer.name}:\n${queue.map((q) => `- ${q.mode}: ${oneLine(q.text, 200)}`).join("\n")}\nPass \`text\` (a piece of the message) to take one back.` : `Nothing is queued for @${peer.name}.`;
 				const hit = queue.find((q) => q.text.includes(a.text!));
 				if (!hit) throw notFound(`queued message containing "${oneLine(a.text, 60)}" for @${peer.name}`);

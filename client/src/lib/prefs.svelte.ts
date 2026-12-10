@@ -13,6 +13,7 @@ import { DEFAULT_FOOTER, moveFooterItem, sanitizeFooter, type FooterItemId, type
 import { DEFAULT_TERMINAL, sanitizeTerminal, type TerminalPrefs } from "./terminal-prefs";
 import { parseHoldToQueue } from "./send-hold";
 import { setReducedMotionOverride } from "./motion";
+import { parseSeasonal } from "./seasonal";
 import {
   parseMentionHover,
   parseReducedMotionPref,
@@ -95,6 +96,8 @@ export class Preferences {
   noticeClick = $state<SessionOpenMode>(parseSessionOpenMode(read<unknown>(K.noticeClick, "open"), "open"));
   /** Show the floating preview card on mouse hover over `@mention` chips. */
   mentionHover = $state<boolean>(parseMentionHover(read<unknown>(K.mentionHover, true)));
+  /** Winter decorations on the empty chat screen (snow, snowman). */
+  seasonal = $state<boolean>(parseSeasonal(read<unknown>(K.seasonal, true)));
   /** Desktop composer send key ("enter" = Enter, "mod-enter" = Ctrl/⌘+Enter). */
   sendKey = $state<SendKeyMode>(parseSendKeyMode(read<unknown>(K.sendKey, "enter")));
   /** Primary send-key behavior while a run is active ("steer" = inject mid-run, "queue" = follow up after). */
@@ -143,6 +146,7 @@ export class Preferences {
     this.graphClick = parseSessionOpenMode(read<unknown>(K.graphClick, "peek"), "peek");
     this.noticeClick = parseSessionOpenMode(read<unknown>(K.noticeClick, "open"), "open");
     this.mentionHover = parseMentionHover(read<unknown>(K.mentionHover, true));
+    this.seasonal = parseSeasonal(read<unknown>(K.seasonal, true));
     this.sendKey = parseSendKeyMode(read<unknown>(K.sendKey, "enter"));
     this.runningEnter = parseRunningEnterMode(read<unknown>(K.runningEnter, "steer"));
     this.reducedMotion = parseReducedMotionPref(read<unknown>(K.reducedMotion, "system"));
@@ -279,6 +283,11 @@ export class Preferences {
   setMentionHover(on: boolean) {
     this.mentionHover = on;
     write(K.mentionHover, on);
+  }
+
+  setSeasonal(on: boolean) {
+    this.seasonal = on;
+    write(K.seasonal, on);
   }
 
   setSendKey(mode: SendKeyMode) {

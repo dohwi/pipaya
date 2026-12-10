@@ -31,6 +31,11 @@ export interface SessionRecord {
 	model: string;
 	thinkingLevel: ThinkingLevel;
 	serviceTier?: ServiceTier | null;
+	/**
+	 * An agent CLI chat kept on the account its model names (chosen by account in the picker), so automatic account
+	 * switching leaves it there; false/absent = the account was picked automatically and switching may move it.
+	 */
+	accountPinned?: boolean;
 	systemPrompt: string;
 	tools: string[];
 	parentId: string | null;
@@ -53,6 +58,7 @@ interface SessionRow {
 	model: string;
 	thinking_level: string;
 	service_tier: ServiceTier | null;
+	account_pinned: number | null;
 	system_prompt: string;
 	tools: string;
 	parent_id: string | null;
@@ -73,6 +79,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	model: r.model,
 	thinkingLevel: r.thinking_level as ThinkingLevel,
 	serviceTier: r.service_tier,
+	...(r.account_pinned ? { accountPinned: true } : {}),
 	systemPrompt: r.system_prompt,
 	tools: parseJson<string[]>(r.tools, []), // a damaged list reads as no tools rather than hiding the session
 	parentId: r.parent_id,
@@ -83,7 +90,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 });
 
 export type SessionPatch = Partial<
-	Pick<SessionRecord, "title" | "name" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "systemPrompt" | "tools" | "closed" | "scheduled">
+	Pick<SessionRecord, "title" | "name" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "systemPrompt" | "tools" | "closed" | "scheduled">
 >;
 
 const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
@@ -94,6 +101,7 @@ const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	model: "model",
 	thinkingLevel: "thinking_level",
 	serviceTier: "service_tier",
+	accountPinned: "account_pinned",
 	systemPrompt: "system_prompt",
 	tools: "tools",
 	closed: "closed",
@@ -227,8 +235,8 @@ export class SessionStore {
 	create(r: SessionRecord): void {
 		this.db
 			.query(
-				`INSERT INTO sessions (id, title, name, purpose, cwd, provider, model, thinking_level, service_tier, system_prompt, tools, parent_id, scheduled, created_at, updated_at)
-				 VALUES ($id, $title, $name, $purpose, $cwd, $provider, $model, $thinking, $tier, $system, $tools, $parent, $scheduled, $created, $updated)`,
+				`INSERT INTO sessions (id, title, name, purpose, cwd, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, parent_id, scheduled, created_at, updated_at)
+				 VALUES ($id, $title, $name, $purpose, $cwd, $provider, $model, $thinking, $tier, $pinned, $system, $tools, $parent, $scheduled, $created, $updated)`,
 			)
 			.run({
 				id: r.id,
@@ -240,6 +248,7 @@ export class SessionStore {
 				model: r.model,
 				thinking: r.thinkingLevel,
 				tier: r.serviceTier ?? null,
+				pinned: r.accountPinned ? 1 : 0,
 				system: r.systemPrompt,
 				tools: JSON.stringify(r.tools),
 				parent: r.parentId,
@@ -381,7 +390,7 @@ export class SessionStore {
 			// a field this server does not know (an older client, a newer extension): leave the row alone rather than build bad SQL
 			if (value === undefined || !(key in PATCH_COLUMNS)) continue;
 			sets.push(`${PATCH_COLUMNS[key]} = $${key}`);
-			params[key] = key === "tools" ? JSON.stringify(value) : key === "closed" || key === "scheduled" ? (value ? 1 : 0) : (value as string);
+			params[key] = key === "tools" ? JSON.stringify(value) : key === "closed" || key === "scheduled" || key === "accountPinned" ? (value ? 1 : 0) : (value as string);
 		}
 		this.db.query(`UPDATE sessions SET ${sets.join(", ")} WHERE id = $id`).run(params);
 		return this.get(id);
@@ -561,6 +570,18 @@ export class SessionStore {
 		return this.stmtMessagesAll
 			.all({ sid: sessionId, after: opts.after ?? -1, limit: opts.limit ?? -1 })
 			.map((r) => toStored(r as MessageRow));
+	}
+
+	/** Original native tool cards hidden by compaction, without loading unrelated archived outputs. */
+	archivedCalls(sessionId: string, ids: string[]): StoredMessage[] {
+		const compacted = this.latestCompaction(sessionId);
+		if (!compacted || !ids.length) return [];
+		return this.db.query(`WITH ids(id) AS (SELECT value FROM json_each($ids))
+			SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq <= $upto AND (
+				(role = 'toolResult' AND json_extract(data, '$.toolCallId') IN ids) OR
+				(role = 'assistant' AND EXISTS (SELECT 1 FROM json_each(data, '$.content') b
+					WHERE b.type = 'object' AND json_extract(b.value, '$.type') = 'toolCall' AND json_extract(b.value, '$.id') IN ids)))
+			ORDER BY seq`).all({ sid: sessionId, upto: compacted.uptoSeq, ids: JSON.stringify(ids) }).map(r => toStored(r as MessageRow));
 	}
 
 	/** Only the toolResult messages of one tool, filtered in SQL so other messages are never parsed. */

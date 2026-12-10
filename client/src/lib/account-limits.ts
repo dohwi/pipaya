@@ -42,11 +42,30 @@ export function orderWindows<W extends Window>(windows: readonly W[]): W[] {
 		.map(x => x.w);
 }
 
+/**
+ * A window's name for people. The CLIs and extensions name windows in English by kind ("5-hour", "Weekly",
+ * "Weekly · Opus") or by length ("1-day", "30-day", "2-hour", "Limit"); anything else is the tool's own name, kept.
+ */
+export function windowName(label: string): string {
+	if (label === "5-hour") return t("{n}시간", { n: 5 });
+	if (label === "Weekly") return t("주간");
+	if (label.startsWith("Weekly · ")) return `${t("주간")} · ${label.slice(9)}`;
+	if (label === "Monthly" || label === "30-day") return t("월간");
+	if (label === "1-day") return t("일간");
+	if (label === "Limit") return t("한도");
+	const m = /^(\d+)-(day|hour|minute)$/.exec(label);
+	if (m) {
+		const n = Number(m[1]);
+		return m[2] === "day" ? t("{n}일", { n }) : m[2] === "hour" ? t("{n}시간", { n }) : t("{n}분", { n });
+	}
+	return label;
+}
+
 export function remainingLimits(q: AccountLimits | undefined): RemainingLimit[] {
 	if (q?.status !== "ok") return [];
 	return orderWindows(q.windows).flatMap(w => {
 		if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return [];
-		const window = w.label === "Weekly" ? t("주간") : w.label === "5-hour" ? t("{n}시간", { n: 5 }) : w.label.startsWith("Weekly · ") ? `${t("주간")} · ${w.label.slice(9)}` : w.label;
+		const window = windowName(w.label);
 		const remaining = Number((100 - w.usedPercent).toFixed(1));
 		const percent = `${remaining.toLocaleString(localeTag())}%`;
 		const resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) && w.resetsAt > 0 ? w.resetsAt : null;

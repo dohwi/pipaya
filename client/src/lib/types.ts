@@ -159,6 +159,8 @@ export interface Session {
 	model: string;
 	thinkingLevel: ThinkingLevel;
 	serviceTier?: ServiceTier | null;
+	/** Agent CLI chat kept on the account its model names (chosen by account in the picker); automatic switching leaves it there */
+	accountPinned?: boolean;
 	systemPrompt: string;
 	tools: string[];
 	parentId: string | null;
@@ -647,6 +649,8 @@ export interface ModelInfo {
 	cliDefaultModel?: { id: string; name: string };
 	/** Which agent keeps a chat's memory with this model: "pi" (every API model) or "acp:…" per agent CLI profile; absent from older servers */
 	agentFamily?: string;
+	/** An agent CLI model listed once for every account of its CLI (id `*` + `/<model>`): a chat on it runs on whichever account can */
+	acpAuto?: boolean;
 	cliDelegate?: boolean;
 	/** false = the connection's own model list no longer has it. */
 	available: boolean;
@@ -941,6 +945,8 @@ export interface Question {
 	allowFreeText: boolean;
 	/** Several questions asked at once: shown as tabs. */
 	items?: { question: string; options?: string[]; recommended?: string; scale?: boolean; multiple?: boolean; descriptions?: string[]; allowFreeText: boolean }[];
+	/** An agent CLI asks before it runs a tool: only its own options answer it, so nothing can be left to the agent. */
+	permission?: boolean;
 	requestedAt: number;
 }
 
@@ -1055,7 +1061,7 @@ export interface ToolRun {
 	/** When the call finished (epoch ms): the result message's timestamp, or the moment the live end event came in. */
 	endedAt?: number;
 	/** Set while a call using ctx.ask waits for the user (state is "awaiting_input"). */
-	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items">;
+	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission">;
 }
 
 export interface UserItem {

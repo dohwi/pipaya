@@ -12,6 +12,8 @@ import { deviceId, ProviderLogins } from "../provider-login.ts";
 import * as S from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import { RESERVED_CREDENTIAL_IDS } from "../voice-input.ts";
+import { ProviderUsageView, type ProviderLimits } from "../provider-limits.ts";
+import Type from "typebox";
 
 export interface ProviderRoutesDeps {
 	db: Database;
@@ -20,11 +22,13 @@ export interface ProviderRoutesDeps {
 	configuration: Configuration;
 	bus: EventBus;
 	extensionCallerOf: HttpAuthContext["extensionCallerOf"];
+	/** Plan limits of the subscriptions signed in here (GET /providers/usage). */
+	providerLimits?: ProviderLimits;
 }
 
 /** Provider catalog, interactive login flows, and API key credential routes. */
 export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRoutesDeps): ProviderLogins {
-	const { db, registry, credentials, configuration, bus, extensionCallerOf } = deps;
+	const { db, registry, credentials, configuration, bus, extensionCallerOf, providerLimits } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
 	const accountEmails = new AccountEmails(db);
@@ -64,6 +68,34 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 				const email = p.storedCredential === "oauth" ? accountEmails.current(p.id) : undefined;
 				return email ? { ...p, accountEmail: email } : p;
 			}) : providers };
+		},
+	});
+
+	/**
+	 * How much of each pi SDK subscription's plan limit is left (Claude Pro/Max, ChatGPT Plus/Pro signed in with OAuth):
+	 * the last chat's response headers, else the provider's usage endpoint (cached, see provider-limits.ts). `refresh=1`
+	 * asks again now. Same shape as GET /acp/usage, `agent` being the provider id.
+	 */
+	if (providerLimits) app.get("/providers/usage", {
+		schema: {
+			querystring: Type.Object({ refresh: Type.Optional(Type.Union([Type.Literal("1"), Type.Literal("0")])) }),
+			response: { 200: Type.Object({ quotas: Type.Array(ProviderUsageView) }), ...S.errors(401) },
+		},
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			providerLimits.noteInterest();
+			// like GET /providers: the owner's apps (paired phones too) see the account, an extension does not
+			const extension = extensionCallerOf.has(req.raw);
+			const showAccount = !extension;
+			const list = await Promise.all((await providerLimits.signedIn()).map(async (p) => {
+				const q = await (extension ? providerLimits.readStale(p.id) : providerLimits.read(p.id, req.query.refresh === "1"));
+				if (showAccount) await accountEmails.backfill(p.id).catch(() => undefined);
+				const email = showAccount ? accountEmails.current(p.id) : undefined;
+				// an error text can name the account: only the owner's apps see it
+				const { error, ...rest } = q;
+				return { ...rest, ...(showAccount && error ? { error } : {}), profileId: p.id, agent: p.id, provider: p.name, label: email ?? p.name };
+			}));
+			return { quotas: list };
 		},
 	});
 

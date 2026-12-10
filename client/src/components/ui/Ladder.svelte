@@ -2,11 +2,12 @@
 	import { rovingKeys } from "../../lib/roving";
 
 	/**
-	 * A row of ordered steps on one quiet rail: off → max, auto → fast. Every node is a button; its name sits under it.
-	 *  - one choice (`value` + `onchange`): the chosen node is filled, arrow keys move it (one Tab stop, like `Segmented`);
-	 *  - several (`selected` + `ontoggle`): each node is its own toggle, filled when on.
+	 * Ordered steps (off → max, auto → fast) as one framed bar of equal cells, the shape of `Segmented` and the model
+	 * picker's option bar, so every choice in the app reads alike. Each cell is a button with its name centred.
+	 *  - one choice (`value` + `onchange`): the chosen cell fills in its colour, arrow keys move it (one Tab stop, like `Segmented`);
+	 *  - several (`selected` + `ontoggle`): each cell is its own toggle, filled when on.
 	 * Colour: `level` sets `data-level` (the reasoning colours in app.css), `color` any other CSS colour; neither = the text colour.
-	 * The rail is never coloured between nodes, so the row reads as a set of steps to press, not a range to drag.
+	 * Only the chosen cell (and the one under the pointer) shows its colour, so a row of seven strengths stays calm.
 	 */
 	/** `marked`: a step to point at without choosing it (the agent's recommendation): a warn-coloured ring and name until it is chosen. */
 	type Option = { id: T; label: string; level?: string; color?: string; disabled?: boolean; title?: string; marked?: boolean };
@@ -18,7 +19,6 @@
 		selected,
 		ontoggle,
 		disabled = false,
-		bare = false,
 	}: {
 		options: Option[];
 		label: string;
@@ -28,8 +28,6 @@
 		ontoggle?: (id: T) => void;
 		/** the whole row: shown, not pressable (nothing to apply it to yet) */
 		disabled?: boolean;
-		/** inside a panel that draws the box (the model picker's options): no own box, and steps at most 80px apart, left-aligned */
-		bare?: boolean;
 	} = $props();
 
 	const multi = $derived(!!ontoggle);
@@ -39,8 +37,7 @@
 </script>
 
 <!-- arrows move a single choice; in a set of toggles they would toggle as they pass, so there each node is its own Tab stop -->
-<div class="ladder" class:off={disabled} class:bare class:dense={options.length > 7} role="group" aria-label={label} aria-disabled={disabled || undefined} style:--n={options.length} use:rovingKeys={{ item: "button[data-roving]" }}>
-	<span class="rail" aria-hidden="true"></span>
+<div class="ladder" class:off={disabled} class:dense={options.length > 6} role="group" aria-label={label} aria-disabled={disabled || undefined} style:--n={options.length} use:rovingKeys={{ item: "button[data-roving]" }}>
 	{#each options as o (o.id)}
 		<button
 			type="button"
@@ -55,22 +52,20 @@
 			title={o.title}
 			onclick={() => (multi ? ontoggle?.(o.id) : value !== o.id && onchange?.(o.id))}
 		>
-			<span class="node" aria-hidden="true"></span>
 			<span class="name">{o.label}</span>
 		</button>
 	{/each}
 </div>
 
 <style>
-	/* Equal columns on every width (390px phone, seven steps: 46px each, "minimal" in 12px fits), so nothing wraps or scrolls. */
+	/* The same quiet bar as `Segmented` (app.css .seg): a --border frame, equal cells, a short hairline between them,
+	   32px tall. Names stay quiet until chosen; the chosen cell fills softly in its colour and names itself in it. */
 	.ladder {
-		position: relative;
 		display: grid;
 		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-		padding: 12px 4px 8px;
-		background: var(--bg);
 		border: 1px solid var(--border);
-		border-radius: var(--radius);
+		border-radius: var(--radius-control);
+		overflow: hidden; /* the outer cells' fills keep to the frame's corners */
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	.ladder.off {
@@ -78,90 +73,62 @@
 		border-color: var(--disabled-border);
 		color: var(--disabled-fg);
 	}
-	/* the panel around it draws the box; three steps no longer spread over the whole dialog. The rail formulas below
-	   use the ladder's own width, so they hold for the narrower box. */
-	.ladder.bare {
-		width: min(100%, calc(var(--n) * 80px));
-		padding: 0;
+	.step {
+		position: relative;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 0;
+		height: 30px; /* 32 less the 1px frame top and bottom */
+		padding: 0 4px;
 		background: none;
 		border: 0;
 		border-radius: 0;
+		color: var(--text-dim);
+		transition: background var(--motion-fast) var(--ease-std), color var(--motion-fast) var(--ease-std);
 	}
-	.ladder.bare.off {
-		opacity: 0.5;
-	}
-	.bare .rail {
-		left: calc(100% / (2 * var(--n)));
-		right: calc(100% / (2 * var(--n)));
-		top: 11px; /* 4 node inset + 8 (half the 16px node) - 1 (half the 2px rail) */
-	}
-	/* from the first node's centre to the last one's: half a column in from each side of the 4px padding */
-	.rail {
+	/* a short hairline between cells, gone beside the chosen one (it would only cut its fill) */
+	.step + .step::before {
+		content: "";
 		position: absolute;
-		left: calc(4px + (100% - 8px) / (2 * var(--n)));
-		right: calc(4px + (100% - 8px) / (2 * var(--n)));
-		top: 23px; /* 12 padding + 4 node inset + 8 (half the 16px node) - 1 (half the 2px rail) */
-		height: 2px;
-		border-radius: 1px;
-		background: var(--border-strong);
-	}
-	.step {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 4px;
-		min-width: 0;
-		padding: 4px 0;
-		background: none;
-		border: 0;
-		border-radius: var(--radius-control);
-		color: var(--text-faint);
-	}
-	.node {
-		position: relative; /* above the rail */
-		width: 16px;
+		inset-block: 0;
+		left: -1px;
+		width: 1px;
 		height: 16px;
-		box-sizing: border-box;
-		border-radius: 50%;
-		border: 2px solid var(--border-strong);
-		background: var(--bg);
-		transition: background var(--motion-fast) var(--ease-std), border-color var(--motion-fast) var(--ease-std), transform var(--motion-fast) var(--ease-std);
+		margin-block: auto; /* the middle 16px of the cell */
+		background: var(--border);
+		pointer-events: none;
 	}
-	/* the name may run a few px past its column (a 360px phone: "medium" 44px in a 41.7px column); its neighbours'
-	   names are short enough that they never meet, so it is never cut */
+	.step[aria-pressed="true"]::before,
+	.step[aria-pressed="true"] + .step::before {
+		opacity: 0;
+	}
+	.step:focus-visible {
+		outline-offset: -2px; /* inside the cell: the frame clips anything outside it */
+	}
 	.name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 		line-height: 20px;
 		font-size: var(--fs-sm);
 		font-weight: 500;
-		transition: color var(--motion-fast) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.step:hover:not(:disabled) {
-			color: var(--text);
-		}
-		.step:hover:not(:disabled) .node {
-			transform: scale(1.15);
-		}
-		.step[aria-pressed="false"]:hover:not(:disabled) .node {
-			border-color: var(--lv);
+			color: var(--lv);
 		}
 	}
 	.step[aria-pressed="true"] {
+		background: color-mix(in srgb, var(--lv) 12%, transparent);
 		color: var(--lv);
+	}
+	.step[aria-pressed="true"] .name {
+		font-weight: 600;
 	}
 	.step.marked[aria-pressed="false"] {
 		color: var(--warn);
-	}
-	.step.marked[aria-pressed="false"] .node {
-		border-color: var(--warn);
-	}
-	.step[aria-pressed="true"] .name {
-		font-weight: 650;
-	}
-	.step[aria-pressed="true"] .node {
-		background: var(--lv);
-		border-color: var(--lv);
 	}
 	/* a step that cannot change (the last one a model offers, a speed it no longer lists) stays as drawn, not greyed */
 	.step:disabled {
@@ -171,21 +138,19 @@
 		.name {
 			font-size: var(--fs-xs);
 		}
-		/* eight steps ("자동" before seven strengths): 11px keeps "minimal" and "medium" apart on a 390px phone */
+		/* seven or eight steps (the strengths, "자동" before them) on a 390px phone: 11px names in cells as wide as their
+		   names ("minimal" wider than "off"), still filling the row */
+		.dense {
+			grid-template-columns: repeat(var(--n), auto);
+		}
 		.dense .name {
 			font-size: var(--fs-2xs);
 		}
+		.dense .step {
+			padding: 0 4px;
+		}
 	}
-	/* a 360px phone gives each of seven columns 40px: "minimal" and "medium" in 12px crowded their neighbours. 11px and no
-	   side padding (columns 41.7px) keep a gap between every pair of names; the rail's ends follow the padding. */
 	@media (max-width: 380px) {
-		.ladder {
-			padding-inline: 0;
-		}
-		.rail {
-			left: calc(100% / (2 * var(--n)));
-			right: calc(100% / (2 * var(--n)));
-		}
 		.name {
 			font-size: var(--fs-2xs);
 		}

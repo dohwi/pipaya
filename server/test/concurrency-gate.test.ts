@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream, type MutableModels, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { gateModels, inBackground, onQueue, Semaphores, GATE_ON_QUEUE, GATE_PRIORITY, type QueueNotice } from "../src/concurrency-gate.ts";
+import { conditionalStream, gateModels, inBackground, onQueue, Semaphores, GATE_ON_QUEUE, GATE_PRIORITY, type QueueNotice } from "../src/concurrency-gate.ts";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const flush = async () => { for (let i = 0; i < 10; i++) await tick(); };
@@ -175,6 +175,22 @@ describe("gateModels", () => {
 		expect((await s1.result()).stopReason).toBe("error");
 		await flush();
 		expect(f.calls).toHaveLength(2);
+	});
+
+	test("a throwing dispatch predicate is called once, settles with an error, and releases both slots", async () => {
+		const f = fakeModels({ "p/a": { providerMaxConcurrent: 1, maxConcurrent: 1 } });
+		const sems = new Semaphores();
+		const g = gateModels(f.base, sems);
+		let checks = 0;
+		const stream = await conditionalStream(g)(model("p", "a"), ctx, noOpts(), () => {
+			checks++;
+			throw new Error("dispatch predicate failed");
+		});
+		expect(await stream?.result()).toMatchObject({ stopReason: "error", errorMessage: "dispatch predicate failed" });
+		expect(checks).toBe(1);
+		expect(f.calls).toHaveLength(0);
+		expect(sems.state("m:p/a")).toEqual({ active: 0, waiting: 0 });
+		expect(sems.state("p:p")).toEqual({ active: 0, waiting: 0 });
 	});
 
 	test("a provider that throws synchronously releases the slot and reports an error", async () => {

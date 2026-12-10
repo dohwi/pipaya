@@ -16,7 +16,7 @@ import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./ro
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
-import { onQueue } from "./concurrency-gate.ts";
+import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
@@ -56,18 +56,18 @@ import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { promptText } from "./acp/transcript.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
-import { isAcpProvider, publicLabel } from "./acp/profiles.ts";
+import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { LegacyResume } from "./acp/legacy-tty.ts";
-import { newTurns, promptText, replayTurns } from "./acp/transcript.ts";
 
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
-import { agentQueue, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
+import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 export { GOAL_OPEN, NOTE_OPEN, noteBlock, SCHEDULE_OPEN } from "./session-helpers.ts";
 export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus } from "./session-types.ts";
@@ -109,6 +109,22 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 
 /** A `delegate` call as the graph view shows it (see `SessionManager.delegateRuns`). */
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
+
+// A JSON message body cannot tag itself as a server-generated notice.
+const questionNoticeKey = Symbol("questionNotice");
+
+type SendInput = {
+	text: string;
+	images?: ImageContent[];
+	files?: { name: string; data: string }[];
+	mode?: PromptMode | "auto";
+	busyMode?: "steer" | "follow_up";
+	origin?: RunOrigin;
+	command?: { name: "compact"; instructions?: string };
+	clientRequestId?: string;
+	onAccepted?: () => void;
+	[questionNoticeKey]?: QuestionRequest;
+};
 
 export class SessionManager {
 	private live = new Map<string, Live>();
@@ -250,7 +266,8 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode, onAccepted) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted }),
+			deliver: (id, text, mode, busyMode, onAccepted, questionNotice) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			retractQuestions: (id, toolCallId) => this.retractQuestionNotices(id, toolCallId),
 			rename: (id, name) => void this.update(id, { name }),
 			abort: (id) => this.abortAndWait(id),
 			onRunFinished: (fn) => {
@@ -277,7 +294,7 @@ export class SessionManager {
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
 			cancelQueued: (id, mode, text) => this.cancelQueued(id, mode, text),
-			queued: (id) => this.queuedOf(id),
+			queued: (id, mode) => this.queuedOf(id, mode),
 			groupOps: {
 				create: (name, ids) => this.groupOps.create(name, ids),
 				add: (g, ids) => this.groupOps.add(g, ids),
@@ -374,8 +391,11 @@ export class SessionManager {
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) return false;
 		const live = this.ensureLive(record);
-		let replay: Awaited<ReturnType<NonNullable<typeof live.acp>["open"]>>;
-		try { replay = await live.acp?.open(); }
+		let fresh: Awaited<ReturnType<NonNullable<typeof live.acp>["open"]>>;
+		try {
+			const prompts = this.store.projection(id).messages.map(({ message }) => promptText(message)).filter(Boolean);
+			fresh = await live.acp?.open({ prompts, sameConversation });
+		}
 		catch (e) {
 			// the next send builds a fresh CLI process and tries the same conversation again
 			if (this.live.get(id) === live && !live.running) this.dispose(id);
@@ -383,19 +403,15 @@ export class SessionManager {
 		}
 		if (this.live.get(id) !== live) return false;
 		if (live.running || this.closing || this.store.get(id)?.closed) return false;
-		if (!replay?.length) return true;
-		const turns = replayTurns(replay, { provider: record.provider, model: record.model });
-		const stored = this.store.projection(id).messages.map((m) => promptText(m.message as { role: string; content?: unknown })).filter(Boolean);
-		// the chat's own conversation holds its prompts first; one the terminal began holds none of them
-		const fresh = newTurns(turns, stored, sameConversation ? stored.length : 0);
-		if (!fresh.length) return true;
+		if (!fresh?.length) return true;
 		for (const turn of fresh) {
 			for (const msg of turn.messages) {
 				const seq = live.nextSeq++;
 				if (msg.role === "user") live.currentTurnSeq = seq;
 				this.store.appendMessage(id, seq, msg);
 				live.agent.state.messages = [...live.agent.state.messages, msg];
-				this.bus.publish(id, "message_end", { seq, message: msg });
+				const event = this.bus.publish(id, "message_end", { seq, message: msg });
+				this.acpToolMessages.set(msg, { seq, eventId: event.id });
 				this.ext?.notify("message_end", { sessionId: id, message: msg, seq }, id);
 			}
 		}
@@ -682,10 +698,19 @@ export class SessionManager {
 		};
 	}
 
+	/** An agent CLI takes nothing mid-turn: steers wait in the follow-up queue. */
+	private queueMode(live: Live, mode: Waiting["mode"]): Waiting["mode"] {
+		return live.acp && mode === "steer" ? "follow_up" : mode;
+	}
+
 	/** Messages still waiting in a session's steer / follow-up queues (pi-agent-core keeps them in plain arrays). */
-	private queuedOf(id: string): Waiting[] {
+	private queuedOf(id: string, mode?: Waiting["mode"]): Waiting[] {
 		const live = this.live.get(id);
-		return live ? queuedIn(live) : [];
+		if (!live) return [];
+		const queue = queuedIn(live);
+		if (!mode) return queue;
+		const filter = this.queueMode(live, mode);
+		return queue.filter((q) => q.mode === filter);
 	}
 
 	/**
@@ -725,6 +750,7 @@ export class SessionManager {
 	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
+		const auto = isAutoModel(input.model);
 		const { provider, model } = await this.resolveModel(input.provider, input.model);
 		this.assertChatModel(provider, model);
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
@@ -744,6 +770,7 @@ export class SessionManager {
 			provider,
 			model,
 			thinkingLevel: input.thinkingLevel ?? this.defaultThinkingLevel(provider, model),
+			...(isAcpProvider(provider) && input.accountPinned && !auto ? { accountPinned: true } : {}),
 			systemPrompt: input.systemPrompt ?? this.defaultSystemPrompt(),
 			tools,
 			parentId,
@@ -917,8 +944,11 @@ export class SessionManager {
 	}
 
 	/** What the model sees for a session: the latest summary, then everything after it. */
-	private projectedMessages(id: string): AgentMessage[] {
+	private projectedMessages(id: string, trackAcpTools = false): AgentMessage[] {
 		const { summary, messages } = this.store.projection(id);
+		if (trackAcpTools) for (const { message, seq } of messages) {
+			if (message.role === "toolResult" || (message.role === "assistant" && message.content.some(b => b.type === "toolCall"))) this.acpToolMessages.set(message, { seq });
+		}
 		const rest = messages.map((m) => m.message);
 		return summary ? [summaryMessage(summary), ...rest] : rest;
 	}
@@ -1188,7 +1218,17 @@ export class SessionManager {
 	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
 		const current = this.get(id);
 		if (patch.model !== undefined && patch.provider === undefined) patch = { ...patch, ...this.splitSpec(undefined, patch.model, current.provider) };
+		// "any account" goes on the account the chat is on when that one can run the model, so a chat keeps its memory
+		if (isAutoModel(patch.model)) {
+			const provider = patch.provider ?? current.provider;
+			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
+		}
 		const clean: SessionPatch = { ...patch };
+		// only an agent CLI chat has an account to keep; moving to an API model drops the mark
+		if (!isAcpProvider(patch.provider ?? current.provider)) {
+			delete clean.accountPinned;
+			if (current.accountPinned) clean.accountPinned = false;
+		}
 
 		if (patch.provider !== undefined || patch.model !== undefined) {
 			const provider = patch.provider ?? current.provider;
@@ -1397,7 +1437,7 @@ export class SessionManager {
 	 * session in the same place, whose first message carries a summary of this one (or, without a system model, the end
 	 * of its transcript). The source stays as it is.
 	 */
-	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean; requestId?: string }): Promise<SessionRecord> {
+	async handoff(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean; snapshot?: boolean; requestId?: string }): Promise<SessionRecord> {
 		// The same request (a double click, a retry after a lost reply) gets the session the first one made.
 		const key = target.requestId ? `${id}\0${target.requestId}` : undefined;
 		const known = key ? this.handoffRequests.get(key) : undefined;
@@ -1414,14 +1454,15 @@ export class SessionManager {
 		}
 	}
 
-	private async handoffInner(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; snapshot?: boolean }): Promise<string> {
+	private async handoffInner(id: string, target: { provider?: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean; snapshot?: boolean }): Promise<string> {
 		const src = this.get(id);
 		const assertIdle = () => {
 			if (this.rewinding.has(id)) throw conflict("cannot hand off while the session is rewinding");
 			if (!target.snapshot && this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
 		};
 		assertIdle();
-		const { provider, model } = await this.resolveModel(target.provider, target.model);
+		// "any account" of the CLI the chat is on means another account of it: the same one is a model switch, not a handoff
+		const { provider, model } = await this.resolveModel(target.provider, target.model, { exclude: isAcpProvider(src.provider) ? acpProfileOf(src.model) : undefined });
 		this.assertChatModel(provider, model);
 		if (sameAgentFamily(src, { provider, model })) throw badRequest("the target model runs on the same agent; switch the session's model instead");
 		// code empty_source: nothing to carry over, so a client switches the model of this session instead
@@ -1434,7 +1475,7 @@ export class SessionManager {
 		assertIdle();
 		if (!target.snapshot && this.historyRevision(id) !== revision) throw conflict("the conversation changed while it was summarized; hand it off again", { reason: "changed" });
 		const copy = await this.create(
-			{ title: now.title, cwd: now.cwd, provider, model, serviceTier: target.serviceTier, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}) },
+			{ title: now.title, cwd: now.cwd, provider, model, serviceTier: target.serviceTier, ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}), ...(target.accountPinned && !isAutoModel(target.model) ? { accountPinned: true } : {}) },
 			now.id,
 		);
 		// a terminal session gets the note in its inbox: the person pastes it as the first input (nothing types on its own)
@@ -1610,20 +1651,7 @@ export class SessionManager {
 
 	// ── Running ─────────────────────────────────────────────────────────────
 
-	async send(
-		id: string,
-		input: {
-			text: string;
-			images?: ImageContent[];
-			files?: { name: string; data: string }[];
-			mode?: PromptMode | "auto";
-			busyMode?: "steer" | "follow_up";
-			origin?: RunOrigin;
-			command?: { name: "compact"; instructions?: string };
-			clientRequestId?: string;
-			onAccepted?: () => void;
-		},
-	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
+	async send(id: string, input: SendInput): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
@@ -1666,7 +1694,7 @@ export class SessionManager {
 	private async sendInner(
 		id: string,
 		record: SessionRecord,
-		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
+		input: SendInput,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
@@ -1696,7 +1724,7 @@ export class SessionManager {
 	private async sendInnerBody(
 		id: string,
 		record: SessionRecord,
-		input: { text: string; images?: ImageContent[]; files?: { name: string; data: string }[]; mode?: PromptMode | "auto"; busyMode?: "steer" | "follow_up"; origin?: RunOrigin; command?: { name: "compact"; instructions?: string }; clientRequestId?: string; onAccepted?: () => void },
+		input: SendInput,
 		preparing?: AbortSignal,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		preparing?.throwIfAborted();
@@ -1806,12 +1834,23 @@ export class SessionManager {
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		live = this.ensureLive(fresh);
 
+		const question = input[questionNoticeKey];
+		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
 		const origin: RunOrigin = input.origin ?? "user";
 		const mode: PromptMode = isAuto
 			? (live.running && !live.stopCause ? busyMode : (!live.running && live.deferred?.length ? "follow_up" : "prompt"))
 			: requestedMode;
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		if (question) questionNotices.set(message, {
+			request: question,
+			check: () => this.peers.isQuestionNoticePending(question),
+			onDrop: (queuedAs) => {
+				if (this.store.get(id)) this.bus.publish(id, "message_dequeued", {
+					mode: "follow_up", text: input.text, ...(queuedAs === "deferred" ? { deferred: true } : {}),
+				});
+			},
+		});
 
 		if (mode === "steer" || mode === "follow_up") {
 			if (!isAuto) this.assertJoinable(id, mode); // again: the uploads above took a while, the run may have ended or been stopped
@@ -1823,12 +1862,13 @@ export class SessionManager {
 			if (mode === "steer") {
 				input.onAccepted?.();
 				live.agent.steer(message);
-				// an agent CLI takes nothing mid-turn: the steer waits for the turn to end, and is reported as what it is
-				const queuedAs = live.acp ? "follow_up" : mode;
+				const queuedAs = this.queueMode(live, mode);
 				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
 				return { accepted: queuedAs };
 			}
+			const notice = questionNotices.get(message);
 			if (live.deferred?.length) {
+				if (notice) notice.queuedAs = "deferred";
 				live.deferred.push({
 					kind: "message",
 					text: input.text,
@@ -1841,6 +1881,7 @@ export class SessionManager {
 				return { accepted: mode, deferred: true };
 			}
 			input.onAccepted?.();
+			if (notice) notice.queuedAs = "follow_up";
 			live.agent.followUp(message);
 			this.bus.publish(id, "message_queued", { mode, text: input.text });
 			return { accepted: mode };
@@ -1877,8 +1918,9 @@ export class SessionManager {
 				else await hook;
 				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			}
-			await live.agent.prompt(message);
-		}, message, undefined, recallCandidate);
+			const next = this.promptOrNextQueued(live, message);
+			if (next) await live.agent.prompt(next);
+		}, question ? undefined : message, undefined, recallCandidate);
 		return { accepted: "prompt" };
 	}
 
@@ -1940,6 +1982,45 @@ export class SessionManager {
 		throw conflict(`session is idle; use mode "prompt" (mode "${mode}" needs an active run)`);
 	}
 
+	/** If the prompt expired during startup, do not strand messages accepted while it was starting. */
+	private promptOrNextQueued(live: Live, message: AgentMessage): AgentMessage | undefined {
+		if (!skipQuestionNotice(message)) return message;
+		for (const mode of ["steer", "follow_up"] as const) {
+			const queue = agentQueue(live, mode);
+			let next: AgentMessage | undefined;
+			while ((next = queue?.shift())) if (!skipQuestionNotice(next)) return next;
+		}
+		return undefined;
+	}
+
+	/** Retract by question identity, never by text (two questions can have identical wording). */
+	private retractQuestionNotices(askerId: string, toolCallId?: string): void {
+		const matching = (message: AgentMessage) => {
+			const notice = questionNotices.get(message);
+			return notice?.request.sessionId === askerId && (toolCallId === undefined || notice.request.toolCallId === toolCallId) ? notice : undefined;
+		};
+		for (const live of this.live.values()) {
+			const queue = agentQueue(live, "follow_up");
+			for (const message of queue?.slice() ?? []) {
+				const notice = matching(message);
+				if (!notice) continue;
+				const index = queue!.indexOf(message);
+				if (index < 0) continue;
+				queue!.splice(index, 1);
+				dropQuestionNotice(message);
+			}
+			for (const item of live.deferred?.slice() ?? []) {
+				if (item.kind !== "message") continue;
+				const notice = matching(item.message);
+				if (!notice) continue;
+				const index = live.deferred!.indexOf(item);
+				if (index < 0) continue;
+				live.deferred!.splice(index, 1);
+				dropQuestionNotice(item.message);
+			}
+		}
+	}
+
 	/** Removes one not-yet-delivered steer/follow_up message (the first one in that queue with this text). */
 	cancelQueued(id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean): boolean {
 		this.get(id);
@@ -1956,8 +2037,7 @@ export class SessionManager {
 			return true;
 		};
 		if (deferred) return mode === "follow_up" && held();
-		// an agent CLI keeps steers in its follow-up queue
-		if (live.acp && mode === "steer") mode = "follow_up";
+		mode = this.queueMode(live, mode);
 		const items = agentQueue(live, mode);
 		if (!items) return deferred === undefined && mode === "follow_up" && held();
 		const i = items.findIndex((m) => queuedText(m) === text);
@@ -2544,7 +2624,11 @@ export class SessionManager {
 				continue;
 			}
 			const batch: Extract<Deferred, { kind: "message" }>[] = [];
-			while (live.deferred[0]?.kind === "message") batch.push(live.deferred.shift() as Extract<Deferred, { kind: "message" }>);
+			while (live.deferred[0]?.kind === "message") {
+				const item = live.deferred.shift() as Extract<Deferred, { kind: "message" }>;
+				if (!skipQuestionNotice(item.message)) batch.push(item);
+			}
+			if (!batch.length) continue;
 			const [first, ...rest] = batch as [Extract<Deferred, { kind: "message" }>, ...Extract<Deferred, { kind: "message" }>[]];
 			const origin: RunOrigin = batch.some((m) => m.origin === "user") ? "user" : batch.some((m) => m.origin === "schedule") ? "schedule" : first.origin;
 			const deferredRecall: RecallCandidate | undefined = first.origin === "user" ? { message: first.message, text: first.text, userSeq: null } : undefined;
@@ -2560,11 +2644,12 @@ export class SessionManager {
 				}
 			}
 			this.run(id, live, "prompt", origin, async () => {
-				for (const r of rest) live.agent.followUp(r.message);
+				for (const r of rest) if (!skipQuestionNotice(r.message)) live.agent.followUp(r.message);
 				await this.autoCompact(id);
 				if (live.stopCause === "user" && live.recallCandidate) return;
-				await live.agent.prompt(first.message);
-			}, first.message, undefined, deferredRecall);
+				const message = this.promptOrNextQueued(live, first.message);
+				if (message) await live.agent.prompt(message);
+			}, questionNotices.has(first.message) ? undefined : first.message, undefined, deferredRecall);
 			return;
 		}
 	}
@@ -2665,8 +2750,8 @@ export class SessionManager {
 				const primary = { provider: activeModel?.provider ?? currentRecord?.provider ?? "", model: activeModel?.id ?? currentRecord?.model ?? "" };
 				const fb = fallbackSettings.resolve(primary);
 				if (!fb) return null;
-				const fbModel = this.registry.models.getModel(fb.provider, fb.model);
-				if (!fbModel || !(await this.registry.models.checkAuth(fb.provider))) return null;
+				const fbModel = await this.usableApiChatModel(fb);
+				if (!fbModel) return null;
 				return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 			},
 			sleep: async (delayMs) => {
@@ -2841,6 +2926,25 @@ export class SessionManager {
 		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
 		const mcpGuides = this.currentMcpGuides(record.id, snapshot, rendered);
 		const readTracker = new Map<string, ReadTrackEntry>();
+		const queueObserver = (n: QueueNotice) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true });
+		const requestedTier = (provider: string, modelId: string) => {
+			const current = this.get(record.id);
+			return current.provider === provider && current.model === modelId ? current.serviceTier ?? null : null;
+		};
+		const firstDispatch = Symbol("firstDispatch");
+		type StreamArgs = Parameters<Agent["streamFunction"]>;
+		type StreamOpts = NonNullable<StreamArgs[2]> & { [firstDispatch]?: AssistantMessageEventStream };
+		const stream = withUpstreamRetry<[StreamArgs[0], StreamArgs[1], StreamOpts?]>((m, ctx, opts) => {
+			const first = opts?.[firstDispatch];
+			if (first) {
+				delete opts[firstDispatch];
+				return first;
+			}
+			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver), requestedTier(m.provider, m.id));
+		}, {
+			...DEFAULT_UPSTREAM_RETRY,
+			onRetry: (attempt, maxRetries, delayMs, errorMessage) => this.bus.publish(record.id, "run_retrying", { attempt, maxRetries, delayMs, ...(retryReason(errorMessage) ? { reason: retryReason(errorMessage) } : {}) }, { ephemeral: true }),
+		});
 		const agent = new Agent({
 			initialState: {
 				systemPrompt: buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides),
@@ -2849,18 +2953,16 @@ export class SessionManager {
 				tools: this.sessionTools(record.id, snapshot.tools, workDirOf(record), readTracker),
 				messages: history,
 			},
-			// A gateway that drops for a moment (502 …) is waited out instead of ending the run
-			streamFn: withUpstreamRetry(async (m, ctx, opts) => {
-				const current = this.get(record.id);
-				const tier = current.provider === m.provider && current.model === m.id ? current.serviceTier ?? null : null;
-				// A connection at its request limit makes the call wait in line; the session says so instead of looking stuck.
-				return streamAtTier(this.registry, m, ctx, onQueue(opts, (n) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true })), tier);
-			}, {
-				...DEFAULT_UPSTREAM_RETRY,
-				onRetry: (attempt, maxRetries, delayMs, errorMessage) => this.bus.publish(record.id, "run_retrying", { attempt, maxRetries, delayMs, ...(retryReason(errorMessage) ? { reason: retryReason(errorMessage) } : {}) }, { ephemeral: true }),
-			}),
+			streamFn: async (m, ctx, opts) => {
+				const { isProvisionalInputValid, ...options } = opts ?? {};
+				if (!isProvisionalInputValid) return stream(m, ctx, opts);
+				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
+				const first = await streamAtTier(this.registry, m, ctx, onQueue(options, queueObserver), requestedTier(m.provider, m.id), isProvisionalInputValid);
+				return first && stream(m, ctx, { ...options, [firstDispatch]: first });
+			},
 			sessionId: record.id,
 			transformContext: async (messages) => this.transformContext(record.id, messages),
+			filterQueuedMessage: (message) => questionNotices.has(message) ? !skipQuestionNotice(message) : undefined,
 			prepareNextTurnWithContext: async (turn) => {
 				const out = await this.compactMidRun(record.id, turn.context.tools);
 				const tools = this.retargetTools(record.id);
@@ -2931,23 +3033,29 @@ export class SessionManager {
 	 */
 	private attachAcpAgent(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, live: Live): void {
 		const deps = this.acp!;
-		const history = this.projectedMessages(record.id);
+		const history = this.projectedMessages(record.id, true);
 		const closing = this.acpClosingById.get(record.id);
 		const bridge = deps.bridge?.open(record.id);
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			acp = createAcpAgent(deps, {
 				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
+				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
+				archivedCalls: ids => this.store.archivedCalls(record.id, ids).map(({ seq, message }) => {
+					this.acpToolMessages.set(message, { seq });
+					return message;
+				}),
 				onToolCallChanged: (message, revised) => {
 					const saved = this.acpToolMessages.get(message);
 					if (!saved) return;
-					const { seq, eventId } = saved;
+					const { seq } = saved;
+					if (saved.eventId === undefined) saved.eventId = this.bus.messageEndId(record.id, seq) ?? null;
 					this.store.replaceMessage(record.id, seq, message);
-					this.bus.replaceMessageEnd(eventId, { seq, message: stripToolMessageImages(message) });
+					if (saved.eventId !== null) this.bus.replaceMessageEnd(saved.eventId, { seq, message: stripToolMessageImages(message) });
 					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null });
 					if (message.role === "toolResult") {
 						const result = { content: message.content, details: message.details };
@@ -2994,6 +3102,8 @@ export class SessionManager {
 		const failover = deps?.failover;
 		const record = this.store.get(id);
 		if (!deps || !failover || !record || !live.acp || record.model !== live.acp.state.model.id || record.closed || !isAcpProvider(record.provider)) return undefined;
+		// a chat put on this account by hand stays there (the person chose it, e.g. to keep another account's limit)
+		if (record.accountPinned) return undefined;
 		const current = acpProfileOf(record.model);
 		if (deps.legacy?.pending(id, current)) return undefined;
 		if (!failover.switches(live.acp.kind, failure)) return undefined;
@@ -3017,6 +3127,7 @@ export class SessionManager {
 	 */
 	private async recoverOnOtherAccount(id: string, live: Live): Promise<{ attempted: boolean; error?: string | null; interrupted?: boolean }> {
 		let attempted = false;
+		const expiredNoticeTurns = new Set<number>();
 		for (let hop = 0; hop < MAX_ACCOUNT_SWITCHES; hop++) {
 			const failure = live.acpFailure;
 			live.acpFailure = undefined;
@@ -3024,7 +3135,7 @@ export class SessionManager {
 			const messages = live.agent.state.messages;
 			const last = messages[messages.length - 1];
 			if (last?.role !== "assistant" || last.stopReason !== "error") break;
-			const prompt = promptOfLastTurn(messages);
+			let prompt = promptOfLastTurn(messages);
 			if (!prompt) break;
 			const target = this.failoverTarget(id, live, failure);
 			if (!target) break;
@@ -3033,7 +3144,17 @@ export class SessionManager {
 			if (!record || !model) break;
 			const from = acpProfileOf(record.model);
 			live.acpTried = new Set([...(live.acpTried ?? []), from, target.profile]);
-			const queued = [...(live.acp?.followUpQueue.messages ?? [])];
+			const queued = [...(live.acp?.followUpQueue.messages ?? [])].filter((m) => !skipQuestionNotice(m));
+			const notice = questionNotices.get(prompt);
+			const noticeSeq = live.currentTurnSeq;
+			const firstDelivery = notice?.check() === false;
+			if (firstDelivery) {
+				// Do not replay the expired notice, but carry any unrelated messages to the next account.
+				const next = queued.shift();
+				if (next?.role !== "user") break;
+				prompt = next;
+				if (noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
+			}
 			const fromName = this.accountName(from);
 			const toName = this.accountName(target.profile);
 			attempted = true;
@@ -3052,19 +3173,24 @@ export class SessionManager {
 			} catch (e) {
 				return { attempted, error: e instanceof Error ? e.message : String(e) };
 			}
-			for (const q of queued) live.agent.followUp(q);
-			const carried = this.accountSwitchNote(id);
-			// the message as the person sent it (an earlier switch's marker and note left out)
-			const body = (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
-				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
-			const content = [...(carried ? [{ type: "text" as const, text: `${HINT_OPEN}${carried}</pipaya-hint>` }] : []), ...body];
-			const retry = { role: "user" as const, content, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } };
+			for (const q of queued) if (!skipQuestionNotice(q)) live.agent.followUp(q);
 			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
-			try {
-				await live.agent.prompt(retry);
-			} catch (e) {
-				return { attempted, error: e instanceof Error ? e.message : String(e) };
-			}
+			// Compute both versions against the old transcript, before the next CLI records its prompt.
+			const carried = this.accountSwitchNote(id, firstDelivery, expiredNoticeTurns);
+			const withoutRetry = notice && !firstDelivery ? this.accountSwitchNote(id, true, expiredNoticeTurns) : carried;
+			const acp = live.acp!;
+			// An expired retry must not consume the handoff. Send only history, not the abandoned turn's partial work,
+			// when the replacement prompt is a first delivery.
+			const body = firstDelivery ? undefined : (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
+				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
+			const retry = body ? { role: "user" as const, content: body, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } } : undefined;
+			if (retry && notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
+			acp.handoffOnNextPrompt = (delivered) => {
+				if (retry && delivered !== retry && noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
+				return `${HINT_OPEN}${delivered === retry ? carried : withoutRetry}</pipaya-hint>`;
+			};
+			try { await live.agent.prompt(retry ?? prompt); }
+			catch (e) { return { attempted, error: e instanceof Error ? e.message : String(e) }; }
 		}
 		return { attempted, error: null };
 	}
@@ -3099,16 +3225,16 @@ export class SessionManager {
 	 * What the account a chat switched to is told: that it continues a conversation another account of the same CLI
 	 * started, and the transcript before the prompt it is asked again (the summary of an earlier compaction first).
 	 */
-	private accountSwitchNote(id: string): string | null {
+	private accountSwitchNote(id: string, firstDelivery: boolean, expiredNoticeTurns: ReadonlySet<number>): string {
 		const compaction = this.store.latestCompaction(id);
 		const after = compaction?.uptoSeq ?? -1;
 		const messages = recentMessages((before) => this.store.messages(id, { tail: 50, before, after }), HANDOFF_MAX_CHARS * 2);
 		// everything from the prompt being asked again on (it goes along itself) is left out
 		const asked = messages.findLastIndex((m) => (m.message as { role?: string }).role === "user" && !isSwitchPrompt(m.message));
-		const earlier = asked >= 0 ? messages.slice(0, asked) : messages;
+		const earlier = (asked >= 0 ? messages.slice(0, asked) : messages).filter((m) => !expiredNoticeTurns.has(m.seq));
 		const body = handoffContext(compaction?.summary ?? null, earlier, HANDOFF_MAX_CHARS);
 		// what the previous account already did on this message before it stopped (files it changed are still changed)
-		const started = asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX) : "";
+		const started = !firstDelivery && asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX) : "";
 		return [
 			SWITCH_HINT_HEAD,
 			...(body.trim() ? ["The conversation so far (older messages left out):", body] : []),
@@ -3282,6 +3408,7 @@ export class SessionManager {
 			delegateRoles: () => this.delegatePolicy().roles,
 			delegateModels: () => this.delegatePolicy(),
 			chatModels: () => this.chatModelIds,
+			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerEnabled: () => !this.disabledTools().includes("peer"),
 			peers: {
 				send: (to, message, opts) => this.peers.send(sessionId, to, message, opts),
@@ -3333,6 +3460,30 @@ export class SessionManager {
 		return this.defaultThinkingLevel(provider, modelId);
 	}
 
+	/** Whether a subagent may run on this provider: any API model, and of the agent CLIs only an opted-in restricted Claude Code. */
+	private cliCanDelegate(provider: string): boolean {
+		return !isAcpProvider(provider) || (!!this.acp && provider === "acp-claude" && cliDelegateEnabled());
+	}
+
+	private async usableApiChatModel({ provider, model }: { provider: string; model: string }) {
+		if (isAcpProvider(provider) || this.registry.isImageModel?.(provider, model) || this.registry.isModelHidden?.(provider, model)) return null;
+		const registered = this.registry.models.getModel(provider, model);
+		return registered && await this.registry.models.checkAuth(provider) ? registered : null;
+	}
+
+	/**
+	 * The API model a subagent of an agent-CLI chat runs on when neither the call nor its role names one: the new-chat
+	 * default, else the fallback model (with the fallback's own strength), each only when it is a visible chat model whose
+	 * provider is signed in. `allowlist`/`defined` delegate policies govern the call's `model` argument, not this choice.
+	 */
+	private async delegateStandIn(): Promise<{ provider: string; model: string; thinkingLevel?: ThinkingLevel } | null> {
+		const def = this.registry.defaultSelection?.();
+		if (def && await this.usableApiChatModel(def)) return { provider: def.provider, model: def.model };
+		const fb = this.fallbackModel?.resolve();
+		if (fb && await this.usableApiChatModel(fb)) return { provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) };
+		return null;
+	}
+
 	/**
 	 * `delegate`: a one-off subagent run. The subagent is a bare Agent that is never stored, so it is no session and shows in no list;
 	 * only its final text goes back to the parent. Limits are enforced here and reported as conflicts, never dropped silently.
@@ -3358,6 +3509,18 @@ export class SessionManager {
 		if (!def) throw notFound(`subagent role "${input.role}"; available: ${[...defs.keys()].join(", ") || "none (add files to ~/.agents/subagents or .agents/subagents, or switch a role on in the settings)"}`);
 		const spec = chooseModel(pol, input.model, def.model);
 		let provider = rec.provider, modelId = rec.model;
+		if (!spec && !this.cliCanDelegate(provider)) {
+			// A chat on an agent CLI that cannot run headless subagents: a subagent with no model of its own runs on the
+			// new-chat default model, else the fallback model, instead of inheriting a model it can never use.
+			const alt = await this.delegateStandIn();
+			if (!alt) {
+				const remedy = pol.policy === "defined" ? "use a role that names an API model" : "pass `model` (an API model) or use a role that names one";
+				throw badRequest(`this chat runs on an agent CLI, which cannot run subagents; ${remedy}, or set a signed-in default or fallback API model`);
+			}
+			provider = alt.provider;
+			modelId = alt.model;
+			if (!def.thinking) requestedThinking ??= alt.thinkingLevel;
+		}
 		if (spec) {
 			const split = this.splitSpec(undefined, spec, rec.provider);
 			if (split.provider && split.model) {
@@ -3375,7 +3538,7 @@ export class SessionManager {
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
 		const cli = isAcpProvider(provider);
-		if (cli && (!this.acp || provider !== "acp-claude" || !cliDelegateEnabled())) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
+		if (!this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
 		this.assertVisibleModel(provider, modelId);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
@@ -3461,8 +3624,9 @@ export class SessionManager {
 							resolveFallback: async () => {
 								const active = agent.state.model;
 								const fb = fallbackSettings.resolve({ provider: active.provider, model: active.id });
-								const fbModel = fb && this.registry.models.getModel(fb.provider, fb.model);
-								if (!fb || !fbModel || isAcpProvider(fb.provider) || !(await this.registry.models.checkAuth(fb.provider))) return null;
+								if (!fb) return null;
+								const fbModel = await this.usableApiChatModel(fb);
+								if (!fbModel) return null;
 								return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 							},
 							sleep: async (delayMs) => {
@@ -3673,7 +3837,7 @@ export class SessionManager {
 		return out;
 	}
 
-	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId: number }>();
+	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId?: number | null }>();
 
 	private onAgentEvent(sessionId: string, live: Live, event: AgentEvent): void {
 		this.forwardToExtensions(sessionId, event, live.stopCause);
@@ -3903,7 +4067,22 @@ export class SessionManager {
 		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
 	}
 
-	private async resolveModel(provider?: string, model?: string): Promise<{ provider: string; model: string }> {
+	/**
+	 * The account's own model id for an "auto" model ("*" then "/<value>", listed once for all accounts of a CLI): the first account
+	 * in the settings order that can run it now (`keep` first, `exclude` never). 400 when no account can.
+	 */
+	private accountFor(provider: string, model: string, opts: { keep?: string; exclude?: string } = {}): string {
+		const deps = this.acp;
+		if (!deps || !isAcpProvider(provider) || provider === "acp") throw badRequest(`unknown model ${provider}/${model}`);
+		const cut = model.indexOf("/");
+		const value = cut < 0 ? undefined : model.slice(cut + 1) || undefined;
+		const spent = (id: string) => !!deps.failover?.spentUntil(id);
+		const pick = deps.profiles.pickAccount(provider.slice(4) as AcpAgentKind, value, { ...opts, spent });
+		if (!pick) throw badRequest("no account of this agent CLI can run this model now (signed out, used up or switched off)");
+		return value ? `${pick.id}/${value}` : pick.id;
+	}
+
+	private async resolveModel(provider?: string, model?: string, opts: { exclude?: string } = {}): Promise<{ provider: string; model: string }> {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
 		const p = provider ?? defaults?.provider;
@@ -3914,7 +4093,9 @@ export class SessionManager {
 			if (!first) throw badRequest("no account is currently available for automatic switching");
 			return { provider, model: first.id };
 		}
-		const m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
+		let m = model ?? (!provider || provider === defaults?.provider ? defaults?.model : undefined);
+		// a saved default may be "any account" too
+		if (p && isAutoModel(m)) m = this.accountFor(p, m!, opts);
 		if (p && m) {
 			if (!this.registry.models.getModel(p, m)) throw badRequest(`unknown model ${p}/${m}${this.availableModelsHint()}`);
 			this.assertVisibleModel(p, m);

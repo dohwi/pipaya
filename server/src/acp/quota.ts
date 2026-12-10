@@ -77,7 +77,7 @@ export function epochMs(v: unknown): number | null {
 	return Number.isFinite(t) && t > 0 ? t : null;
 }
 
-const CLAUDE_WINDOWS: [key: string, label: string, minutes: number][] = [
+export const CLAUDE_WINDOWS: [key: string, label: string, minutes: number][] = [
 	["five_hour", "5-hour", 300],
 	["seven_day", "Weekly", 10_080],
 	["seven_day_opus", "Weekly · Opus", 10_080],
@@ -109,7 +109,7 @@ export function parseClaudeUsage(response: unknown): Pick<AcpQuotaView, "status"
 }
 
 /** A window length in minutes as a label ("5-hour", "Weekly", "30-day"). */
-function windowLabel(minutes: number | undefined): string {
+export function windowLabel(minutes: number | undefined): string {
 	if (!minutes) return "Limit";
 	if (minutes === 10_080) return "Weekly";
 	if (minutes % 1440 === 0) return `${minutes / 1440}-day`;

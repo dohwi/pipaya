@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mapTool, replayTurns } from "../src/acp/transcript.ts";
-import { mergeTool } from "../src/acp/native-tools.ts";
+import { CodexOutcomes, mergeTool } from "../src/acp/native-tools.ts";
 
 const block = (text: string) => ({ type: "content", content: { type: "text", text } });
 const provider = "acp-claude";
@@ -41,6 +41,17 @@ test("Codex spawn and wait correlate a result by receiver, not the wait tool id"
 	const [turn] = replayTurns([prompt, { sessionUpdate: "tool_call", toolCallId: "p", title: "spawnAgent", rawInput: { ...thread, prompt: "look" }, status: "completed" },
 		{ sessionUpdate: "tool_call", toolCallId: "w", title: "wait", rawInput: { ...thread, agentsStates: { child: { status: "completed", message: "report" } } }, status: "completed" }], { provider: "acp-codex", model: "m" });
 	expect(turn?.messages).toMatchObject([{}, { content: [{ name: "subagent", arguments: { task: "look", model: "mini" } }, {}] }, { toolCallId: "p", content: [{ text: "report" }] }, {}]);
+});
+
+test("replay reparents finished activities on the announced receiver thread only", () => {
+	const read = (id: string, thread: string) => ({ sessionUpdate: "tool_call", toolCallId: id, kind: "read", rawInput: { agentThreadId: thread, path: id }, status: "completed" });
+	const [turn] = replayTurns([prompt, read("a", "child"), read("b", "other"), read("c", "child"),
+		{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "parent" } },
+		{ sessionUpdate: "tool_call", toolCallId: "spawn", title: "spawnAgent", rawInput: { senderThreadId: "root", receiverThreadIds: ["child"] } }], { provider: "acp-codex", model: "m" });
+	const message = turn?.messages[1];
+	expect(message?.role === "assistant" && message.content.map(b => b.type === "toolCall" && b.arguments)).toEqual([
+		{ path: "a", acpParentId: "spawn" }, { path: "b" }, { path: "c", acpParentId: "spawn" },
+	]);
 });
 
 test("a raw confirmation does not replace a previously reported edit diff", () => {
@@ -141,4 +152,15 @@ test("raw output supplies text beside images or instead of whitespace, but never
 		expect(show([block(" "), img, block("\n")])).toEqual([image, raw]);
 		expect(show([img, block("display")])).toEqual([image, { type: "text", text: "display" }]);
 	}
+});
+
+test("unmatched activity has a bounded oldest-first window across receiver threads", () => {
+	const codex = new CodexOutcomes();
+	for (let i = 0; i < 257; i++) codex.withParent({ toolCallId: String(i), rawInput: { agentThreadId: i % 2 ? "a" : "b" } });
+	const repaired: string[] = [];
+	codex.observe({ title: "spawnAgent", toolCallId: "spawn", rawInput: { senderThreadId: "root", receiverThreadIds: ["a", "b"] } }, id => repaired.push(id));
+	expect(repaired).toHaveLength(256);
+	expect(repaired).not.toContain("0");
+	expect(repaired).toContain("256");
+	expect(codex.unmatchedActivity("256")).toBe(false);
 });

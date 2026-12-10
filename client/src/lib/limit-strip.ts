@@ -8,6 +8,9 @@ import type { Session } from "./types";
  * the tightest window its accounts have left. Pure helpers here; the strip component and the feed live elsewhere.
  */
 
+/** The pi SDK providers whose subscription limits the server reads (server/src/provider-limits.ts). */
+export const PI_LIMIT_PROVIDERS: readonly string[] = ["anthropic", "openai-codex"];
+
 /** Where the strip sits: the header's right end on wider screens / the sidebar top on a phone ("auto"), or nowhere. */
 export type LimitStripMode = "auto" | "off";
 export const parseLimitStripMode = (raw: unknown): LimitStripMode => (raw === "off" ? "off" : "auto");
@@ -25,10 +28,12 @@ export interface LimitAccount extends AccountLimits {
 	name: string;
 	/** Tile it belongs to: an agent id or the provider an extension named. */
 	tile: string;
-	/** Who reported it: "acp" or the extension id. */
+	/** Who reported it: "acp" (agent CLIs), "pi" (pi SDK subscriptions) or the extension id. */
 	source: string;
 	/** The tile's name an extension gave (its provider); CLI tiles take the server's name instead. */
 	provider?: string;
+	/** An extension says this account is the one its source works on now (CLI accounts: see activeAccounts). */
+	inUse?: boolean;
 }
 
 export interface LimitTile {
@@ -44,6 +49,17 @@ export interface LimitTile {
 
 /** A CLI's id as a name when the server gave none: "codex" -> "Codex". */
 export const agentLabel = (agent: string): string => (agent ? agent[0]!.toUpperCase() + agent.slice(1) : agent);
+
+/**
+ * The pi SDK subscription readings as strip accounts: one tile per provider (`pi:<provider>`, never a CLI's tile), named
+ * by the provider the server gives and listing the signed-in account (its email when the server shows it).
+ */
+export function piAccounts(readings: ReadonlyMap<string, AccountLimits & { provider?: string }>): LimitAccount[] {
+	return [...readings.entries()].map(([key, q]) => {
+		const provider = q.provider?.trim() || q.agent;
+		return { ...q, key, name: q.label?.trim() || provider, tile: `pi:${q.agent}`, provider, source: "pi" };
+	});
+}
 
 /** Tiles in first-seen order (the server's profile order), the hidden ones left out. */
 export function limitTiles(accounts: LimitAccount[], hidden: readonly string[] = [], names: ReadonlyMap<string, string> = new Map()): LimitTile[] {
@@ -103,20 +119,29 @@ export function activeAccounts(sessions: readonly Pick<Session, "id" | "provider
 	return new Set([...pick.values()].map((p) => p.key));
 }
 
+/** The accounts in use: the CLIs' (activeAccounts) plus every one an extension marked `inUse`. */
+export const inUseAccounts = (cli: ReadonlySet<string>, accounts: readonly LimitAccount[]): Set<string> =>
+	new Set([...cli, ...accounts.filter((a) => a.inUse).map((a) => a.key)]);
+
 /** Every tile id the accounts give, hidden or not (the settings list). */
 export const tileIds = (accounts: LimitAccount[], names: ReadonlyMap<string, string> = new Map()): { id: string; label: string }[] =>
 	[...new Map(accounts.map(a => [a.tile, { id: a.tile, label: tileLabel(a, names) }])).values()];
 
-/** A tile's name: the CLI's name from the server (`names` by `acp-<agent>`), or what the extension called its provider. */
+/**
+ * A tile's name: the CLI's name from the server (`names` by `acp-<agent>`), or the provider's name (a pi SDK subscription,
+ * or what an extension called its provider).
+ */
 export const tileLabel = (a: Pick<LimitAccount, "tile" | "source" | "provider">, names: ReadonlyMap<string, string> = new Map()): string =>
 	a.source === "acp" ? names.get(`acp-${a.tile}`) || agentLabel(a.tile) : a.provider || a.tile;
 
 /**
- * The name over one source's run of tiles: "CLI" for the app's own agent CLIs; for an extension, the prefix its tiles
+ * The name over one source's run of tiles: "CLI" for the app's own agent CLIs, "PI SDK" for the subscriptions signed in
+ * through the pi SDK; for an extension, the prefix its tiles
  * share ("Relay" for "Relay · Alpha", "Relay · Beta"), else the extension's name, else its id.
  */
 export function familyLabel(source: string, labels: readonly string[], extName?: string): string {
 	if (source === "acp") return "CLI";
+	if (source === "pi") return "PI SDK";
 	const heads = labels.map((l) => (l.includes(" · ") ? l.slice(0, l.indexOf(" · ")).trim() : ""));
 	const head = heads[0];
 	if (head && heads.every((h) => h === head)) return head;
@@ -134,8 +159,9 @@ export function limitAlerts(accounts: LimitAccount[], at: LimitAlertAt, seen: Ma
 	if (!at) return [];
 	const out: { account: LimitAccount; label: string; remaining: number }[] = [];
 	for (const a of accounts) {
-		// only the app's own readings warn: an extension's numbers show in the strip but never raise an app toast
-		if (a.source !== "acp") continue;
+		// only the app's own readings warn (agent CLIs, pi SDK subscriptions): an extension's numbers show in the strip
+		// but never raise an app toast
+		if (a.source !== "acp" && a.source !== "pi") continue;
 		const limits = remainingLimits(a);
 		if (!limits.length) continue;
 		// an account read for the first time (just connected, just added) only marks what is already low: old news
@@ -255,6 +281,7 @@ export function parseExtensionLimits(owner: string, raw: unknown): LimitAccount[
 			status,
 			windows: status === "ok" ? windows : [],
 			...(checked !== undefined && checked > 0 ? { checkedAt: checked } : {}),
+			...(o.inUse === true ? { inUse: true } : {}),
 		});
 	}
 	return out;

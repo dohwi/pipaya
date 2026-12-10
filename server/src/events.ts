@@ -71,6 +71,12 @@ export class EventBus {
 		return event;
 	}
 
+	/** Resolve a stored message's event after a restart; retention may already have pruned it. */
+	messageEndId(sessionId: string, seq: number): number | undefined {
+		const row = this.db.query("SELECT id FROM events WHERE session_id = ? AND type = 'message_end' AND json_valid(data) AND json_extract(data, '$.seq') = ? ORDER BY id DESC LIMIT 1").get(sessionId, seq) as { id: number } | null;
+		return row?.id;
+	}
+
 	/** A CLI revised the args of a tool after its assistant message ended. Live clients get tool_execution_update. */
 	replaceMessageEnd(id: number, data: unknown): void {
 		this.db.query("UPDATE events SET data = ? WHERE id = ? AND type = 'message_end'").run(JSON.stringify(data), id);

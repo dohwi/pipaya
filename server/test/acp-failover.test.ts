@@ -1,12 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpFailover, classifyAcpFailure, EXHAUSTED_DEFAULT_MS, modelOnAccount, resetFromReading } from "../src/acp/failover.ts";
-import { RpcError } from "../src/acp/rpc.ts";
+import { AcpRpc, RpcError } from "../src/acp/rpc.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import type { QuestionManager } from "../src/questions.ts";
+import type { SessionStore } from "../src/store.ts";
 
 /**
  * Automatic account switching for agent CLIs: a chat whose account spent its usage limit goes on with the next account of
@@ -299,6 +301,100 @@ describe("automatic account switching in a chat", () => {
 		expect(shown.at(-3)).toBe("hello");
 	});
 
+	for (const secondAccountSpent of [false, true]) {
+		test(`an expired notice is not retried; promotion keeps its transcript entry (${secondAccountSpent ? "two switches" : "one switch"})`, async () => {
+			const [watcher, asker] = [await chat(), await chat()];
+			const { store, questions } = app.sessions as unknown as { store: SessionStore; questions: QuestionManager };
+			store.watch(asker, watcher);
+			spend("c1");
+			if (secondAccountSpent) spend("c2");
+			const { promise: delivered, resolve: onDelivered } = Promise.withResolvers<void>();
+			const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+			const switchReasons: string[] = [];
+			const off = app.bus.subscribe((e) => {
+				if (e.type === "run_retrying") switchReasons.push((e.data as { reason: string }).reason);
+			}, watcher);
+			const request = AcpRpc.prototype.request;
+			const prompts: string[] = [];
+			const spy = spyOn(AcpRpc.prototype, "request").mockImplementation(async function (this: AcpRpc, method, params, onReply) {
+				if (method === "session/prompt") {
+					const text = JSON.stringify(params.prompt);
+					prompts.push(text);
+					if (text.includes("is waiting for an answer")) { onDelivered(); await resume; }
+				}
+				return request.call(this, method, params, onReply);
+			});
+			try {
+				const answer = questions.ask({ sessionId: asker, toolCallId: "q", question: "still waiting?", allowFreeText: true });
+				await delivered;
+				await app.sessions.send(watcher, { text: "carried note", mode: "follow_up" });
+				expect(questions.answer(asker, "q", { answer: "yes" })).toBe("ok");
+				expect((await answer).status).toBe("answered");
+				release();
+				await untilIdle(watcher);
+				expect((await api("GET", `/sessions/${watcher}`)).json.model).toBe(secondAccountSpent ? "c3" : "c2");
+				expect(switchReasons).toEqual(secondAccountSpent
+					? ["usage limit reached: Claude A → Claude B", "usage limit reached: Claude B → Claude C"]
+					: ["usage limit reached: Claude A → Claude B"]);
+				const all = await transcript(watcher);
+				const promoted = all[2];
+				if (secondAccountSpent) expect(all.at(-2).pipayaAccountSwitch).toEqual({ from: "Claude B", to: "Claude C", reason: "limit" });
+				expect(promoted.role).toBe("user");
+				expect(texts([promoted])).toEqual(["carried note"]);
+				expect(promoted.pipayaAccountSwitch).toBeUndefined();
+				expect(prompts).toHaveLength(secondAccountSpent ? 3 : 2);
+				for (const prompt of prompts.slice(1)) {
+					expect(prompt).toContain("This chat continues on another account");
+					expect(prompt).not.toContain("still waiting?");
+				}
+			} finally {
+				release();
+				off();
+				spy.mockRestore();
+				await api("DELETE", `/sessions/${watcher}`);
+				await api("DELETE", `/sessions/${asker}`);
+			}
+		});
+	}
+
+	test("a notice expiring during the new account's startup leaves history for the next prompt", async () => {
+		const [watcher, asker] = [await chat(), await chat()];
+		await say(watcher, "first question");
+		const { store, questions } = app.sessions as unknown as { store: SessionStore; questions: QuestionManager };
+		store.watch(asker, watcher);
+		spend("c1");
+		const { promise: starting, resolve: started } = Promise.withResolvers<void>();
+		const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+		const request = AcpRpc.prototype.request;
+		const prompts: string[] = [];
+		const spy = spyOn(AcpRpc.prototype, "request").mockImplementation(async function (this: AcpRpc, method, params, onReply) {
+			if (method === "session/prompt") prompts.push(JSON.stringify(params.prompt));
+			if (method === "session/new" && prompts.some((text) => text.includes("expire while switching"))) { started(); await resume; }
+			return request.call(this, method, params, onReply);
+		});
+		try {
+			const answer = questions.ask({ sessionId: asker, toolCallId: "late", question: "expire while switching", allowFreeText: true });
+			await starting;
+			await app.sessions.send(watcher, { text: "carried note", mode: "follow_up" });
+			expect(questions.answer(asker, "late", { answer: "yes" })).toBe("ok");
+			expect((await answer).status).toBe("answered");
+			release();
+			await untilIdle(watcher);
+			expect((await api("GET", `/sessions/${watcher}`)).json.model).toBe("c2");
+			expect(prompts).toHaveLength(2);
+			expect(prompts[1]).toContain("User: first question");
+			expect(prompts[1]).not.toContain("expire while switching");
+			const all = await transcript(watcher);
+			expect(all.at(-2).pipayaAccountSwitch).toBeUndefined();
+			expect(texts(all).at(-1)).toBe("note has history");
+		} finally {
+			release();
+			spy.mockRestore();
+			await api("DELETE", `/sessions/${watcher}`);
+			await api("DELETE", `/sessions/${asker}`);
+		}
+	});
+
 	test("the person stopping the run while it switches ends it; the chat is on the new account", async () => {
 		const id = await chat();
 		spend("c1");
@@ -356,6 +452,82 @@ describe("automatic account switching in a chat", () => {
 		expect((await api("PUT", "/acp/failover", { claude: { enabled: "yes" } })).status).toBe(400);
 		expect((await api("PUT", "/acp/failover", { gemini: { enabled: true } })).status).toBe(400);
 		expect((await api("POST", "/acp/profiles/nope/available")).status).toBe(404);
+	});
+});
+
+describe("one model for every account of a CLI (*/<model>)", () => {
+	const deps = () => (app.sessions as any).acp;
+	const both = () => {
+		for (const id of ["c1", "c2", "c3"]) deps().profiles.catalogs.set(id, { modelOption: "model", models: [{ value: "default", name: "Default" }, { value: "big", name: "Big 1" }, { value: "small", name: "Small 1" }], efforts: [] });
+	};
+	beforeEach(async () => {
+		for (const p of PROFILES) { unspend(p.id); deps().failover.forget(p.id); }
+		both();
+		await api("PUT", "/acp/profiles", { profiles: PROFILES });
+		await api("PUT", "/acp/failover", { claude: { enabled: true, onSignedOut: false }, codex: { enabled: false, onSignedOut: false } });
+	});
+	const models = async () => (await api("GET", "/models")).json.models as any[];
+
+	test("listed once per CLI model, beside each account's own", async () => {
+		const all = await models();
+		const auto = all.filter((m) => m.provider === "acp-claude" && m.acpAuto);
+		expect(auto.map((m) => m.id).sort()).toEqual(["*/big", "*/small"]);
+		expect(auto.find((m) => m.id === "*/big").name).toBe("Big 1");
+		expect(all.some((m) => m.id === "c2/big")).toBe(true);
+		// one account of a CLI switched on: nothing to choose between
+		deps().profiles.catalogs.set("x1", { modelOption: "model", models: [{ value: "big", name: "Big 1" }], efforts: [] });
+		await api("PUT", "/acp/profiles", { profiles: PROFILES.map((p) => (p.id === "x2" ? { ...p, enabled: false } : p)) });
+		expect((await models()).filter((m) => m.provider === "acp-codex" && m.acpAuto).length).toBe(0);
+		await api("PUT", "/acp/profiles", { profiles: PROFILES });
+		expect((await models()).filter((m) => m.provider === "acp-codex" && m.acpAuto).map((m) => m.id)).toContain("*/big"); // every account's models, once
+	});
+
+	test("a new chat goes on the first account that can run it, and is not pinned", async () => {
+		const r = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" });
+		expect(r.status).toBe(201);
+		expect(r.json.model).toBe("c1/big");
+		expect(r.json.accountPinned).toBeUndefined();
+		// a spent first account is passed over
+		deps().failover.mark("c1", "limit", Date.now() + 60_000);
+		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" })).json.model).toBe("c2/big");
+		// an account that hides the model is passed over too
+		await api("PUT", "/acp/profiles", { profiles: PROFILES.map((p) => (p.id === "c2" ? { ...p, hiddenModels: ["big"] } : p)) });
+		both();
+		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" })).json.model).toBe("c3/big");
+		// none left
+		deps().failover.mark("c3", "limit", Date.now() + 60_000);
+		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" })).status).toBe(400);
+	});
+
+	test("switching models in a chat keeps its account; a pinned chat is not moved by switching", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "c2/big", accountPinned: true })).json.id as string;
+		expect((await api("GET", `/sessions/${id}`)).json.accountPinned).toBe(true);
+		await say(id, "hello");
+		const p = await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "*/small" });
+		expect(p.status).toBe(200);
+		expect(p.json.model).toBe("c2/small");
+		expect(p.json.accountPinned).toBeUndefined();
+		// pinned again by choosing the account: a spent account fails the turn instead of switching
+		expect((await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "c2/small", accountPinned: true })).json.accountPinned).toBe(true);
+		spend("c2");
+		await say(id, "again");
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c2/small");
+		expect((await transcript(id)).at(-1).stopReason).toBe("error");
+		// automatic again: the next turn moves on
+		const back = await api("PATCH", `/sessions/${id}`, { provider: "acp-claude", model: "*/small" });
+		expect(back.json.model).toBe("c2/small"); // still the account its memory is on
+		await say(id, "third");
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1/small");
+		unspend("c2");
+	});
+
+	test("the id never reaches a running CLI, and moving to an API model drops the pin", async () => {
+		expect(() => deps().profiles.resolveModel("*/big")).toThrow();
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "c1/big", accountPinned: true })).json.id as string;
+		const any = (await models()).find((m: any) => !m.provider.startsWith("acp"));
+		if (!any) return;
+		const p = await api("PATCH", `/sessions/${id}`, { provider: any.provider, model: any.id });
+		expect(p.json.accountPinned).toBeUndefined();
 	});
 });
 

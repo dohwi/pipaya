@@ -255,7 +255,7 @@
 		top: 50%;
 		translate: -50% -50%;
 		width: min(var(--modal-w), calc(var(--vw) - var(--modal-gut)));
-		max-height: min(var(--modal-max-h), calc(var(--dvh) - 24px));
+		max-height: min(calc(var(--modal-max-h) * var(--modal-h-scale, 1)), calc(var(--dvh) - 24px));
 		display: flex;
 		flex-direction: column;
 		background: var(--bg-elev); /* flat: white / #1c1c21 with a crisp 1px border, no shadow */

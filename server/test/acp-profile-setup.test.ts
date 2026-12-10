@@ -99,20 +99,26 @@ describe("skills and instructions in each profile's folder", () => {
 			expect(readFileSync(join(cfg, "skills", "beta", "SKILL.md"), "utf8")).toBe("mine");
 			expect(first.kept).toContain(join(cfg, "skills", "beta"));
 			expect(existsSync(join(cfg, "skills", "proj"))).toBe(false); // project skills stay with the project
+			// only the skills pipaya linked count as its own (beta is the person's folder, proj stays with the project)
+			expect(first.skillRoots).toEqual([a.baseDir]);
 			const again = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [a, b] });
 			expect(again.linked).toEqual([]);
+			expect(again.skillRoots).toEqual([a.baseDir]); // an unchanged link still counts
 			// alpha switched off: its link goes; a link the person repointed is theirs now
 			rmSync(join(cfg, "CLAUDE.md"));
 			writeFileSync(join(cfg, "CLAUDE.md"), "my own memory");
 			const off = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [] });
 			expect(off.removed).toEqual([join(cfg, "skills", "alpha")]);
+			expect(off.skillRoots).toEqual([]);
 			expect(readFileSync(join(cfg, "CLAUDE.md"), "utf8")).toBe("my own memory");
 			const manifest = JSON.parse(readFileSync(join(cfg, MANIFEST), "utf8"));
 			expect(manifest.links).toEqual([]);
 			// a symlink the person made where pipaya would link is theirs too
 			symlinkSync(b.baseDir, join(cfg, "skills", "gamma"));
 			const g = skill(join(root, "skills"), "gamma");
-			expect(provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [g] }).kept).toContain(join(cfg, "skills", "gamma"));
+			const theirs = provisionProfile({ agent: "claude", configDir: cfg, home: h, skills: [g] });
+			expect(theirs.kept).toContain(join(cfg, "skills", "gamma"));
+			expect(theirs.skillRoots).toEqual([]);
 			unprovisionProfile("claude", cfg);
 			expect(readlinkSync(join(cfg, "skills", "gamma"))).toBe(b.baseDir);
 		} finally { rmSync(root, { recursive: true, force: true }); }
@@ -218,7 +224,12 @@ describe("skills and instructions in each profile's folder", () => {
 				const status = (await api("GET", `/sessions/${id}/status`)).json;
 				expect(status.acp?.bridgeWarning).toBe(seen ? undefined : "not_listed");
 				const answer = (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message.content[0].text;
-				expect(answer).toContain(seen ? "No goal" : "Native subagents");
+				if (seen) expect(answer).toContain("No goal");
+				else {
+					expect(answer).toContain("pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler");
+					expect(answer).toContain("only through pipaya's ask_user. If unavailable, decide and state your assumption; don't ask through another tool");
+					expect(answer).toContain("Native subagents");
+				}
 			}
 			expect(readFileSync(file, "utf8")).toBe(source);
 		} finally { await api("DELETE", `/sessions/${id}`); }

@@ -21,7 +21,7 @@
 		tile: LimitTile;
 		/** The account it stands for, when its CLI has several (each gets a meter of its own). */
 		account?: string;
-		/** That account is the one its CLI works on now (said to screen readers; it already sits first). */
+		/** That account is the one its source works on now: it sits first and screen readers say so (the popover shows the "사용 중" badge; the tile itself is not framed). */
 		inUse?: boolean;
 		open?: boolean;
 		onpick: (e: MouseEvent) => void;
@@ -61,9 +61,13 @@
 	onpointerleave={onleave}
 >
 	{#if mark}
+		{#if mark.image}
+		<img class="glyph" src={mark.image} alt="" aria-hidden="true" draggable="false" />
+		{:else}
 		<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" fill={mark.color} fill-rule={mark.mark.evenodd ? "evenodd" : "nonzero"}>
 			{#each mark.mark.d as d}<path {d} />{/each}
 		</svg>
+		{/if}
 	{:else}
 		<span class="glyph letter" aria-hidden="true">{tile.label.replace(/^CLIProxy · /, "").slice(0, 1)}</span>
 	{/if}
