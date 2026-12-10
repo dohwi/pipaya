@@ -68,3 +68,36 @@ test("UsageFeed: one read at a time, a later ask runs once after it (forced wins
 		await cleanup();
 	}
 });
+
+test("UsageFeed pi: its own feed per server, its own route, an old server's 404 is no subscriptions; changes route by id", async () => {
+	const { mod, ApiError, cleanup } = await load();
+	try {
+		const calls: string[] = [];
+		let pi: () => Promise<unknown[]> = async () => [{ agent: "anthropic", profileId: "anthropic", status: "ok", windows: [] }];
+		const api = {
+			baseUrl: "http://s3",
+			acpUsage: () => { calls.push("acp"); return Promise.resolve([]); },
+			providerUsage: (force: boolean) => { calls.push(force ? "pi!" : "pi"); return pi(); },
+		};
+		const feed = mod.usageFeedOf(api, "pi");
+		expect(feed).not.toBe(mod.usageFeedOf(api));
+		await feed.fetch();
+		expect([...feed.readings.keys()]).toEqual(["pi-anthropic\0anthropic"]);
+		pi = async () => { throw new ApiError(404); };
+		await feed.fetch(true);
+		expect(feed.readings.size).toBe(0);
+		expect(feed.problem).toBe("");
+		pi = async () => { throw new ApiError(0); };
+		await feed.fetch();
+		expect(feed.problem).toBe("서버 연결 확인");
+		const before = calls.length;
+		mod.usageChanged(api, "pi:anthropic");
+		await new Promise((r) => setTimeout(r, 0));
+		expect(calls.slice(before)).toEqual(["pi"]);
+		mod.usageChanged(api, "claude-1");
+		await new Promise((r) => setTimeout(r, 0));
+		expect(calls.slice(before)).toEqual(["pi", "acp"]);
+	} finally {
+		await cleanup();
+	}
+});
