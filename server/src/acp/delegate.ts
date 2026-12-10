@@ -72,10 +72,12 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		const tools = getCurrentTools(ctx.messages);
 		const { transcript } = delegateTranscript(ctx);
 		if (model.provider === "acp-agy" && profile.agent === "agy") {
-			// the account itself ("<profile>", no model) runs the CLI's default model, as last read from it
+			// the account itself ("<profile>", no model) runs the default model the CLI reported, never the model some chat
+			// switched to last (`currentModel`): that one may be hidden from this account's picker
 			const catalog = profiles.catalogs.get(profile.id);
-			const pick = value ?? catalog?.defaultModel ?? catalog?.currentModel;
+			const pick = value ?? catalog?.defaultModel;
 			if (!pick) throw new Error("CLI delegate needs an Antigravity model: open the account's model list once, or pick a model");
+			if (!value && profile.hiddenModels?.includes(pick)) throw new Error("CLI delegate: this account's default model is hidden; pick a model");
 			// only an effort this model offers (agy refuses others); none known leaves agy's own default
 			const effort = effortFor(opts?.reasoning as ThinkingLevel | undefined, capsOf(catalog, pick).efforts);
 			const prompt = `${DELEGATE_SYSTEM}\n\nReply with the JSON object only, no code fence and no other text.\n\nINPUT JSON:\n${JSON.stringify({ transcript, tools })}`;

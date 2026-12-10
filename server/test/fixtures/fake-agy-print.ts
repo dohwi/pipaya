@@ -17,6 +17,7 @@ if (log) {
 		homeFiles: readdirSync(join(home, ".gemini", "antigravity-cli")),
 		token: existsSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")) ? readFileSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8") : null,
 		agent: existsSync(join(process.cwd(), ".agents", "agents", "pipaya-infer.md")) ? readFileSync(join(process.cwd(), ".agents", "agents", "pipaya-infer.md"), "utf8") : null,
+		hooks: existsSync(join(process.cwd(), ".agents", "hooks.json")) ? readFileSync(join(process.cwd(), ".agents", "hooks.json"), "utf8") : null,
 	}));
 }
 const conv = "c-1";
@@ -60,6 +61,14 @@ switch (mode) {
 	case "flood":
 		for (let i = 0; i < 3000; i++) step({ step_index: 1, state: "ACTIVE", step_type: "agent_response", text_delta: "x".repeat(500) });
 		result({ status: "SUCCESS", response: '{"answer":"late"}', num_turns: 1 });
+		break;
+	case "long-line":
+		// one endless line: no newline ever comes
+		process.stdout.write(`{"event":"step_update","x":"${"x".repeat(1_200_000)}`);
+		await new Promise(() => {});
+		break;
+	case "denied":
+		result({ status: "SUCCESS", response: '{"answer":"x"}', num_turns: 1, denied_actions: [{ action: "read_file" }] });
 		break;
 	case "hang":
 		await new Promise(() => {});

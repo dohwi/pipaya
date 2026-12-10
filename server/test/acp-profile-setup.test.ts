@@ -52,7 +52,7 @@ beforeAll(async () => {
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
 	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
 		// agy's print mode (a subagent's inference) is its own fake; the scenario travels in a file, the env is rebuilt
-		const print = name === "agy" ? `case " $* " in *" --print= "*) FAKE_AGY_CONTROL=${JSON.stringify(join(dir, "agy-control.json"))} exec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-agy-print.ts"))} "$@";; esac\n` : "";
+		const print = name === "agy" ? `[ "$1" = "--version" ] && { echo 1.5.28; exit 0; }\ncase " $* " in *" --print= "*) FAKE_AGY_CONTROL=${JSON.stringify(join(dir, "agy-control.json"))} exec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-agy-print.ts"))} "$@";; esac\n` : "";
 		writeFileSync(join(bin, name), `#!/bin/sh\n${print}exec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}

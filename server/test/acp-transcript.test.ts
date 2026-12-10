@@ -47,8 +47,10 @@ describe("bridge tool cards", () => {
 		for (const wire of [call("pipaya"), call("pipaya_sessionx"), call("pipaya_session", "unknown"), call("linkwarden", "list_collections")]) {
 			expect(mapTool("t", wire, "acp-agy").call).toEqual({ type: "toolCall", id: "t", name: "acp_tool", arguments: { ...args, acpTitle: wire.title } });
 		}
-		// a different tool name or a non-object Arguments is not an MCP envelope
+		// a different or missing tool name or a non-object Arguments is not an MCP envelope
 		expect(mapTool("t", call("pipaya_session", "schedule", { name: "run_command" }), "acp-agy").call.name).not.toBe("schedule");
+		const { name: _, ...nameless } = call("pipaya_session");
+		expect(mapTool("t", nameless, "acp-agy").call.name).not.toBe("schedule");
 		expect(mapTool("t", { kind: "execute", name: "call_mcp_tool", title: "x", rawInput: { ServerName: "pipaya_session", ToolName: "schedule", Arguments: ["a"] } }, "acp-agy").call.name).not.toBe("schedule");
 		// other CLIs never read the agy envelope
 		expect(mapTool("t", call("pipaya_session"), "acp-claude").call.name).toBe("bash");

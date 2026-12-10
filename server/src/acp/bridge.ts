@@ -192,7 +192,8 @@ export function codexMcpInput(call: Wire): Wire | undefined {
  */
 export function agyMcpInput(call: Wire): { server: string; tool: string; arguments: Wire } | undefined {
 	const { kind, name } = call;
-	if ((kind !== undefined && kind !== "execute" && kind !== "other") || (name !== undefined && name !== "call_mcp_tool")) return undefined;
+	// the envelope's own name is required: a call that leaves it out does not establish which tool it is
+	if ((kind !== undefined && kind !== "execute" && kind !== "other") || name !== "call_mcp_tool") return undefined;
 	const raw = call.rawInput ?? call.args;
 	if (!raw || typeof raw !== "object" || typeof raw.ServerName !== "string" || typeof raw.ToolName !== "string") return undefined;
 	const args = raw.Arguments ?? {};
