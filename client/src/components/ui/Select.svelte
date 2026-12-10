@@ -33,8 +33,14 @@
 		size = "md",
 		width = "100%",
 		mono = false,
+		chip = false,
+		prefix,
+		note,
+		autoopen = false,
 	}: {
-		options: { value: T; label: string; hint?: string; disabled?: boolean }[];
+		/** `level`: a reasoning level whose colour (app.css `data-level`) the option and, when chosen, a chip carry; `color` any other */
+		/** `short`: what a chip shows when the option is chosen (the list keeps the full `label`) */
+		options: { value: T; label: string; short?: string; hint?: string; disabled?: boolean; level?: string; color?: string }[];
 		value: T | string;
 		onchange: (value: T) => void;
 		/** editable only: the text as it is typed, before it is committed */
@@ -52,6 +58,17 @@
 		/** any CSS width; the list is at least as wide as the trigger */
 		width?: string;
 		mono?: boolean;
+		/**
+		 * A compact pill (28px) that reads "<prefix> <choice> ▾", for a bar of a few options under a list (the model picker's
+		 * account, strength and speed): the chosen option's colour tints it. Its list is as wide as its content.
+		 */
+		chip?: boolean;
+		/** chip: the setting's name before the choice ("계정") */
+		prefix?: string;
+		/** a line at the bottom of the open list (what the choices mean, a cost) */
+		note?: string;
+		/** open (and focus) on mount: a click on a part of another control that stands for this choice */
+		autoopen?: boolean;
 	} = $props();
 
 	const uid = $props.id();
@@ -70,21 +87,22 @@
 	/** Options with a hint stack it under the label: a long hint (a CLI mode's sentence) wraps instead of pushing the label out. */
 	const hinted = $derived(options.some((o) => o.hint));
 	const shown = $derived(selected >= 0 ? options[selected]!.label : editable ? String(value ?? "") : "");
+	const tint = $derived(selected >= 0 ? options[selected]! : undefined);
 
 	function place() {
 		if (!trigger) return;
 		const r = trigger.getBoundingClientRect();
 		const below = window.innerHeight - r.bottom - 12;
 		const above = r.top - 12;
-		const want = Math.min(280, options.length * (hinted ? 54 : 35) + 10);
+		const want = Math.min(320, options.length * (hinted ? 54 : 35) + 10 + (note ? 48 : 0));
 		const up = below < want && above > below;
 		// hinted lists get a fixed width so the hints wrap there; any list stays 8px inside the window
-		const w = Math.min(Math.max(r.width, hinted ? 280 : 160), window.innerWidth - 16);
+		const w = Math.min(Math.max(r.width, hinted || note ? 280 : 160), window.innerWidth - 16);
 		pos = {
 			left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)),
 			top: up ? r.top - 6 : r.bottom + 6,
 			width: w,
-			maxHeight: Math.max(120, Math.min(280, up ? above : below)),
+			maxHeight: Math.max(120, Math.min(note ? 320 : 280, up ? above : below)),
 			up,
 		};
 	}
@@ -96,6 +114,12 @@
 		await tick();
 		reveal();
 	}
+	$effect(() => {
+		if (!autoopen || !trigger) return;
+		// after the dialog around it has placed itself, so the list opens where the trigger ends up
+		const id = requestAnimationFrame(() => { trigger?.focus(); void show(); });
+		return () => cancelAnimationFrame(id);
+	});
 	function hide() {
 		open = false;
 		active = -1;
@@ -202,7 +226,7 @@
 <svelte:window onpointerdown={outside} {onresize} />
 <svelte:document onscrollcapture={onscroll} />
 
-<div class="sel" class:sm={size === "sm"} class:open class:invalid class:disabled class:mono class:wide={editable} bind:this={root} style:--sel-w={width}>
+<div class="sel" class:sm={size === "sm"} class:chip class:open class:invalid class:disabled class:mono class:wide={editable} bind:this={root} style:--sel-w={width}>
 	{#if editable}
 		<div class="trigger edit" bind:this={trigger}>
 			<input
@@ -249,7 +273,12 @@
 			{onkeydown}
 			onblur={onblur}
 		>
-			<span class="text" class:ph={!shown}>{shown || placeholder}</span>
+			{#if chip}
+				{#if prefix}<span class="pre">{prefix}</span>{/if}
+				<span class="text val" data-level={tint?.level} style:--lv={tint?.color}>{tint?.short ?? (shown || placeholder)}</span>
+			{:else}
+				<span class="text" class:ph={!shown}>{shown || placeholder}</span>
+			{/if}
 			<span class="chev"><Icon name="chevron-down" /></span>
 		</button>
 	{/if}
@@ -271,7 +300,7 @@
 		style:top={pos.up ? undefined : `${pos.top}px`}
 		style:bottom={pos.up ? `${window.innerHeight - pos.top}px` : undefined}
 		style:min-width="{pos.width}px"
-		style:width={hinted ? `${pos.width}px` : undefined}
+		style:width={hinted || note ? `${pos.width}px` : undefined}
 		style:max-height="{pos.maxHeight}px"
 		onpointerdown={(e) => e.preventDefault()}
 	>
@@ -288,6 +317,9 @@
 				aria-disabled={o.disabled ? "true" : undefined}
 				onpointermove={() => !o.disabled && (active = i)}
 				onclick={() => pick(i)}
+				data-level={o.level}
+				style:--lv={o.color}
+				class:tinted={!!o.level || !!o.color}
 			>
 				{#if hinted}
 					<span class="otx"><span class="ol">{o.label}</span>{#if o.hint}<span class="oh">{o.hint}</span>{/if}</span>
@@ -298,6 +330,7 @@
 			</div>
 		{/each}
 		</div>
+		{#if note}<p class="note">{note}</p>{/if}
 	</div>
 {/if}
 
@@ -369,6 +402,32 @@
 	.text.ph {
 		color: var(--text-faint);
 	}
+	/* chip: a 28px pill, "<name> <choice> ▾"; the name quiet, the choice in its colour (a strength's) or the text colour */
+	.chip .trigger {
+		height: 28px;
+		gap: 4px;
+		padding: 0 6px 0 10px;
+		border-color: var(--border);
+		border-radius: var(--radius-pill);
+		background: var(--bg);
+		font-size: var(--fs-sm);
+		line-height: 20px;
+	}
+	.chip {
+		width: auto;
+	}
+	.pre {
+		flex: none;
+		color: var(--text-faint);
+	}
+	.val {
+		font-weight: 600;
+		color: var(--lv, var(--text));
+	}
+	.chip .chev :global(svg) {
+		width: 14px;
+		height: 14px;
+	}
 	.edit input {
 		flex: 1;
 		min-width: 0;
@@ -403,6 +462,8 @@
 	.list {
 		position: fixed;
 		z-index: var(--z-dropdown);
+		display: flex;
+		flex-direction: column;
 		overflow: hidden;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
@@ -445,6 +506,19 @@
 	}
 	.opt.on {
 		font-weight: 600;
+	}
+	/* a strength (or a costly speed) is named in its colour, as on the chip */
+	.opt.tinted .ol {
+		color: var(--lv);
+	}
+	.note {
+		flex: none;
+		margin: 0;
+		padding: 8px 12px;
+		border-top: 1px solid var(--border);
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-faint);
 	}
 	.opt[aria-disabled="true"] {
 		color: var(--disabled-fg);

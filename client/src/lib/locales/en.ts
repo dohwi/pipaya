@@ -2909,5 +2909,7 @@ export const en: Record<string, string> = {
 	"{name} 계정에 고정": "Pinned to {name}",
 	"{name} 계정 (자동)": "{name} (automatic)",
 	"사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.": "It does not switch to another account when the usage limit is reached.",
-	"fast는 요금제에 따라 사용량이 더 빨리 줄 수 있습니다.": "Fast can use up your plan's usage faster.",
+	"모델 옵션": "Model options",
+	"자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.": "Auto runs on the first available account in the order set in Settings. A chosen account stays put even at its usage limit.",
+	"속도": "Speed",
 };

@@ -72,6 +72,13 @@
 		invalid?: boolean;
 	} = $props();
 
+	/** inline: the option tag that was clicked (strength, speed, account): the picker opens with that menu open */
+	let focus = $state<"level" | "tier" | "account" | undefined>();
+	function press(e: MouseEvent) {
+		const tag = variant === "inline" ? (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-opt]") : null;
+		focus = (tag?.dataset.opt as typeof focus) ?? undefined;
+		open = true;
+	}
 	const current = $derived(value ? models.find((m) => m.provider === value.provider && m.id === value.model) : undefined);
 	const shown = $derived(value ? modelDisplayName(models, value.provider, value.model) : (placeholder ?? t("모델 없음")));
 </script>
@@ -80,7 +87,7 @@
 	type="button"
 	class="trigger {variant}"
 	class:invalid
-	onclick={() => (open = true)}
+	onclick={press}
 	{disabled}
 	aria-haspopup="dialog"
 	aria-expanded={open}
@@ -89,9 +96,9 @@
 >
 	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline" || Boolean(current?.icon)} /></span>{/if}
 	<span class="mname">{shownName ?? shown}</span>
-	{#if current?.reasoning && level}<span class="tag think" data-level={level}>{level}</span>{/if}
-	{#if takesTier(current) && tier}<span class="tag speed">{tierLabel(tier)}</span>{/if}
-	{#if account}<span class="tag acct" title={pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
+	{#if current?.reasoning && level}<span class="tag think opt" data-opt="level" data-level={level} title={t("추론 강도")}>{level}</span>{/if}
+	{#if takesTier(current) && tier}<span class="tag speed opt" data-opt="tier" title={t("응답 속도")}>{tierLabel(tier)}</span>{/if}
+	{#if account}<span class="tag acct opt" data-opt="account" title={pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
 </button>
@@ -105,6 +112,7 @@
 		{providers}
 		{value}
 		{pinned}
+		{focus}
 		{level}
 		{tier}
 		{tierApi}
@@ -117,7 +125,7 @@
 		{onmove}
 		{onmanage}
 		{conn}
-		onclose={() => (open = false)}
+		onclose={() => ((open = false), (focus = undefined))}
 	/>
 {/if}
 
@@ -181,6 +189,15 @@
 		font-weight: 600;
 		line-height: 16px; /* whole-pixel line box, not 1.55 (17.05px) */
 		white-space: nowrap;
+	}
+	/* a tag opens its own menu in the picker: it lights up under the pointer on its own */
+	@media (hover: hover) {
+		.trigger.inline .tag.opt:hover {
+			box-shadow: inset 0 0 0 1px var(--border-strong);
+		}
+		.trigger.inline .tag.think.opt:hover {
+			box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lv) 55%, transparent);
+		}
 	}
 	.tag.think {
 		background: var(--lv-soft);
