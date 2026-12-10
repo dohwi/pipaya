@@ -75,10 +75,11 @@
   .message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 24px; color: var(--text-dim); font-size: var(--fs-sm); }
   .area { height: auto; padding: 8px 12px; resize: vertical; line-height: 24px; }
   .options { display: flex; flex-direction: column; gap: 4px; max-height: min(calc(var(--dvh) * 0.50), 360px); overflow-x: hidden; overflow-y: auto; }
-  /* Hairline Inset Fill rows: the native radio stays (arrow keys, group semantics) but is drawn as the row itself; inactive rows keep a transparent 1px border so selecting never shifts the layout */
-  .options label { position: relative; display: grid; grid-template-columns: 1fr; gap: 0; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--bg-set); cursor: pointer; }
+  /* The rows of a picker (PickerOption): the native radio stays (arrow keys, group semantics) but is drawn as the row itself;
+     no frame of their own, the chosen row fills (--bg-active), the one under the pointer tints (--bg-hover) */
+  .options label { position: relative; display: grid; grid-template-columns: 1fr; gap: 0; padding: 8px 12px; border-radius: var(--radius); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-std); }
   @media (hover: hover) { .options label:not(.on):hover { background: var(--bg-hover); } }
-  .options label.on { border-color: var(--border-strong); background: var(--bg-active); }
+  .options label.on { background: var(--bg-active); }
   .options label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
   .options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   .options .label { line-height: 24px; }

@@ -681,6 +681,7 @@
 		font-size: var(--fs-lg);
 		line-height: 24px;
 	}
+	/* the editor's bars keep 40px cells (a drawing tool is a touch target first; the settings bars are 32px) */
 	.editor :global(.seg > button) {
 		height: 38px; /* a 40px bar less its 1px frame */
 		width: 40px;
@@ -690,13 +691,12 @@
 		width: 18px;
 		height: 18px;
 	}
-	/* Colour and weight are one strip: a single track with a hairline between the two groups, no gap of empty space. */
-	/* Colour and weight are one bar: the two groups share the frame, a hairline between them like between any two cells. */
+	/* Colour and weight are one bar: the two groups share the shared bar's quiet frame, a hairline between them like
+	   between any two cells. */
 	.ink {
 		gap: 0;
-		border: 1px solid var(--border-strong);
+		border: 1px solid var(--border);
 		border-radius: var(--radius-control);
-		background: var(--bg);
 		overflow: hidden;
 	}
 	.ink :global(.seg) {
@@ -706,8 +706,8 @@
 	}
 	.divider {
 		flex: none;
-		align-self: stretch;
 		width: 1px;
+		height: 16px; /* the short hairline between cells (app.css .seg) */
 		background: var(--border);
 	}
 	.zoom {

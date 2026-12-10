@@ -63,6 +63,9 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   - **An ordered strength or speed is a `Ladder`** (the same bar; names stay quiet, only the chosen and hovered step
     show their colour, so seven strengths do not shout) where it is the thing being set (a model's page, a sheet of its defaults). Seven or more steps on
     a phone: 11px names, cells as wide as their names (`auto` columns) so "minimal" keeps its room.
+  - **A one-of list whose options carry a description** (an extension's `select` dialog, an agent's question with
+    descriptions) stays a list of rows, drawn like `PickerOption`: no frame per row, the chosen row fills
+    (`--bg-active`), the hovered one tints. An answered question button fills the same way (no white ring).
   - **In a picker whose job is a list** (the model picker), the chosen item's options are that bar under the list,
     the list's width and 32px tall, made of `Select cell`s ("계정 자동 ▾ │ 추론 high ▾ │ 속도 자동 ▾"): the list
     keeps the dialog's height, each cell opens a short menu, and what the choices mean is the menu's `note`, never a
