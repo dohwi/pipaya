@@ -35,6 +35,7 @@ export const en: Record<string, string> = {
 	"잔량 다시 조회": "Retry account limits",
 	"잔량 정보 없음": "Allowance unavailable",
 	"{when} 초기화": "resets {when}",
+	"사용액 / 한도": "Spent / allowance",
 	"{name} 잔량": "{name} allowance",
 	"{name} 제공": "via {name}",
 	"{when} 업데이트": "Updated {when}",

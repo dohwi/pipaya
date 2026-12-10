@@ -212,3 +212,18 @@ test("pi SDK subscriptions: their own tiles named by the provider, under one PI 
 	limitAlerts(piAccounts(new Map([["pi-anthropic\0anthropic", { ...readings.get("pi-anthropic\0anthropic")!, windows: [{ label: "5-hour", usedPercent: 50, windowMinutes: 300 }] }]])), 30, fresh);
 	expect(limitAlerts(lower, 30, fresh).map((x) => x.remaining)).toEqual([5]);
 });
+
+test("extension amounts: kept when sound, upper-cased; a bad one is dropped, never the window", async () => {
+	const { parseAmount } = await import("../src/lib/limit-strip");
+	expect(parseAmount({ used: 18.75, limit: 150, currency: "usd", extra: 1 })).toEqual({ used: 18.75, limit: 150, currency: "USD" });
+	expect(parseAmount({ used: 0, limit: 1 })).toEqual({ used: 0, limit: 1 });
+	for (const bad of [null, 0, "1/2", [], { used: -1, limit: 1 }, { used: 1, limit: 0 }, { used: 1, limit: Number.POSITIVE_INFINITY }, { used: "1", limit: 2 }, { used: 1, limit: 2, currency: "dollars" }, { used: 1, limit: 2, currency: 5 }, { used: Number.NaN, limit: 2 }]) {
+		expect(parseAmount(bad)).toBeUndefined();
+	}
+	const [a] = parseExtensionLimits("example.relay", [{ id: "m", provider: "Mistral", windows: [
+		{ label: "Monthly", usedPercent: 12.5, amount: { used: 18.75, limit: 150, currency: "USD" } },
+		{ label: "API monthly", usedPercent: 98, amount: { used: "x", limit: 15 } },
+	] }]);
+	expect(a!.windows.map((w) => [w.label, w.amount])).toEqual([["Monthly", { used: 18.75, limit: 150, currency: "USD" }], ["API monthly", undefined]]);
+	expect("amount" in a!.windows[1]!).toBe(false);
+});

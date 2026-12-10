@@ -128,3 +128,14 @@ test("resetIn counts down in days, hours and minutes, and says nothing for a pas
 	expect(resetIn(3 * 3_600_000, now)).toBe("in 3 h");
 	expect(resetIn((2 * 1440 + 4 * 60 + 1) * 60_000, now)).toBe("in 2 d 4 h");
 });
+
+test("budget rows carry the spend: one account's own, several summed in one currency, none when one lacks it or they differ", () => {
+	const m = (used: number, amount?: Win["amount"]): Win => ({ label: "Monthly", usedPercent: used, windowMinutes: 43200, ...(amount ? { amount } : {}) });
+	const amt = (t: LimitTile) => summaryRows(t, null, 0).map((r) => r.amount);
+	expect(amt(tile("M", [acct("m", "a", [m(12.5, { used: 18.75, limit: 150, currency: "USD" }), w5(0)])]))).toEqual([null, { used: 18.75, limit: 150, currency: "USD" }]);
+	expect(amt(tile("M", [acct("m", "a", [m(10, { used: 0.1, limit: 1, currency: "USD" })]), acct("m", "b", [m(20, { used: 0.2, limit: 1, currency: "USD" })])]))).toEqual([{ used: 0.3, limit: 2, currency: "USD" }]);
+	expect(amt(tile("M", [acct("m", "a", [m(10, { used: 1, limit: 10, currency: "USD" })]), acct("m", "b", [m(20)])]))).toEqual([null]);
+	expect(amt(tile("M", [acct("m", "a", [m(10, { used: 1, limit: 10, currency: "USD" })]), acct("m", "b", [m(20, { used: 1, limit: 10, currency: "EUR" })])]))).toEqual([null]);
+	// an account without the window does not block the others' total
+	expect(amt(tile("M", [acct("m", "a", [m(10, { used: 1, limit: 10 })]), acct("m", "b", [m(20, { used: 2, limit: 10 })]), acct("m", "c", [])]))).toEqual([{ used: 3, limit: 20 }]);
+});

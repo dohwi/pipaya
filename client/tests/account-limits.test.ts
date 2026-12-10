@@ -75,3 +75,12 @@ test("window names by length are translated; a tool's own name is kept", () => {
 	expect(["5-hour", "Weekly", "Weekly · Opus", "1-day", "30-day", "Monthly", "3-day", "2-hour", "90-minute", "Limit", "GPT Image", "", "1-days"].map(windowName))
 		.toEqual(["5 h", "Weekly", "Weekly · Opus", "Daily", "Monthly", "Monthly", "3 days", "2 h", "90 min", "Limit", "GPT Image", "", "1-days"]);
 });
+
+test("amountText: spent over the allowance, cents only when there are some, plain digits for an unknown or missing code", async () => {
+	const { amountText } = await import("../src/lib/account-limits");
+	expect(amountText({ used: 18.75, limit: 150, currency: "USD" })).toBe("$18.75 / $150");
+	expect(amountText({ used: 0, limit: 1500, currency: "USD" })).toBe("$0 / $1,500");
+	expect(amountText({ used: 1.5, limit: 10, currency: "EUR" })).toBe("€1.50 / €10");
+	expect(amountText({ used: 1.5, limit: 10 })).toBe("1.50 / 10");
+	expect(amountText({ used: 1.5, limit: 10, currency: "ZZZ" })).toMatch(/1\.50.*\/.*10/);
+});
