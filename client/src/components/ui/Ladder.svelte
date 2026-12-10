@@ -18,7 +18,6 @@
 		selected,
 		ontoggle,
 		disabled = false,
-		bare = false,
 	}: {
 		options: Option[];
 		label: string;
@@ -28,8 +27,6 @@
 		ontoggle?: (id: T) => void;
 		/** the whole row: shown, not pressable (nothing to apply it to yet) */
 		disabled?: boolean;
-		/** inside a panel that draws the box (the model picker's options): no own box, and steps at most 80px apart, left-aligned */
-		bare?: boolean;
 	} = $props();
 
 	const multi = $derived(!!ontoggle);
@@ -39,7 +36,7 @@
 </script>
 
 <!-- arrows move a single choice; in a set of toggles they would toggle as they pass, so there each node is its own Tab stop -->
-<div class="ladder" class:off={disabled} class:bare class:dense={options.length > 7} role="group" aria-label={label} aria-disabled={disabled || undefined} style:--n={options.length} use:rovingKeys={{ item: "button[data-roving]" }}>
+<div class="ladder" class:off={disabled} class:dense={options.length > 7} role="group" aria-label={label} aria-disabled={disabled || undefined} style:--n={options.length} use:rovingKeys={{ item: "button[data-roving]" }}>
 	<span class="rail" aria-hidden="true"></span>
 	{#each options as o (o.id)}
 		<button
@@ -77,31 +74,6 @@
 		background: var(--disabled-bg);
 		border-color: var(--disabled-border);
 		color: var(--disabled-fg);
-	}
-	/* the panel around it draws the box; three steps no longer spread over the whole dialog. The rail formulas below
-	   use the ladder's own width, so they hold for the narrower box. */
-	.ladder.bare {
-		width: min(100%, calc(var(--n) * 80px));
-		padding: 0;
-		background: none;
-		border: 0;
-		border-radius: 0;
-	}
-	.ladder.bare.off {
-		opacity: 0.5;
-	}
-	.bare .rail {
-		left: calc(100% / (2 * var(--n)));
-		right: calc(100% / (2 * var(--n)));
-		top: 9px; /* 2 node inset + 8 (half the 16px node) - 1 (half the 2px rail) */
-	}
-	/* in the panel the steps sit tight: node, 2px, a 16px name (40px a row instead of 52px) */
-	.bare .step {
-		gap: 2px;
-		padding: 2px 0;
-	}
-	.bare .name {
-		line-height: 16px;
 	}
 	/* from the first node's centre to the last one's: half a column in from each side of the 4px padding */
 	.rail {

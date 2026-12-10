@@ -5,18 +5,22 @@
 	import type { ServiceTier } from "../../lib/types";
 	import { tierLabel } from "../../lib/service-tier";
 	import Ladder from "../ui/Ladder.svelte";
+	import Select from "../ui/Select.svelte";
 
 	/**
 	 * `model`: the OpenRouter catalog id whose speeds are looked up. `offered`: a proxy model's own speeds (its owner listed
 	 * them), so nothing is looked up. `proxy`: the speed goes to a proxy, not OpenRouter (only the hint changes).
 	 */
-	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, inline = false, label = t("응답 속도"), onchange }: {
+	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, chip = false, autoopen = false, label = t("응답 속도"), disabled = false, onchange }: {
 		/** Only needed to look speeds up in the catalog (`lookup` without `offered`). */
 		api?: Api | null; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
 		/** An agent CLI model: fast is the CLI's own fast mode, switched on the CLI (nothing goes to a proxy). */
 		cli?: boolean;
-		/** a row of the model picker's options panel: the label beside the ladder (the panel draws the box), the hint under it */
-		inline?: boolean;
+		/** the model picker's option bar: a "속도 <choice> ▾" chip whose list carries the hint */
+		chip?: boolean;
+		/** chip: open its menu on mount */
+		autoopen?: boolean;
+		disabled?: boolean;
 	} = $props();
 	let tiers = $state<ServiceTier[]>([]);
 	let failed = $state(false);
@@ -43,25 +47,29 @@
 
 <!-- a proxy model that follows a catalog entry without speeds has nothing to choose: no row with only auto and standard -->
 {#if onchange && (lookup || proxy || value) && !(viaProxy && !own && loaded && !tiers.length && !value)}
-	<div class={inline ? "opt-row" : "tier-row"} use:recentreOn={`${loaded}:${choices.join(",")}`}>
-		<div class={inline ? "opt-label" : "section-label"} title={inline ? hint : undefined}>{label}</div>
+	{#if chip}
+		<Select chip size="sm" prefix={t("속도")} {label} {disabled} value={value ?? "auto"}
+			options={[{ value: "auto", label: t("자동") }, ...choices.map(id => ({ value: id as string, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ value: value as string, label: tierLabel(value), disabled: true }] : [])]}
+			note={hint} {autoopen}
+			onchange={id => onchange?.(id === "auto" ? null : (id as ServiceTier))} />
+	{:else}
+	<div class="tier-row" use:recentreOn={`${loaded}:${choices.join(",")}`}>
+		<div class="section-label">{label}</div>
 		<div class="stack">
-		<Ladder {label} bare={inline} value={value ?? "auto"}
+		<Ladder {label} value={value ?? "auto"}
 			options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
 			onchange={id => onchange?.(id === "auto" ? null : id)} />
-		{#if !inline}<small class="hint">{hint}</small>
-		<!-- in the picker's panel only the cost of a fast choice is said, once it is chosen -->
-		{:else if value && paid(value)}<small class="hint">{cli ? t("fast는 요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
+		<small class="hint">{hint}</small>
 		</div>
 	</div>
+	{/if}
 {:else if !onchange && tiers.length}
 	<p class="hint note">{t("OpenRouter 응답 등급: {tiers}. 속도는 OpenRouter에 직접 연결할 때만 고를 수 있습니다.", { tiers: tiers.map(tierLabel).join(", ") })}</p>
 {/if}
-{#if failed}<small class="hint">{t("응답 등급을 확인하지 못했습니다.")}</small>{/if}
+{#if failed && !chip}<small class="hint">{t("응답 등급을 확인하지 못했습니다.")}</small>{/if}
 
 <style>
 	/* label, ladder, then its hint 4px under it: the same stack as the effort ladders on the model page */
-	/* inline: .opt-row / .opt-label are laid out by the model picker's options panel (ModelPickerModal .opts) */
 	.tier-row { display: grid; gap: 8px; }
 	.stack { display: grid; gap: 4px; }
 	/* whole-pixel line box: the body's 1.55 left the modal height fractional (547.38px) */

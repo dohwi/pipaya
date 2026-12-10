@@ -54,11 +54,12 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 
 - **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` lead or a switch row). Never a chip or pill that stays pressed.
 - **One of a few is `Segmented`** (`fill` for a mode, `cards` for a setting). A list of many is a picker (`PickerOption`).
-- **An ordered strength or speed is a `Ladder`** (steps on a rail). Several ladders that belong to one choice (the model picker's
-  strength and speed) share one bordered panel: one row each, the name in a shared `max-content` column beside the steps
-  (subgrid), a hairline between rows, the ladders `bare` (no own box, steps at most 80px apart, node and name 2px apart). Rows
-  are 8px top and bottom and carry no standing explanation: what a choice means goes in the name's tooltip, and a hint shows
-  only for a choice with a cost (a fast tier, a kept account). On a phone the name goes above.
+- **An ordered strength or speed is a `Ladder`** (steps on a rail) where it is the thing being set (a model's page,
+  a sheet of its defaults). In a picker whose job is a list (the model picker), the chosen item's options are a single
+  line of `Select chip`s under the list ("계정 자동 ▾  강도 high ▾  속도 자동 ▾", 28px): the list keeps the dialog's
+  height, each chip opens a short menu, and what the choices mean is the menu's `note`, never a standing paragraph. A
+  chip shows the chosen option's `short` text and colour (a strength's `data-level`, a costly speed's warn).
+  The composer's model button carries the same options as tags; a tag opens the picker with its menu already open.
 - **A state or category you only read is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made
   `.chip` / `.pill` / `.tag` spans with their own colours, no leading dot inside the badge (the tone already says it). Pass `title` directly on `<Badge>` instead of wrapping it in a bare `<span>`, which breaks flex centring.
 - Chips that stay pressed are only for filters and multi-pick from a long list (`FilterChip`: quick folders, a role's tools).

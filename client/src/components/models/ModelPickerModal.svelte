@@ -6,8 +6,6 @@
 	import type { ServiceTier } from "../../lib/types";
 	import { tick } from "svelte";
 	import { localeTag, t } from "../../lib/i18n";
-	import Ladder from "../ui/Ladder.svelte";
-	import { collapseIn, collapseOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import PickerModal from "../ui/PickerModal.svelte";
@@ -34,6 +32,7 @@
 		providers = [],
 		value,
 		pinned = false,
+		focus,
 		level = null,
 		tier = null,
 		tierApi,
@@ -55,6 +54,8 @@
 		value: { provider: string; model: string } | null;
 		/** An agent CLI chat kept on the account `value` names (chosen by account); false = the account is automatic */
 		pinned?: boolean;
+		/** open this option's menu at once (the composer chip's strength, speed or account tag was clicked) */
+		focus?: "level" | "tier" | "account";
 		level?: ThinkingLevel | null;
 		tier?: ServiceTier | null;
 		tierApi?: Api | null;
@@ -85,6 +86,9 @@
 	let lvl = $state<ThinkingLevel | null>(level);
 	// svelte-ignore state_referenced_locally
 	let pin = $state(pinned);
+	// svelte-ignore state_referenced_locally
+	/** the menu to open once (from a composer tag); any choice made here clears it, so a remounted chip stays closed */
+	let opening = $state(focus);
 
 	const key = (p: string, id: string) => `${p}\u0000${id}`;
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
@@ -166,6 +170,7 @@
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
 	async function apply(speed = selectedTier, inherit = false) {
+		opening = undefined;
 		if (!sel) return onpick(null);
 		if (concreteOnly) { saving = true; failed = false; }
 		try {
@@ -212,7 +217,7 @@
 	const runningOn = $derived(sel && auto && !isAutoModelId(sel.model) ? accountChoices.find((m) => profileOf(m.id) === profileOf(sel!.model)) : undefined);
 	const accountLabel = (m: ModelInfo) => m.accountName ?? m.account ?? profileOf(m.id);
 	const accountOptions = $derived([
-		{ value: "auto", label: runningOn ? t("자동 · 현재 {name}", { name: accountLabel(runningOn) }) : t("자동") },
+		{ value: "auto", label: runningOn ? t("자동 · 현재 {name}", { name: accountLabel(runningOn) }) : t("자동"), short: t("자동") },
 		...accountChoices.map((m) => ({ value: m.id, label: accountLabel(m) })),
 	]);
 	function strength(l: ThinkingLevel) {
@@ -278,27 +283,21 @@
 		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
-		{#if reasoning || showsTier || auto}
-		<!-- one panel for the chosen model's options: each row's name beside its steps, so the two read as one block -->
-		<div class="opts" in:collapseIn out:collapseOut>
+		{#if (reasoning && sel) || showsTier || (auto && accountChoices.length)}
+		<!-- the chosen model's options in one line of chips under the list: the list keeps the dialog's height; each chip
+		     opens its own short menu (what the choices mean sits at the menu's foot) -->
+		<div class="optbar" role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
-			<div class="opt-row">
-				<div class="opt-label beside-control">{t("계정")}</div>
-				<div class="acct">
-					<Select size="sm" width="min(100%, 320px)" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} disabled={saving} onchange={account} />
-					<!-- "자동" says it in the dropdown; only a kept account needs the warning that it will not move -->
-					{#if pin}<small class="hint">{t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.")}</small>{/if}
-				</div>
-			</div>
+				<span class="acct-chip" title={pin ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>
+					<Select chip size="sm" prefix={t("계정")} label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} disabled={saving} onchange={account} autoopen={opening === "account"}
+						note={t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.")} />
+				</span>
 			{/if}
-			{#if reasoning}
-			<div class="opt-row">
-				<div class="opt-label">{t("추론 강도")}</div>
-				<Ladder bare label={t("추론 강도")} options={available.map((l) => ({ id: l, label: l, level: l }))} value={shownLvl} disabled={!sel} onchange={strength} />
-			</div>
+			{#if reasoning && sel}
+				<Select chip size="sm" prefix={t("추론")} label={t("추론 강도")} options={available.map((l) => ({ value: l, label: l, level: l }))} value={shownLvl ?? ""} disabled={saving} onchange={(l) => strength(l as ThinkingLevel)} autoopen={opening === "level"} />
 			{/if}
 			{#if showsTier && info}
-				{#key info.provider + ":" + info.id}<TierOptions inline api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={apply} />{/key}
+				{#key info.provider + ":" + info.id}<TierOptions chip api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} disabled={saving} onchange={apply} autoopen={opening === "tier"} />{/key}
 			{/if}
 		</div>
 		{/if}
@@ -414,64 +413,19 @@
 		fill: currentColor;
 		stroke-width: 1.8;
 	}
-	/* the options panel: one box for strength and speed, a hairline between the rows */
-	/* the rows share one name column as wide as the longest name ("Reasoning effort" in English), through subgrid */
-	.opts {
+	/* the option bar: one line of chips under the list (wraps on a narrow phone), 8px apart */
+	.optbar {
 		flex: none;
-		display: grid;
-		grid-template-columns: max-content minmax(0, 1fr);
-		column-gap: 16px;
-		padding: 0 11px; /* + the 1px border = the list rows' 12px inset: the names start on the model names' line */
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		transition: opacity var(--motion-fast) var(--ease-std);
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
 	}
-	.opts :global(.opt-row) {
-		grid-column: 1 / -1;
-		display: grid;
-		grid-template-columns: subgrid;
-		align-items: start;
-		row-gap: 4px;
-		padding: 8px 0;
-	}
-	.opts :global(.opt-row + .opt-row) {
-		border-top: 1px solid var(--border);
-	}
-	.opts :global(.opt-label) {
-		padding-top: 0; /* the 20px line box's centre on the ladder's node centre (2px step inset + half the 16px node) */
-		font-size: var(--fs-sm);
-		line-height: 20px;
-		font-weight: 500;
-		color: var(--text-dim);
-		white-space: nowrap;
-	}
-	/* a phone has no room for a name column beside seven steps: the name goes above them */
-	@media (max-width: 640px) {
-		.opts {
-			grid-template-columns: minmax(0, 1fr);
-		}
-		.opts :global(.opt-label) {
-			padding-top: 0;
-		}
-	}
-	/* beside the 34px dropdown: the 20px name on its centre line (7px down); on a phone the name is above it */
-	.opts .opt-label.beside-control {
-		padding-top: 7px;
-	}
-	@media (max-width: 640px) {
-		.opts .opt-label.beside-control {
-			padding-top: 0;
-		}
-	}
-	/* the account row: the dropdown, then its hint 4px under it (the same stack as the speed row's) */
-	.acct {
-		display: grid;
-		gap: 4px;
+	/* a long account email shortens instead of pushing the other chips to a second line */
+	.acct-chip {
+		display: inline-flex;
 		min-width: 0;
-	}
-	.acct .hint {
-		line-height: 16px;
+		max-width: min(100%, 280px);
 	}
 	.manage {
 		display: inline-flex;
