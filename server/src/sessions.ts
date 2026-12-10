@@ -55,7 +55,7 @@ import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
-import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
 import { cliDelegate } from "./acp/delegate.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
@@ -3461,9 +3461,12 @@ export class SessionManager {
 		return this.defaultThinkingLevel(provider, modelId);
 	}
 
-	/** Whether a subagent may run on this provider: any API model, and of the agent CLIs only an opted-in restricted Claude Code. */
+	/**
+	 * Whether a subagent may run on this provider: any API model; of the agent CLIs Antigravity (inference only, in a
+	 * throwaway home, see acp/delegate-agy.ts) and an opted-in restricted Claude Code.
+	 */
 	private cliCanDelegate(provider: string): boolean {
-		return !isAcpProvider(provider) || (!!this.acp && provider === "acp-claude" && cliDelegateEnabled());
+		return !isAcpProvider(provider) || (!!this.acp && cliDelegateProvider(provider));
 	}
 
 	private async usableApiChatModel({ provider, model }: { provider: string; model: string }) {
@@ -3535,12 +3538,14 @@ export class SessionManager {
 				[provider, modelId] = i > 0 ? [spec.slice(0, i), spec.slice(i + 1)] : [rec.provider, spec];
 			}
 		}
-		const model = this.registry.models.getModel(provider, modelId);
-		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
 		const cli = isAcpProvider(provider);
-		if (!this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
+		if (cli && !this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select Antigravity, a restricted Claude Code, a PI SDK or an API model");
 		this.assertVisibleModel(provider, modelId);
+		// "*/<model>" (any account of the CLI) runs on whichever account can run it now, like a chat started on it
+		if (cli && isAutoModel(modelId)) modelId = this.accountFor(provider, modelId);
+		const model = this.registry.models.getModel(provider, modelId);
+		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));

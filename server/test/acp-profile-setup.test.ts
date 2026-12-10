@@ -51,7 +51,9 @@ beforeAll(async () => {
 	writeFileSync(join(home, ".agents", "subagents", "cli.md"), "---\nname: cli\ndescription: a CLI subagent\nmodel: acp-claude/claude1\ntools: [read]\n---\nBe brief.");
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
 	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
-		writeFileSync(join(bin, name), `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
+		// agy's print mode (a subagent's inference) is its own fake; the scenario travels in a file, the env is rebuilt
+		const print = name === "agy" ? `[ "$1" = "--version" ] && { echo 1.5.28; exit 0; }\ncase " $* " in *" --print= "*) FAKE_AGY_CONTROL=${JSON.stringify(join(dir, "agy-control.json"))} exec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-agy-print.ts"))} "$@";; esac\n` : "";
+		writeFileSync(join(bin, name), `#!/bin/sh\n${print}exec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
 	upstream = startEchoUpstream();
@@ -315,10 +317,39 @@ describe("agent CLIs as subagents", () => {
 		expect(r.content[0].text).toContain("unavailable role tool");
 	});
 	test("a CLI without enforceable restrictions is refused", async () => {
-		writeFileSync(join(home, ".agents", "subagents", "restricted.md"), "---\nmodel: acp-agy/agy1\n---\nBe brief");
+		writeFileSync(join(home, ".agents", "subagents", "restricted.md"), "---\nmodel: acp-codex/codex1\n---\nBe brief");
 		const r = await delegate("say hello", "restricted");
 		expect(r.isError).toBe(true);
 		expect(r.content[0].text).toContain("not available for headless delegation");
+	});
+	test("Antigravity works as a subagent model without any opt-in: inference only, its tool runs through pipaya", async () => {
+		delete process.env.PIPAYA_CLI_DELEGATE;
+		try {
+			const login = join(dir, "acp-profiles", "agy1", ".gemini", "antigravity-cli");
+			mkdirSync(login, { recursive: true });
+			writeFileSync(join(login, "antigravity-oauth-token"), "{}");
+			writeFileSync(join(dir, "agy-control.json"), JSON.stringify({ mode: "answer", log: join(dir, "agy-seen.json") }));
+			writeFileSync(join(home, ".agents", "subagents", "gem.md"), "---\nname: gem\ndescription: agy subagent\nmodel: acp-agy/agy1/big\ntools: [read]\n---\nBe brief.");
+			writeFileSync(join(ws, "sample.txt"), "agy-worker-sentinel");
+			// the account's model list is read from the CLI first, like the settings screen does
+			await api("POST", "/acp/profiles/agy1/models", {});
+			await until(async () => ((await api("GET", "/models")).json.models as { id: string }[]).some((m) => m.id === "agy1/big"), "agy models", 10000);
+			// the model asks for the role's read tool; pipaya runs it, then the model answers
+			const r = await delegate("CALL-TOOL inspect sample.txt", "gem");
+			expect(r.isError).toBe(false);
+			expect(r.content[0].text).toStartWith("verified fixture");
+			expect(r.details).toMatchObject({ model: "acp-agy/agy1/big", turns: 2 });
+			expect(readFileSync(join(dir, "agy-seen.json.prompt"), "utf8")).toContain("agy-worker-sentinel");
+			// the model list says so: subagent pickers offer it
+			const models = (await api("GET", "/models")).json.models as { provider: string; id: string; cliDelegate?: boolean }[];
+			expect(models.filter((m) => m.provider === "acp-agy").every((m) => m.cliDelegate === true)).toBe(true);
+			expect(models.filter((m) => m.provider === "acp-codex").some((m) => m.cliDelegate)).toBe(false);
+			// a tool step of agy's own ends the call as a failure
+			writeFileSync(join(dir, "agy-control.json"), JSON.stringify({ mode: "tool-step", log: join(dir, "agy-seen.json") }));
+			const bad = await delegate("say hello", "gem");
+			expect(bad.isError).toBe(true);
+			expect(bad.content[0].text).toContain("tried to run a tool");
+		} finally { process.env.PIPAYA_CLI_DELEGATE = "unmanaged-claude"; }
 	});
 });
 

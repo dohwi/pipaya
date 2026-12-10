@@ -225,7 +225,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 				const identity = agy
 					? (scenario === "collision" ? { name: "mcp_pipaya_session_schedule" } : {})
 					: (scenario === "title-only" ? {} : { _meta: { claudeCode: { toolName: "mcp__pipaya__schedule" } } });
-				const toolCall = { toolCallId: "bridge", kind: "other", title, ...identity, rawInput: { action: "create", title: "probe-x", toolSummary: "creating" } };
+				const rawInput = { action: "create", title: "probe-x", toolSummary: "creating" };
+				// agy 1.5.28: every MCP tool runs through call_mcp_tool, the server and the tool in their own fields
+				const agyCall = (server: string) => ({ toolCallId: "bridge", kind: "execute", name: "call_mcp_tool", title: "MCP Tool schedule", rawInput: { ServerName: server, ToolName: "schedule", Arguments: rawInput } });
+				const toolCall = agy && scenario === "enabled" ? agyCall("pipaya_session")
+					: agy && scenario === "foreign" ? agyCall("pipaya")
+					: { toolCallId: "bridge", kind: "other", title, ...identity, rawInput };
 				if (scenario === "conflict") update("tool_call", { ...toolCall, title: "mcp__pipaya__goal", _meta: { claudeCode: { toolName: "mcp__pipaya__goal" } } });
 				hanging = id;
 				send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall, options: [

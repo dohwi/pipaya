@@ -347,16 +347,14 @@ describe("set up from the apps", () => {
 			const prompt = async (scenario: string) => {
 				expect((await api("POST", `${path}/messages`, { text: `ask ${cliKind} bridge ${scenario}` })).status).toBe(202);
 			};
-			if (!agy) {
-				await prompt("enabled");
-				await untilIdle(sessionId);
-				expect(asked).toEqual([]);
-				const messages = await transcript(sessionId);
-				expect(messages[1].content).toContainEqual({ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "create", title: "probe-x" } });
-				expect(messages.at(-1).content).toEqual([{ type: "text", text: "once" }]);
-			}
+			await prompt("enabled");
+			await untilIdle(sessionId);
+			expect(asked).toEqual([]);
+			const enabled = await transcript(sessionId);
+			expect(enabled[1].content).toContainEqual({ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "create", title: "probe-x" } });
+			expect(enabled.at(-1).content).toEqual([{ type: "text", text: "once" }]);
 
-			const prompted = agy ? ["title-only", "collision"] : ["title-only", "conflict", "no-once", "disabled"];
+			const prompted = agy ? ["title-only", "collision", "foreign"] : ["title-only", "conflict", "no-once", "disabled"];
 			for (const scenario of prompted) {
 				if (scenario === "disabled") expect((await api("PUT", "/configuration/tools", { disabled: ["schedule"] })).status).toBe(200);
 				await prompt(scenario);
@@ -370,7 +368,7 @@ describe("set up from the apps", () => {
 				await untilIdle(sessionId);
 				const messages = await transcript(sessionId);
 				expect(messages.at(-1).content).toEqual([{ type: "text", text: "deny" }]);
-				if (agy || scenario === "title-only") {
+				if (scenario === "title-only" || (agy && scenario === "collision")) {
 					const heading = agy ? "Run mcp_pipaya_session_schedule" : "mcp__pipaya__schedule";
 					expect(messages.filter((m) => m.role === "assistant" && m.stopReason === "toolUse").at(-1)?.content).toContainEqual(expect.objectContaining({
 						id: "bridge", name: "acp_tool", arguments: expect.objectContaining({ title: "probe-x", acpTitle: heading }),
