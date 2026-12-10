@@ -43,7 +43,7 @@ const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; asksUser?: () => boolean; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -109,7 +109,11 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 			// agy also asks to read linked skill files; those were linked specifically so the CLI can read them.
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
-			return allow ? Promise.resolve(allow.optionId) : askPermission(deps.questions, input.sessionId, req, signal);
+			if (allow) return Promise.resolve(allow.optionId);
+			// With ask_user switched off the person asked not to be asked: allow once like pi's own agent runs its tools,
+			// and refuse what has no plain allow-once answer (never one that drops every later approval).
+			if (input.asksUser && !input.asksUser()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
+			return askPermission(deps.questions, input.sessionId, req, signal);
 		},
 		log: deps.log,
 	});
