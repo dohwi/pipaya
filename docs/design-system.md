@@ -53,18 +53,18 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 ### Which control (toggle, choice, state)
 
 - **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` lead or a switch row). Never a chip or pill that stays pressed.
-- **Every choice of a few is one framed bar of cells** (the model picker's option bar is the model): a
-  `--border-strong` frame with `--radius-control`, equal cells side by side with a 1px `--border` hairline between
-  them (no gap, no inner track, no pill), each label centred in its cell; the chosen cell fills (`--bg-active`, a
-  strength in its own `data-level` colour at 16%) and the fill slides. Heights match the fields beside them: 40px
-  (md), 34px (sm). Focus rings sit inside the cell (`outline-offset: -2px`), the frame clips the outer fills.
+- **Every choice of a few is one quiet framed bar of cells** (the model picker's option bar is the model): a 1px
+  `--border` frame with `--radius-control`, no fill of its own, equal cells side by side with a short 16px hairline
+  between them (gone beside the chosen cell), each label centred in 13px; the chosen cell fills (`--bg-active`, a
+  strength in its own `data-level` colour at 12%) and the fill slides. 32px tall (md), 28px (sm), so a choice never
+  outweighs the field or text beside it. Focus rings sit inside the cell (`outline-offset: -2px`).
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
     picker (`PickerOption`).
-  - **An ordered strength or speed is a `Ladder`** (the same bar; every step names itself in its colour, so the order
-    reads as a scale) where it is the thing being set (a model's page, a sheet of its defaults). Seven or more steps on
+  - **An ordered strength or speed is a `Ladder`** (the same bar; names stay quiet, only the chosen and hovered step
+    show their colour, so seven strengths do not shout) where it is the thing being set (a model's page, a sheet of its defaults). Seven or more steps on
     a phone: 11px names, cells as wide as their names (`auto` columns) so "minimal" keeps its room.
   - **In a picker whose job is a list** (the model picker), the chosen item's options are that bar under the list,
-    the list's width and 36px tall, made of `Select cell`s ("계정 자동 ▾ │ 추론 high ▾ │ 속도 자동 ▾"): the list
+    the list's width and 32px tall, made of `Select cell`s ("계정 자동 ▾ │ 추론 high ▾ │ 속도 자동 ▾"): the list
     keeps the dialog's height, each cell opens a short menu, and what the choices mean is the menu's `note`, never a
     standing paragraph. A cell shows the chosen option's `short` text and colour; an open cell fills instead of
     drawing a ring.
