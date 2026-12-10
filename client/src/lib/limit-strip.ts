@@ -1,4 +1,4 @@
-import { limitTone, orderWindows, remainingLimits, type AccountLimits, type LimitTone } from "./account-limits";
+import { limitTone, orderWindows, remainingLimits, type AccountLimits, type LimitAmount, type LimitTone } from "./account-limits";
 import { usedUp } from "./limit-meter";
 import { K, read, write } from "./persist";
 import type { Session } from "./types";
@@ -226,6 +226,20 @@ export function rememberView(server: string, patch: Partial<LimitViewMemory>): v
 	write(K.limitView, { ...rest, [server]: { ...(prev ?? EMPTY), ...patch } });
 }
 
+/**
+ * A window's `amount` ({used, limit, currency?}): both finite, nothing spent below 0, an allowance above 0, the currency
+ * a three-letter code (upper-cased). Anything else drops the amount, never the window: the bar still has its percentage.
+ */
+export function parseAmount(raw: unknown): LimitAmount | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const o = raw as Record<string, unknown>;
+	const { used, limit } = o;
+	if (typeof used !== "number" || !Number.isFinite(used) || used < 0) return undefined;
+	if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return undefined;
+	if (o.currency !== undefined && (typeof o.currency !== "string" || !/^[A-Za-z]{3}$/.test(o.currency))) return undefined;
+	return { used, limit, ...(typeof o.currency === "string" ? { currency: o.currency.toUpperCase() } : {}) };
+}
+
 /** What `sdk.accountLimits.set` may carry: per call at most this many accounts, each with at most this many windows. */
 export const MAX_EXT_ACCOUNTS = 50;
 export const MAX_EXT_WINDOWS = 12;
@@ -259,12 +273,14 @@ export function parseExtensionLimits(owner: string, raw: unknown): LimitAccount[
 			const minutes = finite(x.windowMinutes);
 			const resets = finite(x.resetsAt);
 			const group = text(x.group, 40);
+			const amount = parseAmount(x.amount);
 			windows.push({
 				label,
 				...(group ? { group } : {}),
 				usedPercent: Math.min(100, Math.max(0, used)),
 				windowMinutes: minutes !== undefined && minutes > 0 ? minutes : null,
 				resetsAt: resets !== undefined && resets > 0 ? resets : null,
+				...(amount ? { amount } : {}),
 			});
 		}
 		const status = o.status === "auth" || o.status === "error" || o.status === "unavailable" ? o.status : windows.length ? "ok" : "unavailable";
