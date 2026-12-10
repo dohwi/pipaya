@@ -15,6 +15,7 @@
 	import Select from "../ui/Select.svelte";
 	import { accountModelsFor, autoModelFor, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
+	import { serialSaves } from "../../lib/serial-saves";
 	import { THINKING_LEVELS, type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
 	/**
@@ -76,7 +77,6 @@
 
 	const levels: ThinkingLevel[] = [...THINKING_LEVELS];
 
-	let saving = $state(false);
 	let failed = $state(false);
 	let filter = $state("");
 	/** What is chosen now. Every click (model, strength, unset) is applied at once through `onpick`; the dialog stays open. */
@@ -169,22 +169,26 @@
 	const selectedTier = $derived(sel?.provider === value?.provider && sel?.model === value?.model ? tier : null);
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
-	async function apply(speed = selectedTier, inherit = false) {
+	/**
+	 * The composer's saves go out one by one, in order: a choice made while the previous one is still saving (a strength
+	 * right after a model) waits its turn instead of being dropped. When the last one is done and any of them failed, the
+	 * options go back to what the chat really holds.
+	 */
+	const queue = serialSaves((bad) => {
+		failed = bad;
+		if (bad) { sel = value; lvl = level; pin = pinned; }
+	});
+	function apply(speed = selectedTier, inherit = false) {
 		opening = undefined;
 		if (!sel) return onpick(null);
-		if (concreteOnly) { saving = true; failed = false; }
-		try {
-			const ok: unknown = await onpick({ provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) });
-			if (concreteOnly && ok === false) failed = true;
-		} catch (e) {
-			if (!concreteOnly) throw e;
-			failed = true;
-		} finally {
-			if (concreteOnly) { saving = false; if (failed) { sel = value; lvl = level; pin = pinned; } }
-		}
+		// built now, from what is on screen at this click, not when its turn comes
+		const choice = { provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) };
+		if (!concreteOnly) return onpick(choice);
+		failed = false;
+		void queue(() => onpick(choice));
 	}
 	function choose(m: ModelInfo) {
-		if (saving || !m.configured || m.available === false || same(m)) return;
+		if (!m.configured || m.available === false || same(m)) return;
 		sel = { provider: m.provider, model: m.id };
 		pin = false; // a model row (one for all accounts, or one account's) starts with the account picked automatically
 		// A model that names its own starting strength starts there; one that does not keeps the choice made here.
@@ -199,7 +203,7 @@
 	}
 	/** "auto" (whichever account can run it; a chat stays on its account when that one can) or one account's model id. */
 	function account(id: string) {
-		if (saving || !sel || !auto) return;
+		if (!sel || !auto) return;
 		if (id === "auto") {
 			if (!pin) return;
 			pin = false;
@@ -221,7 +225,7 @@
 		...accountChoices.map((m) => ({ value: m.id, label: accountLabel(m) })),
 	]);
 	function strength(l: ThinkingLevel) {
-		if (saving || l === shownLvl) return;
+		if (l === shownLvl) return;
 		lvl = l;
 		apply();
 	}
@@ -229,7 +233,7 @@
 
 {#snippet opt(m: ModelInfo, inFavs: boolean)}
 	{@const fav = isFav(m)}
-	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={saving || !m.configured || m.available === false} onclick={() => choose(m)}>
+	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={!m.configured || m.available === false} onclick={() => choose(m)}>
 		{#snippet lead()}<ModelLogo {conn} icon={m.icon} provider={m.provider} model={m.id} size={20} colored={Boolean(m.icon)} />{/snippet}
 		{#snippet name()}{rowName(m)}{/snippet}
 		{#snippet meta()}{#if inFavs}<span>{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
@@ -289,15 +293,15 @@
 		<div class="optbar" role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
 				<span class="acct-chip" title={pin ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>
-					<Select cell size="sm" prefix={t("계정")} label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} disabled={saving} onchange={account} autoopen={opening === "account"}
+					<Select cell size="sm" prefix={t("계정")} label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
 						note={t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.")} />
 				</span>
 			{/if}
 			{#if reasoning && sel}
-				<Select cell size="sm" prefix={t("추론")} label={t("추론 강도")} options={available.map((l) => ({ value: l, label: l, level: l }))} value={shownLvl ?? ""} disabled={saving} onchange={(l) => strength(l as ThinkingLevel)} autoopen={opening === "level"} />
+				<Select cell size="sm" prefix={t("추론")} label={t("추론 강도")} options={available.map((l) => ({ value: l, label: l, level: l }))} value={shownLvl ?? ""} onchange={(l) => strength(l as ThinkingLevel)} autoopen={opening === "level"} />
 			{/if}
 			{#if showsTier && info}
-				{#key info.provider + ":" + info.id}<TierOptions cell api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} disabled={saving} onchange={apply} autoopen={opening === "tier"} />{/key}
+				{#key info.provider + ":" + info.id}<TierOptions cell api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={apply} autoopen={opening === "tier"} />{/key}
 			{/if}
 		</div>
 		{/if}
