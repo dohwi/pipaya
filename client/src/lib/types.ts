@@ -45,6 +45,13 @@ export interface CompactionSettings {
 	/** Summary prompt style, extra instructions, and optional full override (absent on older servers) */
 	prompt?: CompactionPrompt;
 }
+/** One model's own compaction settings (server/src/compaction.ts `ModelCompactionSchema`); absent = the server-wide value. */
+export interface ModelCompaction {
+	auto?: boolean;
+	model?: ModelChoice;
+	thresholdPercent?: number;
+	keepRecentTokens?: number;
+}
 export interface RenderedCompactionPrompt {
 	defaultBody: string;
 	lockedFooter?: string;
@@ -727,6 +734,8 @@ export interface CustomModel {
 	defaultServiceTier?: ServiceTier;
 	/** Most requests to this model at once, inside the connection's limit. Absent = only the connection's limit. */
 	maxConcurrent?: number;
+	/** This model's own compaction settings; absent fields (or none at all) follow the server-wide ones. Older servers drop it. */
+	compaction?: ModelCompaction;
 	/** Speeds besides standard a proxy passes on as `service_tier`. Absent: the matched OpenRouter model's; empty: none. */
 	serviceTiers?: Exclude<ServiceTier, "default">[];
 	/** Response only: the upstream's model list no longer contains this model */

@@ -98,7 +98,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			status: sessions.status(req.params.id),
 			usage: store.usage(req.params.id),
 			context: sessions.contextUsage(req.params.id) ?? undefined,
-			compaction: { supported: true, autoEnabled: compactionSettings.get().auto },
+			compaction: { supported: true, autoEnabled: (sessions.compactionFor(req.params.id) ?? compactionSettings.get()).auto },
 		}),
 	});
 	app.post("/sessions/:id/compact", {

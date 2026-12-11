@@ -18,7 +18,7 @@ import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption,
 import { streamAtTier } from "./served-tier.ts";
 import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
+import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
@@ -1077,7 +1077,7 @@ export class SessionManager {
 		try {
 			const revBefore = this.store.historyRevision(id);
 			const stored = this.store.projection(id);
-			const compactionCfg = this.compaction.get();
+			const compactionCfg = this.compaction.forModel(record);
 			const sessionModel = this.registry.models.getModel(record.provider, record.model);
 			const keepRecentBudget = sessionModel
 				? Math.min(compactionCfg.keepRecentTokens, Math.max(4_000, Math.floor(thresholdFor(sessionModel.contextWindow, compactionCfg.thresholdPercent) * 0.5)))
@@ -1182,9 +1182,16 @@ export class SessionManager {
 		}
 	}
 
+	/** The compaction settings for a session's current model (the server-wide ones with the model's own on top). */
+	compactionFor(id: string): CompactionSettingsValue | undefined {
+		if (!this.compaction) return undefined;
+		const record = this.store.get(id);
+		return record ? this.compaction.forModel(record) : this.compaction.get();
+	}
+
 	/** Before a prompt: compact first when automatic compaction is on and the context is nearly full. */
 	private async autoCompact(id: string): Promise<void> {
-		const settings = this.compaction?.get();
+		const settings = this.compactionFor(id);
 		if (!settings?.auto || this.live.get(id)?.acp) return;
 		const usage = this.effectiveContextUsage(id);
 		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
@@ -1198,7 +1205,7 @@ export class SessionManager {
 	 * prompt): compact when the context has reached the threshold and hand the loop the shortened transcript.
 	 */
 	private async compactMidRun(id: string, tools: AgentTool<any>[] | undefined): Promise<{ context: { messages: AgentMessage[]; tools?: AgentTool<any>[] } } | undefined> {
-		const settings = this.compaction?.get();
+		const settings = this.compactionFor(id);
 		if (!settings?.auto) return undefined;
 		const usage = this.effectiveContextUsage(id);
 		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return undefined;
@@ -2666,7 +2673,7 @@ export class SessionManager {
 	 * Only with automatic compaction on, and never twice in a row (a failed compaction leaves the error as it was).
 	 */
 	private async recoverFromOverflow(id: string, live: Live): Promise<boolean> {
-		if (!this.compaction?.get().auto) return false;
+		if (!this.compactionFor(id)?.auto) return false;
 		const messages = live.agent.state.messages;
 		const last = messages[messages.length - 1];
 		if (last?.role !== "assistant" || last.stopReason !== "error") return false;
@@ -2794,7 +2801,7 @@ export class SessionManager {
 	 * (>= 32k tokens, or >= 25% of smaller model windows): compact once, drop the failed reply and let the run continue.
 	 */
 	private async recoverFromZeroOutput(id: string, live: Live): Promise<boolean> {
-		if (!this.compaction?.get().auto) return false;
+		if (!this.compactionFor(id)?.auto) return false;
 		const messages = live.agent.state.messages;
 		const last = messages[messages.length - 1];
 		if (last?.role !== "assistant" || last.stopReason !== "error" || !isZeroOutputError(last.errorMessage)) return false;
