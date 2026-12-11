@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { settingsTarget } from "../src/lib/graph-detail";
-import { byData, focusTargets } from "../src/lib/settings-focus";
+import { Window } from "happy-dom";
+import { byData, findByLabel, focusTargets } from "../src/lib/settings-focus";
 
 const custom = { id: "local", models: [{ id: "qwen" }] } as never;
 
@@ -36,5 +37,37 @@ describe("focusTargets", () => {
 	});
 	test("quotes in a value are escaped", () => {
 		expect(byData("model", 'a"b\\c')).toBe('[data-model="a\\"b\\\\c"]');
+	});
+});
+
+describe("findByLabel", () => {
+	const root = () => {
+		const win = new Window();
+		const doc = win.document as unknown as Document;
+		doc.body.innerHTML = `
+			<nav><div class="row"><span class="nl">터미널</span></div></nav>
+			<div class="pane" role="tabpanel">
+				<section class="set-group" id="term"><div class="head"><div class="section-label">터미널</div></div>
+					<div class="row" id="keys"><div class="text"><span>앱 단축키 우선</span><small class="hint">터미널 안에서도</small></div></div>
+				</section>
+				<section class="set-group" id="upd"><div class="section-label">앱 업데이트</div></section>
+				<div class="zoom" id="zoom"><div class="ztext"><span>화면 배율</span></div></div>
+				<label class="ff" id="ff"><span class="lab">새 대화 기본 연결</span></label>
+			</div>`;
+		return doc.body as unknown as Element;
+	};
+	test("a section heading lands on its whole group, a row label on its row", () => {
+		const r = root();
+		expect(findByLabel(r, "터미널")?.id).toBe("term");
+		expect(findByLabel(r, "앱 단축키 우선")?.id).toBe("keys");
+		expect(findByLabel(r, "화면 배율")?.id).toBe("zoom");
+		expect(findByLabel(r, "새 대화 기본 연결")?.id).toBe("ff");
+	});
+	test("a heading that contains the words is the fallback; hints and the nav never match", () => {
+		const r = root();
+		expect(findByLabel(r, "업데이트")?.id).toBe("upd");
+		expect(findByLabel(r, "터미널 안에서도")).toBeNull();
+		expect(findByLabel(r, "")).toBeNull();
+		expect(findByLabel(r, "없는 설정")).toBeNull();
 	});
 });

@@ -20,7 +20,9 @@ export type SettingsFocus =
 	/** A tool switch or a tool id in the always-on summary, from settings search. */
 	| { kind: "tool"; name: string }
 	/** The connection list (a built-in provider signed in from the server's environment has no row of its own). */
-	| { kind: "connections" };
+	| { kind: "connections" }
+	/** A loose setting from settings search: the row or section whose visible label reads `text` (already translated). */
+	| { kind: "label"; text: string };
 
 /** `[data-<name>="value"]`, with the value quoted for CSS (ids hold dots, slashes and colons). */
 export const byData = (name: string, value: string) => `[data-${name}="${value.replace(/["\\]/g, "\\$&")}"]`;
@@ -47,11 +49,35 @@ export function focusTargets(f: SettingsFocus): { want: string[]; fallback: stri
 			return { want: [byData("tool", f.name)], fallback: byData("focus", "tools") };
 		case "connections":
 			return { want: [connections], fallback: null };
+		case "label":
+			return { want: [], fallback: null };
 	}
 }
 
+/** Where a setting's label shows: a section heading, a SettingRow / FormField label, the zoom row, a card title. */
+const LABELS = ".section-label, .row > .text > label, .row > .text > span, .ff > .lab, .ztext > span, .market-head > strong";
+/** The block a label names: its row or field, or for a section heading its whole group. */
+const BLOCK = ".row, .ff, .zoom, .market-btn";
+
+/**
+ * The block whose label reads `text`: an exact label first, else a section heading that contains it ("업데이트" →
+ * "앱 업데이트"). A heading outlines its group (`section`, `.set-group`), any other label its row.
+ */
+export function findByLabel(root: Element, text: string): HTMLElement | null {
+	const want = text.trim();
+	if (!want) return null;
+	// the open section only: the nav and a search list hold the same words
+	const scope = root.querySelector('[role="tabpanel"]') ?? root;
+	const labels = [...scope.querySelectorAll<HTMLElement>(LABELS)];
+	const read = (el: HTMLElement) => (el.textContent ?? "").trim();
+	const hit = labels.find((el) => read(el) === want) ?? labels.find((el) => el.classList.contains("section-label") && read(el).toLowerCase().includes(want.toLowerCase()));
+	if (!hit) return null;
+	if (hit.classList.contains("section-label")) return hit.closest<HTMLElement>("section, .set-group") ?? hit;
+	return hit.closest<HTMLElement>(BLOCK) ?? hit;
+}
+
 /** The first of `selectors` under `root`, in that order of preference. */
-const first = (root: Element, selectors: string[]) => {
+const firstOf = (root: Element, selectors: string[]) => {
 	for (const s of selectors) {
 		const el = root.querySelector<HTMLElement>(s);
 		if (el) return el;
@@ -65,19 +91,20 @@ const first = (root: Element, selectors: string[]) => {
  */
 export function watchTarget(root: Element, f: SettingsFocus, found: (el: HTMLElement | null) => void, timeoutMs = 3000): () => void {
 	const { want, fallback } = focusTargets(f);
+	const first = f.kind === "label" ? (r: Element) => findByLabel(r, f.text) : (r: Element) => firstOf(r, want);
 	let observer: MutationObserver | null = null;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const stop = () => {
 		observer?.disconnect();
 		clearTimeout(timer);
 	};
-	const now = first(root, want);
+	const now = first(root);
 	if (now) {
 		found(now);
 		return stop;
 	}
 	observer = new MutationObserver(() => {
-		const el = first(root, want);
+		const el = first(root);
 		if (el) {
 			stop();
 			found(el);
@@ -102,7 +129,9 @@ export function afterMotion(root: Element): Promise<void> {
 
 /** Bring `el` to the middle of its scroller and outline it for a moment so the eye lands on it after the jump. */
 export function flash(el: HTMLElement) {
-	el.scrollIntoView({ block: "center", behavior: reduced() ? "auto" : "smooth" });
+	// a whole section taller than half the screen is brought in by its top, or centring it would hide its heading
+	const tall = el.getBoundingClientRect().height > window.innerHeight / 2;
+	el.scrollIntoView({ block: tall ? "start" : "center", behavior: reduced() ? "auto" : "smooth" });
 	el.classList.remove("flash");
 	void el.offsetWidth; // restart the animation when the same row is picked twice
 	el.classList.add("flash");

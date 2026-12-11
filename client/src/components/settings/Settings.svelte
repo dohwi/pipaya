@@ -33,7 +33,7 @@
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { phoneBack, phoneStart, touchOnly } from "../../lib/settings-phone";
-	import { afterMotion, flash, watchTarget } from "../../lib/settings-focus";
+	import { afterMotion, flash, watchTarget, type SettingsFocus } from "../../lib/settings-focus";
 
 	// App.svelte mounts this only while open, so the tab requested at open time is read once.
 	// svelte-ignore state_referenced_locally
@@ -213,28 +213,31 @@
 		go(h.target.tab);
 		step = "detail";
 		query = "";
-		toolJump = h.target.tool && server ? { name: h.target.tool, serverId: server.id } : null;
+		// a tool lands on its switch; any other setting (not a section or a shortcut) on the row or group its label names
+		const focus: SettingsFocus | null = h.target.tool ? { kind: "tool", name: h.target.tool } : h.key.startsWith("item:") ? { kind: "label", text: h.title } : null;
+		searchJump = focus ? { focus, tab: h.target.tab, serverId: server?.id ?? null } : null;
 	}
 
-	let toolJump = $state<{ name: string; serverId: string } | null>(null);
+	/** The row a search result points at, brought into view once its section (and the list in it) is shown. */
+	let searchJump = $state<{ focus: SettingsFocus; tab: SettingsTabId; serverId: string | null } | null>(null);
 	$effect(() => {
-		const jump = toolJump;
+		const jump = searchJump;
 		if (!jump) return;
 		const root = layout;
-		if (!root || tab !== "tools" || toolsSub !== "tools" || listing || server?.id !== jump.serverId || words.length) {
-			toolJump = null;
+		if (!root || tab !== jump.tab || listing || (server?.id ?? null) !== jump.serverId || words.length || (jump.focus.kind === "tool" && toolsSub !== "tools")) {
+			searchJump = null;
 			return;
 		}
 		let canceled = false;
-		const stop = watchTarget(root, { kind: "tool", name: jump.name }, (el) => {
+		const stop = watchTarget(root, jump.focus, (el) => {
 			void afterMotion(root).then(() => {
-				if (canceled || toolJump !== jump) return;
+				if (canceled || searchJump !== jump) return;
 				if (el?.isConnected) {
-					const focus = el.querySelector<HTMLElement>('[role="switch"]') ?? (el.hasAttribute("tabindex") ? el : null);
-					focus?.focus({ preventScroll: true });
+					const control = el.querySelector<HTMLElement>('[role="switch"]') ?? (el.hasAttribute("tabindex") ? el : null);
+					if (jump.focus.kind === "tool") control?.focus({ preventScroll: true });
 					flash(el);
 				}
-				toolJump = null;
+				searchJump = null;
 			});
 		});
 		return () => { canceled = true; stop(); };
