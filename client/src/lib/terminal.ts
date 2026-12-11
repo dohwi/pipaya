@@ -151,7 +151,8 @@ export function clipboardKey(e: { code: string; ctrlKey: boolean; metaKey: boole
  */
 export function localEcho(data: string): string {
 	let out = "";
-	for (const ch of data) {
+	// Whole escape sequences (arrows, function keys) go: echoing their tail would print `[A`.
+	for (const ch of data.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.)?/g, "")) {
 		if (ch === "\r") out += "\r\n";
 		else if (ch === "\x7f" || ch === "\b") out += "\b \b";
 		else if (ch === "\x1b" || ch.charCodeAt(0) < 0x20) continue;
