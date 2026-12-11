@@ -31,7 +31,8 @@
 	import { t, tc } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
-	import { phoneBack, phoneStart, touchOnly } from "../../lib/settings-phone";
+	import { phoneBack, phoneStart } from "../../lib/settings-phone";
+	import { isTouchOnlyDevice, readSettingsDeviceCaps, subscribeSettingsDeviceCaps, type SettingsDeviceCaps } from "../../lib/settings-device";
 	import { afterMotion, flash, watchTarget, type SettingsFocus } from "../../lib/settings-focus";
 
 	// App.svelte mounts this only while open, so the tab requested at open time is read once.
@@ -58,7 +59,9 @@
 	let step = $state<"list" | "detail">(phoneStart(app.settingsDirect));
 	const listing = $derived(viewport.phone && step === "list");
 	const detailPhone = $derived(viewport.phone && step === "detail");
-	const touch = touchOnly({ coarse: typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches, hover: typeof matchMedia === "function" && matchMedia("(hover: hover)").matches });
+	let device = $state<SettingsDeviceCaps>(readSettingsDeviceCaps());
+	$effect(() => subscribeSettingsDeviceCaps((next) => { device = next; }));
+	const touch = $derived(isTouchOnlyDevice(device));
 
 	/** The nav lists the common sections (`server: false`, same for every server) first, then the chosen server's own. */
 	const tabs = SETTINGS_TABS;
@@ -190,6 +193,7 @@
 		searchSettings(words, {
 			hasServer: !!server,
 			serverOnline,
+			device,
 			tools: server ? app.links[server.id]?.toolsInfo : null,
 			shortcuts: ACTIONS.map((a) => {
 				const combo = app.prefs.bindings[a.id];
@@ -326,7 +330,7 @@
 			{:else if tab === "keys"}
 				<Shortcuts bind:filter={keyFilter} />
 			{:else if tab === "general"}
-				<GeneralPane />
+				<GeneralPane {device} />
 			{:else if tab === "info" && server}
 				{#if serverOnline}
 					<div class="subtabs">

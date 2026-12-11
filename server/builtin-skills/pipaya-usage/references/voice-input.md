@@ -51,13 +51,13 @@ network problem leaves it on.
 - The recording goes through the pipaya server to the transcription server; the server does not store it. The text is
   inserted at the caret and is **not** sent: review it and send it yourself.
 - A recording is at most five minutes; shorter than 0.4 s counts as a tap.
-- **Lower media volume while recording** (device-only, off by default): in Settings > **Voice input** > **This device**,
+- **Lower media volume while recording** (device-only, off by default): in Settings > **This device** > **My settings** > **Voice input**,
   enabling this ducks media volume while the microphone is recording and restores it on stop, cancel, or app exit.
   Windows desktop uses WASAPI per-session volume (excluding pipaya/WebView2 and preserving manual edits across output
   device switches) with a configurable target level (`0%`–`80%`, default `25%`); Android uses OS-managed transient
   ducking audio focus (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`); macOS/Linux desktop and non-iOS web browsers duck actively
-  playing in-page `<audio>`/`<video>` elements only (system master volume is intentionally untouched); iOS is
-  unsupported due to read-only media volume.
+  playing in-page `<audio>`/`<video>` elements only (system master volume is intentionally untouched); on iOS the option
+  is hidden because media volume is read-only.
 
 ## Shortcut
 
