@@ -1184,7 +1184,8 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
    Inner radius = outer radius - padding. Variants: .full stretches, .sm is the compact 32px size. */
 /* Segmented (fill/ring): one quiet framed bar, the options side by side in equal cells with a short hairline between
    them, each label centred; the chosen cell fills (the fill slides, lib/sliding-indicator). Kept light: a --border frame,
-   13px labels, 32px (md) / 28px (sm) tall, so a choice never outweighs the field or the text beside it. */
+   13px labels, 32px tall (md), so a choice never outweighs the field or the text beside it; sm is the settings-row size
+   (34px, like the Select and Button `sm` it lines up with). */
 .seg {
 	position: relative;
 	display: inline-grid; /* equal cells, each as wide as the widest label */
@@ -1238,9 +1239,17 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 .seg > button:focus-visible {
 	outline-offset: -2px; /* inside the cell: the frame clips anything outside it */
 }
+/* sm: the settings-row size. It sits in a column of Select / Button `sm` controls, so it matches them: 34px tall, 14px
+   labels, the same --border-strong frame on the same --bg (a lighter, see-through bar read as a different kind of
+   control under a dropdown) */
+.seg.sm {
+	border-color: var(--border-strong);
+	background: var(--bg);
+}
 .seg.sm > button {
-	height: 26px; /* 28 less the frame */
-	padding: 0 10px;
+	height: calc(var(--control-h-sm) - 2px); /* less the 1px frame top and bottom */
+	padding: 0 12px;
+	font-size: var(--fs-md);
 }
 @media (hover: hover) {
 	.seg > button:hover:not(:disabled) {

@@ -56,8 +56,10 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 - **Every choice of a few is one quiet framed bar of cells** (the model picker's option bar is the model): a 1px
   `--border` frame with `--radius-control`, no fill of its own, equal cells side by side with a short 16px hairline
   between them (gone beside the chosen cell), each label centred in 13px; the chosen cell fills (`--bg-active`, a
-  strength in its own `data-level` colour at 12%) and the fill slides. 32px tall (md), 28px (sm), so a choice never
-  outweighs the field or text beside it. Focus rings sit inside the cell (`outline-offset: -2px`).
+  strength in its own `data-level` colour at 12%) and the fill slides. 32px tall (md), so a choice never
+  outweighs the field or text beside it. `sm` is the settings-row size: 34px, 14px labels, `--border-strong` frame on
+  `--bg`, exactly like the `Select` / `Button` `sm` in the rows above and below it (28px with a faint see-through frame
+  read as a different control under a dropdown). Focus rings sit inside the cell (`outline-offset: -2px`).
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
     picker (`PickerOption`).
   - **An ordered strength or speed is a `Ladder`** (the same bar; names stay quiet, only the chosen and hovered step
