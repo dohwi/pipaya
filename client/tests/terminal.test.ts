@@ -165,7 +165,9 @@ describe("copy and paste keys in a terminal", () => {
 test("local echo over plain pipes", () => {
 	expect(localEcho("ls\r")).toBe("ls\r\n");
 	expect(localEcho("ab\x7f")).toBe("ab\b \b");
-	expect(localEcho("\x1b[A")).toBe("[A");
+	expect(localEcho("\x1b[A")).toBe("");
+	expect(localEcho("a\x1b[1;5Cb\x1bOPc")).toBe("abc");
+	expect(localEcho("한글")).toBe("한글");
 });
 
 describe("terminals in the sidebar", () => {

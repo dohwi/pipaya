@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { autoTitle, detectShells, foreground, isPowerShell, POWERSHELL_PIPE_PROMPT, scanOscTitle, Scrollback, shellArgs, shellEnv } from "../src/terminals.ts";
+import { autoTitle, detectShells, foreground, isPowerShell, POWERSHELL_PIPE_LOOP, scanOscTitle, Scrollback, shellArgs, shellEnv, stripEscapes } from "../src/terminals.ts";
 
 const TOKEN = "terminal-test-token-0123456789abcdef";
 let dir: string;
@@ -68,15 +68,24 @@ describe("helpers", () => {
 		expect(detectShells("linux", { SHELL: "/bin/sh" }, which).map((s) => s.path)).toEqual(["/bin/sh", "/bin/bash"]);
 	});
 	test("PowerShell starts in UTF-8; POSIX shells as login shells", () => {
-		expect(shellArgs("C:\\Windows\\powershell.exe", false)).toContain("-");
+		const pipe = shellArgs("C:\\Windows\\powershell.exe", false);
+		expect(pipe).toContain("-EncodedCommand");
+		expect(Buffer.from(pipe.at(-1)!, "base64").toString("utf16le")).toBe(POWERSHELL_PIPE_LOOP);
 		expect(shellArgs("pwsh", true).join(" ")).toContain("UTF8Encoding");
 		expect(shellArgs("/bin/bash", true)).toEqual(["-l"]);
 	});
-	test("PowerShell over pipes gets a server-drawn prompt", () => {
+	test("escape sequences never reach a shell over pipes", () => {
+		expect(stripEscapes("\x1b[A\x1b[A")).toBe("");
+		expect(stripEscapes("ls\x1b[D\x1b[1;5C\x1bOP\r")).toBe("ls\r");
+		expect(stripEscapes("한글\r")).toBe("한글\r");
+	});
+	test("PowerShell over pipes runs its own UTF-8 prompt loop", () => {
 		expect(isPowerShell("C:\\Windows\\System32\\powershell.exe")).toBe(true);
 		expect(isPowerShell("pwsh")).toBe(true);
 		expect(isPowerShell("/bin/bash")).toBe(false);
-		expect(POWERSHELL_PIPE_PROMPT).toContain("Get-Location");
+		expect(POWERSHELL_PIPE_LOOP).toContain("UTF8Encoding");
+		expect(POWERSHELL_PIPE_LOOP).toContain("2>&1");
+		expect(POWERSHELL_PIPE_LOOP).toContain("IncompleteInput");
 	});
 	test("the server token never reaches a shell", () => {
 		const env = shellEnv({ PIPAYA_TOKEN: "x", PATH: "/bin", PIPAYA_PORT: "1" });

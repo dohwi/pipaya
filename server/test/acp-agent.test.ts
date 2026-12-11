@@ -147,6 +147,185 @@ test("follow-up and steer run within one agent run", async () => {
 	await pending; expect(events.filter(e => e.type === "agent_start")).toHaveLength(1);
 	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "second", "third"]);
 });
+test("a steer waits for the running tool, then stops the CLI's turn and goes next, ahead of follow-ups", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("slow tool then hang");
+	// a follow-up first, then a steer while the tool is still running (the CLI started it: the card is open)
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	agent.followUp({ role: "user", content: "say hello", timestamp: 0 });
+	agent.steer({ role: "user", content: "which model", timestamp: 0 });
+	await run;
+	const ends = events.filter(e => e.type === "tool_execution_end");
+	// the running tool finished on its own (not cut short) before the turn was stopped
+	expect(ends.map(e => (e as { isError: boolean }).isError)).toEqual([false]);
+	// one run; the stopped turn ends as an ordinary step, the steer went before the follow-up
+	expect(events.filter(e => e.type === "agent_start")).toHaveLength(1);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["slow tool then hang", "which model", "say hello"]);
+	const stops = agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).stopReason);
+	expect(stops).not.toContain("aborted");
+	expect(stops).not.toContain("error");
+});
+test("a steer before the CLI has even started its turn is held until it has, then takes over", async () => {
+	const { agent } = setup(); const run = agent.prompt("hang");
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	await run;
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["hang", "say hello"]);
+});
+test("a steer sent while the session prepares the run takes over once its first turn is with the CLI", async () => {
+	const { agent } = setup();
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	await agent.prompt("hang");
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["hang", "say hello"]);
+});
+test("a steer promoted to the first prompt answers in full before the next queued steer", async () => {
+	const { agent } = setup();
+	const first = { role: "user" as const, content: "say hello", timestamp: 0 };
+	agent.steer(first);
+	agent.steer({ role: "user", content: "which model", timestamp: 0 });
+	// the session's own prompt expired: it takes the first queued steer instead (promptOrNextQueued)
+	agent.followUpQueue.messages.splice(agent.followUpQueue.messages.indexOf(first), 1);
+	await agent.prompt(first);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "which model"]);
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).stopReason)).not.toContain("aborted");
+	expect((agent.state.messages.find(m => m.role === "assistant") as AssistantMessage).content).toEqual([{ type: "text", text: "hello" }]);
+});
+test("steers carried over from a spent account wait behind the first one instead of cutting it off", async () => {
+	const { agent } = setup();
+	agent.steer({ role: "user", content: "which model", timestamp: 0 }, true);
+	await agent.prompt("say hello");
+	// the first turn ran to its end, then the carried steer
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "which model"]);
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).stopReason)).not.toContain("aborted");
+});
+test("a steer during a turn with no tool running stops it at once", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "message_update"); i++) await Bun.sleep(10);
+	const t0 = performance.now();
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	await run;
+	expect(performance.now() - t0).toBeLessThan(2000);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["hang", "say hello"]);
+	expect((agent.state.messages.at(-1) as AssistantMessage).content).toEqual([{ type: "text", text: "hello" }]);
+});
+test("a Codex chat keeps steers queued in order behind the running turn (no reliable cancel)", async () => {
+	const { agent } = setup({ kind: "codex" }); const run = agent.prompt("say hello");
+	agent.followUp({ role: "user", content: "pid", timestamp: 0 });
+	agent.steer({ role: "user", content: "which model", timestamp: 0 });
+	await run;
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "pid", "which model"]);
+});
+test("two steers behind one running tool both get their own answered turn", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	agent.steer({ role: "user", content: "which model", timestamp: 0 });
+	await run;
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["slow tool then hang", "say hello", "which model"]);
+	const answers = agent.state.messages.filter(m => m.role === "assistant").slice(-2).map(m => (m as AssistantMessage).content);
+	expect(answers[0]).toEqual([{ type: "text", text: "hello" }]);
+	expect(JSON.stringify(answers[1])).toContain("/");
+});
+test("a bridge tool's details reach the CLI's card of that call, and survive a later update", async () => {
+	const changed: unknown[] = [];
+	const { agent, events } = setup({ onToolCallChanged: (m) => { changed.push(m); } }); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	// the card for "slow" is a bash call `sleep`: pretend the bridge ran that very call
+	const done = agent.bridgeCallStarted("bash", { command: "sleep" });
+	done({ model: "p/m", turns: 2, usage: { totalTokens: 42 } });
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_end"); i++) await Bun.sleep(10);
+	// matched when the turn ends (every card of it has reported by then)
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	await run;
+	expect(changed.length).toBeGreaterThan(0);
+	const card = agent.state.messages.find(m => m.role === "toolResult") as { details: Record<string, unknown> };
+	expect(card.details).toMatchObject({ model: "p/m", turns: 2, usage: { totalTokens: 42 } });
+	expect(card.details.acp).toBeDefined();
+});
+test("taking back the steer that asked for a yield leaves the turn alone, even with an older steer still queued", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("slow tool then hang");
+	// an older steer that came while the first turn was being set up, then taken back; a newer one, also taken back
+	const older = { role: "user" as const, content: "say hello", timestamp: 0 };
+	agent.followUp(older);
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	const newer = { role: "user" as const, content: "which model", timestamp: 0 };
+	agent.steer(newer);
+	agent.followUpQueue.messages.splice(agent.followUpQueue.messages.indexOf(newer), 1);
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_end"); i++) await Bun.sleep(10);
+	await Bun.sleep(150);
+	// the follow-up is still queued, but nothing asked this turn to stop
+	expect(agent.state.isStreaming).toBe(true);
+	expect(agent.state.messages.filter(m => m.role === "user")).toHaveLength(1);
+	agent.abort(); await run;
+});
+test("two identical bridge calls where one failed: neither card gets the other's details", async () => {
+	const changed: unknown[] = [];
+	const { agent, events } = setup({ onToolCallChanged: (m) => { changed.push(m); } }); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	const failed = agent.bridgeCallStarted("bash", { command: "sleep" });
+	const ok = agent.bridgeCallStarted("bash", { command: "sleep" });
+	failed();
+	ok({ model: "p/whose" });
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_end"); i++) await Bun.sleep(10);
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	await run;
+	expect(JSON.stringify(changed)).not.toContain("p/whose");
+});
+test("a card the CLI never finished still gets its bridge call's details when the turn ends", async () => {
+	const changed: unknown[] = [];
+	const { agent, events } = setup({ onToolCallChanged: (m) => { changed.push(m); } }); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	agent.bridgeCallStarted("bash", { command: "sleep" })({ model: "p/kept", usage: { totalTokens: 7 } });
+	// stopped before the CLI reports the tool as done: the card is closed at the turn's end, with the details
+	agent.abort(); await run;
+	const card = agent.state.messages.find(m => m.role === "toolResult") as { details: Record<string, unknown> };
+	expect(card.details).toMatchObject({ model: "p/kept", usage: { totalTokens: 7 } });
+});
+test("details of a bridge call that outlived its turn are not put on the next turn's cards", async () => {
+	const changed: unknown[] = [];
+	const { agent, events } = setup({ onToolCallChanged: (m) => { changed.push(m); } }); const run = agent.prompt("hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "message_update"); i++) await Bun.sleep(10);
+	const done = agent.bridgeCallStarted("bash", { command: "sleep" });
+	agent.steer({ role: "user", content: "slow tool then hang", timestamp: 0 });
+	// the first turn cannot yield while the bridge call runs; end it, then the next turn starts the same card
+	done();
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	const late = agent.bridgeCallStarted("bash", { command: "sleep" });
+	agent.abort(); await run;
+	late({ model: "p/stale" });
+	expect(JSON.stringify(changed)).not.toContain("p/stale");
+});
+test("a steer taken back before the turn could yield leaves the turn alone", async () => {
+	const { agent, events, last } = setup(); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	const msg = { role: "user" as const, content: "say hello", timestamp: 0 };
+	agent.steer(msg);
+	agent.followUpQueue.messages.splice(agent.followUpQueue.messages.indexOf(msg), 1);
+	// the tool finishes; nothing waits, so the turn is not cancelled and keeps going until stopped
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_end"); i++) await Bun.sleep(10);
+	await Bun.sleep(150);
+	expect(agent.state.isStreaming).toBe(true);
+	agent.abort(); await run;
+	expect(last().stopReason).toBe("aborted");
+});
+test("a steer while a pipaya tool runs through the bridge waits for it", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "message_update"); i++) await Bun.sleep(10);
+	const done = agent.bridgeCallStarted("delegate", { role: "explore", task: "x" });
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	await Bun.sleep(200);
+	// still the first turn: no cancel while the bridge call runs
+	expect(agent.state.messages.filter(m => m.role === "user")).toHaveLength(1);
+	done();
+	await run;
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["hang", "say hello"]);
+});
+test("a user abort after a steer is still an abort, not a normal stop", async () => {
+	const { agent, events, last } = setup(); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	agent.steer({ role: "user", content: "say hello", timestamp: 0 });
+	agent.abort(); await run;
+	expect(last().stopReason).toBe("aborted");
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["slow tool then hang"]);
+});
 test("picking another model while answering applies to the queued turn, not the current answer", async () => {
 	const asked = Promise.withResolvers<void>(), answer = Promise.withResolvers<string | null>();
 	const { agent, last } = setup({ askPermission: () => { asked.resolve(); return answer.promise; } });

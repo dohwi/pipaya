@@ -72,11 +72,16 @@ export interface ToolContext {
 	/** Ask the user and wait for the answer (`ask_user`). Rejects when the run is aborted. */
 	ask?(toolCallId: string, req: AskRequest, signal?: AbortSignal): Promise<string>;
 	/** Run a one-off subagent and return its answer (`delegate`). Rejects with a conflict when a limit is hit; the signal stops the subagent. */
-	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel }, signal: AbortSignal | undefined, progress: (line: string) => void): Promise<AgentToolResult<any>>;
+	/** `slot`: a running slot already taken for this subagent (a batch entry), used instead of taking another. */
+	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string) => void): Promise<AgentToolResult<any>>;
 	/** The role policy of `delegate` now: `any` lets `role` name a role with no file (read in `create`, so the tool text matches it). */
 	delegateRoles?(): "defined" | "any";
 	/** The model policy of `delegate` now (read in `create`, so the tool text lists the models a call may name). */
 	delegateModels?(): { policy: "defined" | "allowlist" | "any"; models: string[] };
+	/** How many subagents this session may start right now (a batch from one delegate call runs at most this wide). */
+	delegateWidth?(): number;
+	/** Wait for a free running-subagent slot of this session and take it (a batch entry waits instead of failing). */
+	delegateSlot?(signal?: AbortSignal): Promise<() => void>;
 	/** The chat models a new session or subagent may run on now, as provider/model (returned by `peer(action="list_models")`). */
 	chatModels?(): readonly string[];
 	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
@@ -1957,6 +1962,60 @@ const DELEGATE_DESCRIPTION_FREE =
 	"The subagent does not see this conversation: put the goal, paths and the exact question in `task`. It runs once, is not a session (nothing appears in the session list; use peer (action create) for a lasting chat) and cannot delegate further or ask the user. " +
 	"Use it like a tool, to save your own context on searches or noisy commands, when only the result matters; if the user may want to open the work, or it edits files or runs long, use peer (action create) instead. Limits apply (model calls, concurrent subagents, calls per run and elapsed time).";
 
+/** Subagents one delegate call may run at once (`task` plus `more`); the session's concurrency limit still applies. */
+export const DELEGATE_BATCH = 6;
+
+type DelegateResult = { content: { type: string; text?: string }[]; details?: unknown };
+/**
+ * Several independent subagents from one call, run at the same time: one answer block per task, in order, each marked
+ * with its number; a failed one says why without failing the others. Agent CLIs run their tool calls one at a time
+ * (measured on Antigravity), so this is how a CLI chat gets subagents in parallel.
+ */
+export async function delegateBatch<T extends { role: string; task: string; model?: string }>(inputs: T[], run: (input: T, i: number) => Promise<DelegateResult>, width = inputs.length): Promise<{ content: { type: "text"; text: string }[]; details: unknown }> {
+	// at most `width` at once (the session's limit on running subagents): the rest start as earlier ones finish
+	const settled: PromiseSettledResult<DelegateResult>[] = new Array(inputs.length);
+	let next = 0;
+	const lane = async () => {
+		for (let i = next++; i < inputs.length; i = next++) {
+			try { settled[i] = { status: "fulfilled", value: await run(inputs[i]!, i) }; }
+			catch (reason) { settled[i] = { status: "rejected", reason }; }
+		}
+	};
+	await Promise.all(Array.from({ length: Math.max(1, Math.min(width, inputs.length)) }, lane));
+	const parts: string[] = [];
+	const details: unknown[] = [];
+	settled.forEach((r, i) => {
+		const head = `### [${i + 1}/${inputs.length}] ${inputs[i]!.role}${inputs[i]!.model ? ` (${inputs[i]!.model})` : ""}`;
+		if (r.status === "fulfilled") {
+			parts.push(`${head}\n${r.value.content.flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n")}`);
+			details.push(r.value.details);
+		} else {
+			parts.push(`${head}\nfailed: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+			details.push({ error: true });
+		}
+	});
+	if (settled.every((r) => r.status === "rejected")) throw new Error(parts.join("\n\n"));
+	return { content: [{ type: "text" as const, text: parts.join("\n\n") }], details: batchDetails(details) };
+}
+
+/**
+ * One delegate card's details for a batch: the summed usage and turns (session totals and the run graph read these as
+ * for a single subagent), the first subagent's model and role, and every subagent's own details under `batch`.
+ */
+function batchDetails(each: unknown[]): Record<string, unknown> {
+	const ok = each.filter((d): d is { model?: string; role?: string; turns?: number; usage?: Record<string, unknown> } => !!d && typeof d === "object" && !("error" in d));
+	// the same shape subagentUsage gives one subagent: numbers, `cost` a plain total
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
+	for (const d of ok) for (const k of Object.keys(usage) as (keyof typeof usage)[]) usage[k] += Number(d.usage?.[k]) || 0;
+	return {
+		...(ok[0]?.model ? { model: ok[0].model } : {}),
+		...(ok[0]?.role ? { role: ok[0].role } : {}),
+		turns: ok.reduce((n, d) => n + (typeof d.turns === "number" ? d.turns : 0), 0),
+		usage,
+		batch: each,
+	};
+}
+
 const MODEL_HINT = "Pick a fast, cheap model for searches, summaries and simple checks, a strong one for root-cause analysis or design judgement. Omit `model` to use the role's own model, else this session's.";
 /** What the tool text says about `model` under the model policy (the ids only in the parameter, not twice); `null` = the argument is not offered (the role decides). */
 export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerEnabled = true): { tool: string; param: string } | null {
@@ -1985,10 +2044,25 @@ const delegateTool: ToolDef = {
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
 				thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)), { description: "Reasoning strength: off, minimal, low, medium, high, xhigh or max. Omit to use the role's own level, else the session's (same model) or the model's default" })),
+				more: Type.Optional(Type.Array(Type.Object({
+					role: Type.Optional(Type.String({ minLength: 1, maxLength: 60 })),
+					task: Type.String({ minLength: 1, maxLength: 12000 }),
+					...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })) } : {}),
+					thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
+				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents to run at the same time as this one, each with its own task (role, model and thinking default to this call's). Use it instead of several delegate calls in a row when the tasks do not depend on each other; all answers come back together, in order.` })),
 			}),
 			async execute(id, p, signal, onUpdate) {
 				if (!ctx?.delegate) throw new Error("delegate is not available in this session");
-				return ctx.delegate(id, { role: p.role, task: p.task, model: (p as { model?: string }).model, thinking: p.thinking }, signal, (t) => onUpdate?.(text(t, { running: true })));
+				const first = { role: p.role, task: p.task, model: (p as { model?: string }).model, thinking: p.thinking };
+				const rest = ((p as { more?: { role?: string; task: string; model?: string; thinking?: ThinkingLevel }[] }).more ?? [])
+					.map((m) => ({ role: m.role ?? first.role, task: m.task, model: m.model ?? first.model, thinking: m.thinking ?? first.thinking }));
+				if (!rest.length) return ctx.delegate(id, first, signal, (t) => onUpdate?.(text(t, { running: true })));
+				return delegateBatch([first, ...rest], async (input, i) => {
+					// each subagent waits for a free slot of the session (and takes it) rather than failing on a full one
+					const slot = await ctx.delegateSlot?.(signal);
+					try { return await ctx.delegate!(`${id}#${i}`, { ...input, slot }, signal, (t) => onUpdate?.(text(`[${i + 1}] ${t}`, { running: true }))); }
+					finally { slot?.(); }
+				}, ctx.delegateWidth?.() ?? 1);
 			},
 		});
 	},

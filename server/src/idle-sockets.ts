@@ -31,8 +31,12 @@ export class IdleSockets {
 		});
 	}
 
-	/** Call at the start of every request; the socket counts as busy until the request's connection side closes. */
-	requestStarted(socket: Socket | null | undefined, done: { once(event: "close", fn: () => void): unknown }): void {
+	/**
+	 * Call at the start of every request with its response: the socket counts as busy until the response is finished or
+	 * its connection closes. Not the request's own `close`: under Bun it fires once the request body is read, while a
+	 * streamed response (SSE, a long MCP tool call) may still be running for minutes.
+	 */
+	requestStarted(socket: Socket | null | undefined, done: { once(event: "close" | "finish", fn: () => void): unknown }): void {
 		if (!isRealSocket(socket)) return;
 		let t = this.sockets.get(socket);
 		if (!t) {
@@ -41,10 +45,15 @@ export class IdleSockets {
 		}
 		const tracked = t;
 		tracked.busy++;
-		done.once("close", () => {
+		let ended = false;
+		const end = () => {
+			if (ended) return;
+			ended = true;
 			tracked.busy = Math.max(0, tracked.busy - 1);
 			tracked.idleSince = this.now();
-		});
+		};
+		done.once("finish", end);
+		done.once("close", end);
 	}
 
 	sweep(): number {

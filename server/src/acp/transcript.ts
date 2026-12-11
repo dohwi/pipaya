@@ -109,7 +109,7 @@ export const claudeInterruptMarker = (text: unknown): boolean => text === "[Requ
 /** One user prompt of a replayed conversation and the answer that followed it, as pi messages. */
 export interface ReplayedTurn { text: string; messages: (UserMessage | AssistantMessage | ToolResultMessage)[] }
 
-export interface AcpCallEntry { wire: Wire; call: ToolCall; message: AssistantMessage; result?: ToolResultMessage; keepStoredReport?: boolean }
+export interface AcpCallEntry { wire: Wire; call: ToolCall; message: AssistantMessage; result?: ToolResultMessage; keepStoredReport?: boolean; pipayaDetails?: Record<string, unknown>; turn?: number }
 
 /**
  * Rebuilds the conversation an agent CLI replays on `session/load` (its `session/update`s, oldest first) as pi messages,

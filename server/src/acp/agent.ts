@@ -11,6 +11,13 @@ import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } fro
 import { contentText, mapTool, newTurns, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
+/** One of pipaya's tools with its arguments, as the bridge ran it and as the CLI reports it (keys in a fixed order). */
+function bridgeKey(name: string, args: unknown): string {
+	const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
+		: v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => k !== "acpParentId" && k !== "acpTitle").sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
+	return `${name}\n${JSON.stringify(sorted(args))}`;
+}
+
 type ImportCursor = { prompts: string[]; sameConversation: boolean };
 export type AcpAgentKind = "claude" | "codex" | "agy";
 export type AcpMcpServer =
@@ -141,7 +148,7 @@ export class AcpAgent {
 	private idle: Promise<void> = Promise.resolve();
 	/** Same shape as pi Agent's queues: SessionManager lists and takes back queued messages through `followUpQueue.messages`. */
 	readonly followUpQueue: { messages: AgentMessage[] } = { messages: [] };
-	/** Steers wait in the follow-up queue (ACP has no mid-turn injection in v1); kept empty for SessionManager's lookups. */
+	/** Steers go to the front of the follow-up queue and stop the running turn at the next safe point (see steer); kept empty for SessionManager's lookups. */
 	readonly steeringQueue: { messages: AgentMessage[] } = { messages: [] };
 	private get queue(): AgentMessage[] { return this.followUpQueue.messages; }
 	private killTimer?: ReturnType<typeof setTimeout>;
@@ -285,6 +292,8 @@ export class AcpAgent {
 		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
 		entry.result = message;
 		this.results.push(message); this.emit({ type: "message_start", message }); this.record(message);
+		// the last running tool just ended: a waiting steer can take over now
+		if (this.yieldFor) queueMicrotask(() => this.maybeYield());
 	}
 	private advanceTurn() {
 		if (!this.previous) return;
@@ -426,7 +435,7 @@ export class AcpAgent {
 		if (this.kind === "codex") u = this.codex.withParent(u);
 		const wire = mergeTool(this.state.model.provider, {}, u);
 		const { call } = mapTool(u.toolCallId, wire, this.state.model.provider, this.codexBridgeName);
-		this.calls.set(call.id, { call, wire, message: m });
+		this.calls.set(call.id, { call, wire, message: m, turn: this.turnId });
 		m.content.push(call); this.batch.push(call);
 		clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
 		if (finalStatus(u.status) || u.content?.length || u.rawOutput != null) this.toolUpdate(u);
@@ -461,7 +470,9 @@ export class AcpAgent {
 		// A sparse replay may have older/empty output. Keep the stored blocks until the CLI
 		// actually sends new output (mergeTool may reject a native task's input preview).
 		if (entry.keepStoredReport && (explicitOutput(u) || u.content?.length && entry.wire.content === u.content)) entry.keepStoredReport = false;
-		const { call, content: mapped, details } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, this.codexBridgeName);
+		const { call, content: mapped, details: acpDetails } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, this.codexBridgeName);
+		// a card that got a pipaya tool's own details (a subagent's usage) keeps them: a later CLI update only renews `acp`
+		const details = entry.pipayaDetails ? { ...entry.pipayaDetails, ...acpDetails } : acpDetails;
 		const content = entry.keepStoredReport && entry.result ? entry.result.content : mapped;
 		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
 			Object.assign(entry.call, call);
@@ -615,6 +626,9 @@ export class AcpAgent {
 				const entry = matched.get(m.toolCallId);
 				if (!entry) continue;
 				entry.result = m;
+				// what a pipaya tool added to the card (a subagent's model and usage) stays through later CLI updates
+				const { acp: _acp, ...own } = (m.details ?? {}) as Record<string, unknown>;
+				if (Object.keys(own).length) entry.pipayaDetails = own;
 				// The stored result may be newer than the replay (e.g. a late handback).
 				// Only fill a missing report, never roll an existing one back on open.
 				const status = (m.details as Wire | undefined)?.acp?.status;
@@ -779,6 +793,9 @@ export class AcpAgent {
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
 		this.sawTool = false;
+		// keep a steer that came in since prompt() for the first turn; later turns start their setup clean
+		if (!this.settingUp) { this.steeredDuringSetup = false; this.yieldSteers.clear(); }
+		this.settingUp = true;
 		this.used = 0; if (!notice) start();
 		let started = !notice, receivedStop = false;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
@@ -814,8 +831,17 @@ export class AcpAgent {
 			this.lastPromptNote = note;
 			this.accepting = true;
 			this.turnController = new AbortController();
-			const res = await rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
+			this.yielded = false;
+			this.turnId++;
+			// only a steer that came in while this very turn was being set up makes it yield at once
+			this.yieldFor = this.steeredDuringSetup ? this.turnId : 0;
+			this.steeredDuringSetup = false; this.settingUp = false;
+			const pending = rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
+			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
+			const res = await pending;
 			reason = stops[res.stopReason] ?? "error";
+			// stopped for a steer: this step is over, the run goes on with the steer
+			if (reason === "aborted" && this.yielded && !this.controller!.signal.aborted) reason = "stop";
 			receivedStop = true;
 			if (reason === "error") error = res.stopReason === "refusal" ? "agent refused the prompt" : "unknown ACP stop reason";
 		} catch (e) {
@@ -830,7 +856,7 @@ export class AcpAgent {
 			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}
-		finally { this.closeTurn(); }
+		finally { this.closeTurn(); this.settingUp = false; this.steeredDuringSetup = false; }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
 		else if (receivedStop) this.checkBridge();
 		// A partially executed turn is not safe to repeat on another account.
@@ -846,6 +872,8 @@ export class AcpAgent {
 			if (allowed && entry.wire.rawOutput == null) entry.wire.rawOutput = "allowed";
 			this.finishCall(id, !allowed);
 		}
+		// the turn is over and every card of it has a result: the bridge details can be matched without guessing
+		this.attachBridgeDetails();
 		this.retainNativeCalls();
 		this.advanceTurn(); this.state.errorMessage = error;
 		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
@@ -857,12 +885,23 @@ export class AcpAgent {
 			: Array.isArray(input) ? input : [input];
 		if (!messages.length || messages.some(m => m.role !== "user")) return Promise.reject(new Error("ACP prompts require a user message"));
 		this.state.isStreaming = true; this.ending = false; this.controller = new AbortController();
+		// the first turn is being set up from now on: a steer that comes in before its prompt is sent takes over after it.
+		// So does one sent while the session was preparing this run (before_agent_start): it was meant for this turn.
+		// Steers queued for an earlier turn (carried over from a spent account, or behind a promoted one) wait their turn.
+		this.settingUp = true; this.yieldSteers.clear();
+		// a queued steer promoted to this very prompt (its question expired) answers in full: its siblings wait
+		const promoted = messages.some((m) => this.steers.has(m));
+		if (!promoted) for (const m of this.queue) if (this.steers.has(m) && this.earlySteers.has(m)) this.yieldSteers.add(m);
+		this.earlySteers = new WeakSet();
+		this.steeredDuringSetup = this.yieldSteers.size > 0;
 		this.idle = Promise.resolve().then(async () => {
 			this.runMessages = []; this.state.errorMessage = undefined; this.emit({ type: "agent_start" });
 			try {
 				const initial = [...messages];
 				while (initial.length || this.queue.length) {
-					const reason = await this.turn((initial.shift() ?? this.queue.shift())!);
+					const next = (initial.shift() ?? this.queue.shift())!;
+					this.steers.delete(next);
+					const reason = await this.turn(next);
 					if (reason === "aborted" || reason === "error" || this.controller!.signal.aborted) {
 						this.ending = true;
 						// the chat goes on with another account: what waits behind this turn goes over with it
@@ -893,8 +932,108 @@ export class AcpAgent {
 		if (this.stopping() || this.finishing) throw new Error("the ACP run is stopping and cannot accept follow-ups");
 		this.queue.push(msg);
 	}
-	steer(msg: AgentMessage) { this.followUp(msg); }
-	clearAllQueues() { this.queue.length = 0; this.steeringQueue.messages.length = 0; }
+	/**
+	 * A steer goes first in the queue and asks the running turn to yield: as soon as no tool of this turn is still
+	 * running (now, or when the last one finishes), the CLI is told to stop the turn (`session/cancel`) and the steer
+	 * goes out as the next prompt. The CLI keeps everything said and done so far (checked on Antigravity), so the
+	 * conversation continues from there with the new instruction. Codex has no reliable cancel, so it keeps the queue.
+	 */
+	steer(msg: AgentMessage, carried = false) {
+		if (this.kind === "codex") { this.followUp(msg); return; }
+		if (this.stopping() || this.finishing) throw new Error("the ACP run is stopping and cannot accept follow-ups");
+		const steers = this.queue.filter((m) => this.steers.has(m)).length;
+		this.queue.splice(steers, 0, msg);
+		this.steers.add(msg);
+		// the turn that is running (or being set up) yields; a steer that arrives between turns simply goes next
+		if (this.accepting && this.turnId) { this.yieldFor = this.turnId; this.yieldSteers.add(msg); this.maybeYield(); }
+		else if (this.settingUp) { this.steeredDuringSetup = true; this.yieldSteers.add(msg); }
+		// not running yet: a steer sent while the session prepares the run is meant for its first turn (see prompt)
+		else if (!this.state.isStreaming && !carried) this.earlySteers.add(msg);
+	}
+	/** Whether a message went in as a steer (the queue keeps steers ahead of follow-ups, also across an account switch). */
+	isSteer(msg: AgentMessage) { return this.steers.has(msg); }
+	/** Steers still in the queue (they go before follow-ups). */
+	private steers = new WeakSet<AgentMessage>();
+	/** Steers sent before the run started (the session was preparing it): they make its first turn yield. */
+	private earlySteers = new WeakSet<AgentMessage>();
+	/** The turn a steer asked to yield, by its number: a later turn is never cancelled for it. */
+	private yieldFor = 0;
+	/** The steers that asked this turn to yield: taking all of them back leaves the turn alone. */
+	private yieldSteers = new Set<AgentMessage>();
+	/** The running turn was stopped for a steer: it ends as an ordinary step, not as an aborted run. */
+	private yielded = false;
+	/** Numbers each prompt sent to the CLI, so a yield request belongs to exactly one turn. */
+	private turnId = 0;
+	/** A turn is being prepared (connect, model, modes) and its prompt is not sent yet. */
+	private settingUp = false;
+	/** A steer arrived while this turn was being prepared: it takes over as soon as the CLI has the prompt. */
+	private steeredDuringSetup = false;
+	/** pipaya tools the CLI is running through the MCP bridge right now (its ACP report of them may come later). */
+	private bridgeCalls = 0;
+	/**
+	 * What pipaya's own tools returned through the bridge, by tool and arguments, until the CLI's report of that call
+	 * ends: the card keeps the tool's details (a subagent's model, turns and token usage) that the CLI does not relay.
+	 */
+	private bridgeDetails: { key: string; details: Record<string, unknown> }[] = [];
+	/** How many bridge calls of this turn ran with each tool and arguments, whatever they returned. */
+	private bridgeStarts = new Map<string, number>();
+	/**
+	 * The bridge started running one of pipaya's tools for this turn: the turn does not yield until it is done. The
+	 * returned function ends it, with the tool's details to put on the card.
+	 */
+	bridgeCallStarted(name: string, args: unknown): (details?: unknown) => void {
+		this.bridgeCalls++;
+		this.sawTool = true;
+		const turn = this.turnId;
+		const key = bridgeKey(name, args);
+		// every call of the turn counts for matching, also one that fails or returns nothing
+		this.bridgeStarts.set(key, (this.bridgeStarts.get(key) ?? 0) + 1);
+		let done = false;
+		return (details) => {
+			if (done) return;
+			done = true; this.bridgeCalls--;
+			// details belong to the turn the call started in; a call that outlived its turn keeps them to itself
+			if (details && typeof details === "object" && this.accepting && turn === this.turnId)
+				this.bridgeDetails.push({ key, details: details as Record<string, unknown> });
+			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
+		};
+	}
+	/**
+	 * At the end of a turn, put the details pipaya's tools returned on the CLI's finished card of the same call. Matched
+	 * by tool and arguments over the whole turn: a key held by more than one call of the turn (two identical delegate
+	 * calls) is ambiguous, so none of those cards gets details rather than possibly the wrong ones.
+	 */
+	private attachBridgeDetails() {
+		const cards = new Map<string, AcpCallEntry[]>();
+		for (const e of this.calls.values()) {
+			if (e.pipayaDetails || e.turn !== this.turnId) continue;
+			const key = bridgeKey(e.call.name, e.call.arguments);
+			cards.set(key, [...(cards.get(key) ?? []), e]);
+		}
+		const results = new Map<string, Record<string, unknown>[]>();
+		for (const d of this.bridgeDetails) results.set(d.key, [...(results.get(d.key) ?? []), d.details]);
+		for (const [key, found] of results) {
+			const [card] = cards.get(key) ?? [];
+			if (found.length !== 1 || this.bridgeStarts.get(key) !== 1 || cards.get(key)?.length !== 1 || !card?.result) continue;
+			card.pipayaDetails = found[0]!;
+			card.result.details = { ...card.pipayaDetails, ...(card.result.details as Record<string, unknown>) } as ToolResultMessage["details"];
+			this.opts.onToolCallChanged?.(card.result);
+		}
+		this.bridgeDetails = [];
+		this.bridgeStarts.clear();
+	}
+	private maybeYield() {
+		if (!this.yieldFor || this.yieldFor !== this.turnId || !this.accepting || this.yielded) return;
+		// every steer that asked for this was taken back (or already went out): nothing to make room for
+		if (!this.queue.some((m) => this.yieldSteers.has(m))) { this.yieldFor = 0; this.yieldSteers.clear(); return; }
+		// any call the CLI reported and has not finished, one not yet flushed into a batch, or a bridge call in flight
+		if (this.bridgeCalls > 0 || this.state.pendingToolCalls.size > 0 || this.batch.length > 0) return;
+		for (const entry of this.calls.values()) if (!entry.result && !finalStatus(entry.wire.status)) return;
+		this.yieldFor = 0;
+		this.yielded = true;
+		void this.rpc?.notify("session/cancel", { sessionId: this.id }).catch(() => {});
+	}
+	clearAllQueues() { this.queue.length = 0; this.steeringQueue.messages.length = 0; this.yieldFor = 0; }
 	hasQueuedMessages() { return this.queue.length > 0; }
 	waitForIdle() { return this.idle; }
 	continue() { return Promise.resolve(); }

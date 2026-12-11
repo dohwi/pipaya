@@ -881,7 +881,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             original = api.call("GET", f"/sessions/{cli}/messages")["messages"]
             entry.click()
             entry.fill("use the selected endpoint")
-            trigger.click()
+            trigger.locator(".mname").click()  # the button's centre is the strength tag now, which opens only its own menu
             picker = page.get_by_role("dialog").last
             echo = picker.locator("button.pk-opt").filter(has=page.get_by_text("Echo", exact=True))
             expect(big).to_be_visible()

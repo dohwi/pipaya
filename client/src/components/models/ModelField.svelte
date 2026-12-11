@@ -7,7 +7,9 @@
 	import ModelLogo from "./ModelLogo.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ModelPickerModal from "./ModelPickerModal.svelte";
-	import type { ModelInfo, ProviderInfo, ThinkingLevel } from "../../lib/types";
+	import Select from "../ui/Select.svelte";
+	import TierOptions from "./TierOptions.svelte";
+	import { THINKING_LEVELS, type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
 	/**
 	 * "Which model, at which reasoning strength": the button that shows the current pair and opens the shared
@@ -39,6 +41,7 @@
 		onfav,
 		onmove,
 		onmanage,
+		onoption,
 		conn = null,
 		invalid = false,
 	}: {
@@ -66,6 +69,11 @@
 		onfav?: (provider: string, id: string) => void;
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
 		onmanage?: () => void;
+		/**
+		 * inline: change only the strength or the speed of the current model. Given, a click on that tag opens just its short
+		 * menu under the tag instead of the whole picker (the model stays as it is, so nothing else needs choosing).
+		 */
+		onoption?: (patch: { thinkingLevel: ThinkingLevel } | { serviceTier: ServiceTier | null }) => void;
 		/** The server whose models these are (uploaded icon images live there); the open server when left out. */
 		conn?: { baseUrl: string; token: string } | null;
 		/** The saved model can no longer be used (removed, or its connection lost its key): show a warning mark. */
@@ -74,12 +82,23 @@
 
 	/** inline: the option tag that was clicked (strength, speed, account): the picker opens with that menu open */
 	let focus = $state<"level" | "tier" | "account" | undefined>();
+	/** inline + `onoption`: the strength or speed tag whose own menu is open (no picker) */
+	let quick = $state<{ kind: "level" | "tier"; el: HTMLElement } | null>(null);
 	function press(e: MouseEvent) {
 		const tag = variant === "inline" ? (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-opt]") : null;
-		focus = (tag?.dataset.opt as typeof focus) ?? undefined;
+		const opt = tag?.dataset.opt as typeof focus;
+		if (tag && onoption && (opt === "level" || opt === "tier")) {
+			// a second click on the same tag closes its menu
+			quick = quick?.el === tag ? null : { kind: opt, el: tag };
+			return;
+		}
+		quick = null;
+		focus = opt ?? undefined;
 		open = true;
 	}
 	const current = $derived(value ? models.find((m) => m.provider === value.provider && m.id === value.model) : undefined);
+	/** the strengths this model accepts, in order (as in the picker) */
+	const levels = $derived<ThinkingLevel[]>(current?.thinkingLevels.length ? THINKING_LEVELS.filter((l) => current.thinkingLevels.includes(l)) : [...THINKING_LEVELS]);
 	const shown = $derived(value ? modelDisplayName(models, value.provider, value.model) : (placeholder ?? t("모델 없음")));
 </script>
 
@@ -102,6 +121,14 @@
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
 </button>
+
+{#if quick?.kind === "level" && level && onoption}
+	<Select size="sm" label={t("추론 강도")} anchor={quick?.el ?? null} onclose={() => (quick = null)} value={level}
+		options={levels.map((l) => ({ value: l, label: l, level: l }))} onchange={(l) => onoption({ thinkingLevel: l })} />
+{:else if quick?.kind === "tier" && current && onoption}
+	<TierOptions cell anchor={quick?.el ?? null} onclose={() => (quick = null)} api={tierApi} model={current.tierCatalogId ?? current.id} lookup={!!current.openRouterTiers || !!current.tierCatalogId}
+		offered={current.serviceTiers} proxy={!current.openRouterTiers} cli={current.api === "acp"} value={tier} onchange={(s) => onoption({ serviceTier: s })} />
+{/if}
 
 {#if open}
 	<ModelPickerModal
