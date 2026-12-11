@@ -201,7 +201,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 				const client = new Client({ name: "fake-acp-agent", version: "1" });
 				try {
 					await client.connect(new StdioClientTransport({ command: pipaya.command, args: pipaya.args, env: Object.fromEntries(pipaya.env.map(({ name, value }) => [name, value])) }));
-					const result = await client.callTool({ name: bridgeCall[1]!, arguments: JSON.parse(bridgeCall[2]!) });
+					const args = JSON.parse(bridgeCall[2]!);
+					// like Claude Code: the MCP call is reported as a tool call of the session (mcp__<server>__<tool>)
+					const reported = process.env.FAKE_ACP_REPORT_BRIDGE === "1";
+					if (reported) update("tool_call", { toolCallId: "bridge", kind: "other", title: `mcp__pipaya__${bridgeCall[1]}`, rawInput: args, status: "in_progress", _meta: { claudeCode: { toolName: `mcp__pipaya__${bridgeCall[1]}` } } });
+					const result = await client.callTool({ name: bridgeCall[1]!, arguments: args });
+					if (reported) update("tool_call_update", { toolCallId: "bridge", status: result.isError ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: (result.content as { text?: string }[])[0]?.text ?? "" } }] });
 					text(`${result.isError ? "ERROR " : ""}${(result.content as { text?: string }[])[0]?.text ?? ""}`);
 				} finally { await client.close(); }
 				done(id);
@@ -403,6 +408,18 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "native cancelled": done(id, "cancelled"); continue;
 				case "ignore cancel": text("waiting"); continue;
 				case "hang": hanging = id; text("waiting"); continue;
+				// a long turn: one tool runs for a while, then the turn keeps going (text) until cancelled
+				case "slow tool then hang": {
+					hanging = id;
+					text("starting ");
+					update("tool_call", { toolCallId: "slow", kind: "execute", title: "Slow", rawInput: { command: "sleep" }, status: "in_progress" });
+					setTimeout(() => {
+						if (hanging !== id) return;
+						update("tool_call_update", { toolCallId: "slow", status: "completed", content: [{ type: "content", content: { type: "text", text: "slow done" } }] });
+						text("still working");
+					}, Number(process.env.FAKE_ACP_SLOW_TOOL_MS ?? 300));
+					continue;
+				}
 				case "pid": text(String(process.pid)); break;
 				case "which model": text(`${config.model}/${config.effort}`); break;
 				case "which speed": text(`${config.model}/${config.fast ? "fast" : "standard"}`); break;

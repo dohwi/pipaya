@@ -699,7 +699,10 @@ export class SessionManager {
 		};
 	}
 
-	/** An agent CLI takes nothing mid-turn: steers wait in the follow-up queue. */
+	/**
+	 * An agent CLI keeps one queue: a steer goes to its front and stops the CLI's turn at the next point between tools
+	 * (see AcpAgent.steer), so it is listed (and taken back) with the follow-ups.
+	 */
 	private queueMode(live: Live, mode: Waiting["mode"]): Waiting["mode"] {
 		return live.acp && mode === "steer" ? "follow_up" : mode;
 	}
@@ -3169,6 +3172,7 @@ export class SessionManager {
 			this.bus.publish(id, "session_updated", this.view(updated));
 			this.acpWarmFailedAt.delete(id);
 			const modes = live.acp?.executionModes;
+			const previousAcp = live.acp;
 			// the spent account's CLI ends; the next one starts now
 			live.unsubscribe();
 			try {
@@ -3177,7 +3181,9 @@ export class SessionManager {
 			} catch (e) {
 				return { attempted, error: e instanceof Error ? e.message : String(e) };
 			}
-			for (const q of queued) if (!skipQuestionNotice(q)) live.agent.followUp(q);
+			// steers stay steers on the next account (ahead of follow-ups, and stopping its turn at the next safe point)
+			const oldAcp = previousAcp;
+			for (const q of queued) if (!skipQuestionNotice(q)) { if (oldAcp?.isSteer(q)) live.acp!.steer(q, true); else live.agent.followUp(q); }
 			if (live.forceStopped || live.stopCause) return { attempted, interrupted: live.stopCause === "user" || live.stopCause === "close" };
 			// Compute both versions against the old transcript, before the next CLI records its prompt.
 			const carried = this.accountSwitchNote(id, firstDelivery, expiredNoticeTurns);
@@ -3294,7 +3300,10 @@ export class SessionManager {
 		if (!live?.acp) return [];
 		live.acp.bridgeAttached();
 		return this.buildBridgeTools(id, this.bridgeToolNames(id), live?.acp ? live : undefined).map((tool) => ({
-			name: tool.name, description: ACP_BRIDGE_TOOLS.get(tool.name), inputSchema: tool.parameters,
+			name: tool.name,
+			// model guidance only where the schema offers `model` (the delegate model policy decides)
+			description: `${ACP_BRIDGE_TOOLS.get(tool.name)}${tool.name === DELEGATE_TOOL && "model" in ((tool.parameters as { properties?: object }).properties ?? {}) ? " Pick `model` per task: a fast, cheap one for lookups and commands, a strong one for hard analysis." : ""}`,
+			inputSchema: tool.parameters,
 		}));
 	}
 
@@ -3312,16 +3321,24 @@ export class SessionManager {
 		if (!tool) throw badRequest("Tool is not available in this session");
 		const params = parse(tool.parameters, args);
 		const toolCall = { id: toolCallId, name };
-		const blocked = await this.extensionToolCall(id, { toolCall, args: params });
-		signal.throwIfAborted();
-		if (blocked) throw badRequest(blocked.reason);
-		if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
-		// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
-		const result = await tool.execute(toolCallId, params, signal);
-		signal.throwIfAborted();
-		const transformed = await this.extensionToolResult(id, { toolCall, args: params, result, isError: result.isError ?? false });
-		signal.throwIfAborted();
-		return { ...result, ...transformed };
+		// From here to the end, a steer waits: the CLI's turn is not stopped under a pipaya tool, its hooks included
+		// (the CLI's own report of the call may come later than this).
+		const bridgeDone = live.acp!.bridgeCallStarted(name, params);
+		let details: unknown;
+		try {
+			const blocked = await this.extensionToolCall(id, { toolCall, args: params });
+			signal.throwIfAborted();
+			if (blocked) throw badRequest(blocked.reason);
+			if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+			// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
+			const result = await tool.execute(toolCallId, params, signal);
+			// a delegate's model, turns and token usage go onto the CLI's card of the call (session totals read them there)
+			if (name === DELEGATE_TOOL) details = result.details;
+			signal.throwIfAborted();
+			const transformed = await this.extensionToolResult(id, { toolCall, args: params, result, isError: result.isError ?? false });
+			signal.throwIfAborted();
+			return { ...result, ...transformed };
+		} finally { bridgeDone(details); }
 	}
 
 	private toolPlan(names: string[], sessionId?: string) {
@@ -3411,6 +3428,8 @@ export class SessionManager {
 			delegate: (_toolCallId, input, signal, progress) => this.delegate(sessionId, input, signal, progress),
 			delegateRoles: () => this.delegatePolicy().roles,
 			delegateModels: () => this.delegatePolicy(),
+			delegateWidth: () => this.delegates.free(sessionId, this.delegatePolicy().maxConcurrent),
+			delegateSlot: (signal) => this.delegates.slot(sessionId, this.delegatePolicy().maxConcurrent, signal, this.delegateTimeoutMs),
 			chatModels: () => this.chatModelIds,
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerEnabled: () => !this.disabledTools().includes("peer"),
@@ -3495,7 +3514,7 @@ export class SessionManager {
 	 * `delegate`: a one-off subagent run. The subagent is a bare Agent that is never stored, so it is no session and shows in no list;
 	 * only its final text goes back to the parent. Limits are enforced here and reported as conflicts, never dropped silently.
 	 */
-	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel }, signal: AbortSignal | undefined, progress: (line: string) => void) {
+	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string) => void) {
 		const rec = this.store.get(sessionId);
 		if (!rec) throw notFound("session");
 		let requestedThinking: ThinkingLevel | undefined;
@@ -3604,7 +3623,7 @@ export class SessionManager {
 			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) progress(`${def.name}: ${e.toolName}`);
 		});
 		if (signal?.aborted) throw new Error("delegate aborted");
-		const release = this.delegates.acquire(sessionId, { calls: pol.maxCalls, running: pol.maxConcurrent });
+		const release = this.delegates.acquire(sessionId, { calls: pol.maxCalls, running: pol.maxConcurrent }, input.slot);
 		const retryStop = new AbortController();
 		const retrySignal = signal ? AbortSignal.any([signal, retryStop.signal]) : retryStop.signal;
 		startedAt = performance.now();

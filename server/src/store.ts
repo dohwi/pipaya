@@ -347,26 +347,27 @@ export class SessionStore {
 		const calls = this.db
 			.query(
 				`SELECT m.session_id AS sessionId, s.cwd, s.provider, s.model AS sessionModel, m.created_at AS at, json_extract(c.value, '$.id') AS callId,
-				        json_extract(c.value, '$.arguments.role') AS role, json_extract(c.value, '$.arguments.model') AS asked
+				        json_extract(c.value, '$.arguments.role') AS role, json_extract(c.value, '$.arguments.model') AS asked,
+				        json_extract(c.value, '$.arguments.more') AS more
 				 FROM messages m JOIN sessions s ON s.id = m.session_id AND s.closed = 0, json_each(m.data, '$.content') c
 				 WHERE m.role = 'assistant' AND instr(m.data, '"delegate"') > 0
 				   AND json_extract(c.value, '$.type') = 'toolCall' AND json_extract(c.value, '$.name') = 'delegate'
 				 ORDER BY m.created_at, m.seq`,
 			)
-			.all() as { sessionId: string; cwd: string; provider: string; sessionModel: string; at: number; callId: unknown; role: unknown; asked: unknown }[];
-		type Result = { callId: string; at: number; isError: number | null; model: unknown; turns: unknown; tokens: unknown };
+			.all() as { sessionId: string; cwd: string; provider: string; sessionModel: string; at: number; callId: unknown; role: unknown; asked: unknown; more: unknown }[];
+		type Result = { sessionId: string; callId: string; at: number; isError: number | null; model: unknown; turns: unknown; tokens: unknown; batch: unknown };
 		const results = new Map(
 			(
 				this.db
 					.query(
-						`SELECT json_extract(m.data, '$.toolCallId') AS callId, m.created_at AS at, json_extract(m.data, '$.isError') AS isError,
+						`SELECT m.session_id AS sessionId, json_extract(m.data, '$.toolCallId') AS callId, m.created_at AS at, json_extract(m.data, '$.isError') AS isError,
 						        json_extract(m.data, '$.details.model') AS model, json_extract(m.data, '$.details.turns') AS turns,
-						        json_extract(m.data, '$.details.usage.totalTokens') AS tokens
+						        json_extract(m.data, '$.details.usage.totalTokens') AS tokens, json_extract(m.data, '$.details.batch') AS batch
 						 FROM messages m JOIN sessions s ON s.id = m.session_id AND s.closed = 0
 						 WHERE m.role = 'toolResult' AND instr(m.data, '"delegate"') > 0 AND json_extract(m.data, '$.toolName') = 'delegate'`,
 					)
 					.all() as Result[]
-			).map((r) => [r.callId, r] as const),
+			).map((r) => [`${r.sessionId}\0${r.callId}`, r] as const),
 		);
 		const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 		const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -374,9 +375,24 @@ export class SessionStore {
 			const callId = str(c.callId);
 			const role = str(c.role)?.replace(/\.md$/, "");
 			if (!callId || !role) return []; // a call written without a role is refused before anything runs
-			const done = results.get(callId);
+			const done = results.get(`${c.sessionId}\0${callId}`);
+			const base = { sessionId: c.sessionId, cwd: c.cwd, provider: c.provider, sessionModel: c.sessionModel, at: c.at, doneAt: done?.at ?? null };
+			// one call that ran several subagents (`more`): one record per subagent, each with its own model and tokens
+			const more = jsonColumn(c.more);
+			if (Array.isArray(more) && more.length) {
+				const batch = jsonColumn(done?.batch);
+				const asks = [{ role, model: c.asked }, ...more.map((m: { role?: unknown; model?: unknown }) => ({ role: str(m?.role)?.replace(/\.md$/, "") ?? role, model: m?.model ?? c.asked }))];
+				return asks.map((a, i) => {
+					const d = Array.isArray(batch) ? (batch[i] as { error?: boolean; model?: unknown; turns?: unknown; usage?: { totalTokens?: unknown } } | null | undefined) : undefined;
+					return {
+						...base, callId: i ? `${callId}#${i}` : callId, role: a.role, asked: str(a.model),
+						error: done ? (Array.isArray(batch) ? !d || !!d.error : !!done.isError) : false,
+						model: str(d?.model), turns: num(d?.turns), tokens: num(d?.usage?.totalTokens),
+					};
+				});
+			}
 			return [{
-				sessionId: c.sessionId, cwd: c.cwd, provider: c.provider, sessionModel: c.sessionModel, callId, role, asked: str(c.asked), at: c.at, doneAt: done?.at ?? null, error: !!done?.isError,
+				...base, callId, role, asked: str(c.asked), error: !!done?.isError,
 				model: str(done?.model), turns: num(done?.turns), tokens: num(done?.tokens),
 			}];
 		});
@@ -751,6 +767,12 @@ export class SessionStore {
 			turns: main.turns ?? 0,
 		};
 	}
+}
+
+/** A JSON column (SQLite's json_extract gives arrays and objects back as text). */
+function jsonColumn(v: unknown): unknown {
+	if (typeof v !== "string") return v;
+	try { return JSON.parse(v); } catch { return undefined; }
 }
 
 /** One `delegate` call (see `SessionStore.delegateCalls`). `doneAt` null = no result yet: running, or cut off by a restart. */
