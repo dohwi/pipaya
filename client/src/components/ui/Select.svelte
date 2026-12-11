@@ -1,5 +1,5 @@
 <script lang="ts" generics="T extends string | number">
-	import { tick } from "svelte";
+	import { tick, untrack } from "svelte";
 	import Icon from "./Icon.svelte";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { portal } from "../../lib/dialog";
@@ -37,6 +37,8 @@
 		prefix,
 		note,
 		autoopen = false,
+		anchor,
+		onclose,
 	}: {
 		/** `level`: a reasoning level whose colour (app.css `data-level`) the option and, when chosen, a cell carry; `color` any other */
 		/** `short`: what a cell shows when the option is chosen (the list keeps the full `label`) */
@@ -70,6 +72,12 @@
 		note?: string;
 		/** open (and focus) on mount: a click on a part of another control that stands for this choice */
 		autoopen?: boolean;
+		/**
+		 * Passed at all (even null): no trigger of its own; the list opens beside this element whenever it is set (a tag on
+		 * another control, like the composer's strength tag) and takes the focus itself. `onclose` reports it closed.
+		 */
+		anchor?: HTMLElement | null;
+		onclose?: () => void;
 	} = $props();
 
 	const uid = $props.id();
@@ -79,7 +87,11 @@
 	let root = $state<HTMLElement | null>(null);
 	let trigger = $state<HTMLElement | null>(null);
 	let list = $state<HTMLElement | null>(null);
+	let scroller = $state<HTMLElement | null>(null);
 	let open = $state(false);
+	const anchored = $derived(anchor !== undefined);
+	/** where focus goes back to: the trigger, or the button the anchor sits in */
+	const home = () => (anchored ? (anchor?.closest<HTMLElement>("button") ?? anchor) : editable ? trigger?.querySelector("input") : trigger);
 	let active = $state(-1);
 	let pos = $state({ left: 0, top: 0, width: 0, maxHeight: 280, up: false });
 	let draft = $state<string | null>(null);
@@ -91,8 +103,9 @@
 	const tint = $derived(selected >= 0 ? options[selected]! : undefined);
 
 	function place() {
-		if (!trigger) return;
-		const r = trigger.getBoundingClientRect();
+		const at = anchored ? anchor : trigger;
+		if (!at) return;
+		const r = at.getBoundingClientRect();
 		const below = window.innerHeight - r.bottom - 12;
 		const above = r.top - 12;
 		const want = Math.min(320, options.length * (hinted ? 54 : 35) + 10 + (note ? 48 : 0));
@@ -121,9 +134,25 @@
 		const id = requestAnimationFrame(() => { trigger?.focus(); void show(); });
 		return () => cancelAnimationFrame(id);
 	});
+	$effect(() => {
+		if (!anchored) return;
+		if (!anchor) {
+			untrack(() => open && hide());
+			return;
+		}
+		const id = requestAnimationFrame(() => void show().then(() => scroller?.focus({ preventScroll: true })));
+		return () => cancelAnimationFrame(id);
+	});
 	function hide() {
 		open = false;
 		active = -1;
+		if (anchored) onclose?.();
+	}
+	/** anchored: focus leaving the list closes it (not towards the anchor's button: a click there toggles it itself) */
+	function onfocusout(e: FocusEvent) {
+		const to = e.relatedTarget as Node | null;
+		if (!anchored || !open || (to && (list?.contains(to) || home()?.contains(to)))) return;
+		hide();
 	}
 	function reveal() {
 		list?.querySelector(`#${CSS.escape(optId(active))}`)?.scrollIntoView({ block: "nearest" });
@@ -132,9 +161,10 @@
 		const o = options[i];
 		if (!o || o.disabled) return;
 		draft = null;
+		const back = home(); // before hide: an anchored list's onclose clears the anchor
 		hide();
 		if (o.value !== value) onchange(o.value);
-		(editable ? trigger?.querySelector("input") : trigger)?.focus();
+		back?.focus();
 	}
 	function move(step: number, from = active) {
 		const n = options.length;
@@ -178,7 +208,9 @@
 			if (!open) return;
 			e.preventDefault(); // the modal behind keeps its Esc for the next press
 			draft = null;
+			const back = anchored ? home() : null;
 			hide();
+			back?.focus();
 		} else if (k === "Enter" || (k === " " && !editable)) {
 			if (open && active >= 0) (e.preventDefault(), pick(active));
 			else if (!editable) (e.preventDefault(), void show());
@@ -208,7 +240,7 @@
 	function outside(e: PointerEvent) {
 		if (!open) return;
 		const n = e.target as Node | null;
-		if (n && (root?.contains(n) || list?.contains(n))) return;
+		if (n && (root?.contains(n) || anchor?.contains(n) || list?.contains(n))) return;
 		hide();
 	}
 	function onscroll(e: Event) {
@@ -227,6 +259,7 @@
 <svelte:window onpointerdown={outside} {onresize} />
 <svelte:document onscrollcapture={onscroll} />
 
+{#if !anchored}
 <div class="sel" class:sm={size === "sm"} class:cell class:open class:invalid class:disabled class:mono class:wide={editable} bind:this={root} style:--sel-w={width}>
 	{#if editable}
 		<div class="trigger edit" bind:this={trigger}>
@@ -284,6 +317,7 @@
 		</button>
 	{/if}
 </div>
+{/if}
 
 {#if open}
 	<!-- Focus stays on the trigger and its keys drive this list (aria-activedescendant); the options are only clickable for a pointer. -->
@@ -305,7 +339,8 @@
 		style:max-height="{pos.maxHeight}px"
 		onpointerdown={(e) => e.preventDefault()}
 	>
-		<div class="scroller" id={listId} role="listbox" tabindex="-1" aria-label={label} use:verticalFade>
+		<div class="scroller" id={listId} role="listbox" tabindex="-1" aria-label={label} use:verticalFade bind:this={scroller}
+			aria-activedescendant={anchored && active >= 0 ? optId(active) : undefined} onkeydown={anchored ? onkeydown : undefined} {onfocusout}>
 		{#each options as o, i (o.value)}
 			<div
 				id={optId(i)}

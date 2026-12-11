@@ -11,7 +11,7 @@
 	 * `model`: the OpenRouter catalog id whose speeds are looked up. `offered`: a proxy model's own speeds (its owner listed
 	 * them), so nothing is looked up. `proxy`: the speed goes to a proxy, not OpenRouter (only the hint changes).
 	 */
-	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, cell = false, autoopen = false, label = t("응답 속도"), disabled = false, onchange }: {
+	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, cell = false, autoopen = false, anchor, onclose, label = t("응답 속도"), disabled = false, onchange }: {
 		/** Only needed to look speeds up in the catalog (`lookup` without `offered`). */
 		api?: Api | null; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
 		/** An agent CLI model: fast is the CLI's own fast mode, switched on the CLI (nothing goes to a proxy). */
@@ -20,6 +20,9 @@
 		cell?: boolean;
 		/** cell: open its menu on mount */
 		autoopen?: boolean;
+		/** cell: no cell of its own, the menu opens beside this element (Select's `anchor`) */
+		anchor?: HTMLElement | null;
+		onclose?: () => void;
 		disabled?: boolean;
 	} = $props();
 	let tiers = $state<ServiceTier[]>([]);
@@ -50,7 +53,7 @@
 	{#if cell}
 		<Select cell size="sm" prefix={t("속도")} {label} {disabled} value={value ?? "auto"}
 			options={[{ value: "auto", label: t("자동") }, ...choices.map(id => ({ value: id as string, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ value: value as string, label: tierLabel(value), disabled: true }] : [])]}
-			note={hint} {autoopen}
+			note={hint} {autoopen} {anchor} {onclose}
 			onchange={id => onchange?.(id === "auto" ? null : (id as ServiceTier))} />
 	{:else}
 	<div class="tier-row" use:recentreOn={`${loaded}:${choices.join(",")}`}>

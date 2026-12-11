@@ -62,4 +62,5 @@
 	onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
 	onmanage={() => (app.openSettings("api"))}
 	onpick={pick}
+	onoption={(patch) => app.chooseChatModel(patch, pane.id)}
 />
