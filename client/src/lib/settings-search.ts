@@ -30,22 +30,21 @@ export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 /**
  * Legacy / sub-tab ids accepted by `openSettings(...)` and routed into their parent section. Under "모델": `defaults`
  * (the server-wide model choices, which take any model), `pisdk` (subscription sign-ins through the PI SDK), `api`,
- * `acp` (the first agent CLI) and `acp:<agent>` (one CLI's accounts).
+ * `acp` (all agent CLI accounts in one pane) and `acp:<agent>` (the unified CLI pane focused on that CLI's group).
  */
 export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "defaults" | "pisdk" | "api" | "acp" | `acp:${string}` | "templates" | "voice";
 
-/** The "모델" sub-tabs: PI SDK sign-ins, API connections, then one per agent CLI (`acp:<agent>`; "acp" = the first one). */
+/** The "모델" sub-tabs: defaults, PI SDK sign-ins, API connections, and the unified agent CLI pane (`acp` or `acp:<agent>` target). */
 export type ModelsSub = "defaults" | "pisdk" | "api" | "acp" | `acp:${string}`;
 export const isModelsSub = (v: string | undefined): v is ModelsSub => v === "defaults" || v === "pisdk" || v === "api" || v === "acp" || (!!v && /^acp:[a-z0-9-]+$/.test(v));
 
 /**
- * The "모델" sub-tab to show: a CLI id the server does not name (yet, or anymore) waits on "acp:<id>" while the list
- * loads, then falls back to API. "acp" alone opens the first CLI once the names are in.
+ * The "모델" sub-tab to show: all agent CLIs share one "acp" tab (deep links like "acp:codex" also land on it, and
+ * fall back to API only when the server offers no agent CLIs at all).
  */
-export function shownModelsSub(want: ModelsSub, clis: readonly string[] | null): ModelsSub {
-	if (want === "acp") return clis?.[0] ? `acp:${clis[0]}` : clis ? "api" : "acp";
-	if (want.startsWith("acp:") && clis && !clis.includes(want.slice(4))) return "api";
-	return want;
+export function shownModelsSub(want: ModelsSub, clis: readonly string[] | null): "defaults" | "pisdk" | "api" | "acp" {
+	if (want === "defaults" || want === "pisdk" || want === "api") return want;
+	return clis && !clis.length ? "api" : "acp";
 }
 
 export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: string } {

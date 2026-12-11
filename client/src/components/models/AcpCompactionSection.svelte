@@ -12,7 +12,18 @@
 	 * hands these to the CLI through its own switches when it starts, so they reach the next CLI started. The server says
 	 * which settings the CLI has (`caps`); a CLI with none gets a note that it compacts on its own.
 	 */
-	let { name, caps, value, busy, onsave }: { name: string; caps: AcpCompactionCaps; value: AcpCompactionEntry; busy: boolean; onsave: (patch: Partial<AcpCompactionEntry>) => Promise<boolean> } = $props();
+	let { name, caps, value, busy, embedded = false, onsave }: {
+		name: string;
+		caps: AcpCompactionCaps;
+		value: AcpCompactionEntry;
+		busy: boolean;
+		/** When inside a modal sheet, omit the bordered `.set-group` card so there is no box-in-box. */
+		embedded?: boolean;
+		onsave: (patch: Partial<AcpCompactionEntry>) => Promise<boolean>;
+	} = $props();
+
+	const uid = $props.id();
+	const tokenId = `${uid}-tokens`;
 
 	let pct = $state<number | null>(null); // slider value while dragging
 	let tokensError = $state("");
@@ -35,7 +46,7 @@
 </script>
 
 {#if caps.auto || caps.percent || caps.tokens}
-	<section class="set-group">
+	<section class:set-group={!embedded} class:fsec={embedded}>
 		<div class="section-label">{t("컨텍스트 압축")}</div>
 		{#if caps.auto}
 			<SettingRow label={t("자동 압축")} hint={t("컨텍스트가 가득 차면 CLI가 스스로 압축합니다")}>
@@ -61,8 +72,8 @@
 			</p>
 		{/if}
 		{#if caps.tokens}
-			<SettingRow label={t("압축 기준 토큰")} for="acp-compact-tokens" dim={!on} hint={t("이만큼 차면 {name}이(가) 압축합니다. 비워 두면 {name} 기본값", { name })}>
-				<NumberField id="acp-compact-tokens" width="120px" min={ACP_COMPACT.minTokens} max={ACP_COMPACT.maxTokens} step={10000} placeholder={t("기본")}
+			<SettingRow label={t("압축 기준 토큰")} for={tokenId} dim={!on} hint={t("이만큼 차면 {name}이(가) 압축합니다. 비워 두면 {name} 기본값", { name })}>
+				<NumberField id={tokenId} width="120px" min={ACP_COMPACT.minTokens} max={ACP_COMPACT.maxTokens} step={10000} placeholder={t("기본")}
 					value={value.tokenLimit ?? ""} disabled={busy || !on} ariaLabel={t("압축 기준 토큰")} onchange={saveTokens} />
 			</SettingRow>
 			{#if tokensError}<p class="hint danger" role="alert">{tokensError}</p>{/if}
@@ -71,7 +82,7 @@
 	</section>
 {:else}
 	<!-- every CLI compacts on its own; say so even when it offers nothing to tune, so it does not look unsupported -->
-	<section class="set-group">
+	<section class:set-group={!embedded} class:fsec={embedded}>
 		<div class="section-label">{t("컨텍스트 압축")}</div>
 		<p class="hint">{t("{name}은(는) 컨텍스트가 가득 차면 스스로 압축합니다. 압축 시점을 바꾸는 설정은 제공하지 않습니다.", { name })}</p>
 	</section>
