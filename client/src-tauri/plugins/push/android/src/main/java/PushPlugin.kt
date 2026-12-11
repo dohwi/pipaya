@@ -77,7 +77,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
                 releaseAudioFocus()
             }
         }
-        override fun onActivitySaveInstanceState(a: Activity, outState: Bundle?) {}
+        override fun onActivitySaveInstanceState(a: Activity, outState: Bundle) {}
         override fun onActivityDestroyed(a: Activity) {
             if (a === activity) {
                 releaseAudioFocus()
