@@ -70,4 +70,5 @@ jobs:
           targets: aarch64-linux-android
       - run: bun install --frozen-lockfile
       - run: bun run tauri android init --ci --skip-targets-install
+      - run: bun run android:prepare
       - run: bun run tauri android build --ci --debug --apk --target aarch64 -- --locked
