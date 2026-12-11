@@ -1515,6 +1515,8 @@ export const en: Record<string, string> = {
 	"확장 화면 선택": "Choose extension screen",
 	"이전 화면 보기": "Previous screens",
 	"다음 화면 보기": "Next screens",
+	"이전 계정 보기": "Previous accounts",
+	"다음 계정 보기": "Next accounts",
 	"입력 처리 중입니다. 잠시 후 다시 시도하세요.": "Still processing input. Try again in a moment.",
 	"입력 내용을 확인해 주세요.": "Please check your input.",
 	"요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.": "Couldn't process the request. Please try again in a moment.",
