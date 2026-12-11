@@ -21,7 +21,8 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await app.close();
-	rmSync(dir, { recursive: true, force: true });
+	// Windows can hold the temp directory briefly while the pseudoconsole's handles close.
+	rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 });
 
 const api = async (method: string, path: string, body?: unknown) => {
