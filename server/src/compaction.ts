@@ -70,6 +70,37 @@ export const CompactionSettingsBody = Type.Object(
 	{ additionalProperties: false },
 );
 export type CompactionSettingsInput = Static<typeof CompactionSettingsBody>;
+/**
+ * One model's own compaction settings, saved with the model in its connection. Every field left out follows the
+ * server-wide settings; a session uses the overrides of the model it runs on.
+ */
+export const ModelCompactionSchema = Type.Object(
+	{
+		auto: Type.Optional(CompactionSettingsSchema.properties.auto),
+		model: Type.Optional(ModelChoice), // left out = the server-wide compaction model
+		thresholdPercent: Type.Optional(CompactionSettingsSchema.properties.thresholdPercent),
+		keepRecentTokens: Type.Optional(CompactionSettingsSchema.properties.keepRecentTokens),
+	},
+	{ additionalProperties: false, description: "This model's own compaction settings; fields left out follow the server-wide ones (GET /compaction)" },
+);
+export type ModelCompaction = Static<typeof ModelCompactionSchema>;
+
+/** The overrides a registered model carries (configuration.ts puts them on the model object), or undefined. */
+export function modelCompaction(m: unknown): ModelCompaction | undefined {
+	const v = (m as { compaction?: unknown } | undefined)?.compaction;
+	return v && typeof v === "object" && Value.Check(ModelCompactionSchema, v) ? (v as ModelCompaction) : undefined;
+}
+
+/** Drops an override object with nothing in it, so "follow everything" is stored as no object at all. */
+export function cleanModelCompaction(c: ModelCompaction | undefined): ModelCompaction | undefined {
+	if (!c) return undefined;
+	const out: ModelCompaction = {};
+	if (c.auto !== undefined) out.auto = c.auto;
+	if (c.model !== undefined) out.model = c.model;
+	if (c.thresholdPercent !== undefined) out.thresholdPercent = c.thresholdPercent;
+	if (c.keepRecentTokens !== undefined) out.keepRecentTokens = c.keepRecentTokens;
+	return Object.keys(out).length ? out : undefined;
+}
 export const RenderedCompactionPromptSchema = Type.Object({
 	defaultBody: Type.String({ description: "Default editable summary system prompt rendered from current style and extra instructions" }),
 	lockedFooter: Type.String({ description: "Untrusted-data and summary-only contract appended automatically at runtime" }),
@@ -176,14 +207,36 @@ export class CompactionSettings {
 		return this.get();
 	}
 
+	/** The settings a session on this model runs with: the server-wide ones, with the model's own overrides on top. */
+	forModel(session: { provider: string; model: string }): CompactionSettingsValue {
+		const base = this.get();
+		const own = this.overrides(session);
+		if (!own) return base;
+		return {
+			...base,
+			auto: own.auto ?? base.auto,
+			thresholdPercent: own.thresholdPercent ?? base.thresholdPercent,
+			keepRecentTokens: own.keepRecentTokens ?? base.keepRecentTokens,
+		};
+	}
+
+	private overrides(session: { provider: string; model: string }): ModelCompaction | undefined {
+		if (isAcpProvider(session.provider)) return undefined;
+		return modelCompaction(this.registry.models.getModel(session.provider, session.model));
+	}
+
 	/**
-	 * The model that writes the summary: the configured one while it still exists, otherwise the session's own
-	 * model ("use the session model"). A configured model that was deleted falls back instead of failing.
+	 * The model that writes the summary: the session model's own choice, else the server-wide one, while it still
+	 * exists; otherwise the session's own model ("use the session model"). A chosen model that was deleted falls back
+	 * instead of failing.
 	 */
 	resolveModel(session: { provider: string; model: string }): ModelChoiceValue & { custom: boolean } {
-		const chosen = this.get().model;
 		// a summary needs a model API: an agent CLI profile is never used for it
-		if (chosen && !isAcpProvider(chosen.provider) && this.registry.models.getModel(chosen.provider, chosen.model)) return { ...chosen, custom: true };
+		const usable = (c: ModelChoiceValue | null | undefined): c is ModelChoiceValue => !!c && !isAcpProvider(c.provider) && !!this.registry.models.getModel(c.provider, c.model);
+		const own = this.overrides(session)?.model;
+		if (usable(own)) return { ...own, custom: true };
+		const chosen = this.get().model;
+		if (usable(chosen)) return { ...chosen, custom: true };
 		return { provider: session.provider, model: session.model, custom: false };
 	}
 }

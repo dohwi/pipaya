@@ -17,6 +17,7 @@
 	import { EXTRA_TIERS, tierLabel } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
 	import ModelLogo from "./ModelLogo.svelte";
+	import ModelCompactionSection from "./ModelCompactionSection.svelte";
 
 	/**
 	 * One model's page inside the connection dialog: id, OpenRouter match, display name and icon, limits, capabilities
@@ -242,6 +243,7 @@
 		</label>
 		<p class="hint note">{t("이 모델에만 따로 거는 제한입니다. 연결의 동시 요청 수 안에서 적용됩니다.")}</p>
 	</section>
+	<ModelCompactionSection bind:value={r.compaction} {connection} />
 	{/if}
 	{#if !locked}
 		<Button variant="ghost" class="danger-text" onclick={onremove}><Icon name="trash" /> {t("이 모델 삭제")}</Button>
