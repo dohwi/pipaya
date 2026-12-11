@@ -142,6 +142,7 @@ describe("skills and instructions in each profile's folder", () => {
 			writeFileSync(layout.mcpConfig!, JSON.stringify({ mcpServers: { mine: { command: "x" } } }));
 			provisionProfile({ agent: "agy", configDir: agy, home: h, skills: [other], mcp: { command: "/bin/pipaya", args: ["--acp-bridge-proxy"] } });
 			expect(readlinkSync(join(layout.skillsDir, "shipped"))).toBe(other.baseDir);
+			expect(layout.skillsDir).toBe(join(agy, ".agents", "skills"));
 			const mcp = JSON.parse(readFileSync(layout.mcpConfig!, "utf8"));
 			expect(mcp.mcpServers).toEqual({ mine: { command: "x" }, pipaya: { command: "/bin/pipaya", args: ["--acp-bridge-proxy"] } });
 			// a `pipaya` server the person made is not replaced
@@ -165,6 +166,25 @@ describe("skills and instructions in each profile's folder", () => {
 			writeFileSync(agentLayout("agy", agy4).mcpConfig!, "{oops");
 			expect(provisionProfile({ agent: "agy", configDir: agy4, home: h, skills: [], mcp: { command: "/bin/pipaya", args: [] } }).kept).toContain(`${agentLayout("agy", agy4).mcpConfig!}#pipaya`);
 			expect(readFileSync(agentLayout("agy", agy4).mcpConfig!, "utf8")).toBe("{oops");
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("agy skill links move out of ~/.gemini/config/skills, where agy 1.5.29 refuses to read through them", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-prov-"));
+		try {
+			const s = skill(join(root, "builtin"), "shipped");
+			const cfg = join(root, "agy");
+			const old = join(cfg, ".gemini", "config", "skills");
+			mkdirSync(old, { recursive: true });
+			symlinkSync(s.baseDir, join(old, "shipped"), "dir");
+			symlinkSync(s.baseDir, join(old, "theirs"), "dir");
+			writeFileSync(join(cfg, MANIFEST), JSON.stringify({ version: 1, links: [".gemini/config/skills/shipped"], mcpServers: [] }));
+			const out = provisionProfile({ agent: "agy", configDir: cfg, home: join(root, "home"), skills: [s] });
+			expect(out.removed).toEqual([join(old, "shipped")]);
+			expect(existsSync(join(old, "shipped"))).toBe(false);
+			expect(readlinkSync(join(old, "theirs"))).toBe(s.baseDir); // not pipaya's: kept
+			expect(readlinkSync(join(cfg, ".agents", "skills", "shipped"))).toBe(s.baseDir);
+			expect(JSON.parse(readFileSync(join(cfg, MANIFEST), "utf8")).links).toEqual([".agents/skills/shipped"]);
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
 

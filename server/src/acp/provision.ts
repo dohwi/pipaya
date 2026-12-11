@@ -41,9 +41,12 @@ export function agentLayout(agent: AcpAgentKind, configDir: string): AgentLayout
 		case "claude": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "CLAUDE.md") };
 		// CODEX_HOME replaces ~/.codex: global AGENTS.md and skills live there
 		case "codex": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "AGENTS.md") };
-		// the profile's folder is Antigravity's HOME: ~/.gemini/GEMINI.md, ~/.gemini/config/skills, ~/.gemini/config/mcp_config.json
+		// the profile's folder is Antigravity's HOME: ~/.gemini/GEMINI.md, ~/.agents/skills, ~/.gemini/config/mcp_config.json.
+		// Skills go to ~/.agents/skills (read since agy 1.5.16), not ~/.gemini/config/skills: agy 1.5.29 resolves symlinks
+		// before its permission check, and a link out of ~/.gemini/config hits a hardcoded protection rule ("Matches
+		// hardcoded system protection boundary rule"), so every linked skill failed to load.
 		case "agy": return {
-			skillsDir: join(configDir, ".gemini", "config", "skills"),
+			skillsDir: join(configDir, ".agents", "skills"),
 			instructions: join(configDir, ".gemini", "GEMINI.md"),
 			mcpConfig: join(configDir, ".gemini", "config", "mcp_config.json"),
 		};
