@@ -12,6 +12,7 @@ Native push registration and tap metadata for the trusted host
 - `allow-update-progress`
 - `allow-install-apk`
 - `allow-clear-notifications`
+- `allow-set-audio-ducking`
 
 ## Permission Table
 
@@ -225,6 +226,32 @@ Enables the clear_notifications command without any pre-configured scope.
 <td>
 
 Denies the clear_notifications command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pipaya-push:allow-set-audio-ducking`
+
+</td>
+<td>
+
+Enables the set_audio_ducking command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pipaya-push:deny-set-audio-ducking`
+
+</td>
+<td>
+
+Denies the set_audio_ducking command without any pre-configured scope.
 
 </td>
 </tr>
