@@ -1053,6 +1053,29 @@ kbd {
 	0%, 55% { outline-color: var(--accent); }
 	100% { outline-color: transparent; }
 }
+/* A single row inside a settings card (a SettingRow, a form field, the zoom block) is washed, not outlined: a 2px ring drawn
+   2px around its text read as a box in a box against the card's own border. The wash bleeds 8px past the row's sides and
+   4px past its top and bottom (under the 12px row gap and the card's 16px padding), with a row's 8px corner, then fades. */
+.flash:is(.row, .ff, .zoom) {
+	outline: none;
+	animation: none;
+	position: relative;
+	isolation: isolate;
+}
+.flash:is(.row, .ff, .zoom)::before {
+	content: "";
+	position: absolute;
+	inset: -4px -8px;
+	z-index: -1;
+	border-radius: var(--radius-sm);
+	background: var(--accent-soft);
+	pointer-events: none;
+	animation: flash-wash 1600ms var(--ease, ease) forwards;
+}
+@keyframes flash-wash {
+	0%, 55% { opacity: 1; }
+	100% { opacity: 0; }
+}
 /* Heading of a settings block ("Language", "Export", "Default model"): one style for every section label. */
 .section-label {
 	margin: 0;
