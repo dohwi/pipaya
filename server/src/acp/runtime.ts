@@ -43,10 +43,11 @@ const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; asksUser?: () => boolean; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; asksUser?: () => boolean; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
+	const binding = deps.ids.get(input.sessionId, profileId);
 	const launch = deps.profiles.launch(profileId);
 	const bridge = input.bridge?.entry;
 	const configDir = deps.profiles.configDir(profile);
@@ -60,6 +61,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 	const beforeStart = async () => {
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
+		input.checkCwd();
 		skillRoots = provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
@@ -74,7 +76,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		beforeStart,
 		onDropQueued: input.onDropQueued,
 		mcpServers: entry ? [...servers, entry] : servers,
-		bridgeInstructions: bridge && PIPAYA_MCP_INSTRUCTIONS,
+		bridgeInstructions: bridge && `${PIPAYA_MCP_INSTRUCTIONS} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}.`,
 		expectBridge: !!bridge,
 		codexBridge,
 		promptNote: input.promptNote,
@@ -83,9 +85,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,
 		...(value ? { modelValue: value } : {}),
-		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? deps.ids.get(input.sessionId, profileId),
-		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId),
-		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId),
+		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? binding?.id,
+		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId, input.cwd),
+		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId) || (!!binding && binding.cwd !== input.cwd),
 		// what the CLI reports when a session opens is the freshest list: keep it for the picker. A new conversation, read
 		// before any choice was sent, shows the CLI's own default as a probe would, so it also counts as one.
 		onCatalog: (c, fresh) => {

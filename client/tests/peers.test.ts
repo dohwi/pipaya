@@ -21,6 +21,10 @@ describe("peers", () => {
 		expect(items[1]!.desc).toContain("proj/app");
 	});
 
+	test("completion labels follow the active worktree including Windows paths", () => {
+		expect(peerMentions([s("b", "B1", { activeDir: "C:\\dev\\feature" })], [], null)[0]?.desc).toContain("dev/feature");
+	});
+
 	test("groupHandle joins words with dashes", () => {
 		expect(groupHandle("  결제   개편 ")).toBe("결제-개편");
 	});

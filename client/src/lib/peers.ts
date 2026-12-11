@@ -1,5 +1,6 @@
 /** Sessions that address each other by `@name`: the label, the `@` completions and the sender of a message. Free of components so it can be unit-tested. */
 import { t } from "./i18n";
+import { workDir } from "./nav";
 import { panesOf } from "./layout";
 import type { Group, Session } from "./types";
 import { matchRank, NO_MATCH, rankBy } from "./text-match";
@@ -170,7 +171,7 @@ export function peerMentions(sessions: readonly Session[], groups: readonly Grou
 	}
 	for (const s of live) {
 		if (s.id === self) continue;
-		const dir = s.cwd.split("/").slice(-2).join("/");
+		const dir = workDir(s).split(/[\\/]/).slice(-2).join("/");
 		items.push({ insert: `@${s.name}`, desc: [s.purpose || s.title, dir].filter(Boolean).join(" · "), group: t("대화"), keywords: `${s.title} ${s.purpose}`, except: "" });
 	}
 	return items;

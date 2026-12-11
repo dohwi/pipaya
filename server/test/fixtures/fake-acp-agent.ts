@@ -69,6 +69,7 @@ const configOptions = () => process.env.FAKE_ACP_NO_MODELS ? [] : [
 	] }]),
 	...(config.model === "big" ? [{ id: "fast", name: "Fast mode", category: "speed", type: "boolean", currentValue: config.fast }] : []),
 ];
+let openedCwd: string | undefined;
 let openedBy: "new" | "load" | undefined;
 let pipaya: { name: string; command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
 let serverNames: string[] = [];
@@ -103,7 +104,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 	switch (method) {
 		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, ...(process.env.FAKE_ACP_NO_HTTP ? { mcpCapabilities: { http: false } } : {}) } } }); break;
 		case "session/new":
-			openedBy = "new";
+			openedBy = "new"; openedCwd = params.cwd;
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
 			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name) || /^pipaya_[0-9a-f]{32}$/.test(server.name));
 			if (process.env.FAKE_ACP_EARLY_COMMANDS) update("available_commands_update", { availableCommands: [{ name: "early", description: "Before open" }] });
@@ -126,8 +127,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 		}
 		case "session/load":
 			if (process.env.FAKE_ACP_LOAD_DELAY) await Bun.sleep(Number(process.env.FAKE_ACP_LOAD_DELAY));
-			if (params.sessionId === "missing" || (process.env.FAKE_ACP_LOAD_FAIL && params.sessionId === process.env.FAKE_ACP_LOAD_FAIL)) { send({ id, error: { code: -32602, message: "not found" } }); break; }
-			openedBy = "load";
+			if (existsSync(`${params.cwd}/.fake-refuse-load`) || params.sessionId === "missing" || (process.env.FAKE_ACP_LOAD_FAIL && params.sessionId === process.env.FAKE_ACP_LOAD_FAIL)) { send({ id, error: { code: -32602, message: "not found" } }); break; }
+			openedBy = "load"; openedCwd = params.cwd;
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
 			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name) || /^pipaya_[0-9a-f]{32}$/.test(server.name));
 			sessionId = params.sessionId;
@@ -192,7 +193,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				continue;
 			}
 			// "call pipaya <tool> <json args>": one bridge call, its result's text as the reply
-			const bridgeCall = /^call pipaya (\w+) (.+)$/s.exec(input);
+			const bridgeCall = /^(?:hold )?call pipaya (\w+) (.+)$/s.exec(input);
 			if (bridgeCall) {
 				if (!pipaya?.command) { text("no pipaya stdio server in session/new"); done(id); break; }
 				const [{ Client }, { StdioClientTransport }] = await Promise.all([
@@ -209,6 +210,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 					if (reported) update("tool_call_update", { toolCallId: "bridge", status: result.isError ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: (result.content as { text?: string }[])[0]?.text ?? "" } }] });
 					text(`${result.isError ? "ERROR " : ""}${(result.content as { text?: string }[])[0]?.text ?? ""}`);
 				} finally { await client.close(); }
+				if (input.startsWith("hold call")) {
+					hanging = id; appendFileSync(`${process.cwd()}/.fake-held`, "ready");
+					const poll = setInterval(() => {
+						if (hanging !== id) { clearInterval(poll); return; }
+						if (existsSync(`${process.cwd()}/.fake-release`)) { clearInterval(poll); hanging = undefined; done(id); }
+					}, 10);
+					break;
+				}
 				done(id);
 				break;
 			}
@@ -383,6 +392,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					break;
 				case "say hello": text("hel"); text("lo"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;
+				case "working folder": text(JSON.stringify({ openedBy, cwd: process.cwd(), openedCwd })); break;
 				case "git prompt settings": text(`${process.env.GIT_TERMINAL_PROMPT}:${process.env.GH_PROMPT_DISABLED}`); break;
 				case "shell failure": case "corrected shell failure":
 					update("tool_call", { toolCallId: "x", kind: "execute", name: "run_command", rawInput: { command: "false" } });

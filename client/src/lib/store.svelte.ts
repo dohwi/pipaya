@@ -760,14 +760,14 @@ class AppStore {
   set commandsDialog(v: { cwd: string } | null) { this.ui.commandsDialog = v; }
   openCommands(sessionId: string | null = this.activeId) {
     if (!this.api) return;
-    this.ui.commandsDialog = { cwd: this.session(sessionId)?.cwd ?? this.workdirAbs };
+    this.ui.commandsDialog = { cwd: this.memberDir(sessionId) ?? this.workdirAbs };
   }
   /** Built-in prompt templates dialog (`/prompt:<name>`, opened from the footer or settings). */
   get templatesDialog(): { cwd: string } | null { return this.ui.templatesDialog; }
   set templatesDialog(v: { cwd: string } | null) { this.ui.templatesDialog = v; }
   openTemplates(sessionId: string | null = this.activeId) {
     if (!this.api) return;
-    this.ui.templatesDialog = { cwd: this.session(sessionId)?.cwd ?? this.workdirAbs };
+    this.ui.templatesDialog = { cwd: this.memberDir(sessionId) ?? this.workdirAbs };
   }
   /**
    * The section the settings window opens on. `"servers"` and `"agent"` are old links (the server list and the model
@@ -2325,7 +2325,7 @@ class AppStore {
       return false;
     }
     const rel = norm.path;
-    const same = this.current && this.relPath(this.current.cwd) === rel;
+    const same = this.current && this.relPath(workDir(this.current)) === rel;
     this.setWorkdir(rel);
     if (same) return true;
     const p = this.tabProject;

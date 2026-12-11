@@ -68,7 +68,7 @@
 	const projectOn = (k: { override: boolean | null; globalEnabled: boolean }) => k.override ?? k.globalEnabled;
 	// Commands server extensions offer as /prefix:name in the chosen directory (the open chat's, else the new-chat one).
 	let tpl = $state<{ key: string; names: string[] } | null>(null);
-	const tplCwd = $derived((pane.id ? app.session(pane.id)?.cwd : null) || app.workdirAbs);
+	const tplCwd = $derived((pane.id ? app.memberDir(pane.id) : null) || app.workdirAbs);
 	const tplKey = $derived(`${app.serverId}:${tplCwd}`);
 	$effect(() => {
 		const key = tplKey;

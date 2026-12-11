@@ -726,7 +726,7 @@ export class AcpAgent {
 			return { rpc, replay: turns };
 		} catch (e) {
 			await rpc.close();
-			if (isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
+			if (!(e instanceof AcpResumeError) && isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
 			// a conversation the CLI cannot reopen is this session's problem, not a broken CLI
 			if (!this.stopping() && !(e instanceof AcpResumeError)) this.health({ kind: "fault", message: e instanceof Error ? e.message : String(e) });
 			throw e;
@@ -849,10 +849,10 @@ export class AcpAgent {
 				if (skipQuestionNotice(message)) return;
 				start();
 			}
-			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
+			error = !(e instanceof AcpResumeError) && isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
 			// a login refused while the CLI started comes as the plain "not logged in" error connectOnce throws
-			if (!this.controller!.signal.aborted) failure = classifyAcpFailure({ error: e, signedOut: isAuthError(e) || (e instanceof Error && e.message === notLoggedIn(this.opts.kind)) });
-			if (isAuthError(e)) this.health({ kind: "auth" });
+			if (!(e instanceof AcpResumeError) && !this.controller!.signal.aborted) failure = classifyAcpFailure({ error: e, signedOut: isAuthError(e) || (e instanceof Error && e.message === notLoggedIn(this.opts.kind)) });
+			if (!(e instanceof AcpResumeError) && isAuthError(e)) this.health({ kind: "auth" });
 			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}
