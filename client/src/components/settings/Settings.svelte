@@ -32,7 +32,7 @@
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { phoneBack, phoneStart } from "../../lib/settings-phone";
-	import { isTouchOnlyDevice, readSettingsDeviceCaps, subscribeSettingsDeviceCaps, type SettingsDeviceCaps } from "../../lib/settings-device";
+	import { isTouchOnlyDevice, readSettingsDeviceCaps, showVoiceDucking, subscribeSettingsDeviceCaps, type SettingsDeviceCaps } from "../../lib/settings-device";
 	import { afterMotion, flash, watchTarget, type SettingsFocus } from "../../lib/settings-focus";
 
 	// App.svelte mounts this only while open, so the tab requested at open time is read once.
@@ -220,6 +220,12 @@
 		searchJump = focus ? { focus, tab: h.target.tab, serverId: server?.id ?? null } : null;
 	}
 
+	/** From the server's voice pane to the device-only voice row in 내 설정 (same jump as a search hit). */
+	function openVoiceDevice() {
+		go("general");
+		searchJump = { focus: { kind: "label", text: t("녹음 중 미디어 소리 줄이기") }, tab: "general", serverId: server?.id ?? null };
+	}
+
 	/** The row a search result points at, brought into view once its section (and the list in it) is shown. */
 	let searchJump = $state<{ focus: SettingsFocus; tab: SettingsTabId; serverId: string | null } | null>(null);
 	$effect(() => {
@@ -381,7 +387,7 @@
 				{#if sessionsSub === "templates"}
 					{#key server.id}<TemplatesPane serverId={server.id} />{/key}
 				{:else if sessionsSub === "voice"}
-					{#key server.id}<VoicePane serverId={server.id} />{/key}
+					{#key server.id}<VoicePane serverId={server.id} ondevice={showVoiceDucking(device) ? openVoiceDevice : undefined} />{/key}
 				{:else}
 					{#key server.id}<ServerForm target={server.id} embedded section="sessions" />{/key}
 				{/if}
