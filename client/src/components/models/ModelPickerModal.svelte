@@ -85,7 +85,8 @@
 	// svelte-ignore state_referenced_locally
 	let lvl = $state<ThinkingLevel | null>(level);
 	// svelte-ignore state_referenced_locally
-	let pin = $state(pinned);
+	// a setting has no pin of its own: an account's model (not the "any account" one) is the account chosen
+	let pin = $state(concreteOnly ? pinned : !!value && !isAutoModelId(value.model));
 	// svelte-ignore state_referenced_locally
 	/** the menu to open once (from a composer tag); any choice made here clears it, so a remounted chip stays closed */
 	let opening = $state(focus);
@@ -93,19 +94,20 @@
 	const key = (p: string, id: string) => `${p}\u0000${id}`;
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
-	// an agent CLI account's models sit under the account ("<CLI> - me@x.com"), as in the composer, not under the bare CLI
-	const options = $derived(concreteOnly ? chatModelOptions(models, providerName) : models.map(model => ({ model, name: model.name, groupId: model.account ? `${model.provider}\0${model.account}` : model.provider, group: model.account ?? providerName(model.provider) })));
+	// one list everywhere: a CLI model every account offers is one row (the account is an option below); settings also
+	// list what cannot be chosen now (disabled) and an account's own "the CLI picks" entry where it is the only way to it
+	const options = $derived(chatModelOptions(models, providerName, { all: !concreteOnly }));
 	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
 	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
 	const matches = (m: ModelInfo) => !filter || `${labels.get(key(m.provider, m.id))?.group ?? providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
 	/**
 	 * The CLI model chosen for "any account" (one row for all accounts of the CLI), and the accounts that offer it: the
-	 * account is then an option below ("자동", or one account the chat stays on). Only in the composer.
+	 * account is then an option below ("자동", or one account: the chat stays on it, a setting saves that account's model).
 	 */
-	const auto = $derived(concreteOnly && sel ? (isAutoModelId(sel.model) ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : autoModelFor(models, sel)) : undefined);
+	const auto = $derived(sel ? (isAutoModelId(sel.model) ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : autoModelFor(models, sel)) : undefined);
 	const accountChoices = $derived(auto ? accountModelsFor(models, auto) : []);
 	/** The row that stands for the chosen model: its "any account" row when it has one. */
-	const rowOf = (s: { provider: string; model: string } | null) => (s && concreteOnly ? (isAutoModelId(s.model) ? s.model : autoModelFor(models, s)?.id) : undefined) ?? s?.model;
+	const rowOf = (s: { provider: string; model: string } | null) => (s ? (isAutoModelId(s.model) ? s.model : autoModelFor(models, s)?.id) : undefined) ?? s?.model;
 	// a chat on an account's model whose row stands for every account: that model's own settings (its account's strengths)
 	const info = $derived(sel ? (labels.get(key(sel.provider, sel.model))?.model ?? models.find((m) => m.provider === sel!.provider && m.id === sel!.model)) : undefined);
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
@@ -182,7 +184,7 @@
 		opening = undefined;
 		if (!sel) return onpick(null);
 		// built now, from what is on screen at this click, not when its turn comes
-		const choice = { provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) };
+		const choice = { provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto && concreteOnly ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) };
 		if (!concreteOnly) return onpick(choice);
 		failed = false;
 		void queue(() => onpick(choice));
@@ -207,8 +209,8 @@
 		if (id === "auto") {
 			if (!pin) return;
 			pin = false;
-			// still the account it is on: only the pin goes
-			if (!isAutoModelId(sel.model)) return apply();
+			// a chat still on the account it is on: only the pin goes (a setting saves "any account" instead)
+			if (concreteOnly && !isAutoModelId(sel.model)) return apply();
 			sel = { provider: sel.provider, model: auto.id };
 			return apply();
 		}
@@ -218,7 +220,7 @@
 		apply();
 	}
 	/** The account the chat runs on now, for "자동": its name when the chat is on one. */
-	const runningOn = $derived(sel && auto && !isAutoModelId(sel.model) ? accountChoices.find((m) => profileOf(m.id) === profileOf(sel!.model)) : undefined);
+	const runningOn = $derived(concreteOnly && sel && auto && !isAutoModelId(sel.model) ? accountChoices.find((m) => profileOf(m.id) === profileOf(sel!.model)) : undefined);
 	const accountLabel = (m: ModelInfo) => m.accountName ?? m.account ?? profileOf(m.id);
 	const accountOptions = $derived([
 		{ value: "auto", label: runningOn ? t("자동 · 현재 {name}", { name: accountLabel(runningOn) }) : t("자동"), short: t("자동") },
@@ -292,9 +294,9 @@
 		     height; each cell opens its own short menu (what the choices mean sits at the menu's foot) -->
 		<div class="optbar" role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
-				<span class="acct-chip" title={pin ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>
+				<span class="acct-chip" title={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>
 					<Select cell size="sm" prefix={t("계정")} label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
-						note={t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.")} />
+						note={concreteOnly ? t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.") : t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 그 계정에서 실행합니다.")} />
 				</span>
 			{/if}
 			{#if reasoning && sel}
