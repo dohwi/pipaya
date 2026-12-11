@@ -141,12 +141,11 @@
 	{#key server}
 		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each families as fam (fam.source)}
-				<!-- each source's tiles on a shared tint, even when it is the only one, so the strip reads the same with one source or many
-				     and a proxy's tiles stand apart from the CLIs'; the popover names the source -->
+				<!-- keep each source's tiles together without a separate box/background; the popover names the source ("… 제공") -->
 				<div class="family" data-source={fam.source} role="group" aria-label={fam.label}>
 					{#each fam.tiles as tile (tile.id)}
 						{@const ms = metersOf(tile)}
-						<!-- several accounts of one CLI: a meter each (plans differ, so no mean), inside the source box (one box level, never a box in a box) -->
+						<!-- several accounts of one CLI: a meter each (plans differ, so no mean) -->
 						<div class="accts" role={ms.length > 1 ? "group" : undefined} aria-label={ms.length > 1 ? t("{name} 계정 {n}개", { name: tile.label, n: ms.length }) : undefined}>
 							{#each ms as m (m.one.id)}
 								<LimitMeter
@@ -154,6 +153,7 @@
 									account={m.total > 1 ? m.one.accounts[0]?.name : undefined}
 									inUse={m.total > 1 && active.has(m.one.id)}
 									open={pop?.id === m.one.id}
+									size={place === "sidebar" ? "md" : "sm"}
 									bind:el={meters[m.one.id]}
 									onpick={() => pick(m.one.id)}
 									onhover={(e) => hover(m.one.id, e)}
@@ -179,30 +179,13 @@
 	.strip {
 		display: flex;
 		align-items: center;
-		gap: 4px;
 		min-width: 0;
 		overflow-x: auto;
 		overscroll-behavior-x: contain;
 		scroll-snap-type: x proximity;
 		scrollbar-width: none;
 	}
-	/* each source on a tint plus a hairline: the page-to-sidebar step (--bg-side) alone was too faint to see on the dark header */
-	.family {
-		flex: none;
-		display: flex;
-		align-items: center;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: color-mix(in srgb, var(--text) 5%, transparent);
-	}
-	.family :global(.meter[aria-expanded="true"]) {
-		background: color-mix(in srgb, var(--text) 10%, transparent);
-	}
-	@media (hover: hover) {
-		.family :global(.meter:hover) {
-			background: color-mix(in srgb, var(--text) 10%, transparent);
-		}
-	}
+	.family,
 	.accts {
 		flex: none;
 		display: flex;
@@ -216,11 +199,16 @@
 		flex: 0 1 auto;
 		max-width: min(50%, 560px); /* room for about ten meters; the title (flex 1, min-width in Header) keeps the rest */
 	}
-	/* phone sidebar: its own row under the logo, on the 12px gutter the wordmark starts on */
+	/* phone sidebar: its own scrollable row under the logo, sized comfortably instead of squeezing to fit */
 	.sidebar {
 		flex: none;
-		padding: 4px 12px;
+		gap: 4px;
+		padding: 8px 12px;
 		scroll-padding-inline: 12px; /* snap the first meter to the gutter, not to the pane edge */
 		border-bottom: 1px solid var(--border);
+	}
+	.sidebar .family,
+	.sidebar .accts {
+		gap: 4px;
 	}
 </style>
