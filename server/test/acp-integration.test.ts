@@ -301,7 +301,7 @@ describe("set up from the apps", () => {
 		try {
 			expect((await api("PUT", "/acp/profiles", { profiles })).status).toBe(200);
 			id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agyread" })).json.id as string;
-			const linked = join(dir, "acp-profiles", "agyread", ".gemini", "config", "skills", "notes", "SKILL.md");
+			const linked = join(dir, "acp-profiles", "agyread", ".agents", "skills", "notes", "SKILL.md");
 			for (const prompt of ["ask read", "ask read first"]) {
 				await api("POST", `/sessions/${id}/messages`, { text: `${prompt} ${linked}` });
 				await untilIdle(id);
