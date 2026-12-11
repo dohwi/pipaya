@@ -2932,4 +2932,13 @@ export const en: Record<string, string> = {
 	"모델 옵션": "Model options",
 	"자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.": "Auto runs on the first available account in the order set in Settings. A chosen account stays put even at its usage limit.",
 	"속도": "Speed",
+	"녹음 중 미디어 소리 줄이기": "Lower media volume while recording",
+	"음성 입력 중에는 다른 앱의 미디어 소리를 줄이고, 녹음이 끝나면 원래 크기로 되돌립니다. 이 설정은 이 기기에만 저장됩니다": "Lowers other apps' media audio during voice input and restores the original volume when recording ends. This setting is saved on this device only",
+	"음성 입력 중에는 다른 앱의 미디어 소리를 시스템이 정한 크기로 줄이고, 녹음이 끝나면 원래 크기로 되돌립니다. 이 설정은 이 기기에만 저장됩니다": "Lowers other apps' media audio to the system default level during voice input and restores the original volume when recording ends. This setting is saved on this device only",
+	"이 운영체제에서는 이 앱 화면에서 재생되는 미디어 소리만 줄일 수 있습니다. 시스템 전체 볼륨은 안전을 위해 변경하지 않습니다": "On this OS, only media playing inside this app can be lowered. System master volume is left untouched for safety",
+	"iOS에서는 시스템 제약으로 미디어 소리 크기를 줄일 수 없습니다": "iOS does not allow lowering media volume due to system restrictions",
+	"브라우저에서는 이 페이지에서 재생되는 미디어 소리만 줄일 수 있습니다. 다른 앱의 미디어 소리도 줄이려면 Windows 또는 Android 앱을 사용하세요": "In a browser, only media playing on this page can be lowered. To lower other apps' audio as well, use the Windows or Android app",
+	"미디어 소리 크기": "Media volume",
+	"녹음 중 미디어 소리 크기": "Media volume while recording",
+	"녹음 전 소리 크기가 100%입니다. 25%로 설정하면 원래 크기의 4분의 1로 재생되고, 0%로 설정하면 소리가 나지 않습니다.": "100% is the volume before recording. At 25%, media plays at a quarter of its original volume; at 0%, it is muted while recording.",
 };

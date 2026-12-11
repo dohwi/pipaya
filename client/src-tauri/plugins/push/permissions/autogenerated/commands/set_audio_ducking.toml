@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-set-audio-ducking"
+description = "Enables the set_audio_ducking command without any pre-configured scope."
+commands.allow = ["set_audio_ducking"]
+
+[[permission]]
+identifier = "deny-set-audio-ducking"
+description = "Denies the set_audio_ducking command without any pre-configured scope."
+commands.deny = ["set_audio_ducking"]

@@ -40,6 +40,8 @@ export const K = {
   keys: "pipaya.keys", // shortcut overrides: { <action>: combo | "" }
   nativeInputKeys: "pipaya.keys.nativeInput", // prefer OS text-editing shortcuts (Cmd/Ctrl+Arrow, etc.) in text fields: true | false
   voiceKeyInInputs: "pipaya.keys.voiceInInputs", // the voice input shortcut also fires from a focused text field or terminal: true | false
+  voiceDuckMedia: "pipaya.voice.duckMedia", // lower other media volume while voice input (STT) is recording: true | false
+  voiceDuckLevel: "pipaya.voice.duckLevel", // target media volume percent (0-80) while voice input is recording
   settingsFold: "pipaya.settings.fold", // settings sections folded or unfolded by the user: { <tabId>: true (folded) | false }
   folded: "pipaya.folded", // sidebar tree nodes collapsed: "<serverId>", "project\u0000<serverId>\u0000<root>", "group\u0000<groupId>"
   openDirs: "pipaya.opendirs", // sidebar folders opened to list their tabs (folders start folded): ["<serverId>\u0000<workdir>", ...]

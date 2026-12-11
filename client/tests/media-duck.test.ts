@@ -1,0 +1,477 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Window } from "happy-dom";
+import { compileModule } from "svelte/compiler";
+import ts from "typescript";
+import {
+	DEFAULT_VOICE_DUCK_LEVEL,
+	MAX_VOICE_DUCK_LEVEL,
+	MIN_VOICE_DUCK_LEVEL,
+	MediaDuckController,
+	PageMediaDucker,
+	detectMediaDuckCapability,
+	effectiveVolumeEpsilon,
+	parseVoiceDuckLevel,
+	parseVoiceDuckMedia,
+	type MediaDuckBackend,
+} from "../src/lib/media-duck";
+import { queryWords, searchSettings } from "../src/lib/settings-search";
+
+function deferred() {
+	let resolve!: () => void;
+	let reject!: (err: unknown) => void;
+	const promise = new Promise<void>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
+describe("voice ducking preference parsers and capability detection", () => {
+	test("parseVoiceDuckMedia accepts only strict boolean true", () => {
+		expect(parseVoiceDuckMedia(true)).toBe(true);
+		for (const bad of [false, 0, 1, "", "true", null, undefined, {}]) {
+			expect(parseVoiceDuckMedia(bad)).toBe(false);
+		}
+	});
+
+	test("parseVoiceDuckLevel preserves falsy 0, clamps bounds, and falls back on invalid inputs", () => {
+		expect(parseVoiceDuckLevel(0)).toBe(0);
+		expect(parseVoiceDuckLevel(MIN_VOICE_DUCK_LEVEL)).toBe(0);
+		expect(parseVoiceDuckLevel(25)).toBe(25);
+		expect(parseVoiceDuckLevel(MAX_VOICE_DUCK_LEVEL)).toBe(80);
+		expect(parseVoiceDuckLevel(-15)).toBe(0);
+		expect(parseVoiceDuckLevel(120)).toBe(80);
+		expect(parseVoiceDuckLevel(24.6)).toBe(25);
+		for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "", null, undefined, false, "25"]) {
+			expect(parseVoiceDuckLevel(bad)).toBe(DEFAULT_VOICE_DUCK_LEVEL);
+		}
+	});
+
+	test("detectMediaDuckCapability classifies Windows, macOS/Linux desktop, Android, web, and iOS", () => {
+		expect(detectMediaDuckCapability({ tauri: true, desktopTauri: true, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" })).toBe("windows");
+		expect(detectMediaDuckCapability({ tauri: true, desktopTauri: true, userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)" })).toBe("desktop-page");
+		expect(detectMediaDuckCapability({ tauri: true, desktopTauri: true, userAgent: "Mozilla/5.0 (X11; Linux x86_64)" })).toBe("desktop-page");
+		expect(detectMediaDuckCapability({ tauri: true, desktopTauri: false, userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 8)" })).toBe("android");
+		expect(detectMediaDuckCapability({ tauri: false, desktopTauri: false, userAgent: "Mozilla/5.0 (Windows NT 10.0) Chrome/135.0" })).toBe("web");
+		expect(detectMediaDuckCapability({ tauri: false, desktopTauri: false, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)" })).toBe("unsupported");
+		expect(detectMediaDuckCapability({ tauri: false, desktopTauri: false, userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Safari/605", platform: "MacIntel", maxTouchPoints: 5 })).toBe("unsupported");
+	});
+
+	test("effectiveVolumeEpsilon catches +2% step from mute and low-volume drag to 0", () => {
+		expect(0.02 > effectiveVolumeEpsilon(0.8, 0)).toBe(true);
+		expect(0.025 > effectiveVolumeEpsilon(0.1, 0.025)).toBe(true);
+		expect(0.001 <= effectiveVolumeEpsilon(0.8, 0.2)).toBe(true);
+	});
+});
+
+describe("MediaDuckController", () => {
+	test("ducks on acquire with monotonic seq, restores on release, and preserves 0% mute", async () => {
+		const log: string[] = [];
+		const backend: MediaDuckBackend = {
+			duck: async (f, seq) => { log.push(`duck:${f}#${seq}`); },
+			unduck: async (seq) => { log.push(`unduck#${seq}`); },
+		};
+		const ctrl = new MediaDuckController(backend);
+		expect(ctrl.ducked).toBe(false);
+		expect(ctrl.needsRestore).toBe(false);
+
+		await ctrl.release(); // no-op when never ducked
+		expect(log).toEqual([]);
+
+		await ctrl.acquire(25);
+		expect(ctrl.ducked).toBe(true);
+		expect(ctrl.needsRestore).toBe(true);
+		await ctrl.acquire(25); // idempotent
+		expect(log).toEqual(["duck:0.25#1"]);
+
+		await ctrl.acquire(0); // falsy 0% = mute
+		expect(log).toEqual(["duck:0.25#1", "duck:0#2"]);
+
+		await ctrl.release();
+		expect(ctrl.ducked).toBe(false);
+		expect(ctrl.needsRestore).toBe(false);
+		expect(log).toEqual(["duck:0.25#1", "duck:0#2", "unduck#3"]);
+	});
+
+	test("serializes concurrent release during in-flight acquire without overlapping", async () => {
+		const log: string[] = [];
+		let active = 0;
+		let overlap = false;
+		const firstDuck = deferred();
+		const backend: MediaDuckBackend = {
+			duck: async (f, seq) => {
+				if (++active > 1) overlap = true;
+				log.push(`duck-start:${f}#${seq}`);
+				await firstDuck.promise;
+				log.push(`duck-end:${f}#${seq}`);
+				active--;
+			},
+			unduck: async (seq) => {
+				if (++active > 1) overlap = true;
+				log.push(`unduck#${seq}`);
+				active--;
+			},
+		};
+		const ctrl = new MediaDuckController(backend);
+		const pAcquire = ctrl.acquire(30);
+		const pRelease = ctrl.release();
+
+		firstDuck.resolve();
+		await Promise.all([pAcquire, pRelease]);
+
+		expect(overlap).toBe(false);
+		expect(ctrl.ducked).toBe(false);
+		expect(ctrl.needsRestore).toBe(false);
+		expect(log).toEqual(["duck-start:0.3#1", "duck-end:0.3#1", "unduck#2"]);
+	});
+
+	test("re-acquires cleanly when acquire arrives during in-flight release", async () => {
+		const log: string[] = [];
+		const unduckGate = deferred();
+		const backend: MediaDuckBackend = {
+			duck: async (f, seq) => { log.push(`duck:${f}#${seq}`); },
+			unduck: async (seq) => {
+				log.push(`unduck-start#${seq}`);
+				await unduckGate.promise;
+				log.push(`unduck-end#${seq}`);
+			},
+		};
+		const ctrl = new MediaDuckController(backend);
+		await ctrl.acquire(25);
+
+		const pRel = ctrl.release();
+		const pReAcq = ctrl.acquire(40);
+		unduckGate.resolve();
+		await Promise.all([pRel, pReAcq]);
+
+		expect(ctrl.ducked).toBe(true);
+		expect(log).toEqual(["duck:0.25#1", "unduck-start#2", "unduck-end#2", "duck:0.4#3"]);
+	});
+
+	test("handles synchronous throws, async rejections, hung callbacks, and unduck retry", async () => {
+		const log: string[] = [];
+		let duckMode: "throw" | "reject" | "hang" | "ok" = "throw";
+		let failUnduckOnce = false;
+		const backend: MediaDuckBackend = {
+			duck: (_f, seq) => {
+				log.push(`duck:${duckMode}#${seq}`);
+				if (duckMode === "throw") throw new Error("sync boom");
+				if (duckMode === "reject") return Promise.reject(new Error("async boom"));
+				if (duckMode === "hang") return new Promise<void>(() => {});
+				return Promise.resolve();
+			},
+			unduck: async (seq) => {
+				log.push(`unduck#${seq}`);
+				if (failUnduckOnce) {
+					failUnduckOnce = false;
+					throw new Error("transient unduck fail");
+				}
+			},
+		};
+		const ctrl = new MediaDuckController(backend, { timeoutMs: 25 });
+
+		await ctrl.acquire(20);
+		expect(ctrl.ducked).toBe(false);
+		expect(ctrl.needsRestore).toBe(true);
+		await ctrl.release();
+		expect(ctrl.needsRestore).toBe(false);
+
+		duckMode = "reject";
+		await ctrl.acquire(20);
+		await ctrl.release();
+
+		duckMode = "hang";
+		await ctrl.acquire(20);
+		await ctrl.release();
+
+		// When unduck fails transiently, needsRestore stays true so a subsequent release retries cleanly.
+		duckMode = "ok";
+		failUnduckOnce = true;
+		await ctrl.acquire(20);
+		expect(ctrl.ducked).toBe(true);
+		await ctrl.release();
+		expect(ctrl.ducked).toBe(false);
+		expect(ctrl.needsRestore).toBe(true);
+		await ctrl.release();
+		expect(ctrl.needsRestore).toBe(false);
+		expect(log).toEqual([
+			"duck:throw#1",
+			"unduck#2",
+			"duck:reject#3",
+			"unduck#4",
+			"duck:hang#5",
+			"unduck#6",
+			"duck:ok#7",
+			"unduck#8",
+			"unduck#9",
+		]);
+	});
+});
+
+describe("PageMediaDucker", () => {
+	test("ducks only playing unmuted media, avoids double-ducking, respects manual edits and mute", () => {
+		const win = new Window();
+		const prevDoc = globalThis.document;
+		(globalThis as unknown as { document: Document }).document = win.document as unknown as Document;
+		try {
+			const makeMedia = (tag: "audio" | "video", opts: { volume: number; muted?: boolean; paused?: boolean }) => {
+				const el = win.document.createElement(tag) as unknown as HTMLMediaElement;
+				el.volume = opts.volume;
+				el.muted = opts.muted ?? false;
+				Object.defineProperty(el, "paused", { value: opts.paused ?? false, configurable: true });
+				return el;
+			};
+			const playingAudio = makeMedia("audio", { volume: 0.8 });
+			const playingVideo = makeMedia("video", { volume: 1.0 });
+			const pausedVideo = makeMedia("video", { volume: 0.9, paused: true });
+			const mutedAudio = makeMedia("audio", { volume: 0.7, muted: true });
+			const silentAudio = makeMedia("audio", { volume: 0 });
+			const lowVolAudio = makeMedia("audio", { volume: 0.1 });
+			win.document.body.append(
+				playingAudio as unknown as Node,
+				playingVideo as unknown as Node,
+				pausedVideo as unknown as Node,
+				mutedAudio as unknown as Node,
+				silentAudio as unknown as Node,
+				lowVolAudio as unknown as Node,
+			);
+
+			const ducker = new PageMediaDucker();
+			ducker.duck(0.25);
+			expect(playingAudio.volume).toBeCloseTo(0.2, 5);
+			expect(playingVideo.volume).toBeCloseTo(0.25, 5);
+			expect(lowVolAudio.volume).toBeCloseTo(0.025, 5);
+			expect(pausedVideo.volume).toBeCloseTo(0.9, 5); // paused untouched
+			expect(mutedAudio.volume).toBeCloseTo(0.7, 5); // muted untouched
+			expect(silentAudio.volume).toBe(0);
+
+			// User manually drags lowVolAudio to 0 and mutes playingVideo mid-recording.
+			lowVolAudio.volume = 0;
+			playingVideo.muted = true;
+
+			// Re-ducking to 50% scales playingAudio from original (0.8 * 0.5 = 0.4), forgets manually changed elements.
+			ducker.duck(0.5);
+			expect(playingAudio.volume).toBeCloseTo(0.4, 5);
+			expect(lowVolAudio.volume).toBe(0);
+			expect(playingVideo.volume).toBeCloseTo(0.25, 5);
+
+			// Element removed from DOM mid-flight still restores safely.
+			(playingAudio as unknown as Element).remove();
+
+			ducker.unduck();
+			expect(playingAudio.volume).toBeCloseTo(0.8, 5);
+			expect(lowVolAudio.volume).toBe(0); // manual 0 preserved
+			expect(playingVideo.volume).toBeCloseTo(0.25, 5); // muted element not overwritten
+			expect(pausedVideo.volume).toBeCloseTo(0.9, 5);
+			expect(mutedAudio.volume).toBeCloseTo(0.7, 5);
+		} finally {
+			(globalThis as unknown as { document: Document | undefined }).document = prevDoc;
+		}
+	});
+});
+
+describe("VoiceStore media ducking lifecycle", () => {
+	let voice: {
+		settings: Record<string, unknown>;
+		recording: boolean;
+		start: (paneId: string) => Promise<string | null>;
+		stop: () => void;
+		cancel: () => void;
+		load: (api: unknown, key: string) => Promise<void>;
+	};
+	let duckLog: string[];
+	let appStub: { prefs: { soundOn: boolean; voiceDuckMedia: boolean; voiceDuckLevel: number; cue: (c: string) => void } };
+	let dir: string;
+
+	beforeAll(async () => {
+		dir = await mkdtemp(join(tmpdir(), "pipaya-voice-duck-"));
+		const srcPath = resolve("src/lib/voice.svelte.ts");
+		const build = await Bun.build({
+			entrypoints: [srcPath],
+			target: "bun",
+			plugins: [
+				{
+					name: "voice-duck-stubs",
+					setup(builder) {
+						builder.onResolve({ filter: /^\.\/store\.svelte$/ }, () => ({ path: "store-stub", namespace: "stub" }));
+						builder.onLoad({ filter: /^store-stub$/, namespace: "stub" }, () => ({
+							contents: `export const app = {
+								prefs: { soundOn: false, voiceDuckMedia: true, voiceDuckLevel: 25, cue(c) { globalThis.__voiceCueLog?.push(c); } },
+								activeId: null, liveText: null, insertIntoComposer() {}, toast() {}, openSettings() {}
+							};`,
+							loader: "js",
+						}));
+						builder.onResolve({ filter: /^\.\/media-duck$/ }, () => ({ path: "duck-stub", namespace: "stub" }));
+						builder.onLoad({ filter: /^duck-stub$/, namespace: "stub" }, () => ({
+							contents: `export const mediaDuck = {
+								acquire(level) { globalThis.__voiceDuckLog?.push("acquire:" + level); return Promise.resolve(); },
+								release() { globalThis.__voiceDuckLog?.push("release"); return Promise.resolve(); },
+							};`,
+							loader: "js",
+						}));
+						builder.onLoad({ filter: /voice\.svelte\.ts$/ }, async ({ path }) => {
+							const raw = await Bun.file(path).text();
+							const transpiled = ts.transpileModule(raw, {
+								compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+							}).outputText;
+							return { contents: compileModule(transpiled, { filename: path, generate: "client" }).js.code, loader: "js" };
+						});
+					},
+				},
+			],
+		});
+		if (!build.success) throw new Error(build.logs.join("\n"));
+		const file = join(dir, "voice-duck.mjs");
+		await writeFile(file, await build.outputs[0]!.text());
+		const mod = await import(file);
+		voice = mod.voice;
+		appStub = (globalThis as unknown as { __appStub?: typeof appStub }).__appStub ?? ({
+			prefs: { soundOn: false, voiceDuckMedia: true, voiceDuckLevel: 25, cue() {} },
+		});
+	});
+
+	afterAll(async () => {
+		delete (globalThis as unknown as { __voiceDuckLog?: string[] }).__voiceDuckLog;
+		delete (globalThis as unknown as { __voiceCueLog?: string[] }).__voiceCueLog;
+		if (dir) await rm(dir, { recursive: true, force: true });
+	});
+
+	function fakeStream() {
+		const listeners = new Set<() => void>();
+		const track = {
+			stopped: false,
+			stop() { this.stopped = true; },
+			addEventListener(ev: string, fn: () => void) { if (ev === "ended") listeners.add(fn); },
+			removeEventListener(ev: string, fn: () => void) { if (ev === "ended") listeners.delete(fn); },
+			triggerEnded() { for (const fn of [...listeners]) fn(); },
+		};
+		return {
+			track,
+			stream: {
+				getTracks: () => [track],
+				getAudioTracks: () => [track],
+			} as unknown as MediaStream,
+		};
+	}
+
+	test("releases ducking on cancel, tooShort stop, recorder error, track end, and realtime WebSocket throw", async () => {
+		duckLog = [];
+		(globalThis as unknown as { __voiceDuckLog: string[] }).__voiceDuckLog = duckLog;
+		const prevNav = globalThis.navigator;
+		const prevRec = globalThis.MediaRecorder;
+		const prevWs = globalThis.WebSocket;
+
+		let currentStream = fakeStream();
+		let lastRecorder: { onerror?: () => void; onstop?: () => void; state: string; startThrows?: boolean } | null = null;
+		let startShouldThrow = false;
+
+		class FakeRecorder {
+			static isTypeSupported = () => true;
+			state = "inactive";
+			ondataavailable: ((e: { data: Blob }) => void) | null = null;
+			onstop: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			constructor() {
+				lastRecorder = this;
+			}
+			start() {
+				if (startShouldThrow) throw new Error("start failed");
+				this.state = "recording";
+			}
+			stop() {
+				this.state = "inactive";
+				this.onstop?.();
+			}
+		}
+
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: {
+				mediaDevices: {
+					getUserMedia: async () => {
+						currentStream = fakeStream();
+						return currentStream.stream;
+					},
+				},
+			},
+		});
+		(globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = FakeRecorder;
+
+		try {
+			// 1. Cancel restores ducking
+			voice.settings = { enabled: true, baseUrl: "https://x", path: "", model: "m", language: "ko", mode: "file" };
+			expect(await voice.start("p1")).toBeNull();
+			expect(voice.recording).toBe(true);
+			expect(duckLog).toEqual(["acquire:25"]);
+			voice.cancel();
+			expect(voice.recording).toBe(false);
+			expect(duckLog).toContain("release");
+
+			// 2. MediaRecorder.start() throwing cleans up without leaving recording or duck stuck
+			duckLog.length = 0;
+			startShouldThrow = true;
+			expect(await voice.start("p1")).toBe("micFailed");
+			expect(voice.recording).toBe(false);
+			expect(duckLog).toEqual(["release"]);
+			startShouldThrow = false;
+
+			// 3. Hardware unplug (track ended) releases ducking and clears recording
+			duckLog.length = 0;
+			expect(await voice.start("p1")).toBeNull();
+			expect(duckLog).toEqual(["acquire:25"]);
+			currentStream.track.triggerEnded();
+			expect(voice.recording).toBe(false);
+			expect(duckLog).toEqual(["acquire:25", "release"]);
+
+			// 4. Recorder error releases ducking and clears recording
+			duckLog.length = 0;
+			expect(await voice.start("p1")).toBeNull();
+			lastRecorder?.onerror?.();
+			expect(voice.recording).toBe(false);
+			expect(duckLog).toEqual(["acquire:25", "release"]);
+
+			// 5. Realtime WebSocket constructor throwing releases ducking instead of sticking
+			duckLog.length = 0;
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = function ThrowingWs() {
+				throw new Error("bad ws url");
+			};
+			await voice.load(
+				{
+					voice: async () => ({
+						settings: { enabled: true, baseUrl: "", path: "", model: "", language: "ko", mode: "realtime" },
+						hasKey: false,
+						hasRealtimeKey: true,
+						realtimeEndpoint: "wss://x/v1/realtime",
+						defaults: { enabled: false, baseUrl: "", path: "", model: "", language: "" },
+						defaultPath: "/v1/audio/transcriptions",
+						endpoint: null,
+						test: { ok: true, at: 1, reason: null },
+					}),
+					streamCredential: async () => "t=1",
+					baseUrl: "https://x",
+				},
+				"srv-rt",
+			);
+			expect(await voice.start("p1")).toBe("network");
+			expect(voice.recording).toBe(false);
+			expect(duckLog).toEqual(["acquire:25", "release"]);
+		} finally {
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+			(globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = prevRec;
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs;
+			void appStub;
+		}
+	});
+});
+
+describe("settings search", () => {
+	test("finds the voice media ducking setting in Korean and English", () => {
+		for (const q of ["미디어 소리", "ducking", "녹음 볼륨"]) {
+			const hits = searchSettings(queryWords(q), { hasServer: true, serverOnline: true, shortcuts: [] });
+			expect(hits.some((h) => h.target.tab === "sessions" && h.target.sub === "voice")).toBe(true);
+		}
+	});
+});

@@ -1,11 +1,18 @@
 package pipaya.push
 
 import android.app.Activity
+import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -40,18 +47,114 @@ class ClearArgs {
     var sessionIds: Array<String> = emptyArray()
 }
 
+@InvokeArg
+class AudioDuckArgs {
+    var duck: Boolean = false
+}
+
 @TauriPlugin
 class PushPlugin(private val activity: Activity) : Plugin(activity) {
     private var tap: JSObject? = null
+    private val audioLock = Any()
+    private var audioFocusRequest: Any? = null
+    private var legacyAudioFocusHeld = false
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            synchronized(audioLock) {
+                audioFocusRequest = null
+                legacyAudioFocusHeld = false
+            }
+        }
+    }
+    private val lifecycleCleanup = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(a: Activity, savedInstanceState: Bundle?) {}
+        override fun onActivityStarted(a: Activity) {}
+        override fun onActivityResumed(a: Activity) {}
+        override fun onActivityPaused(a: Activity) {}
+        override fun onActivityStopped(a: Activity) {
+            // Release transient ducking focus when the app moves to background so media apps are never stuck ducked.
+            if (a === activity && !a.isChangingConfigurations) {
+                releaseAudioFocus()
+            }
+        }
+        override fun onActivitySaveInstanceState(a: Activity, outState: Bundle?) {}
+        override fun onActivityDestroyed(a: Activity) {
+            if (a === activity) {
+                releaseAudioFocus()
+                activity.application.unregisterActivityLifecycleCallbacks(this)
+            }
+        }
+    }
     private fun capture(intent: Intent?) {
         val sid = intent?.getStringExtra("sessionId") ?: return
         tap = JSObject().put("sessionId", sid).put("notificationId", intent.getStringExtra("notificationId") ?: "")
     }
     init {
         capture(activity.intent)
+        activity.application.registerActivityLifecycleCallbacks(lifecycleCleanup)
         thread(name = "pipaya-apk-cleanup") { cleanStaleApk() }
         // No createChannel here: on Android 13+ the first channel makes the system ask for notification permission,
         // which would pop up on first launch. register() creates it once permission has been granted.
+    }
+    private fun requestAudioFocus() {
+        synchronized(audioLock) {
+            try {
+                val manager = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (audioFocusRequest != null) return
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(audioFocusListener, Handler(Looper.getMainLooper()))
+                        .build()
+                    if (manager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                        audioFocusRequest = req
+                    }
+                } else {
+                    if (legacyAudioFocusHeld) return
+                    @Suppress("DEPRECATION")
+                    val granted = manager.requestAudioFocus(
+                        audioFocusListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                    ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                    if (granted) legacyAudioFocusHeld = true
+                }
+            } catch (_: Exception) {
+                /* best-effort: never fail voice recording if OEM AudioManager throws */
+            }
+        }
+    }
+    private fun releaseAudioFocus() {
+        synchronized(audioLock) {
+            try {
+                val manager = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = audioFocusRequest as? AudioFocusRequest ?: return
+                    audioFocusRequest = null
+                    manager.abandonAudioFocusRequest(req)
+                } else if (legacyAudioFocusHeld) {
+                    legacyAudioFocusHeld = false
+                    @Suppress("DEPRECATION")
+                    manager.abandonAudioFocus(audioFocusListener)
+                }
+            } catch (_: Exception) {
+                audioFocusRequest = null
+                legacyAudioFocusHeld = false
+            }
+        }
+    }
+    /** Requests or abandons transient ducking audio focus so other media apps lower volume while voice input records. */
+    @Command
+    fun setAudioDucking(invoke: Invoke) {
+        val duck = invoke.parseArgs(AudioDuckArgs::class.java).duck
+        if (duck) requestAudioFocus() else releaseAudioFocus()
+        invoke.resolve()
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); capture(intent) }
     @Command

@@ -12,6 +12,7 @@ import { app } from "./store.svelte";
 import { t } from "./i18n";
 import { isVoiceKeyEvent } from "./keys";
 import { swallowClick } from "./press-menu";
+import { mediaDuck } from "./media-duck";
 import { REC_START_MS } from "./sound";
 import { capturePcm, PhraseList, realtimeSocketUrl, type RealtimeMessage } from "./voice-realtime";
 import {
@@ -191,6 +192,9 @@ class VoiceStore extends VoiceRemote {
 	private stopRequested = false;
 	/** The pane the recording belongs to: the text goes back into that composer. */
 	paneId = $state<string | null>(null);
+	/** Locked mode for the active recording so mid-recording settings sync never misroutes stop()/cancel(). */
+	private activeMode: "file" | "realtime" | null = null;
+	private trackEndedCleanup: (() => void) | null = null;
 
 	/** Whether the browser can record at all; computed once, when the app starts. */
 	probe() {
@@ -255,14 +259,42 @@ class VoiceStore extends VoiceRemote {
 		}
 		if (this.realtime) return this.startRealtime(stream);
 		const mimeType = pickMimeType((type) => MediaRecorder.isTypeSupported(type));
-		const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+		let recorder: MediaRecorder;
+		try {
+			recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+		} catch {
+			for (const track of stream.getTracks()) track.stop();
+			this.fail("micFailed");
+			return "micFailed";
+		}
 		this.stream = stream;
 		this.recorder = recorder;
+		this.activeMode = "file";
 		this.chunks = [];
 		recorder.ondataavailable = (e) => { if (e.data.size) this.chunks.push(e.data); };
 		recorder.onstop = () => { void this.finish(); };
-		recorder.start();
+		recorder.onerror = () => {
+			if (this.recorder !== recorder) return;
+			this.recording = false;
+			this.activeMode = null;
+			clearInterval(this.timer);
+			this.timer = undefined;
+			this.recorder = null;
+			this.discard(recorder);
+			this.fail("micFailed");
+		};
+		this.watchTrackEnded(stream);
+		try {
+			recorder.start();
+		} catch {
+			this.activeMode = null;
+			this.recorder = null;
+			this.discard(recorder);
+			this.fail("micFailed");
+			return "micFailed";
+		}
 		this.recording = true;
+		if (app.prefs.voiceDuckMedia) void mediaDuck.acquire(app.prefs.voiceDuckLevel);
 		this.startedAt = performance.now();
 		this.elapsed = 0;
 		this.timer = setInterval(() => {
@@ -283,8 +315,11 @@ class VoiceStore extends VoiceRemote {
 			return "network";
 		}
 		this.stream = stream;
+		this.activeMode = "realtime";
 		this.phrases = 0;
 		this.recording = true;
+		this.watchTrackEnded(stream);
+		if (app.prefs.voiceDuckMedia) void mediaDuck.acquire(app.prefs.voiceDuckLevel);
 		this.startedAt = performance.now();
 		this.elapsed = 0;
 		this.timer = setInterval(() => {
@@ -300,7 +335,14 @@ class VoiceStore extends VoiceRemote {
 			return "network";
 		}
 		if (!this.recording) return null; // cancelled while the ticket was on its way
-		const socket = new WebSocket(realtimeSocketUrl(this.api.baseUrl, credential, this.settings.language));
+		let socket: WebSocket;
+		try {
+			socket = new WebSocket(realtimeSocketUrl(this.api.baseUrl, credential, this.settings.language));
+		} catch {
+			this.endRealtime();
+			this.fail("network");
+			return "network";
+		}
 		socket.binaryType = "arraybuffer";
 		this.socket = socket;
 		this.realtimeStopOnOpen = false;
@@ -330,16 +372,23 @@ class VoiceStore extends VoiceRemote {
 			}
 		};
 		// the audio flows from the first moment: early chunks buffer locally until the socket opens
-		this.stopCapture = capturePcm(stream, (pcm) => {
-			if (!this.recording) return;
-			if (socket.readyState === WebSocket.OPEN) {
-				socket.send(pcm.buffer);
-			} else if (socket.readyState === WebSocket.CONNECTING && earlyBytes + pcm.byteLength <= MAX_EARLY_BYTES) {
-				const copy = pcm.slice().buffer;
-				earlyAudio.push(copy);
-				earlyBytes += copy.byteLength;
-			}
-		});
+		try {
+			this.stopCapture = capturePcm(stream, (pcm) => {
+				if (!this.recording) return;
+				if (socket.readyState === WebSocket.OPEN) {
+					socket.send(pcm.buffer);
+				} else if (socket.readyState === WebSocket.CONNECTING && earlyBytes + pcm.byteLength <= MAX_EARLY_BYTES) {
+					const copy = pcm.slice().buffer;
+					earlyAudio.push(copy);
+					earlyBytes += copy.byteLength;
+				}
+			});
+		} catch {
+			failed = true;
+			this.endRealtime();
+			this.fail("micFailed");
+			return "micFailed";
+		}
 		socket.onmessage = (m) => {
 			let msg: RealtimeMessage;
 			try {
@@ -385,6 +434,7 @@ class VoiceStore extends VoiceRemote {
 		app.liveText = null;
 		this.recording = false;
 		this.transcribing = false;
+		this.activeMode = null;
 		this.realtimeStopOnOpen = false;
 		clearInterval(this.timer);
 		this.timer = undefined;
@@ -407,7 +457,7 @@ class VoiceStore extends VoiceRemote {
 	stop() {
 		if (this.opening) this.stopRequested = true;
 		if (!this.recording) return;
-		if (this.socket || this.realtime) {
+		if (this.activeMode === "realtime" || this.socket) {
 			// realtime: the microphone stops now; the last phrase is still on its way, so the row says so until "done"
 			this.recording = false;
 			clearInterval(this.timer);
@@ -433,6 +483,7 @@ class VoiceStore extends VoiceRemote {
 			return;
 		}
 		this.recording = false;
+		this.activeMode = null;
 		clearInterval(this.timer);
 		this.timer = undefined;
 		const duration = performance.now() - this.startedAt;
@@ -444,7 +495,11 @@ class VoiceStore extends VoiceRemote {
 			this.fail("tooShort");
 			return;
 		}
-		if (recorder && recorder.state !== "inactive") recorder.stop();
+		try {
+			if (recorder && recorder.state !== "inactive") recorder.stop();
+		} finally {
+			void mediaDuck.release();
+		}
 		app.prefs.cue("recStop"); // after the recorder stopped, so the cue is not in the recording
 	}
 
@@ -452,12 +507,13 @@ class VoiceStore extends VoiceRemote {
 	cancel() {
 		if (this.opening) this.stopRequested = true;
 		if (!this.recording) return;
-		if (this.socket || this.realtime) {
+		if (this.activeMode === "realtime" || this.socket) {
 			this.endRealtime();
 			app.prefs.cue("recStop");
 			return;
 		}
 		this.recording = false;
+		this.activeMode = null;
 		clearInterval(this.timer);
 		this.timer = undefined;
 		const recorder = this.recorder;
@@ -471,17 +527,27 @@ class VoiceStore extends VoiceRemote {
 	 * `onstop` uploads it, so the handlers go first; emptying `chunks` alone let a cancelled recording be transcribed.
 	 */
 	private discard(recorder: MediaRecorder | null) {
-		if (recorder) {
-			recorder.ondataavailable = null;
-			recorder.onstop = null;
-			if (recorder.state !== "inactive") recorder.stop();
+		try {
+			if (recorder) {
+				recorder.ondataavailable = null;
+				recorder.onstop = null;
+				recorder.onerror = null;
+				if (recorder.state !== "inactive") recorder.stop();
+			}
+		} catch {
+			/* ignore stop errors on already-failed recorders */
+		} finally {
+			this.chunks = [];
+			this.releaseStream();
 		}
-		this.chunks = [];
-		this.releaseStream();
 	}
 
 	/** The recording is over: upload it and hand the text to the composer. */
 	private async finish() {
+		this.recording = false;
+		this.activeMode = null;
+		clearInterval(this.timer);
+		this.timer = undefined;
 		const chunks = this.chunks;
 		this.chunks = [];
 		this.releaseStream();
@@ -520,9 +586,37 @@ class VoiceStore extends VoiceRemote {
 		this.transcribeAbort?.abort();
 	}
 
+	/** Stops and cleans up if the OS revokes or unplugs the microphone mid-recording. */
+	private watchTrackEnded(stream: MediaStream) {
+		this.trackEndedCleanup?.();
+		const tracks = stream.getAudioTracks();
+		const onEnded = () => {
+			if (this.stream !== stream || !this.recording) return;
+			if (this.activeMode === "realtime") {
+				this.endRealtime();
+			} else {
+				this.recording = false;
+				this.activeMode = null;
+				clearInterval(this.timer);
+				this.timer = undefined;
+				const rec = this.recorder;
+				this.recorder = null;
+				this.discard(rec);
+			}
+			this.fail("micFailed");
+		};
+		for (const track of tracks) track.addEventListener?.("ended", onEnded);
+		this.trackEndedCleanup = () => {
+			for (const track of tracks) track.removeEventListener?.("ended", onEnded);
+		};
+	}
+
 	private releaseStream() {
+		this.trackEndedCleanup?.();
+		this.trackEndedCleanup = null;
 		for (const track of this.stream?.getTracks() ?? []) track.stop();
 		this.stream = null;
+		void mediaDuck.release();
 	}
 
 	/** The live microphone stream while recording, for the pill's waveform. */
