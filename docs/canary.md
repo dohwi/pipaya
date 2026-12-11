@@ -18,6 +18,16 @@ The canary service uses port 8789, `~/.pipaya-canary` and a separate checkout. U
 
 For the macOS client use `bash install.sh client --channel canary`; for Windows use `.\install.ps1 --channel canary` (client only; use WSL for a separate server). Omitting the channel keeps the stable defaults.
 
+## Same setup as stable, automatically
+
+On its first start, a canary server copies the configuration of the stable server on the same machine. It looks first at the stable desktop app's bundled server, then at `~/.pipaya`. The installer and the desktop app set `PIPAYA_SEED_FROM`, a PATH-style list of data folders; the first one that holds a `pipaya.db` is used. To start a standalone canary blank, install it with `PIPAYA_SEED_FROM= bash install.sh server --channel canary ...`.
+
+- **Copied**: settings (default and role models, MCP servers, skills, compaction, retention, tools), API keys, custom providers, extra connection keys, the client extension list and favourites, model icons, server extensions with their settings, extension data, and locale packs.
+- **Shared, not copied**: agent CLI accounts (Claude Code, Codex, Antigravity). They point at the stable server's login folders, so both servers use the same login and its token refreshes.
+- **Not copied**: conversations, the admin token, paired devices, push registrations, the installation id, extension data (`extension-data/`, each extension's own state of that server), and model-provider OAuth logins. Sign those in again on the canary: a refresh token copied to two servers can sign the other one out.
+- It runs once per data folder; `<data>/seeded-from.json` records what was imported. Delete that file and restart to import again. What the canary already has is kept; only missing rows, extensions and files are added.
+- It reads a consistent snapshot of stable's database, even while stable is running, and never writes to stable.
+
 Notes:
 - The canary **client** uses the canary marketplace catalog (`canary-index.json`). It includes stable listings plus reviewed previews. Stable clients still use `index.json`, even when connected to a canary server. Installing a preview is opt-in; accepting it does not migrate settings or remove its predecessor.
 - `X.Y.Z-canary.N` sorts below stable `X.Y.Z` (semver). That is harmless: each app only reads its own channel's feed.

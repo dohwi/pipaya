@@ -21,8 +21,20 @@ async function startServer() {
 	// Registering them (a literal import the bundler embeds) is harmless when running from source.
 	registerBunOAuthFlows();
 	const cfg = loadConfig();
+	// A canary started next to a stable install takes its configuration once, before the database is opened.
+	let seeded: string | undefined;
+	if (process.env.PIPAYA_SEED_FROM) {
+		const { describeSeed, seedFromStable } = await import("./seed.ts");
+		try {
+			const r = seedFromStable({ dataDir: cfg.dataDir, dbPath: cfg.dbPath, sources: process.env.PIPAYA_SEED_FROM });
+			if (r) seeded = describeSeed(r);
+		} catch (e) {
+			seeded = `could not import the stable configuration: ${e instanceof Error ? e.message : String(e)}`;
+		}
+	}
 	const app = await buildApp(cfg);
 	installCrashGuard(app.server.log);
+	if (seeded) app.server.log.info(seeded);
 
 	let stopping = false;
 	const stop = async (signal: string) => {

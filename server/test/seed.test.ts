@@ -1,0 +1,156 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { openDb } from "../src/db.ts";
+import { ConnectionKeys } from "../src/connection-keys.ts";
+import { SqliteCredentialStore } from "../src/credential-store.ts";
+import { pickSeedSource, SEED_MARKER, seedFromStable } from "../src/seed.ts";
+
+let root: string;
+let stable: string;
+let canary: string;
+
+const setting = (db: ReturnType<typeof openDb>, key: string, data: unknown) =>
+	db.query("INSERT INTO settings (key, data) VALUES ($k, $d)").run({ k: key, d: JSON.stringify(data) });
+
+function makeStable(): void {
+	mkdirSync(stable, { recursive: true });
+	const db = openDb(join(stable, "pipaya.db"));
+	new ConnectionKeys(db, new SqliteCredentialStore(db));
+	setting(db, "default_model", { provider: "x", id: "y" });
+	setting(db, "mcp_servers", [{ name: "search" }]);
+	setting(db, "device_id", "stable-device");
+	setting(db, "retention_state", { at: 1 });
+	setting(db, "acp_profiles", [
+		{ id: "claude-1", label: "Claude", agent: "claude", enabled: true },
+		{ id: "codex-1", label: "Codex", agent: "codex", enabled: true, configDir: "/elsewhere/codex" },
+		{ id: "agy-1", label: "Pending", agent: "agy", enabled: true, pendingSince: 1 },
+		{ id: "agy-2", label: "Never ran", agent: "agy", enabled: true },
+	]);
+	db.query("INSERT INTO credentials (provider_id, data) VALUES ('openai', $d)").run({ d: JSON.stringify({ type: "api_key", key: "sk-test" }) });
+	db.query("INSERT INTO credentials (provider_id, data) VALUES ('anthropic', $d)").run({ d: JSON.stringify({ type: "oauth", refresh: "r" }) });
+	db.query("INSERT INTO custom_providers (id, data) VALUES ('local', '{}')").run(stable);
+	db.query("INSERT INTO client_settings (key, data, updated_at) VALUES ('extensions', '[\"a\"]', 1)").run(stable);
+	db.query("INSERT INTO connection_keys (provider_id, id, position, data) VALUES ('openai', 'k2', 1, '{}')").run(stable);
+	db.query("INSERT INTO device_tokens (id, name, hash, created_at) VALUES ('d', 'phone', 'h', 1)").run(stable);
+	db.query("INSERT INTO sessions (id, title, cwd, provider, model, thinking_level, system_prompt, tools, created_at, updated_at) VALUES ('s1', 't', '/', 'p', 'm', 'off', '', '[]', 1, 1)").run(stable);
+	db.close(); // the WAL is left in place, as with a running server
+	mkdirSync(join(stable, "acp-profiles", "claude-1"), { recursive: true });
+	writeFileSync(join(stable, "acp-profiles", "claude-1", ".credentials.json"), "{}");
+	writeFileSync(join(stable, "token"), "stable-admin-token\n");
+	mkdirSync(join(stable, "extensions", "guard", "node_modules", "dep"), { recursive: true });
+	writeFileSync(join(stable, "extensions", "guard", "index.ts"), "export default () => {};");
+	writeFileSync(join(stable, "extensions", "guard", "settings.json"), '{"on":true}');
+	writeFileSync(join(stable, "extensions", "guard", "node_modules", "dep", "x.js"), "");
+	writeFileSync(join(stable, "extensions", "single.ts"), "export default () => {};");
+	symlinkSync(join(stable, "token"), join(stable, "extensions", "guard", "leak"));
+	mkdirSync(join(stable, "extension-data", "guard"), { recursive: true });
+	writeFileSync(join(stable, "extension-data", "guard", "peer.json"), "{}");
+	mkdirSync(join(stable, "locales"), { recursive: true });
+	writeFileSync(join(stable, "locales", "fr.json"), "{}");
+}
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "pipaya-seed-"));
+	stable = join(root, "stable");
+	canary = join(root, "canary");
+	mkdirSync(canary, { recursive: true });
+	makeStable();
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const run = (sources: string | undefined) => seedFromStable({ dataDir: canary, dbPath: join(canary, "pipaya.db"), sources });
+
+describe("seedFromStable", () => {
+	test("copies configuration, keeps per-server state out", () => {
+		const r = run(stable);
+		expect(r?.source).toBe(stable);
+		const db = openDb(join(canary, "pipaya.db"));
+		const keys = (db.query("SELECT key FROM settings ORDER BY key").all() as { key: string }[]).map((k) => k.key);
+		expect(keys).toEqual(expect.arrayContaining(["default_model", "mcp_servers", "acp_profiles"]));
+		expect(keys).not.toContain("device_id");
+		expect(keys).not.toContain("retention_state");
+		expect(db.query("SELECT provider_id FROM credentials").all()).toEqual([{ provider_id: "openai" }]);
+		expect(r?.skippedOAuth).toEqual(["anthropic"]);
+		expect(db.query("SELECT COUNT(*) AS n FROM custom_providers").get()).toEqual({ n: 1 });
+		expect(db.query("SELECT COUNT(*) AS n FROM client_settings").get()).toEqual({ n: 1 });
+		expect(db.query("SELECT COUNT(*) AS n FROM connection_keys").get()).toEqual({ n: 1 });
+		expect(db.query("SELECT COUNT(*) AS n FROM device_tokens").get()).toEqual({ n: 0 });
+		expect(db.query("SELECT COUNT(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+		db.close();
+		expect(existsSync(join(canary, "token"))).toBe(false);
+	});
+
+	test("agent CLI accounts point at the stable login folders; pending ones are left out", () => {
+		run(stable);
+		const db = openDb(join(canary, "pipaya.db"));
+		const row = db.query("SELECT data FROM settings WHERE key = 'acp_profiles'").get() as { data: string };
+		db.close();
+		const list = JSON.parse(row.data) as { id: string; configDir?: string }[];
+		expect(list.map((p) => p.id)).toEqual(["claude-1", "codex-1", "agy-2"]);
+		expect(list[0]?.configDir).toBe(join(stable, "acp-profiles", "claude-1"));
+		expect(list[1]?.configDir).toBe("/elsewhere/codex");
+		expect(list[2]?.configDir).toBeUndefined(); // no login folder yet: the canary signs in on its own
+	});
+
+	test("extensions come with their settings, minus dependencies, symlinks and their per-server data", () => {
+		const r = run(stable);
+		expect(r?.extensions.sort()).toEqual(["guard", "single.ts"]);
+		expect(readFileSync(join(canary, "extensions", "guard", "settings.json"), "utf8")).toBe('{"on":true}');
+		expect(existsSync(join(canary, "extensions", "guard", "node_modules"))).toBe(false);
+		expect(existsSync(join(canary, "extensions", "guard", "leak"))).toBe(false);
+		expect(existsSync(join(canary, "extensions", "single.ts"))).toBe(true);
+		expect(existsSync(join(canary, "extension-data"))).toBe(false);
+		expect(existsSync(join(canary, "locales", "fr.json"))).toBe(true);
+	});
+
+	test("runs once: the marker stops a second import", () => {
+		expect(run(stable)).toBeDefined();
+		expect(existsSync(join(canary, SEED_MARKER))).toBe(true);
+		expect(run(stable)).toBeUndefined();
+	});
+
+	test("what the canary already has is kept", () => {
+		const db = openDb(join(canary, "pipaya.db"));
+		setting(db, "default_model", { provider: "mine", id: "m" });
+		setting(db, "acp_profiles", [{ id: "codex-9", label: "Mine", agent: "codex", enabled: true }]);
+		db.close();
+		mkdirSync(join(canary, "extensions", "guard"), { recursive: true });
+		writeFileSync(join(canary, "extensions", "guard", "settings.json"), '{"on":false}');
+		const r = run(stable);
+		expect(r?.extensions).toEqual(["single.ts"]);
+		const after = openDb(join(canary, "pipaya.db"));
+		expect(JSON.parse((after.query("SELECT data FROM settings WHERE key = 'default_model'").get() as { data: string }).data)).toEqual({ provider: "mine", id: "m" });
+		expect(JSON.parse((after.query("SELECT data FROM settings WHERE key = 'acp_profiles'").get() as { data: string }).data)[0].id).toBe("codex-9");
+		expect(after.query("SELECT COUNT(*) AS n FROM settings WHERE key = 'mcp_servers'").get()).toEqual({ n: 1 });
+		after.close();
+		expect(readFileSync(join(canary, "extensions", "guard", "settings.json"), "utf8")).toBe('{"on":false}');
+	});
+
+	test("no source, a missing one, or itself: nothing happens", () => {
+		expect(run(undefined)).toBeUndefined();
+		expect(run("")).toBeUndefined();
+		expect(run(join(root, "nope"))).toBeUndefined();
+		expect(seedFromStable({ dataDir: stable, dbPath: join(stable, "pipaya.db"), sources: stable })).toBeUndefined();
+		expect(existsSync(join(canary, SEED_MARKER))).toBe(false);
+	});
+
+	test("the first candidate with a database wins", () => {
+		expect(pickSeedSource([join(root, "nope"), "", stable].join(delimiter), canary)).toBe(stable);
+		expect(pickSeedSource(canary, canary)).toBeUndefined();
+	});
+
+	test("a stable server that is running (open handle, WAL) is read consistently", () => {
+		const live = openDb(join(stable, "pipaya.db"));
+		live.query("UPDATE settings SET data = '\"live\"' WHERE key = 'mcp_servers'").run(stable);
+		try {
+			run(stable);
+		} finally {
+			live.close();
+		}
+		const db = openDb(join(canary, "pipaya.db"));
+		expect((db.query("SELECT data FROM settings WHERE key = 'mcp_servers'").get() as { data: string }).data).toBe('"live"');
+		db.close();
+	});
+});

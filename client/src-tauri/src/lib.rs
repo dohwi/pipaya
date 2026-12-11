@@ -75,6 +75,8 @@ mod local_server {
 
     /// Bundle identifier of canary builds (`client/scripts/release-config.ts`).
     const CANARY_ID: &str = "work.pipaya.app.canary";
+    /// Bundle identifier of stable builds (`tauri.conf.json`).
+    const STABLE_ID: &str = "work.pipaya.app";
 
     /// Locks even after a panic elsewhere poisoned the mutex: what it guards (a child handle, an address) is still valid,
     /// and stopping the server on exit must not fail because of an earlier panic.
@@ -155,6 +157,22 @@ mod local_server {
         }
     }
 
+    /// Where a canary takes its configuration from on its first start (`server/src/seed.ts`): the stable desktop app's
+    /// bundled server (its data folder sits next to this app's), then a stable standalone server (`~/.pipaya`).
+    fn seed_sources(app: &tauri::AppHandle) -> Option<std::ffi::OsString> {
+        if app.config().identifier != CANARY_ID {
+            return None;
+        }
+        let mut dirs = Vec::new();
+        if let Some(base) = app.path().app_local_data_dir().ok().and_then(|d| d.parent().map(|p| p.to_path_buf())) {
+            dirs.push(base.join(STABLE_ID).join("server"));
+        }
+        if let Ok(home) = app.path().home_dir() {
+            dirs.push(home.join(".pipaya"));
+        }
+        std::env::join_paths(dirs).ok()
+    }
+
     /// Canary installs next to stable: its own default port keeps both saved addresses stable.
     fn default_port(app: &tauri::AppHandle) -> u16 {
         if app.config().identifier == CANARY_ID { 8789 } else { 8788 }
@@ -222,9 +240,13 @@ mod local_server {
             .env("PIPAYA_DATA_DIR", &data)
             .env("PIPAYA_WORKSPACE", &workspace)
             .env_remove("PIPAYA_TOKEN")
+            .env_remove("PIPAYA_SEED_FROM")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(seed) = seed_sources(app) {
+            cmd.env("PIPAYA_SEED_FROM", seed);
+        }
         if let Ok(res) = app.path().resource_dir() {
             let skills = res.join("builtin-skills");
             if skills.exists() {
