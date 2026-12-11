@@ -34,7 +34,7 @@
 	</SettingRow>
 	{#if hasLevel}
 		<RangeField
-			label={t("미디어 소리 크기")}
+			label={t("크기")}
 			ariaLabel={t("녹음 중 미디어 소리 크기")}
 			min={MIN_VOICE_DUCK_LEVEL}
 			max={MAX_VOICE_DUCK_LEVEL}
@@ -43,14 +43,8 @@
 			disabled={!app.prefs.voiceDuckMedia}
 			oninput={(v) => app.prefs.setVoiceDuckLevel(v)}
 			onchange={() => app.prefs.applyVoiceDuckLevel()}
+			alignAction
 		/>
-		<p class="hint">{t("녹음 전 소리 크기가 100%입니다. 25%로 설정하면 원래 크기의 4분의 1로 재생되고, 0%로 설정하면 소리가 나지 않습니다.")}</p>
 	{/if}
 {/if}
 
-<style>
-	.hint {
-		margin: 0;
-		line-height: 20px;
-	}
-</style>
