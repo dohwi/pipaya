@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canContinueRun, hasUnansweredPrompt, plainTextOf, replyActions, segmentsOf } from "../src/lib/reply-blocks";
+import { canContinueRun, hasUnansweredPrompt, liveSegment, plainTextOf, replyActions, segmentsOf } from "../src/lib/reply-blocks";
 import type { AssistantBlock, StopReason } from "../src/lib/types";
 
 const text = (t: string): AssistantBlock => ({ type: "text", text: t });
@@ -124,4 +124,28 @@ test("subagent cards own their child calls across text and concurrent helpers, l
 		{ kind: "subagent", call: a, children: [nested, child] }, { kind: "text" }, { kind: "subagent", call: b, children: [early] }, { kind: "work", steps: [{ id: "o" }] },
 	]);
 	expect(segmentsOf([call("a", "subagent", "b"), call("b", "subagent", "a")], false)).toHaveLength(2);
+});
+
+describe("liveSegment", () => {
+	const running = (ids: string[]) => (id: string) => ids.includes(id);
+	test("the newest work box is live; a finished reply has none", () => {
+		const segs = segmentsOf([text("a"), tool("1")], true);
+		expect(liveSegment(segs, true, running([]))).toBe(1);
+		expect(liveSegment(segs, false, running(["1"]))).toBe(-1);
+		expect(liveSegment([], true, running([]))).toBe(-1);
+	});
+	test("text written while a call still runs keeps that call's box live", () => {
+		const segs = segmentsOf([tool("1"), text("now running tests"), tool("2"), text("still running")], true);
+		expect(liveSegment(segs, true, running(["2"]))).toBe(2);
+		expect(liveSegment(segs, true, running(["1", "2"]))).toBe(2);
+		expect(liveSegment(segs, true, running(["1"]))).toBe(0);
+	});
+	test("text after finished calls leaves no box live", () => {
+		const segs = segmentsOf([think("a"), tool("1"), text("done")], true);
+		expect(liveSegment(segs, true, running([]))).toBe(-1);
+	});
+	test("a call still being prepared (no id yet) does not count", () => {
+		const segs = segmentsOf([{ type: "tool", id: "", name: "", args: {} }, text("x")], true);
+		expect(liveSegment(segs, true, () => true)).toBe(-1);
+	});
 });
