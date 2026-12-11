@@ -84,16 +84,42 @@ export function shellArgs(path: string, pty: boolean): string[] {
 	const name = leaf(path).toLowerCase().replace(/\.exe$/, "");
 	if (name === "pwsh" || name === "powershell") {
 		const utf8 = "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)";
-		// Over pipes PowerShell reads commands from stdin without drawing a prompt of its own.
-		return pty ? ["-NoLogo", "-NoExit", "-Command", utf8] : ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"];
+		// Over pipes `-Command -` draws no prompt, decodes stdin in the OEM code page and splits errors onto stderr: run our own small loop instead.
+		return pty ? ["-NoLogo", "-NoExit", "-Command", utf8] : ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(POWERSHELL_PIPE_LOOP, "utf16le").toString("base64")];
 	}
 	if (name === "cmd") return ["/Q", "/K", "chcp 65001>nul"];
 	if (["bash", "zsh", "fish", "sh", "ksh", "dash"].includes(name)) return pty ? ["-l"] : ["-i"];
 	return [];
 }
 
-/** Over pipes PowerShell never draws a prompt, so the server writes one after every Enter (and once at start). Only for PowerShell. */
-export const POWERSHELL_PIPE_PROMPT = 'Write-Host -NoNewline ("PS " + (Get-Location).Path + "> ")\r\n';
+/**
+ * PowerShell over pipes (Windows, no PTY): a read-eval loop that reads stdin as UTF-8, writes UTF-8, draws the prompt
+ * (`>> ` while a statement is incomplete) and sends errors to stdout, so they arrive in order and in the right encoding.
+ */
+export const POWERSHELL_PIPE_LOOP = [
+	"$__pu = [Text.UTF8Encoding]::new($false)",
+	"try { [Console]::InputEncoding = $__pu } catch {}",
+	"try { [Console]::OutputEncoding = $__pu } catch {}; $OutputEncoding = $__pu",
+	"$__pin = [IO.StreamReader]::new([Console]::OpenStandardInput(), $__pu)",
+	"$__pbuf = ''",
+	"while ($true) {",
+	"	[Console]::Out.Write($(if ($__pbuf) { '>> ' } else { prompt })); [Console]::Out.Flush()",
+	"	$__pline = $__pin.ReadLine()",
+	"	if ($null -eq $__pline) { break }",
+	"	$__pbuf = if ($__pbuf) { $__pbuf + [char]10 + $__pline } else { $__pline }",
+	"	$__perr = $null",
+	"	$null = [Management.Automation.Language.Parser]::ParseInput($__pbuf, [ref]$null, [ref]$__perr)",
+	"	if ($__perr | Where-Object IncompleteInput) { continue }",
+	"	$__pcode = $__pbuf; $__pbuf = ''",
+	"	if (-not $__pcode.Trim()) { continue }",
+	"	try { . ([scriptblock]::Create($__pcode)) 2>&1 | Out-Host } catch { $_ | Out-Host }",
+	"}",
+].join("\n");
+
+/** Drops terminal escape sequences (arrow keys, function keys, ...): a line-reading shell over pipes would run them as text. */
+export function stripEscapes(data: string): string {
+	return data.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.)?/g, "");
+}
 export const isPowerShell = (path: string) => /^(pwsh|powershell)$/.test(leaf(path).toLowerCase().replace(/\.exe$/, ""));
 
 /** The environment a shell gets: the server's own (the user's PATH, HOME, ...), minus every PIPAYA_* variable, with a terminal type xterm.js understands. */
@@ -259,11 +285,6 @@ export class TerminalManager {
 			};
 			void pump(proc.stdout).catch(() => {});
 			void pump(proc.stderr).catch(() => {});
-			const drawPrompt = isPowerShell(shell.path);
-			if (drawPrompt) {
-				proc.stdin.write(POWERSHELL_PIPE_PROMPT);
-				proc.stdin.flush();
-			}
 			live = {
 				info: undefined as unknown as TerminalInfo,
 				named: !!input.title?.trim(),
@@ -275,8 +296,9 @@ export class TerminalManager {
 				closed: false,
 				write: (d) => {
 					// xterm sends Enter as \r; a line-reading shell needs \r\n.
-					proc.stdin.write(d.replace(/\r(?!\n)/g, "\r\n"));
-					if (drawPrompt && d.includes("\r")) proc.stdin.write(POWERSHELL_PIPE_PROMPT);
+					const text = stripEscapes(d).replace(/\r(?!\n)/g, "\r\n");
+					if (!text) return;
+					proc.stdin.write(text);
 					proc.stdin.flush();
 				},
 				resize: () => {},
