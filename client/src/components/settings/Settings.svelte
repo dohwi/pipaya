@@ -13,7 +13,6 @@
 	import SchedulesPane from "./SchedulesPane.svelte";
 	import GuardPane from "./GuardPane.svelte";
 	import AgentProfilesPane from "./AgentProfilesPane.svelte";
-	import EmptyState from "../ui/EmptyState.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
 	import Extensions from "../extensions/Extensions.svelte";
 	import Backup from "../server/Backup.svelte";
@@ -123,7 +122,7 @@
 	/** Same order as the sidebar: up, checking, then unreachable (shown only; the saved order is untouched). */
 	const chips = $derived(orderServers(app.servers.map((s) => ({ s, local: s.local, state: connectionState(app.links[s.id]?.net ?? "connecting") }))));
 	const serverOnline = $derived(!server || app.links[server.id]?.net === "online");
-	/** The agent CLIs the server can run (it names them), one "모델" sub-tab each; empty until the server answers. */
+	/** The agent CLIs the server can run (empty hides the CLI tab on older servers). */
 	let cliAgents = $state<{ server: string; list: { id: string; name: string }[] } | null>(null);
 	$effect(() => {
 		const s = server;
@@ -132,25 +131,19 @@
 		const a = new Api({ baseUrl: s.baseUrl, token: s.token });
 		void a.acpProfiles().then((r) => { cliAgents = { server: s.id, list: r.agents.map((x) => ({ id: x.id, name: x.name })) }; }).catch(() => {});
 	});
-	/** Accounts of a CLI whose CLI failed to start or died when last used: its sub-tab carries a red dot. */
-	const cliFaultCount = (agent: string) => (server ? app.cliFaultsOf(server.id).filter((f) => f.agent === agent).length : 0);
 	const cliKnown = $derived(Boolean(server && cliAgents?.server === server.id));
 	const cliTabs = $derived(server && cliAgents?.server === server.id ? cliAgents.list : []);
-	/** A CLI tab asked for before the server named its CLIs waits for them; "acp" alone opens the first one. */
+	/** All agent CLIs share one "CLI" tab; deep links (`acp:<agent>`) also open it and highlight that CLI's group. */
 	const modelSubShown = $derived(shownModelsSub(modelsSub, cliKnown ? cliTabs.map((a) => a.id) : null));
-	/**
-	 * The top row groups the agent CLIs under one "CLI" tab (일반 · PI SDK · CLI · API); a second row inside it picks the
-	 * CLI. Sub ids stay `acp:<agent>` (deep links, search, the connection dialog's link to one CLI's accounts).
-	 */
-	const modelTop = $derived<"defaults" | "pisdk" | "api" | "acp">(modelSubShown.startsWith("acp") ? "acp" : (modelSubShown as "defaults" | "pisdk" | "api"));
-	/** The CLI last shown on this server: the "CLI" tab reopens it instead of always the first one. */
-	let lastCli = $state<string | null>(null);
-	$effect(() => {
-		if (modelSubShown.startsWith("acp:")) lastCli = modelSubShown;
-	});
+	/** Deep-link target (`acp:<agent>`) paired with its request seq so re-issuing the same link re-highlights it. */
+	// svelte-ignore state_referenced_locally
+	let focusAgent = $state<{ agent: string; seq: number } | null>(
+		initial.tab === "models" && initial.sub?.startsWith("acp:") ? { agent: initial.sub.slice(4), seq: app.settingsSeq } : null,
+	);
 	const cliFaultTotal = $derived(server ? app.cliFaultsOf(server.id).length : 0);
 	const pickModelTop = (v: "defaults" | "pisdk" | "api" | "acp") => {
-		modelsSub = v === "acp" ? ((lastCli && cliTabs.some((a) => `acp:${a.id}` === lastCli) ? lastCli : "acp") as ModelsSub) : v;
+		focusAgent = null;
+		modelsSub = v;
 	};
 	/** Asked again while Settings is open (the connection dialog's link to one CLI's accounts). */
 	// svelte-ignore state_referenced_locally
@@ -163,7 +156,12 @@
 		untrack(() => {
 			const target = app.settingsServer;
 			if (target && target !== "new" && app.servers.some((s) => s.id === target)) showServer(target);
-			if (want.tab === "models" && isModelsSub(want.sub)) modelsSub = want.sub;
+			if (want.tab === "models" && isModelsSub(want.sub)) {
+				modelsSub = want.sub;
+				focusAgent = want.sub.startsWith("acp:") ? { agent: want.sub.slice(4), seq } : null;
+			} else {
+				focusAgent = null;
+			}
 			go(want.tab);
 			step = "detail";
 		});
@@ -389,7 +387,7 @@
 						tabs
 						variant="underline"
 						label={t("모델 세부 구역")}
-						value={modelTop}
+						value={modelSubShown}
 						onchange={pickModelTop}
 						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "pisdk" as const, label: "PI SDK" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }]), { id: "api" as const, label: "API" }]}
 					>
@@ -399,28 +397,8 @@
 						{/snippet}
 					</Segmented>
 				</div>
-				{#if modelTop === "acp" && cliTabs.length}
-					<div class="clitabs">
-						<Segmented
-							tabs
-							size="sm"
-							full={false}
-							label={t("CLI 선택")}
-							value={modelSubShown as `acp:${string}`}
-							onchange={(v) => (modelsSub = v)}
-							options={cliTabs.map((a) => ({ id: `acp:${a.id}` as const, label: a.name }))}
-						>
-							{#snippet option({ id, label })}
-								{@const broken = cliFaultCount(id.slice(4))}
-								<span class="subopt">{label}{#if broken}<Pin tone="danger" size="sm" label={t("{name} 연결 오류 {n}", { name: label, n: broken })} />{/if}</span>
-							{/snippet}
-						</Segmented>
-					</div>
-				{/if}
-				{#if modelSubShown.startsWith("acp:")}
-					{#key `${server.id}:${modelSubShown}`}<AgentProfilesPane serverId={server.id} agent={modelSubShown.slice(4)} />{/key}
-				{:else if modelSubShown === "acp"}
-					<EmptyState loading />
+				{#if modelSubShown === "acp"}
+					{#key server.id}<AgentProfilesPane serverId={server.id} {focusAgent} />{/key}
 				{:else if modelSubShown === "pisdk"}
 					{#key server.id}<PiSdkPane serverId={server.id} />{/key}
 				{:else}
@@ -480,10 +458,6 @@
 	.subopt {
 		position: relative;
 		--pin-ring: var(--bg);
-	}
-	/* the CLI tab's own row: which CLI's accounts are shown below */
-	.clitabs {
-		margin-bottom: 16px;
 	}
 	.srvopt.off {
 		color: var(--text-faint);

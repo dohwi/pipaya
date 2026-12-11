@@ -1,4 +1,71 @@
-import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput } from "./types";
+import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "./types";
+
+export type AcpAgentInfo = AcpProfilesInfo["agents"][number];
+export interface AcpAgentGroup {
+	agent: AcpAgentInfo;
+	profiles: AcpProfile[];
+}
+
+/**
+ * Groups accounts by CLI in the server's canonical CLI order, omitting CLIs with no accounts.
+ * Any account whose CLI is missing from `agents` still gets a fallback group so nothing is silently hidden.
+ */
+export function groupProfilesByAgent(agents: readonly AcpAgentInfo[], profiles: readonly AcpProfile[]): AcpAgentGroup[] {
+	const groups: AcpAgentGroup[] = [];
+	const known = new Set<string>();
+	for (const agent of agents) {
+		known.add(agent.id);
+		const list = profiles.filter((p) => p.agent === agent.id);
+		if (list.length) groups.push({ agent, profiles: list });
+	}
+	const extra = new Map<string, AcpProfile[]>();
+	for (const p of profiles) {
+		if (known.has(p.agent)) continue;
+		const list = extra.get(p.agent);
+		if (list) list.push(p);
+		else extra.set(p.agent, [p]);
+	}
+	for (const [id, list] of extra) {
+		const first = list[0]!;
+		groups.push({ agent: { id, name: first.agentName || id, provider: first.provider, icon: "" }, profiles: list });
+	}
+	return groups;
+}
+
+/**
+ * Swaps an account one step up or down among accounts of the same CLI while leaving every other CLI's order untouched.
+ * Returns null when the account is missing or already at the edge of its CLI group.
+ */
+export function swapProfileInAgent<T extends Pick<AcpProfile, "id" | "agent">>(profiles: readonly T[], id: string, by: -1 | 1): T[] | null {
+	const target = profiles.find((p) => p.id === id);
+	if (!target) return null;
+	const same = profiles.filter((p) => p.agent === target.agent);
+	const i = same.findIndex((p) => p.id === id);
+	const other = same[i + by];
+	if (!other) return null;
+	const next = [...profiles];
+	const a = next.findIndex((p) => p.id === id);
+	const b = next.findIndex((p) => p.id === other.id);
+	[next[a], next[b]] = [next[b]!, next[a]!];
+	return next;
+}
+
+/**
+ * Coordinates background profile fetches against mutations so a delayed GET started before a save/add/delete/settings
+ * write can never overwrite the newer mutation response.
+ */
+export class ProfileLoadOrder {
+	private rev = 0;
+	startRead(): number {
+		return ++this.rev;
+	}
+	acceptRead(ticket: number): boolean {
+		return ticket === this.rev;
+	}
+	invalidate(): void {
+		this.rev++;
+	}
+}
 
 /** What a save sends back for a listed profile: everything the person set, nothing the server worked out. */
 export const profileInput = (p: AcpProfile): AcpProfileInput => ({

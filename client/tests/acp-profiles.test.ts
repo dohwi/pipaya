@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ACP_COMPACT, compactPercentOf, nextProfile, percentToCompact, planLabel, profileInput, tokenLimitOf, withModelShown } from "../src/lib/acp-profiles";
+import { ACP_COMPACT, ProfileLoadOrder, compactPercentOf, groupProfilesByAgent, nextProfile, percentToCompact, planLabel, profileInput, swapProfileInAgent, tokenLimitOf, withModelShown } from "../src/lib/acp-profiles";
 import type { AcpProfile } from "../src/lib/types";
 
 describe("new agent CLI account", () => {
@@ -86,5 +86,60 @@ describe("CLI compaction settings", () => {
 		expect(tokenLimitOf(" 20_000 ")).toBe(20_000);
 		expect(tokenLimitOf("2000000")).toBe(2_000_000);
 		for (const bad of ["0", "19999", "2000001", "1.5e5", "-150000", "150000.5", "abc", "1e5"]) expect(tokenLimitOf(bad)).toBeUndefined();
+	});
+});
+
+describe("unified agent grouping and per-CLI ordering", () => {
+	const agents = [
+		{ id: "claude", name: "Claude Code", provider: "acp-claude", icon: "claude" },
+		{ id: "codex", name: "Codex", provider: "acp-codex", icon: "openai" },
+		{ id: "agy", name: "Antigravity", provider: "acp-agy", icon: "antigravity" },
+	];
+	const prof = (id: string, agent: string, agentName = agent) => ({ id, agent, agentName, provider: `acp-${agent}` }) as unknown as AcpProfile;
+
+	test("groups profiles in canonical CLI order, skips empty CLIs, and preserves unknown CLIs", () => {
+		expect(groupProfilesByAgent(agents, [])).toEqual([]);
+		const grouped = groupProfilesByAgent(agents, [
+			prof("agy-1", "agy", "Antigravity"),
+			prof("claude-1", "claude", "Claude Code"),
+			prof("claude-2", "claude", "Claude Code"),
+			prof("custom-1", "other", "Other CLI"),
+		]);
+		expect(grouped.map((g) => [g.agent.id, g.profiles.map((p) => p.id)])).toEqual([
+			["claude", ["claude-1", "claude-2"]],
+			["agy", ["agy-1"]],
+			["other", ["custom-1"]],
+		]);
+		expect(grouped[2]!.agent.name).toBe("Other CLI");
+	});
+
+	test("swaps adjacent accounts within the same CLI without moving other CLIs", () => {
+		const list = [
+			{ id: "claude-1", agent: "claude" },
+			{ id: "codex-1", agent: "codex" },
+			{ id: "claude-2", agent: "claude" },
+			{ id: "agy-1", agent: "agy" },
+		];
+		expect(swapProfileInAgent(list, "claude-1", 1)?.map((x) => x.id)).toEqual(["claude-2", "codex-1", "claude-1", "agy-1"]);
+		expect(swapProfileInAgent(list, "claude-2", -1)?.map((x) => x.id)).toEqual(["claude-2", "codex-1", "claude-1", "agy-1"]);
+		// edges and missing ids return null
+		expect(swapProfileInAgent(list, "claude-1", -1)).toBeNull();
+		expect(swapProfileInAgent(list, "claude-2", 1)).toBeNull();
+		expect(swapProfileInAgent(list, "codex-1", 1)).toBeNull();
+		expect(swapProfileInAgent(list, "missing", 1)).toBeNull();
+	});
+
+	test("a delayed background fetch started before a write is rejected after the write commits", () => {
+		const order = new ProfileLoadOrder();
+		const read1 = order.startRead();
+		expect(order.acceptRead(read1)).toBe(true);
+		// A write (save/add/delete) commits while read1 is still in flight
+		order.invalidate();
+		expect(order.acceptRead(read1)).toBe(false);
+		// A subsequent read after the write is accepted, invalidating any earlier read
+		const read2 = order.startRead();
+		const read3 = order.startRead();
+		expect(order.acceptRead(read2)).toBe(false);
+		expect(order.acceptRead(read3)).toBe(true);
 	});
 });
