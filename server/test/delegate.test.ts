@@ -229,6 +229,37 @@ describe("delegate tool", () => {
 		expect((await api("GET", "/sessions")).json.length).toBe(before.length);
 	});
 
+	test("`more` runs several subagents from one call at the same time; one failure does not sink the others", async () => {
+		await api("PUT", "/configuration/delegate", { policy: "any", models: [], maxConcurrent: 2, maxCalls: 12, maxTurns: 30 });
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const tasks = new Set(["first", "second", "fourth"]);
+		const sub = () => upstream.requests.filter((r) => tasks.has(taskOf(r.body))).length;
+		const before = sub();
+		const out = await call(id, { role: "explore", task: "first", more: [{ task: "second" }, { task: "third", model: "echo/nope" }, { task: "fourth" }] });
+		// one answer block per task, in order; the bad model is reported in its own block
+		for (const [i, t] of [[1, "first"], [2, "second"], [4, "fourth"]] as const) expect(out).toContain(`[${i}/4] explore`), expect(out).toContain(`Echo: ${t}`);
+		expect(out).toContain("[3/4] explore (echo/nope)");
+		expect(out).toContain("echo/nope is not available");
+		// three subagents reached the model; never more than the session's limit of 2 at once (the batch waited, nothing was refused)
+		expect(sub() - before).toBe(3);
+		expect(out).not.toContain("at the same time; wait for one to finish");
+		await api("PUT", "/configuration/delegate", { policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+	});
+
+	test("GET /delegates lists each subagent of a `more` call on its own, with its own model", async () => {
+		await api("PUT", "/configuration/delegate", { policy: "any", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		await call(id, { role: "explore", task: "one", more: [{ task: "two" }, { task: "three", model: "echo/nope" }] });
+		const runs = ((await api("GET", "/delegates")).json.runs as any[]).filter((r) => r.sessionId === id);
+		expect(runs).toHaveLength(3);
+		expect(runs.map((r) => r.error)).toEqual([false, false, true]);
+		expect(runs[0].model).toBe(`echo/${ECHO_MODEL.id}`);
+		expect(runs[1].model).toBe(`echo/${ECHO_MODEL.id}`);
+		expect(runs[2].asked).toBe("echo/nope");
+		expect(new Set(runs.map((r) => r.callId)).size).toBe(3);
+		await api("PUT", "/configuration/delegate", { policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+	});
+
 	test("the model policy is saved, validated, and decides whether `model` is honoured", async () => {
 		const id = (await api("POST", "/sessions", {})).json.id as string;
 		const m = `echo/${ECHO_MODEL.id}`;

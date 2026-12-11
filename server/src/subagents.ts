@@ -288,16 +288,75 @@ export class DelegateLimits {
 	private use = new Map<string, { calls: number; running: number }>();
 	constructor(private defaults = { calls: MAX_DELEGATES_PER_RUN, running: MAX_CONCURRENT_SUBAGENTS }) {}
 	/** Takes a slot; the returned function gives it back. `limits` (the user's settings) replace the defaults. */
-	acquire(id: string, limits?: { calls: number; running: number }): () => void {
+	acquire(id: string, limits?: { calls: number; running: number }, ownSlot?: () => void): () => void {
 		const max = limits ?? this.defaults;
 		const u = this.use.get(id) ?? { calls: 0, running: 0 };
 		this.use.set(id, u);
+		// the slot `slot` took for this very subagent: count the call and take the slot over, so it stays taken until the
+		// subagent itself settles (a batch that gave up waiting on it does not free it early)
+		const held = !!ownSlot && this.slots.has(ownSlot) && !this.claimed.has(ownSlot);
 		if (u.calls >= max.calls) throw conflict(`at most ${max.calls} delegate calls per run; do the rest yourself or report to the user`);
-		if (u.running >= max.running) throw conflict(`at most ${max.running} subagents can run at the same time; wait for one to finish`);
+		if (!held && u.running >= max.running) throw conflict(`at most ${max.running} subagents can run at the same time; wait for one to finish`);
 		u.calls++;
+		if (held) { this.claimed.add(ownSlot!); return this.freeBy.get(ownSlot!)!; }
 		u.running++;
 		let done = false;
-		return () => { if (!done) { done = true; u.running--; } };
+		return () => { if (!done) { done = true; this.give(id); } };
+	}
+	/** Subagents this session may still start right now (at least 1: a batch lane then waits for a slot, see `slot`). */
+	free(id: string, running = this.defaults.running): number {
+		return Math.max(1, running - (this.use.get(id)?.running ?? 0));
+	}
+	private waiters = new Map<string, Set<() => void>>();
+	/**
+	 * Wait (at most `timeoutMs`) until the session has a free running slot, and take it in the same step, so lanes
+	 * woken together cannot both take the last one. Returns the slot's release; `acquire` later counts the call
+	 * against the run without taking a second slot (see `held`). The per-run call limit stays a hard error.
+	 */
+	async slot(id: string, running: number, signal?: AbortSignal, timeoutMs = SUBAGENT_TIMEOUT_MS): Promise<() => void> {
+		const until = Date.now() + timeoutMs;
+		for (;;) {
+			signal?.throwIfAborted();
+			const u = this.use.get(id) ?? { calls: 0, running: 0 };
+			this.use.set(id, u);
+			if (u.running < running) {
+				u.running++;
+				let done = false;
+				// the waiter's release frees the slot only while no subagent has claimed it (see acquire)
+				const release = () => { if (!done && !this.claimed.has(release)) { done = true; this.slots.delete(release); this.give(id); } };
+				this.slots.add(release);
+				this.freeBy.set(release, () => { if (!done) { done = true; this.slots.delete(release); this.give(id); } });
+				return release;
+			}
+			const left = until - Date.now();
+			if (left <= 0) throw conflict(`no subagent slot came free within ${Math.round(timeoutMs / 1000)} s; the others are still running`);
+			await new Promise<void>((resolve, reject) => {
+				const set = this.waiters.get(id) ?? new Set();
+				this.waiters.set(id, set);
+				const drop = () => { set.delete(wake); if (!set.size && this.waiters.get(id) === set) this.waiters.delete(id); };
+				const timer = setTimeout(() => wake(), left);
+				const wake = () => { clearTimeout(timer); drop(); signal?.removeEventListener("abort", stop); resolve(); };
+				const stop = () => { clearTimeout(timer); drop(); reject(signal!.reason ?? new Error("aborted")); };
+				set.add(wake);
+				signal?.addEventListener("abort", stop, { once: true });
+			});
+		}
+	}
+	/** Slots taken by `slot` and still held (their release functions): only these can be handed to `acquire`. */
+	private slots = new WeakSet<() => void>();
+	/** Slots a running subagent took over in `acquire`: from then on only that subagent's own release frees them. */
+	private claimed = new WeakSet<() => void>();
+	private freeBy = new WeakMap<() => void, () => void>();
+	private give(id: string) {
+		const u = this.use.get(id);
+		if (u) u.running = Math.max(0, u.running - 1);
+		this.wake(id);
+	}
+	private wake(id: string) {
+		const set = this.waiters.get(id);
+		if (!set) return;
+		this.waiters.delete(id);
+		for (const w of [...set]) w();
 	}
 	/** A new run of the session starts: its call allowance is full again. */
 	resetRun(id: string): void {

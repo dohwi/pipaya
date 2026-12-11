@@ -1115,6 +1115,37 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	test("delegate `more` from a CLI chat runs the subagents together; their tokens count in the session totals", async () => {
+		const said = (c: unknown) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p: { text?: string }) => p.text ?? "").join("") : "";
+		const upstream = startEchoUpstream((body) => ({ text: `answer to ${said(body.messages.findLast((m: { role: string }) => m.role === "user")?.content).slice(0, 20)}` }));
+		mkdirSync(join(ws, ".agents", "subagents"), { recursive: true });
+		writeFileSync(join(ws, ".agents", "subagents", "probe2.md"), `---\ndescription: probe\nmodel: deleg-echo2/${ECHO_MODEL.id}\ntools: [read]\n---\nAnswer briefly.`);
+		expect((await api("PUT", "/configuration/providers/deleg-echo2", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL] })).status).toBe(200);
+		process.env.FAKE_ACP_REPORT_BRIDGE = "1";
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya delegate ${JSON.stringify({ role: "probe2", task: "alpha", more: [{ task: "beta" }, { task: "gamma" }] })}` });
+			await untilIdle(id);
+			const t = await transcript(id);
+			const reply = t.at(-1)?.content[0]?.text as string;
+			for (const [i, w] of [[1, "alpha"], [2, "beta"], [3, "gamma"]] as const) { expect(reply).toContain(`[${i}/3] probe2`); expect(reply).toContain(`answer to ${w}`); }
+			// the CLI's card of the call carries the batch's summed usage and turns
+			const card = t.find((m) => m.role === "toolResult" && m.toolName === "delegate") as unknown as { details: { turns: number; usage: { totalTokens: number }; batch: unknown[] } };
+			expect(card.details.batch).toHaveLength(3);
+			expect(card.details.turns).toBe(3);
+			expect(card.details.usage.totalTokens).toBeGreaterThan(0);
+			// the session's totals include the three subagents' tokens (the fake CLI's own turns report none)
+			const usage = (await api("GET", `/sessions/${id}/usage`)).json as { totalTokens: number };
+			expect(usage.totalTokens).toBeGreaterThanOrEqual(card.details.usage.totalTokens);
+		} finally {
+			delete process.env.FAKE_ACP_REPORT_BRIDGE;
+			await api("DELETE", `/sessions/${id}`);
+			await api("DELETE", "/configuration/providers/deleg-echo2");
+			rmSync(join(ws, ".agents", "subagents", "probe2.md"), { force: true });
+			upstream.stop();
+		}
+	});
+
 	test("a subagent of an agent CLI chat with no model of its own runs on the default API model", async () => {
 		const upstream = startEchoUpstream(() => ({ text: "PONG from api" }));
 		// a role with no model of its own: the subagent would inherit the chat's CLI model

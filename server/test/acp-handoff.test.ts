@@ -301,13 +301,28 @@ describe("agent CLI sessions spare API tokens", () => {
 		}
 	});
 
-	test("a steer waits for the turn to end and is reported (and taken back) as a follow-up", async () => {
+	test("a steer stops the CLI's turn and runs next in the same run; it is listed (and can be taken back) as a follow-up", async () => {
 		const id = await session("acp-claude", "claude1");
 		await api("POST", `/sessions/${id}/messages`, { text: "hang" });
 		await untilRunning(id);
-		const steer = await api("POST", `/sessions/${id}/messages`, { text: "turn left", mode: "steer" });
+		const steer = await api("POST", `/sessions/${id}/messages`, { text: "say hello", mode: "steer" });
 		expect(steer.status).toBe(202);
 		expect(steer.json.accepted).toBe("follow_up");
+		await untilIdle(id);
+		const t = await transcript(id);
+		expect(t.filter((m) => m.role === "user").map(textOf)).toEqual(["hang", "say hello"]);
+		// the stopped turn is an ordinary step, not an aborted run
+		expect(t.filter((m) => m.role === "assistant").some((m) => (m as { stopReason?: string }).stopReason === "aborted")).toBe(false);
+		expect(textOf(t.at(-1)!)).toBe("hello");
+	});
+
+	test("a steer queued behind a pending permission question waits there and can be taken back", async () => {
+		const id = await session("acp-claude", "claude1");
+		await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+		await untilRunning(id);
+		// the question is really pending before the steer goes in
+		for (let i = 0; i < 200 && !((await api("GET", `/sessions/${id}/messages`)).json.messages as { message: { role: string } }[]).some((m) => m.message.role === "assistant"); i++) await Bun.sleep(20);
+		await api("POST", `/sessions/${id}/messages`, { text: "turn left", mode: "steer" });
 		const cancelled = await api("POST", `/sessions/${id}/queue/cancel`, { mode: "steer", text: "turn left" });
 		expect(cancelled.json.cancelled).toBe(true);
 		await api("POST", `/sessions/${id}/abort`);

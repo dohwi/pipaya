@@ -170,7 +170,7 @@ export class AcpBridge {
 
 export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["peer", "Message, inspect, or manage other sessions (@names)."],
-	["delegate", "Give a self-contained task to a one-off subagent and wait for its report."],
+	["delegate", "Give a self-contained task to a one-off subagent and wait for its report. For several independent tasks, make ONE call and put the others in `more`: they run at the same time (separate delegate calls run one after another)."],
 	["schedule", "Manage scheduled prompts. Only schedule work the user requested."],
 	["goal", "Read or update the session goal. Create only on explicit request; complete only after verification."],
 	["generate_image", "Generate or edit an image and save it in the workspace."],
