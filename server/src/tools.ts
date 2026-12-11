@@ -1518,7 +1518,7 @@ function patternIncludesHidden(pattern: string): boolean {
 	return /(?:^|\/)\.[^/]/.test(cleaned);
 }
 
-// Safe `rg -g` pre-filter for simple extension patterns (e.g. `**/*.ts` -> `*.ts`); returns null if pattern is complex.
+// Safe ripgrep type pre-filter for simple extension patterns (e.g. `**/*.ts` -> `*.ts`); returns null if pattern is complex.
 function safeRgExtensionFilter(pattern: string): string | null {
 	const cleaned = pattern.replace(/^\.\//, "");
 	if (/[{}[\]!]/.test(cleaned)) return null;
@@ -1604,8 +1604,10 @@ const globTool: ToolDef = {
 					const cmd = [
 						rg,
 						"--files",
-						...(includeHidden ? ["--hidden", "-g", "!.git"] : []),
-						...(extFilter ? ["-g", extFilter] : []),
+						...(includeHidden ? ["--hidden"] : []),
+						...Array.from(GLOB_SKIP_DIRS).flatMap(dir => ["-g", `!${dir}`]),
+						// A positive -g overrides .gitignore; a file type only narrows the walk.
+						...(extFilter ? ["--type-add", `pipayaglob:${extFilter}`, "--type", "pipayaglob"] : []),
 						target,
 					];
 					const res = await runProcessSplit(cmd, { cwd: base, timeoutMs: 30_000, signal });

@@ -442,6 +442,14 @@ describe("grep, ls, glob, bash hardening", () => {
 		const fbRec = await globFallback(d, "**/*.ts");
 		expect(fbRec.map((p) => p.slice(d.length + 1)).sort()).toEqual(["root.ts", "src/a.ts", "src/b.ts"]);
 
+		if (Bun.which("rg")) {
+			writeFileSync(join(d, ".gitignore"), "gitignored.ts\n");
+			writeFileSync(join(d, "gitignored.ts"), "");
+			expect((await exec(glob, { pattern: "**/*.ts" })).content[0].text).toBe("root.ts\nsrc/a.ts\nsrc/b.ts");
+			rmSync(join(d, ".gitignore"));
+			rmSync(join(d, "gitignored.ts"));
+		}
+
 		// Hidden dotfiles skipped by default in both rg and fallback, included when pattern names a dot segment
 		expect((await exec(glob, { pattern: "**/*" })).content[0].text).not.toContain(".env");
 		expect((await globFallback(d, "**/*")).map((p) => p.slice(d.length + 1))).not.toContain(".env");

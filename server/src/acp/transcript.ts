@@ -1,6 +1,6 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { agyMcpInput, bridgeToolName, codexMcpInput } from "./bridge.ts";
-import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
+import { agyCommand, CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
@@ -27,7 +27,15 @@ function outputText(value: unknown): string {
 	return String(value);
 }
 
-export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: string) {
+// agy reports a finished shell invocation as ACP "completed" even when the command failed.
+// Only its report header counts; command stdout may itself quote another command's status.
+const agyExitHeader = /^(?:The tool's output was truncated due to being too long\. You can find the full output in a file at [^\r\n]+\r?\n\r?\nHere is a preview with the middle of the output truncated:\r?\n)?(?:Duration: [^\r\n]+\r?\n)?Command exited with code (\d{1,10})\.(?=\r?\n|$)/;
+
+export function commandFailed(details: { acp: { exitCode?: number } }): boolean {
+	return details.acp.exitCode !== undefined && details.acp.exitCode !== 0;
+}
+
+export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: string, storedContent?: (TextContent | ImageContent)[]) {
 	const mcp = provider === "acp-codex" ? codexMcpInput(u) : provider === "acp-agy" ? agyMcpInput(u) : undefined;
 	const kind = str(u.kind) ?? "other", title = str(u.title) ?? str(u.name) ?? "";
 	const raw = object(u.rawInput ?? (provider === "acp-agy" ? u.args : undefined));
@@ -77,7 +85,6 @@ export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: st
 	const parent = parentCall(u) ?? (provider === "acp-codex" ? str(u.codexParentId) : undefined);
 	if (parent && parent !== id) args.acpParentId = parent;
 	const call: ToolCall = { type: "toolCall", id, name, arguments: args };
-	const details = { acp: { kind, title, status: str(u.status) ?? "pending", ...(locations ? { locations } : {}) } };
 	const content: (TextContent | ImageContent)[] = [];
 	let text = "", remaining = native ? Infinity : 20000;
 	const flush = () => { if (text) content.push({ type: "text", text }); text = ""; };
@@ -96,9 +103,17 @@ export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: st
 		const raw = outputText(u.rawOutput ?? (native ? u._meta?.claudeCode?.toolResponse?.content : undefined));
 		// Images are part of the report, but cannot supply the CLI's textual explanation.
 		const fallback = raw.trim() ? (native || raw.length <= 20000 ? raw : `${raw.slice(0, 20000)}\n[…]`) : u.status === "failed" ? "interrupted" : "";
-		if (fallback) return { call, details, content: [...content.filter(b => b.type === "image"), { type: "text" as const, text: fallback }] };
+		if (fallback) {
+			const images = content.filter(b => b.type === "image");
+			content.splice(0, content.length, ...images, { type: "text", text: fallback });
+		}
 	}
-	return { call, details, content: content.length ? content : [{ type: "text" as const, text: "" }] };
+	const effectiveContent = storedContent ?? content;
+	const report = effectiveContent.find(b => b.type === "text" && b.text.trim());
+	const code = agyCommand(provider, u) && name === "bash" && u.status === "completed" && report?.type === "text"
+		? agyExitHeader.exec(report.text)?.[1] : undefined;
+	const details = { acp: { kind, title, status: str(u.status) ?? "pending", ...(code !== undefined ? { exitCode: Number(code) } : {}), ...(locations ? { locations } : {}) } };
+	return { call, details, content: effectiveContent.length ? effectiveContent : [{ type: "text" as const, text: "" }] };
 }
 
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
@@ -131,7 +146,7 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		if (meta.provider === "acp-codex") entry.wire = codex.withParent(entry.wire);
 		const { call, details, content } = mapTool(id, entry.wire, meta.provider, meta.codexBridgeName);
 		Object.assign(entry.call, call);
-		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" });
+		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" || commandFailed(details) });
 	};
 	let pending: string[] = [];
 	let at = now - updates.length;
@@ -145,7 +160,7 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
 			if (interrupted) entry.wire = { ...entry.wire, status: "failed" };
 			const { content, details } = mapTool(id, entry.wire, meta.provider, meta.codexBridgeName);
-			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed", timestamp: at++ });
+			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed" || commandFailed(details), timestamp: at++ });
 		}
 		reply = undefined; pending = [];
 	};

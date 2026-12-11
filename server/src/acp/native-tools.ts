@@ -4,6 +4,9 @@ const string = (s: unknown) => typeof s === "string" ? s : undefined;
 export const finalStatus = (s: unknown) => s === "completed" || s === "failed";
 export const parentCall = (u: Wire) => string(u._meta?.claudeCode?.parentToolUseId);
 
+/** Old Antigravity adapters omitted the name; only an unnamed execute or a known shell tool can carry a command report. */
+export const agyCommand = (provider: string, u: Wire) => provider === "acp-agy" && u.kind === "execute" && (u.name == null || u.name === "run_command" || u.name === "command_status");
+
 /** ACP v1: identify the actual tool, not a word such as 'agent' in a command or description. */
 export function nativeTask(provider: string, u: Wire) {
 	const raw = u.rawInput ?? (provider === "acp-agy" ? u.args : undefined) ?? {};
@@ -36,6 +39,9 @@ export function mergeTool(provider: string, previous: BufferedTool, u: Wire): Bu
 	if (finalStatus(previous.status) && !finalStatus(u.status)) next.status = previous.status;
 	const output = explicitOutput(u);
 	if (u.content?.length) next[inputDisplay] = !output && !finalStatus(u.status) && (u.sessionUpdate === "tool_call" || u.rawInput != null || u.args != null);
+	// A final run_command report can arrive as rawOutput after a streamed preview (or as
+	// a correction to an earlier report). Do not let old display blocks hide the new output.
+	if (agyCommand(provider, next) && u.rawOutput != null && !u.content?.length) next.content = undefined;
 	const native = nativeTask(provider, next);
 	if (native) {
 		const matchesTask = (content: Wire[] | undefined) => content?.length === 1 && content[0]?.content?.text === native.task;

@@ -9,6 +9,27 @@ const meta = { provider: "acp-claude", model: "claude1" };
 const user = (text: string) => ({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 
+describe("Antigravity command outcomes", () => {
+	const truncated = "The tool's output was truncated due to being too long. You can find the full output in a file at /example/log\n\nHere is a preview with the middle of the output truncated:\n";
+	for (const [prefix, code] of [["", 0], ["", 127], ["Duration: 10s\n", 1], [truncated, 2], [`${truncated}Duration: 1m2s\n`, 4]] as const) {
+		test(`exit ${code} after ${prefix.length} prefix chars, including late reports`, () => {
+			const rawOutput = `${prefix}Command exited with code ${code}.\n\nCommand output:\nCommand exited with code 9.`;
+			const [turn] = replayTurns([user("check"), { sessionUpdate: "tool_call", toolCallId: "s", name: "run_command", kind: "execute", content: [{ type: "content", content: { type: "text", text: "preview" } }] },
+				agent("next"), { sessionUpdate: "tool_call_update", toolCallId: "s", status: "completed", rawOutput }], { ...meta, provider: "acp-agy" });
+			expect(turn?.messages[2]).toMatchObject({ isError: code !== 0, content: [{ type: "text", text: rawOutput }], details: { acp: { status: "completed", exitCode: code } } });
+		});
+	}
+	test("unknown reports, pending calls, other tools and other providers keep their ACP outcome", () => {
+		const wire = { kind: "execute", status: "completed", rawOutput: "Command exited with code 1." };
+		for (const patch of [{ rawOutput: "stdout\nCommand exited with code 1." }, { rawOutput: "" }, { rawOutput: null }, { rawOutput: false }, { rawOutput: 0 }, { kind: "read" }, { name: "unrelated" }, { status: "in_progress" }]) {
+			expect(mapTool("s", { ...wire, ...patch }, "acp-agy").details.acp.exitCode).toBeUndefined();
+		}
+		expect(mapTool("s", wire, "acp-codex").details.acp.exitCode).toBeUndefined();
+		// A sparse replay can be older than the persisted report. Use the text that stays on the card.
+		expect(mapTool("s", wire, "acp-agy", undefined, [{ type: "text", text: "Command exited with code 0." }]).details.acp.exitCode).toBe(0);
+	});
+});
+
 describe("bridge tool cards", () => {
 	const args = { action: "create", title: "probe-x", prompt: "check", inMinutes: 5 };
 	const rawInput = { ...args, toolSummary: "display only" };
