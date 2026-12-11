@@ -52,7 +52,7 @@ export function registerHttpHooks(server: FastifyInstance, deps: HttpHooksDeps):
 	};
 	const bearerOf = (header: string | undefined): string | undefined => (header?.startsWith("Bearer ") ? header.slice(7) : undefined);
 
-	server.addHook("onRequest", async (req) => idleSockets.requestStarted(req.raw.socket, req.raw));
+	server.addHook("onRequest", async (req, reply) => idleSockets.requestStarted(req.raw.socket, reply.raw));
 
 	server.addHook("onRequest", async (req, reply) => {
 		if (req.method === "OPTIONS") return;

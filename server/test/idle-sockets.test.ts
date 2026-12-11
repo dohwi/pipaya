@@ -14,9 +14,17 @@ let release: (() => void) | undefined;
 beforeAll(async () => {
 	idle = new IdleSockets(1000, () => clock);
 	server = createServer((req, res) => {
-		idle.requestStarted(req.socket, req);
+		idle.requestStarted(req.socket, res);
 		if (req.url === "/slow") release = () => res.end("slow");
-		else res.end("ok");
+		else if (req.url === "/stream") {
+			// a POST whose body is read at once while its response keeps streaming (SSE, a long MCP tool call)
+			req.resume();
+			req.on("end", () => {
+				res.writeHead(200, { "content-type": "text/event-stream" });
+				res.write(": open\n\n");
+				release = () => res.end("data: done\n\n");
+			});
+		} else res.end("ok");
 	});
 	idle.attach(server);
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -58,6 +66,22 @@ test("an idle keep-alive socket is closed, one with a request in flight is kept"
 	expect(idle.size).toBe(0);
 });
 
+test("a streamed response keeps its socket busy after the request body was read", async () => {
+	release = undefined;
+	const s = await open();
+	s.socket.write("POST /stream HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}");
+	await until(() => s.body().includes(": open") && release !== undefined);
+	// long past the idle time, the response is still running: the socket stays
+	clock += 5000;
+	expect(idle.sweep()).toBe(0);
+	expect(s.socket.destroyed).toBe(false);
+	release!();
+	await until(() => s.body().includes("data: done"));
+	clock += 1000;
+	expect(idle.sweep()).toBe(1);
+	await s.closed;
+});
+
 test("resizing reuses one worker instead of leaking file descriptors per picture", async () => {
 	if (process.platform !== "linux") return;
 	const px = new Uint8Array(64 * 64 * 4).fill(200);
@@ -82,7 +106,7 @@ test("an aborted resize resolves to null and the worker keeps serving", async ()
 test("ignores synthetic or missing sockets without destroy() (e.g. Fastify inject)", () => {
 	let t = 0;
 	const local = new IdleSockets(1000, () => t);
-	const done = { once: (_ev: "close", fn: () => void) => fn() };
+	const done = { once: (_ev: "close" | "finish", fn: () => void) => fn() };
 	local.requestStarted(undefined, done);
 	local.requestStarted({} as Socket, done);
 	t += 2000;
