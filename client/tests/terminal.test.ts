@@ -3,7 +3,7 @@ import { pair } from "../src/lib/layout";
 import { sessionOrder, sidebarDirs } from "../src/lib/nav";
 import { DEFAULT_BINDINGS } from "../src/lib/keys";
 import { PROTOCOL_VERSION } from "../src/lib/protocol";
-import { appTakesKey, clipboardKey, isTerminalId, localEcho, platformName, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../src/lib/terminal";
+import { appTakesKey, clipboardKey, isTerminalId, localEcho, platformName, terminalEditAction, terminalSocketUrl, windowsPtyOptions, type TerminalInfo } from "../src/lib/terminal";
 import type { Group, Session } from "../src/lib/types";
 
 const sess = (id: string, cwd: string, updatedAt: number) => ({ id, cwd, updatedAt, title: id }) as Session;
@@ -24,6 +24,14 @@ describe("terminal ids and urls", () => {
 		expect(platformName("win32")).toBe("Windows");
 		expect(platformName("darwin")).toBe("macOS");
 		expect(platformName("linux")).toBe("Linux");
+	});
+	test("windowsPtyOptions enables xterm ConPTY heuristics only for Windows PTY terminals", () => {
+		expect(windowsPtyOptions(true, { platform: "win32", windowsBuild: 22631 })).toEqual({ backend: "conpty", buildNumber: 22631 });
+		expect(windowsPtyOptions(true, { platform: "win32" })).toEqual({ backend: "conpty" });
+		expect(windowsPtyOptions(true, { platform: "win32", windowsBuild: 0 })).toEqual({ backend: "conpty" });
+		expect(windowsPtyOptions(false, { platform: "win32", windowsBuild: 22631 })).toBeUndefined();
+		expect(windowsPtyOptions(true, { platform: "linux" })).toBeUndefined();
+		expect(windowsPtyOptions(true, null)).toBeUndefined();
 	});
 });
 

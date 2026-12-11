@@ -18,7 +18,7 @@ export interface TerminalInfo {
 	cwd: string;
 	/** Executable path of the shell */
 	shell: string;
-	/** false: plain pipes (Windows), so what is typed is echoed by the client */
+	/** false: plain pipes fallback when PTY/ConPTY is unavailable, so what is typed is echoed by the client */
 	pty: boolean;
 	pid: number;
 	createdAt: number;
@@ -34,9 +34,22 @@ export interface TerminalSupport {
 	/** process.platform of the server */
 	platform: string;
 	pty: boolean;
+	/** Windows OS build number (e.g. 22631), for xterm.js ConPTY heuristics */
+	windowsBuild?: number;
 	shell: TerminalShell | null;
 	shells: TerminalShell[];
 	max: number;
+}
+
+/** xterm.js `windowsPty` compatibility options when attached to a Windows ConPTY terminal. */
+export function windowsPtyOptions(
+	pty: boolean,
+	support?: Pick<TerminalSupport, "platform" | "windowsBuild"> | null,
+): { backend: "conpty"; buildNumber?: number } | undefined {
+	if (!pty || support?.platform !== "win32") return undefined;
+	return support.windowsBuild && support.windowsBuild > 0
+		? { backend: "conpty", buildNumber: support.windowsBuild }
+		: { backend: "conpty" };
 }
 
 /** "Linux", "macOS", "Windows": what the server runs, for labels. */
