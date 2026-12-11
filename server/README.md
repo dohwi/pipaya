@@ -95,7 +95,7 @@ Register endpoints and models through `/configuration/providers/:id` (or the cli
 | GET | `/activity` | Per-session running/pending-question state for sidebar indicators |
 | GET/POST | `/groups` | Session groups (named split-pane layouts, 2-8 sessions). Without `name` the server uses `Group N`; clients normally send a localized name |
 | PATCH/DELETE | `/groups/:id` | Rename or re-layout a group; delete it. A group left with fewer than two sessions (closed or deleted sessions leave their group) is removed by the server and emits `group_deleted` |
-| GET | `/terminals/info` | What the server offers for terminals: `{enabled, platform, pty, shell, shells[], max}`. Linux/macOS run the user's shell in a PTY; Windows runs PowerShell (`pwsh`, else `powershell`, else `cmd`) over pipes (`pty: false`) |
+| GET | `/terminals/info` | What the server offers for terminals: `{enabled, platform, pty, windowsBuild?, shell, shells[], max}`. Linux/macOS run the user's shell in a PTY and Windows runs PowerShell (`pwsh`, else `powershell`, else `cmd`) in ConPTY (`pty: true`), falling back to pipes (`pty: false`) only if PTY is unavailable |
 | GET/POST | `/terminals` | Open shells (in memory only: a restart ends them). `POST {cwd?, shell?, title?, cols?, rows?}`; ids start with `term_` and may stand in a group layout beside sessions |
 | PATCH/DELETE | `/terminals/:id` | Rename; end the shell (`terminal_closed`, and it leaves its group) |
 | WS | `/terminals/:id/ws` | Attach (`?ticket=`, see above): `hello`, then the kept output (binary), then live output. Send `{type:"input",data}` / `{type:"resize",cols,rows}`; `{type:"exit",code}` when the shell ends |

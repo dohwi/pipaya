@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { autoTitle, detectShells, foreground, isPowerShell, POWERSHELL_PIPE_LOOP, scanOscTitle, Scrollback, shellArgs, shellEnv, stripEscapes } from "../src/terminals.ts";
+import { autoTitle, detectPtySupport, detectShells, foreground, isPowerShell, POWERSHELL_PIPE_LOOP, parseWindowsBuild, scanOscTitle, Scrollback, shellArgs, shellEnv, stripEscapes } from "../src/terminals.ts";
 
 const TOKEN = "terminal-test-token-0123456789abcdef";
 let dir: string;
@@ -50,10 +50,11 @@ const until = async (check: () => boolean, ms = 5000) => {
 function attach(id: string) {
 	const ws = new WebSocket(`${base.replace("http", "ws")}/terminals/${id}/ws?token=${TOKEN}`);
 	ws.binaryType = "arraybuffer";
+	const decoder = new TextDecoder();
 	const state = { text: "", frames: [] as any[], closed: false };
 	ws.onmessage = (m) => {
 		if (typeof m.data === "string") state.frames.push(JSON.parse(m.data));
-		else state.text += new TextDecoder().decode(m.data as ArrayBuffer);
+		else state.text += decoder.decode(m.data as ArrayBuffer, { stream: true });
 	};
 	ws.onclose = () => (state.closed = true);
 	const open = new Promise((r, j) => ((ws.onopen = r), (ws.onerror = j)));
@@ -62,17 +63,34 @@ function attach(id: string) {
 
 describe("helpers", () => {
 	test("shells: PowerShell first on Windows, $SHELL first elsewhere", () => {
-		const which = (c: string) => ({ pwsh: "C:\\pwsh.exe", powershell: "C:\\powershell.exe", cmd: "C:\\cmd.exe", bash: "/bin/bash", sh: "/bin/sh" })[c] ?? null;
+		const fakeSh = join(dir, "sh");
+		writeFileSync(fakeSh, "");
+		const which = (c: string) => ({ pwsh: "C:\\pwsh.exe", powershell: "C:\\powershell.exe", cmd: "C:\\cmd.exe", bash: "/bin/bash", sh: fakeSh })[c] ?? null;
 		expect(detectShells("win32", {}, which).map((s) => s.name)).toEqual(["PowerShell", "Windows PowerShell", "Command Prompt"]);
 		expect(detectShells("win32", {}, (c) => (c === "pwsh" ? null : which(c)))[0]!.path).toBe("C:\\powershell.exe");
-		expect(detectShells("linux", { SHELL: "/bin/sh" }, which).map((s) => s.path)).toEqual(["/bin/sh", "/bin/bash"]);
+		expect(detectShells("linux", { SHELL: fakeSh }, which).map((s) => s.path)).toEqual([fakeSh, "/bin/bash"]);
 	});
-	test("PowerShell starts in UTF-8; POSIX shells as login shells", () => {
+	test("PowerShell starts in UTF-8; POSIX shells as login shells; cmd echoes under ConPTY", () => {
 		const pipe = shellArgs("C:\\Windows\\powershell.exe", false);
 		expect(pipe).toContain("-EncodedCommand");
 		expect(Buffer.from(pipe.at(-1)!, "base64").toString("utf16le")).toBe(POWERSHELL_PIPE_LOOP);
-		expect(shellArgs("pwsh", true).join(" ")).toContain("UTF8Encoding");
+		const psPty = shellArgs("pwsh", true).join(" ");
+		expect(psPty).toContain("UTF8Encoding");
+		expect(psPty).toContain("$OutputEncoding");
+		expect(shellArgs("C:\\Windows\\System32\\cmd.exe", true)).toEqual(["/K", "chcp 65001>nul"]);
+		expect(shellArgs("C:\\Windows\\System32\\cmd.exe", false)).toEqual(["/Q", "/K", "chcp 65001>nul"]);
 		expect(shellArgs("/bin/bash", true)).toEqual(["-l"]);
+	});
+	test("Windows build parsing and PTY capability detection", () => {
+		expect(parseWindowsBuild("10.0.22631")).toBe(22631);
+		expect(parseWindowsBuild("10.0.19045")).toBe(19045);
+		expect(parseWindowsBuild("10.0.0")).toBeUndefined();
+		expect(parseWindowsBuild("6.8.0-55-generic")).toBeUndefined();
+		expect(parseWindowsBuild("")).toBeUndefined();
+		expect(detectPtySupport("linux", "linux")).toBe(true);
+		expect(detectPtySupport("win32", "linux")).toBe(true);
+		expect(detectPtySupport("win32", "win32", () => true)).toBe(true);
+		expect(detectPtySupport("win32", "win32", () => false)).toBe(false);
 	});
 	test("escape sequences never reach a shell over pipes", () => {
 		expect(stripEscapes("\x1b[A\x1b[A")).toBe("");
@@ -88,8 +106,9 @@ describe("helpers", () => {
 		expect(POWERSHELL_PIPE_LOOP).toContain("IncompleteInput");
 	});
 	test("the server token never reaches a shell", () => {
-		const env = shellEnv({ PIPAYA_TOKEN: "x", PATH: "/bin", PIPAYA_PORT: "1" });
+		const env = shellEnv({ PIPAYA_TOKEN: "x", pipaya_secret: "y", PATH: "/bin", PIPAYA_PORT: "1" });
 		expect(env.PIPAYA_TOKEN).toBeUndefined();
+		expect(env.pipaya_secret).toBeUndefined();
 		expect(env.PATH).toBe("/bin");
 		expect(env.TERM).toBe("xterm-256color");
 	});
@@ -203,14 +222,266 @@ describe.skipIf(process.platform === "win32")("terminals API", () => {
 	});
 });
 
+describe.skipIf(process.platform !== "win32")("windows ConPTY terminals API", () => {
+	// ConPTY re-encodes screen updates with VT escapes; strip CSI/OSC sequences when asserting visible output.
+	const plain = (s: string) => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g, "");
+	const conPtyReady = process.platform === "win32" && detectPtySupport("win32");
+
+	test("info reports win32 ConPTY with build number", async () => {
+		const r = await api("GET", "/terminals/info");
+		expect(r.status).toBe(200);
+		expect(r.json.platform).toBe("win32");
+		// On pinned CI runners (windows-2022 + Bun 1.3.14), ConPTY must be available; elsewhere match host capability.
+		expect(r.json.pty).toBe(process.env.CI === "true" ? true : conPtyReady);
+		expect(r.json.windowsBuild).toBeGreaterThan(0);
+		expect(r.json.shell?.path).toBeTruthy();
+	});
+
+	test.skipIf(!conPtyReady)("PowerShell ConPTY handles arrow keys, UTF-8, resize, re-attach and close without CLIXML", async () => {
+		const made = await api("POST", "/terminals", { cols: 90, rows: 24 });
+		expect(made.status).toBe(201);
+		expect(made.json.pty).toBe(true);
+		const id = made.json.id as string;
+
+		const a = attach(id);
+		try {
+			await a.open;
+			await until(() => a.state.frames.some((f) => f.type === "hello"));
+			await until(() => plain(a.state.text).includes("PS "), 15_000);
+
+			// Basic command execution + no pipe-mode CLIXML noise
+			a.ws.send(JSON.stringify({ type: "input", data: 'Write-Output "pi$(1+2)ya"\r' }));
+			await until(() => plain(a.state.text).includes("pi3ya"), 15_000);
+			expect(a.state.text).not.toContain("#< CLIXML");
+
+			// Up Arrow recalls the previous command via PSReadLine
+			const beforeUp = a.state.text.length;
+			a.ws.send(JSON.stringify({ type: "input", data: 'Write-Output ("hist-" + (40+2))\r' }));
+			await until(() => {
+				const tail = plain(a.state.text.slice(beforeUp));
+				const idx = tail.indexOf("hist-42");
+				return idx >= 0 && tail.indexOf("PS ", idx) > idx;
+			}, 15_000);
+			await Bun.sleep(150);
+			const afterFirst = a.state.text.length;
+			a.ws.send(JSON.stringify({ type: "input", data: "\x1b[A" }));
+			await Bun.sleep(200);
+			a.ws.send(JSON.stringify({ type: "input", data: "\r" }));
+			await until(() => plain(a.state.text.slice(afterFirst)).includes("hist-42"), 15_000);
+
+			// Left Arrow moves cursor inside the current line for editing
+			await until(() => {
+				const tail = plain(a.state.text.slice(afterFirst));
+				const idx = tail.indexOf("hist-42");
+				return idx >= 0 && tail.indexOf("PS ", idx) > idx;
+			}, 15_000);
+			await Bun.sleep(150);
+			const beforeLeft = a.state.text.length;
+			a.ws.send(JSON.stringify({ type: "input", data: 'Write-Output "abef"' }));
+			await Bun.sleep(200);
+			a.ws.send(JSON.stringify({ type: "input", data: "\x1b[D\x1b[D\x1b[D" }));
+			await Bun.sleep(150);
+			a.ws.send(JSON.stringify({ type: "input", data: "cd\r" }));
+			await until(() => plain(a.state.text.slice(beforeLeft)).includes("abcdef"), 15_000);
+
+			// UTF-8 Korean round-trip
+			a.ws.send(JSON.stringify({ type: "input", data: 'Write-Output ("한글" + "터미널")\r' }));
+			await until(() => plain(a.state.text).includes("한글터미널"), 15_000);
+
+			// Resize updates the ConPTY window size
+			a.ws.send(JSON.stringify({ type: "resize", cols: 123, rows: 31 }));
+			await Bun.sleep(200);
+			a.ws.send(JSON.stringify({ type: "input", data: 'Write-Output "SZ:$($Host.UI.RawUI.WindowSize.Width)x$($Host.UI.RawUI.WindowSize.Height)"\r' }));
+			await until(() => plain(a.state.text).includes("SZ:123x31"), 15_000);
+			a.ws.close();
+
+			// Re-attaching viewer sees scrollback
+			const b = attach(id);
+			await b.open;
+			await until(() => plain(b.state.text).includes("pi3ya"), 10_000);
+
+			// Clean close
+			expect((await api("DELETE", `/terminals/${id}`)).status).toBe(200);
+			await until(() => b.state.closed, 10_000);
+			expect(b.state.frames.some((f) => f.type === "exit")).toBe(true);
+			for (let i = 0; i < 100 && (await api("GET", "/terminals")).json.terminals.some((t: { id: string }) => t.id === id); i++) await Bun.sleep(30);
+			expect((await api("GET", "/terminals")).json.terminals.some((t: { id: string }) => t.id === id)).toBe(false);
+		} finally {
+			a.ws.close();
+			await api("DELETE", `/terminals/${id}`).catch(() => {});
+		}
+	}, 60_000);
+
+	test.skipIf(!conPtyReady)("cmd.exe ConPTY shows its prompt and runs commands", async () => {
+		const shells = (await api("GET", "/terminals/info")).json.shells as { name: string; path: string }[];
+		const cmd = shells.find((s) => /cmd(?:\.exe)?$/i.test(s.path));
+		expect(cmd).toBeDefined();
+		const made = await api("POST", "/terminals", { shell: cmd!.path, cols: 80, rows: 24 });
+		expect(made.status).toBe(201);
+		const a = attach(made.json.id);
+		try {
+			await a.open;
+			await until(() => plain(a.state.text).includes(">"), 10_000);
+			a.ws.send(JSON.stringify({ type: "input", data: "echo cmd-^conpty-ok\r" }));
+			await until(() => plain(a.state.text).includes("cmd-conpty-ok"), 10_000);
+		} finally {
+			a.ws.close();
+			expect((await api("DELETE", `/terminals/${made.json.id}`)).status).toBe(200);
+		}
+	}, 30_000);
+
+	test.skipIf(!conPtyReady)("closing a Windows ConPTY terminal terminates its foreground child process", async () => {
+		const made = await api("POST", "/terminals", { cols: 90, rows: 24 });
+		expect(made.status).toBe(201);
+		const id = made.json.id as string;
+		const a = attach(id);
+		let kidPid = 0;
+		try {
+			await a.open;
+			await until(() => a.state.frames.some((f) => f.type === "hello"));
+			await until(() => plain(a.state.text).includes("PS "), 15_000);
+			a.ws.send(JSON.stringify({ type: "input", data: 'bun -e "console.log(\'KID:\' + process.pid); setInterval(() => {}, 1000)"\r' }));
+			await until(() => /KID:(\d+)/.test(plain(a.state.text)), 15_000);
+			kidPid = Number(/KID:(\d+)/.exec(plain(a.state.text))![1]);
+			expect(kidPid).toBeGreaterThan(0);
+
+			expect((await api("DELETE", `/terminals/${id}`)).status).toBe(200);
+			await until(() => a.state.closed, 10_000);
+			// The foreground child process must exit as well (no orphaned process left behind).
+			await until(() => {
+				try {
+					process.kill(kidPid, 0);
+					return false;
+				} catch {
+					return true;
+				}
+			}, 10_000);
+		} finally {
+			a.ws.close();
+			await api("DELETE", `/terminals/${id}`).catch(() => {});
+			if (kidPid > 0) {
+				try {
+					process.kill(kidPid, "SIGKILL");
+				} catch {
+					/* already dead */
+				}
+			}
+		}
+	}, 40_000);
+
+	test("pipe fallback (pty: false) still runs PowerShell, strips escapes, and exits cleanly on Windows", async () => {
+		const { TerminalManager } = await import("../src/terminals.ts");
+		const { EventBus } = await import("../src/events.ts");
+		const { openDb } = await import("../src/db.ts");
+		const manager = new TerminalManager(new EventBus(openDb(":memory:")), { enabled: true, defaultWorkdir: () => dir, pty: false });
+		expect(manager.support().pty).toBe(false);
+		let out = "";
+		let exited = false;
+		const decoder = new TextDecoder();
+		const info = manager.create({});
+		expect(info.pty).toBe(false);
+		const attached = manager.attach(info.id, {
+			output: (chunk) => {
+				out += decoder.decode(chunk, { stream: true });
+			},
+			exit: () => {
+				exited = true;
+			},
+		});
+		try {
+			await until(() => out.includes("PS "), 15_000);
+			manager.write(info.id, '\x1b[AWrite-Output ("fb-" + (20+22))\r');
+			await until(() => out.includes("fb-42"), 15_000);
+			manager.kill(info.id);
+			await until(() => exited && !manager.has(info.id), 10_000);
+		} finally {
+			attached.detach();
+			await manager.shutdown();
+		}
+	}, 30_000);
+});
+
 describe("TerminalManager limits", () => {
-	const make = async (enabled: boolean) => {
+	const make = async (enabled: boolean, extra: Partial<import("../src/terminals.ts").TerminalOptions> = {}) => {
 		const { TerminalManager, MAX_TERMINALS } = await import("../src/terminals.ts");
 		const { EventBus } = await import("../src/events.ts");
 		const { openDb } = await import("../src/db.ts");
-		const manager = new TerminalManager(new EventBus(openDb(":memory:")), { enabled, defaultWorkdir: () => dir });
+		const manager = new TerminalManager(new EventBus(openDb(":memory:")), { enabled, defaultWorkdir: () => dir, ...extra });
 		return { manager, MAX_TERMINALS };
 	};
+
+	test("support reports win32 ConPTY metadata and honors explicit pty fallback", async () => {
+		const win = (await make(true, { platform: "win32", pty: true, windowsBuild: 22631, shells: [{ name: "PowerShell", path: "C:\\pwsh.exe" }] })).manager;
+		expect(win.support()).toMatchObject({ platform: "win32", pty: true, windowsBuild: 22631 });
+		const pipe = (await make(true, { platform: "win32", pty: false, shells: [{ name: "PowerShell", path: "C:\\pwsh.exe" }] })).manager;
+		expect(pipe.support().pty).toBe(false);
+	});
+
+	test("falls back to pipes when Windows ConPTY spawn throws after probe succeeds", async () => {
+		const localShell = (await sh());
+		const { manager } = await make(true, {
+			platform: "win32",
+			pty: true,
+			shells: [{ name: "sh", path: localShell }],
+			spawnPty: () => {
+				throw new Error("ConPTY attach failed");
+			},
+		});
+		const info = manager.create({});
+		expect(info.pty).toBe(false);
+		let out = "";
+		const decoder = new TextDecoder();
+		const attached = manager.attach(info.id, {
+			output: (chunk) => {
+				out += decoder.decode(chunk, { stream: true });
+			},
+			exit: () => {},
+		});
+		try {
+			manager.write(info.id, "\x1b[Aecho runtime-fb\r");
+			await until(() => out.includes("runtime-fb"), 5000);
+		} finally {
+			attached.detach();
+			await manager.shutdown();
+		}
+	});
+
+	test("Windows stop sequences root fallback after delayed tree-kill and deduplicates concurrent kills", async () => {
+		const localShell = await sh();
+		let treeKillCalls = 0;
+		let finishTreeKill!: () => void;
+		const treeKillPending = new Promise<void>((resolve) => {
+			finishTreeKill = resolve;
+		});
+		const { manager } = await make(true, {
+			platform: "win32",
+			pty: false,
+			shells: [{ name: "sh", path: localShell }],
+			killWinTree: async () => {
+				treeKillCalls++;
+				await treeKillPending;
+			},
+		});
+		const info = manager.create({});
+		try {
+			// Concurrent kill() calls must share one tree-kill attempt.
+			manager.kill(info.id);
+			manager.kill(info.id);
+			// shutdown(timeoutMs) bounds caller wait independently while tree-kill is still pending; root is not killed early.
+			const started = Date.now();
+			await manager.shutdown(150);
+			expect(Date.now() - started).toBeLessThan(1500);
+			expect(treeKillCalls).toBe(1);
+			expect(manager.has(info.id)).toBe(true);
+			// Once tree-kill settles, the root fallback completes and removes the terminal.
+			finishTreeKill();
+			await manager.shutdown();
+			expect(manager.has(info.id)).toBe(false);
+		} finally {
+			finishTreeKill();
+			await manager.shutdown();
+		}
+	});
 
 	test("a server with terminals turned off refuses to open one", async () => {
 		const { manager } = await make(false);
@@ -220,16 +491,17 @@ describe("TerminalManager limits", () => {
 
 	test("opening more than the limit is refused with a conflict, and closing one frees a slot", async () => {
 		const { manager, MAX_TERMINALS } = await make(true);
+		const fastShell = process.platform === "win32" ? manager.shells.find((s) => /cmd(?:\.exe)?$/i.test(s.path))?.path : undefined;
 		const made: string[] = [];
 		try {
-			for (let i = 0; i < MAX_TERMINALS; i++) made.push(manager.create({}).id);
-			expect(() => manager.create({})).toThrow(/at most/);
+			for (let i = 0; i < MAX_TERMINALS; i++) made.push(manager.create(fastShell ? { shell: fastShell } : {}).id);
+			expect(() => manager.create(fastShell ? { shell: fastShell } : {})).toThrow(/at most/);
 			manager.kill(made[0]!);
 			for (let i = 0; i < 100 && manager.has(made[0]!); i++) await Bun.sleep(30);
 			expect(manager.has(made[0]!)).toBe(false);
-			made.push(manager.create({}).id);
+			made.push(manager.create(fastShell ? { shell: fastShell } : {}).id);
 		} finally {
-			manager.shutdown();
+			await manager.shutdown();
 		}
-	});
+	}, 30_000);
 });
