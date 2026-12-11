@@ -186,14 +186,34 @@ export function codexMcpInput(call: Wire): Wire | undefined {
 }
 
 /**
+ * Antigravity (1.5.28+) runs every MCP tool through its own `call_mcp_tool`, with the server and the tool as separate
+ * fields: `{ ServerName, ToolName, Arguments }`. Older builds sent only a flattened title (`Run mcp_<server>_<tool>`),
+ * which stays generic: `pipaya_session` + `schedule` and `pipaya` + `session_schedule` flatten alike.
+ */
+export function agyMcpInput(call: Wire): { server: string; tool: string; arguments: Wire } | undefined {
+	const { kind, name } = call;
+	// the envelope's own name is required: a call that leaves it out does not establish which tool it is
+	if ((kind !== undefined && kind !== "execute" && kind !== "other") || name !== "call_mcp_tool") return undefined;
+	const raw = call.rawInput ?? call.args;
+	if (!raw || typeof raw !== "object" || typeof raw.ServerName !== "string" || typeof raw.ToolName !== "string") return undefined;
+	const args = raw.Arguments ?? {};
+	if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+	return { server: raw.ServerName, tool: raw.ToolName, arguments: args };
+}
+
+/**
  * A display title never establishes identity. Claude emits a qualified tool name separately;
- * Codex must report the exact name generated for this runtime in its MCP envelope.
- * Antigravity's flattened name is ambiguous even when supplied in `name`.
+ * Codex must report the exact name generated for this runtime in its MCP envelope;
+ * Antigravity names its server and tool in separate fields (`agyMcpInput`), its flattened title never counts.
  */
 export function bridgeToolName(provider: string, call: Wire, codexBridgeName?: string): string | undefined {
 	if (provider === "acp-codex") {
 		const input = codexMcpInput(call);
 		return codexBridgeName && input?.server === codexBridgeName && ACP_BRIDGE_TOOLS.has(input.tool) ? input.tool : undefined;
+	}
+	if (provider === "acp-agy") {
+		const input = agyMcpInput(call);
+		return input?.server === ACP_AGY_BRIDGE_SERVER && ACP_BRIDGE_TOOLS.has(input.tool) ? input.tool : undefined;
 	}
 	const { kind, name, title } = call;
 	if (provider !== "acp-claude" || (kind !== undefined && kind !== "other")) return undefined;

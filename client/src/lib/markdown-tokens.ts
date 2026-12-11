@@ -131,11 +131,14 @@ export interface DecorateLabels {
 	openFile: (name: string) => string;
 }
 
-function buildFileButton(doc: Document, ref: ParsedFileRef, label: (name: string) => string): HTMLButtonElement {
+/** A `<span role="button">`, not a `<button>`: a button always lays out as one inline-block, so a long path jumped whole
+ * to the next line; an inline span continues the line and wraps at its edge. Markdown.svelte handles Enter / Space. */
+function buildFileButton(doc: Document, ref: ParsedFileRef, label: (name: string) => string): HTMLElement {
 	const suffix = formatFileLine(ref.line, ref.endLine);
 	const display = `${ref.path}${suffix}`;
-	const btn = doc.createElement("button");
-	btn.type = "button";
+	const btn = doc.createElement("span");
+	btn.setAttribute("role", "button");
+	btn.tabIndex = 0;
 	btn.className = "wd-file";
 	btn.dataset.file = ref.path;
 	if (ref.line) btn.dataset.line = String(ref.line);
@@ -215,7 +218,7 @@ export function decorateMarkdownTokens(
 	opts: { index: MentionIndex; selfId?: string | null; selfServerId?: string | null; skills: boolean; prompts?: boolean; files?: boolean; labels: DecorateLabels },
 ): void {
 	// Strip any pre-existing chip attributes before creating genuine chips (defense in depth).
-	for (const el of root.querySelectorAll("[data-mention-id], [data-mention-kind], [data-mention-self], [data-mention-closed], [data-mention-server], [data-activity], [data-skill], [data-prompt], button[data-file]")) {
+	for (const el of root.querySelectorAll("[data-mention-id], [data-mention-kind], [data-mention-self], [data-mention-closed], [data-mention-server], [data-activity], [data-skill], [data-prompt], :not(a)[data-file]")) {
 		el.removeAttribute("data-mention-id");
 		el.removeAttribute("data-mention-kind");
 		el.removeAttribute("data-mention-self");

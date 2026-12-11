@@ -23,7 +23,7 @@ import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
-import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
+import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
@@ -55,9 +55,10 @@ import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
-import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
 import { cliDelegate } from "./acp/delegate.ts";
+import { AgyPrewarm, AgyReady } from "./acp/delegate-agy.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
@@ -2297,6 +2298,8 @@ export class SessionManager {
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
 		await Promise.all([...this.acpClosingById.values()]);
+		// agy subagent processes a detached run still holds (with a login copy in their folder): stop and remove them
+		await AgyReady.closeAll();
 	}
 
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
@@ -3041,6 +3044,7 @@ export class SessionManager {
 			acp = createAcpAgent(deps, {
 				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
+				asksUser: () => !this.disabledTools().includes(ASK_USER_TOOL),
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -3460,9 +3464,12 @@ export class SessionManager {
 		return this.defaultThinkingLevel(provider, modelId);
 	}
 
-	/** Whether a subagent may run on this provider: any API model, and of the agent CLIs only an opted-in restricted Claude Code. */
+	/**
+	 * Whether a subagent may run on this provider: any API model; of the agent CLIs Antigravity (inference only, in a
+	 * throwaway home, see acp/delegate-agy.ts) and an opted-in restricted Claude Code.
+	 */
 	private cliCanDelegate(provider: string): boolean {
-		return !isAcpProvider(provider) || (!!this.acp && provider === "acp-claude" && cliDelegateEnabled());
+		return !isAcpProvider(provider) || (!!this.acp && cliDelegateProvider(provider));
 	}
 
 	private async usableApiChatModel({ provider, model }: { provider: string; model: string }) {
@@ -3534,12 +3541,14 @@ export class SessionManager {
 				[provider, modelId] = i > 0 ? [spec.slice(0, i), spec.slice(i + 1)] : [rec.provider, spec];
 			}
 		}
-		const model = this.registry.models.getModel(provider, modelId);
-		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
 		const cli = isAcpProvider(provider);
-		if (!this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select a restricted Claude Code, PI SDK or API model");
+		if (cli && !this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select Antigravity, a restricted Claude Code, a PI SDK or an API model");
 		this.assertVisibleModel(provider, modelId);
+		// "*/<model>" (any account of the CLI) runs on whichever account can run it now, like a chat started on it
+		if (cli && isAutoModel(modelId)) modelId = this.accountFor(provider, modelId);
+		const model = this.registry.models.getModel(provider, modelId);
+		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools();
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
@@ -3563,9 +3572,11 @@ export class SessionManager {
 		let turns = 0, repeatCount = 0;
 		let lastRead: string | undefined, limit: SubagentLimit | undefined;
 		let startedAt = 0, stopping = false;
+		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
+		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
 		const agent = new Agent({
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
@@ -3646,8 +3657,8 @@ export class SessionManager {
 					}
 				} finally { release(); }
 			},
-			() => { stopping = true; retryStop.abort(); agent.abort(); }, signal, this.delegateTimeoutMs,
-		);
+			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, this.delegateTimeoutMs,
+		).finally(async () => { await prewarm?.close(); });
 		if (outcome === "cancelled" || signal?.aborted) throw new Error("delegate aborted");
 		const timedOut = outcome === "deadline";
 		if (timedOut) limit = "deadline";

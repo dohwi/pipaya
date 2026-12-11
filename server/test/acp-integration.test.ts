@@ -347,16 +347,14 @@ describe("set up from the apps", () => {
 			const prompt = async (scenario: string) => {
 				expect((await api("POST", `${path}/messages`, { text: `ask ${cliKind} bridge ${scenario}` })).status).toBe(202);
 			};
-			if (!agy) {
-				await prompt("enabled");
-				await untilIdle(sessionId);
-				expect(asked).toEqual([]);
-				const messages = await transcript(sessionId);
-				expect(messages[1].content).toContainEqual({ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "create", title: "probe-x" } });
-				expect(messages.at(-1).content).toEqual([{ type: "text", text: "once" }]);
-			}
+			await prompt("enabled");
+			await untilIdle(sessionId);
+			expect(asked).toEqual([]);
+			const enabled = await transcript(sessionId);
+			expect(enabled[1].content).toContainEqual({ type: "toolCall", id: "bridge", name: "schedule", arguments: { action: "create", title: "probe-x" } });
+			expect(enabled.at(-1).content).toEqual([{ type: "text", text: "once" }]);
 
-			const prompted = agy ? ["title-only", "collision"] : ["title-only", "conflict", "no-once", "disabled"];
+			const prompted = agy ? ["title-only", "collision", "foreign"] : ["title-only", "conflict", "no-once", "disabled"];
 			for (const scenario of prompted) {
 				if (scenario === "disabled") expect((await api("PUT", "/configuration/tools", { disabled: ["schedule"] })).status).toBe(200);
 				await prompt(scenario);
@@ -370,7 +368,7 @@ describe("set up from the apps", () => {
 				await untilIdle(sessionId);
 				const messages = await transcript(sessionId);
 				expect(messages.at(-1).content).toEqual([{ type: "text", text: "deny" }]);
-				if (agy || scenario === "title-only") {
+				if (scenario === "title-only" || (agy && scenario === "collision")) {
 					const heading = agy ? "Run mcp_pipaya_session_schedule" : "mcp__pipaya__schedule";
 					expect(messages.filter((m) => m.role === "assistant" && m.stopReason === "toolUse").at(-1)?.content).toContainEqual(expect.objectContaining({
 						id: "bridge", name: "acp_tool", arguments: expect.objectContaining({ title: "probe-x", acpTitle: heading }),
@@ -787,6 +785,36 @@ describe("agent CLI sessions", () => {
 		await untilIdle(id);
 		const last = (await transcript(id)).at(-1);
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
+	});
+
+	test("with ask_user switched off a CLI's approval is answered without a question", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).status).toBe(200);
+			// a plain allow-once answer is picked, nobody is asked
+			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "yes" }]);
+			// an answer that would also drop every later approval is never picked: the plain allow-once one is
+			await api("POST", `/sessions/${id}/messages`, { text: "ask exit plan" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "exit-plan-default" }]);
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
+			// switched on again: asked as before
+			expect((await api("PUT", "/configuration/tools", { disabled: [] })).status).toBe(200);
+			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+			let q: any;
+			for (let i = 0; i < 200 && !q; i++) {
+				q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				if (!q) await Bun.sleep(20);
+			}
+			expect(q).toMatchObject({ permission: true, options: ["Allow"] });
+			expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+			await untilIdle(id);
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [] });
+			await api("DELETE", `/sessions/${id}`);
+		}
 	});
 
 	test("an ACP watcher does not receive a permission notice it already answered", async () => {

@@ -1,5 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
-import { bridgeToolName, codexMcpInput } from "./bridge.ts";
+import { agyMcpInput, bridgeToolName, codexMcpInput } from "./bridge.ts";
 import { CodexOutcomes, mergeTool, nativeTask, parentCall } from "./native-tools.ts";
 import type { Wire } from "./rpc.ts";
 
@@ -28,7 +28,7 @@ function outputText(value: unknown): string {
 }
 
 export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: string) {
-	const mcp = provider === "acp-codex" ? codexMcpInput(u) : undefined;
+	const mcp = provider === "acp-codex" ? codexMcpInput(u) : provider === "acp-agy" ? agyMcpInput(u) : undefined;
 	const kind = str(u.kind) ?? "other", title = str(u.title) ?? str(u.name) ?? "";
 	const raw = object(u.rawInput ?? (provider === "acp-agy" ? u.args : undefined));
 	const locations = Array.isArray(u.locations) ? u.locations.flatMap((l: Wire) => {

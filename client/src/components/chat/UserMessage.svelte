@@ -246,8 +246,10 @@
 		border-radius: var(--radius);
 		background: var(--user-bg);
 		border: 1px solid var(--border);
+		/* lines fill the bubble like a reply (Markdown .md): Korean breaks between syllables, not app.css keep-all, and no
+		   text-wrap: pretty, which both pulled words to the next line and left the right side of the bubble empty */
+		word-break: normal;
 		overflow-wrap: anywhere;
-		text-wrap: pretty; /* a sent message never changes, so avoid leaving one short word alone on the last line */
 	}
 	.row.user.headed {
 		align-items: flex-start;

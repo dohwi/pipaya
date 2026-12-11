@@ -3,7 +3,7 @@ import { builtinModels, builtinProviders } from "@earendil-works/pi-ai/providers
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { cliDelegateEnabled } from "./acp/delegate-capability.ts";
+import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
 import { gateModels } from "./concurrency-gate.ts";
@@ -212,6 +212,6 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		available: !unavailable(m.provider, m.id),
 		agentFamily: agentFamily(m.provider, m.id),
 		...((m as { acpAuto?: unknown }).acpAuto === true ? { acpAuto: true } : {}),
-		...(m.provider === "acp-claude" && cliDelegateEnabled() ? { cliDelegate: true } : {}),
+		...(cliDelegateProvider(m.provider) ? { cliDelegate: true } : {}),
 	}));
 }

@@ -316,6 +316,11 @@ export class AcpProfiles {
 	/** Wall clock for pending accounts (they outlive a restart); replaced in tests. */
 	now: () => number = () => Date.now();
 
+	/** Where CLI subagent runs make their throwaway folders: under the server's own data, never the shared temp folder. */
+	get delegateRoot(): string {
+		return join(this.dataDir, "tmp", "agy-delegate");
+	}
+
 	constructor(private db: Database, private dataDir: string, private binDirs: string[] = [], readonly tools = new AcpTools(join(dataDir, "acp-tools"))) {
 		this.catalogs = new AcpCatalogs(db);
 		this.migrateSessions();

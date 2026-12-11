@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
 	import { fullTime } from "../../lib/format";
+	import { amountText } from "../../lib/account-limits";
 	import { resetIn, type SummaryRow } from "../../lib/limit-meter";
 
 	/**
 	 * One account's windows as bars: the window, a bar in the maker's colour (warn / danger when low), the percentage, and
-	 * when it fills up again under it; a pool's name over its rows. The strip's popover and the "전체 보기" sheet both draw
+	 * when it fills up again under it (a budget window adds what it has spent of its allowance at the right, "$18 / $150"); a pool's name over its rows. The strip's popover and the "전체 보기" sheet both draw
 	 * these, so an account reads the same in both. `wide`: inside the sheet's card (pools part by space, not a rule).
 	 * `off`: a used-up account, switched off: grey text and pale bars until it resets.
 	 */
@@ -31,7 +32,12 @@
 				<span class="track" class:unknown={row.remaining === null}>{#if row.remaining}<span class="fill" style:--bar={row.color} data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
 				<span class="value" data-tone={row.tone}>{row.remaining === null ? "–" : pct(row.remaining)}</span>
 			</div>
-			{#if when}<div class="reset" title={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</div>{/if}
+			{#if when || row.amount}
+				<div class="sub">
+					<span class="reset" title={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</span>
+					{#if row.amount}<span class="amount" title={t("사용액 / 한도")}>{amountText(row.amount)}</span>{/if}
+				</div>
+			{/if}
 		</div>
 	{/each}
 </div>
@@ -124,21 +130,33 @@
 	.value[data-tone="danger"] {
 		color: var(--danger);
 	}
-	.reset {
+	/* under the bar: when it resets on the left, a budget's spend on the right, ending on the percent's right edge */
+	.sub {
 		grid-column: 2 / -1;
+		display: flex;
+		gap: 8px;
+		min-width: 0;
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		color: var(--text-dim);
+	}
+	.reset {
+		flex: 1 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: var(--fs-2xs);
-		line-height: 16px;
-		color: var(--text-dim);
+	}
+	.amount {
+		flex: none;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
 	}
 	/* switched off: the text in the faint grey and the bars a pale wash of what they were, lighter than any live bar, so
 	   a used-up account's full 5-hour window does not outweigh the accounts that can work (warn / danger included) */
 	.off .label,
 	.off .value,
-	.off .reset {
+	.off .sub {
 		color: var(--text-faint);
 	}
 	.off .fill {

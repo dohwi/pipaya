@@ -1,5 +1,5 @@
 import { limitMarkOf, type LimitMark } from "./brand";
-import { limitTone, orderWindows, windowName as nameOf, type LimitTone } from "./account-limits";
+import { limitTone, orderWindows, windowName as nameOf, type LimitAmount, type LimitTone } from "./account-limits";
 import { t } from "./i18n";
 import type { LimitTile } from "./limit-strip";
 
@@ -104,7 +104,16 @@ export interface SummaryRow {
 	resetsAt: number | null;
 	/** Its reset time has passed and no newer reading came yet (the bar still shows the old share). */
 	stale: boolean;
+	/** Spent over the allowance (a budget window), summed over the accounts when every one says it in one currency. */
+	amount: LimitAmount | null;
 }
+/** The accounts' amounts added up, or null when one of them has none or they count in different currencies. */
+const totalAmount = (ws: (Window | undefined)[]): LimitAmount | null => {
+	const amounts = ws.filter((w): w is Window => !!w).map((w) => w.amount);
+	if (!amounts.length || amounts.some((a) => !a || a.currency !== amounts[0]!.currency)) return null;
+	const sum = (pick: (a: LimitAmount) => number) => Math.round(amounts.reduce((s, a) => s + pick(a!), 0) * 100) / 100;
+	return { used: sum((a) => a.used), limit: sum((a) => a.limit), ...(amounts[0]!.currency ? { currency: amounts[0]!.currency } : {}) };
+};
 const windowName = (w: Window): string => nameOf(w.label);
 /** An account's main windows (5-hour and plain weekly) when it has any, else every window it reported. */
 const mainOf = (ws: Window[]): Window[] => {
@@ -153,6 +162,7 @@ export function summaryRows(tile: LimitTile, mark: LimitMark | null = tileMark(t
 				color: poolColor(mark, pool || undefined),
 				resetsAt: resets.length ? Math.min(...resets) : null,
 				stale: known.length > 0 && !resets.length,
+				amount: totalAmount(ws),
 			});
 		}
 	}

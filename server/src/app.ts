@@ -29,6 +29,7 @@ import { AcpRefresher } from "./acp/refresh.ts";
 import { acpProfileOf } from "./agent-family.ts";
 import { AcpLogins } from "./acp/login.ts";
 import { AcpProfiles, isAcpProvider } from "./acp/profiles.ts";
+import { reapAgyDelegateDirs } from "./acp/delegate-agy.ts";
 import { AcpTools } from "./acp/tools.ts";
 import { AcpBridge, acpBridgeBaseUrl } from "./acp/bridge.ts";
 import { registerAcpBridgeRoutes } from "./routes/acp-bridge-routes.ts";
@@ -255,6 +256,11 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
 	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
 	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
+	// a crash leaves CLI subagent folders (with a copy of a login) behind: sweep them at start and every hour after,
+	// so a leftover that was still fresh at a quick restart does not wait for the next subagent call
+	void reapAgyDelegateDirs(acpProfiles.delegateRoot);
+	const delegateSweep = setInterval(() => void reapAgyDelegateDirs(acpProfiles.delegateRoot), 3_600_000);
+	delegateSweep.unref?.();
 	const acpQuotas = new AcpQuotas({ command: (id) => acpProfiles.quotaCommand(id) });
 	// Automatic account switching per CLI (acp/failover.ts): which accounts spent their limit, shown in the settings.
 	const acpFailover = new AcpFailover(db);
@@ -299,6 +305,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const pendingSweep = setInterval(() => void expirePending(), opts.acpPendingSweepMs ?? 20_000);
 	pendingSweep.unref?.();
 	teardown.onClose(() => clearInterval(pendingSweep));
+	teardown.onClose(() => clearInterval(delegateSweep));
 	const registerAcp = () => {
 		const hidden = acpProfiles.hiddenModelKeys();
 		registry.isModelHidden = (provider, model) => hidden.has(`${provider}/${model}`);

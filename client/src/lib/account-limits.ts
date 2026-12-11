@@ -8,8 +8,34 @@ export interface AccountLimits {
 	/** The account's display name (servers from before it omit it). */
 	label?: string;
 	status: "ok" | "unavailable" | "auth" | "error";
-	windows: { label: string; group?: string; usedPercent: number; windowMinutes: number | null; resetsAt?: number | null }[];
+	windows: { label: string; group?: string; usedPercent: number; windowMinutes: number | null; resetsAt?: number | null; amount?: LimitAmount }[];
 	checkedAt?: number;
+}
+
+/** What a budget window has spent of its allowance (Mistral's monthly dollars), when the source says it. */
+export interface LimitAmount {
+	used: number;
+	limit: number;
+	/** ISO 4217 code ("USD"); without one the numbers read plain ("18 / 150"). */
+	currency?: string;
+}
+
+/**
+ * "$1.50 / $150": spent over the allowance, in the locale's digits and the currency's narrow sign; a whole amount
+ * without cents, any other with two. A code Intl does not know reads plain ("1.50 / 150").
+ */
+export function amountText(a: LimitAmount): string {
+	const one = (n: number): string => {
+		const digits = Number.isInteger(n) ? 0 : 2;
+		const opts: Intl.NumberFormatOptions = { minimumFractionDigits: digits, maximumFractionDigits: digits };
+		try {
+			if (a.currency) return new Intl.NumberFormat(localeTag(), { ...opts, style: "currency", currency: a.currency, currencyDisplay: "narrowSymbol" }).format(n);
+		} catch {
+			// an unknown code: the number alone
+		}
+		return new Intl.NumberFormat(localeTag(), opts).format(n);
+	};
+	return `${one(a.used)} / ${one(a.limit)}`;
 }
 
 /** How full a bar reads: plenty, getting low, nearly out. */
@@ -43,13 +69,19 @@ export function orderWindows<W extends Window>(windows: readonly W[]): W[] {
 }
 
 /**
- * A window's name for people. The CLIs and extensions name windows in English by kind ("5-hour", "Weekly",
- * "Weekly · Opus") or by length ("1-day", "30-day", "2-hour", "Limit"); anything else is the tool's own name, kept.
+ * A window's name for people. The CLIs and extensions name windows in English by kind ("5-hour", "Weekly", "Monthly")
+ * or by length ("1-day", "30-day", "2-hour", "Limit"), a scoped one as kind · scope ("Weekly · Opus", "Monthly · API":
+ * the kind translated, the scope kept); anything else is the tool's own name, kept.
  */
 export function windowName(label: string): string {
+	const dot = label.indexOf(" · ");
+	if (dot > 0) {
+		const kind = label.slice(0, dot);
+		const named = windowName(kind);
+		return named === kind ? label : `${named} · ${label.slice(dot + 3)}`;
+	}
 	if (label === "5-hour") return t("{n}시간", { n: 5 });
 	if (label === "Weekly") return t("주간");
-	if (label.startsWith("Weekly · ")) return `${t("주간")} · ${label.slice(9)}`;
 	if (label === "Monthly" || label === "30-day") return t("월간");
 	if (label === "1-day") return t("일간");
 	if (label === "Limit") return t("한도");
