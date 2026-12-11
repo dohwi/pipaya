@@ -13,7 +13,8 @@ let base: string;
 
 beforeAll(async () => {
 	dir = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-term-")));
-	const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: TOKEN, workspaceRoot: dir, logLevel: "silent" };
+	// Use an in-memory DB so afterAll strictly tests terminal cwd/child handle release rather than SQLite file handles.
+	const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: ":memory:", token: TOKEN, workspaceRoot: dir, logLevel: "silent" };
 	app = await buildApp(cfg, { home: dir, builtinSkills: false, extensionDirs: [] });
 	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	const addr = app.server.server.address() as { port: number };
@@ -21,8 +22,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await app.close();
-	// Windows can hold the temp directory briefly while the pseudoconsole's handles close.
-	rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+	rmSync(dir, { recursive: true, force: true });
 });
 
 const api = async (method: string, path: string, body?: unknown) => {
@@ -319,6 +319,7 @@ describe.skipIf(process.platform !== "win32")("windows ConPTY terminals API", ()
 		expect(cmd).toBeDefined();
 		const made = await api("POST", "/terminals", { shell: cmd!.path, cols: 80, rows: 24 });
 		expect(made.status).toBe(201);
+		expect(made.json.pty).toBe(true);
 		const a = attach(made.json.id);
 		try {
 			await a.open;
@@ -328,12 +329,40 @@ describe.skipIf(process.platform !== "win32")("windows ConPTY terminals API", ()
 		} finally {
 			a.ws.close();
 			expect((await api("DELETE", `/terminals/${made.json.id}`)).status).toBe(200);
+			await until(() => a.state.closed, 10_000).catch(() => {});
+			for (let i = 0; i < 100 && (await api("GET", "/terminals")).json.terminals.some((t: { id: string }) => t.id === made.json.id); i++) await Bun.sleep(30);
+		}
+	}, 30_000);
+
+	test.skipIf(!conPtyReady)("normal shell exit releases its working directory immediately without retries", async () => {
+		const cwd = realpathSync(mkdtempSync(join(dir, "normal-exit-")));
+		const made = await api("POST", "/terminals", { cwd, cols: 90, rows: 24 });
+		expect(made.status).toBe(201);
+		expect(made.json.pty).toBe(true);
+		const id = made.json.id as string;
+		const a = attach(id);
+		try {
+			await a.open;
+			await until(() => a.state.frames.some((f) => f.type === "hello"));
+			await until(() => plain(a.state.text).includes("PS "), 15_000);
+			a.ws.send(JSON.stringify({ type: "input", data: "exit\r" }));
+			await until(() => a.state.closed, 15_000);
+			expect(a.state.frames.some((f) => f.type === "exit")).toBe(true);
+			for (let i = 0; i < 100 && (await api("GET", "/terminals")).json.terminals.some((t: { id: string }) => t.id === id); i++) await Bun.sleep(30);
+			expect((await api("GET", "/terminals")).json.terminals.some((t: { id: string }) => t.id === id)).toBe(false);
+			// No retries: normal exit must release the working directory handle immediately.
+			rmSync(cwd, { recursive: true, force: true });
+		} finally {
+			a.ws.close();
+			await api("DELETE", `/terminals/${id}`).catch(() => {});
 		}
 	}, 30_000);
 
 	test.skipIf(!conPtyReady)("closing a Windows ConPTY terminal terminates its foreground child process", async () => {
-		const made = await api("POST", "/terminals", { cols: 90, rows: 24 });
+		const cwd = realpathSync(mkdtempSync(join(dir, "pty-child-")));
+		const made = await api("POST", "/terminals", { cwd, cols: 90, rows: 24 });
 		expect(made.status).toBe(201);
+		expect(made.json.pty).toBe(true);
 		const id = made.json.id as string;
 		const a = attach(id);
 		let kidPid = 0;
@@ -357,6 +386,8 @@ describe.skipIf(process.platform !== "win32")("windows ConPTY terminals API", ()
 					return true;
 				}
 			}, 10_000);
+			kidPid = 0;
+			rmSync(cwd, { recursive: true, force: true });
 		} finally {
 			a.ws.close();
 			await api("DELETE", `/terminals/${id}`).catch(() => {});
@@ -370,14 +401,17 @@ describe.skipIf(process.platform !== "win32")("windows ConPTY terminals API", ()
 		}
 	}, 40_000);
 
-	test("pipe fallback (pty: false) still runs PowerShell, strips escapes, and exits cleanly on Windows", async () => {
+	test("pipe fallback (pty: false) runs PowerShell, terminates child processes, and releases cwd on Windows", async () => {
 		const { TerminalManager } = await import("../src/terminals.ts");
 		const { EventBus } = await import("../src/events.ts");
 		const { openDb } = await import("../src/db.ts");
-		const manager = new TerminalManager(new EventBus(openDb(":memory:")), { enabled: true, defaultWorkdir: () => dir, pty: false });
+		const cwd = realpathSync(mkdtempSync(join(dir, "pipe-fb-")));
+		const db = openDb(":memory:");
+		const manager = new TerminalManager(new EventBus(db), { enabled: true, defaultWorkdir: () => cwd, pty: false });
 		expect(manager.support().pty).toBe(false);
 		let out = "";
 		let exited = false;
+		let kidPid = 0;
 		const decoder = new TextDecoder();
 		const info = manager.create({});
 		expect(info.pty).toBe(false);
@@ -393,13 +427,94 @@ describe.skipIf(process.platform !== "win32")("windows ConPTY terminals API", ()
 			await until(() => out.includes("PS "), 15_000);
 			manager.write(info.id, '\x1b[AWrite-Output ("fb-" + (20+22))\r');
 			await until(() => out.includes("fb-42"), 15_000);
+			manager.write(info.id, 'bun -e "console.log(\'PKID:\' + process.pid); setInterval(() => {}, 1000)"\r');
+			await until(() => /PKID:(\d+)/.test(out), 15_000);
+			kidPid = Number(/PKID:(\d+)/.exec(out)![1]);
+			expect(kidPid).toBeGreaterThan(0);
+
 			manager.kill(info.id);
-			await until(() => exited && !manager.has(info.id), 10_000);
+			await manager.shutdown();
+			expect(exited).toBe(true);
+			expect(manager.has(info.id)).toBe(false);
+			// After awaited shutdown(), the child must already be gone and cwd immediately removable without polling/retries.
+			expect(() => process.kill(kidPid, 0)).toThrow();
+			kidPid = 0;
+			rmSync(cwd, { recursive: true, force: true });
 		} finally {
 			attached.detach();
 			await manager.shutdown();
+			db.close();
+			if (kidPid > 0) {
+				try {
+					process.kill(kidPid, "SIGKILL");
+				} catch {
+					/* already dead */
+				}
+			}
 		}
-	}, 30_000);
+	}, 40_000);
+
+	test.skipIf(!conPtyReady)("app.close() tears down live ConPTY + child and releases temp cwd immediately", async () => {
+		const subDir = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-term-close-")));
+		const subCfg: Config = { host: "127.0.0.1", port: 0, dataDir: subDir, dbPath: ":memory:", token: TOKEN, workspaceRoot: subDir, logLevel: "silent" };
+		const subApp = await buildApp(subCfg, { home: subDir, builtinSkills: false, extensionDirs: [] });
+		await subApp.server.listen({ host: "127.0.0.1", port: 0 });
+		const subPort = (subApp.server.server.address() as { port: number }).port;
+		const subBase = `http://127.0.0.1:${subPort}`;
+		let kidPid = 0;
+		let ws: WebSocket | undefined;
+		try {
+			const res = await fetch(`${subBase}/terminals`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ cols: 90, rows: 24 }),
+			});
+			expect(res.status).toBe(201);
+			const created = (await res.json()) as { id: string; pty: boolean };
+			expect(created.pty).toBe(true);
+
+			ws = new WebSocket(`${subBase.replace("http", "ws")}/terminals/${created.id}/ws?token=${TOKEN}`);
+			ws.binaryType = "arraybuffer";
+			const decoder = new TextDecoder();
+			let text = "";
+			let hello = false;
+			ws.onmessage = (m) => {
+				if (typeof m.data === "string") {
+					if (JSON.parse(m.data).type === "hello") hello = true;
+				} else {
+					text += decoder.decode(m.data as ArrayBuffer, { stream: true });
+				}
+			};
+			await new Promise((r, j) => ((ws!.onopen = r), (ws!.onerror = j)));
+			await until(() => hello && plain(text).includes("PS "), 15_000);
+			ws.send(JSON.stringify({ type: "input", data: 'bun -e "console.log(\'SKID:\' + process.pid); setInterval(() => {}, 1000)"\r' }));
+			await until(() => /SKID:(\d+)/.test(plain(text)), 15_000);
+			kidPid = Number(/SKID:(\d+)/.exec(plain(text))![1]);
+			expect(kidPid).toBeGreaterThan(0);
+
+			// Do NOT DELETE the terminal first: server shutdown alone must tear down the ConPTY, its child, and release subDir.
+			ws.close();
+			await subApp.close();
+			// Immediately after close() (no polling, no retries): the child must already be gone and subDir removable.
+			expect(() => process.kill(kidPid, 0)).toThrow();
+			kidPid = 0;
+			rmSync(subDir, { recursive: true, force: true });
+		} finally {
+			ws?.close();
+			try {
+				await subApp.close();
+			} catch {
+				/* already closed */
+			}
+			if (kidPid > 0) {
+				try {
+					process.kill(kidPid, "SIGKILL");
+				} catch {
+					/* already dead */
+				}
+			}
+		}
+	}, 45_000);
 });
 
 describe("TerminalManager limits", () => {
@@ -480,6 +595,178 @@ describe("TerminalManager limits", () => {
 			expect(manager.has(info.id)).toBe(false);
 		} finally {
 			finishTreeKill();
+			await manager.shutdown();
+		}
+	});
+
+	test("shutdown awaits in-flight Windows tree-kill even after the root shell already exited", async () => {
+		const localShell = await sh();
+		let releaseTreeKill!: () => void;
+		const treeKillPending = new Promise<void>((resolve) => {
+			releaseTreeKill = resolve;
+		});
+		let treeKillSettled = false;
+		const { manager } = await make(true, {
+			platform: "win32",
+			pty: false,
+			shells: [{ name: "sh", path: localShell }],
+			killWinTree: async () => {
+				await treeKillPending;
+				treeKillSettled = true;
+			},
+		});
+		const info = manager.create({});
+		try {
+			manager.kill(info.id);
+			// Terminate the root shell immediately so finish() removes it from `live` while tree-kill is still pending.
+			process.kill(info.pid, "SIGKILL");
+			await until(() => !manager.has(info.id), 5000);
+			let shutdownDone = false;
+			const shutting = manager.shutdown().then(() => {
+				shutdownDone = true;
+			});
+			await Bun.sleep(100);
+			expect(treeKillSettled).toBe(false);
+			expect(shutdownDone).toBe(false);
+			releaseTreeKill();
+			await shutting;
+			expect(treeKillSettled).toBe(true);
+			expect(shutdownDone).toBe(true);
+		} finally {
+			releaseTreeKill();
+			await manager.shutdown();
+		}
+	});
+
+	test("shutdown awaits deferred stdin.end() during normal exit finalization", async () => {
+		let releaseExit!: (code: number) => void;
+		const exited = new Promise<number>((resolve) => {
+			releaseExit = resolve;
+		});
+		let releaseStdinEnd!: () => void;
+		const stdinEndPending = new Promise<void>((resolve) => {
+			releaseStdinEnd = resolve;
+		});
+		let stdinEndSettled = false;
+		const fakeProc = {
+			pid: 999999,
+			exitCode: null as number | null,
+			signalCode: null,
+			exited,
+			kill: () => {},
+			terminal: { write: () => {}, resize: () => {}, close: () => {} },
+			stdin: {
+				end: () =>
+					stdinEndPending.then(() => {
+						stdinEndSettled = true;
+					}),
+			},
+		} as unknown as Bun.Subprocess;
+		const { manager } = await make(true, {
+			platform: "linux",
+			pty: true,
+			shells: [{ name: "sh", path: "/bin/sh" }],
+			spawnPty: () => fakeProc,
+		});
+		const info = manager.create({});
+		let clientExited = false;
+		const attached = manager.attach(info.id, {
+			output: () => {},
+			exit: () => {
+				clientExited = true;
+			},
+		});
+		try {
+			// Normal exit (no kill() called): finish() removes from live and awaits stdin.end().
+			releaseExit(0);
+			await until(() => !manager.has(info.id), 2000);
+			let shutdownDone = false;
+			const shutting = manager.shutdown().then(() => {
+				shutdownDone = true;
+			});
+			await Bun.sleep(80);
+			expect(stdinEndSettled).toBe(false);
+			expect(clientExited).toBe(false);
+			expect(shutdownDone).toBe(false);
+			releaseStdinEnd();
+			await shutting;
+			expect(stdinEndSettled).toBe(true);
+			expect(clientExited).toBe(true);
+			expect(shutdownDone).toBe(true);
+		} finally {
+			attached.detach();
+			releaseExit(0);
+			releaseStdinEnd();
+			await manager.shutdown();
+		}
+	});
+
+	test("shutdown started before process exit waits for deferred finish() cleanup", async () => {
+		let releaseExit!: (code: number) => void;
+		const exited = new Promise<number>((resolve) => {
+			releaseExit = resolve;
+		});
+		let releaseStdinEnd!: () => void;
+		const stdinEndPending = new Promise<void>((resolve) => {
+			releaseStdinEnd = resolve;
+		});
+		let stdinEndSettled = false;
+		const fakeProc = {
+			pid: 999998,
+			exitCode: null as number | null,
+			signalCode: null,
+			exited,
+			kill: () => {},
+			terminal: { write: () => {}, resize: () => {}, close: () => {} },
+			stdin: {
+				end: () =>
+					stdinEndPending.then(() => {
+						stdinEndSettled = true;
+					}),
+			},
+		} as unknown as Bun.Subprocess;
+		const { manager } = await make(true, {
+			platform: "linux",
+			pty: true,
+			shells: [{ name: "sh", path: "/bin/sh" }],
+			spawnPty: () => fakeProc,
+		});
+		const info = manager.create({});
+		let secondClientExited = false;
+		const a = manager.attach(info.id, {
+			output: () => {},
+			exit: () => {
+				throw new Error("boom");
+			},
+		});
+		const b = manager.attach(info.id, {
+			output: () => {},
+			exit: () => {
+				secondClientExited = true;
+			},
+		});
+		try {
+			// Start shutdown BEFORE exited resolves so finish() begins after shutdown snapshot.
+			let shutdownDone = false;
+			const shutting = manager.shutdown(4000).then(() => {
+				shutdownDone = true;
+			});
+			await Bun.sleep(50);
+			releaseExit(0);
+			await until(() => !manager.has(info.id), 2000);
+			await Bun.sleep(50);
+			expect(stdinEndSettled).toBe(false);
+			expect(shutdownDone).toBe(false);
+			releaseStdinEnd();
+			await shutting;
+			expect(stdinEndSettled).toBe(true);
+			expect(secondClientExited).toBe(true);
+			expect(shutdownDone).toBe(true);
+		} finally {
+			a.detach();
+			b.detach();
+			releaseExit(0);
+			releaseStdinEnd();
 			await manager.shutdown();
 		}
 	});

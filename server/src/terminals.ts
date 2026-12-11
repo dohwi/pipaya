@@ -246,6 +246,8 @@ export interface TerminalOptions {
 
 export class TerminalManager {
 	private live = new Map<string, Live>();
+	/** In-flight stop/tree-kill promises kept until settled, even after `finish()` removes the terminal from `live`. */
+	private pendingStops = new Set<Promise<void>>();
 	private titleTimer: ReturnType<typeof setInterval> | null = null;
 	private readonly platform: NodeJS.Platform;
 	private readonly windowsBuild: number | undefined;
@@ -435,67 +437,92 @@ export class TerminalManager {
 	}
 
 	private stop(t: Live): Promise<void> {
-		if (t.closed) return Promise.resolve();
 		if (t.stopping) return t.stopping;
-		if (this.platform === "win32") {
-			t.stopping = (async () => {
-				// Sequence tree-kill BEFORE any root-only kill so taskkill can enumerate descendants while the shell PID still exists
-				// (ClosePseudoConsole can stall on pre-24H2 Windows if grandchildren linger).
-				const pid = t.proc.pid;
-				if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
-					try {
-						const tk = this.opts.killWinTree
-							? this.opts.killWinTree(pid)
-							: Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { windowsHide: true, stdout: "ignore", stderr: "ignore", stdin: "ignore" }).exited;
-						await tk.catch(() => {});
-					} catch {
-						/* fall through to root kill */
-					}
-				}
-				if (t.proc.exitCode === null && t.proc.signalCode === null) {
-					try {
-						t.proc.kill("SIGKILL");
-					} catch {
-						/* already gone */
-					}
-				}
-				await raceTimeout(t.done, 2000);
-			})();
-			return t.stopping;
-		}
-		t.stopping = (async () => {
-			try {
-				t.proc.kill("SIGHUP");
-			} catch {
-				/* already gone */
-			}
-			await raceTimeout(t.done, 2000);
-			if (t.proc.exitCode === null && t.proc.signalCode === null) {
-				try {
-					t.proc.kill("SIGKILL");
-				} catch {
-					/* already gone */
-				}
-				await raceTimeout(t.done, 1000);
-			}
-		})();
-		return t.stopping;
+		if (t.closed) return Promise.resolve();
+		const run =
+			this.platform === "win32"
+				? (async () => {
+						// Sequence tree-kill BEFORE any root-only kill so taskkill can enumerate descendants while the shell PID still exists
+						// (ClosePseudoConsole can stall on pre-24H2 Windows if grandchildren linger).
+						const pid = t.proc.pid;
+						if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+							try {
+								const tk = this.opts.killWinTree
+									? this.opts.killWinTree(pid)
+									: Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { windowsHide: true, stdout: "ignore", stderr: "ignore", stdin: "ignore" }).exited;
+								await tk.catch(() => {});
+							} catch {
+								/* fall through to root kill */
+							}
+						}
+						if (t.proc.exitCode === null && t.proc.signalCode === null) {
+							try {
+								t.proc.kill("SIGKILL");
+							} catch {
+								/* already gone */
+							}
+						}
+						await raceTimeout(t.done, 2000);
+					})()
+				: (async () => {
+						try {
+							t.proc.kill("SIGHUP");
+						} catch {
+							/* already gone */
+						}
+						await raceTimeout(t.done, 2000);
+						if (t.proc.exitCode === null && t.proc.signalCode === null) {
+							try {
+								t.proc.kill("SIGKILL");
+							} catch {
+								/* already gone */
+							}
+							await raceTimeout(t.done, 1000);
+						}
+					})();
+		t.stopping = run;
+		this.pendingStops.add(run);
+		const untrack = () => {
+			this.pendingStops.delete(run);
+		};
+		run.then(untrack, untrack);
+		return run;
 	}
 
-	private finish(id: string, code: number | null) {
+	private finish(id: string, code: number | null): Promise<void> {
 		const t = this.live.get(id);
-		if (!t || t.closed) return;
+		if (!t || t.closed) return Promise.resolve();
 		t.closed = true;
-		this.live.delete(id);
-		if (!this.live.size && this.titleTimer) (clearInterval(this.titleTimer), (this.titleTimer = null));
-		try {
-			t.proc.terminal?.close();
-		} catch {
-			/* already closed */
-		}
-		for (const c of t.clients) c.exit(code);
-		t.clients.clear();
-		this.bus.publish(null, "terminal_closed", { id, exitCode: code }, { ephemeral: true });
+		const cleanup = (async () => {
+			this.live.delete(id);
+			if (!this.live.size && this.titleTimer) (clearInterval(this.titleTimer), (this.titleTimer = null));
+			try {
+				t.proc.terminal?.close();
+			} catch {
+				/* already closed */
+			}
+			try {
+				const endRes = (t.proc.stdin as { end?: () => unknown } | null)?.end?.();
+				if (endRes && typeof (endRes as PromiseLike<unknown>).then === "function") await Promise.resolve(endRes).catch(() => {});
+			} catch {
+				/* already closed */
+			}
+			for (const c of t.clients) {
+				try {
+					c.exit(code);
+				} catch {
+					/* client listener failed */
+				}
+			}
+			t.clients.clear();
+			this.bus.publish(null, "terminal_closed", { id, exitCode: code }, { ephemeral: true });
+		})();
+		this.pendingStops.add(cleanup);
+		const untrack = () => {
+			this.pendingStops.delete(cleanup);
+		};
+		cleanup.then(untrack, untrack);
+		return cleanup;
 	}
 
 	/** Attach a viewer: it gets the kept output at once, then everything new. */
@@ -521,8 +548,10 @@ export class TerminalManager {
 
 	async shutdown(timeoutMs = 5000): Promise<void> {
 		if (this.titleTimer) (clearInterval(this.titleTimer), (this.titleTimer = null));
-		const stops = [...this.live.values()].map((t) => this.stop(t));
-		if (stops.length) await raceTimeout(Promise.all(stops), timeoutMs);
+		const live = [...this.live.values()];
+		for (const t of live) void this.stop(t);
+		const waits = [...this.pendingStops, ...live.map((t) => t.done)];
+		if (waits.length) await raceTimeout(Promise.all(waits), timeoutMs);
 	}
 
 	/* ---------- titles that follow what runs in the terminal ---------- */
