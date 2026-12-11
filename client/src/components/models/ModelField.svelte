@@ -117,7 +117,7 @@
 	<span class="mname">{shownName ?? shown}</span>
 	{#if current?.reasoning && level}<span class="tag think opt" data-opt="level" data-level={level} title={t("추론 강도")}>{level}</span>{/if}
 	{#if takesTier(current) && tier}<span class="tag speed opt" data-opt="tier" title={t("응답 속도")}>{tierLabel(tier)}</span>{/if}
-	{#if account}<span class="tag acct opt" data-opt="account" title={pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
+	{#if account}<span class="tag acct opt" data-opt="account" title={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
 </button>

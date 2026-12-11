@@ -1,4 +1,5 @@
 import { isAcpProvider } from "./agent-family";
+import { cliValue, isAutoModelId } from "./acp-auto";
 import type { AcpProfile, DefaultModelSelection, ModelInfo, ProviderInfo, ServiceTier, ThinkingLevel } from "./types";
 
 export type LaunchRef = { provider: string; profile?: string };
@@ -158,11 +159,16 @@ export function resolveLaunch(
 	const selected = preferred && choices.find(c => same(c.ref, preferred));
 	// A click must not silently create a chat on a different endpoint if its account disappears.
 	if (explicit && !selected) return null;
+	// "any account" of a CLI (`*/<model>`): no endpoint of its own; the server puts the chat on an account that can run it
+	const anyAccount = serverDefault && isAutoModelId(serverDefault.model) ? models.find(m => m.provider === serverDefault.provider && m.id === serverDefault.model && m.configured && m.available !== false) : undefined;
+	if (anyAccount && !selected) return sameDefault({ provider: anyAccount.provider, model: anyAccount.id }, models, serverDefault);
 	const serverEndpoint = serverDefault && launchConnection(serverDefault);
 	const endpoint = selected ?? choices.find(c => serverEndpoint && same(c.ref, serverEndpoint)) ?? choices[0];
 	if (!endpoint) return null;
 	const eligible = endpointModels(endpoint.ref, models);
-	const global = eligible.find(m => m.provider === serverDefault?.provider && m.id === serverDefault.model);
+	// an "any account" default launched on one account of that CLI is that account's same model
+	const globalId = anyAccount && endpoint.ref.profile ? `${endpoint.ref.profile}/${cliValue(anyAccount.id)}` : serverDefault?.model;
+	const global = eligible.find(m => m.provider === serverDefault?.provider && m.id === globalId);
 	const saved = defaults.find(d => same(d, endpoint.ref));
 	const local = saved && eligible.find(m => m.id === saved.model);
 	const fallback = eligible.find(m => m.id === endpoint.ref.profile) ?? eligible[0];
@@ -170,12 +176,13 @@ export function resolveLaunch(
 	if (!model) return null;
 	// The endpoint's own strength and speed apply only when its own default model is the one launched.
 	const own = model === local && (selected || model !== global) ? saved : undefined;
-	return sameDefault({provider:model.provider, model:model.id}, models, serverDefault, own);
+	return sameDefault({provider:model.provider, model:model.id}, models, serverDefault, own, !own && model === global);
 }
 
-function sameDefault(ref: {provider: string; model: string}, models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, own?: {thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier}): DefaultModelSelection {
+/** `isDefault`: `ref` is what the server default stands for (its "any account" model on one account), so its strength and speed apply. */
+function sameDefault(ref: {provider: string; model: string}, models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, own?: {thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier}, isDefault = false): DefaultModelSelection {
 	const model = models.find((m) => m.provider === ref.provider && m.id === ref.model);
-	const saved = own ? { thinkingLevel: own.thinkingLevel, serviceTier: own.serviceTier } : serverDefault && ref.provider === serverDefault.provider && ref.model === serverDefault.model ? serverDefault : null;
+	const saved = own ? { thinkingLevel: own.thinkingLevel, serviceTier: own.serviceTier } : serverDefault && (isDefault || (ref.provider === serverDefault.provider && ref.model === serverDefault.model)) ? serverDefault : null;
 	const thinkingLevel = saved?.thinkingLevel ?? model?.defaultThinkingLevel;
 	return {
 		provider: ref.provider,

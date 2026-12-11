@@ -120,6 +120,17 @@ describe("launch defaults", () => {
 		expect(launchKey({ provider: "a/b", profile: "c" })).not.toBe(launchKey({ provider: "a", profile: "b/c" }));
 	});
 
+	test("an 'any account' server default launches as itself; on one account of its CLI it is that account's same model", () => {
+		const two = [...models, model(cli.provider, "agy-2", { api: "acp" }), model(cli.provider, "agy-2/fast", { api: "acp" }), model(cli.provider, "*/fast", { api: "acp", acpAuto: true })];
+		const list = launchChoices(two, providers, [...profiles, account("agy-2", "Work")]);
+		const anyDefault = { provider: cli.provider, model: "*/fast", thinkingLevel: "high" as const, serviceTier: null };
+		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, list, two, anyDefault)).toEqual(anyDefault);
+		expect(resolveLaunch({ default: { provider: cli.provider, profile: "agy-2" } }, list, two, anyDefault)).toEqual({ ...anyDefault, model: "agy-2/fast" });
+		expect(resolveLaunch({ default: apiEndpoint }, list, two, anyDefault)?.provider).toBe("studio");
+		// gone from the catalog (accounts down to one): the usual fallback
+		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, choices, models, anyDefault)).toMatchObject({ provider: "studio" });
+	});
+
 	test("uses a per-endpoint default for explicit and pinned launches without changing the server default", () => {
 		const defaults = [{...apiEndpoint, model:"other"}, {...cliEndpoint, model:"agy-1/fast"}];
 		const resolve = (prefs = DEFAULT_LAUNCH_PREFS, explicit?: typeof apiEndpoint) => resolveLaunch(prefs, choices, models, serverDefault, explicit, defaults);
