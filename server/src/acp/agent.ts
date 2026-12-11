@@ -8,7 +8,7 @@ import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHeal
 import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
-import { contentText, mapTool, newTurns, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
+import { commandFailed, contentText, mapTool, newTurns, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
 /** One of pipaya's tools with its arguments, as the bridge ran it and as the CLI reports it (keys in a fixed order). */
@@ -287,6 +287,7 @@ export class AcpAgent {
 	private finishCall(id: string, isError: boolean) {
 		const entry = this.calls.get(id)!;
 		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider, this.codexBridgeName);
+		isError ||= commandFailed(details);
 		this.state.pendingToolCalls.delete(id); this.askedFirst.delete(id);
 		this.emit({ type: "tool_execution_end", toolCallId: id, toolName: call.name, result: { content, details }, isError });
 		const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: call.name, content, details, isError, timestamp: Date.now() };
@@ -470,16 +471,15 @@ export class AcpAgent {
 		// A sparse replay may have older/empty output. Keep the stored blocks until the CLI
 		// actually sends new output (mergeTool may reject a native task's input preview).
 		if (entry.keepStoredReport && (explicitOutput(u) || u.content?.length && entry.wire.content === u.content)) entry.keepStoredReport = false;
-		const { call, content: mapped, details: acpDetails } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, this.codexBridgeName);
+		const { call, content, details: acpDetails } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, this.codexBridgeName, entry.keepStoredReport ? entry.result?.content : undefined);
 		// a card that got a pipaya tool's own details (a subagent's usage) keeps them: a later CLI update only renews `acp`
 		const details = entry.pipayaDetails ? { ...entry.pipayaDetails, ...acpDetails } : acpDetails;
-		const content = entry.keepStoredReport && entry.result ? entry.result.content : mapped;
 		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
 			Object.assign(entry.call, call);
 			this.opts.onToolCallChanged?.(entry.message, call);
 		}
 		if (entry.result) {
-			const isError = entry.wire.status === "failed";
+			const isError = entry.wire.status === "failed" || commandFailed(acpDetails);
 			if (entry.result.isError !== isError || entry.result.toolName !== call.name || JSON.stringify(content) !== JSON.stringify(entry.result.content) || JSON.stringify(details) !== JSON.stringify(entry.result.details)) {
 				Object.assign(entry.result, { toolName: call.name, content, details, isError });
 				this.opts.onToolCallChanged?.(entry.result);
@@ -726,7 +726,7 @@ export class AcpAgent {
 			return { rpc, replay: turns };
 		} catch (e) {
 			await rpc.close();
-			if (isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
+			if (!(e instanceof AcpResumeError) && isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
 			// a conversation the CLI cannot reopen is this session's problem, not a broken CLI
 			if (!this.stopping() && !(e instanceof AcpResumeError)) this.health({ kind: "fault", message: e instanceof Error ? e.message : String(e) });
 			throw e;
@@ -849,10 +849,10 @@ export class AcpAgent {
 				if (skipQuestionNotice(message)) return;
 				start();
 			}
-			error = isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
+			error = !(e instanceof AcpResumeError) && isAuthError(e) ? notLoggedIn(this.opts.kind) : e instanceof Error ? e.message : "ACP request failed";
 			// a login refused while the CLI started comes as the plain "not logged in" error connectOnce throws
-			if (!this.controller!.signal.aborted) failure = classifyAcpFailure({ error: e, signedOut: isAuthError(e) || (e instanceof Error && e.message === notLoggedIn(this.opts.kind)) });
-			if (isAuthError(e)) this.health({ kind: "auth" });
+			if (!(e instanceof AcpResumeError) && !this.controller!.signal.aborted) failure = classifyAcpFailure({ error: e, signedOut: isAuthError(e) || (e instanceof Error && e.message === notLoggedIn(this.opts.kind)) });
+			if (!(e instanceof AcpResumeError) && isAuthError(e)) this.health({ kind: "auth" });
 			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}

@@ -13,7 +13,7 @@
 	import { navChain } from "../../lib/nav-focus";
 	import { voice } from "../../lib/voice.svelte";
 	import { applyMods, keySequence, touchLines, type Mods } from "../../lib/terminal-keys";
-	import { appTakesKey, clipboardKey, localEcho, terminalEditAction, terminalSocketUrl, type TerminalInfo } from "../../lib/terminal";
+	import { appTakesKey, clipboardKey, localEcho, terminalEditAction, terminalSocketUrl, windowsPtyOptions, type TerminalInfo } from "../../lib/terminal";
 	import { Api } from "../../lib/api";
 
 	/**
@@ -29,6 +29,7 @@
 	let status = $state<"connecting" | "open" | "offline" | "exited">("connecting");
 	let exitCode = $state<number | null>(null);
 	let term: Terminal | undefined;
+	let mountedServerId: string | null = $state(null);
 	let refitNow: (() => void) | undefined;
 	/** Helper-key bar above the soft keyboard: on touch screens and phone-width windows */
 	const showBar = $derived(isTouch() || viewport.narrow);
@@ -81,6 +82,10 @@
 		requestAnimationFrame(() => refitNow?.());
 	});
 	$effect(() => {
+		const support = (mountedServerId ? app.links[mountedServerId] : app.link)?.terminalSupport;
+		if (term) term.options.windowsPty = windowsPtyOptions(pty, support);
+	});
+	$effect(() => {
 		// not while the user walks the tab strip or the sidebar with the arrows (as the composer, lib/focus-guard)
 		if (focused && term && status !== "exited" && shouldTakeFocus(document.activeElement)) term.focus();
 	});
@@ -89,9 +94,11 @@
 		const conn = app.conn;
 		if (!host || !conn) return;
 		const serverId = app.serverId;
+		mountedServerId = serverId;
 		// Bound to the server this terminal lives on, like `conn`: switching servers must not move its socket.
 		const api = new Api(conn);
 		const fit = new FitAddon();
+		const windowsPty = windowsPtyOptions(terminal.pty, (serverId ? app.links[serverId] : app.link)?.terminalSupport);
 		const xt = new Terminal({
 			fontFamily: fontStack(),
 			fontSize: app.prefs.terminal.fontSize,
@@ -99,6 +106,7 @@
 			cursorBlink: app.prefs.terminal.cursorBlink,
 			scrollback: app.prefs.terminal.scrollback,
 			convertEol: false,
+			...(windowsPty ? { windowsPty } : {}),
 			theme: theme(),
 		});
 		term = xt;

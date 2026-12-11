@@ -268,6 +268,25 @@ describe("request limits (maxConcurrent)", () => {
 	});
 });
 
+describe("a model's own compaction settings", () => {
+	test("only set fields are sent, an empty or image model's are dropped, and they round-trip", () => {
+		const own = { auto: false, thresholdPercent: 60, model: { provider: "p", model: "light" } };
+		const f = filled({ rows: [row({ compaction: own }), row({ id: "m2", compaction: { keepRecentTokens: undefined } }), row({ id: "img", imageGeneration: true, compaction: { auto: true } })] });
+		const out = (collectModels(f, true, none, false) as any).out;
+		expect(out[0].compaction).toEqual(own);
+		expect("compaction" in out[1]).toBe(false);
+		expect("compaction" in out[2]).toBe(false);
+		const p = { id: "p", name: "P", baseUrl: "http://x/v1", api: "openai-completions", authRequired: false, configured: true, hasStoredKey: false,
+			models: [{ id: "m", contextWindow: 1000, maxTokens: 100, reasoning: false, vision: false, compaction: own }] } as CustomProvider;
+		const back = formFromProvider(p);
+		expect(back.rows[0]!.compaction).toEqual(own);
+		expect(back.rows[0]!.compaction).not.toBe(own); // a copy: editing the form never changes the loaded provider
+		const before = snapshot(back);
+		back.rows[0]!.compaction = { ...own, thresholdPercent: 70 };
+		expect(snapshot(back)).not.toBe(before);
+	});
+});
+
 describe("connection keys and proxy", () => {
 	const provider = (over: Partial<CustomProvider> = {}): CustomProvider => ({ id: "p", name: "P", baseUrl: "http://x/v1", api: "openai-completions", authRequired: true, models: [], configured: true, hasStoredKey: true, ...over });
 	test("an older server without keys gives an empty list", async () => {

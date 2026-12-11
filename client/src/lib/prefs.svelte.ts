@@ -27,6 +27,7 @@ import {
 } from "./ux-prefs";
 
 import { parseLimitAlertAt, parseLimitStripMode, type LimitAlertAt, type LimitStripMode } from "./limit-strip";
+import { DEFAULT_VOICE_DUCK_LEVEL, mediaDuck, parseVoiceDuckLevel, parseVoiceDuckMedia } from "./media-duck";
 
 const readHiddenTiles = (): string[] => {
   const raw = read<unknown>(K.limitHidden, []);
@@ -109,6 +110,10 @@ export class Preferences {
   nativeInputKeys = $state(read<unknown>(K.nativeInputKeys, true) !== false);
   /** The voice input shortcut fires even while a text field or terminal has focus (its key then types nothing). */
   voiceKeyInInputs = $state(read<unknown>(K.voiceKeyInInputs, false) === true);
+  /** Lower device/page media volume while voice input (STT) is recording. */
+  voiceDuckMedia = $state(parseVoiceDuckMedia(read<unknown>(K.voiceDuckMedia, false)));
+  /** Target media volume percent (0-80) while voice input is recording (desktop/web). */
+  voiceDuckLevel = $state(parseVoiceDuckLevel(read<unknown>(K.voiceDuckLevel, DEFAULT_VOICE_DUCK_LEVEL)));
   /** The account limit strip: header right end (sidebar top on a phone), or off. */
   limitStrip = $state<LimitStripMode>(parseLimitStripMode(read<unknown>(K.limitStrip, "auto")));
   /** Remaining percent that raises a toast once per window; 0 never. */
@@ -152,6 +157,8 @@ export class Preferences {
     this.reducedMotion = parseReducedMotionPref(read<unknown>(K.reducedMotion, "system"));
     this.nativeInputKeys = read<unknown>(K.nativeInputKeys, true) !== false;
     this.voiceKeyInInputs = read<unknown>(K.voiceKeyInInputs, false) === true;
+    this.voiceDuckMedia = parseVoiceDuckMedia(read<unknown>(K.voiceDuckMedia, false));
+    this.voiceDuckLevel = parseVoiceDuckLevel(read<unknown>(K.voiceDuckLevel, DEFAULT_VOICE_DUCK_LEVEL));
     this.limitStrip = parseLimitStripMode(read<unknown>(K.limitStrip, "auto"));
     this.limitAlert = parseLimitAlertAt(read<unknown>(K.limitAlert, 10));
     this.limitHidden = readHiddenTiles();
@@ -362,6 +369,22 @@ export class Preferences {
   setVoiceKeyInInputs(on: boolean) {
     this.voiceKeyInInputs = on;
     write(K.voiceKeyInInputs, on);
+  }
+
+  setVoiceDuckMedia(on: boolean) {
+    this.voiceDuckMedia = on;
+    write(K.voiceDuckMedia, on);
+    if (!on) void mediaDuck.release();
+  }
+
+  setVoiceDuckLevel(percent: number) {
+    this.voiceDuckLevel = parseVoiceDuckLevel(percent);
+    write(K.voiceDuckLevel, this.voiceDuckLevel);
+  }
+
+  /** Apply an updated duck level immediately if a recording is currently ducking media. */
+  applyVoiceDuckLevel() {
+    if (this.voiceDuckMedia && mediaDuck.ducked) void mediaDuck.acquire(this.voiceDuckLevel);
   }
 
   /** Bind `combo` to `id`. A combo can only do one thing, so another action holding it is unbound and returned. */

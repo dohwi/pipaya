@@ -88,7 +88,7 @@ Bun은 서버 작업 디렉터리의 `.env`를 읽습니다. `.env.example`을 �
 | GET | `/activity` | 사이드바 표시용: 세션별 실행 중/승인 대기 상태 |
 | GET/POST | `/groups` | 세션 그룹(이름 있는 분할 창 레이아웃, 세션 2~8개). `name`을 생략하면 서버가 `Group N`을 쓰고, 클라이언트는 보통 현지화된 이름을 보냅니다 |
 | PATCH/DELETE | `/groups/:id` | 그룹 이름·레이아웃 변경, 삭제. 세션이 2개 미만이 되면(닫히거나 삭제된 세션은 그룹을 떠납니다) 서버가 그룹을 제거하고 `group_deleted`를 보냅니다 |
-| GET | `/terminals/info` | 터미널 지원 정보: `{enabled, platform, pty, shell, shells[], max}`. Linux/macOS는 사용자 셸을 PTY로, Windows는 PowerShell(`pwsh` → `powershell` → `cmd`)을 파이프로 실행합니다(`pty: false`) |
+| GET | `/terminals/info` | 터미널 지원 정보: `{enabled, platform, pty, windowsBuild?, shell, shells[], max}`. Linux/macOS는 사용자 셸을 PTY로, Windows는 PowerShell(`pwsh` → `powershell` → `cmd`)을 ConPTY(`pty: true`)로 실행하며 PTY를 쓸 수 없을 때만 파이프(`pty: false`)로 폴백합니다 |
 | GET/POST | `/terminals` | 열린 셸 목록(메모리에만 있어 재시작하면 끝남). `POST {cwd?, shell?, title?, cols?, rows?}`. id는 `term_`로 시작하며 그룹 레이아웃에 세션과 함께 들어갈 수 있습니다 |
 | PATCH/DELETE | `/terminals/:id` | 이름 변경, 셸 종료(`terminal_closed`, 그룹에서도 빠짐) |
 | WS | `/terminals/:id/ws` | 연결(`?ticket=`, 위 참고): `hello`, 보관된 출력(binary), 이후 실시간 출력. `{type:"input",data}` / `{type:"resize",cols,rows}`를 보내고, 셸이 끝나면 `{type:"exit",code}` |

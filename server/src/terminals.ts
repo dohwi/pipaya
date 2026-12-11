@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { release } from "node:os";
 import { resolve } from "node:path";
 import Type, { type Static } from "typebox";
 import { badRequest, HttpError, notFound } from "./errors.ts";
@@ -9,8 +10,9 @@ import { isInside } from "./tools.ts";
 /**
  * Interactive shells on the server's own OS, shown in the client as panes next to conversations.
  *
- * Linux / macOS run the user's shell in a real pseudo-terminal (Bun's built-in PTY). Windows has no PTY in Bun, so the
- * shell (PowerShell by default) runs over plain pipes: the client echoes what is typed itself (`pty: false`).
+ * Linux, macOS and Windows all run the user's shell in a real pseudo-terminal (Bun's built-in PTY: openpty on POSIX,
+ * ConPTY on Windows). If a Windows host cannot open a ConPTY (older Windows or Bun runtime), the server falls back to
+ * plain pipes and the client echoes what is typed itself (`pty: false`).
  *
  * Terminals live in memory only: a server restart ends them. Every terminal keeps the tail of its output so a client
  * that (re)attaches sees the screen it left. Several clients may attach to one terminal at once.
@@ -29,7 +31,7 @@ export const TerminalSchema = Type.Object({
 	title: Type.String(),
 	cwd: Type.String(),
 	shell: Type.String({ description: "Executable path of the shell" }),
-	pty: Type.Boolean({ description: "false: plain pipes (Windows), the client echoes input itself" }),
+	pty: Type.Boolean({ description: "false: plain pipes fallback when PTY/ConPTY is unavailable; the client echoes input itself" }),
 	pid: Type.Integer(),
 	createdAt: Type.Integer({ description: "Unix ms" }),
 });
@@ -40,6 +42,7 @@ export const TerminalSupport = Type.Object({
 	enabled: Type.Boolean(),
 	platform: Type.String({ description: "process.platform of the server: linux, darwin, win32, ..." }),
 	pty: Type.Boolean(),
+	windowsBuild: Type.Optional(Type.Integer({ description: "Windows OS build number (e.g. 22631), for xterm.js ConPTY heuristics" })),
 	shell: Type.Union([ShellSchema, Type.Null()], { description: "The default shell; null when none was found" }),
 	shells: Type.Array(ShellSchema),
 	max: Type.Integer(),
@@ -83,11 +86,12 @@ const leaf = (path: string) => path.split(/[\\/]/).pop() ?? path;
 export function shellArgs(path: string, pty: boolean): string[] {
 	const name = leaf(path).toLowerCase().replace(/\.exe$/, "");
 	if (name === "pwsh" || name === "powershell") {
-		const utf8 = "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)";
+		const utf8 = "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding";
 		// Over pipes `-Command -` draws no prompt, decodes stdin in the OEM code page and splits errors onto stderr: run our own small loop instead.
 		return pty ? ["-NoLogo", "-NoExit", "-Command", utf8] : ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(POWERSHELL_PIPE_LOOP, "utf16le").toString("base64")];
 	}
-	if (name === "cmd") return ["/Q", "/K", "chcp 65001>nul"];
+	// Over pipes `/Q` suppresses command echo because the client echoes locally; under ConPTY cmd echoes and draws its prompt itself.
+	if (name === "cmd") return pty ? ["/K", "chcp 65001>nul"] : ["/Q", "/K", "chcp 65001>nul"];
 	if (["bash", "zsh", "fish", "sh", "ksh", "dash"].includes(name)) return pty ? ["-l"] : ["-i"];
 	return [];
 }
@@ -127,7 +131,7 @@ export function shellEnv(source: Record<string, string | undefined> = process.en
 	const env: Record<string, string> = {};
 	for (const [k, v] of Object.entries(source)) {
 		if (v === undefined) continue;
-		if (k.startsWith("PIPAYA_")) continue; // like the agent's bash: nothing of the server's own configuration
+		if (k.toUpperCase().startsWith("PIPAYA_")) continue; // like the agent's bash: nothing of the server's own configuration
 		env[k] = v;
 	}
 	env.TERM = "xterm-256color";
@@ -175,11 +179,52 @@ interface Live {
 	/** Bytes of an escape sequence split across output chunks. */
 	oscCarry: string;
 	proc: Bun.Subprocess;
+	done: Promise<void>;
+	stopping?: Promise<void>;
 	scrollback: Scrollback;
 	clients: Set<TerminalClient>;
 	write(data: string): void;
 	resize(cols: number, rows: number): void;
 	closed: boolean;
+}
+
+function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, ms);
+		timer.unref?.();
+	});
+	return Promise.race([promise.then(() => {}, () => {}), timeout]).finally(() => {
+		if (timer !== undefined) clearTimeout(timer);
+	});
+}
+
+/** Extracts the numeric build from `os.release()` on Windows (e.g. `"10.0.22631"` -> `22631`). */
+export function parseWindowsBuild(osRelease: string): number | undefined {
+	const part = osRelease.split(".")[2];
+	if (!part || !/^\d+$/.test(part)) return undefined;
+	const n = Number.parseInt(part, 10);
+	return n > 0 ? n : undefined;
+}
+
+let probedWindowsPty: boolean | null = null;
+
+/** True when this Bun runtime and OS can spawn a pseudo-terminal (openpty on POSIX, ConPTY on Windows). */
+export function detectPtySupport(platform: NodeJS.Platform = process.platform, hostPlatform: NodeJS.Platform = process.platform, probe?: () => boolean): boolean {
+	if (typeof Bun.Terminal !== "function") return false;
+	if (platform !== "win32") return true;
+	if (probe) return probe();
+	if (hostPlatform !== "win32") return true;
+	if (probedWindowsPty === null) {
+		try {
+			const t = new Bun.Terminal({ cols: 80, rows: 24, data() {} });
+			t.close();
+			probedWindowsPty = true;
+		} catch {
+			probedWindowsPty = false;
+		}
+	}
+	return probedWindowsPty;
 }
 
 export interface TerminalOptions {
@@ -189,12 +234,23 @@ export interface TerminalOptions {
 	confineTo?: string;
 	platform?: NodeJS.Platform;
 	shells?: Shell[];
+	/** Override PTY capability detection (mainly for tests). */
+	pty?: boolean;
+	/** Override Windows OS build number reported in /terminals/info (mainly for tests). */
+	windowsBuild?: number;
+	/** Test hook: override PTY subprocess spawn to exercise ConPTY fallback paths. */
+	spawnPty?: (cmd: string[], opts: { cwd: string; env: Record<string, string>; cols: number; rows: number; onData: (data: Uint8Array) => void }) => Bun.Subprocess;
+	/** Test hook: override Windows tree-kill (`taskkill /T /F /PID`) to verify sequencing. */
+	killWinTree?: (pid: number) => Promise<unknown>;
 }
 
 export class TerminalManager {
 	private live = new Map<string, Live>();
+	/** In-flight stop/tree-kill promises kept until settled, even after `finish()` removes the terminal from `live`. */
+	private pendingStops = new Set<Promise<void>>();
 	private titleTimer: ReturnType<typeof setInterval> | null = null;
 	private readonly platform: NodeJS.Platform;
+	private readonly windowsBuild: number | undefined;
 	readonly shells: Shell[];
 	readonly pty: boolean;
 
@@ -204,11 +260,20 @@ export class TerminalManager {
 	) {
 		this.platform = opts.platform ?? process.platform;
 		this.shells = opts.shells ?? detectShells(this.platform);
-		this.pty = this.platform !== "win32";
+		this.pty = opts.pty ?? detectPtySupport(this.platform);
+		this.windowsBuild = opts.windowsBuild ?? (this.platform === "win32" && process.platform === "win32" ? parseWindowsBuild(release()) : undefined);
 	}
 
 	support(): Static<typeof TerminalSupport> {
-		return { enabled: this.opts.enabled, platform: this.platform, pty: this.pty, shell: this.shells[0] ?? null, shells: this.shells, max: MAX_TERMINALS };
+		return {
+			enabled: this.opts.enabled,
+			platform: this.platform,
+			pty: this.pty,
+			...(this.windowsBuild !== undefined ? { windowsBuild: this.windowsBuild } : {}),
+			shell: this.shells[0] ?? null,
+			shells: this.shells,
+			max: MAX_TERMINALS,
+		};
 	}
 
 	has(id: string): boolean {
@@ -255,69 +320,104 @@ export class TerminalManager {
 			const t = this.live.get(id);
 			if (t) this.readOsc(t, data);
 		};
-		const cmd = [shell.path, ...shellArgs(shell.path, this.pty)];
 		const env = shellEnv();
 		let live: Live;
-		if (this.pty) {
-			const proc = Bun.spawn(cmd, {
-				windowsHide: true,
-				cwd,
-				env,
-				terminal: { cols, rows, data: (_t, data) => emit(new Uint8Array(data)) },
-			});
-			live = {
-				info: undefined as unknown as TerminalInfo,
-				named: !!input.title?.trim(),
-				oscTitle: null,
-				oscCarry: "",
-				proc,
-				scrollback,
-				clients,
-				closed: false,
-				write: (d) => proc.terminal?.write(d),
-				resize: (c, r) => proc.terminal?.resize(c, r),
-			};
+		let usedPty = this.pty;
+		if (usedPty) {
+			try {
+				const ptyCmd = [shell.path, ...shellArgs(shell.path, true)];
+				const proc = this.opts.spawnPty
+					? this.opts.spawnPty(ptyCmd, { cwd, env, cols, rows, onData: emit })
+					: Bun.spawn(ptyCmd, {
+							windowsHide: true,
+							cwd,
+							env,
+							terminal: { cols, rows, data: (_t, data) => emit(new Uint8Array(data)) },
+						});
+				live = {
+					info: undefined as unknown as TerminalInfo,
+					named: !!input.title?.trim(),
+					oscTitle: null,
+					oscCarry: "",
+					proc,
+					done: Promise.resolve(),
+					scrollback,
+					clients,
+					closed: false,
+					write: (d) => {
+						try {
+							proc.terminal?.write(d);
+						} catch {
+							/* closing */
+						}
+					},
+					resize: (c, r) => proc.terminal?.resize(c, r),
+				};
+			} catch (err) {
+				// On Windows, if ConPTY spawn fails at runtime despite the startup probe, fall back to plain pipes for this terminal.
+				if (this.platform !== "win32") throw err;
+				usedPty = false;
+				live = this.spawnPipes(shell.path, cwd, env, !!input.title?.trim(), scrollback, clients, emit);
+			}
 		} else {
-			// Windows: no PTY. Plain pipes, stderr merged into the same stream.
-			const proc = Bun.spawn(cmd, { windowsHide: true, cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-			const pump = async (stream: ReadableStream<Uint8Array>) => {
-				for await (const chunk of stream) emit(normalizeNewlines(chunk));
-			};
-			void pump(proc.stdout).catch(() => {});
-			void pump(proc.stderr).catch(() => {});
-			live = {
-				info: undefined as unknown as TerminalInfo,
-				named: !!input.title?.trim(),
-				oscTitle: null,
-				oscCarry: "",
-				proc,
-				scrollback,
-				clients,
-				closed: false,
-				write: (d) => {
-					// xterm sends Enter as \r; a line-reading shell needs \r\n.
-					const text = stripEscapes(d).replace(/\r(?!\n)/g, "\r\n");
-					if (!text) return;
-					proc.stdin.write(text);
-					proc.stdin.flush();
-				},
-				resize: () => {},
-			};
+			live = this.spawnPipes(shell.path, cwd, env, !!input.title?.trim(), scrollback, clients, emit);
 		}
 		live.info = {
 			id,
 			title: input.title?.trim() || leaf(shell.path).replace(/\.exe$/i, ""),
 			cwd,
 			shell: shell.path,
-			pty: this.pty,
+			pty: usedPty,
 			pid: live.proc.pid,
 			createdAt: Date.now(),
 		};
 		this.live.set(id, live);
-		void live.proc.exited.then((code) => this.finish(id, code));
+		live.done = live.proc.exited.then((code) => this.finish(id, code));
 		this.watchTitles();
 		this.bus.publish(null, "terminal_created", live.info, { ephemeral: true });
 		return live.info;
+	}
+
+	private spawnPipes(
+		shellPath: string,
+		cwd: string,
+		env: Record<string, string>,
+		named: boolean,
+		scrollback: Scrollback,
+		clients: Set<TerminalClient>,
+		emit: (data: Uint8Array) => void,
+	): Live {
+		// Plain pipes fallback: stderr merged into the same stream, escape sequences stripped.
+		const cmd = [shellPath, ...shellArgs(shellPath, false)];
+		const proc = Bun.spawn(cmd, { windowsHide: true, cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+		const pump = async (stream: ReadableStream<Uint8Array>) => {
+			for await (const chunk of stream) emit(normalizeNewlines(chunk));
+		};
+		void pump(proc.stdout).catch(() => {});
+		void pump(proc.stderr).catch(() => {});
+		return {
+			info: undefined as unknown as TerminalInfo,
+			named,
+			oscTitle: null,
+			oscCarry: "",
+			proc,
+			done: Promise.resolve(),
+			scrollback,
+			clients,
+			closed: false,
+			write: (d) => {
+				// xterm sends Enter as \r; a line-reading shell needs \r\n.
+				const text = stripEscapes(d).replace(/\r(?!\n)/g, "\r\n");
+				if (!text) return;
+				try {
+					proc.stdin.write(text);
+					proc.stdin.flush();
+				} catch {
+					/* closing */
+				}
+			},
+			resize: () => {},
+		};
 	}
 
 	rename(id: string, title: string): TerminalInfo {
@@ -333,41 +433,96 @@ export class TerminalManager {
 	kill(id: string): void {
 		const t = this.live.get(id);
 		if (!t) throw notFound("terminal");
-		this.stop(t);
+		void this.stop(t);
 	}
 
-	private stop(t: Live) {
-		try {
-			t.proc.kill("SIGHUP");
-		} catch {
-			/* already gone */
-		}
-		const p = t.proc;
-		setTimeout(() => {
-			if (p.exitCode === null && p.signalCode === null) {
+	private stop(t: Live): Promise<void> {
+		if (t.stopping) return t.stopping;
+		if (t.closed) return Promise.resolve();
+		const run =
+			this.platform === "win32"
+				? (async () => {
+						// Sequence tree-kill BEFORE any root-only kill so taskkill can enumerate descendants while the shell PID still exists
+						// (ClosePseudoConsole can stall on pre-24H2 Windows if grandchildren linger).
+						const pid = t.proc.pid;
+						if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+							try {
+								const tk = this.opts.killWinTree
+									? this.opts.killWinTree(pid)
+									: Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { windowsHide: true, stdout: "ignore", stderr: "ignore", stdin: "ignore" }).exited;
+								await tk.catch(() => {});
+							} catch {
+								/* fall through to root kill */
+							}
+						}
+						if (t.proc.exitCode === null && t.proc.signalCode === null) {
+							try {
+								t.proc.kill("SIGKILL");
+							} catch {
+								/* already gone */
+							}
+						}
+						await raceTimeout(t.done, 2000);
+					})()
+				: (async () => {
+						try {
+							t.proc.kill("SIGHUP");
+						} catch {
+							/* already gone */
+						}
+						await raceTimeout(t.done, 2000);
+						if (t.proc.exitCode === null && t.proc.signalCode === null) {
+							try {
+								t.proc.kill("SIGKILL");
+							} catch {
+								/* already gone */
+							}
+							await raceTimeout(t.done, 1000);
+						}
+					})();
+		t.stopping = run;
+		this.pendingStops.add(run);
+		const untrack = () => {
+			this.pendingStops.delete(run);
+		};
+		run.then(untrack, untrack);
+		return run;
+	}
+
+	private finish(id: string, code: number | null): Promise<void> {
+		const t = this.live.get(id);
+		if (!t || t.closed) return Promise.resolve();
+		t.closed = true;
+		const cleanup = (async () => {
+			this.live.delete(id);
+			if (!this.live.size && this.titleTimer) (clearInterval(this.titleTimer), (this.titleTimer = null));
+			try {
+				t.proc.terminal?.close();
+			} catch {
+				/* already closed */
+			}
+			try {
+				const endRes = (t.proc.stdin as { end?: () => unknown } | null)?.end?.();
+				if (endRes && typeof (endRes as PromiseLike<unknown>).then === "function") await Promise.resolve(endRes).catch(() => {});
+			} catch {
+				/* already closed */
+			}
+			for (const c of t.clients) {
 				try {
-					p.kill("SIGKILL");
+					c.exit(code);
 				} catch {
-					/* gone */
+					/* client listener failed */
 				}
 			}
-		}, 2000).unref?.();
-	}
-
-	private finish(id: string, code: number | null) {
-		const t = this.live.get(id);
-		if (!t || t.closed) return;
-		t.closed = true;
-		this.live.delete(id);
-		if (!this.live.size && this.titleTimer) (clearInterval(this.titleTimer), (this.titleTimer = null));
-		try {
-			t.proc.terminal?.close();
-		} catch {
-			/* already closed */
-		}
-		for (const c of t.clients) c.exit(code);
-		t.clients.clear();
-		this.bus.publish(null, "terminal_closed", { id, exitCode: code }, { ephemeral: true });
+			t.clients.clear();
+			this.bus.publish(null, "terminal_closed", { id, exitCode: code }, { ephemeral: true });
+		})();
+		this.pendingStops.add(cleanup);
+		const untrack = () => {
+			this.pendingStops.delete(cleanup);
+		};
+		cleanup.then(untrack, untrack);
+		return cleanup;
 	}
 
 	/** Attach a viewer: it gets the kept output at once, then everything new. */
@@ -391,9 +546,12 @@ export class TerminalManager {
 		}
 	}
 
-	shutdown(): void {
+	async shutdown(timeoutMs = 5000): Promise<void> {
 		if (this.titleTimer) (clearInterval(this.titleTimer), (this.titleTimer = null));
-		for (const t of this.live.values()) this.stop(t);
+		const live = [...this.live.values()];
+		for (const t of live) void this.stop(t);
+		const waits = [...this.pendingStops, ...live.map((t) => t.done)];
+		if (waits.length) await raceTimeout(Promise.all(waits), timeoutMs);
 	}
 
 	/* ---------- titles that follow what runs in the terminal ---------- */

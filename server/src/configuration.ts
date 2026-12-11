@@ -23,6 +23,7 @@ import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from 
 import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
 import { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
+import { cleanModelCompaction, ModelCompactionSchema, type ModelCompaction } from "./compaction.ts";
 import { checkProxy, HTTP_PROXY_SCHEMES, maskProxyUrl, normalizeProxyUrl, PROXY_URL_MAX, proxiedFetch, restoreProxyPassword } from "./proxy-url.ts";
 import { ConnectionKeys, keyHint, MAX_CONNECTION_KEYS, PRIMARY_KEY_ID, withKeyFailover, withKeyImages, type PublicKey } from "./connection-keys.ts";
 import { randomUUID } from "node:crypto";
@@ -72,6 +73,7 @@ export const CustomProviderBody = Type.Object({
 		defaultThinkingLevel: Type.Optional(Thinking),
 		defaultServiceTier: Type.Optional(Tier),
 		maxConcurrent: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT, description: "Most requests to this model at once (its own line, inside the connection's limit). Left out = only the connection's limit applies." })),
+		compaction: Type.Optional(ModelCompactionSchema),
 		serviceTiers: Type.Optional(Type.Array(Type.Union([Type.Literal("flex"), Type.Literal("priority"), Type.Literal("ultrafast")]), { uniqueItems: true, description: "Speeds besides standard this model accepts as `service_tier`, on a proxy that passes it on (CLIProxyAPI: priority for GPT models). Left out: the speeds OpenRouter lists for the matched model; empty: none. Only for OpenAI-format connections that are not OpenRouter, whose speeds come from its catalog." })),
 	}), { maxItems: 100, description: "May be empty: a connection can be saved first and its models added afterwards." }),
 }, { additionalProperties: false });
@@ -715,12 +717,19 @@ export class Configuration {
 				} else if (match) await checkAdvertisedTier(this.registry.serviceTiers, match.id, m.defaultServiceTier);
 				else throw badRequest("a default service tier requires an OpenRouter chat model, an OpenRouter match or listed speeds");
 			}
+			if (m.compaction) {
+				if (m.imageGeneration) throw badRequest(`${m.id.trim()}: an image model has no compaction settings`);
+				if (m.compaction.model && isAcpProvider(m.compaction.model.provider)) throw badRequest(`${m.id.trim()}: an agent CLI profile cannot be the compaction model`);
+			}
 			if (!m.defaultThinkingLevel) continue;
 			if (!m.reasoning || m.imageGeneration) throw badRequest(`${m.id.trim()}: only a reasoning model can have a default thinking level`);
 			if (!supportedLevelsFor(this.catalog, m).includes(m.defaultThinkingLevel)) throw badRequest(`${m.id.trim()}: the default thinking level must be one of ${supportedLevelsFor(this.catalog, m).join(", ")}`);
 		}
 		const { keys: _keys, proxy: _proxy, ...fields } = input;
-		const p: CustomProvider = { ...fields, id, name: input.name.trim(), baseUrl: url.toString().replace(/\/$/, ""), models: input.models.map((m) => ({ ...m, id: m.id.trim() })) };
+		const p: CustomProvider = { ...fields, id, name: input.name.trim(), baseUrl: url.toString().replace(/\/$/, ""), models: input.models.map(({ compaction, ...m }) => {
+			const own = m.imageGeneration ? undefined : cleanModelCompaction(compaction);
+			return { ...m, id: m.id.trim(), ...(own ? { compaction: own } : {}) };
+		}) };
 		const defaultModel = this.effectiveDefaults();
 		if (defaultModel?.provider === id && !ids.includes(defaultModel.model)) throw conflict("cannot remove the default model; change defaults first");
 		const off = input.models.find((m) => m.disabled && defaultModel?.provider === id && defaultModel.model === m.id.trim());
@@ -965,11 +974,13 @@ export class Configuration {
 	}
 
 	private buildProvider(p: CustomProvider) {
-		const models: (Model<CustomProvider["api"]> & { defaultThinkingLevel?: ThinkingLevel; imageApi?: ImageApi; serviceTiers?: string[]; tierCatalogId?: string; streamReasoning?: true; maxConcurrent?: number; providerMaxConcurrent?: number })[] = p.models.filter((m) => !m.disabled).map((m) => ({
+		const models: (Model<CustomProvider["api"]> & { defaultThinkingLevel?: ThinkingLevel; imageApi?: ImageApi; serviceTiers?: string[]; tierCatalogId?: string; streamReasoning?: true; maxConcurrent?: number; providerMaxConcurrent?: number; compaction?: ModelCompaction })[] = p.models.filter((m) => !m.disabled).map((m) => ({
 			id: m.id, name: m.name ?? m.id, api: p.api, provider: p.id, baseUrl: p.baseUrl,
 			// read by the concurrency gate (concurrency-gate.ts) on every call, so a changed limit applies to the next waiter
 			...(p.maxConcurrent ? { providerMaxConcurrent: p.maxConcurrent } : {}),
 			...(m.maxConcurrent ? { maxConcurrent: m.maxConcurrent } : {}),
+			// read by CompactionSettings.forModel / resolveModel (compaction.ts): this model's own compaction settings
+			...(m.compaction && !m.imageGeneration ? { compaction: m.compaction } : {}),
 			// read by showsReasoning (models.ts): the owner's own connection, so it may ask a proxy to stream its thinking
 			streamReasoning: true as const,
 			...(m.defaultServiceTier ? { defaultServiceTier: m.defaultServiceTier } : {}),

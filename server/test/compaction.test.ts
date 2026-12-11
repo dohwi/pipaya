@@ -219,6 +219,64 @@ describe("POST /sessions/:id/compact", () => {
 		db.close();
 	});
 
+	test("a model's own compaction settings win over the server-wide ones, and fields left out follow them", async () => {
+		const provider = (models: unknown[]) => api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models });
+		try {
+			await api("PUT", "/compaction", { auto: false, model: null, thresholdPercent: 90, keepRecentTokens: 20_000 });
+			// saved with the model, empty overrides dropped, and an image model / agent CLI summary model refused
+			expect((await provider([{ ...ECHO_MODEL, compaction: { model: { provider: "echo", model: LIGHT.id }, auto: true, thresholdPercent: 50 } }, { ...LIGHT, compaction: {} }])).status).toBe(200);
+			const saved = (await api("GET", "/configuration")).json.providers.find((p: any) => p.id === "echo").models;
+			expect(saved[0].compaction).toEqual({ model: { provider: "echo", model: LIGHT.id }, auto: true, thresholdPercent: 50 });
+			expect(saved[1].compaction).toBeUndefined();
+			expect((await provider([ECHO_MODEL, { ...LIGHT, compaction: { model: { provider: "acp-claude", model: "x" } } }])).status).toBe(400);
+			expect((await provider([ECHO_MODEL, { ...LIGHT, compaction: { thresholdPercent: 10 } }])).status).toBe(400);
+			expect((await provider([ECHO_MODEL, { ...LIGHT, compaction: { bogus: 1 } }])).status).toBe(400);
+			expect((await provider([{ ...ECHO_MODEL, compaction: { model: { provider: "echo", model: LIGHT.id }, auto: true, thresholdPercent: 50 } }, LIGHT])).status).toBe(200);
+
+			// a session on ECHO uses its summary model and its auto=on (the server-wide one is off)
+			const id = await newSession();
+			expect((await api("GET", `/sessions/${id}`)).json.compaction.autoEnabled).toBe(true);
+			for (const t of ["one", "two", "three"]) await say(id, t);
+			upstream.requests.length = 0;
+			const r = await api("POST", `/sessions/${id}/compact`, {});
+			expect(r.status).toBe(200);
+			expect(r.json.model).toEqual({ provider: "echo", model: LIGHT.id, custom: true });
+			const forEcho = app.sessions.compactionFor(id)!;
+			expect([forEcho.auto, forEcho.thresholdPercent, forEcho.keepRecentTokens]).toEqual([true, 50, 20_000]);
+
+			// a session on LIGHT has no overrides: everything server-wide
+			const light = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: LIGHT.id })).json.id as string;
+			expect((await api("GET", `/sessions/${light}`)).json.compaction.autoEnabled).toBe(false);
+			expect(app.sessions.compactionFor(light)!.thresholdPercent).toBe(90);
+		} finally {
+			await provider([ECHO_MODEL, LIGHT]);
+			await api("PUT", "/compaction", { auto: false, model: null });
+		}
+	});
+
+	test("forModel merges a model's overrides and resolveModel prefers its usable summary model", () => {
+		const db = new Database(":memory:", { strict: true });
+		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL)");
+		const own: Record<string, unknown> = {
+			tuned: { compaction: { auto: false, keepRecentTokens: 8000, model: { provider: "echo", model: "light", thinkingLevel: "low" } } },
+			stale: { compaction: { model: { provider: "echo", model: "gone" } } },
+			junk: { compaction: { thresholdPercent: 5 } },
+		};
+		const registry = { models: { getModel: (p: string, m: string) => (m === "gone" ? undefined : { provider: p, id: m, ...(own[m] as object) }) } } as any;
+		const settings = new CompactionSettings(db, registry);
+		settings.set({ auto: true, model: { provider: "echo", model: "global" }, thresholdPercent: 70 });
+		const tuned = settings.forModel({ provider: "echo", model: "tuned" });
+		expect([tuned.auto, tuned.thresholdPercent, tuned.keepRecentTokens]).toEqual([false, 70, 8000]);
+		expect<unknown>(settings.resolveModel({ provider: "echo", model: "tuned" })).toEqual({ provider: "echo", model: "light", thinkingLevel: "low", custom: true });
+		// a summary model that is gone falls back to the server-wide one; an invalid override is ignored
+		expect(settings.resolveModel({ provider: "echo", model: "stale" })).toEqual({ provider: "echo", model: "global", custom: true });
+		expect(settings.forModel({ provider: "echo", model: "junk" }).thresholdPercent).toBe(70);
+		// a session model that is not registered (or an agent CLI) has no overrides
+		expect(settings.forModel({ provider: "echo", model: "gone" }).auto).toBe(true);
+		expect(settings.forModel({ provider: "acp-claude", model: "tuned" }).auto).toBe(true);
+		db.close();
+	});
+
 	test("the summary's cost is counted in the session usage, and events are published", async () => {
 		await api("PUT", "/compaction", { auto: false, model: null });
 		const id = await newSession();

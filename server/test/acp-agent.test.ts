@@ -37,6 +37,15 @@ test("maps calls, results and subsequent assistant turn", async () => {
 	expect(events.filter(e => e.type.startsWith("tool_")).map(e => e.type)).toEqual(["tool_execution_start", "tool_execution_update", "tool_execution_end"]);
 	expect(events.filter(e => e.type === "turn_end")[0]?.toolResults).toEqual(agent.state.messages.filter(m => m.role === "toolResult")); expect(agent.state.pendingToolCalls.size).toBe(0);
 });
+test("a completed Antigravity command with a nonzero exit emits and stores an error", async () => {
+	const { agent, events } = setup(); await agent.prompt("shell failure");
+	expect(events.find(e => e.type === "tool_execution_end")).toMatchObject({ isError: true });
+	expect(agent.state.messages[2]).toMatchObject({ toolName: "bash", isError: true, details: { acp: { status: "completed", exitCode: 1 } } });
+});
+test("a later raw Antigravity command report replaces buffered output and its exit code", async () => {
+	const { agent } = setup(); await agent.prompt("corrected shell failure");
+	expect(agent.state.messages[2]).toMatchObject({ toolName: "bash", isError: false, content: [{ type: "text", text: "Command exited with code 0." }], details: { acp: { exitCode: 0 } } });
+});
 test("batches adjacent calls and interrupts unfinished tools", async () => {
 	const { agent } = setup(); await agent.prompt("interrupt tools"); expect((agent.state.messages[1] as AssistantMessage).content.length).toBe(2);
 	expect(agent.state.messages.filter(m => m.role === "toolResult" && m.isError)).toHaveLength(2);

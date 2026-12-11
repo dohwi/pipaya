@@ -35,4 +35,5 @@ tauri-plugin-barcode-scanner = "2"
 tauri-winrt-notification = "0.8"
 # Same versions tauri/wry already use: needed to switch off WebView2's browser shortcuts (Ctrl+F, Ctrl+P, F5 …).
 webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant"] }
 windows-core = "0.62"

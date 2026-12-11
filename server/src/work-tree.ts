@@ -146,7 +146,9 @@ export function workTargets(
 	const own = repoOf(cwd, undefined, metaAllowed);
 	if (!own) return [];
 	const ownRealTop = real(own.top);
-	return worktreesOf(own.root, metaAllowed)
+	const trees = worktreesOf(own.root, metaAllowed);
+	if (!trees.some(w => real(w.path) === ownRealTop)) return [];
+	return trees
 		.map((w) => {
 			const home = real(w.path) === ownRealTop;
 			return { path: home ? own.top : w.path, branch: w.branch, home };
@@ -170,7 +172,7 @@ export function resolveMove(
 	if (!isDir(target)) throw new Error(`${target} is not a folder`);
 	if (!allowed(target)) throw new Error(`${target} is outside the workspace this server may use`);
 	const there = repoOf(target, undefined, metaAllowed);
-	if (!there || real(there.root) !== real(own.root)) {
+	if (!there || real(there.root) !== real(own.root) || !workTargets(cwd, allowed, metaAllowed).some(w => real(w.path) === real(there.top))) {
 		const list = workTargets(cwd, allowed, metaAllowed).map((w) => `${w.path}${w.branch ? ` (${w.branch})` : ""}`).join(", ");
 		throw new Error(`${target} is not a working tree of this session's repository (${own.root}). Move to one of: ${list || "none"}. To work outside it, use absolute paths or a new session (peer create with cwd).`);
 	}

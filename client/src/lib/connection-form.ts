@@ -35,6 +35,8 @@ export interface Row {
 	unavailable?: boolean;
 	/** Most requests to this model at once, as typed; "" = only the connection's limit */
 	maxConcurrent: string;
+	/** This model's own compaction settings; undefined (or a field left out) = the server-wide one */
+	compaction?: CustomModel["compaction"];
 }
 
 /** One API key line of the connection dialog. A saved key has `id` and its `hint`; a new one only what was typed. */
@@ -202,6 +204,7 @@ export function formFromProvider(p: CustomProvider): Form {
 			thinkingSource: m.thinkingSource,
 			unavailable: m.unavailable,
 			maxConcurrent: m.maxConcurrent ? String(m.maxConcurrent) : "",
+			...(m.compaction ? { compaction: { ...m.compaction } } : {}),
 		})),
 	};
 }
@@ -323,10 +326,18 @@ export function collectModels(
 			...(tiers ? { serviceTiers: tiers } : {}),
 			...(defTier ? { defaultServiceTier: defTier } : {}),
 			...(limit ? { maxConcurrent: limit } : {}),
+			...(!r.imageGeneration && ownCompaction(r.compaction) ? { compaction: ownCompaction(r.compaction) } : {}),
 		} as CustomModel);
 	}
 	if (new Set(out.map((m) => m.id)).size !== out.length) return { error: t("모델 ID가 중복되었습니다.") };
 	return { out };
+}
+
+/** The fields actually set (a cleared one is left out); undefined when the model follows every server-wide value. */
+export function ownCompaction(c: CustomModel["compaction"]): CustomModel["compaction"] {
+	if (!c) return undefined;
+	const out = Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined && v !== null)) as NonNullable<CustomModel["compaction"]>;
+	return Object.keys(out).length ? out : undefined;
 }
 
 /** Everything the user can change, as one string: the dialog is "dirty" when it differs from the one taken on open. */

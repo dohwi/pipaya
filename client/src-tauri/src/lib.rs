@@ -2,12 +2,24 @@
 mod file_clipboard;
 #[cfg(desktop)]
 mod file_clipboard_core;
+#[cfg(desktop)]
+mod media_duck;
+#[cfg(desktop)]
+mod media_duck_core;
 
 #[cfg(not(desktop))]
 mod file_clipboard {
     #[tauri::command]
     pub async fn copy_file_to_clipboard() -> Result<(), String> {
         Err("not available on this platform".into())
+    }
+}
+
+#[cfg(not(desktop))]
+mod media_duck {
+    #[tauri::command]
+    pub async fn set_media_duck(_duck: bool, _level: f32, _seq: Option<u64>) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -486,14 +498,38 @@ pub fn run() {
             local_server::local_server,
             local_server::local_server_bind,
             local_server::set_local_server_bind,
-            file_clipboard::copy_file_to_clipboard
+            file_clipboard::copy_file_to_clipboard,
+            media_duck::set_media_duck
         ])
+        .on_page_load(|window, _payload| {
+            #[cfg(desktop)]
+            {
+                use tauri::Manager;
+                if let Some(st) = window.app_handle().try_state::<std::sync::Arc<media_duck::State>>() {
+                    media_duck::restore(&st, false);
+                }
+            }
+            #[cfg(not(desktop))]
+            let _ = window;
+        })
+        .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::Destroyed = event {
+                use tauri::Manager;
+                if let Some(st) = window.app_handle().try_state::<std::sync::Arc<media_duck::State>>() {
+                    media_duck::restore(&st, false);
+                }
+            }
+            #[cfg(not(desktop))]
+            let _ = (window, event);
+        })
         .setup(|app| {
             #[cfg(desktop)]
             {
                 use tauri::Manager;
                 app.manage(std::sync::Arc::new(local_server::State::default()));
                 app.manage(std::sync::Arc::new(file_clipboard::State::default()));
+                app.manage(std::sync::Arc::new(media_duck::State::default()));
                 file_clipboard::sweep_cache(app.handle());
             }
             // A relaunch after an update (or any start) should land in front, not behind whatever the user has open.
@@ -520,6 +556,9 @@ pub fn run() {
             #[cfg(desktop)]
             if let tauri::RunEvent::Exit = _event {
                 use tauri::Manager;
+                if let Some(st) = _app.try_state::<std::sync::Arc<media_duck::State>>() {
+                    media_duck::restore(&st, true);
+                }
                 if let Some(st) = _app.try_state::<std::sync::Arc<local_server::State>>() {
                     local_server::stop(&st);
                 }

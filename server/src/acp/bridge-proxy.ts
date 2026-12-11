@@ -5,6 +5,7 @@ import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, Li
 
 /** What a CLI learns about where it runs, from the MCP server's own instructions (the CLIs pass them to the model). */
 export const PIPAYA_MCP_INSTRUCTIONS = "Use pipaya's peer to create, message or group sessions. Always use pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler. "
+	+ "When continuing work in a different git worktree, use pipaya workdir move (back to return); a one-off cd does not move the session. "
 	+ "Ask the user only through pipaya's ask_user. If unavailable, decide and state your assumption; don't ask through another tool. "
 	+ "Native subagents are in-session helpers; report their outcome. If another required pipaya tool is missing, name it; don't substitute or seek credentials.";
 

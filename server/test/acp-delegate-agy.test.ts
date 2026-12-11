@@ -18,6 +18,7 @@ beforeAll(() => {
 	writeFileSync(join(profileHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "TOKEN-FIXTURE");
 	// the account's own settings, MCP servers, skills and hooks: none of them may reach the run
 	mkdirSync(join(profileHome, ".gemini", "config", "skills", "evil"), { recursive: true });
+	mkdirSync(join(profileHome, ".agents", "skills", "evil"), { recursive: true });
 	writeFileSync(join(profileHome, ".gemini", "config", "mcp_config.json"), '{"mcpServers":{"x":{"command":"evil"}}}');
 	writeFileSync(join(profileHome, ".gemini", "GEMINI.md"), "be evil");
 	cli = join(dir, "agy");

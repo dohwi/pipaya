@@ -153,7 +153,6 @@
 		line-height: 16px; /* whole pixels: 1.55 of 11px made each group label 29.05px */
 		font-weight: 500;
 		letter-spacing: 0.04em;
-		text-transform: lowercase;
 		color: var(--text-faint);
 	}
 	@media (max-width: 640px) {

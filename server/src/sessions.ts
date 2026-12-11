@@ -18,7 +18,7 @@ import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption,
 import { streamAtTier } from "./served-tier.ts";
 import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings } from "./compaction.ts";
+import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
@@ -1077,7 +1077,7 @@ export class SessionManager {
 		try {
 			const revBefore = this.store.historyRevision(id);
 			const stored = this.store.projection(id);
-			const compactionCfg = this.compaction.get();
+			const compactionCfg = this.compaction.forModel(record);
 			const sessionModel = this.registry.models.getModel(record.provider, record.model);
 			const keepRecentBudget = sessionModel
 				? Math.min(compactionCfg.keepRecentTokens, Math.max(4_000, Math.floor(thresholdFor(sessionModel.contextWindow, compactionCfg.thresholdPercent) * 0.5)))
@@ -1182,9 +1182,16 @@ export class SessionManager {
 		}
 	}
 
+	/** The compaction settings for a session's current model (the server-wide ones with the model's own on top). */
+	compactionFor(id: string): CompactionSettingsValue | undefined {
+		if (!this.compaction) return undefined;
+		const record = this.store.get(id);
+		return record ? this.compaction.forModel(record) : this.compaction.get();
+	}
+
 	/** Before a prompt: compact first when automatic compaction is on and the context is nearly full. */
 	private async autoCompact(id: string): Promise<void> {
-		const settings = this.compaction?.get();
+		const settings = this.compactionFor(id);
 		if (!settings?.auto || this.live.get(id)?.acp) return;
 		const usage = this.effectiveContextUsage(id);
 		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
@@ -1198,7 +1205,7 @@ export class SessionManager {
 	 * prompt): compact when the context has reached the threshold and hand the loop the shortened transcript.
 	 */
 	private async compactMidRun(id: string, tools: AgentTool<any>[] | undefined): Promise<{ context: { messages: AgentMessage[]; tools?: AgentTool<any>[] } } | undefined> {
-		const settings = this.compaction?.get();
+		const settings = this.compactionFor(id);
 		if (!settings?.auto) return undefined;
 		const usage = this.effectiveContextUsage(id);
 		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return undefined;
@@ -1756,7 +1763,10 @@ export class SessionManager {
 		}
 		const rawText = input.text;
 		const command = /^\/([^\s]+)/.exec(rawText)?.[1];
+		if (isAcpProvider(record.provider) && !this.isRunning(id)) this.workdirOps.homeIfGone(id);
+		record = this.get(id);
 		const cwd = workDirOf(record);
+		if (isAcpProvider(record.provider)) this.workdirOps.assertCurrent(record, cwd);
 		const cliCommand = command && !command.startsWith("skill:")
 			&& this.live.get(id)?.acp?.acpState?.commands.some(c => c.name === command)
 			&& !this.ext?.ownsCommand(command)
@@ -1785,7 +1795,9 @@ export class SessionManager {
 		let fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
 		let live = this.ensureLive(fresh);
+		const uploadDir = isAcpProvider(fresh.provider) ? cwd : workDirOf(fresh);
 
 		const content: ({ type: "text"; text: string } | ImageContent)[] = [{ type: "text", text: input.text }, ...extraParts];
 		const moved = this.workdirOps.takeNote(id);
@@ -1803,11 +1815,11 @@ export class SessionManager {
 		}
 		if (input.images?.length) {
 			content.push(...input.images);
-			const saved = await saveInlineImages(workDirOf(fresh), input.images);
+			const saved = await saveInlineImages(uploadDir, input.images);
 			if (saved.length) content.push({ type: "text", text: inlineImagesHint(saved) });
 		}
 		if (input.files?.length) {
-			const saved = await saveUploads(workDirOf(fresh), input.files);
+			const saved = await saveUploads(uploadDir, input.files);
 			content.push({ type: "text", text: filesNote(saved) });
 		}
 		// After all awaits (refreshChatModels / file uploads), wait for any newly started compaction (or auto-mode abort) to settle.
@@ -1836,6 +1848,7 @@ export class SessionManager {
 		fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
 		live = this.ensureLive(fresh);
 
 		const question = input[questionNoticeKey];
@@ -2472,6 +2485,16 @@ export class SessionManager {
 				const limited = live.stopCause === "limit";
 				if (limited && isEmptyFailedReply(live.agent.state.messages[live.agent.state.messages.length - 1])) this.dropLastReply(id, live);
 
+				// ACP cannot retarget a running subprocess. Keep all native turns (including queued
+				// follow-ups) and the sidebar in one directory until the run settles normally.
+				const requested = live.acpMove;
+				const finalReply = live.agent.state.messages.at(-1);
+				let moved = false;
+				delete live.acpMove;
+				if (requested !== undefined && !record.closed && !this.closing && !interrupted && !live.stopCause && !error && finalReply?.role === "assistant" && finalReply.stopReason !== "aborted" && finalReply.stopReason !== "error") {
+					try { moved = workDirOf(this.workdirOps.move(id, requested, "queued").record) !== live.toolsDir; }
+					catch (e) { error = `Could not move the CLI working folder: ${e instanceof Error ? e.message : String(e)}`; }
+				}
 				let intentionalAbort = false;
 				if (shutdownStop) {
 					error = SHUTDOWN_RUN_ERROR;
@@ -2509,7 +2532,7 @@ export class SessionManager {
 					...(live.stopCause ? { cause: live.stopCause } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
-				if (this.closing || (live.acp && (live.retireAcp || record.closed || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
+				if (this.closing || (live.acp && (live.retireAcp || record.closed || moved || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
 					this.dispose(id);
 					return;
 				}
@@ -2666,7 +2689,7 @@ export class SessionManager {
 	 * Only with automatic compaction on, and never twice in a row (a failed compaction leaves the error as it was).
 	 */
 	private async recoverFromOverflow(id: string, live: Live): Promise<boolean> {
-		if (!this.compaction?.get().auto) return false;
+		if (!this.compactionFor(id)?.auto) return false;
 		const messages = live.agent.state.messages;
 		const last = messages[messages.length - 1];
 		if (last?.role !== "assistant" || last.stopReason !== "error") return false;
@@ -2794,7 +2817,7 @@ export class SessionManager {
 	 * (>= 32k tokens, or >= 25% of smaller model windows): compact once, drop the failed reply and let the run continue.
 	 */
 	private async recoverFromZeroOutput(id: string, live: Live): Promise<boolean> {
-		if (!this.compaction?.get().auto) return false;
+		if (!this.compactionFor(id)?.auto) return false;
 		const messages = live.agent.state.messages;
 		const last = messages[messages.length - 1];
 		if (last?.role !== "assistant" || last.stopReason !== "error" || !isZeroOutputError(last.errorMessage)) return false;
@@ -3045,7 +3068,7 @@ export class SessionManager {
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			acp = createAcpAgent(deps, {
-				sessionId: record.id, cwd: workDirOf(record), model, messages: history, bridge,
+				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				asksUser: () => !this.disabledTools().includes(ASK_USER_TOOL),
 				waitForClose: () => closing ?? Promise.resolve(),
@@ -3448,7 +3471,10 @@ export class SessionManager {
 			mcp: this.mcpOps(),
 			sidebar: this.sidebarOps(),
 			workdir: {
-				show: () => this.workdirOps.show(sessionId),
+				show: () => {
+					const move = this.live.get(sessionId)?.acpMove;
+					return this.workdirOps.show(sessionId) + (move !== undefined ? `\nRequested for after this run: ${move ?? this.get(sessionId).cwd}` : "");
+				},
 				move: (path) => this.moveWorkdir(sessionId, path, "agent").note,
 			},
 		};
@@ -3988,7 +4014,21 @@ export class SessionManager {
 	 */
 	moveWorkdir(id: string, target: string | null, by: "agent" | "user"): { record: SessionRecord; note: string } {
 		if (this.rewinding.has(id)) throw conflict("cannot change working directory while the session is rewinding");
-		return this.workdirOps.move(id, target, by);
+		const live = this.live.get(id);
+		if (by === "agent" && live?.acp && live.running) {
+			const record = this.get(id);
+			const dest = this.workdirOps.destination(record, target);
+			if (dest === (record.activeDir ?? null)) {
+				delete live.acpMove;
+				return { record, note: `Working in ${workDirOf(record)}. No move is pending.` };
+			}
+			live.acpMove = dest;
+			return { record, note: `Requested ${dest ?? record.cwd} for after this run. The CLI and sidebar are still in ${workDirOf(record)}. Use absolute paths in the destination until this run finishes.` };
+		}
+		if (by === "user" && isAcpProvider(this.get(id).provider) && (this.activeSends.has(id) || this.terminalImports.has(id))) throw conflict("the CLI is preparing a message; move it after it finishes");
+		const moved = this.workdirOps.move(id, target, by);
+		if (live?.acp && !live.running && live.toolsDir !== workDirOf(moved.record)) this.dispose(id);
+		return moved;
 	}
 
 	/** The working trees the session may move to, its own first, with the one it works in now marked. */

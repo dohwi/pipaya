@@ -181,12 +181,13 @@ describe("모델 sub-tabs", () => {
 		expect(isModelsSub("acp:")).toBe(false);
 		expect(isModelsSub(undefined)).toBe(false);
 	});
-	test("a CLI tab waits for the server's list, then falls back to API when the CLI is unknown", () => {
-		expect(shownModelsSub("acp:codex", null)).toBe("acp:codex");
-		expect(shownModelsSub("acp:codex", ["claude", "codex", "agy"])).toBe("acp:codex");
-		expect(shownModelsSub("acp:gone", ["claude"])).toBe("api");
+	test("all CLI deep links land on the unified acp tab, falling back to API only when the server offers no CLIs", () => {
+		expect(shownModelsSub("acp:codex", null)).toBe("acp");
+		expect(shownModelsSub("acp:codex", ["claude", "codex", "agy"])).toBe("acp");
+		expect(shownModelsSub("acp:gone", ["claude"])).toBe("acp");
+		expect(shownModelsSub("acp:codex", [])).toBe("api");
 		expect(shownModelsSub("acp", null)).toBe("acp");
-		expect(shownModelsSub("acp", ["claude", "codex"])).toBe("acp:claude");
+		expect(shownModelsSub("acp", ["claude", "codex"])).toBe("acp");
 		expect(shownModelsSub("acp", [])).toBe("api");
 		expect(shownModelsSub("pisdk", [])).toBe("pisdk");
 	});

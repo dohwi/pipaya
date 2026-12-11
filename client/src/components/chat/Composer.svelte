@@ -393,10 +393,11 @@
 	const skillsWanted = $derived((slashQuery !== null && !!slashScope?.skills) || text.includes(`/${SKILL_PREFIX}`));
 	const templatesWanted = $derived((slashQuery !== null && !!slashScope?.startMacros) || /(^|\s)\/prompt:/.test(text));
 	const familiesWanted = $derived((slashQuery !== null && !!slashScope?.startMacros) || /(^|\s)\/[a-z][a-z0-9-]*:/.test(text));
+	const commandsCwd = $derived((pane.id ? app.memberDir(pane.id) : null) || app.workdirAbs);
 	const skillsCwd = $derived((pane.id ? app.session(pane.id)?.cwd : null) || app.workdirAbs);
 	$effect(() => {
 		const api = app.api;
-		const cwd = skillsCwd;
+		const cwd = commandsCwd;
 		app.skillsTick;
 		if (!templatesWanted || !api || app.net !== "online") return;
 		return abortable((signal) => api.templates(cwd, signal), {
@@ -406,7 +407,7 @@
 	});
 	$effect(() => {
 		const api = app.api;
-		const cwd = skillsCwd;
+		const cwd = commandsCwd;
 		app.skillsTick;
 		app.serverExtensionsTick;
 		if (!familiesWanted || !api || app.net !== "online") return;

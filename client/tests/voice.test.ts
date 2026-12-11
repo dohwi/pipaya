@@ -197,7 +197,7 @@ describe("VoiceRemote", () => {
 					setup(builder) {
 						builder.onResolve({ filter: /^\.\/store\.svelte$/ }, () => ({ path: "store-stub", namespace: "stub" }));
 						builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-							contents: "export const app = { prefs: { soundOn: false, cue() {} }, activeId: null, liveText: null, insertIntoComposer() {}, toast() {}, openSettings() {} };",
+							contents: "export const app = { prefs: { soundOn: false, voiceDuckMedia: false, voiceDuckLevel: 25, cue() {} }, activeId: null, liveText: null, insertIntoComposer() {}, toast() {}, openSettings() {} };",
 							loader: "js",
 						}));
 						builder.onLoad({ filter: /voice\.svelte\.ts$/ }, async ({ path }) => {

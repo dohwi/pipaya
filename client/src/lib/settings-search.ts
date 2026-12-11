@@ -30,22 +30,21 @@ export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 /**
  * Legacy / sub-tab ids accepted by `openSettings(...)` and routed into their parent section. Under "모델": `defaults`
  * (the server-wide model choices, which take any model), `pisdk` (subscription sign-ins through the PI SDK), `api`,
- * `acp` (the first agent CLI) and `acp:<agent>` (one CLI's accounts).
+ * `acp` (all agent CLI accounts in one pane) and `acp:<agent>` (the unified CLI pane focused on that CLI's group).
  */
 export type SettingsSectionAlias = "servers" | "agent" | "devices" | "guard" | "defaults" | "pisdk" | "api" | "acp" | `acp:${string}` | "templates" | "voice";
 
-/** The "모델" sub-tabs: PI SDK sign-ins, API connections, then one per agent CLI (`acp:<agent>`; "acp" = the first one). */
+/** The "모델" sub-tabs: defaults, PI SDK sign-ins, API connections, and the unified agent CLI pane (`acp` or `acp:<agent>` target). */
 export type ModelsSub = "defaults" | "pisdk" | "api" | "acp" | `acp:${string}`;
 export const isModelsSub = (v: string | undefined): v is ModelsSub => v === "defaults" || v === "pisdk" || v === "api" || v === "acp" || (!!v && /^acp:[a-z0-9-]+$/.test(v));
 
 /**
- * The "모델" sub-tab to show: a CLI id the server does not name (yet, or anymore) waits on "acp:<id>" while the list
- * loads, then falls back to API. "acp" alone opens the first CLI once the names are in.
+ * The "모델" sub-tab to show: all agent CLIs share one "acp" tab (deep links like "acp:codex" also land on it, and
+ * fall back to API only when the server offers no agent CLIs at all).
  */
-export function shownModelsSub(want: ModelsSub, clis: readonly string[] | null): ModelsSub {
-	if (want === "acp") return clis?.[0] ? `acp:${clis[0]}` : clis ? "api" : "acp";
-	if (want.startsWith("acp:") && clis && !clis.includes(want.slice(4))) return "api";
-	return want;
+export function shownModelsSub(want: ModelsSub, clis: readonly string[] | null): "defaults" | "pisdk" | "api" | "acp" {
+	if (want === "defaults" || want === "pisdk" || want === "api") return want;
+	return clis && !clis.length ? "api" : "acp";
 }
 
 export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: string } {
@@ -120,6 +119,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "sessions", label: msg("자동 삭제"), words: "retention delete cleanup old auto 보관 자동 삭제 정리 오래된" }, // i18n-ok: search words in either language
 	{ tab: "sessions", sub: "templates", label: msg("프롬프트 템플릿"), words: "prompt template slash command /prompt: 프롬프트 템플릿 명령 상용구" }, // i18n-ok: search words in either language
 	{ tab: "sessions", sub: "voice", label: msg("음성 입력"), words: "voice stt speech transcribe whisper dictation mic microphone 음성 마이크 받아쓰기 변환 서버 주소 경로 모델 언어 키" }, // i18n-ok: search words in either language
+	{ tab: "sessions", sub: "voice", label: msg("녹음 중 미디어 소리 줄이기"), words: "voice stt duck ducking media audio volume lower quiet mute recording 음성 녹음 인식 미디어 소리 볼륨 줄이기 낮추기 음소거 오디오" }, // i18n-ok: search words in either language
 	{ tab: "srvext", label: msg("확장 마켓플레이스"), words: "marketplace store extensions install plugin 마켓플레이스 스토어 확장 설치" }, // i18n-ok: search words in either language
 	{ tab: "schedules", label: msg("예약 작업"), words: "schedule scheduled task timer cron repeat interval later 예약 반복 정기 주기 자동 실행 알람" }, // i18n-ok: search words in either language
 ];

@@ -135,9 +135,27 @@ async fn clear_notifications<R: Runtime>(_app: tauri::AppHandle<R>, session_ids:
     }
 }
 
+/// Requests or abandons transient ducking audio focus on Android so other media apps lower volume while recording.
+#[tauri::command]
+async fn set_audio_ducking<R: Runtime>(_app: tauri::AppHandle<R>, duck: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return _app
+        .state::<Push<R>>()
+        .0
+        .run_mobile_plugin_async::<serde_json::Value>("setAudioDucking", serde_json::json!({ "duck": duck }))
+        .await
+        .map(|_| ())
+        .map_err(|_| "Audio ducking unavailable".to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = duck;
+        Ok(())
+    }
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("pipaya-push")
-        .invoke_handler(tauri::generate_handler![register, pending_tap, set_system_bars, device_name, download_apk, update_progress, install_apk, clear_notifications])
+        .invoke_handler(tauri::generate_handler![register, pending_tap, set_system_bars, device_name, download_apk, update_progress, install_apk, clear_notifications, set_audio_ducking])
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
             _app.manage(Push(

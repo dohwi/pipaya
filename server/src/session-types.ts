@@ -104,6 +104,8 @@ export interface Live {
 	acp?: AcpAgent;
 	revokeAcpBridge?: () => void;
 	retireAcp?: boolean;
+	/** Validated destination requested by the CLI; null means back, undefined means no request. */
+	acpMove?: string | null;
 	/** Ends the wait for pre-prompt hooks when an ACP run is stopped. */
 	acpStart?: AbortController;
 	/** Why the CLI's last turn failed, when it was a spent usage limit or a lost login (reset at each run start). */
