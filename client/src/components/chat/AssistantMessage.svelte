@@ -17,7 +17,7 @@
 	import { compact, duration, formatCost, fullTime } from "../../lib/format";
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
 	import { formatRunError } from "../../lib/chat.svelte";
-	import { canContinueRun, plainTextOf, replyActions, segmentsOf, type Segment } from "../../lib/reply-blocks";
+	import { canContinueRun, liveSegment, plainTextOf, replyActions, segmentsOf, type Segment } from "../../lib/reply-blocks";
 	import { modelDisplayName, modelRefHint } from "../../lib/model-name";
 	import { replySpeed, tierLabel } from "../../lib/service-tier";
 	import type { AssistantItem, Session } from "../../lib/types";
@@ -52,8 +52,13 @@
 	// The last result goes back in, so the segments that did not change keep their identity (see segmentsOf).
 	let lastSegments: Segment[] = [];
 	const segments = $derived((lastSegments = segmentsOf(parts.flatMap((p) => p.blocks), live, lastSegments)));
-	/** Only the newest box of a streaming reply is live, and only while the reply has not moved on to writing text. */
-	const liveSeg = $derived(live ? segments.length - 1 : -1);
+	/** One box of a streaming reply is live: the newest, or the one whose call still runs under text written meanwhile. */
+	const liveSeg = $derived(
+		liveSegment(segments, live, (id) => {
+			const s = chat?.tools[id]?.state;
+			return s === "running" || s === "pending";
+		}),
+	);
 	/** When each block was written: the time its message (one model call) started. A text the reply went on from (a
 	 *  progress note between tool calls) shows it underneath; the closing text has it in the foot. */
 	const blockTs = $derived(parts.flatMap((p) => p.blocks.map(() => p.ts)));
