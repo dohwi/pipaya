@@ -617,7 +617,7 @@ describe("agent CLI sessions", () => {
 			expect((await post("tools/list", { pad: "x".repeat(2 * 1024 * 1024) })).status).toBe(413);
 			await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization } } }));
 			const tools = (await client.listTools()).tools;
-			expect(tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "peer", "schedule"]);
+			expect(tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "peer", "schedule", "workdir"]);
 			expect(tools.find(({ name }) => name === "goal")?.inputSchema).toMatchObject({ type: "object", required: ["action"] });
 			const image = { id: "image", name: "Image", contextWindow: 65536, maxTokens: 32768, reasoning: false, vision: true, imageGeneration: true };
 			expect((await api("PUT", "/configuration/providers/bridge-test", { ...echoProviderBody("http://127.0.0.1:1/v1"), models: [image] })).status).toBe(200);
@@ -663,7 +663,7 @@ describe("agent CLI sessions", () => {
 			expect(await call("schedule", { action: "list", all: true })).toMatchObject({ isError: true, content: [{ type: "text", text: "blocked by test policy" }] });
 			expect((await call("schedule", { action: "list", all: false })).content).toEqual([{ type: "text", text: "filtered schedule" }]);
 			expect((await api("PUT", "/configuration/tools", { disabled: ["peer"] })).status).toBe(200);
-			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "schedule"]);
+			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "schedule", "workdir"]);
 			expect((await call("peer", { action: "list" })).isError).toBe(true);
 			const frame = (id: number, name: string, args: object) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
 			const sendFrames = (frames: unknown) => fetch(url, { method: "POST", headers: { ...headers, authorization }, body: JSON.stringify(frames) });

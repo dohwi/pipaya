@@ -280,7 +280,8 @@ export function worktreesOf(root: string, allowed?: (path: string) => boolean): 
 				if (!gitFile) continue;
 				const path = dirname(isAbsolute(gitFile) ? gitFile : resolve(entryDir, gitFile));
 				if (allowed && !allowed(path)) continue;
-				if (existsSync(join(path, ".git"))) {
+				const back = gitDirFromFile(join(path, ".git"), allowed);
+				if (back && real(back) === real(entryDir)) {
 					const wtHead = headBranchResult(entryDir, allowed);
 					if (wtHead.ok) out.push({ path, branch: wtHead.branch });
 				}

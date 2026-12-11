@@ -257,6 +257,51 @@ describe("skills and instructions in each profile's folder", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	for (const [agent, model] of [["agy", "agy1"], ["codex", "codex1"], ["claude", "claude1"]]) test(`${agent}: workdir, sidebar and resumed CLI agree`, async () => {
+		const own = join(ws, `own-${agent}`), tree = join(ws, `feature-${agent}`), meta = join(own, ".git/worktrees/feature");
+		mkdirSync(meta, { recursive: true }); mkdirSync(tree);
+		writeFileSync(join(own, ".git/HEAD"), "ref: refs/heads/main\n");
+		writeFileSync(join(tree, ".git"), `gitdir: ${meta}\n`);
+		writeFileSync(join(meta, "commondir"), "../..\n"); writeFileSync(join(meta, "HEAD"), "ref: refs/heads/feature\n");
+		writeFileSync(join(meta, "gitdir"), `${join(tree, ".git")}\n`);
+		const id = (await api("POST", "/sessions", { cwd: own, provider: `acp-${agent}`, model })).json.id as string;
+		const run = async (text: string) => {
+			expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "move");
+			return (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message;
+		};
+		const location = async () => (await api("GET", `/sessions/${id}`)).json.activeDir;
+		try {
+			expect(JSON.parse((await run("working folder")).content[0].text)).toEqual({ openedBy: "new", cwd: own, openedCwd: own });
+			expect((await run('call pipaya workdir {"action":"show"}')).content[0].text).toContain(tree);
+			expect((await run(`call pipaya workdir ${JSON.stringify({ action: "move", path: ws })}`)).content[0].text).toContain("ERROR");
+			expect(await location()).toBeNull();
+			const hold = `hold call pipaya workdir ${JSON.stringify({ action: "move", path: tree })}`;
+			await api("POST", `/sessions/${id}/messages`, { text: hold });
+			await until(() => existsSync(join(own, ".fake-held")), "pending move");
+			expect(await location()).toBeNull();
+			expect((await api("PATCH", `/sessions/${id}`, { workDir: tree })).status).toBe(409);
+			await api("POST", `/sessions/${id}/abort`, {});
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "aborted move");
+			expect(await location()).toBeNull();
+			unlinkSync(join(own, ".fake-held"));
+			await api("POST", `/sessions/${id}/messages`, { text: hold });
+			await until(() => existsSync(join(own, ".fake-held")), "second move pending");
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "working folder", mode: "follow_up" })).json.accepted).toBe("follow_up");
+			writeFileSync(join(own, ".fake-release"), "go");
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "queued turn settled");
+			const last = (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message;
+			expect(JSON.parse(last.content[0].text).cwd).toBe(own);
+			expect(await location()).toBe(tree);
+			writeFileSync(join(tree, ".fake-refuse-load"), "");
+			expect((await run("working folder")).errorMessage).toContain("could not reopen");
+			unlinkSync(join(tree, ".fake-refuse-load"));
+			expect(JSON.parse((await run("working folder")).content[0].text)).toEqual({ openedBy: "load", cwd: tree, openedCwd: tree });
+			await run('call pipaya workdir {"action":"back"}'); expect(await location()).toBeNull();
+			expect(JSON.parse((await run("working folder")).content[0].text)).toEqual({ openedBy: "load", cwd: own, openedCwd: own });
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	}, 25000);
+
 	test("Antigravity chat commands do not wait for interactive Git credentials", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id as string;
 		try {

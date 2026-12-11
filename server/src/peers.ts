@@ -386,7 +386,7 @@ export class PeerService {
 		const lastAssistant = this.host.store.lastMessages(id, 6).reverse().find((x) => x.message.role === "assistant");
 		const parts = (Array.isArray(lastAssistant?.message.content) ? lastAssistant!.message.content : []) as { type: string; text?: string }[];
 		const last = parts.filter((c) => c.type === "text").map((c) => c.text ?? "").join(" ");
-		return { name: r.name, purpose: r.purpose, cwd: r.cwd, branch: branchOf(r.activeDir ?? r.cwd), running: this.host.isRunning(id), last };
+		return { name: r.name, purpose: r.purpose, cwd: workDirOf(r), branch: branchOf(workDirOf(r)), running: this.host.isRunning(id), last };
 	}
 
 	// ── tools ───────────────────────────────────────────────────────────────

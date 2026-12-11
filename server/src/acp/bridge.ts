@@ -169,6 +169,7 @@ export class AcpBridge {
 }
 
 export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
+	["workdir", "Show this session’s working directory and worktrees, or request a move/back. Native commands keep their cwd until this run finishes; use absolute paths for work before then."],
 	["peer", "Message, inspect, or manage other sessions (@names)."],
 	["delegate", "Give a self-contained task to a one-off subagent and wait for its report. For several independent tasks, make ONE call and put the others in `more`: they run at the same time (separate delegate calls run one after another)."],
 	["schedule", "Manage scheduled prompts. Only schedule work the user requested."],

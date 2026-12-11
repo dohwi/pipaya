@@ -31,8 +31,8 @@ export class SessionWorkdirs {
 
 	/** Sets `activeDir` and tells the clients (the sidebar lists the session there). */
 	setActiveDir(id: string, dir: string | null): SessionRecord {
-		const updated = this.deps.store.setActiveDir(id, dir);
-		if (!updated) throw notFound("session");
+		if (!this.deps.store.setActiveDir(id, dir)) throw notFound("session");
+		const updated = this.deps.getSession(id); // include derived fields (the CLI runtime) on SSE too
 		this.deps.bus.publish(id, "session_updated", updated);
 		return updated;
 	}
@@ -42,21 +42,31 @@ export class SessionWorkdirs {
 	 * `workdir` tool and the user (PATCH workDir). The tools follow from the next turn of a run, or the next run. A user
 	 * move leaves a note the agent sees with its next message; the agent's own move is reported in its tool result.
 	 */
-	move(id: string, target: string | null, by: "agent" | "user"): { record: SessionRecord; note: string } {
+	move(id: string, target: string | null, by: "agent" | "user" | "queued"): { record: SessionRecord; note: string } {
 		const rec = this.deps.getSession(id);
 		if (by === "user" && this.deps.isRunning(id)) throw conflict("the session is working; move it after it finishes");
 		const from = workDirOf(rec);
-		let next: string | null;
+		const next = this.destination(rec, target);
+		const note = movedNote(rec.cwd, from, next, by === "queued" ? "agent" : by, this.deps.allowedMeta);
+		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from, this.deps.allowedMeta)}.` };
+		const record = this.setActiveDir(id, next);
+		if (by !== "agent") this.pendingNotes.set(id, note);
+		return { record, note };
+	}
+
+	/** Resolve without changing the session; an ACP move is checked again when its run finishes. */
+	destination(rec: SessionRecord, target: string | null): string | null {
 		try {
-			next = target === null ? null : resolveMove(rec.cwd, isAbsolute(target) ? resolve(target) : resolve(from, target), this.deps.allowedDir, this.deps.allowedMeta);
+			if (!this.deps.allowedDir(rec.cwd)) throw new Error("the session home is outside the workspace");
+			return target === null ? null : resolveMove(rec.cwd, isAbsolute(target) ? resolve(target) : resolve(workDirOf(rec), target), this.deps.allowedDir, this.deps.allowedMeta);
 		} catch (e) {
 			throw badRequest((e as Error).message);
 		}
-		const note = movedNote(rec.cwd, from, next, by, this.deps.allowedMeta);
-		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from, this.deps.allowedMeta)}.` };
-		const record = this.setActiveDir(id, next);
-		if (by === "user") this.pendingNotes.set(id, note);
-		return { record, note };
+	}
+
+	/** Recheck before a CLI reads project data or opens an old binding, not just when the move was requested. */
+	assertCurrent(rec: SessionRecord, expected: string) {
+		if (workDirOf(rec) !== expected || this.destination(rec, rec.activeDir ?? null) !== (rec.activeDir ?? null)) throw conflict("the CLI working folder changed; reopen the session");
 	}
 
 	/** Takes the pending move note for the session, if any. */
