@@ -1,4 +1,5 @@
 import { msg, t } from "./i18n";
+import { settingVisibleOnDevice, type DeviceSettingGate, type SettingsDeviceCaps } from "./settings-device";
 import { builtInToolNames, toolLabel, toolSearchText } from "./tool-settings";
 import type { ToolsInfo } from "./types";
 
@@ -14,7 +15,7 @@ import type { ToolsInfo } from "./types";
  *      - ext: 확장 (마켓플레이스 · 설치 · 권한 · 설정)
  */
 export const SETTINGS_TABS = [
-	{ id: "general", label: msg("내 설정"), icon: "settings", sub: msg("언어 · 테마 · 알림 · 터미널 · 확장"), server: false, cluster: "common" },
+	{ id: "general", label: msg("내 설정"), icon: "settings", sub: msg("언어 · 테마 · 알림 · 음성 · 터미널 · 확장"), server: false, cluster: "common" },
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "info", label: msg("서버"), icon: "server", sub: msg("연결 정보 · 버전 · 접속 기기"), server: true, cluster: "server" },
@@ -76,7 +77,7 @@ export function offlineTab(s: { tab: string; parked: string | null; online: bool
 }
 
 /** Settings that are not a tab of their own; `words` are what a person may type to find them (any language). */
-export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; words: string }[] = [
+export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: DeviceSettingGate; label: string; words: string }[] = [
 	{ tab: "general", label: msg("언어"), words: "language 한국어 english" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("테마"), words: "theme dark light 다크 라이트 어둡게 밝게" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("화면 배율"), words: "zoom scale size 배율 확대 축소 크기" }, // i18n-ok: search words in either language
@@ -85,11 +86,12 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "general", label: msg("@멘션 클릭"), words: "mention tag chip modal peek quick open click 멘션 태그 세션 대화 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("그래프에서 대화 클릭"), words: "graph view session chat card modal peek quick open click 그래프 뷰 세션 대화 카드 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("완료 알림 클릭"), words: "toast notice done failed modal peek quick open click 완료 실패 알림 토스트 클릭 모달 미리보기 바로이동" }, // i18n-ok: search words in either language
-	{ tab: "general", label: msg("멘션 미리 보기 카드"), words: "mention hover tooltip preview card session chat 멘션 호버 툴팁 미리보기 미리 보기 카드 세션 대화" }, // i18n-ok: search words in either language
-	{ tab: "general", label: msg("보내기 키"), words: "send key enter ctrl+enter cmd+enter newline composer 보내기 키 엔터 줄바꿈 입력" }, // i18n-ok: search words in either language
-	{ tab: "general", label: msg("실행 중 보내기"), words: "running enter steer queue followup follow-up alt+enter 실행 중 작업 중 엔터 보내기 끼워 넣기 대기열 팔로우업" }, // i18n-ok: search words in either language
-	{ tab: "general", label: msg("길게 눌러 바로 대기열에 넣기"), words: "mobile touch hold long press queue followup follow-up steer send menu 모바일 터치 길게 꾹 대기열 팔로우업 끼워 넣기 전송 선택창" }, // i18n-ok: search words in either language
+	{ tab: "general", device: "hover", label: msg("멘션 미리 보기 카드"), words: "mention hover tooltip preview card session chat 멘션 호버 툴팁 미리보기 미리 보기 카드 세션 대화" }, // i18n-ok: search words in either language
+	{ tab: "general", device: "desktopSend", label: msg("보내기 키"), words: "send key enter ctrl+enter cmd+enter newline composer 보내기 키 엔터 줄바꿈 입력" }, // i18n-ok: search words in either language
+	{ tab: "general", device: "desktopSend", label: msg("실행 중 보내기"), words: "running enter steer queue followup follow-up alt+enter 실행 중 작업 중 엔터 보내기 끼워 넣기 대기열 팔로우업" }, // i18n-ok: search words in either language
+	{ tab: "general", device: "touchHold", label: msg("길게 눌러 바로 대기열에 넣기"), words: "mobile touch hold long press queue followup follow-up steer send menu 모바일 터치 길게 꾹 대기열 팔로우업 끼워 넣기 전송 선택창" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("알림음"), words: "sound volume notification voice recording 소리 볼륨 크기 알림 음성 녹음" }, // i18n-ok: search words in either language
+	{ tab: "general", device: "voiceDuck", label: msg("녹음 중 미디어 소리 줄이기"), words: "voice stt duck ducking media audio volume lower quiet mute recording 음성 녹음 인식 미디어 소리 볼륨 줄이기 낮추기 음소거 오디오" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("터미널"), words: "terminal font size 글꼴 폰트 글자 크기 maple mono" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("앱 단축키 우선"), words: "terminal shortcut priority keybinding 터미널 단축키 우선 먹히지" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("화면 확장 업데이트 자동 유지"), words: "extension update trust auto approve ui-components ui-style 화면 확장 업데이트 자동 유지 승인" }, // i18n-ok: search words in either language
@@ -119,7 +121,6 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; label: string; 
 	{ tab: "sessions", label: msg("자동 삭제"), words: "retention delete cleanup old auto 보관 자동 삭제 정리 오래된" }, // i18n-ok: search words in either language
 	{ tab: "sessions", sub: "templates", label: msg("프롬프트 템플릿"), words: "prompt template slash command /prompt: 프롬프트 템플릿 명령 상용구" }, // i18n-ok: search words in either language
 	{ tab: "sessions", sub: "voice", label: msg("음성 입력"), words: "voice stt speech transcribe whisper dictation mic microphone 음성 마이크 받아쓰기 변환 서버 주소 경로 모델 언어 키" }, // i18n-ok: search words in either language
-	{ tab: "sessions", sub: "voice", label: msg("녹음 중 미디어 소리 줄이기"), words: "voice stt duck ducking media audio volume lower quiet mute recording 음성 녹음 인식 미디어 소리 볼륨 줄이기 낮추기 음소거 오디오" }, // i18n-ok: search words in either language
 	{ tab: "srvext", label: msg("확장 마켓플레이스"), words: "marketplace store extensions install plugin 마켓플레이스 스토어 확장 설치" }, // i18n-ok: search words in either language
 	{ tab: "schedules", label: msg("예약 작업"), words: "schedule scheduled task timer cron repeat interval later 예약 반복 정기 주기 자동 실행 알람" }, // i18n-ok: search words in either language
 ];
@@ -148,7 +149,7 @@ export interface ShortcutEntry {
 }
 
 /** One list for the search box: sections, loose settings and shortcuts that match. */
-export function searchSettings(words: readonly string[], opts: { hasServer: boolean; serverOnline?: boolean; tools?: Pick<ToolsInfo, "toggleable" | "locked"> | null; shortcuts: readonly ShortcutEntry[] }): Hit[] {
+export function searchSettings(words: readonly string[], opts: { hasServer: boolean; serverOnline?: boolean; device?: SettingsDeviceCaps; tools?: Pick<ToolsInfo, "toggleable" | "locked"> | null; shortcuts: readonly ShortcutEntry[] }): Hit[] {
 	if (!words.length) return [];
 	const out: Hit[] = [];
 	const tabName = (id: SettingsTabId) => t(SETTINGS_TABS.find((x) => x.id === id)!.label);
@@ -161,6 +162,7 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 		const isServer = SETTINGS_TABS.find((tab) => tab.id === x.tab)?.server;
 		if (isServer && !opts.hasServer) continue;
 		if (opts.serverOnline === false && (needsOnlineServer(x.tab) || x.sub === "devices")) continue;
+		if (x.device && opts.device && !settingVisibleOnDevice(x.device, opts.device)) continue;
 		if (matches(words, `${t(x.label)} ${x.label} ${x.words}`)) out.push({ key: `item:${x.label}`, title: t(x.label), where: tabName(x.tab), target: { tab: x.tab, ...(x.sub ? { sub: x.sub } : {}) } });
 	}
 	if (opts.hasServer && opts.serverOnline !== false) {

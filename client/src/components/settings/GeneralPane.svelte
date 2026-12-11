@@ -17,8 +17,24 @@
 	import LimitSettings from "./LimitSettings.svelte";
 	import TerminalSettings from "../terminal/TerminalSettings.svelte";
 	import UpdateSettings from "./UpdateSettings.svelte";
+	import VoiceDuckSettings from "./VoiceDuckSettings.svelte";
+	import {
+		isTouchOnlyDevice,
+		readSettingsDeviceCaps,
+		showDesktopSendKeys,
+		showMentionHover,
+		showTouchHoldToQueue,
+		showVoiceDucking,
+		type SettingsDeviceCaps,
+	} from "../../lib/settings-device";
 
-	/** The app-wide basics on this device: language, theme, zoom, notification sound, then the notification, terminal and update blocks. */
+	/** The app-wide basics on this device: language, theme, zoom, notification sound, then the notification, voice, terminal and update blocks. */
+	let { device = readSettingsDeviceCaps() }: { device?: SettingsDeviceCaps } = $props();
+	const touch = $derived(isTouchOnlyDevice(device));
+	const canHover = $derived(showMentionHover(device));
+	const desktopSend = $derived(showDesktopSendKeys(device));
+	const touchHold = $derived(showTouchHoldToQueue(device));
+	const canVoiceDuck = $derived(showVoiceDucking(device));
 	const themes: { id: ThemePref; label: string; icon: "monitor" | "sun" | "moon" }[] = [
 		{ id: "light", label: msg("라이트"), icon: "sun" },
 		{ id: "system", label: msg("시스템"), icon: "monitor" },
@@ -27,7 +43,7 @@
 	/** Language names stay in their own language so they can be found from any other. */
 	const workKey = $derived(formatCombo(app.prefs.bindings.toggleWorkExpand));
 	const workHint = $derived(
-		workKey
+		!touch && workKey
 			? t("답변 속 도구 호출을 한 줄 요약 대신 모두 펼쳐 보여 줍니다. 단축키 {key}", { key: workKey })
 			: t("답변 속 도구 호출을 한 줄 요약 대신 모두 펼쳐 보여 줍니다"),
 	);
@@ -89,7 +105,7 @@
 		</Segmented>
 	</SettingRow>
 	<div class="zoom">
-		<div class="ztext"><span>{t("화면 배율")}</span><small class="hint">{t("단축키 Ctrl/⌘ + · − · 0")}</small></div>
+		<div class="ztext"><span>{t("화면 배율")}</span>{#if !touch}<small class="hint">{t("단축키 Ctrl/⌘ + · − · 0")}</small>{/if}</div>
 		<RangeField label="" ariaLabel={t("화면 배율")} min={50} max={200} step={10} value={app.prefs.uiScale} oninput={(v) => app.prefs.setUiScale(v)}>
 			{#snippet trailing()}<Button size="sm" disabled={app.prefs.uiScale === 100} onclick={() => app.prefs.setUiScale(100)}>{t("100%로")}</Button>{/snippet}
 		</RangeField>
@@ -118,22 +134,28 @@
 	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
 		<Segmented size="sm" full={false} label={t("완료 알림 클릭")} value={app.prefs.noticeClick} onchange={(id) => app.prefs.setNoticeClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
-	<SettingRow label={t("멘션 미리 보기 카드")} hint={t("@대화 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다")}>
-		<Switch checked={app.prefs.mentionHover} label={t("멘션 미리 보기 카드")} onchange={(on) => app.prefs.setMentionHover(on)} />
-	</SettingRow>
+	{#if canHover}
+		<SettingRow label={t("멘션 미리 보기 카드")} hint={t("@대화 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다")}>
+			<Switch checked={app.prefs.mentionHover} label={t("멘션 미리 보기 카드")} onchange={(on) => app.prefs.setMentionHover(on)} />
+		</SettingRow>
+	{/if}
 </section>
 
 <section class="set-group">
 	<div class="section-label">{t("입력")}</div>
-	<SettingRow label={t("보내기 키")} hint={app.prefs.sendKey === "mod-enter" ? t("데스크톱에서 {key}로 보내고, Enter는 줄바꿈으로 사용합니다", { key: modEnterLabel }) : t("데스크톱에서 Enter로 보내고, Shift+Enter로 줄바꿈합니다")}>
-		<Segmented size="sm" full={false} label={t("보내기 키")} value={app.prefs.sendKey} onchange={(id) => app.prefs.setSendKey(id)} options={sendKeyOptions} />
-	</SettingRow>
-	<SettingRow label={t("실행 중 보내기")} hint={runningEnterHint}>
-		<Segmented size="sm" full={false} label={t("실행 중 보내기")} value={app.prefs.runningEnter} onchange={(id) => app.prefs.setRunningEnter(id)} options={runningEnterOptions} />
-	</SettingRow>
-	<SettingRow label={t("길게 눌러 바로 대기열에 넣기")} hint={t("모바일에서 작업 중일 때 전송 버튼을 길게 누르면 선택 창 없이 바로 대기열에 넣습니다. 끄면 끼워 넣기·대기열 선택 창이 열립니다")}>
-		<Switch checked={app.prefs.holdToQueue} label={t("길게 눌러 바로 대기열에 넣기")} onchange={(on) => app.prefs.setHoldToQueue(on)} />
-	</SettingRow>
+	{#if desktopSend}
+		<SettingRow label={t("보내기 키")} hint={app.prefs.sendKey === "mod-enter" ? t("데스크톱에서 {key}로 보내고, Enter는 줄바꿈으로 사용합니다", { key: modEnterLabel }) : t("데스크톱에서 Enter로 보내고, Shift+Enter로 줄바꿈합니다")}>
+			<Segmented size="sm" full={false} label={t("보내기 키")} value={app.prefs.sendKey} onchange={(id) => app.prefs.setSendKey(id)} options={sendKeyOptions} />
+		</SettingRow>
+		<SettingRow label={t("실행 중 보내기")} hint={runningEnterHint}>
+			<Segmented size="sm" full={false} label={t("실행 중 보내기")} value={app.prefs.runningEnter} onchange={(id) => app.prefs.setRunningEnter(id)} options={runningEnterOptions} />
+		</SettingRow>
+	{/if}
+	{#if touchHold}
+		<SettingRow label={t("길게 눌러 바로 대기열에 넣기")} hint={t("모바일에서 작업 중일 때 전송 버튼을 길게 누르면 선택 창 없이 바로 대기열에 넣습니다. 끄면 끼워 넣기·대기열 선택 창이 열립니다")}>
+			<Switch checked={app.prefs.holdToQueue} label={t("길게 눌러 바로 대기열에 넣기")} onchange={(on) => app.prefs.setHoldToQueue(on)} />
+		</SettingRow>
+	{/if}
 </section>
 
 <section class="set-group"><NotificationSettings /></section>
@@ -144,6 +166,7 @@
 	</SettingRow>
 	<RangeField label={t("크기")} ariaLabel={t("알림음 크기")} min={0} max={200} step={5} value={app.prefs.soundVolume} disabled={!app.prefs.soundOn} oninput={(v) => app.prefs.setSoundVolume(v)} onchange={() => app.prefs.previewSound()} alignAction />
 </section>
+{#if canVoiceDuck}<section class="set-group"><VoiceDuckSettings capability={device.voiceDuck} /></section>{/if}
 <section class="set-group"><FooterSettings /></section>
 <section class="set-group"><TerminalSettings /></section>
 <section class="set-group">

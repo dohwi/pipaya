@@ -159,7 +159,7 @@
 	use:rovingKeys={{ item: '[role="tab"]', axis: "both" }}
 	use:verticalFade
 >
-	<div class="glabel" aria-hidden="true">{t("공통")}</div>
+	<div class="glabel" aria-hidden="true">{t("이 기기")}</div>
 	{#each groups.common as x (x.id)}
 		{@render item(x)}
 	{/each}
@@ -173,9 +173,12 @@
 			{@render item(x)}
 		{/each}
 	{/if}
-	{#each groups.last as x (x.id)}
-		{@render item(x)}
-	{/each}
+	{#if groups.last.length}
+		{#if server}<div class="gsep" role="separator" aria-orientation="horizontal"></div>{/if}
+		{#each groups.last as x (x.id)}
+			{@render item(x)}
+		{/each}
+	{/if}
 </div>
 </div>
 

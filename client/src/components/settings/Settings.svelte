@@ -31,7 +31,8 @@
 	import { t, tc } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
-	import { phoneBack, phoneStart, touchOnly } from "../../lib/settings-phone";
+	import { phoneBack, phoneStart } from "../../lib/settings-phone";
+	import { isTouchOnlyDevice, readSettingsDeviceCaps, showVoiceDucking, subscribeSettingsDeviceCaps, type SettingsDeviceCaps } from "../../lib/settings-device";
 	import { afterMotion, flash, watchTarget, type SettingsFocus } from "../../lib/settings-focus";
 
 	// App.svelte mounts this only while open, so the tab requested at open time is read once.
@@ -58,7 +59,9 @@
 	let step = $state<"list" | "detail">(phoneStart(app.settingsDirect));
 	const listing = $derived(viewport.phone && step === "list");
 	const detailPhone = $derived(viewport.phone && step === "detail");
-	const touch = touchOnly({ coarse: typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches, hover: typeof matchMedia === "function" && matchMedia("(hover: hover)").matches });
+	let device = $state<SettingsDeviceCaps>(readSettingsDeviceCaps());
+	$effect(() => subscribeSettingsDeviceCaps((next) => { device = next; }));
+	const touch = $derived(isTouchOnlyDevice(device));
 
 	/** The nav lists the common sections (`server: false`, same for every server) first, then the chosen server's own. */
 	const tabs = SETTINGS_TABS;
@@ -190,6 +193,7 @@
 		searchSettings(words, {
 			hasServer: !!server,
 			serverOnline,
+			device,
 			tools: server ? app.links[server.id]?.toolsInfo : null,
 			shortcuts: ACTIONS.map((a) => {
 				const combo = app.prefs.bindings[a.id];
@@ -214,6 +218,12 @@
 		// a tool lands on its switch; any other setting (not a section or a shortcut) on the row or group its label names
 		const focus: SettingsFocus | null = h.target.tool ? { kind: "tool", name: h.target.tool } : h.key.startsWith("item:") ? { kind: "label", text: h.title } : null;
 		searchJump = focus ? { focus, tab: h.target.tab, serverId: server?.id ?? null } : null;
+	}
+
+	/** From the server's voice pane to the device-only voice row in 내 설정 (same jump as a search hit). */
+	function openVoiceDevice() {
+		go("general");
+		searchJump = { focus: { kind: "label", text: t("녹음 중 미디어 소리 줄이기") }, tab: "general", serverId: server?.id ?? null };
 	}
 
 	/** The row a search result points at, brought into view once its section (and the list in it) is shown. */
@@ -326,7 +336,7 @@
 			{:else if tab === "keys"}
 				<Shortcuts bind:filter={keyFilter} />
 			{:else if tab === "general"}
-				<GeneralPane />
+				<GeneralPane {device} />
 			{:else if tab === "info" && server}
 				{#if serverOnline}
 					<div class="subtabs">
@@ -377,7 +387,7 @@
 				{#if sessionsSub === "templates"}
 					{#key server.id}<TemplatesPane serverId={server.id} />{/key}
 				{:else if sessionsSub === "voice"}
-					{#key server.id}<VoicePane serverId={server.id} />{/key}
+					{#key server.id}<VoicePane serverId={server.id} ondevice={showVoiceDucking(device) ? openVoiceDevice : undefined} />{/key}
 				{:else}
 					{#key server.id}<ServerForm target={server.id} embedded section="sessions" />{/key}
 				{/if}
