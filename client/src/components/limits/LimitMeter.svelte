@@ -13,6 +13,7 @@
 		account,
 		inUse = false,
 		open = false,
+		size = "sm",
 		onpick,
 		onhover,
 		onleave,
@@ -24,6 +25,8 @@
 		/** That account is the one its source works on now: it sits first and screen readers say so (the popover shows the "사용 중" badge; the tile itself is not framed). */
 		inUse?: boolean;
 		open?: boolean;
+		/** Compact in the desktop header; comfortable and touch-sized in the phone sidebar so it scrolls rather than cramping. */
+		size?: "sm" | "md";
 		onpick: (e: MouseEvent) => void;
 		onhover: (e: PointerEvent) => void;
 		onleave: (e: PointerEvent) => void;
@@ -47,7 +50,7 @@
 <button
 	bind:this={el}
 	type="button"
-	class="meter tap"
+	class="meter tap {size}"
 
 	class:none={tile.remaining === null}
 	class:off
@@ -100,11 +103,14 @@
 		transition: background var(--motion-fast) var(--ease);
 	}
 	.meter[aria-expanded="true"] {
-		background: var(--bg-hover);
+		background: color-mix(in srgb, var(--text) 12%, transparent);
+	}
+	.meter:focus-visible {
+		outline-offset: -2px; /* inside the meter so the sideways scroller never clips the ring */
 	}
 	@media (hover: hover) {
 		.meter:hover {
-			background: var(--bg-hover);
+			background: color-mix(in srgb, var(--text) 8%, transparent);
 		}
 	}
 	.glyph {
@@ -171,6 +177,44 @@
 	.meter.off .bars {
 		opacity: 0.4;
 		filter: grayscale(1);
+	}
+	/* phone sidebar: comfortable touch-sized meters that scroll sideways instead of cramping into the drawer */
+	.meter.md {
+		height: 44px;
+		min-width: 52px;
+		gap: 4px;
+		padding: 0 8px;
+	}
+	.meter.md .glyph {
+		width: 18px;
+		height: 18px;
+	}
+	.meter.md .letter {
+		font-size: var(--fs-xs);
+		line-height: 18px;
+	}
+	.meter.md .bars {
+		gap: 4px;
+		height: 10px;
+	}
+	.meter.md .col {
+		width: 36px;
+		height: 10px;
+		gap: 2px; /* two 4px bars in the 10px slot: 4 + 2 + 4 */
+	}
+	.meter.md .bars.multi .col {
+		width: 20px;
+	}
+	.meter.md .track {
+		height: 4px;
+		border-radius: 2px; /* a 4px bar: fully rounded ends */
+	}
+	@media (pointer: coarse) {
+		/* inside a sideways scroller, a 44px ::after taller than a 30px header meter forces vertical scroll and overlaps neighbours */
+		.meter.sm.tap::after {
+			width: 100%;
+			height: 100%;
+		}
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.fill {
