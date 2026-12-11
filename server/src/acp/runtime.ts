@@ -68,7 +68,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		sessionId: input.sessionId,
 		cwd: input.cwd,
 		kind: launch.profile.agent,
-		launch: { command: launch.command, args: launch.args, env: launch.env },
+		launch: { command: launch.command, args: launch.args, env: agy ? { ...launch.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } : launch.env },
 		model: input.model,
 		messages: input.messages,
 		beforeStart,

@@ -148,7 +148,9 @@ describe("the terminal mode is gone", () => {
 
 describe("plain shell terminals are kept", () => {
 	test("create, list, write, read, close", async () => {
-		const created = await api("POST", "/terminals", { cwd: ws });
+		// This probe sends POSIX arithmetic, regardless of the host login shell.
+		const shell = process.platform === "win32" ? undefined : Bun.which("sh");
+		const created = await api("POST", "/terminals", { cwd: ws, ...(shell ? { shell } : {}) });
 		expect(created.status).toBe(201);
 		const tid = created.json.id as string;
 		try {
@@ -163,7 +165,8 @@ describe("plain shell terminals are kept", () => {
 				else out += new TextDecoder().decode(new Uint8Array(m.data as ArrayBuffer));
 			};
 			await until(() => hello, "terminal hello");
-			sock.send(JSON.stringify({ type: "input", data: "echo plain-$((40+2))\r" }));
+			const command = process.platform !== "win32" ? "echo plain-$((40+2))" : /powershell|pwsh/i.test(created.json.shell) ? '"plain-$(40+2)"' : "echo plain-42";
+			sock.send(JSON.stringify({ type: "input", data: `${command}\r` }));
 			await until(() => out.includes("plain-42"), "shell output");
 			sock.close();
 		} finally {

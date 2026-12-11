@@ -383,6 +383,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 					break;
 				case "say hello": text("hel"); text("lo"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;
+				case "git prompt settings": text(`${process.env.GIT_TERMINAL_PROMPT}:${process.env.GH_PROMPT_DISABLED}`); break;
+				case "shell failure": case "corrected shell failure":
+					update("tool_call", { toolCallId: "x", kind: "execute", name: "run_command", rawInput: { command: "false" } });
+					update("tool_call_update", { toolCallId: "x", status: "completed", content: [{ type: "content", content: { type: "text", text: "Duration: 1s\nCommand exited with code 1.\n\nCommand output:" } }] });
+					if (input === "corrected shell failure") update("tool_call_update", { toolCallId: "x", rawOutput: "Command exited with code 0." });
+					break;
 				case "use tool": case "interrupt tools":
 					update("tool_call", { toolCallId: "a", kind: "read", title: "Read", rawInput: { path: "a" } });
 					if (input === "interrupt tools") update("tool_call", { toolCallId: "b", title: "Another" });

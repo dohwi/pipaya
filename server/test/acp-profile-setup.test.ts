@@ -257,6 +257,15 @@ describe("skills and instructions in each profile's folder", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	test("Antigravity chat commands do not wait for interactive Git credentials", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "git prompt settings" });
+			await until(async () => !(await api("GET", `/sessions/${id}/status`)).json.running, "agy turn");
+			expect((await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message.content[0].text).toBe("0:1");
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("starting a CLI chat links the person's skills into its profile", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
