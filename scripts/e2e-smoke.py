@@ -779,7 +779,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             entry = pane.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
             trigger = pane.locator('button[title="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
-            trigger.click()
+            trigger.locator(".mname").click()
             initial_picker = page.get_by_role("dialog").last
             expect(initial_picker.locator("button.pk-opt").filter(has_text="Big 1")).to_be_visible()
             initial_picker.get_by_role("button", name="닫기", exact=True).last.click()
@@ -793,7 +793,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
             trigger = pane.locator('button[title="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
-            trigger.click()
+            trigger.locator(".mname").click()
             picker = page.get_by_role("dialog").last
             # Limits live in the header strip only; the picker and settings no longer repeat them.
             pp = state["phone"]
@@ -850,7 +850,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.unroute("**/acp/usage*", quota_fixture)
             expected_404 = "console.error: Failed to load resource: the server responded with a status of 404 (Not Found)"
             while expected_404 in errors: errors.remove(expected_404)  # synthetic outdated server responses only
-            trigger.click()
+            trigger.locator(".mname").click()
             picker = page.get_by_role("dialog").last
             big = picker.locator("button.pk-opt").filter(has_text="Big 1")
             endpoint = f"**/sessions/{cli}"
