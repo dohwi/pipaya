@@ -10,6 +10,7 @@
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
+	import IconButton from "../ui/IconButton.svelte";
 
 	/**
 	 * The always-visible account limits: one meter per CLI (and per source an extension reports), the maker's mark over
@@ -37,6 +38,12 @@
 		return e ? manifestName(e.package.manifest) : undefined;
 	};
 	let sheet = $state<{ focus: string | null } | null>(null);
+	let scroller = $state<HTMLElement>();
+	/** The edge chevrons: a page of meters that way (they show only on an edge that hides some, see `.hint` below). */
+	function page(direction: -1 | 1) {
+		if (!scroller) return;
+		scroller.scrollBy({ left: direction * Math.max(80, scroller.clientWidth * 0.7), behavior: app.prefs.isReducedMotion ? "auto" : "smooth" });
+	}
 	/** Pinned per keyed block: a late save after a server switch still lands under the server it was made on. */
 	const saver = (s: string) => (strip: number) => rememberView(s, { strip });
 
@@ -139,7 +146,8 @@
 
 {#if tiles.length && server}
 	{#key server}
-		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
+		<div class="wrap {place}">
+		<div class="strip edge-fade" role="group" aria-label={t("계정 잔량")} bind:this={scroller} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each families as fam (fam.source)}
 				<!-- keep each source's tiles together without a separate box/background; the popover names the source ("… 제공") -->
 				<div class="family" data-source={fam.source} role="group" aria-label={fam.label}>
@@ -164,6 +172,10 @@
 					{/each}
 				</div>
 			{/each}
+		</div>
+		<!-- "more this way": over the faded edge, out of the tab order (Tab already walks every meter into view) -->
+		<IconButton icon="chevron-left" label={t("이전 계정 보기")} class="hint prev" tabindex={-1} onclick={() => page(-1)} />
+		<IconButton icon="chevron-right" label={t("다음 계정 보기")} class="hint next" tabindex={-1} onclick={() => page(1)} />
 		</div>
 	{/key}
 {/if}
@@ -194,6 +206,15 @@
 	.strip::-webkit-scrollbar {
 		display: none;
 	}
+	/* the frame the chevrons float in, so they take no room and the strip keeps its width */
+	.wrap {
+		position: relative;
+		display: flex;
+		min-width: 0;
+	}
+	.wrap > .strip {
+		flex: 1;
+	}
 	/* header: shares the row with the title, never wider than it can spare */
 	.header {
 		flex: 0 1 auto;
@@ -202,13 +223,69 @@
 	/* phone sidebar: its own scrollable row under the logo, sized comfortably instead of squeezing to fit */
 	.sidebar {
 		flex: none;
+		border-bottom: 1px solid var(--border);
+	}
+	.sidebar > .strip {
 		gap: 4px;
 		padding: 8px 12px;
 		scroll-padding-inline: 12px; /* snap the first meter to the gutter, not to the pane edge */
-		border-bottom: 1px solid var(--border);
 	}
 	.sidebar .family,
 	.sidebar .accts {
 		gap: 4px;
+	}
+
+	/* "more this way": a chevron over each edge that hides meters (edge-fade's data-fade-start / -end), on a fade wide
+	   enough that the cut-off meter under it reads as faded, not as covered */
+	.strip:global([data-fade-start]),
+	.strip:global([data-fade-end]) {
+		--edge-fade: 40px;
+	}
+	.header > .strip:global([data-fade-start]),
+	.header > .strip:global([data-fade-end]) {
+		--edge-fade: 32px;
+	}
+	.wrap :global(.iconbtn.hint) {
+		position: absolute;
+		top: calc(50% - 16px); /* centred on the strip */
+		z-index: 1;
+		width: 32px;
+		height: 32px;
+		color: var(--text);
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	.wrap :global(.iconbtn.hint svg) {
+		width: 16px;
+		height: 16px;
+		stroke-width: 2.2; /* reads at 16px over the faded meters */
+	}
+	/* 32px button, 16px glyph 8px in: right 4 puts the glyph on the strip's 12px gutter */
+	.wrap :global(.iconbtn.hint.prev) {
+		left: 4px;
+	}
+	.wrap :global(.iconbtn.hint.next) {
+		right: 4px;
+	}
+	.header :global(.iconbtn.hint) {
+		top: calc(50% - 12px); /* centred on the 30px meters */
+		width: 24px;
+		height: 24px;
+	}
+	.header :global(.iconbtn.hint svg) {
+		width: 14px;
+		height: 14px;
+	}
+	.header :global(.iconbtn.hint.prev) {
+		left: 0;
+	}
+	.header :global(.iconbtn.hint.next) {
+		right: 0;
+	}
+	.wrap:has(> :global(.strip[data-fade-start])) :global(.iconbtn.hint.prev),
+	.wrap:has(> :global(.strip[data-fade-end])) :global(.iconbtn.hint.next) {
+		opacity: 1;
+		pointer-events: auto;
 	}
 </style>

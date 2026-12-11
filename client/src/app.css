@@ -1293,15 +1293,16 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 	color: var(--disabled-fg);
 }
 
-/* lib/edge-fade: a sideways scroller fades only the edge that hides content (16px, like the queued list's ramps) */
+/* lib/edge-fade: a sideways scroller fades only the edge that hides content (16px, like the queued list's ramps;
+   --edge-fade widens it where a "more" chevron sits on the faded edge, as in LimitStrip) */
 .edge-fade[data-fade-end] {
-	mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+	mask-image: linear-gradient(to right, #000 calc(100% - var(--edge-fade, 16px)), transparent);
 }
 .edge-fade[data-fade-start] {
-	mask-image: linear-gradient(to left, #000 calc(100% - 16px), transparent);
+	mask-image: linear-gradient(to left, #000 calc(100% - var(--edge-fade, 16px)), transparent);
 }
 .edge-fade[data-fade-start][data-fade-end] {
-	mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+	mask-image: linear-gradient(to right, transparent, #000 var(--edge-fade, 16px), #000 calc(100% - var(--edge-fade, 16px)), transparent);
 }
 
 /* lib/edge-fade verticalFade: a vertical scroller's host fades the edge that hides content. Background-coloured
