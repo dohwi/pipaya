@@ -70,5 +70,7 @@ jobs:
           targets: aarch64-linux-android
       - run: bun install --frozen-lockfile
       - run: bun run tauri android init --ci --skip-targets-install
-      - run: bun run android:prepare
+      - name: Prepare Android resources without configuring release signing
+        run: |
+          bun -e 'import { installLauncherIcons } from "./scripts/prepare-android.ts"; installLauncherIcons("src-tauri/icons", "src-tauri/gen/android/app/src/main/res");'
       - run: bun run tauri android build --ci --debug --apk --target aarch64 -- --locked
