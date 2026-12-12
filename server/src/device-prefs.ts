@@ -59,6 +59,7 @@ const MAX_RESULTS = 50;
 
 export class DevicePrefsStore {
 	private reports = new Map<string, Omit<DevicePrefsEntry, "live" | "focused">>();
+	private owners = new Map<string, string | null>();
 	private pending = new Map<string, PendingChange>();
 	private results = new Map<string, ChangeResult & { deviceId: string }>();
 	private waiters = new Map<string, Set<(r: ChangeResult | null) => void>>();
@@ -74,7 +75,7 @@ export class DevicePrefsStore {
 
 	private sweep() {
 		const t = this.now();
-		for (const [id, r] of this.reports) if (t - r.reportedAt > REPORT_TTL_MS) this.reports.delete(id);
+		for (const [id, r] of this.reports) if (t - r.reportedAt > REPORT_TTL_MS) this.forget(id);
 		for (const [id, p] of this.pending) {
 			if (t - p.createdAt > PENDING_TTL_MS) {
 				this.pending.delete(id);
@@ -83,12 +84,29 @@ export class DevicePrefsStore {
 		}
 	}
 
-	report(deviceId: string, report: DevicePrefsReport): void {
+	private forget(deviceId: string): void {
+		this.reports.delete(deviceId);
+		this.owners.delete(deviceId);
+		for (const [id, p] of this.pending) if (p.deviceId === deviceId) {
+			this.pending.delete(id);
+			this.settle(id, null);
+		}
+	}
+
+	/** The report can outlive a notification heartbeat. Keep its owner for its entire lifetime. */
+	canAccess(deviceId: string, caller: string | null): boolean {
+		this.sweep();
+		return caller === null || !this.owners.has(deviceId) || this.owners.get(deviceId) === caller;
+	}
+
+	report(deviceId: string, report: DevicePrefsReport, caller: string | null = null): void {
 		this.sweep();
 		if (!this.reports.has(deviceId) && this.reports.size >= MAX_DEVICES) {
 			const oldest = [...this.reports.values()].sort((a, b) => a.reportedAt - b.reportedAt)[0];
-			if (oldest) this.reports.delete(oldest.deviceId);
+			if (oldest) this.forget(oldest.deviceId);
 		}
+		// An admin refresh must not take ownership from a paired device.
+		if (!this.owners.has(deviceId)) this.owners.set(deviceId, caller);
 		this.reports.set(deviceId, { ...report, deviceId, reportedAt: this.now() });
 	}
 
@@ -101,10 +119,11 @@ export class DevicePrefsStore {
 	}
 
 	/** In front first, then open, then the rest; most recently heard first within each. */
-	list(): DevicePrefsEntry[] {
+	list(caller: string | null = null): DevicePrefsEntry[] {
 		this.sweep();
 		const rank = (e: DevicePrefsEntry) => (e.focused ? 2 : e.live ? 1 : 0);
 		return [...this.reports.values()]
+			.filter((r) => caller === null || this.owners.get(r.deviceId) === caller)
 			.map((r) => this.withPresence(r))
 			.sort((a, b) => rank(b) - rank(a) || b.seen - a.seen)
 			.map(({ seen: _, ...e }) => e);
@@ -140,6 +159,7 @@ export class DevicePrefsStore {
 
 	/** The device applied (part of) a change. Returns false when no such change waits for it. */
 	acknowledge(deviceId: string, id: string, result: { applied: string[]; skipped: { key: string; reason: string }[] }): boolean {
+		this.sweep();
 		const p = this.pending.get(id);
 		if (!p || p.deviceId !== deviceId) return false;
 		this.pending.delete(id);

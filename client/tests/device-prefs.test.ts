@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Window } from "happy-dom";
+import { isExtensionForbiddenClientPath } from "../src/lib/api";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import { applyDevicePrefChange, buildReport, type PrefsLike } from "../src/lib/device-prefs";
@@ -147,4 +148,10 @@ describe("applying a change", () => {
 		expect(applyDevicePrefChange(h, "s1", { values: { language: "ja" } }).skipped[0]?.reason).toContain("no language");
 		setLangPref("system");
 	});
+});
+
+test("device preferences are handled by the app, not the extension bridge", () => {
+	for (const path of ["/device-prefs", "/device-prefs/phone", "/device-prefs/phone/changes", "/device-prefs/phone/changes/one/ack"]) {
+		for (const method of ["GET", "POST", "PUT"]) expect(isExtensionForbiddenClientPath(method, path)).toBe(true);
+	}
 });

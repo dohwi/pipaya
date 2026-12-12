@@ -65,6 +65,8 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/extensions/:id/settings" ||
 	path === "/extensions/:id" ||
 	path.startsWith("/extensions/") ||
+	path === "/device-prefs" ||
+	path.startsWith("/device-prefs/") ||
 	path === "/client-settings" ||
 	path === "/client-settings/:key" ||
 	path.startsWith("/client-settings/") ||

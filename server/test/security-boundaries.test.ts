@@ -172,6 +172,37 @@ describe("extension & device security boundaries", () => {
 		rmSync(outsideDir, { recursive: true, force: true });
 	});
 
+	test("device reports, delivery and receipts stay with their owner", async () => {
+		const body = { values: { theme: "system" }, keybindings: [] };
+		const change = { values: { theme: "dark" } };
+		const receipt = { applied: ["theme"], skipped: [] };
+		const phone = { token: deviceToken };
+		const base = "/device-prefs";
+		const presence = { platform: "desktop", focused: false, enabled: true, visibleSessionIds: [] };
+		expect((await req("PUT", "/notifications/devices/laptop", { body: presence })).status).toBe(200);
+		try {
+			expect((await req("PUT", `${base}/laptop`, { ...phone, body })).status).toBe(403);
+		} finally {
+			await req("DELETE", "/notifications/devices/laptop");
+		}
+		expect((await req("PUT", `${base}/desk`, { body })).status).toBe(200);
+		expect((await req("PUT", `${base}/phone`, { ...phone, body })).status).toBe(200);
+		expect((await req("GET", base, phone)).json.devices.map((d: { deviceId: string }) => d.deviceId)).toEqual(["phone"]);
+		expect((await req("GET", base)).json.devices).toHaveLength(2);
+		const desk = (await req("POST", `${base}/desk/changes`, { body: change })).json.change;
+		expect((await req("GET", `${base}/desk`, phone)).status).toBe(403);
+		expect((await req("PUT", `${base}/desk`, { ...phone, body })).status).toBe(403);
+		expect((await req("POST", `${base}/desk/changes`, { ...phone, body: change })).status).toBe(403);
+		expect((await req("GET", `${base}/desk/changes`, phone)).status).toBe(403);
+		expect((await req("POST", `${base}/desk/changes/${desk.id}/ack`, { ...phone, body: receipt })).status).toBe(403);
+		expect((await req("GET", `${base}/desk/changes`)).json.pending[0].id).toBe(desk.id);
+		const queued = (await req("POST", `${base}/phone/changes`, { body: change })).json.change;
+		expect((await req("PUT", `${base}/phone`, { body })).json.pending[0].id).toBe(queued.id);
+		expect((await req("PUT", `${base}/phone`, { ...phone, body })).json.pending[0].id).toBe(queued.id);
+		expect((await req("POST", `${base}/phone/changes/${queued.id}/ack`, { ...phone, body: receipt })).json.ok).toBe(true);
+		expect((await req("GET", `${base}/phone/changes`, phone)).json.pending).toEqual([]);
+	});
+
 	test("X-Pipaya-Extension blocks sensitive host routes while keeping ordinary API routes open", async () => {
 		// Unsanctioned empty / malformed header is rejected with 400
 		expect((await req("GET", "/sessions", { ext: "" })).status).toBe(400);
@@ -187,6 +218,12 @@ describe("extension & device security boundaries", () => {
 			["GET", "/extensions/sec-pkg/settings"],
 			["PUT", "/extensions/my-ext/settings", { settings: { a: 1 } }],
 			["DELETE", "/extensions/my-ext"],
+			["GET", "/device-prefs"],
+			["GET", "/device-prefs/desk"],
+			["PUT", "/device-prefs/desk", { values: {}, keybindings: [] }],
+			["POST", "/device-prefs/desk/changes", { values: { theme: "dark" } }],
+			["GET", "/device-prefs/desk/changes"],
+			["POST", "/device-prefs/desk/changes/change/ack", { applied: [], skipped: [] }],
 			["GET", "/client-settings"],
 			["GET", "/client-settings/extensions"],
 			["PUT", "/client-settings/extensionStates", { value: { "my-ext": true } }],

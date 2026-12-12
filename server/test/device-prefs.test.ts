@@ -92,12 +92,38 @@ describe("store", () => {
 		expect(await w).toBeNull();
 	});
 
+	test("an expired report drops its pending delivery before the device is reused", async () => {
+		let now = 0;
+		const s = new DevicePrefsStore(() => now);
+		s.report("device", report(), "first");
+		expect(s.canAccess("device", "second")).toBe(false);
+		now = REPORT_TTL_MS - 1;
+		const change = s.request("device", { values: { theme: "dark" } }, "agent");
+		const result = s.waitFor(change.id, 1_000);
+		now += 2;
+		expect(s.canAccess("device", "second")).toBe(true);
+		s.report("device", report(), "second");
+		expect(s.pendingFor("device")).toEqual([]);
+		expect(await result).toBeNull();
+	});
+
+	test("a list only includes the caller's reports at the expiry boundary", () => {
+		let now = 0;
+		const s = new DevicePrefsStore(() => now++);
+		s.report("first", report(), "a");
+		s.report("second", report(), "b");
+		now = REPORT_TTL_MS + 1;
+		expect(s.list("b").map((d) => d.deviceId)).toEqual(["second"]);
+		expect(s.list("a")).toEqual([]);
+	});
+
 	test("reports and changes expire", () => {
 		let now = 1_000_000;
 		const s = new DevicePrefsStore(() => now);
 		s.report("d1", report());
-		s.request("d1", { values: { theme: "dark" } }, "t");
+		const change = s.request("d1", { values: { theme: "dark" } }, "t");
 		now += PENDING_TTL_MS + 1;
+		expect(s.acknowledge("d1", change.id, { applied: [], skipped: [] })).toBe(false);
 		expect(s.pendingFor("d1")).toEqual([]);
 		now += REPORT_TTL_MS;
 		expect(s.list()).toEqual([]);

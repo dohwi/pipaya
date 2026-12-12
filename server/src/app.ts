@@ -691,7 +691,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerFallbackModelRoutes(server, fallbackModel, bus);
 	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
 	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
-	registerDevicePrefsRoutes(server, devicePrefs, bus);
+	registerDevicePrefsRoutes(server, devicePrefs, bus, (raw) => deviceOf.get(raw) ?? null,
+		(id, caller) => notifications.canManageDevice(id, caller));
 	sessions.setDevicePrefs({
 		list: () => devicePrefs.list(),
 		get: (id) => devicePrefs.get(id),
