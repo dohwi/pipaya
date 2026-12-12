@@ -1053,30 +1053,30 @@ kbd {
 	0%, 55% { outline-color: var(--accent); }
 	100% { outline-color: transparent; }
 }
-/* A single row inside a settings card (a SettingRow, a form field, the zoom block) is marked, not boxed: a ring or a tinted
-   box around a row inside a bordered card read as a box in a box. A 3px accent bar stands in the card's left padding
-   (16px; the bar sits 10px left of the row, 6px inside the card border) beside the row's full height, then fades. */
-.flash:is(.row, .ff, .zoom) {
+/* A single row inside a settings card (a SettingRow, a form field, the zoom block) is lit as a band, not boxed: a ring,
+   a rounded tint or a side bar around a row inside a bordered card read as a box in a box. The band runs the card's full
+   inner width (through its --dlg-gap padding, square, so it meets the border) and 6px past the row's top and bottom, behind
+   the row's content, then fades. */
+.set-group .flash:is(.row, .ff, .zoom) {
 	outline: none;
 	animation: none;
 	position: relative;
+	isolation: isolate;
 }
-.flash:is(.row, .ff, .zoom)::before {
+.set-group .flash:is(.row, .ff, .zoom)::before {
 	content: "";
 	position: absolute;
-	top: 0;
-	bottom: 0;
-	left: -10px;
-	width: 3px;
-	border-radius: 2px;
-	background: var(--accent);
+	inset: -6px calc(-1 * var(--dlg-gap));
+	z-index: -1;
+	background: var(--accent-soft);
 	pointer-events: none;
-	animation: flash-mark 1600ms var(--ease, ease) forwards;
+	animation: flash-band 1600ms var(--ease, ease) forwards;
 }
-@keyframes flash-mark {
+@keyframes flash-band {
 	0%, 55% { opacity: 1; }
 	100% { opacity: 0; }
 }
+
 
 /* Heading of a settings block ("Language", "Export", "Default model"): one style for every section label. */
 .section-label {
