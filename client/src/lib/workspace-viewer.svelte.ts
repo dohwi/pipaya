@@ -746,9 +746,9 @@ export class WorkspaceViewerStore {
 		if (sid !== this.sessionId) {
 			// Another session working in the exact same directory may run `git checkout` or edit files: refresh tree & branch only.
 			if (
+				(e.type === "workspace_changed" || e.type === "run_finished") &&
 				this.workDir &&
-				this.getSessionDir?.(sid) === this.workDir &&
-				(e.type === "workspace_changed" || e.type === "run_finished")
+				this.getSessionDir?.(sid) === this.workDir
 			) {
 				this.scheduleLiveRefresh();
 			}
@@ -772,8 +772,10 @@ export class WorkspaceViewerStore {
 			// Immediately surface in-flight / pending edits in "변경됨" even before tool_result finishes.
 			this.syncRecentChanges();
 		} else if (e.type === "message_update") {
-			// Coalesce high-frequency streamed token events so large multi-file turns never re-diff 60 times/sec.
-			this.scheduleSyncRecentChanges();
+			// Text and thinking deltas only append prose. Tool block updates still need to
+			// be reflected after the chat reducer has applied them.
+			const kind = e.data?.event?.type;
+			if (kind !== "text_delta" && kind !== "thinking_delta") this.scheduleSyncRecentChanges();
 		} else if (e.type === "tool_execution_end") {
 			const data = e.data as { toolName?: string } | null;
 			this.syncRecentChanges();
