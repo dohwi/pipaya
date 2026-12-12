@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isLoopback } from "../auth-throttle.ts";
+import { PEER_PROJECT_HINT, SIDEBAR_POLICY } from "../peer-sidebar.ts";
 import type { AcpMcpServer } from "./agent.ts";
 import type { Wire } from "./rpc.ts";
 
@@ -170,12 +171,12 @@ export class AcpBridge {
 
 export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["workdir", "Show this session’s working directory and worktrees, or request a move/back. Native commands keep their cwd until this run finishes; use absolute paths for work before then."],
-	["peer", "Message, inspect, or manage other sessions (@names)."],
+	["peer", `Message, inspect, or manage other sessions (@names). ${PEER_PROJECT_HINT}`],
 	["delegate", "Give a self-contained task to a one-off subagent and wait for its report. For several independent tasks, make ONE call and put the others in `more`: they run at the same time (separate delegate calls run one after another)."],
 	["schedule", "Manage scheduled prompts. Only schedule work the user requested."],
 	["goal", "Read or update the session goal. Create only on explicit request; complete only after verification."],
 	["generate_image", "Generate or edit an image and save it in the workspace."],
-	["sidebar", "Arrange the sidebar the user sees: group folders into projects, ungroup, rename, pin, reorder. Only when the user asks."],
+	["sidebar", `Arrange the sidebar the user sees: group folders into projects, ungroup, rename, pin, reorder. ${SIDEBAR_POLICY}`],
 	["app_settings", "Read or change the user's app settings kept on their device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, input behaviour). Only change what the user asked for."],
 	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer."],
 ]);

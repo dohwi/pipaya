@@ -14,6 +14,7 @@ import {
 	setProjectWorkdir,
 	type ManualProject,
 } from "./shared/sidebar-projects.ts";
+import { SIDEBAR_POLICY } from "./peer-sidebar.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -93,7 +94,7 @@ const DESCRIPTION = [
 	"ungroup (dirs): take folders out of their project (a hand-made project left with fewer than two folders goes away; a folder of a git repository stands on its own). rejoin (dirs): return folders to their git repository's automatic project. dissolve (project): undo a hand-made project.",
 	"rename (project | dir, name): name a hand-made project (id or name), a git project (`project` = its repository root path) or a folder (`dir`); a blank name for a git project or folder goes back to the default label.",
 	"set_workdir (project, path?): the folder a hand-made project's new chat / terminal starts in; omit `path` to clear. pin / unpin (dirs): keep a folder listed even with nothing open in it. order (dirs): list these folders first, in this order.",
-	"Use it when the user asks to organize the sidebar; do not rearrange it on your own.",
+	SIDEBAR_POLICY,
 ].join("\n");
 
 export const sidebarTool: ToolDef = {
