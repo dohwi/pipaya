@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { collapseIn, collapseOut } from "../../../lib/motion";
+	import { folderFold } from "../../../lib/motion";
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
 	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
@@ -171,7 +171,7 @@
 		<NewButton {n} workdir={asWorkdir(d.path, n.root)} {key} name={parent} tip={t("이 폴더에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded && !empty}
-		<div class="fold" in:collapseIn out:collapseOut>
+		<div class="fold" transition:folderFold>
 			{#each d.tabs as tab (tab.id)}
 				{@const drop = { accepts: (id: string) => n.current && id !== tab.id, hover: sb.tabHover(n, d, tab), drop: sb.tabDropAt(n, d, tab) }}
 				{#if tab.kind === "session"}
@@ -203,7 +203,17 @@
 	.dirblock:first-child > .dir {
 		margin-top: 4px;
 	}
-	/* an open folder keeps 8px before the next block (this 4px + the next header's 4px); placing it on .fold lets collapseIn/Out animate it without snapping */
+	/* Include the first and last row's 1px margins in the measured height, even at the ends of the fold. */
+	.fold {
+		display: flow-root;
+		margin-right: -8px; /* the row wash extends 8px past the content; keep it inside the animated clip */
+		padding-right: 8px;
+	}
+	/* Reveal a lone chat from its centre so the clip reaches the icon and text together. */
+	.fold:has(> :global(.tab:only-child)) {
+		align-content: unsafe center;
+	}
+	/* An open folder keeps 8px before the next block (this 4px + the next header's 4px). */
 	.dirblock:not(.inproj):not(:last-child) > .fold {
 		padding-bottom: 4px;
 	}

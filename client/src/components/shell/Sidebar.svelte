@@ -138,7 +138,10 @@
 	 * The row that stands for what is open: the open tab, or, while its folder (or the project holding it) is folded, that
 	 * folder's row. Only one of them is ever drawn: a folded row hides the tabs under it.
 	 */
-	const OPEN_ROW = ".srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown)";
+	const OPEN_ROW = ".srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *)";
+	// An outro still owns its old active row. During a folder reflow, paint on the live row instead
+	// of sliding a separate rectangle across the moving siblings. Resume with a fresh placement.
+	const SLIDE_ROW = `:scope:not(:has(.folding)) ${OPEN_ROW}`;
 	/** The open row, when the list has it out of view (null while it is visible or missing). */
 	function offscreen(host: HTMLElement): HTMLElement | null {
 		const row = host.querySelector<HTMLElement>(OPEN_ROW);
@@ -808,7 +811,7 @@
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 
 	<div class="listwrap vfade">
-	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: OPEN_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
+	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: SLIDE_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
 		{#each nodes as n (n.server.id)}
 			<ServerBlock {n} single={nodes.length < 2} />
 		{/each}
@@ -1053,14 +1056,17 @@
 		padding-left: 39px; /* grid: the tab icon centres on x 68 (28 / 48 / 68, 20px apart) */
 	}
 	/* the sliding marker draws the selection; the row itself stays clear so the two never double up */
-	:global(:where(.side) .list[data-indicator-ready] .item.active) {
+	:global(:where(.side) .list .item.active) {
 		background: transparent;
 	}
 	/* the open tab: a soft wash that fades out to the right and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
-	:global(:where(.side) .list .slide-ind) {
+	:global(:where(.side) .list .slide-ind),
+	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
-		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
 		background: linear-gradient(90deg, color-mix(in srgb, var(--text) 13%, transparent), color-mix(in srgb, var(--text) 5%, transparent));
+	}
+	:global(:where(.side) .list .slide-ind) {
+		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
 	}
 	:global(:where(.side) .item.active .lead > svg) {
 		color: var(--text);
