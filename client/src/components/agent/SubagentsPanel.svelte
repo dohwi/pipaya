@@ -156,7 +156,7 @@
 	{#if !bare}<div class="section-label">{t("서브에이전트 역할")}</div>{/if}
 	<ExtrasIntro
 		what={t("에이전트가 delegate 도구로 일을 맡길 수 있는 서브에이전트입니다. 각자 모델, 도구, 지침을 따로 가집니다.")}
-		how={t("역할마다 파일 하나(.md)이고, 같은 이름이면 프로젝트 역할이 전역 역할보다 우선합니다.")}
+		how={t("역할마다 폴더를 만들고 SUBAGENT.md에 지침을 적습니다. 같은 폴더에 icon.png를 넣으면 아이콘이 표시됩니다.")}
 	/>
 	{#if loadError}<Notice tone="warn">{loadError}</Notice>{/if}
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}

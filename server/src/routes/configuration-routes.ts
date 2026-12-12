@@ -101,7 +101,7 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 		},
 	});
 	app.delete("/configuration/subagents/:name", {
-		schema: { params: SubagentName, querystring: SubagentScope, response: { 200: SubagentList, ...errors(400, 401, 404) } },
+		schema: { params: SubagentName, querystring: SubagentScope, response: { 200: SubagentList, ...errors(400, 401, 404, 409) } },
 		handler: async (req) => {
 			removeSubagent(req.query.scope, where(req.query.cwd), home, req.params.name);
 			config.setSubagentEnabled(subagentKey({ scope: req.query.scope, name: req.params.name }), true); // a deleted role leaves no switch behind

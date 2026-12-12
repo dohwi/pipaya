@@ -15,7 +15,7 @@ test("icon files follow installed definitions, active roles and workspace bounda
 	};
 	put(join(home, ".agents/subagents/review.md"), "Review");
 	put(join(home, ".agents/subagents/review.png"));
-	put(join(workspaceRoot, ".agents/subagents/review.md"), "Project review");
+	put(join(workspaceRoot, ".agents/subagents/review/SUBAGENT.md"), "Project review");
 	put(join(workspaceRoot, ".agents/skills/sample/SKILL.md"), "---\nname: sample\ndescription: Sample\n---\nBody");
 	put(join(workspaceRoot, ".agents/skills/sample/icon.png"));
 	put(join(root, "icons/mcp/my_search.png"));
@@ -43,7 +43,7 @@ test("icon files follow installed definitions, active roles and workspace bounda
 		const initial = await get();
 		for (const key of ["skill:sample", "role:global/review", "tool:bash", "server:demo", "mcp:my_search", "client:paper"]) expect(initial(key)).toBe(png);
 		for (const key of ["role:review", "role:project/review", "tool:read", "tool:edit", "tool:grep", "tool:write"]) expect(initial(key)).toBeUndefined();
-		put(join(workspaceRoot, ".agents/subagents/review.png"));
+		put(join(workspaceRoot, ".agents/subagents/review/icon.png"));
 		put(join(home, ".agents/skills/sample/SKILL.md"), "---\nname: another\ndescription: Also sample\n---\nBody");
 		const updated = await get();
 		expect(updated("skill-dir:sample")).toBeUndefined();

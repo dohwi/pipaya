@@ -1167,7 +1167,7 @@ export const en: Record<string, string> = {
 	"바꾼 설정은 이 대화의 다음 메시지부터 바로 적용됩니다.": "Changes apply from this conversation's next message.",
 	"바꾼 설정은 새 대화와 기존 대화의 다음 메시지부터 적용됩니다.": "Changes apply to new conversations and from the next message of existing ones.",
 	"에이전트가 delegate 도구로 일을 맡길 수 있는 서브에이전트입니다. 각자 모델, 도구, 지침을 따로 가집니다.": "Subagents the agent can hand work to with the delegate tool. Each has its own model, tools and instructions.",
-	"역할마다 파일 하나(.md)이고, 같은 이름이면 프로젝트 역할이 전역 역할보다 우선합니다.": "Each role is one .md file; with the same name the project role wins over the global one.",
+	"역할마다 폴더를 만들고 SUBAGENT.md에 지침을 적습니다. 같은 폴더에 icon.png를 넣으면 아이콘이 표시됩니다.": "Each role has its own folder. Write its instructions in SUBAGENT.md and add an optional icon.png alongside it.",
 	"{on}/{total}개 사용": "{on}/{total} on",
 	"서브에이전트 역할 선택": "Subagent role choice",
 	"정의된 역할만": "Defined roles only",

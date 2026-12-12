@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
@@ -40,6 +40,32 @@ describe("loadSubagents", () => {
 
 describe("subagent editing", () => {
 	const input = { description: "finds: things # now", model: "p/m", thinking: "medium" as const, tools: ["read", "delegate", "grep"], maxTurns: 99, prompt: "Be brief." };
+	test("folder definitions win over flat files; editing and deleting preserve other resources", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-role-folder-"));
+		try {
+			const cwd = join(root, "project"), dir = join(cwd, ".agents", "subagents");
+			const folder = join(dir, "review"), legacy = join(dir, "review.md");
+			def(dir, "review", "description: legacy");
+			expect(saveSubagent("project", cwd, root, "review", input, false).file).toBe(legacy);
+			expect(() => saveSubagent("project", cwd, root, "review", input, true)).toThrow(/already exists/);
+			def(folder, "SUBAGENT", "description: package");
+			def(join(folder, "references"), "SUBAGENT", "description: nested");
+			def(join(dir, "not-a-role"), "AGENTS", "description: unrelated");
+			writeFileSync(join(folder, "icon.png"), "art");
+			expect(listSubagents(cwd, root).map((r) => [r.name, r.description])).toEqual([["review", "package"]]);
+			expect(saveSubagent("project", cwd, root, "review", { ...input, prompt: "edited" }, false).file).toBe(join(folder, "SUBAGENT.md"));
+			expect(readFileSync(legacy, "utf8")).not.toContain("edited");
+			expect(() => removeSubagent("project", cwd, root, "review")).toThrow(/both/);
+			rmSync(legacy);
+			removeSubagent("project", cwd, root, "review");
+			expect(listSubagents(cwd, root)).toHaveLength(0);
+			expect(readFileSync(join(folder, "icon.png"), "utf8")).toBe("art");
+			expect(existsSync(join(folder, "references", "SUBAGENT.md"))).toBe(true);
+			saveSubagent("project", cwd, root, "review", input, true);
+			expect(loadSubagents(cwd, root).get("review")?.prompt).toBe(input.prompt);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
 	test("create, update (unknown keys kept), list both scopes and remove", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-sub-"));
 		try {
@@ -50,7 +76,8 @@ describe("subagent editing", () => {
 			expect(() => saveSubagent("global", cwd, home, "explore", input, true)).toThrow(/already exists/);
 			expect(() => saveSubagent("global", cwd, home, "nope", input, false)).toThrow(/not found/);
 			expect(() => saveSubagent("global", cwd, home, "../evil", input, true)).toThrow(/role names/);
-			const file = join(home, ".agents", "subagents", "explore.md");
+			const file = join(home, ".agents", "subagents", "explore", "SUBAGENT.md");
+			expect(made.file).toBe(file);
 			writeFileSync(file, readFileSync(file, "utf8").replace("---\n", "---\ncolor: blue\n"));
 			saveSubagent("global", cwd, home, "explore", { ...input, model: undefined, prompt: "New." }, false);
 			const text = readFileSync(file, "utf8");
@@ -61,6 +88,7 @@ describe("subagent editing", () => {
 			const all = listSubagents(cwd, home);
 			expect(all.map((d) => [d.scope, d.name, d.overridden])).toEqual([["global", "explore", true], ["project", "explore", false]]);
 			removeSubagent("project", cwd, home, "explore");
+			expect(existsSync(join(cwd, ".agents", "subagents", "explore"))).toBe(false);
 			expect(listSubagents(cwd, home).map((d) => d.overridden)).toEqual([false]);
 			expect(() => removeSubagent("project", cwd, home, "explore")).toThrow(/not found/);
 		} finally { rmSync(root, { recursive: true, force: true }); }

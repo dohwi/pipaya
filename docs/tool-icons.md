@@ -4,7 +4,7 @@
 
 | 대상 / Source | 경로 / PNG path |
 | --- | --- |
-| 서브에이전트 / Role | `.agents/subagents/review.png` next to `review.md` (project or home) |
+| 서브에이전트 / Role | `.agents/subagents/review/icon.png` next to `SUBAGENT.md` (project or home); legacy `review.md` uses `review.png` |
 | 스킬 / Skill | `icon.png` next to `SKILL.md` |
 | 서버 확장 / Server extension | `icon.png` in the extension root, or `notes.png` next to a standalone `notes.ts` |
 | MCP | `<dataDir>/icons/mcp/<server-name>.png` (one per server) |

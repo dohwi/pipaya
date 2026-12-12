@@ -10,7 +10,7 @@ import type { McpManager } from "../mcp.ts";
 import { errors } from "../schemas.ts";
 import { sniffImage } from "../shared/image-header.ts";
 import type { SkillService } from "../skills.ts";
-import { listSubagents } from "../subagents.ts";
+import { listSubagents, subagentIconPath } from "../subagents.ts";
 import { DEFAULT_TOOLS, isInside } from "../tools.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
@@ -88,7 +88,7 @@ function toolIcons({ dataDir, home = homedir(), confineTo, config, skills, mcp, 
 			if (r.scope === "project" && confineTo && !isInside(confineTo, r.file)) continue;
 			const aliases = [`role:${r.scope}/${r.name}`];
 			if (r.enabled && !r.overridden) aliases.push(`role:${r.name}`);
-			add(r.file.slice(0, -3) + ".png", aliases);
+			add(subagentIconPath(r), aliases);
 		}
 		const entries = skills.list(dir).skills;
 		const counts = new Map<string, number>();
