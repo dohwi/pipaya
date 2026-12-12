@@ -681,13 +681,17 @@
 	 * it had changed left the sent text behind with the new typing stuck to it (see `typedAfter`).
 	 */
 	function clearSent(key: string | null, sentText: string, domAtSend: string) {
-		const typed = typedDuringSend || typedAfter(text, domAtSend);
+		// Read the editor, not `text`: a key typed a moment ago is in the DOM before its `input` event reaches this component,
+		// and clearing on the older `text` would wipe that keystroke (the pending event then writes it back).
+		const typed = typedDuringSend || typedAfter(editor?.currentText() ?? text, domAtSend);
 		if (pane.id !== key) {
-			// already moved to the new session, whose input was restored empty
+			// Already moved to the new session, whose input was restored empty. What was typed meanwhile goes back in the next
+			// flush: the pane switch that moved us here is still stashing this input, and would restore the draft it saved
+			// (with the sent text in it) over anything written now.
 			releaseMemoryDraft(key ?? "");
 			forgetDraft(key ?? "");
-			if (typed) setAfterSend(typed);
 			forgetAttachments(key ?? "");
+			if (typed) queueMicrotask(() => setAfterSend(typed));
 			return;
 		}
 		deleteMemoryDraft(key ?? "");
