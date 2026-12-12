@@ -93,13 +93,15 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.get("/sessions/:id", {
 		schema: { params: S.IdParams, response: { 200: S.SessionDetail, ...S.errors(401, 404) } },
-		handler: async (req) => ({
-			...sessions.get(req.params.id),
-			status: sessions.status(req.params.id),
-			usage: store.usage(req.params.id),
-			context: sessions.contextUsage(req.params.id) ?? undefined,
-			compaction: { supported: true, autoEnabled: (sessions.compactionFor(req.params.id) ?? compactionSettings.get()).auto },
-		}),
+		handler: async (req) => {
+			const record = sessions.get(req.params.id);
+			return {
+				...record,
+				status: sessions.status(record.id),
+				...sessions.detailMetrics(record),
+				compaction: { supported: true, autoEnabled: (sessions.compactionFor(record.id) ?? compactionSettings.get()).auto },
+			};
+		},
 	});
 	app.post("/sessions/:id/compact", {
 		schema: { params: S.IdParams, body: S.CompactBody, response: { 200: S.CompactResult, ...S.errors(400, 401, 404, 409, 501, 502) } },
