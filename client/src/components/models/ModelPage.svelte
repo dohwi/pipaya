@@ -100,7 +100,7 @@
 			{@const hit = matched}
 						<div class="matchrow">
 				<span class="mlabel">{t("OpenRouter에서 찾은 모델")}</span>
-				<button type="button" class="mtrigger" onclick={onpickmatch}>
+				<button type="button" class="mtrigger wide" onclick={onpickmatch}>
 					{#if hit}
 						<Icon name="check" />
 						<span class="mono mtext">{hit.id}</span>

@@ -41,7 +41,7 @@
 	{#each options as o (o.id)}
 		<button
 			type="button"
-			class="step tap"
+			class="step wide tap"
 			class:marked={o.marked}
 			data-level={o.level}
 			data-roving={multi ? undefined : ""}
@@ -61,6 +61,7 @@
 	/* The same quiet bar as `Segmented` (app.css .seg): a --border frame, equal cells, a short hairline between them,
 	   32px tall. Names stay quiet until chosen; the chosen cell fills softly in its colour and names itself in it. */
 	.ladder {
+		flex-shrink: 0;
 		display: grid;
 		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
 		border: 1px solid var(--border);
@@ -123,6 +124,9 @@
 	.step[aria-pressed="true"] {
 		background: color-mix(in srgb, var(--lv) 12%, transparent);
 		color: var(--lv);
+	}
+	.step[aria-pressed="true"]:active:not(:disabled) {
+		background: color-mix(in srgb, var(--lv) 16%, transparent);
 	}
 	.step[aria-pressed="true"] .name {
 		font-weight: 600;

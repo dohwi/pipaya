@@ -46,7 +46,7 @@
 <article class="card" class:dim {id} tabindex={id ? -1 : undefined} aria-label={name}>
 	<div class="line">
 		<ItemIcon {...logo} {name} />
-		<button type="button" class="expand" onclick={onopen}>
+		<button type="button" class="expand wide" onclick={onopen}>
 			<span class="who">
 				<span class="top">
 					<span class="ename">{name}</span>

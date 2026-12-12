@@ -213,7 +213,7 @@
 	{#each orderQueued(queued) as q (q.mode + q.n)}
 		<li animate:reflow in:rowIn out:rowOut>
 			<!-- The row shows one cut line; a click opens the whole message (and its copy / remove) in the queue dialog. -->
-			<button type="button" class="qo" onclick={() => { if (!dragged) onopen({ mode: q.mode, text: q.text, deferred: q.deferred }); }} title={t("자세히 보기")}>
+			<button type="button" class="qo wide" onclick={() => { if (!dragged) onopen({ mode: q.mode, text: q.text, deferred: q.deferred }); }} title={t("자세히 보기")}>
 				<QueueBadge {q} />
 				<QueueText text={q.text} />
 			</button>
@@ -378,6 +378,9 @@
 		font-size: inherit;
 		line-height: 22px; /* the 22px row of the ✕ beside it (ROW in the script) */
 		border-radius: var(--radius-xs);
+	}
+	.qo:active {
+		background-color: transparent;
 	}
 	@media (hover: hover) {
 		.qo:hover :global(.qt) {

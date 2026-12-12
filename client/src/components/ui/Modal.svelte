@@ -113,7 +113,7 @@
 	 * click must not close the dialog it just opened.
 	 */
 	let pressed = false;
-	const press = () => (pressed = true);
+	const press = (e: PointerEvent) => (pressed = e.button === 0);
 	const dismiss = () => {
 		const own = pressed;
 		pressed = false;

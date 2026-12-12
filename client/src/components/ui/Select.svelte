@@ -197,7 +197,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		if (disabled || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+		if (disabled || e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey) return;
 		const k = e.key;
 		if (k === "ArrowDown" || k === "ArrowUp") {
 			e.preventDefault();
@@ -244,7 +244,20 @@
 		hide();
 	}
 	function onscroll(e: Event) {
-		if (open && !list?.contains(e.target as Node)) hide();
+		if (!open) return;
+		const target = e.target;
+		if (target instanceof Node && list?.contains(target)) return;
+		const host = anchor ?? root;
+		// Only close when an ancestor of this control scrolls (or the trigger disappeared); background pane scrolls (e.g. streaming chat) must leave the menu open.
+		if (
+			!host?.isConnected ||
+			target === document ||
+			target === document.documentElement ||
+			target === document.body ||
+			(target instanceof Node && target.contains(host))
+		) {
+			hide();
+		}
 	}
 	function onresize() {
 		if (!open) return;

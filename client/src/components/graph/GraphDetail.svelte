@@ -232,7 +232,7 @@
 {#snippet chatRow(c: Card)}
 	{@const s = c.session!}
 	<li>
-		<button class="row" onclick={(e) => onopen(c.server, s.id, goKey(e))} title={app.prefs.graphClick === "open" && !s.closed ? t("대화 열기") : t("빠른 보기")}>
+		<button class="row wide" onclick={(e) => onopen(c.server, s.id, goKey(e))} title={app.prefs.graphClick === "open" && !s.closed ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={s.id} server={c.server} state={c.activity} size={20} /></span>
 			<span class="nm {c.activity}" class:who={!!s.name}>{s.name ? `@${s.name}` : sessionTitle(s.title)}</span>
 			{#if s.name}<span class="sub">{sessionTitle(s.title)}</span>{/if}
@@ -249,7 +249,7 @@
 	{@const mn = refName(r.model)}
 	{@const caller = chatOf(server, r.sessionId)}
 	<li>
-		<button class="row" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={app.prefs.graphClick === "open" && !caller?.closed ? t("대화 열기") : t("빠른 보기")}>
+		<button class="row wide" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={app.prefs.graphClick === "open" && !caller?.closed ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={r.sessionId} {server} state={act} size={20} /></span>
 			<span class="nm {act}" class:who={!!chatOf(server, r.sessionId)?.name}>{chatName(server, r.sessionId)}</span>
 			<span class="sub model" title={modelRefHintOf(r.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={mn === ref.id}>{mn}</span></span>
@@ -264,7 +264,7 @@
 
 {#snippet cardRow(c: Card, end: string)}
 	<li>
-		<button class="row" onclick={() => onpick(c.id)}>
+		<button class="row wide" onclick={() => onpick(c.id)}>
 			<span class="mark">
 				{#if c.kind === "model"}<ModelLogo conn={link?.conn} icon={iconOf(c.provider, c.label)} provider={c.provider} model={c.label} size={20} colored />
 				{:else}<Icon name={c.kind === "provider" ? "plug" : "bot"} />{/if}
@@ -394,7 +394,7 @@
 					<ul class="list">
 						{#each cardServers as sid (sid)}
 							<li>
-								<button class="row" onclick={() => onpick(`v:${sid}`)}>
+								<button class="row wide" onclick={() => onpick(`v:${sid}`)}>
 									<span class="mark"><Icon name="server" /></span>
 									<span class="nm">{serverDisplayName(sid)}</span>
 									<span class="end">{serverSummary(sid)}</span>

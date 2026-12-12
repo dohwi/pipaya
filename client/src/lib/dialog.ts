@@ -188,7 +188,7 @@ export function onModalStackChange(fn: (count: number) => void): () => void {
 
 /** Esc for the top modal. Runs after the focused element's own handlers, so a field or menu that used Esc keeps it. */
 function escapeLayer(e: KeyboardEvent, layer: Layer) {
-	if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+	if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
 	e.preventDefault();
 	if (layer.opts.dismissible !== false) layer.opts.onclose?.();
 }

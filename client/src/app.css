@@ -618,7 +618,7 @@ input[type="range"]:focus-visible {
 		background: var(--bg-hover);
 	}
 }
-.btn:active:not(:disabled) {
+.btn:not(.wide):active:not(:disabled) {
 	transform: scale(0.94);
 }
 /* the one compact size; `small` was an alias and is gone */
@@ -1193,15 +1193,15 @@ html[data-reduced-motion="true"] .spin {
 		opacity var(--motion-fast) var(--ease-std);
 }
 :where(
-		button:not(.btn, .iconbtn, .wide, .tok, [aria-expanded], [role="option"], [role="tab"]):active:not(:disabled),
-		[role="button"]:active
+		button:not(.btn, .iconbtn, .wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]),
+		[role="button"]:not(.wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not([aria-disabled="true"])
 	) {
 	scale: 0.97;
 }
 /* Row-shaped buttons (list rows, accordion heads, option rows, tabs) span a whole line: shrinking one by 3% on press
-   makes the entire row wobble sideways. They get a tint instead. Opt in with .wide; aria-expanded / option / tab
+   makes the entire row wobble sideways. They get a tint instead. Opt in with .wide; aria-expanded / option / tab / menuitem
    elements are covered automatically. Specificity is deliberately above the components' own :hover rules. */
-button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:disabled) {
+button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]) {
 	background-color: var(--bg-active);
 }
 
@@ -1211,6 +1211,7 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
    (34px, like the Select and Button `sm` it lines up with). */
 .seg {
 	position: relative;
+	flex-shrink: 0; /* never collapse to a 2px hairline inside a scrolling flex column (e.g. SkillsDialog) */
 	display: inline-grid; /* equal cells, each as wide as the widest label */
 	grid-auto-flow: column;
 	grid-auto-columns: 1fr;
