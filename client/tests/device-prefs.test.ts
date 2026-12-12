@@ -1,0 +1,150 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Window } from "happy-dom";
+import { compileModule } from "svelte/compiler";
+import ts from "typescript";
+import { applyDevicePrefChange, buildReport, type PrefsLike } from "../src/lib/device-prefs";
+import { getLangPref, setLangPref } from "../src/lib/i18n";
+import type { LaunchDefault } from "../src/lib/session-launch";
+import { COMBO, DEVICE_PREF_KEYS, devicePrefChangeProblem } from "@shared/device-prefs";
+import { ACTIONS, DEFAULT_BINDINGS } from "../src/lib/keys";
+import { FOOTER_ITEMS } from "../src/lib/footer-prefs";
+import { FOOTER_ITEM_IDS } from "@shared/device-prefs";
+import { MAX_SCALE, MIN_SCALE } from "../src/lib/ui-scale";
+import { TERMINAL_LIMITS } from "../src/lib/terminal-prefs";
+
+const mem = new Map<string, string>();
+const storage = {
+	get length() { return mem.size; },
+	clear: () => mem.clear(),
+	getItem: (k: string) => mem.get(k) ?? null,
+	setItem: (k: string, v: string) => void mem.set(k, String(v)),
+	removeItem: (k: string) => void mem.delete(k),
+	key: (i: number) => [...mem.keys()][i] ?? null,
+} as Storage;
+const g = globalThis as Record<string, unknown>;
+g.localStorage = storage;
+g.sessionStorage ??= storage;
+
+// The real Preferences (a rune class) compiled by Svelte, so applying goes through the Settings screen's own setters.
+async function loadRunes(name: string) {
+	const build = await Bun.build({
+		entrypoints: [resolve(`src/lib/${name}.svelte.ts`)], target: "bun",
+		plugins: [{ name: "runes", setup(builder) {
+			builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
+				const source = ts.transpileModule(await Bun.file(path).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
+				return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
+			});
+		} }],
+	});
+	if (!build.success) throw new Error(build.logs.join("\n"));
+	const file = join(dir, `${name}.mjs`);
+	await writeFile(file, await build.outputs[0]!.text());
+	return import(file);
+}
+
+let dir = "";
+let saved: Record<string, unknown> = {};
+let Preferences: new () => PrefsLike & { theme: string; soundOn: boolean; soundVolume: number; uiScale: number; limitAlert: number; sendKey: string };
+beforeAll(async () => {
+	// Other test files may leave a bare stand-in behind: these globals are set for this file and put back after it.
+	const win = new Window();
+	saved = { document: g.document, matchMedia: g.matchMedia, requestAnimationFrame: g.requestAnimationFrame };
+	g.document = win.document;
+	g.matchMedia = () => ({ matches: false, addEventListener() {} });
+	g.requestAnimationFrame = (fn: () => void) => setTimeout(fn, 0);
+	dir = await mkdtemp(join(tmpdir(), "pipaya-device-prefs-"));
+	({ Preferences } = await loadRunes("prefs"));
+});
+afterAll(async () => {
+	Object.assign(g, saved);
+	if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+function host() {
+	const prefs = new Preferences();
+	let launch: LaunchDefault = "server";
+	return {
+		prefs,
+		launchDefault: () => launch,
+		setLaunchDefault: (_: string, v: LaunchDefault) => { launch = v; },
+		get launch() { return launch; },
+	};
+}
+
+describe("the shared list matches the app", () => {
+	test("every default shortcut is a combo the server accepts", () => {
+		for (const a of ACTIONS) if (a.default) expect(COMBO.test(a.default)).toBe(true);
+	});
+	test("footer items, zoom and terminal limits are the same on both sides", () => {
+		expect([...FOOTER_ITEM_IDS]).toEqual([...FOOTER_ITEMS]);
+		expect(devicePrefChangeProblem({ values: { uiScale: MIN_SCALE } })).toBeNull();
+		expect(devicePrefChangeProblem({ values: { uiScale: MAX_SCALE } })).toBeNull();
+		expect(devicePrefChangeProblem({ values: { uiScale: MAX_SCALE + 1 } })).not.toBeNull();
+		expect(devicePrefChangeProblem({ values: { terminal: { fontSize: TERMINAL_LIMITS.fontSize.max, scrollback: TERMINAL_LIMITS.scrollback.max, lineHeight: TERMINAL_LIMITS.lineHeight.min } } })).toBeNull();
+	});
+	test("the report carries every key the server knows, and every action", () => {
+		const r = buildReport(host(), "s1");
+		expect(Object.keys(r.values).sort()).toEqual([...DEVICE_PREF_KEYS].sort());
+		expect(r.keybindings.map((k) => k.id)).toEqual(ACTIONS.map((a) => a.id));
+		expect(r.keybindings.find((k) => k.id === "stop")?.fixed).toBe(true);
+		expect(r.keybindings.find((k) => k.id === "newChat")?.label).toBe("New chat");
+		expect(r.languages).toContain("en");
+	});
+});
+
+describe("applying a change", () => {
+	beforeEach(() => mem.clear());
+
+	test("values land through the same setters, falsy ones included", () => {
+		const h = host();
+		const r = applyDevicePrefChange(h, "s1", { values: { theme: "light", sound: false, volume: 0, uiScale: 120, limitAlert: 0, sendKey: "mod-enter" } });
+		expect(r.skipped).toEqual([]);
+		expect(h.prefs.theme).toBe("light");
+		expect(h.prefs.soundOn).toBe(false);
+		expect(h.prefs.soundVolume).toBe(0);
+		expect(h.prefs.uiScale).toBe(120);
+		expect(h.prefs.limitAlert).toBe(0);
+		expect(h.prefs.sendKey).toBe("mod-enter");
+		expect(JSON.parse(mem.get("pipaya.uiscale")!)).toBe(120);
+		// a fresh Preferences reads what was stored
+		expect(new Preferences().sendKey).toBe("mod-enter");
+	});
+
+	test("terminal and footer change only the named fields", () => {
+		const h = host();
+		const before = { ...h.prefs.terminal };
+		applyDevicePrefChange(h, "s1", { values: { terminal: { fontSize: 16 }, footer: { hidden: ["cost"] } } });
+		expect(h.prefs.terminal).toEqual({ ...before, fontSize: 16 });
+		expect(h.prefs.footer.hidden).toEqual(["cost"]);
+		expect(h.prefs.footer.order.length).toBe(FOOTER_ITEMS.length);
+	});
+
+	test("shortcuts: set, unbind, default, taken from another, fixed and unknown skipped", () => {
+		const h = host();
+		const r = applyDevicePrefChange(h, "s1", { keybindings: { newChat: "Mod+Shift+K", openGraph: "", settings: "Mod+N", stop: "Mod+K", nope: "Mod+L" } });
+		expect(h.prefs.bindings.newChat).toBe("Mod+Shift+K");
+		expect(h.prefs.bindings.openGraph).toBe("");
+		expect(h.prefs.bindings.settings).toBe("Mod+N");
+		expect(r.skipped.map((s) => s.key).sort()).toEqual(["keybindings.nope", "keybindings.stop"]);
+		const r2 = applyDevicePrefChange(h, "s1", { keybindings: { newChat: null, toggleWorkExpand: "Escape" } });
+		expect(h.prefs.bindings.newChat).toBe(DEFAULT_BINDINGS.newChat);
+		// Mod+N went back to newChat, so settings lost it
+		expect(h.prefs.bindings.settings).toBe("");
+		expect(r2.skipped[0]?.key).toBe("keybindings.toggleWorkExpand");
+		expect(JSON.parse(mem.get("pipaya.keys")!).openGraph).toBe("");
+	});
+
+	test("language, launch default; bad and unknown values are skipped, the rest applied", () => {
+		const h = host();
+		const r = applyDevicePrefChange(h, "s1", { values: { language: "en", launchDefault: { provider: "openai" }, theme: "blue", colour: "red" } as never });
+		expect(getLangPref()).toBe("en");
+		expect(h.launch).toEqual({ provider: "openai" });
+		expect(r.applied.sort()).toEqual(["language", "launchDefault"]);
+		expect(r.skipped.map((s) => s.key).sort()).toEqual(["colour", "theme"]);
+		expect(applyDevicePrefChange(h, "s1", { values: { language: "ja" } }).skipped[0]?.reason).toContain("no language");
+		setLangPref("system");
+	});
+});

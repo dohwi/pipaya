@@ -1,0 +1,107 @@
+/** Live link between this device's preferences and every connected server (see device-prefs.ts). */
+import type { DevicePrefChange } from "@shared/device-prefs";
+import type { Api } from "./api";
+import { applyDevicePrefChange, buildReport, type DevicePrefsHost } from "./device-prefs";
+import { getLangPref, languages, t } from "./i18n";
+
+interface Target { api: Api; serverId: string }
+
+/** Reports to every connected server (on connect, on a change, and every few minutes) and applies what they queue. */
+export class DevicePrefsLink {
+	private targets = new Map<string, Target>();
+	private timer?: ReturnType<typeof setTimeout>;
+	private applying = new Set<string>();
+	/** Changes already applied here, so a lost acknowledgement never applies one twice. */
+	private done = new Set<string>();
+	private stopWatch?: () => void;
+
+	constructor(
+		private host: DevicePrefsHost,
+		private deviceId: () => string,
+		private notice: (text: string) => void,
+		private app?: () => string | undefined,
+	) {}
+
+	/** Report again whenever a preference changes here (by hand or otherwise). */
+	watch() {
+		this.stopWatch?.();
+		let first = true;
+		this.stopWatch = $effect.root(() => {
+			$effect(() => {
+				JSON.stringify([this.host.prefs.captureFull(), this.host.prefs.bindings, getLangPref(), languages()]);
+				if (first) { first = false; return; }
+				this.changed();
+			});
+		});
+	}
+
+	/** Start reporting to a server (again after a reconnect); an older server without the route is left alone. */
+	attach(serverId: string, api: Api) {
+		this.targets.set(serverId, { api, serverId });
+		void this.reportTo(this.targets.get(serverId)!);
+		this.schedule();
+	}
+
+	detach(serverId: string) {
+		this.targets.delete(serverId);
+	}
+
+	/** Something changed on this device: tell the servers soon, so an agent reads what is true. */
+	changed() {
+		clearTimeout(this.timer);
+		this.timer = setTimeout(() => { this.reportAll(); this.schedule(); }, 800);
+	}
+
+	/** `device_prefs_requested` from one server: only the device it names fetches and applies. */
+	onEvent(serverId: string, data: { deviceId?: unknown; id?: unknown }) {
+		if (data.deviceId !== this.deviceId()) return;
+		const target = this.targets.get(serverId);
+		if (target) void this.pull(target);
+	}
+
+	dispose() {
+		clearTimeout(this.timer);
+		this.stopWatch?.();
+		this.targets.clear();
+	}
+
+	private schedule() {
+		clearTimeout(this.timer);
+		// inside the server's 10-minute presence window
+		this.timer = setTimeout(() => { this.reportAll(); this.schedule(); }, 4 * 60_000);
+	}
+
+	private reportAll() {
+		for (const target of this.targets.values()) void this.reportTo(target);
+	}
+
+	private async reportTo(target: Target) {
+		try {
+			const { pending } = await target.api.reportDevicePrefs(this.deviceId(), buildReport(this.host, target.serverId, this.app?.()));
+			for (const p of pending) await this.applyOne(target, p);
+		} catch { /* older server or offline: nothing to report to */ }
+	}
+
+	private async pull(target: Target) {
+		try {
+			const { pending } = await target.api.pendingDevicePrefs(this.deviceId());
+			for (const p of pending) await this.applyOne(target, p);
+		} catch { /* offline */ }
+	}
+
+	private async applyOne(target: Target, p: DevicePrefChange & { id: string }) {
+		if (this.applying.has(p.id)) return;
+		if (this.done.has(p.id)) { await target.api.ackDevicePrefs(this.deviceId(), p.id, { applied: [], skipped: [] }).catch(() => {}); return; }
+		this.applying.add(p.id);
+		try {
+			const result = applyDevicePrefChange(this.host, target.serverId, p);
+			this.done.add(p.id);
+			if (this.done.size > 50) this.done.delete(this.done.values().next().value!);
+			await target.api.ackDevicePrefs(this.deviceId(), p.id, result).catch(() => {});
+			if (result.applied.length) this.notice(t("에이전트가 앱 설정을 바꿨습니다"));
+			void this.reportTo(target);
+		} finally {
+			this.applying.delete(p.id);
+		}
+	}
+}

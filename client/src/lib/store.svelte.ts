@@ -63,6 +63,7 @@ import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
 import { Preferences } from "./prefs.svelte";
+import { DevicePrefsLink } from "./device-prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
@@ -573,6 +574,16 @@ class AppStore {
 
   /** Theme, sound and shortcuts of this device. */
   readonly prefs = new Preferences();
+  /** Reports this device's own preferences to every server and applies a change an agent queued for it. */
+  readonly devicePrefs = new DevicePrefsLink(
+    {
+      prefs: this.prefs,
+      launchDefault: (serverId) => this.launchPrefsOf(serverId).default,
+      setLaunchDefault: (serverId, value) => this.setLaunchDefault(serverId, value),
+    },
+    () => notifications.id,
+    (text) => this.toast(text, "info", undefined, { label: t("설정 열기"), run: () => this.openSettings() }),
+  );
   /** Toasts and done-notices. */
   readonly feedback = new Feedback();
   /** Drawer, width, folded nodes, dragged order. */
@@ -1271,6 +1282,7 @@ class AppStore {
       }
     });
     this.prefs.init();
+    this.devicePrefs.watch();
     // Session @names are language-neutral codenames, so switching the UI language never renames anything.
     // Client extensions hear the change too (they may keep text in it).
     let language = getLang();
@@ -1491,6 +1503,7 @@ class AppStore {
       if (old) {
         this.schedules.forget(s.id);
         this.goals.forget(s.id);
+        this.devicePrefs.detach(s.id);
         this.sidebarSyncs.get(s.id)?.dispose();
         this.sidebarSyncs.delete(s.id);
       }
@@ -1505,6 +1518,7 @@ class AppStore {
           this.syncServerBooks(l, !warm);
           this.schedulesTick++;
           this.goalsTick++;
+          if (this.links[l.id] === l) this.devicePrefs.attach(l.id, l.api);
           if (!warm) {
             if (this.links[l.id] === l) this.startSidebarSync(l.api, l.id, l.versions?.version);
             this.mcpTick++;
@@ -1535,6 +1549,7 @@ class AppStore {
       this.schedules.forget(id);
       this.goals.forget(id);
       void this.idleExtensions.drop(id);
+      this.devicePrefs.detach(id);
       this.sidebarSyncs.get(id)?.dispose();
       this.sidebarSyncs.delete(id);
       this.links[id]!.stop();
@@ -1706,6 +1721,7 @@ class AppStore {
     const retry = () => this.links[link.id] === link && link.online;
     if (e.type === "schedules_updated") this.schedules.follow(link.id, link.api, { retry });
     else if (e.type === "goals_updated") this.goals.follow(link.id, link.api, { retry });
+    else if (e.type === "device_prefs_requested") this.devicePrefs.onEvent(link.id, e.data as { deviceId?: unknown; id?: unknown });
     else if (e.type === "client_settings_updated") {
       const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
       if (data.key === "sidebar") {

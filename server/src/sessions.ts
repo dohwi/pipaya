@@ -33,6 +33,7 @@ import type { GoalManager } from "./goals.ts";
 import { MCP_TOOL } from "./mcp-tool.ts";
 import { SCHEDULE_TOOL } from "./schedule-tool.ts";
 import { SIDEBAR_TOOL, type SidebarOps } from "./sidebar-tool.ts";
+import { DEVICE_PREFS_TOOL, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { repoOf } from "./git-info.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { sameName } from "./member-names.ts";
@@ -337,6 +338,11 @@ export class SessionManager {
 
 	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
 	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
+
+	private devicePrefsStore?: DevicePrefsOps;
+	setDevicePrefs(ops: DevicePrefsOps): void {
+		this.devicePrefsStore = ops;
+	}
 
 	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "allowedDir">): void {
 		this.sidebarStore = ops;
@@ -3446,7 +3452,7 @@ export class SessionManager {
 	}
 
 	private toolPlan(names: string[], sessionId?: string) {
-		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -3551,6 +3557,7 @@ export class SessionManager {
 			goals: this.goalOps(sessionId),
 			mcp: this.mcpOps(),
 			sidebar: this.sidebarOps(),
+			devicePrefs: this.devicePrefsStore,
 			workdir: {
 				show: () => {
 					const move = this.live.get(sessionId)?.acpMove;

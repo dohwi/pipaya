@@ -13,6 +13,7 @@ import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type Acp
 import { AcpCatalogs, capsOf, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
 import { AcpTools, AGY_NO_SELF_UPDATE, cleanEnv } from "./tools.ts";
+import { selfAddressEnv } from "../self-address.ts";
 
 /**
  * Agent profiles: one official agent CLI (Claude Code, Codex, Antigravity) bound to its own config folder.
@@ -282,7 +283,7 @@ function defaultBinDirs(): string[] {
 export function agentEnv(spec: AgentSpec, configDir: string, source: Record<string, string | undefined> = process.env): Record<string, string> {
 	const env = cleanEnv(source);
 	for (const k of Object.keys(env)) if (spec.scrub?.includes(k.toUpperCase())) delete env[k];
-	return { ...env, ...spec.env(configDir) };
+	return { ...env, ...selfAddressEnv(), ...spec.env(configDir) };
 }
 
 /** The name an account gets before anyone names it: "<first word of the CLI's name> <n>" ("Claude 1", "Codex 2"). */

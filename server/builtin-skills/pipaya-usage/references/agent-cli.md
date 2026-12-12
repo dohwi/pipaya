@@ -12,8 +12,8 @@ An **agent profile** is one signed-in CLI account. Its `id` (slug `^[a-z0-9][a-z
 Sign-ins happen in **Settings → Models**, in the tab for that CLI. The login flow shows URLs and codes, so send the user there; do not drive it from a chat. To see what is set up, read the profiles:
 
 ```sh
-TOKEN="$(< "${PIPAYA_DATA_DIR:-$HOME/.pipaya}/token")"
-curl -sS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${PIPAYA_PORT:-8787}/acp/profiles"
+TOKEN="$(< "${PIPAYA_TOKEN_FILE:-$HOME/.pipaya/token}")"
+curl -sS -H "Authorization: Bearer $TOKEN" "${PIPAYA_URL:-http://127.0.0.1:8787}/acp/profiles"
 ```
 
 | Method | Path | Body / notes |

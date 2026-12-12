@@ -49,6 +49,9 @@ import { registerExtensionSettingsRoutes } from "./routes/extension-settings-rou
 import { ClientSettings } from "./client-settings.ts";
 import type { SidebarValue } from "./sidebar-tool.ts";
 import { registerClientSettingsRoutes } from "./routes/client-settings-routes.ts";
+import { registerDevicePrefsRoutes } from "./routes/device-prefs-routes.ts";
+import { DevicePrefsStore } from "./device-prefs.ts";
+import { setSelfAddress } from "./self-address.ts";
 import { DeviceTokens } from "./device-tokens.ts";
 import { Pairing } from "./pairing.ts";
 import { registerPairingRoutes } from "./routes/pairing-routes.ts";
@@ -320,6 +323,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerAcp();
 	configuration.extraIcons = () => acpProfiles.icons();
 	configuration.canLaunchProfile = (provider, profile) => acpProfiles.canLaunch(provider, profile);
+	setSelfAddress(() => acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), process.env.PIPAYA_TOKEN ? null : join(resolve(cfg.dataDir), "token"));
 	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
 	// agent CLI sessions once shown in the retired terminal mode go on as chats, in the CLI's same conversation
 	const acpLegacy = new AcpLegacyTty(db);
@@ -685,6 +689,23 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
+	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
+	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
+	registerDevicePrefsRoutes(server, devicePrefs, bus);
+	sessions.setDevicePrefs({
+		list: () => devicePrefs.list(),
+		get: (id) => devicePrefs.get(id),
+		request: (id, change) => {
+			const entry = devicePrefs.request(id, change, "agent");
+			bus.publish(null, "device_prefs_requested", { deviceId: entry.deviceId, id: entry.id }, { ephemeral: true });
+			return entry;
+		},
+		waitFor: (id, ms, signal) => devicePrefs.waitFor(id, ms, signal),
+		describe: (id) => {
+			const d = notifications.devices().find((x) => x.id === id);
+			return d ? [d.name, d.os, d.app].filter(Boolean).join(" · ") || undefined : undefined;
+		},
+	});
 	// Agent-CLI limits and model lists kept fresh in the background (acp/refresh.ts); apps hear of a changed limit live.
 	const acpRefresher = new AcpRefresher({
 		profiles: async () => {

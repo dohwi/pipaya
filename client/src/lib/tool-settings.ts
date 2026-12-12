@@ -6,7 +6,7 @@ const builtInGroups = [
 	{ id: "collaboration", label: msg("협업"), names: ["peer", "delegate", "ask_user"] },
 	{ id: "automation", label: msg("자동화"), names: ["schedule", "goal"] },
 	{ id: "connections", label: msg("연결 도구"), names: ["mcp", "mcp_skill", "generate_image"] },
-	{ id: "app", label: msg("앱 도구"), names: ["sidebar"] },
+	{ id: "app", label: msg("앱 도구"), names: ["sidebar", "app_settings"] },
 ];
 
 // Labels are for scanning; the old full descriptions remain as tooltips and search terms.
@@ -29,6 +29,7 @@ const toolCopy = new Map<string, readonly [label: string, tooltip: string]>([
 	["mcp_skill", [msg("MCP 스킬 읽기"), msg("MCP 서버가 제공하는 스킬 읽기 (mcp_skill)")]],
 	["generate_image", [msg("이미지 생성"), msg("이미지 생성 (generate_image)")]],
 	["sidebar", [msg("사이드바 정리"), msg("사이드바 정리: 폴더를 프로젝트로 묶기·풀기·이름·고정·순서 (sidebar)")]],
+	["app_settings", [msg("앱 설정 변경"), msg("기기에 저장된 앱 설정 조회·변경: 테마·언어·확대·소리·단축키·터미널·하단 표시줄 (app_settings)")]],
 ]);
 
 export const builtInToolNames = builtInGroups.flatMap(({ names }) => names);

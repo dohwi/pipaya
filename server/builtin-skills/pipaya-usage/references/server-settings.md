@@ -1,16 +1,15 @@
 # Server settings and HTTP API
 
-Use this reference when the user asks you to inspect or change pipaya server settings that do not live in plain files (`AGENTS.md`, `skills/`, `subagents/`, `templates/`) or have a dedicated built-in tool (`mcp`, `schedule`, `goal`).
+Use this reference when the user asks you to inspect or change pipaya server settings that do not live in plain files (`AGENTS.md`, `skills/`, `subagents/`, `templates/`) or have a dedicated built-in tool (`mcp`, `schedule`, `goal`, `sidebar`, `app_settings`). Settings kept on each device (theme, shortcuts, language, zoom, terminal, ...) are in `app-settings.md`.
 
 ## Calling the local server safely
 
-- **Default base URL**: `http://127.0.0.1:${PIPAYA_PORT:-8787}` (check `PIPAYA_PORT` or running listeners if customised).
-- **Token**: `${PIPAYA_DATA_DIR:-$HOME/.pipaya}/token` (or `$PIPAYA_TOKEN`).
+- **Address**: commands the agent runs get `PIPAYA_URL` (the server's own loopback address, e.g. `http://127.0.0.1:8787`; the desktop app picks its own port) and `PIPAYA_TOKEN_FILE` (path of the token file; unset when the server's token came from the `PIPAYA_TOKEN` environment variable, then ask the user for a paired-device token instead). Fall back to `http://127.0.0.1:8787` and `~/.pipaya/token` only when they are missing (an older server).
 - **Never print or log the token.** Load it inside the same shell command:
 
 ```sh
-TOKEN="$(< "${PIPAYA_DATA_DIR:-$HOME/.pipaya}/token")"
-curl -sS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${PIPAYA_PORT:-8787}/configuration"
+TOKEN="$(< "${PIPAYA_TOKEN_FILE:-$HOME/.pipaya/token}")"; URL="${PIPAYA_URL:-http://127.0.0.1:8787}"
+curl -sS -H "Authorization: Bearer $TOKEN" "$URL/configuration"
 ```
 
 For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always read the current value with `GET` first so you preserve existing fields when a `PUT` replaces an object.
@@ -25,14 +24,16 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 | `GET` | `/configuration` | Snapshot of `providers`, `defaults`, `effectiveDefaults`, `workdir`, `tools` (including `delegate` policy) |
 | `GET` | `/models` | Available models (`?provider=&configured=1`) |
 | `GET` | `/tools` | Active tool definitions |
-| `PUT` | `/configuration/defaults` | `{ provider, model, thinkingLevel?, serviceTier? }` or `null` to clear |
-| `PUT` | `/configuration/workdir` | `{ path: string \| null }` — default working directory for new sessions (`null` resets to fallback) |
-| `PUT` | `/configuration/tools` | `{ disabled: string[] }` — disable toggleable tools (`glob`, `ask_user`, `peer`, `delegate`, `schedule`, `goal`, `mcp`, plus switchable tools like `generate_image`). Locked tools (`read`, `write`, `edit`, `ls`, `grep`, `bash`, `workdir`) return `400`. |
-| `PUT` | `/configuration/delegate` | `{ roles?: "defined" \| "any", policy: "defined" \| "allowlist" \| "any", models: string[], maxConcurrent: number, maxCalls: number, maxTurns: number }` (limits: `maxConcurrent` 1–8, `maxCalls` 1–50, `maxTurns` 1–50) |
-| `GET` / `PUT` | `/system-model` | `{ model: { provider, model, thinkingLevel? } \| null, tasks?: { sessionTitle, sessionPurpose, sessionName, groupName }, refreshEvery?: number }` — helper model for session titles, purpose, `@name`, group names, and optional periodic title/purpose refresh (`0` = off) |
+| `PUT` | `/configuration/defaults` | `{ provider, model, thinkingLevel?, serviceTier?: "default" \| "flex" \| "priority" \| "ultrafast" \| null }` or `null` to clear — the new-chat default model for every device (a device can override it with `app_settings` → `launchDefault`) |
+| `PUT` | `/configuration/endpoint-default` | `{ provider, profile?, model: string \| null, thinkingLevel?, serviceTier? }` — the model a connection (or agent CLI account: `profile` required for `acp-*` providers, refused for others) starts on when picked; `model: null` resets |
+| `PUT` | `/configuration/workdir` | `{ path: string \| null }` — default working directory for new sessions: an existing absolute directory (1–4096 chars), `null` resets to `PIPAYA_WORKSPACE` |
+| `GET` / `PUT` | `/configuration/system-prompt` | `{ prompt: string \| null }` (≤ 100000 chars) — base system prompt for new sessions; `null` or `""` restores the built-in one. `GET` returns `{ saved, effective, fallback }` |
+| `PUT` | `/configuration/tools` | `{ disabled: string[] }` — the whole list of tools withheld from every session: `glob`, `ask_user`, `peer`, `delegate`, `schedule`, `goal`, `mcp`, `sidebar`, `app_settings`, plus switchable tools like `generate_image`. Locked tools (`read`, `write`, `edit`, `ls`, `grep`, `bash`, `workdir`) and unknown names return `400`. Read `GET /configuration` → `tools` first and send the full list |
+| `PUT` | `/configuration/delegate` | `{ roles?: "defined" \| "any", policy: "defined" \| "allowlist" \| "any", models: string[] (≤ 50, each 3–200 chars), maxConcurrent: 1–8, maxCalls: 1–50, maxTurns: 1–50 }` (integers) |
+| `GET` / `PUT` | `/system-model` | `{ model: { provider, model, thinkingLevel? } \| null, tasks?: { sessionTitle?, sessionPurpose?, sessionName?, groupName?, followUpSuggestions? }, refreshEvery?: 0–100, prompts? }` — helper model for session titles, purpose, `@name`, group names and follow-up suggestions; `refreshEvery` re-checks title/purpose every N user messages (`0` = off). Omitted task flags and `prompts` keep their values |
 | `GET` / `PUT` | `/fallback-model` | `{ model: { provider, model, thinkingLevel? } \| null }` — automatic fallback model |
 | `GET` / `PUT` | `/image-model` | `{ model: { provider, model } \| null }` — enables/configures the `generate_image` tool |
-| `GET` / `PUT` | `/model-roles` | `{ roles: Record<string, { provider, model }> }` — named LLM roles for one-shot completions |
+| `GET` / `PUT` | `/model-roles` | `{ roles: Record<string, { provider, model }> }` — named LLM roles for one-shot completions (≤ 20 roles, names `^[a-z][a-z0-9-]{0,39}$`; the whole map is replaced) |
 | `POST` | `/configuration/test` | `{ provider, model }` — smoke-test a chat or image model |
 
 ## Custom providers
@@ -50,11 +51,11 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 
 | Method | Path | Body / notes |
 |---|---|---|
-| `GET` / `PUT` | `/compaction` | `{ auto: boolean, model: { provider, model, thinkingLevel? } \| null, thresholdPercent?: number }` |
-| `GET` / `PUT` | `/guard` | Partial boolean flags: `{ wipe?, disk?, fork?, permissions?, remoteExec?, systemPower?, forcePush? }` |
-| `GET` / `PUT` | `/retention` | `{ enabled: boolean, days: number, onlyClosed: boolean }` (`GET` also returns `lastRun`, `lastDeleted`, `due`) |
+| `GET` / `PUT` | `/compaction` | `{ auto: boolean, model: { provider, model, thinkingLevel? } \| null, thresholdPercent?: 30–95, keepRecentTokens?: 4000–100000, summaryMaxTokens?: 1024–16384, prompt?: { style?: "default" \| "concise" \| "code", instructions?, override? } }` |
+| `GET` / `PUT` | `/guard` | **Admin.** Partial boolean flags: `{ wipe?, disk?, fork?, permissions?, remoteExec?, systemPower?, forcePush? }` |
+| `GET` / `PUT` | `/retention` | `{ enabled: boolean, days: 1–3650, onlyClosed: boolean }` (`GET` also returns `lastRun`, `lastDeleted`, `due`) |
 | `POST` | `/retention/run` | Run session retention cleanup now (`{ deleted }`) |
-| `PUT` | `/schedules/settings` | Update retention days for finished one-time scheduled tasks |
+| `PUT` | `/schedules/settings` | `{ historyDays: 0–365 }` — days finished one-time scheduled tasks are kept (`0` = never deleted) |
 
 ## Server extensions and shared settings
 
@@ -62,11 +63,22 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 |---|---|---|
 | `GET` | `/server-extensions` | Loaded server extensions, tools, commands, routes |
 | `GET` | `/server-extensions/errors` | Load and runtime errors (`?extension=name`) |
-| `POST` | `/server-extensions/install` | Admin-only; install a server extension from Git and reload |
+| `POST` | `/server-extensions/install` | Admin-only; `{ id, repo, ref, commit, host?, dir? }` — install a server extension from Git and reload |
 | `POST` | `/server-extensions/reload` | Admin-only; reload all server extensions without restarting the server |
 | `DELETE` | `/server-extensions/:extension` | Admin-only; uninstall from `<dataDir>/extensions` and reload |
-| `GET` / `PUT` | `/extensions/:id/settings` | Shared settings object for one extension (`GET /extensions/settings` lists all) |
-| `GET` / `PUT` | `/client-settings/:key` | Shared client settings (`favModels`, `favDirs`, `favSkills`, `extensions`, `extensionStates`, `notificationPolicy`, `sidebar`); `PUT` takes `{ value, at?, origin? }` |
+| `GET` / `PUT` | `/extensions/:id/settings` | Shared settings of one extension (client or server). `PUT` takes `{ settings: {...}, at?, origin?, keys? }`; `GET /extensions/settings` lists all |
+| `GET` / `PUT` | `/client-settings/:key` | App settings shared by every device of this server; `PUT` takes `{ value, at?, origin? }` and replaces the whole value (read it first). Keys: `favModels` (`"<provider>\u0000<model>"` strings), `favDirs` (absolute paths), `favSkills` (`/` menu keys), `notificationPolicy` (`{ escalateMinutes: 0\|1\|2\|3\|5\|10\|15\|30\|60, quietPeers: boolean }`: minutes before an unread PC notification is also pushed to the phone; `quietPeers` silences agent-to-agent runs), `sidebar` (prefer the `sidebar` tool), `extensions` / `extensionStates` (client extensions; prefer the Extensions screen). Every open app follows a change at once |
+
+## Agent CLI accounts, notifications, groups, languages
+
+| Method | Path | Body / notes |
+|---|---|---|
+| `PUT` | `/acp/failover` | **Admin.** `{ claude?, codex?, agy?: { enabled?, onSignedOut? } }` — switch a chat to the next account of the same CLI when its account runs out of usage (or, with `onSignedOut`, is signed out). See `agent-cli.md` for the other `/acp/*` routes |
+| `GET` | `/notifications/devices` | Devices that get notifications (`id`, `name`, `os`, `app`, `enabled`, `live`, `push`). `DELETE /notifications/devices/:id` removes one; `POST .../:id/test` sends a test notification |
+| `PUT` / `DELETE` | `/notifications/rules/:owner/:id` | `{ event, title, body? }` — an extra notification on an event (`owner` is an extension id; `pipaya` is reserved) |
+| `PATCH` | `/groups/:id` | `{ name?, layout? }` — rename a split-window group (`GET /groups` lists them) |
+| `GET` / `PUT` / `DELETE` | `/locales/:tag` | UI language packs: `PUT` `{ name, messages: { "<Korean source>": "<translation>" } }`. A device then picks it with `app_settings` → `language` |
+| `GET` / `POST` | `/server/update` | **Admin.** Server self-update status; `POST { queue?: true }` waits for running sessions. Ask first |
 
 ## Startup-only environment variables
 
@@ -76,4 +88,4 @@ These are read once when the server process starts (changing them requires resta
 
 ## Source map
 
-`server/src/config.ts`, `server/src/auth-policy.ts`, `server/src/routes/configuration-routes.ts`, `server/src/routes/compaction-routes.ts`, `server/src/routes/guard-routes.ts`, `server/src/routes/retention-routes.ts`, `server/src/routes/system-model-routes.ts`, `server/src/routes/fallback-model-routes.ts`, `server/src/routes/image-model-routes.ts`, `server/src/routes/llm-routes.ts`, `server/src/routes/client-settings-routes.ts`, `server/src/extensions/routes.ts`.
+`server/src/config.ts`, `server/src/auth-policy.ts`, `server/src/self-address.ts`, `server/src/routes/device-prefs-routes.ts`, `server/src/routes/configuration-routes.ts`, `server/src/routes/compaction-routes.ts`, `server/src/routes/guard-routes.ts`, `server/src/routes/retention-routes.ts`, `server/src/routes/system-model-routes.ts`, `server/src/routes/fallback-model-routes.ts`, `server/src/routes/image-model-routes.ts`, `server/src/routes/llm-routes.ts`, `server/src/routes/client-settings-routes.ts`, `server/src/extensions/routes.ts`.

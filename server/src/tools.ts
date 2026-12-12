@@ -14,6 +14,8 @@ import { mcpTool, type McpOps } from "./mcp-tool.ts";
 import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
 import { sidebarTool, type SidebarOps } from "./sidebar-tool.ts";
+import { devicePrefsTool, type DevicePrefsOps } from "./device-prefs-tool.ts";
+import { selfAddressEnv } from "./self-address.ts";
 import {
 	BG_BASH_JOB_TOOL,
 	BG_RING_BUFFER_BYTES,
@@ -103,6 +105,8 @@ export interface ToolContext {
 	schedules?: ScheduleOps;
 	/** The shared sidebar arrangement (`sidebar`): projects, pins, names, order. */
 	sidebar?: SidebarOps;
+	/** Preferences each device keeps for itself (`app_settings`): theme, language, shortcuts, terminal, ... */
+	devicePrefs?: DevicePrefsOps;
 	/** Per-session goal (`goal`). */
 	goals?: GoalOps;
 	/** MCP servers (`mcp`). */
@@ -372,7 +376,8 @@ export function buildChildEnv(source: Record<string, string | undefined> = proce
 	return env;
 }
 
-const childEnv = () => buildChildEnv();
+/** Commands the agent runs: the filtered environment plus where this server is (see self-address.ts). */
+const childEnv = () => ({ ...buildChildEnv(), ...selfAddressEnv() });
 
 interface ProcResult {
 	output: string;
@@ -2105,14 +2110,14 @@ const workdirTool: ToolDef = {
 
 const PEER_DEFS = [peerTool];
 /** Built-in tools the user may switch off in the settings; every other built-in tool is locked on. */
-export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name];
+export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name, devicePrefsTool.name];
 /** Tools every session gets whatever list it was created with (the other sessions must always be reachable). */
 export const PEER_TOOLS = PEER_DEFS.map((t) => t.name);
 /** Tools every session gets, locked on: moving between working trees is part of how the session works, not an option. */
 export const ALWAYS_TOOLS = [WORKDIR_TOOL];
 
 export const TOOL_DEFS: Record<string, ToolDef> = Object.fromEntries(
-	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, workdirTool].map((t) => [t.name, t]),
+	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, devicePrefsTool, workdirTool].map((t) => [t.name, t]),
 );
 export const DEFAULT_TOOLS = Object.keys(TOOL_DEFS);
 

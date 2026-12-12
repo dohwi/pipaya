@@ -175,6 +175,8 @@ export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["schedule", "Manage scheduled prompts. Only schedule work the user requested."],
 	["goal", "Read or update the session goal. Create only on explicit request; complete only after verification."],
 	["generate_image", "Generate or edit an image and save it in the workspace."],
+	["sidebar", "Arrange the sidebar the user sees: group folders into projects, ungroup, rename, pin, reorder. Only when the user asks."],
+	["app_settings", "Read or change the user's app settings kept on their device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, input behaviour). Only change what the user asked for."],
 	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer."],
 ]);
 

@@ -688,6 +688,14 @@ export class Api {
 		this.req<{ extensions: unknown[] }>("DELETE", `/server-extensions/${encodeURIComponent(extension)}${keepSettings ? "?keepSettings=true" : ""}`, undefined, signal, 60_000);
 	reloadServerExtensions = (signal?: AbortSignal) => this.req<{ extensions: unknown[] }>("POST", "/server-extensions/reload", {}, signal, 60_000);
 
+	/* ---------- device preferences an agent may change (theme, shortcuts, ...) ---------- */
+	reportDevicePrefs = (deviceId: string, report: import("./device-prefs").DevicePrefsReport) =>
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
+	pendingDevicePrefs = (deviceId: string) =>
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
+	ackDevicePrefs = (deviceId: string, id: string, result: { applied: string[]; skipped: { key: string; reason: string }[] }) =>
+		this.req<{ ok: boolean }>("POST", `/device-prefs/${encodeURIComponent(deviceId)}/changes/${encodeURIComponent(id)}/ack`, result, AbortSignal.timeout(5000));
+
 	/* ---------- settings that belong to this server ---------- */
 	clientSettings = (signal?: AbortSignal, keys?: readonly string[]) =>
 		this.req<{ settings: Record<string, { value: unknown; updatedAt: number }> }>(

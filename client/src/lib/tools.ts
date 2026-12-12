@@ -1,6 +1,6 @@
 import { clip, firstLine } from "./format";
 
-export type ToolIcon = "file" | "pencil" | "folder" | "search" | "terminal" | "bolt" | "chat" | "skill" | "fork" | "brain" | "list" | "sparkles" | "bot" | "clock" | "target" | "globe";
+export type ToolIcon = "file" | "pencil" | "folder" | "search" | "terminal" | "bolt" | "chat" | "skill" | "fork" | "brain" | "list" | "sparkles" | "bot" | "clock" | "target" | "globe" | "settings";
 
 export const toolArgStr = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v));
 const str = toolArgStr;
@@ -49,6 +49,7 @@ export const toolIcon = (name: string, args: Record<string, unknown> = {}): Tool
 	if (name === "goal") return "target";
 	if (name === "workdir") return "fork";
 	if (name === "sidebar") return "folder";
+	if (name === "app_settings") return "settings";
 	if (/search|fetch|web|browse/i.test(name)) return "globe";
 	return LOOK.other.icon;
 };
@@ -238,6 +239,11 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		}
 		case "workdir":
 			return clip([str(args.action), str(args.path)].filter(Boolean).join(" · "), 90);
+		case "app_settings": {
+			const values = args.values && typeof args.values === "object" ? Object.keys(args.values) : [];
+			const keys = args.keybindings && typeof args.keybindings === "object" ? Object.keys(args.keybindings).map((k) => `⌨ ${k}`) : [];
+			return clip([str(args.action), str(args.device), [...values, ...keys].join(", ")].filter(Boolean).join(" · "), 90);
+		}
 		case "sidebar": {
 			const tail = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? p;
 			const dirs = Array.isArray(args.dirs) ? args.dirs.map((d) => tail(str(d))).filter(Boolean).join(", ") : "";
