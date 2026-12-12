@@ -358,6 +358,7 @@
 
 	// Drag the sidebar edge to resize it (desktop).
 	const sidebarResize = new SidebarResizeController(app.sidebar);
+	$effect(() => () => sidebarResize.cancel());
 	// Freeze the inherited `--sidebar-w` custom property while dragging and drive `.side`'s own `width` directly
 	// so every pointer frame does not cascade custom-property style recalculation across the entire sidebar tree.
 	let frozenSidebarW: number | null = untrack(() => app.sidebar.width);

@@ -93,6 +93,20 @@
 		drag = null;
 		document.body.style.userSelect = "";
 	}
+	$effect(() => {
+		if (drag && !shown.some((p) => key(p) === drag!.k)) {
+			unscheduleWrite(dragKey);
+			pendingPt = null;
+			drag = null;
+			document.body.style.userSelect = "";
+		}
+	});
+	$effect(() => () => {
+		unscheduleWrite(dragKey);
+		pendingPt = null;
+		drag = null;
+		document.body.style.userSelect = "";
+	});
 	/** Keyboard twin of the title bar and the corner (the box is clamped on read). */
 	function nudge(e: KeyboardEvent, p: ExtensionPanel, mode: "move" | "size") {
 		const next = nudgeBox(boxOf(p), e.key, { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }, mode);

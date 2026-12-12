@@ -194,7 +194,7 @@
 	<!-- A window splitter (WAI-ARIA): focusable, with value attributes; ↑/↓, Home and End resize like the drag. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 	<div class="grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label={t("대기열 높이 조절")} aria-valuemin={baseH} aria-valuemax={maxH} aria-valuenow={listH} title={t("끌어서 높이 조절 · 더블 클릭으로 원래 크기")}
-		onpointerdown={onGripDown} onmousedown={keepFocus} onpointermove={onGripMove} onpointerup={onGripUp} onpointercancel={onGripUp} onlostpointercapture={() => (resize = null)} ondblclick={() => (userH = null)} onkeydown={onGripKey}></div>
+		onpointerdown={onGripDown} onmousedown={keepFocus} onpointermove={onGripMove} onpointerup={onGripUp} onpointercancel={onGripUp} onlostpointercapture={() => { unscheduleWrite(gripKey); pendingGripY = null; resize = null; }} ondblclick={() => (userH = null)} onkeydown={onGripKey}></div>
 {/if}
 {#if thumb || canGrow}
 	<p class="count" role="status" aria-label={t("{n}개 대기 중", { n: total })}>

@@ -166,6 +166,13 @@
 	// A drag in progress when the group goes away must not leave listeners on the window.
 	$effect(() => () => {
 		unscheduleWrite(dragKey);
+		pendingDrag = null;
+		dragRect = null;
+		active = null;
+		grab = null;
+		moved = false;
+		live = null;
+		linked = [];
 		window.removeEventListener("pointermove", move);
 		window.removeEventListener("pointerup", up);
 		window.removeEventListener("pointercancel", up);

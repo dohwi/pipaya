@@ -377,6 +377,17 @@ describe("shell/sidebar-resize", () => {
       expect(queue.size).toBe(0);
       expect(width).toBe(410);
       expect(persistedW).toBe(410);
+
+      // Aborting via cancel() mid-drag drops the queued rAF write without toggling collapsed or persisting.
+      ctrl.down({ clientX: 410, pointerId: 2, button: 0, currentTarget: null } as unknown as PointerEvent);
+      ctrl.move({ clientX: 460, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
+      expect(queue.size).toBe(1);
+      expect(ctrl.resizing).toBe(true);
+      ctrl.cancel();
+      expect(queue.size).toBe(0);
+      expect(ctrl.resizing).toBe(false);
+      expect(width).toBe(410);
+      expect(persistedW).toBe(410);
     } finally {
       g.requestAnimationFrame = prevRaf;
       g.cancelAnimationFrame = prevCaf;

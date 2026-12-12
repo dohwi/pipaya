@@ -97,6 +97,7 @@
 		},
 		{ side: "right", collapsedWidth: RAIL_W, minWidth: 200, maxWidth: 420 },
 	);
+	$effect(() => () => fileResize.cancel());
 	let frozenPanelW = untrack(() => panelWidth);
 	const cssPanelW = $derived.by(() => {
 		if (!fileResize.resizing) {

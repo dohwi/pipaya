@@ -159,6 +159,16 @@ export class EdgeResizeController {
     this.target.setCollapsed(false, true);
   };
 
+  /** Abort an in-flight drag on unmount without toggling collapsed or persisting. */
+  cancel = () => {
+    unscheduleWrite(this);
+    this.pendingX = null;
+    if (!this.resizing) return;
+    this.resizing = false;
+    this.foldingPreview = false;
+    this.setDragChrome(false);
+  };
+
   key = (e: KeyboardEvent) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();

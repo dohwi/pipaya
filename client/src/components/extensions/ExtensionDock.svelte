@@ -70,6 +70,7 @@
 			maxWidth: () => (typeof window === "undefined" ? 800 : Math.max(DOCK_MIN_W, Math.round(window.innerWidth * 0.7))),
 		},
 	);
+	$effect(() => () => resize.cancel());
 
 	let frozenDockW = 360;
 	const cssDockW = $derived.by(() => {

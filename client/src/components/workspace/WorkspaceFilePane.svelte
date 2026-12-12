@@ -565,12 +565,14 @@
 	let sending = $state(false);
 	let popoverEl = $state<HTMLElement>();
 	let draggingPopover = $state(false);
+	let stopPopoverDrag: (() => void) | null = null;
 
 	function startPopoverDrag(e: PointerEvent) {
 		if (e.button !== 0 || !popoverEl) return;
 		const target = e.target as HTMLElement | null;
 		if (target?.closest("button, textarea, input")) return;
 		e.preventDefault();
+		stopPopoverDrag?.();
 		draggingPopover = true;
 		const rect = popoverEl.getBoundingClientRect();
 		const offsetX = e.clientX - rect.left;
@@ -594,21 +596,28 @@
 				apply(pt);
 			});
 		};
-		const onUp = () => {
+		const cleanup = (flush: boolean) => {
 			unscheduleWrite(dragKey);
-			if (pending) {
+			if (flush && pending) {
 				const pt = pending;
 				pending = null;
 				apply(pt);
+			} else {
+				pending = null;
 			}
 			draggingPopover = false;
 			window.removeEventListener("pointermove", onMove);
 			window.removeEventListener("pointerup", onUp);
-			window.removeEventListener("pointercancel", onUp);
+			window.removeEventListener("pointercancel", onCancel);
+			if (stopPopoverDrag === abort) stopPopoverDrag = null;
 		};
+		const onUp = () => cleanup(true);
+		const onCancel = () => cleanup(false);
+		const abort = () => cleanup(false);
+		stopPopoverDrag = abort;
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
-		window.addEventListener("pointercancel", onUp);
+		window.addEventListener("pointercancel", onCancel);
 	}
 
 	function clearSelection() {
@@ -1042,6 +1051,7 @@
 	});
 
 	onDestroy(() => {
+		stopPopoverDrag?.();
 		clearTimeout(copiedTimer);
 		workspaceViewer.paneControl = null;
 	});
