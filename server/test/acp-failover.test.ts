@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AcpFailover, classifyAcpFailure, EXHAUSTED_DEFAULT_MS, modelOnAccount, resetFromReading } from "../src/acp/failover.ts";
+import { AcpFailover, classifyAcpFailure, EXHAUSTED_DEFAULT_MS, modelOnAccount, quotaNotice, resetFromReading, resetFromText } from "../src/acp/failover.ts";
 import { AcpRpc, RpcError } from "../src/acp/rpc.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
@@ -97,6 +97,18 @@ describe("reading why a CLI turn failed", () => {
 		// a long answer that only mentions quotas is an answer, not a failure
 		expect(classifyAcpFailure({ signedOut: true }).kind).toBe("auth");
 		expect(classifyAcpFailure({}).kind).toBe("other");
+	});
+
+	test("a reply that is only the CLI's limit notice counts as the limit; an answer about quotas does not", () => {
+		const now = 1_000_000;
+		expect(quotaNotice("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m52s.\n", now))
+			.toEqual({ kind: "limit", resetsAt: now + (3600 + 28 * 60 + 52) * 1000 });
+		expect(quotaNotice("⚠️ You have exhausted your quota on this model.", now)).toEqual({ kind: "limit" });
+		expect(quotaNotice("Individual quota reached means the account is spent.", now)).toBeUndefined();
+		expect(quotaNotice("⚠ Careful: this edit touches the quota code.", now)).toBeUndefined();
+		expect(quotaNotice(`⚠ Individual quota reached. ${"x".repeat(500)}`, now)).toBeUndefined();
+		expect(resetFromText("resets in 45m", now)).toBe(now + 45 * 60_000);
+		expect(resetFromText("no time here", now)).toBeUndefined();
 	});
 
 	test("a spent account counts until its reset (capped), a default without one, and comes back with a reading that has room", () => {
@@ -422,11 +434,43 @@ describe("automatic account switching in a chat", () => {
 		expect(existsSync(join(folder("c2"), ".fake-login"))).toBe(true);
 	});
 
-	test("a tool already attempted is never repeated on another account", async () => {
-		const id = await chat(); spend("c1", "after-tool");
+	test("a turn that already ran tools goes on with the next account, told what was done", async () => {
+		const id = await chat(); await say(id, "first"); spend("c1", "after-tool");
 		await say(id, "hello");
-		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1");
-		expect((await transcript(id)).at(-1).stopReason).toBe("error");
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c2");
+		const all = await transcript(id);
+		expect(all.at(-1).stopReason).toBe("stop");
+		expect(all.at(-2).pipayaAccountSwitch).toEqual({ from: "Claude A", to: "Claude B", reason: "limit" });
+		// the tool call ran once, on A; B only hears about it
+		expect(all.flatMap((m: any) => Array.isArray(m.content) ? m.content : []).filter((b: any) => b.type === "toolCall").length).toBe(1);
+		unspend("c1");
+		await api("POST", "/acp/profiles/c1/available");
+	});
+
+	test("Antigravity's limit notice written as the reply switches accounts; with none left the reply says so and stays", async () => {
+		const agents = ["agy-t1", "agy-t2"].map(id => ({ id, label: id, enabled: true, agent: "agy" }));
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, ...agents] })).status).toBe(200);
+		await api("PUT", "/acp/failover", { agy: { enabled: true } });
+		const r = await api("POST", "/sessions", { provider: "acp-agy", model: "agy-t1", cwd: ws });
+		spend("agy-t1", "agy-text");
+		await say(r.json.id, "hello");
+		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-t2");
+		const all = await transcript(r.json.id);
+		expect(texts(all).at(-1)).toBe("hello");
+		const failed = all.find((m: any) => m.role === "assistant" && m.stopReason === "error");
+		expect(failed.errorMessage).toStartWith("Individual quota reached");
+		expect(failed.pipayaLimit.resetsAt).toBeGreaterThan(Date.now() + 80 * 60_000);
+		expect(texts([failed])[0]).toBe("");
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "agy-t1").spent.reason).toBe("limit");
+		// both spent: the turn ends on the limit, marked so the apps offer another model
+		spend("agy-t2", "agy-text-after-tool");
+		await say(r.json.id, "again");
+		const last = (await transcript(r.json.id)).at(-1);
+		expect(last.stopReason).toBe("error");
+		expect(last.pipayaLimit).toBeDefined();
+		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-t2");
+		for (const p of ["agy-t1", "agy-t2"]) { unspend(p); await api("POST", `/acp/profiles/${p}/available`); }
+		await api("DELETE", `/sessions/${r.json.id}`);
 	});
 
 	test("permission mode carries over before retrying on another account", async () => {

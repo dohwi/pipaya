@@ -62,10 +62,24 @@ export class HandoffNotes {
 	}
 }
 
-type Block = { type?: string; text?: string; name?: string; thinking?: string };
+type Block = { type?: string; text?: string; name?: string; thinking?: string; arguments?: unknown };
 
-/** One message as plain lines: text only, a tool call as `tool: name`, hidden `<pipaya-…>` blocks and thinking left out. */
-export function messageLines(m: StoredMessage["message"]): string | null {
+/** What a tool call was asked to do, in one short line: its command, path or query, else its arguments as JSON. */
+function callGist(args: unknown, max = 160): string {
+	if (!args || typeof args !== "object") return "";
+	const a = args as Record<string, unknown>;
+	const key = ["command", "path", "file_path", "pattern", "query", "url", "task"].find((k) => typeof a[k] === "string" && (a[k] as string).trim());
+	let s = key ? String(a[key]) : "";
+	if (!s) try { s = JSON.stringify(a); } catch { s = ""; }
+	s = s.replace(/\s+/g, " ").trim();
+	return s === "{}" ? "" : s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/**
+ * One message as plain lines: text only, a tool call as `tool: name` (with `calls`, also what it was asked to do),
+ * hidden `<pipaya-…>` blocks and thinking left out.
+ */
+export function messageLines(m: StoredMessage["message"], calls = false): string | null {
 	const role = (m as { role?: string }).role;
 	const content = (m as { content?: unknown }).content;
 	const blocks: Block[] = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? (content as Block[]) : [];
@@ -76,7 +90,8 @@ export function messageLines(m: StoredMessage["message"]): string | null {
 			const text = b.text.trim();
 			if (text && !text.startsWith("<pipaya-")) parts.push(text);
 		} else if (b?.type === "toolCall" && typeof b.name === "string") {
-			parts.push(`tool: ${b.name}`);
+			const gist = calls ? callGist(b.arguments) : "";
+			parts.push(gist ? `tool: ${b.name} — ${gist}` : `tool: ${b.name}`);
 		}
 	}
 	if (!parts.length) return null;
@@ -88,11 +103,11 @@ export function messageLines(m: StoredMessage["message"]): string | null {
  * The newest messages as a plain transcript, at most `max` characters: whole messages from the end backwards, the
  * oldest kept one cut at its start when it alone would not fit. Deterministic, so it needs no model.
  */
-export function handoffTranscript(messages: StoredMessage[], max = HANDOFF_MAX_CHARS): string {
+export function handoffTranscript(messages: StoredMessage[], max = HANDOFF_MAX_CHARS, calls = false): string {
 	const out: string[] = [];
 	let used = 0;
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const line = messageLines(messages[i]!.message);
+		const line = messageLines(messages[i]!.message, calls);
 		if (!line) continue;
 		const cost = line.length + 2;
 		if (used + cost > max) {

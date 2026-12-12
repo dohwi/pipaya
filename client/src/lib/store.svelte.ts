@@ -4296,6 +4296,36 @@ class AppStore {
   }
 
   /**
+   * The account's usage limit stopped chat `id` and no other account could take it over: go on in a new session with
+   * another model, carrying a summary, and ask it to continue the work. The fallback model goes straight on when one is
+   * set (and runs on another agent); otherwise the model picker opens first.
+   */
+  continueElsewhere(id: string | null = this.activeId): void {
+    const serverId = this.serverId;
+    const link = this.link;
+    const s = this.session(id);
+    if (!id || !serverId || !link || !s || this.ui.handoff) return;
+    const fb = link.fallbackModel?.model;
+    const usable = !!fb && link.models.some((m) => m.provider === fb.provider && m.id === fb.model) && !sameAgentFamily(s, { provider: fb.provider, model: fb.model }, link.models);
+    const model = usable ? { provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) } : null;
+    this.ui.handoff = { serverId, sessionId: id, title: s.title, model, requestId: uid(), proceed: true };
+    if (model) void this.handoff(this.ui.handoff);
+  }
+
+  /** The model picked for a handoff that goes on at once (`continueElsewhere`): start it. */
+  proceedHandoff(target: HandoffTarget, model: NonNullable<HandoffTarget["model"]>): void {
+    if (this.ui.handoff !== target) return;
+    target.model = model;
+    void this.handoff(target);
+  }
+
+  /** Whether chat `id` is being carried to another model right now (its summary is being written). */
+  continuingElsewhere(id: string | null | undefined): boolean {
+    const h = this.ui.handoff;
+    return !!id && !!h?.proceed && !!h.model && h.sessionId === id;
+  }
+
+  /**
    * Make the new session (the server writes the summary, which can take a while) and open it. A conversation the server
    * finds empty takes the chosen model itself instead (it has nothing to carry over).
    */
@@ -4321,8 +4351,11 @@ class AppStore {
         label: t("원래 대화로"),
         run: () => void this.openAnyOn(sid, target.sessionId),
       });
+      // the chat stopped mid-work on the account's limit: the new session picks the work up at once
+      if (target.proceed && this.serverId === sid) void this.send(t("이전 대화에서 멈춘 작업을 이어서 진행해 주세요."), [], s.id);
       return true;
     } catch (e) {
+      if (target.proceed && this.ui.handoff === target) this.ui.handoff = null;
       this.probeIfNetwork(link, e);
       this.fail(e, t("새 세션으로 이어가지 못했습니다"), this.serverId === sid ? target.sessionId : null);
       return false;

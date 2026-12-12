@@ -5,7 +5,7 @@ import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE, questionNotices, skipQuestionNotice } from "../session-helpers.ts";
 import { bridgeToolName, newCodexBridgeName } from "./bridge.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
-import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
+import { classifyAcpFailure, quotaNotice, type AcpFailure } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
 import { commandFailed, contentText, mapTool, newTurns, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
@@ -191,7 +191,6 @@ export class AcpAgent {
 	serviceTier: string | null = null;
 
 	/** Why the last turn failed, when it did (cleared by a turn that did not fail). */
-	private sawTool = false;
 	private lastFailure?: AcpFailure;
 	private codexBridgeName?: string;
 	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
@@ -268,11 +267,28 @@ export class AcpAgent {
 		else if (b.type === "thinking") b.thinking += delta;
 		this.update({ type: `${type}_delta`, partial, contentIndex, delta });
 	}
-	private finishAssistant(stopReason: StopReason, errorMessage?: string) {
+	private finishAssistant(stopReason: StopReason, errorMessage?: string, failure?: AcpFailure) {
 		const m = this.assistant(); this.endBlock(); m.stopReason = stopReason;
 		if (errorMessage) m.errorMessage = errorMessage;
+		// the apps offer to go on with another model when the account's limit is what stopped the reply
+		if (failure?.kind === "limit") (m as AssistantMessage & { pipayaLimit?: { resetsAt?: number } }).pipayaLimit = failure.resetsAt ? { resetsAt: failure.resetsAt } : {};
 		if (stopReason !== "toolUse") m.usage.totalTokens = this.used;
 		this.record(m); this.state.streamingMessage = undefined; return m;
+	}
+	/**
+	 * A turn that ended normally whose closing reply is nothing but the CLI's "limit spent" notice (Antigravity writes it
+	 * as text): the notice leaves the reply and the turn counts as failed on the account's limit.
+	 */
+	private quotaReply(): { text: string; failure: AcpFailure } | undefined {
+		const m = this.state.streamingMessage;
+		if (!m || this.batch.length) return undefined;
+		this.endBlock();
+		if (!m.content.length || m.content.some((b) => b.type !== "text" && b.type !== "thinking")) return undefined;
+		const text = m.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim();
+		const failure = quotaNotice(text);
+		if (!failure) return undefined;
+		m.content = m.content.filter((b) => b.type !== "text");
+		return { text: text.replace(/^⚠\uFE0F?\s*/, ""), failure };
 	}
 	private flushCalls() {
 		clearTimeout(this.flushTimer);
@@ -430,7 +446,6 @@ export class AcpAgent {
 			this.askedFirst.delete(u.toolCallId); this.toolUpdate(u);
 			return;
 		}
-		this.sawTool = true;
 		if (asked) this.askedFirst.add(u.toolCallId);
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
 		if (this.kind === "codex") u = this.codex.withParent(u);
@@ -792,7 +807,6 @@ export class AcpAgent {
 		const start = () => { this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message); };
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
-		this.sawTool = false;
 		// keep a steer that came in since prompt() for the first turn; later turns start their setup clean
 		if (!this.settingUp) { this.steeredDuringSetup = false; this.yieldSteers.clear(); }
 		this.settingUp = true;
@@ -859,8 +873,11 @@ export class AcpAgent {
 		finally { this.closeTurn(); this.settingUp = false; this.steeredDuringSetup = false; }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
 		else if (receivedStop) this.checkBridge();
-		// A partially executed turn is not safe to repeat on another account.
-		if (this.sawTool) failure = undefined;
+		if (reason === "stop" && receivedStop) {
+			const notice = this.quotaReply();
+			if (notice) { reason = "error"; error = notice.text; failure = notice.failure; }
+		}
+		// A turn that already ran tools goes on, not over, on another account: the switch note lists what was done.
 		this.lastFailure = reason === "error" ? failure : undefined;
 		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure); } catch { /* a listener never breaks the turn */ } }
 		this.flushCalls();
@@ -876,7 +893,7 @@ export class AcpAgent {
 		this.attachBridgeDetails();
 		this.retainNativeCalls();
 		this.advanceTurn(); this.state.errorMessage = error;
-		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
+		const final = this.finishAssistant(reason, error, reason === "error" ? failure : undefined); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;
 	}
 	prompt(input: AgentMessage | AgentMessage[] | string, images: ImageContent[] = []): Promise<void> {
@@ -983,7 +1000,6 @@ export class AcpAgent {
 	 */
 	bridgeCallStarted(name: string, args: unknown): (details?: unknown) => void {
 		this.bridgeCalls++;
-		this.sawTool = true;
 		const turn = this.turnId;
 		const key = bridgeKey(name, args);
 		// every call of the turn counts for matching, also one that fails or returns nothing

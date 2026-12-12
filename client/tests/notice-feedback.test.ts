@@ -37,7 +37,8 @@ describe("notice and completion feedback consistency", () => {
 		for (const tag of notices) expect(tag).not.toContain('size="sm"');
 		expect(blocks.some((b) => b.includes("{#if actions.resume}"))).toBe(true);
 		expect(blocks.some((b) => b.includes("action={continueBtn}"))).toBe(true);
-		expect(src).toContain("{#if actions.retry}");
+		expect(src).toContain("{:else if actions.retry}");
+		expect(src).toContain("{#if limitStop}");
 	});
 
 	test("Backup, RetentionSection, VoicePane, and ModelConnections report routine completions/errors via toast", async () => {

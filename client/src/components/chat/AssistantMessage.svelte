@@ -15,7 +15,7 @@
 	import { reveal } from "../../lib/reveal.svelte";
 	import { CopyFlag } from "../../lib/copy-flag.svelte";
 	import { onDestroy } from "svelte";
-	import { compact, duration, formatCost, fullTime } from "../../lib/format";
+	import { compact, duration, formatCost, fullTime, shortDateTime, timeOfDay } from "../../lib/format";
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
 	import { formatRunError } from "../../lib/chat.svelte";
 	import { canContinueRun, liveSegment, plainTextOf, replyActions, runningUnderText, segmentsOf, type Segment } from "../../lib/reply-blocks";
@@ -80,6 +80,12 @@
 			}),
 	);
 	const actions = $derived(replyActions(tail, last, live, canContinue));
+	/** The account's usage limit stopped this reply and no other account took over: offer to go on with another model. */
+	const limitStop = $derived(!!tail?.limit && last && !live && !pane.readonly && !session?.closed && !(chat?.running ?? false));
+	const moving = $derived(limitStop && app.continuingElsewhere(session?.id));
+	/** "오후 3:37" today, "12월 13일 오후 3:37" on another day. */
+	const resetLabel = (ts: number) => (new Date(ts).toDateString() === new Date().toDateString() ? timeOfDay(ts) : shortDateTime(ts));
+	const resetsAt = $derived(tail?.limit?.resetsAt && tail.limit.resetsAt > Date.now() ? tail.limit.resetsAt : undefined);
 	/** A model that cannot think shows "off" instead of the session's level, which it ignores. */
 	const tailModel = $derived(tail ? app.models.find((m) => m.provider === tail.provider && m.id === tail.model) : undefined);
 	/** The name the model is registered under on this server ("Echo"), else its id as the reply recorded it ("echo-model"). */
@@ -152,7 +158,9 @@
 		{/if}
 
 		{#snippet continueBtn()}
-			{#if actions.retry}
+			{#if limitStop}
+				<Button size="sm" disabled={moving || app.isSending(paneId)} onclick={() => app.continueElsewhere(session?.id)}>{moving ? t("요약하는 중…") : t("다른 모델로 이어가기")}</Button>
+			{:else if actions.retry}
 				<Button size="sm" disabled={app.isSending(paneId)} onclick={() => void app.retry(paneId)}>{t("이어서 진행하기")}</Button>
 			{/if}
 		{/snippet}
@@ -160,7 +168,11 @@
 		{#if actions.interrupt === "error" && tail}
 			<div class="interrupt">
 				<Notice tone="danger" role="alert" action={continueBtn}>
-					{tail.error ? formatRunError(tail.error) : t("오류로 작업이 중단되었습니다.")}
+					{#if limitStop}
+						{resetsAt ? t("사용량 한도에 도달했고 전환할 계정이 없습니다. {time}에 다시 사용할 수 있습니다.", { time: resetLabel(resetsAt) }) : t("사용량 한도에 도달했고 전환할 계정이 없습니다.")}
+					{:else}
+						{tail.error ? formatRunError(tail.error) : t("오류로 작업이 중단되었습니다.")}
+					{/if}
 				</Notice>
 			</div>
 		{:else if actions.interrupt === "aborted"}

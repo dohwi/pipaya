@@ -167,6 +167,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 				}
 				if (spent === "agy") { send({ id, error: { code: -32603, message: "RESOURCE_EXHAUSTED: individual quota reached" } }); break; }
 				if (spent === "reply") { text("You have exhausted your quota on this model."); done(id); break; }
+				// Antigravity: the limit comes as the reply's text and the turn ends normally
+				if (spent === "agy-text") { text("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m52s.\n"); done(id); break; }
+				if (spent === "agy-text-after-tool") {
+					update("tool_call", { toolCallId: "once", kind: "execute", title: "already ran" });
+					update("tool_call_update", { toolCallId: "once", status: "completed" });
+					text("⚠ Individual quota reached. Resets in 5m.");
+					done(id); break;
+				}
 				if (spent === "codex") { send({ id, error: { code: -32603, message: "You've hit your usage limit.", data: { codexErrorInfo: "usageLimitExceeded" } } }); break; }
 				if (spent === "auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 				if (spent === "slow") await Bun.sleep(400); // time for a message to queue behind the failing turn

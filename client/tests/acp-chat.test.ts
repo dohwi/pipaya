@@ -159,3 +159,18 @@ test("a cursor-visible ACP revision replaces a finished block's name, args and p
 	expect(item?.kind === "assistant" && item.blocks[0]).toEqual({ type: "tool", id: "c", name: "grep", args: { pattern: "new" } });
 	expect(chat.tools.c).toMatchObject({ state: "done", output: "result" });
 });
+
+test("a reply the account's limit stopped carries the mark (and its reset) the notice offers another model on", async () => {
+	const msgs = [
+		{ seq: 0, message: { role: "user", content: "go", timestamp: 1 }, createdAt: 1 },
+		{ seq: 1, message: { role: "assistant", content: [], stopReason: "error", errorMessage: "Individual quota reached.", pipayaLimit: { resetsAt: 99 }, timestamp: 2 }, createdAt: 2 },
+		{ seq: 2, message: { role: "user", content: "again", timestamp: 3 }, createdAt: 3 },
+		{ seq: 3, message: { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", pipayaLimit: {}, timestamp: 4 }, createdAt: 4 },
+	];
+	const chat = new ChatState("s", {
+		getSession: async () => snapshot(), tailMessages: async () => msgs, questions: async () => [], sessionCheckpoints: async () => [],
+	} as unknown as Api);
+	await chat.load();
+	const replies = chat.items.filter((i) => i.kind === "assistant");
+	expect(replies.map((r) => r.kind === "assistant" ? r.limit : null)).toEqual([{ resetsAt: 99 }, undefined]);
+});
