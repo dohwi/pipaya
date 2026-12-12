@@ -69,7 +69,7 @@ import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
 import { AcpWarmer } from "./acp-warm";
-import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
+import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
 import { applyDraftPatch, modelDefaultLevelOf, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { clampServiceTier } from "./service-tier";
@@ -1077,6 +1077,36 @@ class AppStore {
   }
   nextConnection(id: string | null) {
     return id ? this.nextConnections[this.sendKey(this.serverId, id)] : undefined;
+  }
+
+  private continueDrafted = new Set<string>();
+
+  /**
+   * The account's usage limit stopped chat `id`: get the composer ready to go on with another model, sending nothing.
+   * The fallback model (when set and of another agent) becomes the chat's next connection, else the model picker opens;
+   * the composer gets a draft asking to continue. The person checks the model and the text and sends: that send carries
+   * the chat to the new model with a summary, as any change to another agent does (`nextConnections`).
+   */
+  prepareContinueElsewhere(id: string, ranTools = false): "fallback" | "picker" | null {
+    const link = this.link;
+    const s = this.session(id);
+    if (!link || !s || this.isSending(id)) return null;
+    // once per stopped reply: pressing again (the picker closed without a choice) reopens the picker, no second draft
+    const mark = `${this.sendKey(this.serverId, id)}\0${this.chatOf(id)?.items.length ?? 0}`;
+    if (!this.continueDrafted.has(mark)) {
+      this.continueDrafted.add(mark);
+      const text = ranTools
+        ? t("이전 대화가 사용량 한도로 작업 도중 멈췄습니다. 이미 실행된 단계가 있을 수 있으니 현재 상태를 먼저 확인한 뒤, 반복하지 말고 이어서 진행해 주세요.")
+        : t("이전 대화에서 멈춘 작업을 이어서 진행해 주세요.");
+      this.insertText = { paneId: id, text };
+    }
+    const fb = link.fallbackModel?.model;
+    if (fb && link.models.some((m) => m.provider === fb.provider && m.id === fb.model) && !sameAgentFamily(s, { provider: fb.provider, model: fb.model }, link.models)) {
+      void this.chooseChatModel({ provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) }, id);
+      return "fallback";
+    }
+    this.modelPickerTick++;
+    return "picker";
   }
 
   private enqueueSessionConfig<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
@@ -4271,7 +4301,7 @@ class AppStore {
       if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
-    // A conversation with messages is bound to its agent: another family continues in a new session (after a confirm).
+    // A conversation with messages is bound to its agent: another family continues automatically on the next message.
     const to = patch.provider !== undefined || patch.model !== undefined ? { provider: patch.provider ?? cur.provider, model: patch.model ?? cur.model } : null;
     const target = this.models.find((m) => m.provider === (to?.provider ?? cur.provider) && m.id === (to?.model ?? cur.model));
     const normalizedPatch = {
@@ -4280,8 +4310,8 @@ class AppStore {
       ...(patch.serviceTier !== undefined ? { serviceTier: clampServiceTier(patch.serviceTier, target) } : {}),
     };
     if (to && !sameAgentFamily(cur, to, this.models) && (this.chatOf(cur.id)?.items.length ?? 0) > 0) {
-      this.askHandoff(cur.id, { ...to, ...(normalizedPatch.thinkingLevel ? { thinkingLevel: normalizedPatch.thinkingLevel } : {}) });
-      return false;
+      this.queueNextConnection(cur.id, normalizedPatch);
+      return true;
     }
     try {
       const updated = await link.api.patchSession(cur.id, normalizedPatch);
@@ -4296,63 +4326,23 @@ class AppStore {
       return true;
     } catch (e) {
       if (to && isAgentLocked(e)) {
-        this.askHandoff(cur.id, { ...to, ...(normalizedPatch.thinkingLevel ? { thinkingLevel: normalizedPatch.thinkingLevel } : {}) });
-        return false;
+        this.queueNextConnection(cur.id, normalizedPatch);
+        return true;
       }
       this.fail(e, t("변경하지 못했습니다"), cur.id);
       return false;
     }
   }
 
-  get handoffDialog(): HandoffTarget | null { return this.ui.handoff; }
-
-  /**
-   * "Continue in another agent" for conversation `id` on this server (or `serverId`): with `model` it goes straight to the
-   * confirm, without it the model picker opens first (the row menu).
-   */
-  askHandoff(id: string, model: HandoffTarget["model"] = null, serverId: string | null = this.serverId): void {
-    const link = serverId ? this.links[serverId] : null;
-    const s = link?.data.sessions.find((x) => x.id === id);
-    if (!serverId || !s) return;
-    this.ui.handoff = { serverId, sessionId: id, title: s.title, model, requestId: uid() };
-  }
-
-  closeHandoff(): void {
-    this.ui.handoff = null;
-  }
-
-  /**
-   * Make the new session (the server writes the summary, which can take a while) and open it. A conversation the server
-   * finds empty takes the chosen model itself instead (it has nothing to carry over).
-   */
-  async handoff(target: HandoffTarget): Promise<boolean> {
-    const link = this.links[target.serverId];
-    if (!link || !target.model) return false;
-    const sid = target.serverId;
-    try {
-      const done = await handoffOrSwitch(link.api, target.sessionId, { ...target.model, requestId: target.requestId });
-      if (this.links[sid] !== link) return false;
-      const s = done.session;
-      const list = link.data.sessions;
-      if (this.ui.handoff === target) this.ui.handoff = null;
-      if (done.kind === "switched") {
-        const i = list.findIndex((x) => x.id === s.id);
-        if (i >= 0) list[i] = { ...list[i]!, ...s, updatedAt: list[i]!.updatedAt };
-        this.toast(t("모델을 바꿨습니다"), "ok", this.serverId === sid ? s.id : null);
-        return true;
-      }
-      if (!list.some((x) => x.id === s.id)) list.unshift(s);
-      await this.openAnyOn(sid, s.id);
-      this.toast(t("새 세션에서 이어갑니다"), "ok", s.id, {
-        label: t("원래 대화로"),
-        run: () => void this.openAnyOn(sid, target.sessionId),
-      });
-      return true;
-    } catch (e) {
-      this.probeIfNetwork(link, e);
-      this.fail(e, t("새 세션으로 이어가지 못했습니다"), this.serverId === sid ? target.sessionId : null);
-      return false;
-    }
+  private queueNextConnection(id: string, patch: Partial<Draft>): void {
+    const key = this.sendKey(this.serverId, id);
+    const choice: Draft = { ...this.effectiveOf(id), ...patch };
+    const target = this.models.find((m) => m.provider === choice.provider && m.id === choice.model);
+    choice.thinkingLevel = clampThinkingLevel(choice.thinkingLevel, target);
+    if (choice.serviceTier !== undefined) choice.serviceTier = clampServiceTier(choice.serviceTier, target);
+    if (!choice.accountPinned || !isAcpProvider(choice.provider)) delete choice.accountPinned;
+    this.nextConnections[key] = { choice, requestId: uid() };
+    write(K.nextConnections, this.nextConnections);
   }
 
   /* ---------- generic extension configuration capability ---------- */

@@ -94,6 +94,7 @@ function assistantFields(m: AssistantMessage) {
 		blocks: blocksOf(m),
 		stopReason: m.stopReason,
 		error: m.stopReason === "error" || m.stopReason === "aborted" ? m.errorMessage : undefined,
+		limit: m.stopReason === "error" ? m.pipayaLimit : undefined,
 		provider: m.provider,
 		model: m.model,
 		thinkingLevel: m.thinkingLevel,

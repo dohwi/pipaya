@@ -29,7 +29,6 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 			groupIdOf: (sid) => app.groupOf(sid)?.id,
 			leaveGroup: (sid) => void app.leaveGroup(sid),
 			schedule: canScheduleSession(session) ? (sid) => app.openScheduleFor(sid) : undefined,
-			handoff: session ? (x) => app.askHandoff(x.id) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		},
 		true,

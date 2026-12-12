@@ -39,6 +39,32 @@ export const SIGNED_OUT_MS = 10 * 60_000;
 /** Why a CLI turn failed, as far as switching accounts goes. */
 export type AcpFailure = { kind: "limit"; resetsAt?: number } | { kind: "auth" } | { kind: "other" };
 
+/** On a reply the account's usage limit stopped (`pipayaLimit`): when it resets, and whether the turn had tried tools. */
+export type AcpLimitMark = { resetsAt?: number; ranTools?: true };
+
+/** "Resets in 1h28m52s" (Antigravity), "resets in 45m": when the limit comes back, from now. */
+export function resetFromText(text: string, now = Date.now()): number | undefined {
+	const m = /resets?\s+in\s+((?:\d+\s*[dhms]\s*)+)/i.exec(text);
+	if (!m) return undefined;
+	const unit = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 } as const;
+	let ms = 0;
+	for (const [, n, u] of m[1]!.matchAll(/(\d+)\s*([dhms])/gi)) ms += Number(n) * unit[u!.toLowerCase() as keyof typeof unit];
+	return ms > 0 ? now + ms : undefined;
+}
+
+/**
+ * A CLI that says its limit is spent as the reply's text and ends the turn normally (Antigravity writes
+ * "⚠ Individual quota reached. … Resets in 1h28m52s." with stop reason end_turn). Only a short reply that is nothing
+ * but such a notice counts: the warning sign and the CLI's own wording, never an answer that talks about quotas.
+ */
+const QUOTA_NOTICE = /^\s*⚠\uFE0F?\s*(?:individual quota reached|you have exhausted your quota|quota (?:exceeded|exhausted|reached)|you'?ve hit your (?:usage )?limit|(?:claude ai )?usage limit reached|rate limit(?:ed| reached| exceeded))/i;
+export function quotaNotice(text: string, now = Date.now()): AcpFailure | undefined {
+	const t = text.trim();
+	if (!t || t.length > 400 || !QUOTA_NOTICE.test(t)) return undefined;
+	const resetsAt = resetFromText(t, now);
+	return { kind: "limit", ...(resetsAt ? { resetsAt } : {}) };
+}
+
 /**
  * What the CLIs say when the account's plan limit is spent: Claude Code (`rate_limit` error kind, "usage limit
  * reached", "hit your limit"), Codex (`usageLimitExceeded`, "You've hit your usage limit"), Antigravity
@@ -80,7 +106,10 @@ export function classifyAcpFailure(input: { error?: unknown; message?: string; s
 		if (kind === "rate_limit" || kind === "quota_exhausted" || kind === "rate_limited" || /usageLimitExceeded|rateLimitExceeded/.test(codex)) return { kind: "limit", ...(resetOf(data) ? { resetsAt: resetOf(data) } : {}) };
 	}
 	const text = `${input.message ?? ""}\n${e instanceof Error ? e.message : ""}\n${dataText(data)}`;
-	if (QUOTA_TEXT.test(text) && !(CAPACITY_TEXT.test(text) && !/quota|usage[ _-]?limit/i.test(text))) return { kind: "limit", ...(resetOf(data) ? { resetsAt: resetOf(data) } : {}) };
+	if (QUOTA_TEXT.test(text) && !(CAPACITY_TEXT.test(text) && !/quota|usage[ _-]?limit/i.test(text))) {
+		const resetsAt = resetOf(data) ?? resetFromText(text);
+		return { kind: "limit", ...(resetsAt ? { resetsAt } : {}) };
+	}
 	return { kind: "other" };
 }
 

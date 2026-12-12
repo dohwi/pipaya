@@ -58,7 +58,6 @@
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
 	import RewindDialog from "./components/chat/RewindDialog.svelte";
-	import HandoffDialog from "./components/chat/HandoffDialog.svelte";
 	import { guardWindowClose } from "./lib/window-close";
 	import { createAttention } from "./lib/attention";
 	import { summarize } from "./lib/activity";
@@ -672,7 +671,6 @@
 <ExtensionDialog />
 <SessionCloseConfirm />
 <RewindDialog />
-<HandoffDialog />
 <CloseConfirm />
 
 <style>

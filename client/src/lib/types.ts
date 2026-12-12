@@ -1008,6 +1008,9 @@ export interface AssistantMessage {
 	servedTier?: ServiceTier;
 	stopReason: StopReason;
 	errorMessage?: string;
+	/** An agent CLI account spent its usage limit on this reply: when it comes back (when known), and whether the turn
+	 *  had already tried tools (then it was not re-run automatically). */
+	pipayaLimit?: { resetsAt?: number; ranTools?: true };
 	durationMs?: number;
 	timestamp: number;
 	usage?: {
@@ -1132,6 +1135,8 @@ export interface AssistantItem {
 	streaming: boolean;
 	stopReason: StopReason;
 	error?: string;
+	/** The account's usage limit stopped this reply: the apps offer to go on with another model. */
+	limit?: { resetsAt?: number; ranTools?: true };
 	/** The provider/model that wrote this reply, kept so the logo above it stays the one used at the time. */
 	provider?: string;
 	model?: string;

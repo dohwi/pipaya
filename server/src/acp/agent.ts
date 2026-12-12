@@ -5,7 +5,7 @@ import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE, questionNotices, skipQuestionNotice } from "../session-helpers.ts";
 import { bridgeToolName, newCodexBridgeName } from "./bridge.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
-import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
+import { classifyAcpFailure, quotaNotice, type AcpFailure, type AcpLimitMark } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
 import { commandFailed, contentText, mapTool, newTurns, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
@@ -62,8 +62,11 @@ export interface AcpAgentOptions {
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">, fresh?: boolean) => void;
 	/** Whether the CLI started and answered (ok), says it is not logged in (auth), or failed to start or died (fault). */
 	onHealth?: (health: AcpProbeHealth) => void;
-	/** A turn failed: why, as far as switching accounts goes (a spent usage limit, a lost login, anything else). */
-	onTurnFailure?: (failure: AcpFailure) => void;
+	/**
+	 * A turn failed: why, as far as switching accounts goes (a spent usage limit, a lost login, anything else).
+	 * `retryable` is false when the turn already tried a tool: it must not be re-run automatically on another account.
+	 */
+	onTurnFailure?: (failure: AcpFailure, retryable: boolean) => void;
 	/** A turn failed this way: keep the messages queued behind it (true) for the account the chat switches to, instead of dropping them. */
 	holdQueueOn?: (failure: AcpFailure) => boolean;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
@@ -268,11 +271,29 @@ export class AcpAgent {
 		else if (b.type === "thinking") b.thinking += delta;
 		this.update({ type: `${type}_delta`, partial, contentIndex, delta });
 	}
-	private finishAssistant(stopReason: StopReason, errorMessage?: string) {
+	private finishAssistant(stopReason: StopReason, errorMessage?: string, failure?: AcpFailure, ranTools = false) {
 		const m = this.assistant(); this.endBlock(); m.stopReason = stopReason;
 		if (errorMessage) m.errorMessage = errorMessage;
+		// the apps offer to go on with another model when the account's limit is what stopped the reply; `ranTools`: the
+		// turn had tried tools, so it was not re-run on another account (what took effect is for the person to check)
+		if (failure?.kind === "limit") (m as AssistantMessage & { pipayaLimit?: AcpLimitMark }).pipayaLimit = { ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}), ...(ranTools ? { ranTools: true } : {}) };
 		if (stopReason !== "toolUse") m.usage.totalTokens = this.used;
 		this.record(m); this.state.streamingMessage = undefined; return m;
+	}
+	/**
+	 * A turn that ended normally whose closing reply is nothing but the CLI's "limit spent" notice (Antigravity writes it
+	 * as text): the notice leaves the reply and the turn counts as failed on the account's limit.
+	 */
+	private quotaReply(): { text: string; failure: AcpFailure } | undefined {
+		const m = this.state.streamingMessage;
+		if (!m || this.batch.length) return undefined;
+		this.endBlock();
+		if (!m.content.length || m.content.some((b) => b.type !== "text" && b.type !== "thinking")) return undefined;
+		const text = m.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim();
+		const failure = quotaNotice(text);
+		if (!failure) return undefined;
+		m.content = m.content.filter((b) => b.type !== "text");
+		return { text: text.replace(/^⚠\uFE0F?\s*/, ""), failure };
 	}
 	private flushCalls() {
 		clearTimeout(this.flushTimer);
@@ -859,10 +880,15 @@ export class AcpAgent {
 		finally { this.closeTurn(); this.settingUp = false; this.steeredDuringSetup = false; }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
 		else if (receivedStop) this.checkBridge();
-		// A partially executed turn is not safe to repeat on another account.
-		if (this.sawTool) failure = undefined;
-		this.lastFailure = reason === "error" ? failure : undefined;
-		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure); } catch { /* a listener never breaks the turn */ } }
+		if (reason === "stop" && receivedStop) {
+			const notice = this.quotaReply();
+			if (notice) { reason = "error"; error = notice.text; failure = notice.failure; }
+		}
+		// A turn that already tried a tool is never repeated automatically (whether it took effect is unknown): the account
+		// is still marked spent (so later chats skip it) and the reply still carries the limit, but this prompt is not re-run.
+		const retryable = !this.sawTool;
+		this.lastFailure = reason === "error" && retryable ? failure : undefined;
+		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure, retryable); } catch { /* a listener never breaks the turn */ } }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {
 			if (entry.result) continue;
@@ -876,7 +902,7 @@ export class AcpAgent {
 		this.attachBridgeDetails();
 		this.retainNativeCalls();
 		this.advanceTurn(); this.state.errorMessage = error;
-		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
+		const final = this.finishAssistant(reason, error, reason === "error" ? failure : undefined, this.sawTool); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;
 	}
 	prompt(input: AgentMessage | AgentMessage[] | string, images: ImageContent[] = []): Promise<void> {
