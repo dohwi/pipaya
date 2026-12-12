@@ -188,6 +188,17 @@ export function clipSlide(node: Element, opts: { duration: number; easing: (t: n
 export const collapseIn = (node: Element) => clipSlide(node, { duration: ms("normal"), easing: easeEnter });
 export const collapseOut = (node: Element) => clipSlide(node, { duration: ms("fast"), easing: easeExit });
 
+/** A folder moves the rows below it in both directions. Ease both ends, including a reversal,
+ * and fade the contents with the available space instead of slicing through fully opaque text.
+ * While the height changes, the sidebar paints the selection on the row itself (inside the clip). */
+export function folderFold(node: HTMLElement) {
+	const fold = clipSlide(node, { duration: ms("normal"), easing: (t) => t * t * (3 - 2 * t) });
+	node.classList.add("folding");
+	// A completed outro removes the node. A reversed outro finishes as an intro on the same node.
+	node.addEventListener("introend", () => node.classList.remove("folding"), { once: true });
+	return { ...fold, css: (t: number, u: number) => `${fold.css!(t, u)};opacity:${t * t}` };
+}
+
 /* ---------- modals: centred dialog on desktop, bottom sheet on phones ---------- */
 function sheet(node: Element, dir: "in" | "out") {
 	// A sheet pulled down by hand (lib/sheet.ts leaves its offset in --pull) leaves from where the finger let go.
