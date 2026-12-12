@@ -14,7 +14,7 @@ import { mentionedSkills, readSkillText, skillCallHint, skillsPrompt, type Skill
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
-import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
+import { checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
 import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
@@ -426,8 +426,12 @@ export class SessionManager {
 	}
 
 	view(record: SessionRecord): SessionRecord {
+		const live = this.registry.models.getModel(record.provider, record.model);
+		const thinkingLevel = clampThinkingLevel(record.thinkingLevel, live);
+		const acp = isAcpProvider(record.provider);
 		// agent CLI sessions are chats only; `runtime` stays for clients that read it
-		return isAcpProvider(record.provider) ? { ...record, runtime: "acp" } : record;
+		if (!acp && thinkingLevel === record.thinkingLevel) return record;
+		return { ...record, thinkingLevel, ...(acp ? { runtime: "acp" } : {}) };
 	}
 
 	private goalOps(selfId: string): ToolContext["goals"] {
@@ -771,6 +775,7 @@ export class SessionManager {
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
 		this.assertVisibleModel(provider, model);
+		const liveModel = this.registry.models.getModel(provider, model);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
@@ -780,7 +785,7 @@ export class SessionManager {
 			cwd,
 			provider,
 			model,
-			thinkingLevel: input.thinkingLevel ?? this.defaultThinkingLevel(provider, model),
+			thinkingLevel: clampThinkingLevel(input.thinkingLevel ?? this.defaultThinkingLevel(provider, model), liveModel),
 			...(isAcpProvider(provider) && input.accountPinned && !auto ? { accountPinned: true } : {}),
 			systemPrompt: input.systemPrompt ?? this.defaultSystemPrompt(),
 			tools,
@@ -1288,17 +1293,24 @@ export class SessionManager {
 			if (current.accountPinned) clean.accountPinned = false;
 		}
 
+		const targetProvider = patch.provider ?? current.provider;
+		const targetModel = patch.model ?? current.model;
+		const modelChanging = targetProvider !== current.provider || targetModel !== current.model;
+		const targetLive = this.registry.models.getModel(targetProvider, targetModel);
 		if (patch.provider !== undefined || patch.model !== undefined) {
-			const provider = patch.provider ?? current.provider;
-			const model = patch.model ?? current.model;
 			// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
-			if (patch.serviceTier === undefined && (model !== current.model || provider !== current.provider)) clean.serviceTier = this.startingTier(provider, model);
-			if (!this.registry.models.getModel(provider, model)) throw badRequest(`unknown model ${provider}/${model}${this.availableModelsHint()}`);
-			if (provider !== current.provider || model !== current.model) this.assertVisibleModel(provider, model);
-			this.assertChatModel(provider, model);
+			if (patch.serviceTier === undefined && modelChanging) clean.serviceTier = this.startingTier(targetProvider, targetModel);
+			if (!targetLive) throw badRequest(`unknown model ${targetProvider}/${targetModel}${this.availableModelsHint()}`);
+			if (modelChanging) this.assertVisibleModel(targetProvider, targetModel);
+			this.assertChatModel(targetProvider, targetModel);
 			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
 			// A first prompt still on its way (before it is stored) counts too.
-			if ((this.store.nextSeq(id) > 0 || this.isRunning(id)) && !sameAgentFamily(current, { provider, model })) throw agentLocked(current, { provider, model });
+			if ((this.store.nextSeq(id) > 0 || this.isRunning(id)) && !sameAgentFamily(current, { provider: targetProvider, model: targetModel })) throw agentLocked(current, { provider: targetProvider, model: targetModel });
+		}
+		if (patch.thinkingLevel !== undefined || modelChanging) {
+			const base = patch.thinkingLevel ?? (modelChanging ? ((targetLive ? modelDefaultLevel(targetLive) : undefined) ?? current.thinkingLevel) : current.thinkingLevel);
+			const clamped = clampThinkingLevel(base, targetLive);
+			if (patch.thinkingLevel !== undefined || clamped !== current.thinkingLevel) clean.thinkingLevel = clamped;
 		}
 		if (patch.tools !== undefined || patch.systemPrompt !== undefined) {
 			// The prompt and tool declarations are baked into the transcript head; changing them
@@ -1385,9 +1397,10 @@ export class SessionManager {
 	private defaultThinkingLevel(provider: string, model: string): ThinkingLevel {
 		const live = this.registry.models.getModel(provider, model);
 		const own = live ? modelDefaultLevel(live) : undefined;
-		if (own) return own;
+		if (own) return clampThinkingLevel(own, live);
 		const saved = this.registry.defaultSelection?.();
-		return saved && this.isSavedDefault(saved, provider, model) && saved.thinkingLevel ? saved.thinkingLevel : "medium";
+		const want = saved && this.isSavedDefault(saved, provider, model) && saved.thinkingLevel ? saved.thinkingLevel : "medium";
+		return clampThinkingLevel(want, live);
 	}
 
 	/**
@@ -2851,13 +2864,14 @@ export class SessionManager {
 				const prevModel = live.agent.state.model;
 				const prevThinking = live.agent.state.thinkingLevel;
 				live.agent.state.model = fbModel;
-				live.agent.state.thinkingLevel = fb.thinkingLevel ?? this.defaultThinkingLevel(fb.provider, fb.model);
+				live.agent.state.thinkingLevel = clampThinkingLevel(fb.thinkingLevel ?? this.defaultThinkingLevel(fb.provider, fb.model), fbModel);
 				try {
 					await live.agent.continue();
 				} finally {
 					const latest = this.store.get(id);
-					live.agent.state.model = (latest && this.registry.models.getModel(latest.provider, latest.model)) ?? prevModel;
-					live.agent.state.thinkingLevel = latest?.thinkingLevel ?? prevThinking;
+					const restoredModel = (latest && this.registry.models.getModel(latest.provider, latest.model)) ?? prevModel;
+					live.agent.state.model = restoredModel;
+					live.agent.state.thinkingLevel = clampThinkingLevel(latest?.thinkingLevel ?? prevThinking, restoredModel);
 				}
 			},
 			onRetry: (notice) => this.bus.publish(id, "run_retrying", notice, { ephemeral: true }),
@@ -3034,7 +3048,7 @@ export class SessionManager {
 			initialState: {
 				systemPrompt: buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides),
 				model,
-				thinkingLevel: record.thinkingLevel,
+				thinkingLevel: clampThinkingLevel(record.thinkingLevel, model),
 				tools: this.sessionTools(record.id, snapshot.tools, workDirOf(record), readTracker),
 				messages: history,
 			},
@@ -3160,7 +3174,7 @@ export class SessionManager {
 			throw error;
 		}
 		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
-		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
+		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = clampThinkingLevel(record.thinkingLevel, model);
 		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
 		acp.serviceTier = record.serviceTier ?? null;
 		live.agent = acp as unknown as Agent;
@@ -3248,7 +3262,8 @@ export class SessionManager {
 			attempted = true;
 			this.bus.publish(id, "run_retrying", { attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "limit" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
 			// the session is on the other account from now on (the same model of the CLI when it offers it)
-			const updated = this.store.update(id, { provider: target.provider, model: target.model, serviceTier: this.startingTier(target.provider, target.model) });
+			const prevThinking = this.store.get(id)?.thinkingLevel ?? "medium";
+			const updated = this.store.update(id, { provider: target.provider, model: target.model, thinkingLevel: clampThinkingLevel(prevThinking, model), serviceTier: this.startingTier(target.provider, target.model) });
 			if (!updated) break;
 			this.bus.publish(id, "session_updated", this.view(updated));
 			this.acpWarmFailedAt.delete(id);

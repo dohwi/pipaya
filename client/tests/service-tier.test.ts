@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { replySpeed } from "../src/lib/service-tier";
+import { clampServiceTier, replySpeed } from "../src/lib/service-tier";
 
 beforeEach(() => setLang("ko"));
 afterAll(() => setLang("en"));
@@ -77,5 +77,18 @@ describe("replySpeed", () => {
 			served: "priority",
 			label: "표준 → fast",
 		});
+	});
+});
+
+describe("clampServiceTier", () => {
+	test("drops tiers unsupported by the model while keeping valid and async-catalog tiers", () => {
+		expect(clampServiceTier("priority", {})).toBeNull();
+		expect(clampServiceTier("flex", { serviceTiers: ["priority"] })).toBeNull();
+		expect(clampServiceTier("priority", { serviceTiers: ["priority"] })).toBe("priority");
+		expect(clampServiceTier("default", { serviceTiers: ["priority"] })).toBe("default");
+		expect(clampServiceTier("ultrafast", { openRouterTiers: true })).toBe("ultrafast");
+		expect(clampServiceTier("priority", { tierCatalogId: "openai/gpt-5" })).toBe("priority");
+		expect(clampServiceTier("priority", undefined)).toBe("priority");
+		expect(clampServiceTier(null, { serviceTiers: ["priority"] })).toBeNull();
 	});
 });

@@ -16,7 +16,8 @@
 	import { accountModelsFor, autoModelFor, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { serialSaves } from "../../lib/serial-saves";
-	import { THINKING_LEVELS, type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
+	import { availableThinkingLevels, clampThinkingLevel } from "../../lib/thinking";
+	import { type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
 	/**
 	 * The one place a model is chosen. A model and its reasoning strength are a pair: the list picks the model, the
@@ -75,8 +76,6 @@
 		onclose: () => void;
 	} = $props();
 
-	const levels: ThinkingLevel[] = [...THINKING_LEVELS];
-
 	let failed = $state(false);
 	let filter = $state("");
 	/** What is chosen now. Every click (model, strength, unset) is applied at once through `onpick`; the dialog stays open. */
@@ -87,6 +86,8 @@
 	// svelte-ignore state_referenced_locally
 	// a setting has no pin of its own: an account's model (not the "any account" one) is the account chosen
 	let pin = $state(concreteOnly ? pinned : !!value && !isAutoModelId(value.model));
+	/** Speed chosen explicitly in this modal (`undefined` = inherit the model's current/starting speed). */
+	let spd = $state<ServiceTier | null | undefined>(undefined);
 	// svelte-ignore state_referenced_locally
 	/** the menu to open once (from a composer tag); any choice made here clears it, so a remounted chip stays closed */
 	let opening = $state(focus);
@@ -113,14 +114,13 @@
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
 	const reasoning = $derived(info ? info.reasoning : !concreteOnly && models.some((m) => m.reasoning));
 	/** Only the strengths this model accepts. */
-	const available = $derived<ThinkingLevel[]>(info?.thinkingLevels.length ? levels.filter((l) => info.thinkingLevels.includes(l)) : levels);
+	const available = $derived<ThinkingLevel[]>(availableThinkingLevels(info));
 	/** The highlighted strength, moved to the nearest supported one when the model does not accept it. */
 	const shownLvl = $derived.by<ThinkingLevel | null>(() => {
 		// A model with reasoning always has a strength selected: when none was chosen yet, start at the model's own default.
 		const want = lvl ?? (info?.reasoning ? (info.defaultThinkingLevel ?? "medium") : null);
-		if (!want || available.includes(want)) return want;
-		const i = levels.indexOf(want);
-		return available.find((l) => levels.indexOf(l) >= i) ?? available[available.length - 1] ?? null;
+		if (!want) return null;
+		return clampThinkingLevel(want, info);
 	});
 
 	const groups = $derived.by(() => {
@@ -168,7 +168,8 @@
 	/** The row's tooltip: abilities, then sizes ("채팅 · 추론 · 이미지 읽기 — 컨텍스트 400,000 · 최대 출력 4,096"). */
 	const tipOf = (m: ModelInfo) => `${capsOf(m).map((c) => t(c.label)).join(" · ")}\n${limits(m)}`;
 	const same = (m: ModelInfo) => !!sel && sel.provider === m.provider && rowOf(sel) === m.id;
-	const selectedTier = $derived(sel?.provider === value?.provider && sel?.model === value?.model ? tier : null);
+	const sameValue = $derived(!!sel && !!value && sel.provider === value.provider && rowOf(sel) === rowOf(value));
+	const selectedTier = $derived(spd !== undefined ? spd : sameValue ? tier : (info?.defaultServiceTier ?? null));
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
 	/**
@@ -178,7 +179,7 @@
 	 */
 	const queue = serialSaves((bad) => {
 		failed = bad;
-		if (bad) { sel = value; lvl = level; pin = pinned; }
+		if (bad) { sel = value; lvl = level; pin = pinned; spd = undefined; }
 	});
 	function apply(speed = selectedTier, inherit = false) {
 		opening = undefined;
@@ -193,6 +194,7 @@
 		if (!m.configured || m.available === false || same(m)) return;
 		sel = { provider: m.provider, model: m.id };
 		pin = false; // a model row (one for all accounts, or one account's) starts with the account picked automatically
+		spd = undefined;
 		// A model that names its own starting strength starts there; one that does not keeps the choice made here.
 		if (m.defaultThinkingLevel) lvl = null;
 		// No speed is sent: the chat (or draft) starts the new model at the speed a new chat with it would, the same rule as on the server.
@@ -201,7 +203,12 @@
 	function unset() {
 		if (!sel) return;
 		sel = null;
+		spd = undefined;
 		apply();
+	}
+	function applyOption() {
+		const inheritTier = spd === undefined && (concreteOnly || !sameValue);
+		apply(spd !== undefined ? spd : selectedTier, inheritTier);
 	}
 	/** "auto" (whichever account can run it; a chat stays on its account when that one can) or one account's model id. */
 	function account(id: string) {
@@ -210,14 +217,14 @@
 			if (!pin) return;
 			pin = false;
 			// a chat still on the account it is on: only the pin goes (a setting saves "any account" instead)
-			if (concreteOnly && !isAutoModelId(sel.model)) return apply();
+			if (concreteOnly && !isAutoModelId(sel.model)) return applyOption();
 			sel = { provider: sel.provider, model: auto.id };
-			return apply();
+			return applyOption();
 		}
 		if (pin && sel.model === id) return;
 		sel = { provider: sel.provider, model: id };
 		pin = true;
-		apply();
+		applyOption();
 	}
 	/** The account the chat runs on now, for "자동": its name when the chat is on one. */
 	const runningOn = $derived(concreteOnly && sel && auto && !isAutoModelId(sel.model) ? accountChoices.find((m) => profileOf(m.id) === profileOf(sel!.model)) : undefined);
@@ -229,7 +236,11 @@
 	function strength(l: ThinkingLevel) {
 		if (l === shownLvl) return;
 		lvl = l;
-		apply();
+		applyOption();
+	}
+	function speed(s: ServiceTier | null) {
+		spd = s;
+		apply(s, false);
 	}
 </script>
 
@@ -303,7 +314,7 @@
 				<Select cell size="sm" prefix={t("추론")} label={t("추론 강도")} options={available.map((l) => ({ value: l, label: l, level: l }))} value={shownLvl ?? ""} onchange={(l) => strength(l as ThinkingLevel)} autoopen={opening === "level"} />
 			{/if}
 			{#if showsTier && info}
-				{#key info.provider + ":" + info.id}<TierOptions cell api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={apply} autoopen={opening === "tier"} />{/key}
+				{#key info.provider + ":" + info.id}<TierOptions cell api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}
 			{/if}
 		</div>
 		{/if}

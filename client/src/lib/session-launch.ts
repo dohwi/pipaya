@@ -1,5 +1,6 @@
 import { isAcpProvider } from "./agent-family";
 import { cliValue, isAutoModelId } from "./acp-auto";
+import { clampThinkingLevel } from "./thinking";
 import type { AcpProfile, DefaultModelSelection, ModelInfo, ProviderInfo, ServiceTier, ThinkingLevel } from "./types";
 
 export type LaunchRef = { provider: string; profile?: string };
@@ -186,7 +187,8 @@ export function resolveLaunch(
 function sameDefault(ref: {provider: string; model: string}, models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, own?: {thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier}, isDefault = false): DefaultModelSelection {
 	const model = models.find((m) => m.provider === ref.provider && m.id === ref.model);
 	const saved = own ? { thinkingLevel: own.thinkingLevel, serviceTier: own.serviceTier } : serverDefault && (isDefault || (ref.provider === serverDefault.provider && ref.model === serverDefault.model)) ? serverDefault : null;
-	const thinkingLevel = saved?.thinkingLevel ?? model?.defaultThinkingLevel;
+	const rawLevel = saved?.thinkingLevel ?? model?.defaultThinkingLevel;
+	const thinkingLevel = rawLevel !== undefined ? clampThinkingLevel(rawLevel, model) : undefined;
 	return {
 		provider: ref.provider,
 		model: ref.model,

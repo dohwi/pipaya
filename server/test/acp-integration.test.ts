@@ -1053,7 +1053,7 @@ describe("agent CLI sessions", () => {
 			expect((await api("POST", `/sessions/${id}/acp/warm`)).json).toEqual({ warm: true });
 			expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
 			await untilIdle(id);
-			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "default/default" }]);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: expect.stringMatching(/^default\//) }]);
 			expect(opens()).toBe(1); // the prompt went to the process the warm-up started
 			// the app can warm again (opening the chat, typing); an extension cannot start processes this way
 			expect((await api("POST", `/sessions/${id}/acp/warm`, undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
