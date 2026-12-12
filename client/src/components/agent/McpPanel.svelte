@@ -109,11 +109,20 @@
 		if (removed && owner) void saveItemIcon([owner, "mcp", s.name], null).catch(() => {});
 		return removed;
 	}
+	async function removeAndClose(s: McpServerInfo) {
+		if (await remove(s)) closeForm();
+	}
 	async function reconnect(s: McpServerInfo) {
+		if (busy) return;
+		busy = true;
+		error = "";
 		try {
-			data = await api.reloadMcp(s.name);
+			await api.reloadMcp(s.name);
+			app.mcpTick++;
 		} catch (e) {
 			error = errorText(e);
+		} finally {
+			busy = false;
 		}
 	}
 
@@ -180,18 +189,6 @@
 			if (!skillMap.has(candidate)) return candidate;
 		}
 		return `${base}-${Date.now() % 10000}`;
-	}
-	async function openSkillEditor(name: string) {
-		if (skillBusy) return;
-		skillBusy = true;
-		error = "";
-		try {
-			editingSkill = await api.skillSource(name, skillList?.cwd);
-		} catch (e) {
-			error = errorText(e);
-		} finally {
-			skillBusy = false;
-		}
 	}
 	async function createGuideSkill() {
 		if (!form || skillBusy) return;
@@ -286,6 +283,7 @@
 			? data.servers.filter((x) => x.name === only)
 			: sortActiveFirst(data?.servers ?? [], (s) => s.enabled),
 	);
+	const editingServer = $derived(form?.original ? (data?.servers.find((x) => x.name === form?.original) ?? null) : null);
 	const statusTone = (s: McpServerInfo["status"]) => (s === "ready" ? "ok" : s === "error" ? "danger" : "neutral");
 	const statusText = (s: McpServerInfo["status"]) =>
 		s === "ready" ? t("연결됨") : s === "error" ? t("오류") : s === "connecting" ? t("연결하는 중…") : t("꺼짐");
@@ -307,8 +305,37 @@
 					<Icon name="chevron-left" />
 					<span>{t("MCP 서버 목록")}</span>
 				</button>
-				<span class="ftitle mono">{form.original ? form.original : t("MCP 서버 추가")}</span>
+				{#if editingServer}
+					<div class="fctrl">
+						{#if editingServer.enabled}<IconButton icon="retry" size="sm" label={t("다시 연결")} tip onclick={() => reconnect(editingServer)} disabled={busy} />{/if}
+						<Switch checked={editingServer.enabled} disabled={busy} onchange={(on) => toggle(editingServer, on)} label={editingServer.name} />
+					</div>
+				{:else}
+					<span class="ftitle mono">{t("MCP 서버 추가")}</span>
+				{/if}
 			</div>
+			{#if editingServer}
+				<div class="detail-card">
+					<div class="detail-head">
+						<ItemIcon {serverId} kind="mcp" id={editingServer.name} name={editingServer.name} off={!editingServer.enabled} large />
+						<div class="detail-ident">
+							<div class="detail-title">
+								<span class="detail-name mono">{editingServer.name}</span>
+								<Badge size="sm" tone={statusTone(editingServer.status)}>{statusText(editingServer.status)}</Badge>
+								{#if editingServer.status === "ready"}<Badge size="sm" variant="outline">{t("도구 {n}개", { n: editingServer.tools.length })}</Badge>{/if}
+								<Badge size="sm" variant="outline">{editingServer.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
+							</div>
+							<span class="detail-sub mono" title={target(editingServer)}>{target(editingServer)}</span>
+						</div>
+					</div>
+					{#if editingServer.error}
+						<Notice tone="danger" size="sm">{editingServer.error}</Notice>
+					{/if}
+					{#if editingServer.tools.length}
+						<p class="detail-tools mono">{editingServer.tools.map((x) => x.tool).join(", ")}</p>
+					{/if}
+				</div>
+			{/if}
 			<FormField label={t("이름")}>
 				<input class="field mono" bind:value={form.name} placeholder="github" maxlength="32" autocomplete="off" required />
 			</FormField>
@@ -365,9 +392,7 @@
 										{/if}
 									</div>
 									<div class="skill-actions">
-										{#if info && info.scope === "global"}
-											<Button size="sm" onclick={() => openSkillEditor(skillName)} disabled={busy || skillBusy}>{t("수정")}</Button>
-										{:else if info && info.scope === "builtin"}
+										{#if info && info.scope !== "project"}
 											<Button size="sm" onclick={() => (viewingSkill = skillName)} disabled={busy}>{t("내용 보기")}</Button>
 										{/if}
 										<IconButton icon="x" size="sm" label={t("가이드 첨부 해제")} tip onclick={() => detachSkill(skillName)} disabled={busy} />
@@ -396,8 +421,13 @@
 			</FormField>
 			<p class="hint">{t("저장된 비밀 값은 ••••••••로 가려 보입니다. 그대로 두면 기존 값이 유지됩니다.")}</p>
 			<div class="actions form-actions">
-				<Button onclick={closeForm} disabled={busy}>{t("취소")}</Button>
-				<Button variant="primary" type="submit" disabled={busy}>{t("저장")}</Button>
+				{#if editingServer}
+					<ConfirmButton danger confirmLabel={t("정말 삭제")} onconfirm={() => removeAndClose(editingServer)} disabled={busy}>{t("삭제")}</ConfirmButton>
+				{/if}
+				<div class="actions-end">
+					<Button onclick={closeForm} disabled={busy}>{t("취소")}</Button>
+					<Button variant="primary" type="submit" disabled={busy}>{t("저장")}</Button>
+				</div>
 			</div>
 		</form>
 	{:else if !data && loading}
@@ -418,33 +448,18 @@
 		<ul class="list">
 			{#each shown as s (s.name)}
 				<li animate:reflow in:rowIn out:rowOut>
-					<ListItem off={!s.enabled}>
-						{#snippet lead()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
+					<ListItem off={!s.enabled} onopen={() => edit(s)}>
+						{#snippet lead()}<ItemIcon {serverId} kind="mcp" id={s.name} name={s.name} off={!s.enabled} large />{/snippet}
 						{#snippet title()}
-							<ItemIcon {serverId} kind="mcp" id={s.name} name={s.name} off={!s.enabled} />
 							<span class="name mono">{s.name}</span>
 							<Badge size="sm" tone={statusTone(s.status)}>{statusText(s.status)}</Badge>
 							{#if s.status === "ready"}<Badge size="sm" variant="outline">{t("도구 {n}개", { n: s.tools.length })}</Badge>{/if}
 							{#if s.skills?.length}<Badge size="sm" variant="outline">{t("가이드 {n}개", { n: s.skills.length })}</Badge>{/if}
 							<Badge size="sm" variant="outline">{s.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
 						{/snippet}
-						{#snippet actions()}
-							{#if s.enabled}<IconButton icon="retry" size="sm" label={t("다시 연결")} tip onclick={() => reconnect(s)} />{/if}
-							<Button size="sm" onclick={() => edit(s)}>{t("수정")}</Button>
-							<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(s)} disabled={busy}>{t("삭제")}</ConfirmButton>
-						{/snippet}
-						<p class="meta mono">{target(s)}</p>
-						{#if s.skills?.length}
-							<p class="meta guides">
-								<span>{t("첨부된 가이드 스킬")}:</span>
-								{#each s.skills as skillName, idx (skillName)}
-									{#if idx > 0}<span class="sep">,</span>{/if}
-									<button type="button" class="skill-link mono" onclick={() => (viewingSkill = skillName)}>{skillName}</button>
-								{/each}
-							</p>
-						{/if}
+						{#snippet sub()}<span class="mono" title={target(s)}>{target(s)}</span>{/snippet}
+						{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
 						{#if s.error}<p class="meta err">{s.error}</p>{/if}
-						{#if s.tools.length}<p class="meta tools mono">{s.tools.map(x => x.tool).join(", ")}</p>{/if}
 					</ListItem>
 				</li>
 			{:else}
@@ -481,19 +496,21 @@
 	.body { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.hint { margin: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-	.tools { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-	.guides { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; line-height: 20px; }
-	.sep { color: var(--text-faint); }
-	.skill-link { padding: 0; border: 0; background: none; color: var(--text-dim); font-size: var(--fs-xs); line-height: 20px; text-decoration: underline; cursor: pointer; }
-	.skill-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
-	@media (hover: hover) { .skill-link:hover { color: var(--text); } }
-	.err { color: var(--danger); }
+	.meta.err { color: var(--danger); }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+	.fctrl { display: flex; align-items: center; gap: 8px; flex: none; }
 	.back { display: inline-flex; align-items: center; gap: 4px; height: var(--control-h-sm); padding: 0 8px 0 0; border-radius: var(--radius-control); color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; }
 	@media (hover: hover) { .back:hover { background: var(--bg-hover); color: var(--text); } }
 	.back :global(svg) { width: 18px; height: 18px; stroke-width: 1.9; }
 	.ftitle { font-size: var(--fs-sm); line-height: 20px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.detail-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-side); }
+	.detail-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+	.detail-ident { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+	.detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+	.detail-name { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+	.detail-sub { font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.detail-tools { margin: 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
 	.area { height: auto; padding: 8px 12px; resize: vertical; font-size: var(--fs-sm); line-height: 1.5; }
 	.skills-box { display: flex; flex-direction: column; gap: 8px; }
 	.attached-skills { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -503,5 +520,6 @@
 	.skill-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 	.skill-picker-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 	.skill-select { flex: 1 1 200px; min-width: 0; }
-	.actions { display: flex; justify-content: flex-end; gap: 8px; }
+	.actions { display: flex; align-items: center; gap: 8px; }
+	.actions-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 </style>

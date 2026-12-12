@@ -1,82 +1,198 @@
 <script lang="ts">
 	import type { Snippet } from "svelte";
+	import Icon from "./Icon.svelte";
 
 	/**
-	 * One card row of a list dialog (a skill, an MCP server, an extension command): an optional leading control (a Switch),
-	 * the text column and optional trailing actions. Replaces the `.item/.info/.line/.name/.path/.desc` rules that Skills,
-	 * Commands and MCP each carried.
+	 * One card row of a list dialog (a skill, an MCP server, a subagent role, a schedule, an extension command):
+	 * an optional leading slot (e.g. a large ItemIcon), the identity block (title + optional single-line sub, clickable
+	 * when `onopen` is given), optional trailing actions, an optional trailing control (a Switch) at the far right,
+	 * and full-width detail lines underneath.
 	 *
-	 *  lead     leading control, top-aligned with the first text line (a 22px Switch against the 20px badge row)
+	 *  lead     leading element, vertically centred in the header row (e.g. a 40px ItemIcon)
+	 *  onopen   turns the identity area into a button with a trailing chevron to open the item's detail/edit view
 	 *  title    the first line: the name followed by Badges (wraps on a narrow screen)
-	 *  actions  trailing buttons on the title row, right-aligned; the lines under the title run beneath them (last row on a phone)
-	 *  off      fades the text column (a switched-off item)
-	 *  children the lines under the title (`<p class="meta">`, `<p class="desc">` …)
+	 *  sub      optional single-line subtitle under the title, sharing the leading icon's height (20 + 4 + 16 = 40px)
+	 *  actions  trailing buttons on the header row, right-aligned (last row on a phone)
+	 *  trail    far-right control (a Switch); stays on the header row on desktop and phone alike
+	 *  off      fades the identity text (a switched-off item)
+	 *  children full-width detail lines under the header (`<p class="meta">`, `<p class="desc">` …)
 	 * The row is a <div> inside the caller's keyed <li>: `animate:reflow` and `in:/out:` only work on the direct child of an
 	 * {#each}, so a list that animates puts them on its own <li> and drops this component inside.
 	 */
 	let {
 		off = false,
+		onopen,
 		lead,
 		title,
+		sub,
 		actions,
+		trail,
 		children,
-	}: { off?: boolean; lead?: Snippet; title: Snippet; actions?: Snippet; children?: Snippet } = $props();
+	}: {
+		off?: boolean;
+		onopen?: () => void;
+		lead?: Snippet;
+		title: Snippet;
+		sub?: Snippet;
+		actions?: Snippet;
+		trail?: Snippet;
+		children?: Snippet;
+	} = $props();
 </script>
 
-<div class="item" class:off class:act={!!actions} class:no-lead={!lead}>
+<div class="item" class:off class:clickable={!!onopen} class:has-lead={!!lead} class:act={!!actions} class:has-trail={!!trail}>
 	{#if lead}<span class="lead">{@render lead()}</span>{/if}
-	<div class="info">
-		<div class="line">{@render title()}</div>
-		{@render children?.()}
-	</div>
+	{#if onopen}
+		<button type="button" class="expand" onclick={onopen}>
+			<span class="ident">
+				<span class="line">{@render title()}</span>
+				{#if sub}<span class="sub">{@render sub()}</span>{/if}
+			</span>
+			<span class="chev" aria-hidden="true"><Icon name="chevron-right" /></span>
+		</button>
+	{:else}
+		<div class="ident">
+			<div class="line">{@render title()}</div>
+			{#if sub}<div class="sub">{@render sub()}</div>{/if}
+		</div>
+	{/if}
 	{#if actions}<div class="side">{@render actions()}</div>{/if}
+	{#if trail}<span class="trail">{@render trail()}</span>{/if}
+	{#if children}<div class="body">{@render children()}</div>{/if}
 </div>
 
 <style>
 	.item {
-		display: flex;
-		gap: 12px;
-		align-items: flex-start;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0 12px; /* no row gap: body lines keep their own 4 / 8 / 12px margins */
+		align-items: start;
 		padding: 12px;
 		/* hairline tinted card on a dialog (--bg-side + 1px --border); borderless page-coloured row inside a bordered .set-group (no box-in-box) */
 		background: var(--item-bg, var(--bg-side));
 		border: 1px solid var(--item-border, var(--border));
 		border-radius: var(--radius-sm);
+		transition: border-color var(--motion-fast) var(--ease);
+		/* The header row shares one centre line: as tall as its tallest part — 40px with a large icon, 34px with actions, 28px with a regular icon, or 22px with a switch. */
+		--row: 22px;
 	}
-	.info {
+	.item:has(> .lead > :global(.item-icon)) {
+		--row: 28px;
+	}
+	.item.act {
+		--row: 34px;
+	}
+	.item:has(> .lead > :global(.item-icon.large)) {
+		--row: 40px;
+	}
+	.item.has-lead {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+	.item.act,
+	.item.has-trail {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.item.has-lead.act,
+	.item.has-lead.has-trail {
+		grid-template-columns: auto minmax(0, 1fr) auto;
+	}
+	.item.act.has-trail {
+		grid-template-columns: minmax(0, 1fr) auto auto;
+	}
+	.item.has-lead.act.has-trail {
+		grid-template-columns: auto minmax(0, 1fr) auto auto;
+	}
+	.lead,
+	.ident,
+	.expand,
+	.side,
+	.trail {
+		grid-row: 1;
+	}
+	.lead,
+	.trail {
+		/* Wrapped badges can make the header taller than --row. Centre within it, excluding details below. */
+		align-self: center;
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--row);
+	}
+	.expand {
 		min-width: 0;
+		width: 100%;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 0;
+		min-height: var(--row);
+		border-radius: var(--radius-xs);
+		text-align: left;
+		color: inherit;
+	}
+	.expand:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 4px;
+	}
+	.expand > .ident {
 		flex: 1;
+	}
+	.chev {
+		flex: none;
+		display: inline-flex;
+		color: var(--text-faint);
+		transition: color var(--motion-fast) var(--ease);
+	}
+	.chev :global(svg) {
+		width: 16px;
+		height: 16px;
+		stroke-width: 2;
+	}
+	@media (hover: hover) {
+		.item.clickable:has(> .expand:hover) {
+			border-color: var(--border-strong);
+		}
+		.expand:hover :global(.name) {
+			text-decoration: underline;
+			text-underline-offset: 3px;
+		}
+		.expand:hover .chev {
+			color: var(--text-dim);
+		}
+	}
+	.ident {
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 4px;
+		min-height: var(--row);
 		transition: color var(--motion-fast) var(--ease);
 	}
 	/* a switched-off item steps its text down a colour instead of fading to 0.55, which took small badges and the path
 	   line under it to 2.3:1: the name from --text to --text-faint at normal weight, so on and off still read apart at a
 	   glance; the faint lines under it stay as they are. Badges keep their colours. The switch says "off": no "꺼짐" badge beside it. */
-	.off .info {
+	.off .ident {
 		color: var(--text-faint);
 	}
-	.off .info :global(.name) {
+	.off .ident :global(.name) {
 		font-weight: 500;
-	}
-	/* The first row (switch, title + badges, actions) shares one centre line: it is as tall as its tallest part, the 34px
-	   action buttons, or the 22px switch when there are none. On a phone the actions drop below, leaving the 28px item icon or the switch. */
-	.item {
-		--row: 22px;
-	}
-	.act {
-		--row: 34px;
-	}
-	.lead {
-		flex: none;
-		display: inline-flex;
-		align-items: center;
-		min-height: var(--row);
 	}
 	.line {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 4px 8px;
-		min-height: var(--row);
+	}
+	.sub {
+		display: block;
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		color: var(--text-faint);
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.side {
 		display: flex;
@@ -85,6 +201,23 @@
 		flex: none;
 		justify-content: flex-end;
 		min-height: var(--row);
+	}
+	/* Details below the header span the card's full width so a leading icon never leaves a dead column beneath it. */
+	.body {
+		grid-column: 1 / -1;
+		min-width: 0;
+	}
+	.body:not(:has(*)) {
+		display: none;
+	}
+	/* With a leading icon header, separate the full-width details cleanly by a quiet hairline. */
+	.has-lead > .body {
+		margin-top: 12px;
+		padding-top: 8px;
+		border-top: 1px solid var(--border);
+	}
+	.has-lead > .body > :global(:first-child) {
+		margin-top: 0;
 	}
 	/* whole-pixel line boxes (the body's 1.55 would make 13px text 20.15px tall) so a list's height stays an integer */
 	.item :global(.name) {
@@ -118,54 +251,35 @@
 		padding-top: 8px;
 		border-top: 1px solid var(--border);
 	}
-	/* With actions the card is a grid: the actions sit on the title row only, and the lines under the title (desc, path)
-	   run under them to the card's right edge. As a column of their own they left a dead strip under the buttons and
-	   wrapped a path at half the card's width. `.info` dissolves (display: contents) so its lines are grid rows. */
-	.item.act {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
-		gap: 0 12px; /* no row gap: the lines keep their own 4 / 8px margins, as in the flex column they came from */
-		align-items: start;
-	}
-	.item.act.no-lead {
-		grid-template-columns: minmax(0, 1fr) auto;
-	}
-	.act .info {
-		display: contents;
-	}
-	.act > .lead {
-		grid-row: 1;
-		grid-column: 1;
-	}
-	.act .line {
-		grid-row: 1;
-		grid-column: 2;
-	}
-	.act.no-lead .line {
-		grid-column: 1;
-	}
-	.act > .side {
-		grid-row: 1;
-		grid-column: -2;
-	}
-	.act .info > :global(:not(.line)) {
-		grid-column: 2 / -1;
-	}
-	.act.no-lead .info > :global(:not(.line)) {
-		grid-column: 1 / -1;
-	}
-	/* A phone: the title row is too narrow for the name, its badges and two buttons, so the actions become the card's last
-	   row, right-aligned like a dialog's footer, and the switch column keeps the text beside it. */
+	/* A phone: the header row is too narrow for the name, its badges and action buttons, so the actions become the card's last
+	   row, right-aligned like a dialog's footer, while the leading icon and trailing switch stay on the header row. */
 	@media (max-width: 640px) {
-		.act {
+		.item.act {
 			--row: 22px;
+			grid-template-columns: minmax(0, 1fr);
 		}
-		.act:has(.line > :global(.item-icon)) {
+		.item.act:has(> .lead > :global(.item-icon)) {
 			--row: 28px;
 		}
+		.item.act:has(> .lead > :global(.item-icon.large)) {
+			--row: 40px;
+		}
+		.item.has-lead.act {
+			grid-template-columns: auto minmax(0, 1fr);
+		}
+		.item.act.has-trail {
+			grid-template-columns: minmax(0, 1fr) auto;
+		}
+		.item.has-lead.act.has-trail {
+			grid-template-columns: auto minmax(0, 1fr) auto;
+		}
+		.act > .body {
+			grid-row: 2;
+		}
 		.act > .side {
-			grid-row: auto;
+			grid-row: 3;
 			grid-column: 1 / -1;
+			min-height: 0;
 			margin-top: 12px;
 		}
 	}

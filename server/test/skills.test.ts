@@ -242,9 +242,14 @@ describe("editing and deleting skills", () => {
 			expect(readFileSync(join(dir, "SKILL.md"), "utf8")).not.toContain("disable-model-invocation");
 			expect((await api("PUT", "/skills/ghost/source", { cwd: f.cwd, description: "d", manualOnly: false, body: "" })).status).toBe(404);
 
+			// A stale confirmation for another file must not delete the newly resolved skill.
+			const other = join(f.cwd, ".agents", "skills", "alpha", "SKILL.md");
+			expect((await api("DELETE", `/skills/alpha?cwd=${c}&expectedPath=${encodeURIComponent(other)}`)).status).toBe(409);
+			expect(existsSync(src.path)).toBe(true);
+
 			// a switched-off skill leaves no record behind once it is deleted
 			await api("PUT", "/skills/alpha", { scope: "global", enabled: false });
-			expect((await api("DELETE", `/skills/alpha?cwd=${c}`)).json.skills.filter((x: any) => x.scope !== "builtin")).toEqual([]);
+			expect((await api("DELETE", `/skills/alpha?cwd=${c}&expectedPath=${encodeURIComponent(src.path)}`)).json.skills.filter((x: any) => x.scope !== "builtin")).toEqual([]);
 			expect(existsSync(dir)).toBe(false);
 			expect(existsSync(join(f.home, ".agents", "skills"))).toBe(true); // the skills root stays
 			expect((await api("DELETE", `/skills/alpha?cwd=${c}`)).status).toBe(404);
