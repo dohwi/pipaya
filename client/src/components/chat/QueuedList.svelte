@@ -7,8 +7,8 @@
 	import type { Goal } from "../../lib/types";
 	import type { Schedule } from "../../lib/types";
 	import Icon from "../ui/Icon.svelte";
-	import { orderQueued, queuedLabel, queuedShown, queuedTone } from "../../lib/queue";
-	import { reflow, rowIn, rowOut } from "../../lib/motion";
+	import { keyedQueued, queuedLabel, queuedShown, queuedTone } from "../../lib/queue";
+	import { rowIn, rowOut } from "../../lib/motion";
 	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { released } from "../../lib/pointer";
 
@@ -189,7 +189,11 @@
 	}
 </script>
 
-<div class="queued-wrap" bind:this={wrap}>
+{#if total}
+<!-- `|global`: the queue appears with the whole composer strip at once (its `{#if}` is in Composer), so a local `in:` would be
+     skipped for the first rows and they would pop in without the strip moving. The block itself slides, so the input moves up
+     with it instead of the rows appearing already in place. -->
+<div class="queued-wrap" bind:this={wrap} in:rowIn|global out:rowOut|global>
 {#if canGrow}
 	<!-- A window splitter (WAI-ARIA): focusable, with value attributes; ↑/↓, Home and End resize like the drag. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -204,14 +208,17 @@
 		{#if tasks.length}<span class="c" title={t("예약 {n}개", { n: tasks.length })}><Icon name="clock" />{tasks.length}</span>{/if}
 	</p>
 {/if}
+<!-- The rows are a flex column, and the ones below move by exactly the height that opens or closes: `in:rowIn`/`out:rowOut`
+     on the row itself does that. A flip animation is wrong here: it takes the leaving row out of the flow, so the list's own
+     height collapsed at once and the input jumped up while the row was still fading. -->
 <div class="scroll">
 {#if thumb}<span class="thumb" aria-hidden="true" style:top="{thumb.top}px" style:height="{thumb.height}px"></span>{/if}
 <ul class="queued" style:max-height="{listH}px" class:fade-top={fadeTop} class:fade-bottom={fadeBottom} onscroll={syncFade} bind:this={ul} onpointerdown={onDown} onpointermove={onMove} onpointerup={onUp} onpointercancel={onUp} aria-label={tasks.length ? t("대기 중인 메시지와 예약 작업") : t("전달 대기 중인 메시지")}>
 	{#if goalRow && scheduleOf}
 		<li in:rowIn out:rowOut><GoalRow g={goalRow} serverId={scheduleOf.serverId} sessionId={scheduleOf.sessionId} blocked={() => dragged} /></li>
 	{/if}
-	{#each orderQueued(queued) as q (q.mode + q.n)}
-		<li animate:reflow in:rowIn out:rowOut>
+	{#each keyedQueued(queued) as q (q.key)}
+		<li in:rowIn out:rowOut>
 			<!-- The row shows one cut line; a click opens the whole message (and its copy / remove) in the queue dialog. -->
 			<button type="button" class="qo" onclick={() => { if (!dragged) onopen({ mode: q.mode, text: q.text, deferred: q.deferred }); }} title={t("자세히 보기")}>
 				<QueueBadge {q} />
@@ -222,12 +229,13 @@
 	{/each}
 	{#if scheduleOf}
 		{#each tasks as task, i (task.id)}
-			<li animate:reflow in:rowIn out:rowOut><ScheduleRow s={task} n={i + 1} serverId={scheduleOf.serverId} sessionId={scheduleOf.sessionId} blocked={() => dragged} /></li>
+			<li in:rowIn out:rowOut><ScheduleRow s={task} n={i + 1} serverId={scheduleOf.serverId} sessionId={scheduleOf.sessionId} blocked={() => dragged} /></li>
 		{/each}
 	{/if}
 </ul>
 </div>
 </div>
+{/if}
 
 <style>
 	/* The gap above lives outside the scroller so the first row never touches the box edge, scrolled or not.

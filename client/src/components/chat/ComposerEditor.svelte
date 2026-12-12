@@ -165,6 +165,32 @@
 		return !!el && document.activeElement === el;
 	}
 
+	/**
+	 * The text the editor shows right now, read from the DOM rather than from `text`: a send takes the DOM text, so what
+	 * was typed during the send (or a syllable the IME commits into it) can be told apart afterwards (see `draftAfterSent`).
+	 */
+	export function currentText(): string {
+		return el ? readEditorText(el) : text;
+	}
+
+	/**
+	 * Drop the newline the browser inserts for an Enter pressed mid-IME composition (the keydown could not stop it): a
+	 * deferred Enter sends after committing the syllable, and that newline would ride along at its end.
+	 */
+	export function dropLastNewline() {
+		if (!el) return;
+		const cur = readEditorText(el);
+		if (!cur.endsWith("\n")) return;
+		const next = cur.slice(0, -1);
+		if (next === text) return;
+		const atEnd = document.activeElement === el && getEditorSelection(el)?.end === cur.length;
+		text = next;
+		if (atEnd) {
+			pendingSelection = { start: next.length, end: next.length };
+			reconcileSeq += 1;
+		}
+	}
+
 	export function getSelection(): { start: number; end: number } {
 		if (!el) return { start: text.length, end: text.length };
 		if (pendingSelection) return { ...pendingSelection };
