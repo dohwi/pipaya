@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,5 +61,36 @@ describe("model icon images", () => {
 		expect((await call("PUT", "/configuration/providers/ic", provider("claude"))).status).toBe(200); // built-in marks stay free text
 		const models = (await call("GET", "/models")).body.models.filter((m: any) => m.provider === "ic");
 		expect(models[0].icon).toBe("claude");
+	});
+
+	test("a connection has its own logo: saved, checked, kept by pruning, and listed with the providers", async () => {
+		const { icon } = (await call("POST", "/configuration/icons", { data: PNG })).body;
+		const own = (logo?: string) => ({ ...provider("claude"), name: "Proxy", ...(logo === undefined ? {} : { icon: logo }) });
+		const saved = await call("PUT", "/configuration/providers/cp", own(icon));
+		expect(saved.status).toBe(200);
+		expect(saved.body.icon).toBe(icon);
+		expect(saved.body.models[0].icon).toBe("claude"); // the models keep their own
+		expect((await call("PUT", "/configuration/providers/cp", own("img:ffffffffffffffff"))).status).toBe(400);
+		expect((await call("PUT", "/configuration/providers/cp", own(""))).status).toBe(400);
+		let listed = (await call("GET", "/providers")).body.providers;
+		expect(listed.find((p: any) => p.id === "cp").icon).toBe(icon);
+		// a connection without one has none (the apps draw the pipaya mark)
+		await call("PUT", "/configuration/providers/ic", provider("claude"));
+		listed = (await call("GET", "/providers")).body.providers;
+		expect(listed.find((p: any) => p.id === "ic").icon).toBeUndefined();
+		// in use by the connection only: a save (which prunes) keeps it, even once it is old
+		const db = new Database(join(dir, "db.sqlite"));
+		const age = () => db.query("UPDATE model_icons SET created_at = 0").run();
+		age();
+		expect((await call("PUT", "/configuration/providers/cp", own(icon))).status).toBe(200);
+		expect((await call("GET", `/configuration/icons/${icon.slice(4)}`)).status).toBe(200);
+		// left out on the next save: back to none, and the image goes (nothing else uses it any more)
+		await call("PUT", "/configuration/providers/ic", provider("claude"));
+		age();
+		const cleared = await call("PUT", "/configuration/providers/cp", own());
+		expect(cleared.body.icon).toBeUndefined();
+		expect((await call("GET", "/providers")).body.providers.find((p: any) => p.id === "cp").icon).toBeUndefined();
+		expect((await call("GET", `/configuration/icons/${icon.slice(4)}`)).status).toBe(404);
+		db.close();
 	});
 });

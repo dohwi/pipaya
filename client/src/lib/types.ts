@@ -539,7 +539,8 @@ export interface AcpProfilesInfo {
 	/** Older servers omit it (no automatic account switching). */
 	failover?: Record<string, AcpFailoverEntry>;
 	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
-	agents: { id: string; name: string; provider: string; icon: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
+	/** `icon`: the maker mark of a model whose id names none; `logo`: the CLI's own logo beside its name (older servers omit it). */
+	agents: { id: string; name: string; provider: string; icon: string; logo?: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
 }
 
 export type TemplateScope = "global" | "project";
@@ -677,6 +678,8 @@ export interface ProviderInfo {
 	apiKey?: boolean;
 	/** Ships with the SDK (false = user-defined endpoint or extension) */
 	builtin?: boolean;
+	/** The connection's own logo beside its name: an agent CLI's official logo (a `TOOL_MARKS` id) or the one chosen for a custom connection (a mark or an `img:` upload). Absent = the pipaya mark (a built-in provider: its maker's). */
+	icon?: string;
 }
 
 export type LoginEvent =
@@ -776,6 +779,8 @@ export interface CustomProviderInput {
 	baseUrl: string;
 	api: ApiFormat;
 	authRequired: boolean;
+	/** The connection's own logo beside its name: a mark id or an uploaded `img:` image. Absent = the pipaya mark. */
+	icon?: string;
 	/** Most requests this connection runs at once (every session, subagent and helper); more wait in line. Absent = no limit. */
 	maxConcurrent?: number;
 	/** Outbound proxy for every request of the connection (http/https). "" = none; absent = keep the saved one. The mask keeps the saved password. */

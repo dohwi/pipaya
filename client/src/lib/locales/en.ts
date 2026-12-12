@@ -841,6 +841,8 @@ export const en: Record<string, string> = {
 	"자동이면 이 기기의 지난 강도로 시작합니다.": "Automatic starts at this device's last effort.",
 	"고르지 않으면 모델 이름으로 자동 설정하고, 찾지 못하면 minimal부터 high까지 보여줍니다.": "If none is selected, it is set automatically from the model name; if not found, minimal to high are shown.",
 	"연결 관리": "Manage connections",
+	"연결 로고": "Connection logo",
+	"로고 검색": "Search logos",
 	"모델 연결": "Model connections",
 	"자동 삭제": "Auto-delete",
 	/* ---- scheduled tasks ---- */

@@ -128,7 +128,7 @@
 	/* ---------- defaults ---------- */
 
 	const providerList = $derived.by<ProviderInfo[]>(() => {
-		const custom = (cfg?.providers ?? []).map((p) => ({ id: p.id, name: p.name, configured: p.configured, storedCredential: null }));
+		const custom = (cfg?.providers ?? []).map((p) => ({ id: p.id, name: p.name, configured: p.configured, storedCredential: null, ...(p.icon ? { icon: p.icon } : {}) }));
 		const ids = new Set(custom.map((p) => p.id));
 		return [...custom, ...listed.filter((p) => !ids.has(p.id))];
 	});
@@ -301,6 +301,7 @@
 							<ProviderCard
 								{serverId}
 								{p}
+								conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
 								{busy}
 								keying={keyFor === p.id}
 								bind:keyValue

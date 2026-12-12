@@ -6,12 +6,24 @@
 	import FormField from "../ui/FormField.svelte";
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
+	import Icon from "../ui/Icon.svelte";
+	import ConnectionLogo from "./ConnectionLogo.svelte";
+	import { ICON_LABEL } from "../../lib/brand";
+	import { isImageIcon } from "../../lib/model-icon-image";
 
 	/**
-	 * The connection's own settings: its name and id, the endpoint, the API format, whether a key is needed (and, for a
+	 * The connection's own settings: its logo, name and id, the endpoint, the API format, whether a key is needed (and, for a
 	 * new one, the key), and how many requests it runs at once. Edits go straight into `form`; the id follows the name until the user types one (`onname`).
 	 */
-	let { form, onname }: { form: Form; onname: (name: string) => void } = $props();
+	let { form, onname, connection, onpicklogo }: {
+		form: Form;
+		onname: (name: string) => void;
+		/** The server the connection is on (an uploaded logo is fetched from it). */
+		connection?: { baseUrl: string; token: string } | null;
+		/** Open the logo picker; left out = no logo button. */
+		onpicklogo?: () => void;
+	} = $props();
+	const logoName = $derived(form.icon ? (isImageIcon(form.icon) ? t("올린 이미지") : (ICON_LABEL[form.icon] ?? form.icon)) : t("기본"));
 
 	const formats: { id: ApiFormat; label: string }[] = [
 		{ id: "openai-completions", label: msg("OpenAI 호환 (Chat Completions)") },
@@ -22,9 +34,18 @@
 
 <section class="fsec">
 	<div class="section-label">{t("연결 정보")}</div>
-	<FormField label={t("이름")}>
-		<input class="field" value={form.name} oninput={(e) => onname(e.currentTarget.value)} placeholder={t("예: 내 프록시")} autocomplete="off" />
-	</FormField>
+	<div class="namerow">
+		{#if onpicklogo}
+			<!-- the connection's own logo, beside its name in the model picker and the connection list (its models keep their makers') -->
+			<button type="button" class="logopick" onclick={onpicklogo} aria-label={`${t("연결 로고")}: ${logoName}`} title={`${t("연결 로고")}: ${logoName}`}>
+				<ConnectionLogo conn={connection} icon={form.icon} size={20} />
+				<Icon name="chevron-down" />
+			</button>
+		{/if}
+		<FormField label={t("이름")}>
+			<input class="field" value={form.name} oninput={(e) => onname(e.currentTarget.value)} placeholder={t("예: 내 프록시")} autocomplete="off" />
+		</FormField>
+	</div>
 	<FormField label={t("엔드포인트 (Base URL)")}>
 		<input class="field mono" bind:value={form.baseUrl} placeholder="https://host.example/v1" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
 	</FormField>
@@ -100,6 +121,40 @@
 	}
 	.note {
 		margin: 0;
+	}
+	/* the model page's icon + name row, for the connection's own logo */
+	.namerow {
+		display: flex;
+		align-items: flex-end;
+		gap: 8px;
+	}
+	.namerow > :global(:last-child) {
+		flex: 1;
+		min-width: 0;
+	}
+	.logopick {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		height: var(--control-h);
+		padding: 0 8px;
+		background: var(--bg);
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-control);
+		color: var(--text);
+		transition: border-color var(--motion-fast) var(--ease-std);
+	}
+	@media (hover: hover) {
+		.logopick:hover {
+			border-color: var(--accent);
+		}
+	}
+	.logopick > :global(svg) {
+		width: 14px;
+		height: 14px;
+		stroke: var(--text-dim);
+		stroke-width: 2;
 	}
 	.fsec {
 		display: flex;

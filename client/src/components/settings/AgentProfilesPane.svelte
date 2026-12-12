@@ -470,7 +470,7 @@
 					<div class="cgroup" data-agent={g.agent.id}>
 						<div class="ghead">
 							<span class="gtitle">
-								<ModelLogo icon={g.agent.icon} provider={g.agent.provider} size={16} colored />
+								<ModelLogo icon={g.agent.logo ?? g.agent.icon} provider={g.agent.provider} size={16} colored />
 								<span class="gname">{g.agent.name}</span>
 								<span class="count">{t("{n}개", { n: g.profiles.length })}</span>
 							</span>
@@ -669,7 +669,7 @@
 					{@const count = (all ?? []).filter((p) => p.agent === a.id).length}
 					<li>
 						<button type="button" class="cli-opt wide" disabled={busy} onclick={() => { picking = false; void add(a.id); }}>
-							<ModelLogo icon={a.icon} provider={a.provider} size={18} colored />
+							<ModelLogo icon={a.logo ?? a.icon} provider={a.provider} size={18} colored />
 							<span class="cli-name">{a.name}</span>
 							{#if count}<span class="cli-count">{t("{n}개", { n: count })}</span>{/if}
 							<Icon name="chevron-right" />
