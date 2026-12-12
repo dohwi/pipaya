@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { untrack } from "svelte";
-	import { saveItemIcon } from "../../lib/item-icons";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
@@ -10,6 +10,7 @@
 	import FilterChip from "../ui/FilterChip.svelte";
 	import FormField from "../ui/FormField.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
+	import ListBack from "../ui/ListBack.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
 	import ItemIcon from "../ui/ItemIcon.svelte";
 	import ListItem from "../ui/ListItem.svelte";
@@ -19,7 +20,7 @@
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { Api, errorText } from "../../lib/api";
-	import { recentreOn } from "../../lib/dialog";
+	import { listDetail } from "../../lib/dialog";
 	import { t } from "../../lib/i18n";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -79,7 +80,7 @@
 	};
 	let form = $state<Form | null>(null);
 	// a half-written role survives leaving the section or Settings
-	keepDraft(() => `subagent:${serverId}`, () => form, (f) => (form = f));
+	keepDraft(() => `subagent:${JSON.stringify([serverId, cwd, globalOnly])}`, () => form, (f) => (form = f));
 
 	const DEFAULT_TOOLS = ["read", "grep", "glob", "ls"];
 	function add() {
@@ -124,20 +125,14 @@
 		if (ok) form = null;
 	}
 	const toggle = (r: SubagentInfo, on: boolean) => run((a) => a.setSubagentEnabled(r.name, r.scope, on, cwd));
-	async function remove(r: SubagentInfo) {
-		const owner = serverId;
-		const removed = await run((a) => a.deleteSubagent(r.name, r.scope, cwd));
-		if (removed) void saveItemIcon([owner, "role", r.file], null).catch(() => {});
-		return removed;
-	}
 	async function removeAndClose(r: SubagentInfo) {
-		if (await remove(r)) form = null;
+		if (await run((a) => a.deleteSubagent(r.name, r.scope, cwd))) form = null;
 	}
 	const editingRole = $derived(form?.original ? (list?.subagents.find((x) => x.name === form?.original && x.scope === form?.scope) ?? null) : null);
 
 	const scopeText = (s: "global" | "project") => (s === "global" ? t("전역") : t("프로젝트"));
 	/** Project roles first (they win), then global ones. Both tabs always exist so the counts stay visible. */
-	let tab = $state<"project" | "global">("project");
+	let tab = $state<"project" | "global">(untrack(() => form?.scope ?? "project"));
 	const groups = $derived(
 		(globalOnly ? (["global"] as const) : (["project", "global"] as const))
 			.map((scope) => ({
@@ -158,32 +153,30 @@
 	const scopeHint = $derived(form?.scope === "project" ? (list?.projectDir ?? "") : "~/.agents/subagents");
 </script>
 
-<!-- the list and the form are two pages of different heights: centre the dialog again on each switch -->
-<section class:set-group={!bare} class:bare use:recentreOn={form !== null} data-focus="roles">
+<section class:set-group={!bare} class:bare use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : null} data-focus="roles">
 	{#if !bare}<div class="section-label">{t("서브에이전트 역할")}</div>{/if}
-	<ExtrasIntro
-		what={t("에이전트가 delegate 도구로 일을 맡길 수 있는 서브에이전트입니다. 각자 모델, 도구, 지침을 따로 가집니다.")}
-		how={t("역할마다 파일 하나(.md)이고, 같은 이름이면 프로젝트 역할이 전역 역할보다 우선합니다.")}
-	/>
+	{#if !form}
+		<ExtrasIntro
+			what={t("에이전트가 delegate 도구로 일을 맡길 수 있는 서브에이전트입니다. 각자 모델, 도구, 지침을 따로 가집니다.")}
+			how={t("역할마다 폴더를 만들고 SUBAGENT.md에 지침을 적습니다. 같은 폴더에 icon.png를 넣으면 아이콘이 표시됩니다.")}
+		/>
+	{/if}
 	{#if loadError}<Notice tone="warn">{loadError}</Notice>{/if}
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
 			<div class="fhead">
-				<button type="button" class="back" onclick={() => (form = null)} disabled={busy}>
-					<Icon name="chevron-left" />
-					<span>{t("서브에이전트 역할")}</span>
-				</button>
+				<ListBack label={t("서브에이전트 역할")} onclick={() => (form = null)} disabled={busy} />
 				{#if editingRole}
 					<Switch checked={editingRole.enabled} disabled={busy} onchange={(on) => toggle(editingRole, on)} label={editingRole.name} />
 				{/if}
 			</div>
 			{#if form.original}
 				<div class="ftitle">
-					{#if editingRole}<ItemIcon {serverId} kind="role" id={editingRole.file} name={editingRole.name} off={!editingRole.enabled || editingRole.overridden} large />{/if}
+					{#if editingRole}<ItemIcon {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} large />{/if}
 					<span class="name mono">{form.original}</span>
-					<Badge size="sm" variant="outline">{scopeText(form.scope)}</Badge>
+					<InlineFacts items={[scopeText(form.scope)]} />
 				</div>
 			{:else}
 				<FormField label={t("이름")}>
@@ -257,22 +250,25 @@
 			<ListGroup title={scopeText(g.scope)} count={t("{on}/{total}개 사용", { on: g.items.filter((r) => r.enabled).length, total: g.items.length })} path={g.path}>
 				<ul class="list">
 					{#each g.items as r (`${r.scope}/${r.name}`)}
-						{@const metaSummary = `${r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}${r.thinking ? ` · ${r.thinking}` : ""} · ${t("도구 {n}개", { n: r.tools.length })} · ${t("최대 {n}회", { n: r.maxTurns })}`}
+						{@const model = r.model ? modelRefName(models, r.model) : t("대화 모델")}
+						{@const modelHint = r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || model) : t("호출한 대화의 모델")}
 						<li animate:reflow in:rowIn out:rowOut data-role={r.name}>
-							<ListItem off={!r.enabled || r.overridden} onopen={() => edit(r)}>
-								{#snippet lead()}<ItemIcon {serverId} kind="role" id={r.file} name={r.name} off={!r.enabled || r.overridden} large />{/snippet}
+							<ListItem off={!r.enabled || r.overridden} listKey="edit:{r.name}" onopen={() => edit(r)}>
+								{#snippet lead()}<ItemIcon {serverId} kind="role" id={`${r.scope}/${r.name}`} {cwd} {refresh} off={!r.enabled || r.overridden} large />{/snippet}
 								{#snippet title()}
-									<span class="name mono">{r.name}</span>
-									<Badge size="sm" variant="outline" title={r.model && modelRefName(models, r.model) !== r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || undefined) : undefined}>{r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}</Badge>
-									<Badge size="sm" variant="outline">{t("도구 {n}개", { n: r.tools.length })}</Badge>
+									<span class="role-heading">
+										<span class="name mono">{r.name}</span>
+										<span class="role-meta">
+											<span class="role-model" title={modelHint}>{model}</span>
+											<span aria-hidden="true">·</span>
+											<span>{t("도구 {n}개", { n: r.tools.length })}</span>
+										</span>
+									</span>
 									{#if r.enabled && r.overridden}<Badge size="sm" tone="warn">{t("프로젝트 역할이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet sub()}
-									{#if r.description}
-										<span title={r.description}>{r.description}</span>
-									{:else}
-										<span class="mono" title={metaSummary}>{metaSummary}</span>
-									{/if}
+									{@const summary = r.description || [r.thinking, t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
+									<span title={summary}>{summary}</span>
 								{/snippet}
 								{#snippet trail()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}
 							</ListItem>
@@ -284,7 +280,7 @@
 			</ListGroup>
 		{/each}
 		</div>
-		<Button variant="dashed" onclick={add}><Icon name="plus" /> {t("서브에이전트 역할 추가")}</Button>
+		<Button variant="dashed" data-list-key="add" onclick={add}><Icon name="plus" /> {t("서브에이전트 역할 추가")}</Button>
 	{:else if !loadError}
 		<EmptyState loading />
 	{/if}
@@ -298,16 +294,27 @@
 	.groups { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.list > li { border-radius: var(--radius); } /* the ListItem card's corner, so a jump's outline (.flash) follows it */
+	.role-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; width: 100%; min-width: 0; }
+	.role-meta {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		max-width: 100%;
+		color: var(--text-faint);
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		white-space: nowrap;
+	}
+	.role-model { overflow: hidden; text-overflow: ellipsis; }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-	.back { display: inline-flex; align-items: center; gap: 4px; height: var(--control-h-sm); padding: 0 8px 0 0; border-radius: var(--radius-control); color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; }
-	@media (hover: hover) { .back:hover { background: var(--bg-hover); color: var(--text); } }
-	.back :global(svg) { width: 18px; height: 18px; stroke-width: 1.9; }
 	.ftitle { display: flex; align-items: center; gap: 12px; min-height: 40px; }
 	.ftitle .name { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 	.chips { display: flex; flex-wrap: wrap; gap: 8px; }
 	.flbl { line-height: 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-	.area { height: auto; padding: 8px 12px; resize: vertical; font-size: var(--fs-sm); line-height: 1.5; }
+	.area { font-size: var(--fs-sm); line-height: 20px; }
+	/* Keep iOS from zooming the sheet on focus. */
+	@media (pointer: coarse) { .area { font-size: var(--fs-lg); line-height: 24px; } }
 	.actions { display: flex; align-items: center; gap: 8px; }
 	.actions-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 </style>

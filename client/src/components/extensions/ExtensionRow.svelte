@@ -27,7 +27,7 @@
 		control,
 		notices,
 	}: {
-		id?: string;
+		id: string;
 		name: string;
 		logo: { serverId: string | null; kind: "client" | "server"; id: string; off?: boolean };
 		meta?: Snippet;
@@ -43,10 +43,10 @@
 
 <!-- tabindex="-1": only so a link from elsewhere can focus this card by id; it is not in the Tab order. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<article class="card" class:dim {id} tabindex={id ? -1 : undefined} aria-label={name}>
+<article class="card" class:dim {id} tabindex="-1" aria-label={name}>
 	<div class="line">
-		<ItemIcon {...logo} {name} large />
-		<button type="button" class="expand wide" onclick={onopen}>
+		<button type="button" class="expand wide" data-list-key={id} onclick={onopen}>
+			<ItemIcon {...logo} large />
 			<span class="who">
 				<span class="top">
 					<span class="ename">{name}</span>
@@ -66,10 +66,10 @@
 	.card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
 	.card.dim .line { opacity: 0.55; }
 	.line { display: flex; align-items: center; gap: 12px; }
-	.expand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px; margin: -4px; /* 4px of room for the hover and focus ring, taken back: the name and the arrow sit on the card's 12px line */ border-radius: var(--radius-sm); text-align: left; color: var(--text); }
+	.expand { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px; margin: -4px; /* 4px of room for the hover and focus ring, taken back: the name and the arrow sit on the card's 12px line */ border-radius: var(--radius-sm); text-align: left; color: var(--text); }
 	@media (hover: hover) { .expand:hover .ename { text-decoration: underline; text-underline-offset: 3px; } } /* not on touch: a tap left the name underlined */
 	.expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-	.who { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+	.who { margin-left: 4px; /* 8px gap + 4px = the list icon gutter */ display: flex; flex-direction: column; min-width: 0; flex: 1; }
 	.top { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 	.ename { font-size: var(--fs-md); line-height: 20px; /* whole-pixel line boxes (rule 3): 1.35 left the card 61.1px tall */ font-weight: 600; overflow-wrap: anywhere; }
 	.brief { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -78,6 +78,7 @@ import { GuardSettings } from "./guard.ts";
 import { registerGuardRoutes } from "./routes/guard-routes.ts";
 import { registerTemplateRoutes } from "./routes/templates-routes.ts";
 import { SkillService } from "./skills.ts";
+import { registerToolIconRoutes } from "./routes/tool-icons-routes.ts";
 import { registerSkillRoutes } from "./routes/skills-routes.ts";
 import { AgentsWatcher } from "./agents-watch.ts";
 import { SessionStore, SqliteCredentialStore } from "./store.ts";
@@ -811,6 +812,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		});
 	});
 	registerSkillRoutes(server, skills, bus);
+	registerToolIconRoutes(server, {
+		dataDir: cfg.dataDir, home: opts.home, confineTo: cfg.restrictWorkspace ? cfg.workspaceRoot : undefined,
+		config: configuration, skills, mcp, extensions,
+	});
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);

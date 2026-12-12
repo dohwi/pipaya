@@ -112,7 +112,10 @@ export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: st
 	const report = effectiveContent.find(b => b.type === "text" && b.text.trim());
 	const code = agyCommand(provider, u) && name === "bash" && u.status === "completed" && report?.type === "text"
 		? agyExitHeader.exec(report.text)?.[1] : undefined;
-	const details = { acp: { kind, title, status: str(u.status) ?? "pending", ...(code !== undefined ? { exitCode: Number(code) } : {}), ...(locations ? { locations } : {}) } };
+	// Preserve structured MCP identity for display only; never infer it from a title or raw tool arguments.
+	const server = mcp?.server ?? (provider === "acp-claude" ? u._meta?.claudeCode?.mcpServer?.name : undefined);
+	const mcpServer = name === "acp_tool" && typeof server === "string" && /^[\w-]{1,32}$/.test(server) ? server : undefined;
+	const details = { acp: { kind, title, ...(mcpServer ? { mcpServer } : {}), status: str(u.status) ?? "pending", ...(code !== undefined ? { exitCode: Number(code) } : {}), ...(locations ? { locations } : {}) } };
 	return { call, details, content: effectiveContent.length ? effectiveContent : [{ type: "text" as const, text: "" }] };
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ToolMark from "./ToolMark.svelte";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
@@ -14,7 +15,7 @@
 	import { highlightCode, highlightLines, languageFromPath, onHighlightReady } from "../../lib/code-highlight";
 	import { computeLineDiff, lineCount } from "../../lib/line-diff";
 	import { acpToolLocations, formatAcpArgs, formatKvArgs, parseGrepOutput, parseLsOutput, parseReadOutput, toolEdits, tryPrettyJson } from "../../lib/tool-view";
-	import { peerTargetsOf, scheduleIdOf, skillOf, splitCd, toolArgStr as str, toolIcon, toolLabel, toolSummary } from "../../lib/tools";
+	import { peerTargetsOf, scheduleIdOf, skillOf, splitCd, toolArgStr as str, toolLabel, toolSummary } from "../../lib/tools";
 	import type { ToolRun } from "../../lib/types";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import ExtensionView from "../extensions/ExtensionView.svelte";
@@ -236,30 +237,35 @@
 	});
 
 	const usesCodeFrame = $derived(name === "edit" || name === "write" || readCodeView);
+	// The inner file header only exists for files that can be opened from this pane.
+	const showBody = $derived(open && !questionOnly);
+	const statsInBody = $derived(showBody && (grepView || lsView || delegateView || (usesCodeFrame && !!fileTarget && !!pane.id)));
 </script>
 
 <div class="call" data-part="tool" data-fold class:awaiting class:failed data-state={run.state}>
 	<!-- One quiet line, built like the work box's own summary line above it: icon, what, how it went, time, arrow -->
 	<button class="head" data-fold-toggle onclick={() => (open = !open)} aria-expanded={open}>
-		<span class="kind"><Icon name={toolIcon(name, args)} /></span>
+		<span class="kind"><ToolMark {id} {name} {args} /></span>
 		<span class="name" class:mono={!native} class:shimmer={working} title={native ? heading : undefined}>{heading}</span>
 		{#if summary && !(native && open && delegateView)}<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{summary}</span>{/if}
 		<span class="meta">
-			{#if editDiffs.length > 0 && (editTotals.added || editTotals.removed)}
-				<span class="stat mono" aria-label={`+${editTotals.added} -${editTotals.removed}`}>
-					{#if editTotals.added}<span class="stat-add">+{editTotals.added}</span>{/if}
-					{#if editTotals.removed}<span class="stat-del">-{editTotals.removed}</span>{/if}
-				</span>
-			{:else if name === "write" && writeLinesCount > 0}
-				<span class="stat mono"><span class="stat-add">+{writeLinesCount}</span></span>
-			{:else if readRangeLabel}
-				<span class="stat mono stat-range">{readRangeLabel}</span>
-			{:else if grepMatches != null}
-				<span class="stat mono stat-range">{t("{n}건", { n: grepMatches })}</span>
-			{:else if lsCount != null}
-				<span class="stat mono stat-range">{t("{n}개", { n: lsCount })}</span>
-			{:else if delegateTurns != null}
-				<span class="stat mono stat-range">{t("{n}턴", { n: delegateTurns })}</span>
+			{#if !statsInBody}
+				{#if editDiffs.length > 0 && (editTotals.added || editTotals.removed)}
+					<span class="stat mono" aria-label={`+${editTotals.added} -${editTotals.removed}`}>
+						{#if editTotals.added}<span class="stat-add">+{editTotals.added}</span>{/if}
+						{#if editTotals.removed}<span class="stat-del">-{editTotals.removed}</span>{/if}
+					</span>
+				{:else if name === "write" && writeLinesCount > 0}
+					<span class="stat mono"><span class="stat-add">+{writeLinesCount}</span></span>
+				{:else if readRangeLabel}
+					<span class="stat mono stat-range">{readRangeLabel}</span>
+				{:else if grepMatches != null}
+					<span class="stat mono stat-range">{t("{n}건", { n: grepMatches })}</span>
+				{:else if lsCount != null}
+					<span class="stat mono stat-range">{t("{n}개", { n: lsCount })}</span>
+				{:else if delegateTurns != null}
+					<span class="stat mono stat-range">{t("{n}턴", { n: delegateTurns })}</span>
+				{/if}
 			{/if}
 			{#if working}<span class="dots" role="status" aria-label={label}><i></i><i></i><i></i></span>
 			{:else if awaiting}<span class="need">{label}</span>
@@ -272,7 +278,7 @@
 		</span>
 	</button>
 
-	{#if open && !questionOnly}
+	{#if showBody}
 		<div class="body" in:collapseIn out:collapseOut>
 			{#if locations.length}
 				<ul class="locations mono" aria-label={t("도구가 참조한 파일")}>
@@ -286,7 +292,7 @@
 						class="jump-tok skill"
 						title={t("스킬 {name} 보기", { name: skillName })}
 						onclick={() => app.openSkills(pane.id, skillName)}
-					><Icon name="skill" /><span class="jlabel">/skill:{skillName}</span></button>
+					><ToolMark {name} {args} fallback="skill" /><span class="jlabel">/skill:{skillName}</span></button>
 				</div>
 			{:else if fileTarget && pane.id && !usesCodeFrame}
 				{@const fp = splitFilePath(fileTarget.path)}
@@ -330,7 +336,7 @@
 						class="jump-tok file"
 						title={t("서브에이전트 역할 보기")}
 						onclick={() => app.openSubagents(pane.id)}
-					><Icon name="bot" /><span class="jlabel">{delegateRole}</span></button>
+					><ToolMark {name} {args} fallback="bot" /><span class="jlabel">{delegateRole}</span></button>
 				</div>
 			{:else if name === "schedule" && localPaneId && !genericView}
 				<div class="jump">
@@ -524,11 +530,11 @@
 					<div class="codebar">
 						{#if delegateRole && pane.id}
 							<button type="button" class="codebar-file mono" title={t("서브에이전트 역할 보기")} onclick={() => app.openSubagents(pane.id)}>
-								<Icon name="bot" />
+								<ToolMark {name} {args} fallback="bot" />
 								<span class="jlabel">{delegateRole}</span>
 							</button>
 						{:else}
-							<span class="codebar-title mono"><Icon name="bot" /><span class="jlabel">{str(args.role) || t("서브에이전트")}</span></span>
+							<span class="codebar-title mono"><ToolMark {name} {args} fallback="bot" /><span class="jlabel">{str(args.role) || t("서브에이전트")}</span></span>
 						{/if}
 						{#if delegateModel || delegateTurns != null}
 							<span class="codebar-meta mono">

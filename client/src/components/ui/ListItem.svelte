@@ -9,8 +9,9 @@
 	 * and full-width detail lines underneath.
 	 *
 	 *  lead     leading element, vertically centred in the header row (e.g. a 40px ItemIcon)
-	 *  onopen   turns the identity area into a button with a trailing chevron to open the item's detail/edit view
-	 *  title    the first line: the name followed by Badges (wraps on a narrow screen)
+	 *  onopen   turns the lead and identity area into a button with a trailing chevron to open the item's detail/edit view
+	 *  listKey  stable key of the opener for listDetail (when the list is replaced by the detail)
+	 *  title    the first line: the name followed by facts or state (wraps on a narrow screen)
 	 *  sub      optional single-line subtitle under the title, sharing the leading icon's height (20 + 4 + 16 = 40px)
 	 *  actions  trailing buttons on the header row, right-aligned (last row on a phone)
 	 *  trail    far-right control (a Switch); stays on the header row on desktop and phone alike
@@ -22,6 +23,7 @@
 	let {
 		off = false,
 		onopen,
+		listKey,
 		lead,
 		title,
 		sub,
@@ -31,6 +33,7 @@
 	}: {
 		off?: boolean;
 		onopen?: () => void;
+		listKey?: string;
 		lead?: Snippet;
 		title: Snippet;
 		sub?: Snippet;
@@ -40,10 +43,10 @@
 	} = $props();
 </script>
 
-<div class="item" class:off class:clickable={!!onopen} class:has-lead={!!lead} class:act={!!actions} class:has-trail={!!trail}>
-	{#if lead}<span class="lead">{@render lead()}</span>{/if}
+<div class="item" class:off class:clickable={!!onopen} class:has-lead={!!lead} class:separate-lead={!!lead && !onopen} class:act={!!actions} class:has-trail={!!trail}>
 	{#if onopen}
-		<button type="button" class="expand" onclick={onopen}>
+		<button type="button" class="expand wide" data-list-key={listKey} onclick={onopen}>
+			{#if lead}<span class="lead">{@render lead()}</span>{/if}
 			<span class="ident">
 				<span class="line">{@render title()}</span>
 				{#if sub}<span class="sub">{@render sub()}</span>{/if}
@@ -51,6 +54,7 @@
 			<span class="chev" aria-hidden="true"><Icon name="chevron-right" /></span>
 		</button>
 	{:else}
+		{#if lead}<span class="lead">{@render lead()}</span>{/if}
 		<div class="ident">
 			<div class="line">{@render title()}</div>
 			{#if sub}<div class="sub">{@render sub()}</div>{/if}
@@ -76,30 +80,30 @@
 		/* The header row shares one centre line: as tall as its tallest part — 40px with a large icon, 34px with actions, 28px with a regular icon, or 22px with a switch. */
 		--row: 22px;
 	}
-	.item:has(> .lead > :global(.item-icon)) {
+	.item:has(.lead > :global(.item-icon)) {
 		--row: 28px;
 	}
 	.item.act {
 		--row: 34px;
 	}
-	.item:has(> .lead > :global(.item-icon.large)) {
+	.item:has(.lead > :global(.item-icon.large)) {
 		--row: 40px;
 	}
-	.item.has-lead {
+	.item.separate-lead {
 		grid-template-columns: auto minmax(0, 1fr);
 	}
 	.item.act,
 	.item.has-trail {
 		grid-template-columns: minmax(0, 1fr) auto;
 	}
-	.item.has-lead.act,
-	.item.has-lead.has-trail {
+	.item.separate-lead.act,
+	.item.separate-lead.has-trail {
 		grid-template-columns: auto minmax(0, 1fr) auto;
 	}
 	.item.act.has-trail {
 		grid-template-columns: minmax(0, 1fr) auto auto;
 	}
-	.item.has-lead.act.has-trail {
+	.item.separate-lead.act.has-trail {
 		grid-template-columns: auto minmax(0, 1fr) auto auto;
 	}
 	.lead,
@@ -124,15 +128,20 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 0;
-		min-height: var(--row);
+		/* Borrow 4px from each gutter: the 40px artwork keeps its centre in a 48px hit target. */
+		padding: 4px 0;
+		margin: -4px 0;
+		min-height: 44px;
 		border-radius: var(--radius-xs);
 		text-align: left;
 		color: inherit;
 	}
 	.expand:focus-visible {
 		outline: 2px solid var(--accent);
-		outline-offset: 4px;
+		outline-offset: 2px;
+	}
+	.expand > .lead {
+		margin-right: 4px; /* 8px button gap + 4px = the same 12px as a separate lead */
 	}
 	.expand > .ident {
 		flex: 1;
@@ -258,25 +267,26 @@
 			--row: 22px;
 			grid-template-columns: minmax(0, 1fr);
 		}
-		.item.act:has(> .lead > :global(.item-icon)) {
+		.item.act:has(.lead > :global(.item-icon)) {
 			--row: 28px;
 		}
-		.item.act:has(> .lead > :global(.item-icon.large)) {
+		.item.act:has(.lead > :global(.item-icon.large)) {
 			--row: 40px;
 		}
-		.item.has-lead.act {
+		.item.separate-lead.act {
 			grid-template-columns: auto minmax(0, 1fr);
 		}
 		.item.act.has-trail {
 			grid-template-columns: minmax(0, 1fr) auto;
 		}
-		.item.has-lead.act.has-trail {
+		.item.separate-lead.act.has-trail {
 			grid-template-columns: auto minmax(0, 1fr) auto;
 		}
 		.act > .body {
 			grid-row: 2;
 		}
 		.act > .side {
+			flex-wrap: wrap;
 			grid-row: 3;
 			grid-column: 1 / -1;
 			min-height: 0;

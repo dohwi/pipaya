@@ -338,6 +338,7 @@
 	<div
 		use:portal
 		bind:this={list}
+		role="presentation"
 		class="list vfade"
 		class:up={pos.up}
 		class:sm={size === "sm"}

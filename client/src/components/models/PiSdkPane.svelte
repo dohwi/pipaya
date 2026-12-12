@@ -1,6 +1,7 @@
 <script lang="ts">
 	import EndpointDefaultField from "./EndpointDefaultField.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
@@ -105,7 +106,7 @@
 					{#each lists.available as p (p.id)}
 						<li>
 							<ListItem>
-								{#snippet title()}<span class="name">{p.name}</span>{#if p.storedCredential === "api_key"}<Badge size="sm" variant="outline" mono>API KEY</Badge>{/if}{/snippet}
+								{#snippet title()}<span class="name">{p.name}</span>{#if p.storedCredential === "api_key"}<InlineFacts items={["API KEY"]} />{/if}{/snippet}
 								{#snippet actions()}<Button size="sm" variant="primary" disabled={busy !== null} onclick={() => (picking = { provider: p.id })}>{t("로그인")}</Button>{/snippet}
 								{#if p.oauthLabel}<p class="meta">{p.oauthLabel}</p>{/if}
 							</ListItem>

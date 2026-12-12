@@ -121,7 +121,6 @@ import { forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
 import { forgetMessageScroll } from "./chat-scroll";
-import { forgetServerIcons } from "./item-icons";
 import { forgetGraphPin, forgetServerGraphPins, transferGraphPin } from "./graph-pins";
 import { buildClearedSessionInput } from "./store/clear-session";
 import { revokeServerIconImages } from "./model-icon-image";
@@ -1504,7 +1503,6 @@ class AppStore {
       dropListCache(id);
       this.sidebar.forgetServer(id);
       forgetServerGraphPins(id);
-      forgetServerIcons(id);
       const sameUrlRemaining = this.servers.some((s) => s.baseUrl === removed.baseUrl);
       if (!sameUrlRemaining) {
         workspaceViewer.forgetServer(removed.baseUrl);

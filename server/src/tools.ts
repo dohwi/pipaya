@@ -2049,7 +2049,7 @@ const delegateTool: ToolDef = {
 			label: "Delegate to a subagent",
 			description: (free ? DELEGATE_DESCRIPTION_FREE : DELEGATE_DESCRIPTION) + (models?.tool ?? ""),
 			parameters: Type.Object({
-				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the name of a role file (without .md, e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the file name without .md (e.g. explore, runner)" }),
+				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the role name (e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the role name (e.g. explore, runner)" }),
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
 				thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)), { description: "Reasoning strength: off, minimal, low, medium, high, xhigh or max. Omit to use the role's own level, else the session's (same model) or the model's default" })),
