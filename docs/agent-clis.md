@@ -8,6 +8,8 @@ When a system model is configured, enabled title, purpose and `@name` tasks also
 
 The **+** menu starts a conversation or a terminal; which connection it opens on is the device's **Default connection for new chats** (Settings → Servers → **Chat** → Default connection for new chats) or, with none set, the server default. The menu lists no connections or models of its own: pick the account or model in the conversation's model picker, where an account is named by its own label.
 
+During a CLI reply, Enter and the primary send button queue messages in order. To interrupt deliberately, use the bolt, Alt+Enter (the default alternate shortcut), or hold the primary button and choose Steer. **Preferences → Send while a CLI is running** changes this independently of non-CLI chats. A steer may cancel the unfinished reply; Codex queues it instead.
+
 When the default is a CLI, pointing at or focusing **New chat** lets the server start one short-lived CLI and negotiate ACP while you choose. Typing in an unsent CLI draft does the same. This does not create a conversation, connect its MCP servers or send a prompt. Only a new chat in the same directory on the same account and launch settings can use it. An unused process expires after 15 seconds. Without a matching process, creating a chat still starts the CLI normally.
 
 For the first output of a CLI connection, the server's `ACP first output` info log separates `initializeMs` (remaining handshake), `openMs` (conversation setup including MCP), `setupWaitMs` (time the prompt waited to be sent) and `firstOutputMs` (send to first reply, thought or tool call). Setup can overlap typing: do not add all four. These measurements do not include client latency, prompts, paths or account names.

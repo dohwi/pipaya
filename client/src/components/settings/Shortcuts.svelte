@@ -37,8 +37,9 @@
 	const label = (id: ActionId) => t(ACTIONS.find((a) => a.id === id)?.label ?? id);
 	const q = $derived(filter.trim().toLowerCase());
 	/** Both the shown language and the Korean source text match, so either can be searched. */
+	const shownCombo = (id: ActionId) => id === "steer" && app.prefs.sendKey === "mod-enter" ? "Mod+Enter" : app.prefs.bindings[id];
 	const shown = (a: (typeof ACTIONS)[number]) => {
-		const combo = app.prefs.bindings[a.id];
+		const combo = shownCombo(a.id);
 		return [t(a.label), a.label, a.hint ? t(a.hint) : "", combo, formatCombo(combo)].join("\n").toLowerCase();
 	};
 	const matches = (a: (typeof ACTIONS)[number]) => !q || q.split(/\s+/).every((w) => shown(a).includes(w));
@@ -192,7 +193,7 @@
 		<div class="group">{t(g.title)}</div>
 		<ul>
 		{#each visible.filter((x) => x.group === g.id) as a (a.id)}
-			{@const combo = app.prefs.bindings[a.id]}
+			{@const combo = shownCombo(a.id)}
 			<li>
 				<div class="what">
 					<span class="name">{t(a.label)}</span>

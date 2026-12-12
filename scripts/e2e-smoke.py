@@ -998,6 +998,29 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             entry.fill("which model")
             pane.get_by_role("button", name="보내기", exact=True).click()
             expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("big/")
+            # A CLI steer cancels the current turn. Normal Enter and the primary button must not do that,
+            # even for consecutive identical drafts. Only the explicit alternate action interrupts.
+            entry.fill("hang")
+            entry.press("Enter")
+            expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("waiting")
+            running = pane.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
+            waiting = pane.get_by_role("list", name="전달 대기 중인 메시지")
+            for n in range(3):
+                running.fill("테스트")
+                with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/sessions/{cli}/messages")) as req:
+                    if n == 1:
+                        pane.locator("button.mode.primary").click()
+                    else:
+                        running.press("Enter")
+                assert req.value.post_data_json["mode"] == "follow_up", "ordinary CLI send interrupted the current answer"
+                expect(waiting.get_by_role("listitem")).to_have_count(n + 1)
+                expect(running).to_be_empty()
+            assert [q["text"] for q in api.call("GET", f"/sessions/{cli}/status")["queuedMessages"]] == ["테스트"] * 3
+            running.fill("say hello")
+            running.press("Alt+Enter")
+            expect(entry).to_be_visible(timeout=10000)
+            expect(waiting).to_have_count(0)
+            expect(pane.locator('[data-part="message.assistant"]').filter(has_text="테스트")).to_have_count(3)
             pane.screenshot(path=str(out / "acp-chat.png"))
             chips.get_by_role("button", name=re.compile("API demo$")).click(button="right")
             expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()

@@ -91,6 +91,7 @@
 
 	const running = $derived(chat?.running ?? false);
 	const acpChat = $derived(isAcpChat(app.session(pane.id)));
+	const runningEnter = $derived(acpChat ? app.prefs.cliRunningEnter : app.prefs.runningEnter);
 	const acp = $derived(acpChat ? chat?.acp : undefined);
 	const compacting = $derived(chat?.compacting ?? false);
 	/** Most recent prompt of this conversation, shown in the empty input: glows softly while it runs, grey once done. */
@@ -828,7 +829,7 @@
 		if (tick === lastQueueTick) return;
 		lastQueueTick = tick;
 		if (pane.focused && running) {
-			const kind = app.prefs.runningEnter === "queue" ? "steer" : "queue";
+			const kind = runningEnter === "queue" ? "steer" : "queue";
 			void untrack(() => during(kind));
 		}
 	});
@@ -840,10 +841,10 @@
 			!(app.prefs.sendKey === "mod-enter" && rawQueueCombo === "Mod+Enter"),
 	);
 	const altRunKey = $derived(altComboUsable ? formatCombo(rawQueueCombo) : "");
-	const steerKey = $derived(app.prefs.runningEnter === "queue" ? altRunKey : sendKeyLabel);
-	const queueKey = $derived(app.prefs.runningEnter === "queue" ? sendKeyLabel : altRunKey);
+	const steerKey = $derived(runningEnter === "queue" ? altRunKey : sendKeyLabel);
+	const queueKey = $derived(runningEnter === "queue" ? sendKeyLabel : altRunKey);
 	const runningHint = $derived.by(() => {
-		if (app.prefs.runningEnter === "queue") {
+		if (runningEnter === "queue") {
 			return altRunKey
 				? t("작업 중 · {sendKey} 대기열 / {altKey} 끼워 넣기 · / 명령", { sendKey: sendKeyLabel, altKey: altRunKey })
 				: t("작업 중 · {sendKey} 대기열 · / 명령", { sendKey: sendKeyLabel });
@@ -990,7 +991,7 @@
 			shift: e ? e.shiftKey : combo.split("+").includes("Shift"),
 			isCommand: !!parsed,
 			sendKey: app.prefs.sendKey,
-			runningEnter: app.prefs.runningEnter,
+			runningEnter,
 		});
 		if (plan === "newline") return;
 		e?.preventDefault();
@@ -1307,6 +1308,8 @@
 				onsend={submit}
 				onqueue={() => during("queue")}
 				{queueKey}
+				queueFirst={runningEnter === "queue"}
+				{acpChat}
 				{steerKey}
 				sendKey={sendKeyLabel}
 				onsteer={() => during("steer")}
