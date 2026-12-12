@@ -1,0 +1,140 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { compileModule } from "svelte/compiler";
+import ts from "typescript";
+import type { app as store } from "../src/lib/store.svelte";
+import type { PipayaEvent, Session } from "../src/lib/types";
+
+let app: typeof store;
+let dir: string;
+const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+beforeAll(async () => {
+	const tmp = resolve("../tmp");
+	await mkdir(tmp, { recursive: true });
+	dir = await mkdtemp(join(tmp, "first-prompt-"));
+	const build = await Bun.build({ entrypoints: [resolve("src/lib/store.svelte.ts")], target: "bun", define: { "import.meta.env.VITE_PIPAYA_CHANNEL": '"stable"' }, plugins: [{ name: "runes", setup(builder) {
+		builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
+			const source = ts.transpileModule(await Bun.file(path).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
+			return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
+		});
+	} }] });
+	if (!build.success) throw new Error(build.logs.join("\n"));
+	const file = join(dir, "store.mjs");
+	await Bun.write(file, build.outputs[0]!);
+	const previous = [Object.getOwnPropertyDescriptor(globalThis, "localStorage"), Object.getOwnPropertyDescriptor(globalThis, "sessionStorage")];
+	try {
+		for (const key of ["localStorage", "sessionStorage"]) Object.defineProperty(globalThis, key, { configurable: true, value: storage });
+		({ app } = await import(file));
+	} finally {
+		for (const [i, key] of ["localStorage", "sessionStorage"].entries()) {
+			if (previous[i]) Object.defineProperty(globalThis, key, previous[i]!); else Reflect.deleteProperty(globalThis, key);
+		}
+	}
+}, 30_000);
+afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
+
+function gate<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>(r => { resolve = r; });
+	return { promise, resolve };
+}
+const entry = (id: number) => ({ id, type: "note", extension: "bootstrap", data: id, createdAt: id });
+const event = (type: string, data: unknown): PipayaEvent => ({ type, sessionId: "s", id: 0, ts: 10, data });
+function setup() {
+	const entries = gate<ReturnType<typeof entry>[]>(), snapshot = gate<void>(), loading = gate<void>();
+	const calls: string[] = [];
+	const s = { id: "s", provider: "p", model: "m" } as Session;
+	const api = {
+		createSession: async () => s,
+		tailMessages: async () => [{ seq: 0, createdAt: 0, message: { role: "user", content: "bootstrap", timestamp: 0 } }],
+		questions: async () => [],
+		getSession: async () => { loading.resolve(); await snapshot.promise; return { status: { running: false, pendingToolCalls: [], pendingQuestions: 0 } }; },
+		serverExtensionEntries: () => entries.promise,
+		send: async (_id: string, text: string, mode: string) => { calls.push(`${mode}:${text}`); },
+	};
+	const link = { id: "test", api, data: { running: {}, compacting: {}, awaiting: {}, unread: {}, failed: {} } };
+	const draftLoads = new Map();
+	// Exercise the real send transaction, chat cache and snapshot/SSE reducer; no device storage or network.
+	const ctx = Object.create(Object.getPrototypeOf(app));
+	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
+		groups: [], terminals: [], closedSessions: [], serverPrefs: {}, draft: s, workdir: ".", sendingMap: {}, session: (id: string) => ctx.sessions.find((row: Session) => row.id === id),
+		nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
+		toast: () => {}, probeIfNetwork: () => {}, openSession: async (id: string) => { ctx.activeId = id; },
+	}).map(([k, value]) => [k, { value, writable: true }])));
+	return { ctx: ctx as typeof store, entries, snapshot, loading, calls, api, loadingChat: () => draftLoads.get(link), emit: (e: PipayaEvent) => ctx.handle(e) };
+}
+
+test("a first POST waits for the transcript, not display-only records; late entries merge with bootstrap SSE", async () => {
+	const { ctx, entries, snapshot, loading, calls, loadingChat, emit, api } = setup();
+	api.questions = async () => { throw new Error("no pending questions: unnecessary read"); };
+	const sending = ctx.send("hello");
+	await loading.promise;
+	expect(await ctx.send("duplicate")).toBe(false);
+	expect(ctx.chats.s).toBeUndefined();
+	const chat = loadingChat() as NonNullable<typeof ctx.chat>;
+	emit(event("extension_entry", entry(2)));
+	emit(event("tool_execution_start", { toolCallId: "bootstrap-tool" }));
+	expect(calls).toEqual([]);
+	snapshot.resolve();
+	expect(await sending).toBe(true);
+	expect(calls).toEqual(["prompt:hello"]);
+	expect(chat.tools["bootstrap-tool"]?.state).toBe("running");
+	chat.apply(event("message_end", { seq: 1, message: { role: "user", content: "hello" } }));
+	entries.resolve([entry(1), entry(2)]);
+	await Promise.resolve();
+	expect(chat.items.map(item => item.kind === "entry" ? item.id : item.kind === "user" ? item.text : item.kind)).toEqual(["bootstrap", 1, 2, "hello"]);
+});
+
+for (const cause of ["cancel", "navigate", "delete"] as const) {
+	test(`${cause} during bootstrap never posts or changes focus`, async () => {
+		const { ctx, snapshot, loading, calls, loadingChat } = setup();
+		const sending = ctx.send("keep this draft");
+		await loading.promise;
+		if (cause === "cancel") ctx.cancelSend(null);
+		if (cause === "navigate") ctx.activeId = "other";
+		if (cause === "delete") ctx.sessions.splice(0);
+		snapshot.resolve();
+		expect(await sending).toBe(false);
+		expect(ctx.activeId).toBe(cause === "navigate" ? "other" : null);
+		expect(ctx.chats.s).toBeUndefined();
+		expect(loadingChat()).toBeUndefined();
+		expect(calls).toEqual([]);
+		expect(ctx.isSending(null)).toBe(false);
+	});
+}
+
+test("failed POST removes only the optimistic user; retry uses the created session", async () => {
+	const { ctx, snapshot, entries, api } = setup();
+	const post = api.send;
+	api.send = async () => { throw new Error("network"); };
+	snapshot.resolve();
+	expect(await ctx.send("retry me")).toBe(false);
+	expect(ctx.activeId).toBe("s");
+	expect(ctx.chat?.items.map(i => i.kind === "user" && i.text)).toEqual(["bootstrap"]);
+	api.send = post;
+	expect(await ctx.send("retry me")).toBe(true);
+	entries.resolve([]);
+	expect(ctx.chat?.items.map(i => i.kind === "user" && i.text)).toEqual(["bootstrap", "retry me"]);
+});
+
+test("failed required snapshot keeps the draft and never posts", async () => {
+	const { ctx, calls, api } = setup();
+	api.getSession = async () => ({ status: { running: false, pendingToolCalls: [], pendingQuestions: 1 } });
+	api.questions = async () => { throw new Error("bootstrap failed"); };
+	expect(await ctx.send("keep draft")).toBe(false);
+	expect(ctx.activeId).toBeNull();
+	expect(ctx.isSending(null)).toBe(false);
+	expect(calls).toEqual([]);
+});
+
+test("entries from a superseded bootstrap cannot modify a newer snapshot", async () => {
+	const { ctx, snapshot, entries, api } = setup();
+	snapshot.resolve();
+	expect(await ctx.send("hello")).toBe(true);
+	api.serverExtensionEntries = async () => [entry(3)];
+	await ctx.chat!.load();
+	entries.resolve([entry(1)]);
+	await Promise.resolve();
+	expect(ctx.chat!.items.filter(i => i.kind === "entry").map(i => i.id)).toEqual([3]);
+});

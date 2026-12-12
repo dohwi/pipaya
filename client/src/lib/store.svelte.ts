@@ -1778,9 +1778,13 @@ class AppStore {
 
   /* ---------- events ---------- */
 
+  private readonly draftLoads = new Map<ServerLink, ChatState>();
+
   private handle(e: PipayaEvent) {
     const link = this.link;
     if (!link) return;
+    const loading = this.draftLoads.get(link);
+    if (loading && loading.id === e.sessionId) loading.apply(e);
     if (e.type === "server_update_changed") {
       serverUpdater.onServerEvent(e.data as Parameters<typeof serverUpdater.onServerEvent>[0], link.api, () => this.notifyServerUpdated());
       return;
@@ -3106,6 +3110,7 @@ class AppStore {
         }
       }
       if (!to) {
+        const focus = this.activeId;
         const d = this.draft;
         if (!d.model) {
           this.toastNoModel();
@@ -3124,29 +3129,30 @@ class AppStore {
         if (this.api !== api || this.link !== link) return false;
         this.saveLaunchPrefs(link.id, { ...this.launchPrefsOf(link.id), recent: launchConnection(s) });
         if (!this.sessions.some((x) => x.id === s.id)) this.sessions.unshift(s);
+        if (this.activeId !== focus) return false;
         if (needsCliChatUpdate(s)) { await this.openSession(s.id); return false; }
-        // Load the new chat off-screen and put the prompt in it first, so the pane goes from the welcome screen
-        // straight to the sent message instead of flashing a skeleton and an empty transcript in between.
+        // Load off-screen, but route live bootstrap events to this transcript during the snapshot.
+        // Installing it in the public cache now would allow another send into a half-loaded chat.
         const fresh = new ChatState(s.id, api, (c, kind) => this.syncChatStatus(link, c, kind));
-        await fresh.load();
-        if (tx.abort.signal.aborted || this.api !== api || this.link !== link || !this.session(s.id)) {
-          fresh.dispose();
-          return false;
+        this.draftLoads.set(link, fresh);
+        try {
+          await fresh.load({ firstPrompt: true });
+          if (tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || this.activeId !== focus || this.chats[s.id] || this.isSending(s.id)) return false;
+          if (!fresh.ready) throw new Error(fresh.loadError || t("불러오지 못했습니다"));
+          this.chats = { ...this.chats, [s.id]: fresh };
+          this.syncChatStatus(link, fresh, "load");
+        } finally {
+          this.draftLoads.delete(link);
+          if (this.chats[s.id] !== fresh) fresh.dispose();
         }
-        if (!fresh.ready) {
-          fresh.dispose();
-          throw new Error(fresh.loadError || t("불러오지 못했습니다"));
+        if (!fresh.running && !fresh.compacting) {
+          fresh.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })));
+          seeded = true;
         }
-        fresh.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })));
-        this.chats[s.id]?.dispose();
-        this.chats = { ...this.chats, [s.id]: fresh };
-        this.syncChatStatus(link, fresh, "load");
-        await this.openSession(s.id);
-        if (tx.abort.signal.aborted) return false;
-        if (this.api !== api || this.link !== link) return false;
         to = s.id;
         tx.migrate(to);
-        seeded = true;
+        await this.openSession(to);
+        if (tx.abort.signal.aborted || this.link !== link || this.chats[to] !== fresh) return false;
       }
       const chat = this.chatOf(to);
       if (!chat) return false;

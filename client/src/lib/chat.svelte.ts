@@ -443,7 +443,7 @@ export class ChatState {
 		return null;
 	}
 
-	async load(): Promise<void> {
+	async load(options?: { firstPrompt?: boolean }): Promise<void> {
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
@@ -466,12 +466,15 @@ export class ChatState {
 		const deadline = setTimeout(() => ctl.abort(), LOAD_TIMEOUT_MS);
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api; // test doubles have no scope
 		try {
-			const [msgs, detail, questions, entries] = await Promise.all([
+			const [msgs, detail, initialQuestions, entries] = await Promise.all([
 				api.tailMessages(this.id, want),
 				api.getSession(this.id),
-				api.questions(this.id),
-				Promise.resolve().then(() => api.serverExtensionEntries(this.id)).catch(() => []), // a server without extensions has none
+				options?.firstPrompt ? null : api.questions(this.id),
+				options?.firstPrompt ? [] : Promise.resolve().then(() => api.serverExtensionEntries(this.id)).catch(() => []), // a server without extensions has none
 			]);
+			if (token !== this.token) return;
+			// A new session normally has no questions. The detail confirms it; newer question events are buffered.
+			const questions = initialQuestions ?? (detail.status.pendingQuestions === 0 ? [] : await api.questions(this.id));
 			if (token !== this.token) return;
 
 			const items: ChatItem[] = [];
@@ -534,6 +537,7 @@ export class ChatState {
 			fetched = true;
 			setTimeout(() => { if (token === this.token) this.prefetchEarlier(); }, 0);
 			void this.loadCheckpoints();
+			if (options?.firstPrompt) void this.loadEntries(token);
 		} catch (e) {
 			if (token !== this.token) return;
 			this.notFound = e instanceof ApiError && e.status === 404;
@@ -672,11 +676,24 @@ export class ChatState {
 		}
 	}
 
+	/** Display-only records: a first prompt can leave while these load. Live entries merge by id. */
+	private async loadEntries(token: number): Promise<void> {
+		try {
+			const entries = await this.api.serverExtensionEntries(this.id);
+			if (token !== this.token) return;
+			for (const en of entries) this.insertEntry(this.items, en);
+		} catch { /* optional on older servers */ }
+	}
+
 	private insertEntry(items: ChatItem[], en: { id: number; extension: string; type: string; data: unknown; createdAt: number }) {
 		if (items.some((x) => x.kind === "entry" && x.id === en.id)) return;
 		const item: ChatItem = { kind: "entry", key: `e${en.id}`, id: en.id, extension: en.extension, entryType: en.type, data: en.data, ts: en.createdAt };
 		let at = items.length;
-		while (at > 0 && items[at - 1]!.ts > en.createdAt && items[at - 1]!.kind !== "entry") at--;
+		while (at > 0) {
+			const prev = items[at - 1]!;
+			if (prev.ts < en.createdAt || (prev.ts === en.createdAt && (prev.kind !== "entry" || prev.id < en.id))) break;
+			at--;
+		}
 		items.splice(at, 0, item);
 	}
 
@@ -904,6 +921,10 @@ export class ChatState {
 	private reduce(e: PipayaEvent): void {
 		const d = e.data;
 		switch (e.type) {
+			case "extension_entry":
+				this.addEntry(d);
+				break;
+
 			case "acp_state":
 				this.acpRevision++;
 				this.acp = d.acp;
