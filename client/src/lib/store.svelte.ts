@@ -33,7 +33,7 @@ import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, projectBlocks, projectKey, type SidebarBlock } from "./projects";
-import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type NewActions, type SidebarFoldServer } from "./sidebar-model";
+import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
@@ -69,7 +69,7 @@ import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
 import { AcpWarmer } from "./acp-warm";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
-import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs, type LaunchRef } from "./session-launch";
+import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
 import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
@@ -1500,7 +1500,7 @@ class AppStore {
   }
 
   /** Put a server in view: its conversations open here, and its lists (already live) are shown at once. */
-  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { choice?: LaunchRef; cwd?: string } }) {
+  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { cwd?: string } }) {
     const target = this.servers.find((s) => s.id === id);
     if (!target) return;
     if (!force && this.serverId === id && this.net !== "idle") return;
@@ -1584,13 +1584,13 @@ class AppStore {
   }
 
   /** Go to a server and open one of its sessions, or start a new chat in one of its working directories. */
-  openIn(serverId: string, to: { session?: string; workdir?: string; terminal?: boolean; choice?: LaunchRef }) {
+  openIn(serverId: string, to: { session?: string; workdir?: string; terminal?: boolean }) {
     this.graphOpen = false;
     this.ui.closePeek();
     this.ui.closeChatPeek();
     if (serverId !== this.serverId || this.net === "idle") {
       // A terminal or new chat asked for on another server opens once that server is connected (see attach).
-      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { choice: to.choice, cwd: to.workdir } : undefined };
+      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { cwd: to.workdir } : undefined };
       if (to.workdir !== undefined)
         write(`${K.workdir}.${serverId}`, to.workdir);
       if (to.session) write(`${K.active}.${serverId}`, to.session);
@@ -1609,8 +1609,8 @@ class AppStore {
     else if (to.terminal) void this.openTerminal(to.workdir);
     else {
       if (to.workdir !== undefined) this.setWorkdir(to.workdir);
-      if (this.link && !this.link.loaded) this.pendingChat = { choice: to.choice, cwd: to.workdir };
-      else void this.startChat(undefined, { choice: to.choice });
+      if (this.link && !this.link.loaded) this.pendingChat = { cwd: to.workdir };
+      else void this.startChat();
     }
   }
 
@@ -1618,7 +1618,7 @@ class AppStore {
   private pendingTerminal: string | null = null;
 
   /** A new chat to start as soon as the server being switched to is connected */
-  private pendingChat: { choice?: LaunchRef; cwd?: string } | null = null;
+  private pendingChat: { cwd?: string } | null = null;
 
   private get activeKey(): string {
     return `${K.active}.${this.serverId}`;
@@ -2685,13 +2685,6 @@ class AppStore {
     }
   }
 
-  launchActions(serverId: string, workdir?: string): NonNullable<NewActions["launch"]> {
-    return {
-      choices: this.links[serverId]?.launchChoices ?? [],
-      pick: (choice) => this.openIn(serverId, { workdir, choice }),
-    };
-  }
-
   private launchPrefs = $state<Record<string, LaunchPrefs>>({});
 
   launchPrefsOf(serverId: string): LaunchPrefs {
@@ -2713,13 +2706,12 @@ class AppStore {
   }
 
   /** Start a fresh session in the requested folder, even if another empty session is already open. */
-  async startChat(selection?: Draft, { choice, cwd = this.workdir }: { choice?: LaunchRef; cwd?: string } = {}): Promise<void> {
+  async startChat(selection?: Draft, { cwd = this.workdir }: { cwd?: string } = {}): Promise<void> {
     const link = this.link;
     if (!link) return this.newChat();
     const sid = link.id;
     if (!selection) {
-      const prefs = this.launchPrefsOf(sid);
-      const preferred = choice ?? preferredLaunch(prefs);
+      const preferred = preferredLaunch(this.launchPrefsOf(sid));
       // Don't wait on CLI status for a normal API choice. If the selection or fallback can be a CLI, resolve once
       // the connection's initial profile lookup completes, without losing the original server or working folder.
       const apiChoices = link.launchChoices.filter((x) => !x.cli);
@@ -2729,11 +2721,8 @@ class AppStore {
         if (this.link !== link) return;
       }
     }
-    const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, choice, link.endpointDefaults);
-    if (!d?.model) {
-      if (choice) { this.toast(t("이 연결은 더 이상 사용할 수 없습니다."), "error"); return; }
-      return this.newChat();
-    }
+    const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
+    if (!d?.model) return this.newChat();
     try {
       const s = await link.api.createSession({
         cwd: cwd && cwd !== "." ? cwd : undefined,

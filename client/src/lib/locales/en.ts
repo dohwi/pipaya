@@ -466,12 +466,11 @@ export const en: Record<string, string> = {
 	"대화 {n}개": "{n} {n#chat|chats}",
 	"새 대화": "New chat",
 	"이 연결의 기본 모델": "Default model for this connection",
-	"이 연결은 더 이상 사용할 수 없습니다.": "This connection is no longer available.",
 	"자동 선택": "Automatic",
 	"새 대화 기본 연결": "Default connection for new chats",
 	"최근 사용한 연결": "Most recently used connection",
 	"사용할 수 없는 연결 (서버 기본값 사용)": "Connection unavailable (using server default)",
-	"이 기기에서 이 서버의 새 대화 메뉴와 단축키에 적용됩니다. 연결을 사용할 수 없으면 서버 기본값을 사용합니다.": "Applies to the new chat menu and shortcut for this server on this device. If the connection is unavailable, the server default is used.",
+	"이 기기에서 이 서버의 새 대화와 단축키에 적용됩니다. 연결을 사용할 수 없으면 서버 기본값을 사용합니다.": "Applies to new chats and the shortcut for this server on this device. If the connection is unavailable, the server default is used.",
 
 	/* ---- lightbox, messages ---- */
 	"이미지 보기": "Image viewer",

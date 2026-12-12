@@ -37,7 +37,6 @@
 		return () => newMenuEntries(platformName(sid ? app.links[sid]?.terminalSupport?.platform : undefined), {
 			chat: () => void (sid && app.openIn(sid, { workdir: cwd })),
 			terminal: () => void (sid && app.openIn(sid, { workdir: cwd, terminal: true })),
-			launch: sid ? app.launchActions(sid, cwd) : undefined,
 		});
 	};
 </script>

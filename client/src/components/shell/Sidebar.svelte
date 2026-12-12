@@ -516,7 +516,6 @@
 		newMenuEntries(platformName(n.platform), {
 			chat: () => app.openIn(n.server.id, { workdir: path }),
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
-			launch: app.launchActions(n.server.id, path),
 		});
 	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
@@ -611,7 +610,6 @@
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
-			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => (dir ? app.sidebar.toggleDir(key, inProject) : app.sidebar.toggleFolded(key)),
 			togglePin: path === null ? undefined : () => app.sidebar.togglePinned(n.server.id, path),
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
@@ -698,7 +696,6 @@
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
-			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
 			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,

@@ -29,6 +29,6 @@
 <section class="set-group">
 	<FormField group label={t("새 대화 기본 연결")}>
 		<Select label={t("새 대화 기본 연결")} describedby={id} {value} {options} onchange={change} />
-		<small class="hint" {id}>{t("이 기기에서 이 서버의 새 대화 메뉴와 단축키에 적용됩니다. 연결을 사용할 수 없으면 서버 기본값을 사용합니다.")}</small>
+		<small class="hint" {id}>{t("이 기기에서 이 서버의 새 대화와 단축키에 적용됩니다. 연결을 사용할 수 없으면 서버 기본값을 사용합니다.")}</small>
 	</FormField>
 </section>

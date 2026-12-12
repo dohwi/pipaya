@@ -1,8 +1,6 @@
 <script lang="ts" module>
 	import type { IconName } from "./Icon.svelte";
 	export interface RowMenuItem {
-		key?: string;
-		group?: { id: string; label: string };
 		icon: IconName;
 		label: string;
 		/** Tooltip; "" for none */
@@ -32,24 +30,13 @@
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
 	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean } | null>(null);
 	const items = $derived(typeof shown?.items === "function" ? shown.items() : shown?.items ?? []);
-	const groups = $derived.by(() => {
-		const out: { group?: RowMenuItem["group"]; items: RowMenuItem[] }[] = [];
-		for (const item of items) {
-			const last = out.at(-1);
-			if (last && last.group?.id === item.group?.id) last.items.push(item);
-			else out.push({ group: item.group, items: [item] });
-		}
-		return out;
-	});
 	const position = $derived.by(() => {
 		if (!shown) return null;
 		const r = shown.rect;
-		const width = groups.some((g) => g.group) ? 224 : WIDTH;
-		const needed = groups.reduce((h, g) => h + (g.group ? GROUP : 0) + g.items.length * (shown?.touch ? 44 : ROW), 10);
-		const h = Math.min(needed, window.innerHeight - 16);
+		const h = Math.min(items.length * (shown.touch ? 44 : ROW) + 10, window.innerHeight - 16);
 		return {
-			width,
-			left: r.right + GAP + width <= window.innerWidth - 8 ? r.right + GAP : Math.max(8, r.left - GAP - width),
+			width: WIDTH,
+			left: r.right + GAP + WIDTH <= window.innerWidth - 8 ? r.right + GAP : Math.max(8, r.left - GAP - WIDTH),
 			top: Math.max(8, Math.min(r.top - 4, window.innerHeight - h - 8)),
 		};
 	});
@@ -61,7 +48,6 @@
 	const WIDTH = 196;
 	const GAP = 6;
 	const ROW = 38;
-	const GROUP = 33;
 	const LEAVE_MS = 160;
 
 	function clearLeave() {
@@ -278,16 +264,8 @@
 		onpointerleave={leave}
 		onkeydown={keys}
 	>
-		{#each groups as g, i (g.group ? `group:${g.group.id}` : `actions:${i}`)}
-			{#if g.group}
-				<div class="menu-group" role="group" aria-label={g.group.label}>
-					<div class="group-label" aria-hidden="true" title={g.group.label}>{g.group.label}</div>
-					{#each g.items as it (it.key ?? it.label)}{@render menuItem(it)}{/each}
-				</div>
-			{:else}
-				{#each g.items as it (it.key ?? it.label)}{@render menuItem(it)}{/each}
-			{/if}
-		{/each}
+		<!-- not keyed: two entries may read alike (no ids to tell them apart), and a repeated key would break the list -->
+		{#each items as it}{@render menuItem(it)}{/each}
 	</div>
 {/if}
 
@@ -306,22 +284,6 @@
 		border-radius: var(--radius);
 		background: var(--bg-elev);
 		box-shadow: var(--shadow-overlay);
-	}
-	.menu-group {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		border-top: 1px solid var(--border);
-	}
-	.group-label {
-		padding: 4px 8px 0;
-		color: var(--text-dim);
-		font-size: var(--fs-xs);
-		font-weight: 600;
-		line-height: 20px;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 	.mi {
 		display: flex;

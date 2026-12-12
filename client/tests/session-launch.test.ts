@@ -45,16 +45,15 @@ describe("launch choices", () => {
 		expect(launchChoices(models, providers, [{ ...named, label: " ", publicLabel: undefined }]).at(-1)?.label).toBe("Antigravity");
 	});
 
-	test("duplicate names are numbered in order and remain distinct menu actions", () => {
+	test("duplicate names are numbered in order and keep their own endpoint", () => {
 		const pairedProfiles = [account("agy-1", "Personal profile"), account("agy-2", "Personal profile")];
-		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles);
-		const picks: string[] = [];
-		const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.profile ?? ref.provider) } });
-		const accounts = entries.filter((item) => item.group?.id === cli.provider);
-		expect(accounts.map((item) => item.label)).toEqual(["Personal profile", "Personal profile (2)"]);
-		expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
-		accounts.forEach((item) => item.run());
-		expect(picks).toEqual(["agy-1", "agy-2"]);
+		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles).filter((c) => c.cli);
+		expect(two.map((c) => [c.label, c.ref.profile])).toEqual([["Personal profile", "agy-1"], ["Personal profile (2)", "agy-2"]]);
+	});
+
+	// the "+" menu starts a chat on the device's launch default: no connection (or account) rows of its own
+	test("the new chat menu lists a conversation and a terminal only", () => {
+		expect(newMenuEntries(undefined, { chat() {}, terminal() {} }).map((item) => item.icon)).toEqual(["chat", "terminal"]);
 	});
 
 	test("a name that already looks numbered does not collide", () => {
