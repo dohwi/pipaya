@@ -18,6 +18,7 @@
 	import ConnectModal from "../server/ConnectModal.svelte";
 	import { takesTier, tierLabel } from "../../lib/service-tier";
 	import { modelDisplayName } from "../../lib/model-name";
+	import { isAcpProvider } from "../../lib/agent-family";
 	import { fetchNamedModels } from "../../lib/session-launch";
 	import { flash } from "../../lib/settings-focus";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
@@ -55,6 +56,8 @@
 	let listed = $state<ProviderInfo[]>([]);
 	/** Image models never run a chat: they are offered only as the image model. */
 	const chatModels = $derived(models.filter((m) => !m.imageGeneration));
+	// compaction, background tasks and the fallback run as API calls: the server refuses an agent CLI model for them
+	const apiModels = $derived(chatModels.filter((m) => m.api !== "acp" && !isAcpProvider(m.provider)));
 	let loading = $state(false);
 	let loadError = $state("");
 	let busy = $state(false);
@@ -362,11 +365,11 @@
 			{/if}
 		</section>
 
-		<div bind:this={sections.compaction}><CompactionSection {serverId} models={chatModels} providers={providerList} /></div>
+		<div bind:this={sections.compaction}><CompactionSection {serverId} models={apiModels} providers={providerList} /></div>
 
-		<div bind:this={sections.system}><SystemModelSection {serverId} models={chatModels} providers={providerList} /></div>
+		<div bind:this={sections.system}><SystemModelSection {serverId} models={apiModels} providers={providerList} /></div>
 
-		<div bind:this={sections.fallback}><FallbackModelSection {serverId} models={chatModels} providers={providerList} /></div>
+		<div bind:this={sections.fallback}><FallbackModelSection {serverId} models={apiModels} providers={providerList} /></div>
 
 		<ImageModelSection {serverId} {models} providers={providerList} />
 		{/if}

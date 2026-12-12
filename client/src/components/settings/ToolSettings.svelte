@@ -166,7 +166,9 @@
 		const present: AllowlistRow[] = modelList.map((m) => {
 			const key = `${m.provider}/${m.id}`;
 			// an agent CLI model is told apart by its account ("<CLI> - me@x.com"), not by its id, which holds the internal profile id
-			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : m.name.trim() || key, hint: m.account ?? key, on: d.models.includes(key), missing: false };
+			// "any account" (`*/<model>`) is named by its CLI: its id is no name to show
+			const cliName = m.acpAuto ? (providerList.find((p) => p.id === m.provider)?.name ?? m.provider) : undefined;
+			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : cliName ? `${cliName} · ${m.name}` : m.name.trim() || key, hint: m.account ?? cliName ?? key, on: d.models.includes(key), missing: false };
 		});
 		const known = new Set(present.map((r) => r.key));
 		const missing: AllowlistRow[] = d.models

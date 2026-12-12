@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { sameAgentFamily } from "../../lib/agent-family";
+	import { accountModelsFor } from "../../lib/acp-auto";
 	import { t } from "../../lib/i18n";
 	import { modelDisplayName } from "../../lib/model-name";
 	import { app } from "../../lib/store.svelte";
@@ -15,7 +16,9 @@
 	const target = $derived(app.handoffDialog);
 	const link = $derived(target ? app.links[target.serverId] : null);
 	const source = $derived(target && link ? link.data.sessions.find((s) => s.id === target.sessionId) : undefined);
-	const models = $derived(source && link ? link.models.filter((m) => !m.imageGeneration && !sameAgentFamily(source, { provider: m.provider, model: m.id }, link.models)) : []);
+	const others = $derived(source && link ? link.models.filter((m) => !m.imageGeneration && !sameAgentFamily(source, { provider: m.provider, model: m.id }, link.models)) : []);
+	// "any account" only while another account than the chat's own offers the model (the server never hands off to the same one)
+	const models = $derived(others.filter((m) => !m.acpAuto || accountModelsFor(others, m).length > 0));
 	const pickedName = $derived(target?.model ? modelDisplayName(link?.models ?? [], target.model.provider, target.model.model) : "");
 	let busy = $state(false);
 

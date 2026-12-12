@@ -35,13 +35,16 @@ const cliModel = (m: ModelInfo) => m.api === "acp" || isAcpProvider(m.provider);
 /** Only the endpoint identity belongs in a launch menu, recent connection or pin. */
 export const launchConnection = (ref: { provider: string; model: string }): LaunchRef =>
 	isAcpProvider(ref.provider) ? { provider: ref.provider, profile: ref.model.split("/", 1)[0]! } : { provider: ref.provider };
+/** `launchConnection`, or nothing for "any account" (`*` then `/<model>`), which names no account to launch on or remember. */
+export const launchConnectionOf = (ref: { provider: string; model: string }): LaunchRef | undefined =>
+	isAcpProvider(ref.provider) && isAutoModelId(ref.model) ? undefined : launchConnection(ref);
 
 function readRef(value: unknown): LaunchRef | undefined {
 	if (!value || typeof value !== "object") return;
 	const { provider, profile, model } = value as Partial<LaunchRef> & {model?: unknown};
 	if (typeof provider !== "string" || !provider) return;
 	// .198 stored a provider/model pair. Keep the endpoint pin, not a stale catalog item.
-	if (model !== undefined) return typeof model === "string" && model ? launchConnection({provider, model}) : undefined;
+	if (model !== undefined) return typeof model === "string" && model ? launchConnectionOf({provider, model}) : undefined;
 	if (isAcpProvider(provider)) return typeof profile === "string" && profile ? {provider, profile} : undefined;
 	return {provider};
 }

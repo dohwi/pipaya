@@ -166,5 +166,7 @@ describe("launch defaults", () => {
 	test("reads only stable ids and tolerates invalid stored values", () => {
 		for (const value of [null, false, "", 0, [], { default: { ...cli, model: "" }, recent: false }]) expect(readLaunchPrefs(value)).toEqual(DEFAULT_LAUNCH_PREFS);
 		expect(readLaunchPrefs({ default: { ...cli, label: "not stored" }, recent: api })).toEqual({ default: cliEndpoint, recent: apiEndpoint });
+		// an old "any account" pair names no account: no pin to a "*" account
+		expect(readLaunchPrefs({ default: { provider: cli.provider, model: "*/fast" } })).toEqual(DEFAULT_LAUNCH_PREFS);
 	});
 });
