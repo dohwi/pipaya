@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -62,6 +62,20 @@ describe("workspace-viewer recent edits", () => {
 		]);
 		expect(res.diffs.get("src/app.ts")?.hunks.length).toBe(1);
 		expect(res.diffs.get("src/new.ts")?.additions).toBe(1);
+	});
+
+	it("scans back past non-editing turns but never reads history older than the last edit", () => {
+		const items: ChatState["items"] = [
+			{ kind: "user", key: "old", seq: 1, text: "older", images: [], files: [], ts: 1 },
+			{ kind: "user", key: "edited", seq: 2, text: "edit", images: [], files: [], ts: 2 },
+			{ kind: "assistant", key: "a", seq: 3, streaming: false, ts: 3,
+				blocks: [{ type: "tool", id: "call", name: "write", args: { path: "a.ts", content: "a" } }] },
+			{ kind: "user", key: "new", seq: 4, text: "follow up", images: [], files: [], ts: 4 },
+		];
+		Object.defineProperty(items, 0, { get() { throw new Error("read past latest edit"); } });
+		expect(deriveLatestTurnEdits(fakeChat(items), "/repo").turnKey).toBe("edited|call:a.ts");
+		// A paged transcript can start in the middle of an editing turn, before any loaded prompt.
+		expect(deriveLatestTurnEdits(fakeChat(items.slice(2)), "/repo").turnKey).toBe("turn:0|call:a.ts");
 	});
 
 	it("extracts multiple hunks from edit.edits[] calls", () => {
@@ -293,6 +307,23 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.isRepo).toBe(false);
 		expect(store.branch).toBeNull();
 		expect(store.head).toBeNull();
+	});
+
+	it("does not look up sibling folders or schedule edit scans for a burst of prose", () => {
+		const store = new WorkspaceViewerStore();
+		let lookups = 0;
+		store.bind(null, "focus", "/repo", undefined, { getSessionDir: () => { lookups++; return "/elsewhere"; } });
+		const sync = spyOn(store, "scheduleSyncRecentChanges").mockImplementation(() => {});
+		const delta = (sessionId: string, type: string) => store.onEvent({ id: 0, sessionId, ts: 1, type: "message_update", data: { event: { type } } });
+		for (let i = 0; i < 500; i++) {
+			for (const id of ["sibling", "focus"]) delta(id, i % 2 ? "text_delta" : "thinking_delta");
+		}
+		expect(lookups).toBe(0);
+		expect(sync).not.toHaveBeenCalled();
+		delta("focus", "toolcall_end");
+		expect(sync).toHaveBeenCalledTimes(1);
+		store.onEvent({ id: 0, sessionId: "sibling", ts: 1, type: "run_finished", data: {} });
+		expect(lookups).toBe(1);
 	});
 
 	it("refreshes branch metadata when a sibling session in the same workDir triggers workspace_changed", async () => {

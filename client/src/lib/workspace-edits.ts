@@ -166,27 +166,19 @@ export function deriveLatestTurnEdits(
 } {
 	if (!chat || chat.items.length === 0) return { turnKey: null, changes: [], diffs: new Map() };
 
-	// Group items into turns split on each user message.
-	const turns: { key: string; items: typeof chat.items }[] = [];
-	let cur: { key: string; items: typeof chat.items } = { key: "turn:0", items: [] };
-	for (const item of chat.items) {
-		if (item.kind === "user") {
-			if (cur.items.length > 0) turns.push(cur);
-			cur = { key: item.key, items: [item] };
-		} else {
-			cur.items.push(item);
-		}
-	}
-	if (cur.items.length > 0) turns.push(cur);
-
-	// Pick the latest turn that actually contains an active/completed `edit` or `write` tool call.
-	for (let tIdx = turns.length - 1; tIdx >= 0; tIdx--) {
-		const turn = turns[tIdx]!;
+	// Walk one prompt at a time from the tail. Once an editing turn is found, older
+	// history cannot affect the result. Keep calls within each turn in execution order.
+	const items = chat.items;
+	for (let end = items.length; end > 0;) {
+		let start = end - 1;
+		while (start > 0 && items[start]!.kind !== "user") start--;
+		const first = items[start]!;
 		const changesMap = new Map<string, WorkspaceChange>();
 		const diffs = new Map<string, WorkspaceDiffData>();
-		const sigParts: string[] = [turn.key];
+		const sigParts: string[] = [first.kind === "user" ? first.key : "turn:0"];
 
-		for (const item of turn.items) {
+		for (let i = start; i < end; i++) {
+			const item = items[i]!;
 			if (item.kind !== "assistant") continue;
 			for (const block of item.blocks) {
 				if (block.type !== "tool" || (block.name !== "edit" && block.name !== "write")) continue;
@@ -273,6 +265,7 @@ export function deriveLatestTurnEdits(
 				diffs,
 			};
 		}
+		end = start;
 	}
 
 	return { turnKey: null, changes: [], diffs: new Map() };

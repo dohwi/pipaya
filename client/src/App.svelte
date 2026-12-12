@@ -286,7 +286,7 @@
 		workspaceViewer.bind(api, boundSession?.id ?? null, dir, (id) => app.chatOf(id), {
 			initialRepo,
 			getSessionDir: (id) => {
-				const found = app.sessions.find((x) => x.id === id);
+				const found = app.session(id);
 				return found ? workDir(found) : null;
 			},
 			onMeta: (meta) => {
