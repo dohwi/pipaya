@@ -61,6 +61,28 @@ export function liveSegment(segments: readonly Segment[], live: boolean, running
 	return -1;
 }
 
+export type ToolStep = Extract<Step, { kind: "tool" }>;
+
+/**
+ * Calls still running under text the reply wrote after them, newest first. An agent CLI narrates ("Waiting for the
+ * build") and then waits on a command it started earlier: the reply's bottom is finished text and looks stopped,
+ * so these are named down there. Empty while the newest segment is a work box (it shows its own progress).
+ */
+export function runningUnderText(segments: readonly Segment[], live: boolean, running: (id: string) => boolean): ToolStep[] {
+	if (!live || segments.at(-1)?.kind !== "text") return [];
+	const out: ToolStep[] = [];
+	for (let n = segments.length - 2; n >= 0; n--) {
+		const s = segments[n]!;
+		if (s.kind === "work") {
+			for (let k = s.steps.length - 1; k >= 0; k--) {
+				const st = s.steps[k]!;
+				if (st.kind === "tool" && st.id && running(st.id)) out.push(st);
+			}
+		} else if (s.kind === "subagent" && running(s.call.id)) out.push({ kind: "tool", id: s.call.id, name: s.call.name, args: s.call.args });
+	}
+	return out;
+}
+
 const sameStep = (a: Step, b: Step): boolean =>
 	a.kind === "think" ? b.kind === "think" && a.text === b.text && a.done === b.done : b.kind === "tool" && a.id === b.id && a.name === b.name && a.args === b.args;
 

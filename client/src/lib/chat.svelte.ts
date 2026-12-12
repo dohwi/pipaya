@@ -1161,7 +1161,7 @@ export class ChatState {
 
 			case "tool_execution_start": {
 				const prev = this.tools[d.toolCallId];
-				if (prev?.state !== "awaiting_input") this.tools[d.toolCallId] = { state: "running", output: "" };
+				if (prev?.state !== "awaiting_input") this.tools[d.toolCallId] = { state: "running", output: "", startedAt: e.ts || Date.now() };
 				break;
 			}
 
