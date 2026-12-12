@@ -614,6 +614,26 @@ export class SessionStore {
 			.map((r) => toStored(r as MessageRow));
 	}
 
+	/**
+	 * String entries of `details.<field>` arrays of the toolResults of the given tools after `afterSeq`, read in SQL so
+	 * result bodies are never loaded (delivery receipts of MCP guides and instructions).
+	 */
+	toolResultDetailStrings(sessionId: string, toolNames: readonly string[], fields: readonly string[], afterSeq: number): string[] {
+		const out: string[] = [];
+		for (const field of fields) {
+			if (!/^[a-z]+$/i.test(field)) continue;
+			const rows = this.db
+				.query(`SELECT j.value AS v FROM messages m, json_each(m.data, '$.details.${field}') j
+					WHERE m.session_id = $sid AND m.seq > $after AND m.role = 'toolResult'
+					AND json_extract(m.data, '$.toolName') IN (SELECT value FROM json_each($tools))
+					AND json_type(m.data, '$.details.${field}') = 'array' AND j.type = 'text'
+					ORDER BY m.seq`)
+				.all({ sid: sessionId, after: afterSeq, tools: JSON.stringify(toolNames) }) as { v: string }[];
+			for (const r of rows) if (r.v) out.push(r.v);
+		}
+		return out;
+	}
+
 	/** The newest `n` messages, oldest first (reads only those rows, not the whole transcript). */
 	lastMessages(sessionId: string, n: number): StoredMessage[] {
 		return this.stmtLastMessages

@@ -32,6 +32,10 @@ export interface SkillsMcpHttp {
 	readError?: boolean;
 	expireRead?: boolean;
 	toolCount: number;
+	/** `InitializeResult.instructions` (none when unset). */
+	instructions?: string;
+	/** Tool calls that ran, as `<tool>:<input>`. */
+	calls: string[];
 	/** Served content overrides (uri -> text) that do not change the listing (digest mismatch tests). */
 	tamper: Map<string, string>;
 	readonly listCalls: number;
@@ -65,6 +69,7 @@ export function startSkillsMcpHttp(label = "docs", initial: ServedSkill[] = []):
 		listMode: "ok",
 		pageSize: 2,
 		toolCount: 1,
+		calls: [],
 		tamper: new Map(),
 		get listCalls() { return listCalls; },
 		get readCalls() { return readCalls; },
@@ -91,9 +96,12 @@ export function startSkillsMcpHttp(label = "docs", initial: ServedSkill[] = []):
 			const capabilities: Record<string, unknown> = {};
 			if (state.mode !== "none") capabilities.resources = { listChanged: true };
 			if (state.mode === "advertise") capabilities.extensions = { "io.modelcontextprotocol/skills": {} };
-			const server = new McpServer({ name: label, version: "1.0.0" }, { capabilities });
+			const server = new McpServer({ name: label, version: "1.0.0" }, { capabilities, ...(state.instructions ? { instructions: state.instructions } : {}) });
 			for (let i = 1; i <= state.toolCount; i++) {
-				server.registerTool(`op_${String(i).padStart(2, "0")}`, { description: `${label} op ${i}`, inputSchema: { input: z.string() } }, async ({ input }) => ({ content: [{ type: "text", text: `${label}:${input}` }] }));
+				server.registerTool(`op_${String(i).padStart(2, "0")}`, { description: `${label} op ${i}`, inputSchema: { input: z.string() } }, async ({ input }) => {
+					state.calls.push(`op_${String(i).padStart(2, "0")}:${input}`);
+					return { content: [{ type: "text", text: `${label}:${input}` }] };
+				});
 			}
 			if (state.mode !== "none" && state.listMode !== "missing") {
 				server.server.setRequestHandler(ListSkills, async (request) => {

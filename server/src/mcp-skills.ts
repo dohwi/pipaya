@@ -167,9 +167,9 @@ export function formatMcpSkillsPrompt(entries: readonly { server: string; skills
 export const neutralizeSkillFileTag = (s: string) => s.replace(/<\/(mcp_skill_file)\b/gi, "&lt;/$1");
 
 /** Wraps a verified skill file for the model. */
-export function formatMcpSkillFile(server: string, skill: McpSkill, path: string, text: string): string {
-	const body = text.length > MCP_SKILL_READ_MAX_CHARS
-		? `${text.slice(0, MCP_SKILL_READ_MAX_CHARS)}\n[cut: file exceeded ${MCP_SKILL_READ_MAX_CHARS} characters]`
+export function formatMcpSkillFile(server: string, skill: McpSkill, path: string, text: string, maxChars = MCP_SKILL_READ_MAX_CHARS): string {
+	const body = text.length > maxChars
+		? `${text.slice(0, maxChars)}\n[cut: file exceeded ${maxChars} characters${maxChars < MCP_SKILL_READ_MAX_CHARS ? `; read the rest with \`mcp_skill(name: "${mcpSkillName(server, skill.name)}")\`` : ""}]`
 		: text;
 	const others = skill.files.filter((f) => f.path !== path);
 	const lines = [
@@ -185,6 +185,38 @@ export function formatMcpSkillFile(server: string, skill: McpSkill, path: string
 		"</mcp_skill_file>",
 	);
 	return lines.join("\n");
+}
+
+/** Most skills one server's instructions can make required reading before its tools run. */
+export const MAX_REQUIRED_GUIDES = 2;
+
+/**
+ * Skills a server's own instructions point to by their exact `SKILL.md` URI (the spec's "pointer from server
+ * instructions"), in order of first mention, at most MAX_REQUIRED_GUIDES. Only listed (digest-verified) skills count.
+ */
+export function referencedSkills(instructions: string | undefined, skills: readonly McpSkill[]): McpSkill[] {
+	if (!instructions || !skills.length) return [];
+	const hits: { at: number; skill: McpSkill }[] = [];
+	for (const skill of skills) {
+		for (let at = instructions.indexOf(skill.uri); at >= 0; at = instructions.indexOf(skill.uri, at + 1)) {
+			// A whole URI only: `skill://a/SKILL.md` must not match inside `skill://a/SKILL.mdx` or `skill://x/a/SKILL.md`.
+			const before = instructions[at - 1] ?? " ";
+			const end = at + skill.uri.length;
+			const after = instructions[end] ?? " ";
+			if (/[A-Za-z0-9_~/-]/.test(before) || /[A-Za-z0-9_~/-]/.test(after)) continue;
+			// A sentence-ending "." is fine; `SKILL.md.bak` is another file.
+			if (after === "." && /[A-Za-z0-9_~-]/.test(instructions[end + 1] ?? " ")) continue;
+			hits.push({ at, skill });
+			break;
+		}
+	}
+	return hits.sort((a, b) => a.at - b.at).slice(0, MAX_REQUIRED_GUIDES).map((h) => h.skill);
+}
+
+/** Delivery key of a server skill's SKILL.md: changes whenever its content (digest) changes. `#` never occurs in server names. */
+export function mcpGuideKey(server: string, skill: McpSkill): string {
+	const digest = skill.files.find((f) => f.path === "SKILL.md")?.digest ?? "";
+	return `${server}#guide:${skill.name}:${digest.slice("sha256:".length, "sha256:".length + 16)}`;
 }
 
 /** Bound a skill RPC's whole HTTP response (JSON or SSE) before the SDK buffers/parses it. Other RPCs are unchanged. */
