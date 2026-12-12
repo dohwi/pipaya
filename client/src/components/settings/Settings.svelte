@@ -270,7 +270,7 @@
 	const close = () => (app.settingsOpen = false);
 </script>
 
-<Modal closeShortcut="settings" onclose={close} label={t("설정")} width="2xl" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
+<Modal closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
 	<ModalHeader title={detailPhone ? t(current.label) : t("설정")} onclose={close} onback={detailPhone ? back : undefined} />
 	{#if !detailPhone}
 	<div class="srvbar">
@@ -516,7 +516,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--dlg-gap);
-		/* fills the body: a 680px cap left a 100–200px blank column on the right once the dialog widens on big screens */
+		/* fills the body; the dialog itself stops at 960px (680px of content) instead of growing with the big-screen 2xl width, which only added blank room */
 	}
 	@media (max-width: 600px) {
 		.layout.phone {
