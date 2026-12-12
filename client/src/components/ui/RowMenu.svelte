@@ -100,7 +100,7 @@
 		if (!shown || e.pointerType !== "mouse" || shown.sticky) return;
 		scheduleLeave();
 	}
-	export function click(e: MouseEvent, id: string, items: MenuItems) {
+	export function click(e: MouseEvent, id: string, items: MenuItems, onOpen?: () => void) {
 		const pointer = (e as PointerEvent).pointerType;
 		const isMouse = pointer === "mouse" && e.detail > 0;
 		const keyboard = e.detail === 0;
@@ -109,6 +109,7 @@
 			if (typeof items === "function" && !shown.sticky) {
 				clearLeave();
 				shown.sticky = true;
+				onOpen?.();
 				if (keyboard) focusFirst();
 				return;
 			}
@@ -116,6 +117,7 @@
 			return close();
 		}
 		show(e.currentTarget as HTMLElement, id, items, !isMouse || typeof items === "function", pointer === "touch");
+		onOpen?.();
 		if (keyboard) focusFirst();
 	}
 

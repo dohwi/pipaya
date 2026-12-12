@@ -68,9 +68,9 @@ import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-p
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
-import { AcpWarmer } from "./acp-warm";
+import { AcpWarmer, needsEarlyPrepare } from "./acp-warm";
 import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
-import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
+import { launchConnection, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
 import { applyDraftPatch, modelDefaultLevelOf, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { clampServiceTier } from "./service-tier";
 import { clampThinkingLevel } from "./thinking";
@@ -1941,7 +1941,6 @@ class AppStore {
         onClientSettings: (data) => {
           void this.settingsSync?.onEvent(data);
         },
-        refreshUsage: (chat) => { void this.refreshUsage(chat); },
         flushHeld: (chat) => { void this.flushHeld(chat); },
       },
       e,
@@ -1978,16 +1977,6 @@ class AppStore {
       this.updateDraft({ serviceTier: this.startingTier(before.provider, before.model) });
     }
     this.ensureDraftModel();
-  }
-
-  async refreshUsage(chat: ChatState | null = this.chat) {
-    if (!chat || !this.api) return;
-    try {
-      const u = await this.api.usage(chat.id);
-      if (this.chats[chat.id] === chat) chat.usage = u;
-    } catch {
-      /* non-critical */
-    }
   }
 
   /* ---------- workspace / workdir ---------- */
@@ -2815,12 +2804,20 @@ class AppStore {
 
   private preparingChat?: { key: string; at: number };
 
+  private waitingForLaunch(link: ServerLink): boolean {
+    return link.loadingLaunchProfiles && needsLaunchProfiles(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, link.launchProfilesInvalidated);
+  }
+
   /** A launch menu opened or typing began in a session-less draft. Never wait for this hint. */
-  prepareChat(serverId: string | null, cwd: string, draft = false) {
+  prepareChat(serverId: string | null, cwd: string, source: "chat" | "menu" | "draft" = "chat") {
     const link = serverId && this.links[serverId];
-    if (!link || !link.online || !link.loaded || (!draft && link.loadingLaunchProfiles)) return;
+    if (!link || !link.online || !link.loaded) return;
+    const draft = source === "draft";
+    if (!draft && this.waitingForLaunch(link)) return;
     const choice = draft ? this.draft : resolveLaunch(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
     if (!choice?.model || !isAcpProvider(choice.provider)) return;
+    // A menu click alone is speculative: the person may still choose Terminal.
+    if (source === "menu" && !needsEarlyPrepare(choice.provider)) return;
     const { provider, model } = choice;
     const key = JSON.stringify([link.id, provider, model, cwd]);
     const last = this.preparingChat;
@@ -2836,16 +2833,9 @@ class AppStore {
     if (!link) return this.newChat();
     const sid = link.id;
     this.preparingChat = undefined;
-    if (!selection) {
-      const preferred = preferredLaunch(this.launchPrefsOf(sid));
-      // Don't wait on CLI status for a normal API choice. If the selection or fallback can be a CLI, resolve once
-      // the connection's initial profile lookup completes, without losing the original server or working folder.
-      const apiChoices = link.launchChoices.filter((x) => !x.cli);
-      const knownApi = apiChoices.some((x) => x.ref.provider === preferred?.provider);
-      if (link.loadingLaunchProfiles && !knownApi && (isAcpProvider(preferred?.provider) || isAcpProvider(link.serverDefault?.provider) || !apiChoices.length)) {
-        await link.waitForLaunchProfiles();
-        if (this.link !== link) return;
-      }
+    if (!selection && this.waitingForLaunch(link)) {
+      await link.waitForLaunchProfiles();
+      if (this.link !== link) return;
     }
     const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
     if (!d?.model) return this.newChat();
@@ -2861,7 +2851,7 @@ class AppStore {
       if (this.links[sid] !== link) return;
       this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
-      if (this.serverId === sid) await this.openSession(s.id, true);
+      if (this.serverId === sid) await this.openSession(s.id, true, true, { created: true });
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("새 대화를 만들지 못했습니다"));
@@ -2976,7 +2966,7 @@ class AppStore {
    * Focus a session (showing its group if it has one). `reveal` false leaves the sidebar's folds alone (restoring what
    * was open on connect is not the user opening something).
    */
-  async openSession(id: string, force = false, reveal = true) {
+  async openSession(id: string, force = false, reveal = true, options?: { created: boolean }) {
     if (!this.api) return;
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
@@ -3006,8 +2996,10 @@ class AppStore {
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
     if (isTerminalId(id)) return;
-    this.warmChat(id);
-    await this.ensureChat(id, force);
+    // POST /sessions already started this CLI. Do not compete for a socket with its transcript.
+    if (options?.created && isAcpChat(this.session(id)) && this.serverId) this.acpWarmer.mark(`${this.serverId}\0${id}`);
+    else this.warmChat(id);
+    await this.ensureChat(id, force, options?.created);
   }
 
   /** Asks the server for each CLI chat at most every 20s; keyed by server so two servers' ids never share a wait. */
@@ -3058,7 +3050,7 @@ class AppStore {
   }
 
   /** Make sure a session's transcript is loaded. `fresh` reloads it from the server. */
-  async ensureChat(id: string, fresh = false): Promise<void> {
+  async ensureChat(id: string, fresh = false, created = false): Promise<void> {
     const api = this.api;
     const link = this.link;
     if (!api || !link) return;
@@ -3080,7 +3072,7 @@ class AppStore {
     shown?.dispose();
     const chat = new ChatState(id, api, (c, kind) => this.syncChatStatus(link, c, kind));
     this.chats = { ...this.chats, [id]: chat };
-    await chat.load();
+    await chat.load(created ? { firstPrompt: true } : undefined);
     if (this.chats[id] !== chat) return;
     if (chat.notFound) {
       chat.dispose();
@@ -3285,7 +3277,7 @@ class AppStore {
         }
         to = s.id;
         tx.migrate(to);
-        await this.openSession(to);
+        await this.openSession(to, false, true, { created: true });
         if (tx.abort.signal.aborted || this.link !== link || this.chats[to] !== fresh) return false;
       }
       const chat = this.chatOf(to);
@@ -3567,7 +3559,6 @@ class AppStore {
     try {
       // The progress and the result are shown inside that session's transcript (see ChatState.compact), not as a toast.
       await chat.compact(customInstructions);
-      if (this.chats[chat.id] === chat && this.api === api) void this.refreshUsage(chat);
       return true;
     } catch {
       return false;
@@ -4262,7 +4253,6 @@ class AppStore {
         if (chat) {
           if (typeof res.truncatedFromSeq === "number") {
             chat.rollbackToSeq(res.truncatedFromSeq, res.rewindId);
-            this.refreshUsage(chat);
             void chat.refreshContext();
           }
           void chat.loadCheckpoints();

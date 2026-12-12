@@ -119,6 +119,9 @@ export class ServerLink {
 	modelByKey: Map<string, ModelInfo> = $derived(new Map(this.models.map((m) => [`${m.provider}\u0000${m.id}`, m] as const)));
 	providers = $state<ProviderInfo[]>([]);
 	private launchProfilesRequest: Promise<void> | undefined;
+	// Keep the labels visible while refreshing, but don't launch on an account settings just invalidated.
+	private invalidatedProfiles = false;
+	get launchProfilesInvalidated(): boolean { return this.invalidatedProfiles; }
 	launchChoices = $derived(launchChoices(this.models, this.providers, this.launchProfiles));
 	/** Each agent CLI's display name by its model-list provider (`acp-<agent>`), as the server names it. */
 	agentNames: Map<string, string> = $derived(new Map(this.launchProfiles.map((p) => [p.provider, p.agentName] as const)));
@@ -127,13 +130,17 @@ export class ServerLink {
 	refreshLaunchProfiles(replace = false): Promise<void> {
 		if (this.launchProfilesRequest && !replace) return this.launchProfilesRequest;
 		if (!this.rawModels.some((m) => m.api === "acp") && !replace) return Promise.resolve();
+		this.invalidatedProfiles = replace;
 		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
 			if (this.launchProfilesRequest !== req || this.stopped) return;
 			this.launchProfiles = profiles.map(launchProfileOf);
 		}).catch(() => {
 			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];
 		}).finally(() => {
-			if (this.launchProfilesRequest === req) this.launchProfilesRequest = undefined;
+			if (this.launchProfilesRequest === req) {
+				this.launchProfilesRequest = undefined;
+				this.invalidatedProfiles = false;
+			}
 		});
 		return this.launchProfilesRequest = req;
 	}

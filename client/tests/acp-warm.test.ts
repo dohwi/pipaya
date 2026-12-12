@@ -29,3 +29,14 @@ test("a call that throws or rejects (an older server, offline) never escapes", a
 	expect(() => { w1.poke("a"); w2.poke("a"); }).not.toThrow();
 	await flush();
 });
+
+test("a created session skips immediate warm requests without silencing other servers or later visits", async () => {
+	let now = 0;
+	const calls: string[] = [];
+	const w = new AcpWarmer(async key => { calls.push(key); }, () => now, 20_000);
+	w.mark("here\0s");
+	w.poke("here\0s"); w.poke("there\0s"); await flush();
+	expect(calls).toEqual(["there\0s"]);
+	now += 20_000; w.poke("here\0s"); await flush();
+	expect(calls).toEqual(["there\0s", "here\0s"]);
+});

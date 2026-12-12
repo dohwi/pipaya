@@ -58,7 +58,7 @@
 				data-menu-button
 				onpointerenter={(e) => menu?.hover(e, "new", newItems())}
 				onpointerleave={(e) => menu?.leave(e)}
-				onclick={(e) => menu?.click(e, "new", newItems())}
+				onclick={(e) => menu?.click(e, "new", newItems(), () => app.prepareChat(app.serverId, workdir, "menu"))}
 				aria-label={t("새 대화 또는 터미널")}
 				aria-haspopup="menu"
 				aria-expanded={menuId === "new"}

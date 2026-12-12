@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import type { AcpLaunch } from "./profiles.ts";
+import type { AcpAgentKind, AcpLaunch } from "./profiles.ts";
 import { AcpRpc, RpcError } from "./rpc.ts";
 
 interface Target { profile: string; cwd: string; launch: AcpLaunch }
@@ -16,14 +16,14 @@ function folderId(cwd: string) {
 	return `${st.dev}:${st.ino}`;
 }
 
-/** One short-lived process per server. Only initialize: never open a conversation, attach MCP, or send a prompt. */
+/** One short-lived process per server. Never open a conversation, attach MCP, or send a prompt. */
 export class AcpStandby {
 	private slot?: Slot;
 	private closing?: Promise<void>;
 	private last = -Infinity;
 	constructor(private readonly ttl = 15_000) {}
 
-	prepare(target: Target): boolean {
+	prepare(target: Target, agent: AcpAgentKind): boolean {
 		if (this.slot) {
 			if (this.matches(this.slot, target)) return true;
 			void this.clear();
@@ -37,7 +37,13 @@ export class AcpStandby {
 		const timer = setTimeout(expire, this.ttl);
 		timer.unref?.();
 		this.slot = { ...target, folder, rpc, timer };
-		void rpc.initialize().catch(expire);
+		void rpc.initialize().then(init => {
+			// Antigravity defers its expensive startup until the first session RPC. A single
+			// read-only, cwd-filtered list primes it without creating a phantom conversation.
+			// Never wait on the list for the real session/new, page through it or retain its result.
+			if (this.slot?.rpc !== rpc || agent !== "agy" || !init.agentCapabilities?.sessionCapabilities?.list) return;
+			void rpc.request("session/list", { cwd: target.cwd }).catch(() => { if (rpc.dead) expire(); });
+		}, expire);
 		return true;
 	}
 

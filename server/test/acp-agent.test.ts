@@ -349,14 +349,25 @@ test("picking another model while answering applies to the queued turn, not the 
 	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
 	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
 });
-test("first output timing is reported once and excludes prompt content", async () => {
+test("first output timing covers cold and repeated turns without prompt content", async () => {
 	const samples: unknown[] = [];
-	const { agent } = setup({ onFirstTurn: timing => samples.push(timing) });
+	const { agent } = setup({ onTurnTiming: timing => samples.push(timing) });
 	await agent.warm();
 	expect(samples).toEqual([]);
 	await agent.prompt("say hello");
 	await agent.prompt("which model");
-	expect(samples).toEqual([{ kind: "agy", standby: false, initializeMs: expect.any(Number), openMs: expect.any(Number), setupWaitMs: expect.any(Number), firstOutputMs: expect.any(Number) }]);
+	const common = { kind: "agy", output: "text", standby: false, setupWaitMs: expect.any(Number), firstOutputMs: expect.any(Number) };
+	expect(samples).toEqual([
+		{ ...common, connection: "new", initializeMs: expect.any(Number), openMs: expect.any(Number) },
+		{ ...common, connection: "reused", initializeMs: 0, openMs: 0 },
+	]);
+});
+test("a resumed turn ignores replay and empty chunks; the next tool counts only once", async () => {
+	const samples: string[] = [];
+	const { agent } = setup({ resumeSessionId: "resume", onTurnTiming: ({ connection, output }) => samples.push(`${connection}:${output}`) });
+	await agent.prompt("empty before thought");
+	await agent.prompt("use tool");
+	expect(samples).toEqual(["resume:thinking", "reused:tool"]);
 });
 test("the first prompt skips redundant settings but still applies changed choices", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "acp-choices-")), log = join(dir, "life");

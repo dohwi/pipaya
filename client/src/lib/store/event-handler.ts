@@ -80,7 +80,6 @@ export interface OpenEventContext {
   refreshActivity(): void;
   syncLocales(): void;
   onClientSettings(data: { key?: unknown; updatedAt?: unknown; origin?: unknown }): void;
-  refreshUsage(chat: ChatState): void;
   flushHeld(chat: ChatState): void;
 }
 
@@ -304,7 +303,6 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
   if (chat) {
     chat.apply(e);
     if (e.type === "run_finished" || e.type === "compaction_finished" || e.type === "session_rewound") {
-      ctx.refreshUsage(chat);
       void chat.refreshContext();
       if (e.type === "run_finished") void chat.loadCheckpoints();
     }

@@ -527,7 +527,7 @@
 	};
 	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.click(e, newKey(key), () => newItems(n, path));
+		rowMenu?.click(e, newKey(key), () => newItems(n, path), () => app.prepareChat(n.server.id, path, "menu"));
 	};
 	/** The workdir value `openIn` expects: "." for the server default, else the absolute path */
 

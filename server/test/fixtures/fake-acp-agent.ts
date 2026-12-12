@@ -102,7 +102,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 		done(hanging); hanging = undefined; continue;
 	}
 	switch (method) {
-		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, ...(process.env.FAKE_ACP_NO_HTTP ? { mcpCapabilities: { http: false } } : {}) } } }); break;
+		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, ...(process.env.FAKE_ACP_LIST ? { sessionCapabilities: { list: {} } } : {}), ...(process.env.FAKE_ACP_NO_HTTP ? { mcpCapabilities: { http: false } } : {}) } } }); break;
+		case "session/list":
+			if (process.env.FAKE_ACP_LIST === "ok") send({ id, result: { sessions: [], nextCursor: "next" } });
+			else if (process.env.FAKE_ACP_LIST !== "pending") send({ id, error: { code: -32601, message: "Unsupported" } });
+			break;
 		case "session/new":
 			openedBy = "new"; openedCwd = params.cwd;
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
@@ -399,6 +403,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					text(params.prompt.find((part: { text?: string }) => part.text?.startsWith("[Active Session Goal]"))?.text ?? "no goal note");
 					break;
 				case "say hello": text("hel"); text("lo"); break;
+				case "empty before thought": text(""); text("thinking", "agent_thought_chunk"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;
 				case "working folder": text(JSON.stringify({ openedBy, cwd: process.cwd(), openedCwd })); break;
 				case "git prompt settings": text(`${process.env.GIT_TERMINAL_PROMPT}:${process.env.GH_PROMPT_DISABLED}`); break;

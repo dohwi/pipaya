@@ -260,22 +260,47 @@ test("opening the launch menu and typing share one CLI hint, not a chat or a pro
 	const { ctx, calls } = setup();
 	const choice = { provider: "acp-claude", model: "claude1" };
 	const hints: string[][] = [];
-	const link = { id: "test", loaded: true, online: true, serverDefault: choice,
+	const link = { id: "test", loaded: true, online: true, loadingLaunchProfiles: true, serverDefault: choice,
 		models: [{ provider: choice.provider, id: choice.model, configured: true }],
 		launchChoices: [{ ref: { provider: choice.provider, profile: choice.model }, cli: true }],
 		api: { prepareAcp: async (...args: string[]) => { hints.push(args); throw new Error("old server"); } },
 	};
 	Object.defineProperty(ctx, "links", { value: { test: link } });
-	ctx.prepareChat("test", ".", true); // initially an API draft
+	ctx.prepareChat("test", ".", "draft"); // initially an API draft
 	link.online = false;
 	ctx.prepareChat("test", ".");
 	expect(hints).toEqual([]);
 	link.online = true;
+	ctx.prepareChat("test", ".", "menu"); // not Antigravity: wait for intent to start a chat
+	expect(hints).toEqual([]);
 	ctx.prepareChat("test", ".");
 	Object.assign(ctx.draft, choice);
-	ctx.prepareChat("test", ".", true);
-	ctx.prepareChat("test", "other", true);
+	ctx.prepareChat("test", ".", "draft");
+	ctx.prepareChat("test", "other", "draft");
 	expect(hints).toEqual([[choice.provider, choice.model, "."], [choice.provider, choice.model, "other"]]);
 	expect(calls).toEqual([]);
 	expect(ctx.sessions).toEqual([]);
+});
+
+test("a new chat starts during a profile refresh if the selected CLI account is already available", async () => {
+	const { ctx, api } = setup();
+	const choice = { provider: "acp-agy", model: "agy1" };
+	const calls: string[] = [];
+	Object.assign(ctx.link!, {
+		online: true, loaded: true, serverDefault: choice, loadingLaunchProfiles: true, waitForLaunchProfiles: async () => { calls.push("wait"); },
+		models: [{ provider: choice.provider, id: choice.model, configured: true }],
+		launchChoices: [{ ref: { provider: choice.provider, profile: choice.model }, cli: true }],
+		data: { sessions: [] },
+	});
+	Object.defineProperty(ctx, "links", { value: { test: ctx.link } });
+	Object.assign(api, { prepareAcp: async () => { calls.push("hint"); } });
+	ctx.prepareChat("test", ".", "menu");
+	api.createSession = async () => { calls.push("create"); return { id: "s", ...choice, runtime: "acp" } as Session; };
+	await ctx.startChat();
+	expect(calls).toEqual(["hint", "create"]);
+	expect(ctx.activeId).toBe("s");
+	Object.assign(ctx.link!, { launchProfilesInvalidated: true });
+	ctx.prepareChat("test", ".", "menu");
+	await ctx.startChat();
+	expect(calls).toEqual(["hint", "create", "wait", "create"]);
 });
