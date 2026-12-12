@@ -83,6 +83,7 @@ export type MenuIcon = "clock" | "columns" | "folder" | "group-open" | "pencil" 
 
 /** One entry of a row's "more" menu. */
 export interface MenuEntry {
+	prepare?: () => void;
 	icon: MenuIcon;
 	label: string;
 	/** Tooltip; "" for none */
@@ -187,6 +188,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 
 /** What the "+" of a server or folder does: start a conversation or a terminal, both in that place on that server. */
 export interface NewActions {
+	prepareChat?(): void;
 	chat(): void;
 	terminal(): void;
 }
@@ -194,7 +196,7 @@ export interface NewActions {
 /** The "+" menu: a new conversation, and a new terminal named for the server's OS when it says what it runs. */
 export function newMenuEntries(os: string | undefined, act: NewActions): MenuEntry[] {
 	return [
-		{ icon: "chat", label: t("새 대화"), title: "", run: act.chat },
+		{ icon: "chat", label: t("새 대화"), title: "", run: act.chat, ...(act.prepareChat ? { prepare: act.prepareChat } : {}) },
 		{
 			icon: "terminal",
 			label: os ? t("새 터미널 ({os})", { os }) : t("새 터미널"),

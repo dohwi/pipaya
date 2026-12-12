@@ -65,7 +65,8 @@ import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./ac
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
-import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
+import { AcpStandby } from "./acp/standby.ts";
+import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { LegacyResume } from "./acp/legacy-tty.ts";
 
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
@@ -170,6 +171,7 @@ export class SessionManager {
 	/** Chat models usable now (provider/model), for the tool texts; refreshed before a run is set up, at most every few seconds. */
 	private chatModelIds: string[] = [];
 	private chatModelsAt = 0;
+	private refreshingModels?: Promise<void>;
 	private closing = false;
 	private sweeper: ReturnType<typeof setInterval>;
 	/** Names, messages between sessions and `@name` hints. */
@@ -816,7 +818,7 @@ export class SessionManager {
 		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
 		// a chat the person just made starts its CLI now, so the first prompt (seconds away) does not wait for it; that start
 		// also reads the CLI's models. Not for forks or handoffs: their history is copied in after this returns.
-		if (opts?.warm && !this.warmAcp(id) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
+		if (opts?.warm && !this.warmAcp(id, true) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
 		return view;
 	}
 
@@ -2299,6 +2301,7 @@ export class SessionManager {
 	shutdown(): void {
 		clearInterval(this.sweeper);
 		this.closing = true;
+		void this.standby.clear();
 		for (const id of this.preparingAcpSends.keys()) this.stopPreparingAcpSends(id);
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
 		this.activeBtw.clear();
@@ -2396,6 +2399,7 @@ export class SessionManager {
 			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs()]);
 		}
 		if (this.bgBashShutdown) await this.bgBashShutdown;
+		if (this.closing) await this.standby.clear();
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
 		await Promise.all([...this.acpClosingById.values()]);
 		// agy subagent processes a detached run still holds (with a login copy in their folder): stop and remove them
@@ -2404,6 +2408,25 @@ export class SessionManager {
 
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
 	private acpClosingById = new Map<string, Promise<void>>();
+	private readonly standby = new AcpStandby();
+
+	/** A new-chat menu or unsent draft. Do not create directories, session records or bridge leases. */
+	prepareAcp(provider: string, model: string, cwd?: string): boolean {
+		if (!this.acp || this.closing || !isAcpProvider(provider)) return false;
+		try {
+			const dir = resolve(this.defaultWorkdir(), cwd?.trim() || ".");
+			if (this.cfg.restrictWorkspace && !isInside(this.cfg.workspaceRoot, dir)) return false;
+			if (!statSync(dir).isDirectory()) return false;
+			const selected = isAutoModel(model) ? this.accountFor(provider, model) : model;
+			const profile = acpProfileOf(selected);
+			if (!this.registry.models.getModel(provider, selected) || !this.acp.profiles.warmable(provider, profile)) return false;
+			if ([...this.live.values()].filter(l => l.acp?.warmed && !l.running).length >= ACP_WARM_MAX) return false;
+			return this.standby.prepare({ profile, cwd: dir, launch: chatLaunch(this.acp.profiles, profile) });
+		} catch { return false; } // The actual create request validates the choice and reports errors.
+	}
+
+	clearAcpStandby(profile: string) { void this.standby.clear(profile); }
+
 	/** When warming a session's CLI last failed: the next tries wait, so a broken start is not retried on every keystroke. */
 	private acpWarmFailedAt = new Map<string, number>();
 
@@ -2413,7 +2436,7 @@ export class SessionManager {
 	 * longer), which the first prompt otherwise waits through. Nothing is prompted, and a failure here is left to the next
 	 * send, which starts the CLI again and reports why. Returns whether a CLI is starting or already running.
 	 */
-	warmAcp(id: string): boolean {
+	warmAcp(id: string, newChat = false): boolean {
 		if (!this.acp || this.closing || this.rewinding.has(id) || this.terminalImports.has(id)) return false;
 		const record = this.store.get(id);
 		// a scheduled chat starts its CLI when its task runs, not when it is opened; a legacy terminal conversation is reopened by its own import on send
@@ -2424,7 +2447,7 @@ export class SessionManager {
 		if (Date.now() - (this.acpWarmFailedAt.get(id) ?? 0) < ACP_WARM_RETRY_MS) return false;
 		if (!this.acp.profiles.warmable(record.provider, acpProfileOf(record.model))) return false;
 		let live: Live;
-		try { live = this.ensureLive(record); } catch { return false; }
+		try { live = this.ensureLive(record, newChat); } catch { return false; }
 		if (!live.acp || live.running) return false;
 		live.lastActive = Date.now();
 		if (live.acp.warmed) return true;
@@ -2998,7 +3021,7 @@ export class SessionManager {
 		live.agent.state.messages = live.agent.state.messages.slice(0, -1);
 	}
 
-	private ensureLive(record: SessionRecord): Live {
+	private ensureLive(record: SessionRecord, newChat = false): Live {
 		// a worktree removed since the last run sends the session home before its tools are built
 		if (isGone(record.activeDir) && !this.live.get(record.id)?.running) { this.workdirOps.homeIfGone(record.id); record = this.store.get(record.id) ?? record; }
 		let existing = this.live.get(record.id);
@@ -3030,7 +3053,7 @@ export class SessionManager {
 
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
-		if (isAcpProvider(record.provider)) return this.ensureAcpLive(record, model);
+		if (isAcpProvider(record.provider)) return this.ensureAcpLive(record, model, newChat);
 
 		const history = this.projectedMessages(record.id);
 		const snapshot = this.store.context(record.id) ?? this.store.captureContext(record.id, {
@@ -3117,7 +3140,7 @@ export class SessionManager {
 	 * A session run by an official agent CLI over ACP: the CLI owns its tools, context and login; pipaya keeps the
 	 * transcript, app events, permissions and session-scoped MCP tools. No pi loop, compaction or model fallback.
 	 */
-	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
+	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, newChat: boolean): Live {
 		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
 		const live = {
 			nextSeq: this.store.nextSeq(record.id),
@@ -3137,7 +3160,7 @@ export class SessionManager {
 			cycleWindow: [],
 			recentErrors: [],
 		} as unknown as Live;
-		this.attachAcpAgent(record, model, live);
+		this.attachAcpAgent(record, model, live, newChat);
 		this.live.set(record.id, live);
 		return live;
 	}
@@ -3146,7 +3169,7 @@ export class SessionManager {
 	 * Starts the agent CLI of `record`'s account for `live` (a new runtime, or a run going on with another account after
 	 * automatic switching): its own bridge lease, events and process, ended by `live.unsubscribe`.
 	 */
-	private attachAcpAgent(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, live: Live): void {
+	private attachAcpAgent(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, live: Live, newChat = false): void {
 		const deps = this.acp!;
 		const history = this.projectedMessages(record.id, true);
 		const closing = this.acpClosingById.get(record.id);
@@ -3154,6 +3177,7 @@ export class SessionManager {
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			acp = createAcpAgent(deps, {
+				standby: newChat ? this.standby : undefined,
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				// a scheduled run has nobody at the keyboard: its CLI's approvals are answered like pi's own agent runs its tools
@@ -3323,6 +3347,7 @@ export class SessionManager {
 	 * when their run ends (`retireAcp`); the next prompt starts it with the new settings. Returns how many chats it touched.
 	 */
 	restartAcpProfile(profileId: string): number {
+		this.clearAcpStandby(profileId);
 		let n = 0;
 		for (const [id, live] of this.live) {
 			if (!live.acp) continue;
@@ -4218,6 +4243,11 @@ export class SessionManager {
 	/** The configured chat models (credentials present, no image models), cached briefly for `peer(action="list_models")` and runtime error hints. */
 	async refreshChatModels(): Promise<void> {
 		if (Date.now() - this.chatModelsAt < 5_000) return;
+		// Concurrent callers (including a retry after a cancelled list_models) share one scan.
+		return this.refreshingModels ??= this.readChatModels().finally(() => { this.refreshingModels = undefined; });
+	}
+
+	private async readChatModels(): Promise<void> {
 		try {
 			const all = await this.registry.models.getAvailable();
 			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.registry.isModelHidden?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);

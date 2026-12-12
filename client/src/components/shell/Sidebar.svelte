@@ -517,6 +517,7 @@
 	/** The "+" of a server or directory: a conversation or a terminal, both starting in that place. */
 	const newItems = (n: Node, path: string): RowMenuItem[] =>
 		newMenuEntries(platformName(n.platform), {
+			prepareChat: () => app.prepareChat(n.server.id, path),
 			chat: () => app.openIn(n.server.id, { workdir: path }),
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
 		});
@@ -610,6 +611,7 @@
 					})
 				: null;
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
+			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
 			toggle: () => (dir ? app.sidebar.toggleDir(key, inProject) : app.sidebar.toggleFolded(key)),
@@ -696,6 +698,7 @@
 		const anyOpen = keys.some((k) => !isDirFolded(k, true));
 		const copyTarget = manual ? (home && home !== "." ? home : null) : root;
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
+			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
 			toggle: () => app.sidebar.toggleFolded(key),

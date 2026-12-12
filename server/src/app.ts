@@ -274,6 +274,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		return s ? { until: s.until, reason: s.why } : undefined;
 	};
 	const acpLogins = new AcpLogins((id, status) => {
+		sessions.clearAcpStandby(id);
 		acpProfiles.forgetStatus(id);
 		acpQuotas.forget(id);
 		if (status === "done") {
@@ -335,6 +336,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		log: (m) => server.log.info(m),
 	});
 	sessions.attachAcp({
+		onFirstTurn: timing => server.log.info(timing, "ACP first output"),
 		bridge: acpBridge,
 		profiles: acpProfiles,
 		ids: new AcpSessionIds(db),

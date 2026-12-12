@@ -35,7 +35,18 @@ export class AcpResumeError extends Error {}
 
 type AcpConnection = { rpc: AcpRpc; replay?: ReplayedTurn[] };
 
+/** Durations only: no account, path, message or MCP data. */
+export interface AcpFirstTurnTiming {
+	kind: AcpAgentKind;
+	standby: boolean;
+	initializeMs: number;
+	openMs: number;
+	setupWaitMs: number;
+	firstOutputMs: number;
+}
+
 export interface AcpAgentOptions {
+	onFirstTurn?: (timing: AcpFirstTurnTiming) => void;
 	sessionId: string; cwd: string; kind: AcpAgentKind;
 	launch: { command: string; args: string[]; env: Record<string, string> };
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
@@ -46,6 +57,7 @@ export interface AcpAgentOptions {
 	codexBridge?: Extract<AcpMcpServer, { command: string }>;
 	promptNote?: () => string | null;
 	beforeStart?: () => void | Promise<void>;
+	takeStandby?: () => AcpRpc | undefined;
 	onDropQueued?: () => void;
 	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
@@ -129,6 +141,8 @@ export class AcpAgent {
 	private rpc?: AcpRpc;
 	private id?: string;
 	private ready = false;
+	private opening?: Pick<AcpFirstTurnTiming, "standby" | "initializeMs" | "openMs">;
+	private firstPrompt?: { sent: number; setupWaitMs: number };
 	private sentBridgeInstructions = false;
 	private bridgeSeen = false;
 	/** Called only by authenticated tools/list or tools/call on this live session. */
@@ -437,6 +451,12 @@ export class AcpAgent {
 			return;
 		}
 		if (parentCall(u) && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk")) return;
+		if (this.firstPrompt && this.opening && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk" || u.sessionUpdate === "tool_call")) {
+			const { sent, setupWaitMs } = this.firstPrompt;
+			const timing = { kind: this.kind, ...this.opening, setupWaitMs, firstOutputMs: Math.round(performance.now() - sent) };
+			this.firstPrompt = this.opening = undefined;
+			try { this.opts.onFirstTurn?.(timing); } catch { /* diagnostics cannot interrupt the stream */ }
+		}
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk": case "agent_thought_chunk":
 				this.flushCalls(); this.advanceTurn(); this.chunk(u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking", contentText(u.content)); break;
@@ -683,17 +703,37 @@ export class AcpAgent {
 		this.sentBridgeInstructions = false;
 		this.codexBridgeName = undefined;
 		this.bridgeSeen = false;
+		const notify = (m: string, p: Wire) => this.onUpdate(m, p);
+		const request = (m: string, p: Wire) => this.incoming(m, p);
+		const start = () => new AcpRpc(this.opts.launch, this.opts.cwd, notify, request, this.opts.bridgeBearer);
+		const standby = !this.id && !this.rpc ? this.opts.takeStandby?.() : undefined;
+		const initializing = performance.now();
 		let rpc: AcpRpc;
-		try { rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer); }
-		catch (e) {
+		try {
+			rpc = standby ?? start();
+			standby?.attach(notify, request, this.opts.bridgeBearer);
+		} catch (e) {
 			const message = `the agent CLI could not start: ${e instanceof Error ? e.message : String(e)}`;
 			this.health({ kind: "fault", message });
 			throw new Error(message);
 		}
 		this.rpc = rpc;
 		try {
-			const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
+			let init: Wire;
+			try { init = await rpc.initialize(); }
+			catch (e) {
+				// Speculation failed while being claimed. Retry only before any session was opened.
+				if (!standby) throw e;
+				await rpc.close();
+				if (this.disposed) throw e;
+				this.controller?.signal.throwIfAborted();
+				this.rpc = rpc = start();
+				init = await rpc.initialize();
+			}
+			if (this.disposed) throw new Error("ACP agent disposed");
+			this.controller?.signal.throwIfAborted();
 			if (init.protocolVersion !== 1) throw new Error("unsupported ACP protocol version");
+			const initialized = performance.now();
 			const mcpServers = this.opts.mcpServers.filter(s => {
 				if (!("url" in s) || init.agentCapabilities?.mcpCapabilities?.http !== false) return true;
 				this.opts.log?.(`ACP agent does not support HTTP MCP; skipped ${s.name}`);
@@ -734,6 +774,11 @@ export class AcpAgent {
 				if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error("missing ACP session id");
 				this.id = opened.sessionId;
 			}
+			if (this.opts.onFirstTurn) this.opening = {
+				standby: rpc === standby,
+				initializeMs: Math.round(initialized - initializing),
+				openMs: Math.round(performance.now() - initialized),
+			};
 			this.options = readCatalog(opened);
 			// Use only this conversation's reported choices, never a cached profile default.
 			this.sent = {};
@@ -821,6 +866,7 @@ export class AcpAgent {
 		if (this.modeOption || this.collab || res.configOptions.some((o: Wire) => o?.category === "mode" || o?.category === "collaboration_mode")) this.patchState(this.modesFrom(res));
 	}
 	private closeTurn(): void {
+		if (this.firstPrompt) this.firstPrompt = this.opening = undefined;
 		this.accepting = false;
 		this.turnController?.abort();
 		this.turnController = undefined;
@@ -829,6 +875,7 @@ export class AcpAgent {
 		if (skipQuestionNotice(message)) return;
 		const notice = questionNotices.has(message);
 		const start = () => { this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message); };
+		const began = performance.now();
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
 		this.sawTool = false;
@@ -875,6 +922,10 @@ export class AcpAgent {
 			// only a steer that came in while this very turn was being set up makes it yield at once
 			this.yieldFor = this.steeredDuringSetup ? this.turnId : 0;
 			this.steeredDuringSetup = false; this.settingUp = false;
+			if (this.opening) {
+				const sent = performance.now();
+				this.firstPrompt = { sent, setupWaitMs: Math.round(sent - began) };
+			}
 			const pending = rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
 			const res = await pending;

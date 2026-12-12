@@ -349,6 +349,15 @@ test("picking another model while answering applies to the queued turn, not the 
 	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
 	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
 });
+test("first output timing is reported once and excludes prompt content", async () => {
+	const samples: unknown[] = [];
+	const { agent } = setup({ onFirstTurn: timing => samples.push(timing) });
+	await agent.warm();
+	expect(samples).toEqual([]);
+	await agent.prompt("say hello");
+	await agent.prompt("which model");
+	expect(samples).toEqual([{ kind: "agy", standby: false, initializeMs: expect.any(Number), openMs: expect.any(Number), setupWaitMs: expect.any(Number), firstOutputMs: expect.any(Number) }]);
+});
 test("the first prompt skips redundant settings but still applies changed choices", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "acp-choices-")), log = join(dir, "life");
 	const { agent, last } = setup({ modelValue: "default", launch: { ...launch, env: { FAKE_ACP_LIFECYCLE: log } } });

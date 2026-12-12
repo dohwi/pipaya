@@ -10,11 +10,13 @@ import { resetFromReading, type AcpFailover } from "./failover.ts";
 import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
-import type { AcpProfiles } from "./profiles.ts";
+import type { AcpLaunch, AcpProfiles } from "./profiles.ts";
+import type { AcpStandby } from "./standby.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
 
 /** What SessionManager needs to run a session on an agent CLI instead of pi's own loop. */
 export interface AcpRuntimeDeps {
+	onFirstTurn?: AcpAgentOptions["onFirstTurn"];
 	profiles: AcpProfiles;
 	ids: AcpSessionIds;
 	questions: QuestionManager;
@@ -38,23 +40,29 @@ const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
 /** An answer that also drops every later approval (Claude's plan exit "Yes, and bypass permissions"): never the recommended one, and labelled. */
 const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-_ ]?access|dangerously/i.test(`${o.optionId} ${o.name}`);
 
+/** Match the actual session's launch exactly, including the account's proxy and CLI settings. */
+export function chatLaunch(profiles: AcpProfiles, profileId: string): AcpLaunch {
+	const { command, args, env, profile } = profiles.launch(profileId);
+	return { command, args, env: profile.agent === "agy" ? { ...env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } : env };
+}
+
 /**
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; asksUser?: () => boolean; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; asksUser?: () => boolean; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
 	const binding = deps.ids.get(input.sessionId, profileId);
-	const launch = deps.profiles.launch(profileId);
+	const launch = chatLaunch(deps.profiles, profileId);
 	const bridge = input.bridge?.entry;
 	const configDir = deps.profiles.configDir(profile);
-	const agy = launch.profile.agent === "agy";
+	const agy = profile.agent === "agy";
 	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
 	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
-	const codexBridge = launch.profile.agent === "codex" ? bridge : undefined;
+	const codexBridge = profile.agent === "codex" ? bridge : undefined;
 	const entry = codexBridge ? undefined : agy && bridge ? { ...bridge, name: ACP_AGY_BRIDGE_SERVER } : bridge;
 	// the skill folders this start linked into the profile: reads inside them need no question (see readsLinkedSkill)
 	let skillRoots: string[] = [];
@@ -62,15 +70,16 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
 		input.checkCwd();
-		skillRoots = provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
+		skillRoots = provisionSessionProfile({ agent: profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
 	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
 	return new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
-		kind: launch.profile.agent,
-		launch: { command: launch.command, args: launch.args, env: agy ? { ...launch.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } : launch.env },
+		kind: profile.agent,
+		launch,
+		takeStandby: () => input.standby?.take({ profile: profileId, cwd: input.cwd, launch }),
 		model: input.model,
 		messages: input.messages,
 		beforeStart,
@@ -81,6 +90,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		codexBridge,
 		promptNote: input.promptNote,
 		onState: input.onState,
+		onFirstTurn: deps.onFirstTurn,
 		archivedCalls: input.archivedCalls,
 		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,

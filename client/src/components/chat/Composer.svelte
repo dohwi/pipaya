@@ -973,6 +973,7 @@
 		voiceEnter = false;
 		syncCaret();
 		if (acpChat) app.warmChat(pane.id);
+		else if (!pane.id && text.trim()) app.prepareChat(app.serverId, app.workdir, true);
 		const combo = ime.inserted();
 		if (combo !== null) enterAction(null, combo);
 	}
