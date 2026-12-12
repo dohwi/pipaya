@@ -181,7 +181,7 @@ export function paneAdapter(app: typeof AppStore): PaneAdapter {
       // name alone, like the server's public catalog never gives it the email (the account's own entry: its default)
       // (before the accounts are read the server's name is "<account> · <model>" or the bare account name: cut it too)
       const nameOf = (m: (typeof app.models)[number]) => {
-        if (!isAcpProvider(m.provider)) return m.name;
+        if (!isAcpProvider(m.provider) || m.acpAuto) return m.name;
         if (!m.id.includes("/")) return bareModelId(m.provider, m.id);
         const cut = m.name.indexOf(" · ");
         return m.accountName ? m.name : (cut >= 0 ? m.name.slice(cut + 3) : "") || bareModelId(m.provider, m.id);

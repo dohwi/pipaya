@@ -1,5 +1,6 @@
 import { tick } from "svelte";
 import { errorText } from "./api";
+import { cliValue } from "./acp-auto";
 import { app } from "./store.svelte";
 import { workspaceViewer } from "./workspace-viewer.svelte";
 import { isTauri } from "./tauri";
@@ -76,8 +77,9 @@ async function cycleModel() {
       openPicker,
     );
   const e = app.effective;
+  // a chat on an account's model is on that model's "any account" star too
   const cur = starred.findIndex(
-    (x) => x.provider === e.provider && x.id === e.model,
+    (x) => x.provider === e.provider && (x.id === e.model || (!!x.acpAuto && !!e.model && cliValue(x.id) === cliValue(e.model))),
   );
   if (starred.length === 1 && cur === 0)
     return void app.toast(t("바꿀 다른 즐겨찾기 모델이 없습니다"), "error", undefined, openPicker);

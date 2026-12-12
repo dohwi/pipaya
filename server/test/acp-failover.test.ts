@@ -521,6 +521,24 @@ describe("one model for every account of a CLI (*/<model>)", () => {
 		unspend("c2");
 	});
 
+	test("an 'any account' default carries its strength; a bare or qualified 'any account' id goes on an account, unpinned", async () => {
+		const set = await api("PUT", "/configuration/defaults", { provider: "acp-claude", model: "*/big", thinkingLevel: "high" });
+		expect(set.status).toBe(200);
+		try {
+			const d = await api("POST", "/sessions", { cwd: ws });
+			expect(d.status).toBe(201);
+			expect(d.json.model).toBe("c1/big");
+			expect(d.json.thinkingLevel).toBe("high");
+			// "acp-claude/*/big" in `model` alone, with a pin asked for: still "any account", so no pin
+			const q = await api("POST", "/sessions", { cwd: ws, model: "acp-claude/*/big", accountPinned: true });
+			expect(q.status).toBe(201);
+			expect(q.json.model).toBe("c1/big");
+			expect(q.json.accountPinned).toBeUndefined();
+		} finally {
+			await api("PUT", "/configuration/defaults", null);
+		}
+	});
+
 	test("the id never reaches a running CLI, and moving to an API model drops the pin", async () => {
 		expect(() => deps().profiles.resolveModel("*/big")).toThrow();
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "c1/big", accountPinned: true })).json.id as string;

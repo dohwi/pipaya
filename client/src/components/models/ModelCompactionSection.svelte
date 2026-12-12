@@ -6,6 +6,7 @@
 	import ModelField from "./ModelField.svelte";
 	import { Api, type Connection } from "../../lib/api";
 	import { t } from "../../lib/i18n";
+	import { isAcpProvider } from "../../lib/agent-family";
 	import type { CompactionSettings, ModelCompaction, ModelInfo, ProviderInfo } from "../../lib/types";
 
 	/**
@@ -35,7 +36,8 @@
 		void Promise.all([api.compactionSettings(), api.models(), api.providers()]).then(([c, m, p]) => {
 			if (controller.signal.aborted) return;
 			global = c.settings;
-			models = m.filter((x) => !x.imageGeneration);
+			// compaction runs as an API call: the server refuses an agent CLI model for it
+			models = m.filter((x) => !x.imageGeneration && x.api !== "acp" && !isAcpProvider(x.provider));
 			providers = p;
 			supported = true;
 		}).catch(() => {});

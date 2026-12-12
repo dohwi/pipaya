@@ -1,13 +1,14 @@
 import { chatModelOptions } from "./chat-model-options";
 import { isAcpChat } from "./agent-family";
 import { modelArgument } from "./model-name";
+import { cliValue } from "./acp-auto";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
 import { btw } from "./btw.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { copyText } from "./clipboard";
 import { clip } from "./format";
-import type { AssistantItem, Session, UserItem } from "./types";
+import type { AssistantItem, ModelInfo, Session, UserItem } from "./types";
 import { msg, t } from "./i18n";
 import { SKILL_PREFIX } from "./slash-menu";
 import { errorText } from "./api";
@@ -102,6 +103,9 @@ export async function findChat() {
 
 /** Session targeted by slash commands: the chat peek modal when open, otherwise `activeId`. */
 const commandModels = () => chatModelOptions(app.models, id => id).map(o => o.model);
+/** The `/model` row a chat on `cur` is on: its own, or the "any account" one of its account's model. */
+const isCurrent = (m: ModelInfo, cur: { provider: string; id: string } | null | undefined) =>
+	!!cur && cur.provider === m.provider && (cur.id === m.id || (!!m.acpAuto && cliValue(cur.id) === cliValue(m.id)));
 const focusedId = (): string | null => app.focusedSessionId ?? app.activeId;
 
 /** Parent/child forks as an indented tree, across active and closed sessions. */
@@ -206,7 +210,7 @@ const DEFINITIONS: SlashCommand[] = [
 			return usable.map((m) => ({
 				value: modelArgument(m, usable),
 				desc: m.account ?? m.name,
-				current: !!cur && cur.provider === m.provider && cur.id === m.id,
+				current: isCurrent(m, cur),
 			}));
 		},
 		argumentEmpty: msg("사용할 수 있는 모델이 없습니다"),

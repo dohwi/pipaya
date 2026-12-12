@@ -754,7 +754,8 @@ export class SessionManager {
 	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
-		const auto = isAutoModel(input.model);
+		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
+		const auto = isAutoModel(this.splitSpec(input.provider, input.model, this.registry.defaultSelection?.()?.provider).model);
 		const { provider, model } = await this.resolveModel(input.provider, input.model);
 		this.assertChatModel(provider, model);
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
@@ -1340,7 +1341,7 @@ export class SessionManager {
 		const own = live ? modelDefaultLevel(live) : undefined;
 		if (own) return own;
 		const saved = this.registry.defaultSelection?.();
-		return saved && saved.provider === provider && saved.model === model && saved.thinkingLevel ? saved.thinkingLevel : "medium";
+		return saved && this.isSavedDefault(saved, provider, model) && saved.thinkingLevel ? saved.thinkingLevel : "medium";
 	}
 
 	/**
@@ -1350,8 +1351,15 @@ export class SessionManager {
 	 */
 	private startingTier(provider: string, model: string): ServiceTier | null {
 		const saved = this.registry.defaultSelection?.();
-		const chosen = saved?.provider === provider && saved.model === model ? saved.serviceTier : undefined;
+		const chosen = saved && this.isSavedDefault(saved, provider, model) ? saved.serviceTier : undefined;
 		return chosen !== undefined ? chosen : (modelDefaultTier(this.registry.models.getModel(provider, model)) ?? null);
+	}
+
+	/** Whether a chat on `provider`/`model` is the saved default: that very model, or an account's same model when the default is "any account". */
+	private isSavedDefault(saved: { provider: string; model: string }, provider: string, model: string): boolean {
+		if (saved.provider !== provider) return false;
+		if (saved.model === model) return true;
+		return isAutoModel(saved.model) && !isAutoModel(model) && model.includes("/") && model.slice(model.indexOf("/")) === saved.model.slice(saved.model.indexOf("/"));
 	}
 
 	/** A subagent on the session's own model runs at the session's speed, on another model at that model's own default. */
@@ -4173,7 +4181,9 @@ export class SessionManager {
 			return { provider: p, model: m };
 		}
 		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.registry.isModelHidden?.(m.provider, m.id));
-		const pick = m ? available.find((x) => x.id === m) : available[0];
+		const found = m ? available.find((x) => x.id === m) : available[0];
+		// an "any account" model found by its id alone still goes on an account
+		const pick = found && isAutoModel(found.id) ? { provider: found.provider, id: this.accountFor(found.provider, found.id, opts) } : found;
 		if (!pick) {
 			throw badRequest("no usable model is registered: add an endpoint and model via PUT /configuration/providers/:id, then save its API key if required");
 		}
