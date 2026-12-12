@@ -89,6 +89,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", device: "hover", label: msg("멘션 미리 보기 카드"), words: "mention hover tooltip preview card session chat 멘션 호버 툴팁 미리보기 미리 보기 카드 세션 대화" }, // i18n-ok: search words in either language
 	{ tab: "general", device: "desktopSend", label: msg("보내기 키"), words: "send key enter ctrl+enter cmd+enter newline composer 보내기 키 엔터 줄바꿈 입력" }, // i18n-ok: search words in either language
 	{ tab: "general", device: "desktopSend", label: msg("실행 중 보내기"), words: "running enter steer queue followup follow-up alt+enter 실행 중 작업 중 엔터 보내기 끼워 넣기 대기열 팔로우업" }, // i18n-ok: search words in either language
+	{ tab: "general", label: msg("CLI 실행 중 보내기"), words: "cli acp queue steer 대기열 끼워 넣기" }, // i18n-ok: search words in either language
 	{ tab: "general", device: "touchHold", label: msg("길게 눌러 바로 대기열에 넣기"), words: "mobile touch hold long press queue followup follow-up steer send menu 모바일 터치 길게 꾹 대기열 팔로우업 끼워 넣기 전송 선택창" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("알림음"), words: "sound volume notification voice recording 소리 볼륨 크기 알림 음성 녹음" }, // i18n-ok: search words in either language
 	{ tab: "general", device: "voiceDuck", label: msg("녹음 중 미디어 소리 줄이기"), words: "voice stt duck ducking media audio volume lower quiet mute recording 음성 녹음 인식 미디어 소리 볼륨 줄이기 낮추기 음소거 오디오" }, // i18n-ok: search words in either language

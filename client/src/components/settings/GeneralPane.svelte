@@ -152,8 +152,11 @@
 			<Segmented size="sm" full={false} label={t("실행 중 보내기")} value={app.prefs.runningEnter} onchange={(id) => app.prefs.setRunningEnter(id)} options={runningEnterOptions} />
 		</SettingRow>
 	{/if}
+	<SettingRow label={t("CLI 실행 중 보내기")} hint={t("대기열은 답변이 끝난 뒤 순서대로 보냅니다. 끼워 넣으면 현재 답변이 중단될 수 있습니다.")}>
+		<Segmented size="sm" full={false} label={t("CLI 실행 중 보내기")} value={app.prefs.cliRunningEnter} onchange={(id) => app.prefs.setCliRunningEnter(id)} options={runningEnterOptions} />
+	</SettingRow>
 	{#if touchHold}
-		<SettingRow label={t("길게 눌러 바로 대기열에 넣기")} hint={t("모바일에서 작업 중일 때 전송 버튼을 길게 누르면 선택 창 없이 바로 대기열에 넣습니다. 끄면 끼워 넣기·대기열 선택 창이 열립니다")}>
+		<SettingRow label={t("길게 눌러 바로 대기열에 넣기")} hint={t("끼워 넣기가 기본일 때만 길게 눌러 바로 대기열에 넣습니다. 그 외에는 두 동작 중 하나를 선택합니다")}>
 			<Switch checked={app.prefs.holdToQueue} label={t("길게 눌러 바로 대기열에 넣기")} onchange={(on) => app.prefs.setHoldToQueue(on)} />
 		</SettingRow>
 	{/if}

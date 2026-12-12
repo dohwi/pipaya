@@ -86,6 +86,7 @@ export interface FullPreferenceValues extends PreferenceValues {
   seasonal?: boolean;
   sendKey?: SendKeyMode;
   runningEnter?: RunningEnterMode;
+  cliRunningEnter?: RunningEnterMode;
   reducedMotion?: ReducedMotionPref;
   nativeInputKeys?: boolean;
   voiceKeyInInputs?: boolean;
@@ -124,6 +125,8 @@ export class Preferences {
   /** Desktop composer send key ("enter" = Enter, "mod-enter" = Ctrl/⌘+Enter). */
   sendKey = $state<SendKeyMode>(parseSendKeyMode(read<unknown>(K.sendKey, "enter")));
   /** Primary send-key behavior while a run is active ("steer" = inject mid-run, "queue" = follow up after). */
+  // A CLI steer can cancel an unfinished answer, unlike a native between-tools steer.
+  cliRunningEnter = $state<RunningEnterMode>(parseRunningEnterMode(read<unknown>(K.cliRunningEnter, null), "queue"));
   runningEnter = $state<RunningEnterMode>(parseRunningEnterMode(read<unknown>(K.runningEnter, "steer")));
   /** In-app reduced motion ("system" follows OS prefers-reduced-motion; "on" forces reduced motion). */
   reducedMotion = $state<ReducedMotionPref>(parseReducedMotionPref(read<unknown>(K.reducedMotion, "system")));
@@ -175,6 +178,7 @@ export class Preferences {
     this.mentionHover = parseMentionHover(read<unknown>(K.mentionHover, true));
     this.seasonal = parseSeasonal(read<unknown>(K.seasonal, true));
     this.sendKey = parseSendKeyMode(read<unknown>(K.sendKey, "enter"));
+    this.cliRunningEnter = parseRunningEnterMode(read<unknown>(K.cliRunningEnter, null), "queue");
     this.runningEnter = parseRunningEnterMode(read<unknown>(K.runningEnter, "steer"));
     this.reducedMotion = parseReducedMotionPref(read<unknown>(K.reducedMotion, "system"));
     this.nativeInputKeys = read<unknown>(K.nativeInputKeys, true) !== false;
@@ -322,6 +326,11 @@ export class Preferences {
   setSendKey(mode: SendKeyMode) {
     this.sendKey = parseSendKeyMode(mode);
     write(K.sendKey, this.sendKey);
+  }
+
+  setCliRunningEnter(mode: RunningEnterMode) {
+    this.cliRunningEnter = parseRunningEnterMode(mode, "queue");
+    write(K.cliRunningEnter, this.cliRunningEnter);
   }
 
   setRunningEnter(mode: RunningEnterMode) {
@@ -497,6 +506,7 @@ export class Preferences {
       seasonal: this.seasonal,
       sendKey: this.sendKey,
       runningEnter: this.runningEnter,
+      cliRunningEnter: this.cliRunningEnter,
       reducedMotion: this.reducedMotion,
       nativeInputKeys: this.nativeInputKeys,
       voiceKeyInInputs: this.voiceKeyInInputs,
@@ -520,6 +530,7 @@ export class Preferences {
     if (typeof p.mentionHover === "boolean") this.setMentionHover(p.mentionHover);
     if (typeof p.seasonal === "boolean") this.setSeasonal(p.seasonal);
     if (p.sendKey !== undefined) this.setSendKey(parseSendKeyMode(p.sendKey));
+    if (p.cliRunningEnter !== undefined) this.setCliRunningEnter(p.cliRunningEnter);
     if (p.runningEnter !== undefined) this.setRunningEnter(parseRunningEnterMode(p.runningEnter));
     if (p.reducedMotion !== undefined) this.setReducedMotion(parseReducedMotionPref(p.reducedMotion));
     if (typeof p.nativeInputKeys === "boolean") this.setNativeInputKeys(p.nativeInputKeys);

@@ -68,7 +68,7 @@ describe("createSendHoldController", () => {
 			vibrate: () => events.push("vibrate"),
 			onOpenMenu: () => events.push("menu"),
 			onDirectQueue: () => events.push("queue"),
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -110,7 +110,7 @@ describe("createSendHoldController", () => {
 			vibrate: () => events.push("vibrate"),
 			onOpenMenu: () => events.push("menu"),
 			onDirectQueue: () => events.push("queue"),
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -134,7 +134,7 @@ describe("createSendHoldController", () => {
 			holdToQueue: () => true,
 			onOpenMenu: () => events.push("menu"),
 			onDirectQueue: () => events.push("queue"),
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -156,7 +156,7 @@ describe("createSendHoldController", () => {
 			vibrate: () => events.push("vibrate"),
 			onOpenMenu: () => events.push("menu"),
 			onDirectQueue: () => events.push("queue"),
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -182,7 +182,7 @@ describe("createSendHoldController", () => {
 				// Mirrors SendControls $effect running hold.cancel() when sending flips true synchronously
 				ctrl.cancel();
 			},
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -205,7 +205,7 @@ describe("createSendHoldController", () => {
 			holdToQueue: () => true,
 			onOpenMenu: () => events.push("menu"),
 			onDirectQueue: () => events.push("queue"),
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -233,7 +233,7 @@ describe("createSendHoldController", () => {
 			holdToQueue: () => true,
 			onOpenMenu: () => events.push("menu"),
 			onDirectQueue: () => events.push("queue"),
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -256,7 +256,7 @@ describe("createSendHoldController", () => {
 				events.push("queue");
 				throw new Error("boom");
 			},
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
@@ -279,7 +279,7 @@ describe("createSendHoldController", () => {
 			holdToQueue: () => direct,
 			onOpenMenu: () => events.push("menu"),
 			onDirectQueue: () => events.push("queue"),
-			onSteer: () => events.push("steer"),
+			onPrimary: () => events.push("steer"),
 			setTimer: timers.setTimer,
 			clearTimer: timers.clearTimer,
 		});
