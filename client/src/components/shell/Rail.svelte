@@ -385,8 +385,8 @@
 		outline-offset: -2px;
 	}
 	@media (min-width: 601px) {
-		:global(:root:has(main > [data-part="tabbar"])) .top,
-		:global(:root:has(main > [data-part="tabbar"])) .tools {
+		:global(.app.has-tabbar) .top,
+		:global(.app.has-tabbar) .tools {
 			border-bottom-color: var(--tabbar-line); /* the strip's own hairline colour, so the line runs on unbroken */
 		}
 	}

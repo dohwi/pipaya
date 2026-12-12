@@ -324,6 +324,64 @@ describe("shell/sidebar-resize", () => {
     ctrl.down({ clientX: 1060, pointerId: 3, button: 2, currentTarget: null } as unknown as PointerEvent);
     expect(ctrl.resizing).toBe(false);
   });
+
+  test("coalesces rapid pointermove events to one rAF update and flushes pending moves on up()", () => {
+    const g = globalThis as unknown as {
+      requestAnimationFrame?: (cb: FrameRequestCallback) => number;
+      cancelAnimationFrame?: (id: number) => void;
+    };
+    const prevRaf = g.requestAnimationFrame;
+    const prevCaf = g.cancelAnimationFrame;
+    const queue = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    g.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = nextId++;
+      queue.set(id, cb);
+      return id;
+    };
+    g.cancelAnimationFrame = (id: number) => {
+      queue.delete(id);
+    };
+    try {
+      let width = 288;
+      let persistedW = 288;
+      let setWidthCalls = 0;
+      const ctrl = new SidebarResizeController({
+        isCollapsed: () => false,
+        setCollapsed: () => {},
+        shownWidth: () => width,
+        setWidth: (w, persist = true) => {
+          setWidthCalls++;
+          width = Math.max(220, Math.min(560, w));
+          if (persist) persistedW = width;
+        },
+      });
+
+      ctrl.down({ clientX: 288, pointerId: 1, button: 0, currentTarget: null } as unknown as PointerEvent);
+      ctrl.move({ clientX: 300, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
+      ctrl.move({ clientX: 320, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
+      ctrl.move({ clientX: 350, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
+      expect(queue.size).toBe(1);
+      expect(setWidthCalls).toBe(0);
+
+      // Running the single animation frame applies only the latest pointer position.
+      for (const cb of [...queue.values()]) cb(16);
+      queue.clear();
+      expect(setWidthCalls).toBe(1);
+      expect(width).toBe(350);
+
+      // Releasing before the next rAF flushes the pending move synchronously before persisting.
+      ctrl.move({ clientX: 410, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
+      expect(queue.size).toBe(1);
+      ctrl.up();
+      expect(queue.size).toBe(0);
+      expect(width).toBe(410);
+      expect(persistedW).toBe(410);
+    } finally {
+      g.requestAnimationFrame = prevRaf;
+      g.cancelAnimationFrame = prevCaf;
+    }
+  });
 });
 
 describe("shell/drawer-swipe", () => {

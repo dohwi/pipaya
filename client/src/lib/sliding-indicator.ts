@@ -10,6 +10,8 @@
  * Easing and duration are CSS (`.slide-ind` in app.css), which also covers reduced motion and theme flips.
  */
 
+import { schedule as scheduleFrame, unschedule as unscheduleFrame } from "./frame";
+
 export type Box = { x: number; y: number; width: number; height: number };
 type Rect = { left: number; top: number; width: number; height: number };
 type ContainerRect = Rect & {
@@ -108,6 +110,8 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 	let slideFrom: HTMLElement | null = null;
 	let slideTimer: ReturnType<typeof setTimeout> | undefined;
 	let frame = 0;
+	let restoreFrame = 0;
+	let snapped = false;
 	let disposed = false;
 	const observed = new Set<Element>();
 
@@ -159,7 +163,7 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 		container.removeAttribute("data-indicator-ready");
 	}
 
-	function measure() {
+	function readMeasure(): (() => void) | void {
 		if (disposed) return;
 		const selected = container.querySelector<HTMLElement>(selector);
 		const clippers = selected && container.isConnected ? clippingAncestors(selected) : [];
@@ -181,46 +185,78 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 			},
 			clipped,
 		) : null;
-		if (!selected || !full) return hide();
+		if (!selected || !full) return () => !disposed && hide();
 		const box = edge === "bottom" ? edgeBox(full, thickness) : full;
-		for (const name of mirror) {
-			const v = selected.getAttribute(name);
-			if (v == null) el.removeAttribute(name);
-			else if (el.getAttribute(name) !== v) el.setAttribute(name, v);
-		}
+		const mirrored = mirror.map((name) => [name, selected.getAttribute(name)] as const);
 
 		// Same target, same place: nothing to do, unless the tab we are sliding from was just removed.
 		const originGone = sliding && !!slideFrom && (!slideFrom.isConnected || !container.contains(slideFrom));
 		const unchanged = last === selected && lastBox && lastBox.x === box.x && lastBox.y === box.y && lastBox.width === box.width && lastBox.height === box.height;
-		if (unchanged && !originGone && el.style.display !== "none") return;
+		if (unchanged && !originGone && el.style.display !== "none" && mirrored.every(([n, v]) => el.getAttribute(n) === v)) return;
 
 		const newTarget = shouldSlide(last, selected, !!last && last.isConnected && container.contains(last)) && el.style.display !== "none";
 		// A moved-but-same target snaps (reflow), unless it is mid-slide from a still-present origin, where it keeps gliding.
 		const slide = newTarget || (sliding && !originGone && last === selected);
-		if (newTarget) {
-			slideFrom = last;
-			sliding = true;
-			clearTimeout(slideTimer);
-			slideTimer = setTimeout(endSlide, 1000); // transitionend does not fire when motion is reduced
-		} else if (!slide && sliding) {
-			endSlide();
-		}
-		if (!slide) el.style.transition = "none";
-		el.style.display = "";
-		el.style.width = `${box.width}px`;
-		el.style.height = `${box.height}px`;
-		el.style.transform = `translate(${box.x}px, ${box.y}px)`;
-		container.setAttribute("data-indicator-ready", "");
-		if (!slide) {
-			void el.offsetWidth; // commit the snapped position before transitions come back
-			el.style.transition = "";
-		}
-		last = selected;
-		lastBox = box;
+
+		return () => {
+			if (disposed) return;
+			for (const [name, v] of mirrored) {
+				if (v == null) el.removeAttribute(name);
+				else if (el.getAttribute(name) !== v) el.setAttribute(name, v);
+			}
+			if (newTarget) {
+				slideFrom = last;
+				sliding = true;
+				clearTimeout(slideTimer);
+				slideTimer = setTimeout(endSlide, 1000); // transitionend does not fire when motion is reduced
+			} else if (!slide && sliding) {
+				endSlide();
+			}
+			if (!slide) {
+				if (!snapped) {
+					el.style.transition = "none";
+					snapped = true;
+				}
+				if (restoreFrame) view!.cancelAnimationFrame(restoreFrame);
+				restoreFrame = view!.requestAnimationFrame(() => {
+					restoreFrame = 0;
+					if (!disposed && snapped) {
+						el.style.transition = "";
+						snapped = false;
+					}
+				});
+			} else if (snapped) {
+				if (restoreFrame) {
+					view!.cancelAnimationFrame(restoreFrame);
+					restoreFrame = 0;
+				}
+				// Commit the snapped starting point once before starting a glide to the new target.
+				void el.offsetWidth;
+				el.style.transition = "";
+				snapped = false;
+			}
+			el.style.display = "";
+			el.style.width = `${box.width}px`;
+			el.style.height = `${box.height}px`;
+			el.style.transform = `translate(${box.x}px, ${box.y}px)`;
+			container.setAttribute("data-indicator-ready", "");
+			last = selected;
+			lastBox = box;
+		};
 	}
 
+	function measure() {
+		readMeasure()?.();
+	}
+
+	const useSharedFrame = typeof window !== "undefined" && view === window;
 	function schedule() {
-		if (disposed || frame) return;
+		if (disposed) return;
+		if (useSharedFrame) {
+			scheduleFrame(el, readMeasure);
+			return;
+		}
+		if (frame) return;
 		frame = view!.requestAnimationFrame(() => {
 			frame = 0;
 			measure();
@@ -255,7 +291,9 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 		destroy() {
 			disposed = true;
 			endSlide();
+			unscheduleFrame(el);
 			view.cancelAnimationFrame(frame);
+			view.cancelAnimationFrame(restoreFrame);
 			resize?.disconnect();
 			mutations.disconnect();
 			view.removeEventListener("resize", schedule);

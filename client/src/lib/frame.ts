@@ -27,6 +27,10 @@ export function schedule(key: object, job: Job) {
 
 export function unschedule(key: object) {
 	jobs.delete(key);
+	if (jobs.size === 0 && raf) {
+		cancelAnimationFrame(raf);
+		raf = 0;
+	}
 }
 
 /** `<html data-resizing>` while the window is being resized, so heavy paint effects can pause meanwhile. */

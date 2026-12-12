@@ -862,7 +862,7 @@
 	/* Over a tab strip the header's hairline is the strip's --tabbar-line (Header.svelte): take the same colour so the line
 	   runs unbroken from under the logo to the window's right edge */
 	@media (min-width: 601px) {
-		:global(:root:has(main > [data-part="tabbar"])) .brandrow {
+		:global(.app.has-tabbar) .brandrow {
 			border-bottom-color: var(--tabbar-line);
 		}
 	}

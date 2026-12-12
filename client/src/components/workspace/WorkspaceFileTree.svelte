@@ -97,6 +97,14 @@
 		},
 		{ side: "right", collapsedWidth: RAIL_W, minWidth: 200, maxWidth: 420 },
 	);
+	let frozenPanelW = untrack(() => panelWidth);
+	const cssPanelW = $derived.by(() => {
+		if (!fileResize.resizing) {
+			frozenPanelW = panelWidth;
+			return panelWidth;
+		}
+		return frozenPanelW;
+	});
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const filterOptions = $derived([
@@ -259,7 +267,9 @@
 	class:swiping={swipe !== null}
 	inert={viewport.narrow && !open && swipe === null}
 	data-part="workspace-tree"
-	style:--wv-w="{panelWidth}px"
+	style:--wv-w="{cssPanelW}px"
+	style:width={fileResize.resizing && open ? `${panelWidth}px` : undefined}
+	style:flex-basis={fileResize.resizing && open ? `${panelWidth}px` : undefined}
 	style:translate={swipe !== null ? `${drawerWidth - swipe}px 0` : undefined}
 	aria-label={t("파일 뷰어")}
 >
@@ -557,6 +567,9 @@
 		user-select: none;
 		transition: none; /* follow the resize pointer 1:1 */
 	}
+	.ftree.dragging .ftree-in {
+		width: 100%; /* track `.ftree`'s live width directly without cascading `--wv-w` through the file tree */
+	}
 	.grip {
 		position: absolute;
 		top: 0;
@@ -635,8 +648,8 @@
 		border-bottom: 1px solid var(--border);
 	}
 	@media (min-width: 601px) {
-		:global(:root:has(main > [data-part="tabbar"])) .rtop,
-		:global(:root:has(main > [data-part="tabbar"])) .rtools {
+		:global(.app.has-tabbar) .rtop,
+		:global(.app.has-tabbar) .rtools {
 			border-bottom-color: var(--tabbar-line);
 		}
 	}
@@ -792,7 +805,7 @@
 	}
 	/* Match left Sidebar .brandrow and Header hairline over the tab strip so the top 44px line runs unbroken across all three columns */
 	@media (min-width: 601px) {
-		:global(:root:has(main > [data-part="tabbar"])) .head {
+		:global(.app.has-tabbar) .head {
 			border-bottom-color: var(--tabbar-line);
 		}
 	}
