@@ -1868,7 +1868,9 @@ export class SessionManager {
 			const running = this.live.get(id);
 			if (requestedMode === "prompt" && running?.running && !(running.acp && running.stopCause)) throw conflict('session is busy; send with mode "steer" or "follow_up"');
 		}
-		await this.refreshChatModels();
+		// ACP already has its account and model. Enumerating every provider is only needed for
+		// peer(list_models), not to send a message to the selected CLI.
+		if (!isAcpProvider(record.provider)) await this.refreshChatModels();
 		preparing?.throwIfAborted();
 		let fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
@@ -3440,6 +3442,10 @@ export class SessionManager {
 			const blocked = await this.extensionToolCall(id, { toolCall, args: params });
 			signal.throwIfAborted();
 			if (blocked) throw badRequest(blocked.reason);
+			if (name === "peer" && (params as { action: string }).action === "list_models") {
+				await raceAbort(this.refreshChatModels(), signal);
+				signal.throwIfAborted();
+			}
 			if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
 			// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
 			const result = await tool.execute(toolCallId, params, signal);

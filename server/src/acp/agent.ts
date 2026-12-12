@@ -735,7 +735,9 @@ export class AcpAgent {
 				this.id = opened.sessionId;
 			}
 			this.options = readCatalog(opened);
+			// Use only this conversation's reported choices, never a cached profile default.
 			this.sent = {};
+			this.rememberOptions(opened);
 			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options, !replay);
 			const turns = replay && this.restoreCalls(replay, cursor);
 			this.opts.onSessionId?.(this.id!); this.ready = true;
@@ -763,6 +765,9 @@ export class AcpAgent {
 		if (model && !o.modelOption) throw new Error(`the agent CLI did not offer a model selector for "${model}"; refresh its models and retry`);
 		if (model && model !== this.sent.model && o.modelOption) {
 			if (o.models.length && !o.models.some((m) => m.value === model)) throw new Error(`this account no longer offers the model "${model}"; pick another model`);
+			// A different model can have different defaults. Its reply may confirm them.
+			this.sent.effort = undefined;
+			this.sent.fast = undefined;
 			if (o.modelOption === "set_model") await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
 			else {
 				const res = await rpc.request("session/set_config_option", { sessionId: this.id, configId: o.modelOption, value: model });
@@ -773,9 +778,6 @@ export class AcpAgent {
 			this.options!.currentModel = model;
 			this.reportModel();
 			this.sent.model = model;
-			// another model may keep its own effort and speed: send the session's again
-			this.sent.effort = undefined;
-			this.sent.fast = undefined;
 		}
 		const effort = effortFor(this.state.thinkingLevel, this.options?.efforts ?? []);
 		if (effort && effort !== this.sent.effort && this.options?.effortOption) {
@@ -790,6 +792,21 @@ export class AcpAgent {
 			this.sent.fast = fast;
 		}
 	}
+	/** Some adapters restart model setup even for a no-op write. Missing values still need an explicit choice. */
+	private rememberOptions(res: Wire) {
+		if (this.options?.currentModel) this.sent.model = this.options.currentModel;
+		if (!Array.isArray(res.configOptions)) return;
+		for (const option of res.configOptions) {
+			if (!option?.id) continue;
+			const value = option.currentValue;
+			if (option.id === this.options?.effortOption && typeof value === "string") this.sent.effort = value;
+			const fast = this.options?.fastOption;
+			if (fast && option.id === fast.id) {
+				if (fast.boolean && typeof value === "boolean") this.sent.fast = value;
+				if (!fast.boolean && (value === "on" || value === "off")) this.sent.fast = value === "on";
+			}
+		}
+	}
 	/** A model change can change the efforts on offer: the CLI answers with its options again. */
 	private absorb(res: Wire) {
 		if (!Array.isArray(res?.configOptions)) return;
@@ -798,6 +815,7 @@ export class AcpAgent {
 		const prior = this.options;
 		this.options = !next.modelOption && prior?.modelOption === "set_model"
 			? { ...next, modelOption: prior.modelOption, models: prior.models, currentModel: prior.currentModel } : next;
+		this.rememberOptions(res);
 		this.reportModel();
 		this.opts.onCatalog?.(this.options);
 		if (this.modeOption || this.collab || res.configOptions.some((o: Wire) => o?.category === "mode" || o?.category === "collaboration_mode")) this.patchState(this.modesFrom(res));
