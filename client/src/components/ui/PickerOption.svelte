@@ -95,6 +95,9 @@
 		width: 22px;
 		color: var(--text-dim);
 	}
+	.pk-row.sel .lead {
+		color: var(--text);
+	}
 	.main {
 		display: flex;
 		flex-direction: column;

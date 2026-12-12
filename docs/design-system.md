@@ -229,10 +229,12 @@ When you add an icon or a button to a sidebar row: pick the column it belongs to
   connection runs it, so agy's Claude, a CLIProxy Claude and Claude Code all show the same Claude mark. List rows (the model
   picker), settings fields and the model page draw it in the text colour. In colour only where it stands for one model alone:
   the composer's chip, the icon picker, a reply's model line and the graph view's model cards.
-- **A connection shows its own logo** (`ConnectionLogo`), beside its name only: the model picker's group headers, a favourite's
-  `via` line, a connection card, an agent CLI's account header. Agent CLIs use their official logos (`TOOL_MARKS` / `COLOR_MARKS`:
-  antigravity, claude-code, codex); a custom connection uses the one picked in its form (a mark or an uploaded image), else the
-  pipaya mark; a built-in provider falls back to its maker. Drawn in its own colours, the one coloured mark of its block.
+- **A connection shows its own logo** (`ConnectionLogo`), beside its name where the connection itself is the subject: a
+  connection card, its edit form, and an agent CLI's account header. Agent CLIs use their official logos (`TOOL_MARKS` /
+  `COLOR_MARKS`: antigravity, claude-code, codex); a custom connection uses the one picked in its form (a mark or an uploaded
+  image), else the pipaya mark; a built-in provider falls back to its maker. Drawn in its own colours, the one coloured mark
+  of its block. In the model picker, group headings and favourite `via` labels stay plain text separated by hairlines so
+  connection icons never stack directly above model-row icons and blur section boundaries.
 - Never put a connection's logo on a model row, nor tint a maker's mark by connection: the name text and group say where it runs.
 
 ### Loading skeletons
@@ -436,7 +438,7 @@ sidebar, header, tab bar, composer, status line, messages, terminal, split tab.
 - 눈대중으로 맞추지 말고 DOM의 아이콘 중심을 재서 맞춥니다(6장). 결과 보고는 수정 전/후를 가이드 있는 것과 없는 것으로 나란히, 숫자와 함께 냅니다.
 - 공용 컴포넌트를 바꿀 때는 그것을 쓰는 모든 화면을 확인하고, 데스크톱 1440 · 태블릿 820 · 모바일 390 세 크기에서 확인합니다.
 - 맞춤용 `margin: -1px`이나 `translate`로 땜질하지 않습니다. 크기가 틀린 박스를 고칩니다.
-- 모델 로고(`ModelLogo`)는 연결과 관계없이 모델을 만든 회사의 로고를 씁니다. 목록에서는 글자색으로 표시합니다. 연결 로고(`ConnectionLogo`)는 연결 이름 옆에만 표시합니다. CLI 연결에는 공식 로고를, 직접 만든 연결에는 사용자가 고른 로고를 씁니다. 로고를 고르지 않은 연결에는 pipaya 로고를 씁니다. 모델 행에 연결 로고를 붙이거나 연결마다 모델 로고의 색을 바꾸지 않습니다.
+- 모델 로고(`ModelLogo`)는 연결과 관계없이 모델을 만든 회사의 로고를 씁니다. 목록에서는 글자색으로 표시합니다. 연결 로고(`ConnectionLogo`)는 연결 자체가 주인공인 자리(연결 카드·편집 폼·CLI 계정 헤더)의 연결 이름 옆에만 표시합니다. 모델 선택 모달의 그룹 헤더와 즐겨찾기 연결명은 아이콘 없이 텍스트와 구분선으로 나눠 모델 행 아이콘과 겹치지 않게 합니다. CLI 연결에는 공식 로고를, 직접 만든 연결에는 사용자가 고른 로고를 씁니다. 로고를 고르지 않은 연결에는 pipaya 로고를 씁니다. 모델 행에 연결 로고를 붙이거나 연결마다 모델 로고의 색을 바꾸지 않습니다.
 - 색만 바꾸는 `:hover`는 `@media (hover: hover)` 안에 둡니다. 터치에서는 마지막으로 탭한 행에 hover가 남아 선택된 것처럼 보입니다(`ui-lint`의 `hover`).
 - 펼친 카드·그룹 카드 안쪽은 위·아래·좌우 여백을 같게 하고, 안쪽 행 사이 간격은 바깥 카드 사이와 같게 합니다. 부모가 `gap`을 주면 자식은 마진을 더하지 않습니다.
 - 로딩 스켈레톤: 얇은 선 여러 줄 대신 굵은 블록 몇 개(사이드바 16px, 답변 줄 24px 두 줄, 질문 버블 40px)를 씁니다. 모서리는 4 / 8 / 12, 알약 모양은 쓰지 않습니다. 각 블록은 실제 내용이 놓일 자리에 재서 맞추고(사이드바 x 41, 버블 위치·첫 답변 줄), 색·움직임은 `app.css`의 `.skeleton-bar`만 씁니다.

@@ -4,10 +4,10 @@
 	import type { ProviderInfo } from "../../lib/types";
 
 	/**
-	 * A connection's own logo, beside its name (model picker groups, connection cards, agent CLI headers), never on a model
-	 * row: models show their maker. An agent CLI shows its official logo, a custom connection the one chosen for it (an
-	 * uploaded image or a mark), a built-in provider its maker's mark (Anthropic, OpenAI, …), anything else the pipaya mark.
-	 * Drawn in its own colours, the one coloured logo of its block.
+	 * A connection's own logo, beside its name (connection cards, edit forms, agent CLI headers), never on a model
+	 * row or picker group heading: models show their maker. An agent CLI shows its official logo, a custom connection
+	 * the one chosen for it (an uploaded image or a mark), a built-in provider its maker's mark (Anthropic, OpenAI, …),
+	 * anything else the pipaya mark. Drawn in its own colours, the one coloured logo of its block.
 	 */
 	let {
 		provider,
