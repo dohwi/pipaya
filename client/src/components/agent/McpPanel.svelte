@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
@@ -275,11 +276,27 @@
 			: sortActiveFirst(data?.servers ?? [], (s) => s.enabled),
 	);
 	const editingServer = $derived(form?.original ? (data?.servers.find((x) => x.name === form?.original) ?? null) : null);
-	const statusTone = (s: McpServerInfo["status"]) => (s === "ready" ? "ok" : s === "error" ? "danger" : "neutral");
 	const statusText = (s: McpServerInfo["status"]) =>
 		s === "ready" ? t("연결됨") : s === "error" ? t("오류") : s === "connecting" ? t("연결하는 중…") : t("꺼짐");
 	const target = (s: McpServerInfo) => (s.transport === "stdio" ? [s.command, ...(s.args ?? [])].join(" ") : s.url);
 </script>
+
+{#snippet serverTitle(server: McpServerInfo)}
+	<span class="name detail-name mono">{server.name}</span>
+	{#if server.status === "error"}
+		<Badge size="sm" tone="danger">{statusText(server.status)}</Badge>
+	{:else}
+		<span class="connection-state" class:ready={server.status === "ready"}>{statusText(server.status)}</span>
+	{/if}
+	<InlineFacts items={[
+		server.status === "ready" && t("도구 {n}개", { n: server.tools.length }),
+		!!server.skills?.length && t("가이드 {n}개", { n: server.skills.length }),
+	]} />
+{/snippet}
+
+{#snippet serverAddress(server: McpServerInfo)}
+	<span title={target(server)}>{server.transport === "stdio" ? "stdio" : "HTTP"} · <span class="mono">{target(server)}</span></span>
+{/snippet}
 
 <!-- the list and the form are two pages of different heights: centre the dialog again on each switch -->
 <div class="body" aria-busy={loading} use:recentreOn={form !== null}>
@@ -310,13 +327,8 @@
 					<div class="detail-head">
 						<ItemIcon {serverId} kind="mcp" id={editingServer.name} {refresh} off={!editingServer.enabled} large />
 						<div class="detail-ident">
-							<div class="detail-title">
-								<span class="detail-name mono">{editingServer.name}</span>
-								<Badge size="sm" tone={statusTone(editingServer.status)}>{statusText(editingServer.status)}</Badge>
-								{#if editingServer.status === "ready"}<Badge size="sm" variant="outline">{t("도구 {n}개", { n: editingServer.tools.length })}</Badge>{/if}
-								<Badge size="sm" variant="outline">{editingServer.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
-							</div>
-							<span class="detail-sub mono" title={target(editingServer)}>{target(editingServer)}</span>
+							<div class="detail-title">{@render serverTitle(editingServer)}</div>
+							<span class="detail-sub">{@render serverAddress(editingServer)}</span>
 						</div>
 					</div>
 					{#if editingServer.error}
@@ -379,7 +391,7 @@
 										{:else if info && !info.enabled}
 											<Badge size="sm" tone="neutral">{t("비활성")}</Badge>
 										{:else if info && !info.modelInvocable}
-											<Badge size="sm" variant="outline">{t("수동 전용")}</Badge>
+											<InlineFacts items={[t("수동 전용")]} />
 										{/if}
 									</div>
 									<div class="skill-actions">
@@ -441,14 +453,8 @@
 				<li animate:reflow in:rowIn out:rowOut>
 					<ListItem off={!s.enabled} onopen={() => edit(s)}>
 						{#snippet lead()}<ItemIcon {serverId} kind="mcp" id={s.name} {refresh} off={!s.enabled} large />{/snippet}
-						{#snippet title()}
-							<span class="name mono">{s.name}</span>
-							<Badge size="sm" tone={statusTone(s.status)}>{statusText(s.status)}</Badge>
-							{#if s.status === "ready"}<Badge size="sm" variant="outline">{t("도구 {n}개", { n: s.tools.length })}</Badge>{/if}
-							{#if s.skills?.length}<Badge size="sm" variant="outline">{t("가이드 {n}개", { n: s.skills.length })}</Badge>{/if}
-							<Badge size="sm" variant="outline">{s.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
-						{/snippet}
-						{#snippet sub()}<span class="mono" title={target(s)}>{target(s)}</span>{/snippet}
+						{#snippet title()}{@render serverTitle(s)}{/snippet}
+						{#snippet sub()}{@render serverAddress(s)}{/snippet}
 						{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
 						{#if s.error}<p class="meta err">{s.error}</p>{/if}
 					</ListItem>
@@ -495,6 +501,8 @@
 	@media (hover: hover) { .back:hover { background: var(--bg-hover); color: var(--text); } }
 	.back :global(svg) { width: 18px; height: 18px; stroke-width: 1.9; }
 	.ftitle { font-size: var(--fs-sm); line-height: 20px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.connection-state { color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
+	.connection-state.ready { color: var(--ok); }
 	.detail-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-side); }
 	.detail-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 	.detail-ident { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }

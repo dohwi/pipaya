@@ -62,7 +62,7 @@ def check_modals(p):
         ("settings", ["SET"]),
         # the server's panes are in the same settings nav (srvtab); on a phone the nav item opens the pane as its own page
         ("settings-agent", ["SET", '.nav button.srvtab:has-text("에이전트")']),
-        ("add-conn", ["SET", '.nav button.srvtab:has-text("모델")', 'button:has-text("연결 추가")']),
+        ("add-conn", ["SET", '.nav button.srvtab:has-text("모델")', '.subtabs button:has-text("API")', 'button:has-text("연결 추가")']),
         ("model-picker", ["button.trigger"]),
     ]
     check_sizes = [(1440, 900), (1441, 901), (820, 1180), (390, 844)]

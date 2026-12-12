@@ -80,7 +80,7 @@ def settings(label):
 
 
 CHAT = ["open:로그인 버그 수정"]
-MODELS = settings("모델")
+MODELS = settings("모델") + ['.subtabs button:has-text("API")']
 CONNECT = MODELS + ['button:text-is("연결 추가")']
 API_KEY = CONNECT + ['.cm button:text-is("API KEY")']
 EDIT = MODELS + ['[data-provider="fake"] button:text-is("수정")']

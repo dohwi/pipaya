@@ -21,6 +21,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
+  facts     outline badges side by side: use InlineFacts instead of boxing each detail.
   chip      markup `class="chip …"`: a hand-made state pill (use Badge; a toggle is a Switch, one-of-N a Segmented).
             Allowed when the element carries `data-lint-ok` or the line holds a <!-- comment --> saying why
 Exit code 1 when something is flagged.
@@ -229,6 +230,11 @@ def main():
         if f.suffix != ".svelte":
             continue
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
+        # Multiple outline badges in a title wrap like independent buttons on small screens.
+        for title in re.finditer(r"\{#snippet title\(\)\}(.*?)\{/snippet\}", text, re.S):
+            if len(re.findall(r'<Badge\b[^>]*variant="outline"', title.group(1))) > 1:
+                line_num = text.count("\n", 0, title.start()) + 1
+                hits.append((f"{f.relative_to(ROOT)}:{line_num}", "facts", "Group plain metadata with InlineFacts"))
         tlines = text.split("\n")
         for i, line in enumerate(tlines):
             if f.name in ("ItemIcon.svelte", "ToolMark.svelte") and re.search(r"<(?:button|input|IconButton|Modal)\b|\bonclick=", line):

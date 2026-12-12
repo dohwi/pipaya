@@ -3,6 +3,7 @@
 	import { onDestroy, untrack } from "svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
@@ -451,8 +452,8 @@
 						<ListItem off={!s.enabled}>
 							{#snippet title()}
 								<span class="name">{labelOf(s)}</span>
-								<Badge size="sm" variant="outline">{cadence(s)}</Badge>
-								{#if result}<Badge size="sm" tone={result.tone}>{result.label}</Badge>{/if}
+								<InlineFacts items={[cadence(s), result?.tone === "ok" && result.label]} />
+								{#if result && result.tone !== "ok"}<Badge size="sm" tone={result.tone}>{result.label}</Badge>{/if}
 							{/snippet}
 							{#snippet actions()}
 								<Button size="sm" onclick={() => runNow(s)} disabled={busy}>{t("지금 실행")}</Button>

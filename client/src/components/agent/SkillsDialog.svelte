@@ -4,7 +4,7 @@
 	import IconButton from "../ui/IconButton.svelte";
 	import { abortable } from "../../lib/abortable";
 	import Notice from "../ui/Notice.svelte";
-	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import SkillEditor from "./SkillEditor.svelte";
 	import SkillViewer from "./SkillViewer.svelte";
@@ -158,49 +158,45 @@
 {#snippet list(mode: Mode)}
 	<ul class="list">
 		{#each sortActiveFirst(shown, (s) => effective(s, mode)) as s (s.name)}
-{@const on = effective(s, mode)}
-{@const hasReset = mode === "project" && s.override !== null}
-<li animate:reflow in:rowIn out:rowOut>
-{#snippet resetAction()}
-	<button type="button" class="link small" onclick={() => reset(s)} disabled={saving[mode + s.name]} title={t("기본값을 따르도록 되돌리기")}>{t("되돌리기")}</button>
-{/snippet}
-	<ListItem off={!on} onopen={() => (viewing = s.name)} actions={hasReset ? resetAction : undefined}>
-		{#snippet lead()}
-			<ItemIcon serverId={app.serverId} kind="skill" id={s.name} cwd={target.cwd} {refresh} off={!on} large />
-		{/snippet}
-		{#snippet title()}
-			<span class="name mono">{s.name}</span>
-			<Badge size="sm" variant="outline">{s.scope === "project" ? t("프로젝트") : s.scope === "builtin" ? t("기본 내장") : t("전역")}</Badge>
-			{#if !s.modelInvocable}<Badge size="sm" variant="outline" title={t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.")}>{t("수동 전용")}</Badge>{/if}
-			{#if hasReset}
-				<Badge size="sm" variant="solid" tone="accent">{s.override ? t("프로젝트에서 켬") : t("프로젝트에서 끔")}</Badge>
-			{:else if mode === "global" && s.override !== null}
-				<Badge size="sm" variant="outline">{t("프로젝트 설정 있음")}</Badge>
-			{/if}
-			{#if loaded.has(s.name)}<Badge size="sm" tone="ok">{t("이 대화에서 불러옴")}</Badge>
-			{:else if injected.has(s.name)}<Badge size="sm" variant="outline">{t("이 대화에 주입됨")}</Badge>{/if}
-		{/snippet}
-		{#snippet sub()}
-			<span title={s.description || home(s.path)}>{s.description || home(s.path)}</span>
-		{/snippet}
-		{#snippet trail()}
-			<Switch
-				checked={on}
-				disabled={saving[mode + s.name]}
-				onchange={next => toggle(s, next, mode)}
-				label="{s.name} {mode === 'project' ? t('이 프로젝트') : t('모든 프로젝트')}"
-			/>
-		{/snippet}
-	</ListItem>
-</li>
+			{@const on = effective(s, mode)}
+			{@const hasReset = mode === "project" && s.override !== null}
+			<li animate:reflow in:rowIn out:rowOut>
+				<ListItem off={!on} onopen={() => (viewing = s.name)}>
+					{#snippet lead()}
+						<ItemIcon serverId={app.serverId} kind="skill" id={s.name} cwd={target.cwd} {refresh} off={!on} large />
+					{/snippet}
+					{#snippet title()}
+						<span class="name mono">{s.name}</span>
+						<InlineFacts items={[
+							s.scope === "project" ? t("프로젝트") : s.scope === "builtin" ? t("기본 내장") : t("전역"),
+							!s.modelInvocable && t("수동 전용"),
+							mode === "global" && s.override !== null && t("프로젝트 설정 있음"),
+							loaded.has(s.name) ? t("이 대화에서 불러옴") : injected.has(s.name) && t("이 대화에 주입됨"),
+						]} title={!s.modelInvocable ? t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.") : undefined} />
+					{/snippet}
+					{#snippet sub()}
+						<span title={s.description || home(s.path)}>{s.description || home(s.path)}</span>
+					{/snippet}
+					{#snippet trail()}
+						<Switch checked={on} disabled={saving[mode + s.name]} onchange={next => toggle(s, next, mode)}
+							label="{s.name} {mode === 'project' ? t('이 프로젝트') : t('모든 프로젝트')}" />
+					{/snippet}
+					{#if hasReset}
+						<div class="override">
+							<span>{s.override ? t("프로젝트에서 켬") : t("프로젝트에서 끔")}</span>
+							<button type="button" class="link" aria-label={`${s.name} ${t("되돌리기")}`} onclick={() => reset(s)} disabled={saving[mode + s.name]} title={t("기본값을 따르도록 되돌리기")}>{t("되돌리기")}</button>
+						</div>
+					{/if}
+				</ListItem>
+			</li>
 		{:else}
-<EmptyState as="li">
-	{#if data?.skills.length}
-		{t("일치하는 스킬이 없습니다.")}
-	{:else}
-		{t("스킬이 없습니다.")} <span class="mono">~/.agents/skills/&lt;{t("스킬 이름")}&gt;/SKILL.md</span> {t("또는 프로젝트의")} <span class="mono">.agents/skills/</span>{t("에 추가하세요.")}
-	{/if}
-</EmptyState>
+			<EmptyState as="li">
+				{#if data?.skills.length}
+					{t("일치하는 스킬이 없습니다.")}
+				{:else}
+					{t("스킬이 없습니다.")} <span class="mono">~/.agents/skills/&lt;{t("스킬 이름")}&gt;/SKILL.md</span> {t("또는 프로젝트의")} <span class="mono">.agents/skills/</span>{t("에 추가하세요.")}
+				{/if}
+			</EmptyState>
 		{/each}
 	</ul>
 {/snippet}
@@ -279,10 +275,10 @@
 
 <style>
 	.tools { display: flex; padding: 0 var(--dlg-px) var(--dlg-foot-t); flex: none; }
+	.override { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; }
 	.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-	.link { padding: 0; font: inherit; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); text-decoration: underline; background: none; border: 0; cursor: pointer; }
-	.link.small { font-size: var(--fs-2xs); line-height: 18px; }
+	.link { padding: 0 4px; min-height: 28px; font: inherit; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); text-decoration: underline; background: none; border: 0; cursor: pointer; }
 	@media (hover: hover) {
 		.link:hover:not(:disabled) { color: var(--text); }
 	}

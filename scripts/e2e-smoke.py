@@ -802,6 +802,27 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             settings.get_by_role("button", name="뒤로").tap()
             expect(settings.get_by_role("tab", name="확장")).to_be_visible()
             expect(settings.get_by_role("button", name="뒤로")).to_have_count(0)
+            # Routine metadata should fit beside a short name without pushing the switch below the title.
+            # Use a local response only; this never sets up or contacts a real MCP server.
+            tools = [{"tool": f"tool{i}", "name": f"mcp_browser_tool{i}", "description": ""} for i in range(12)]
+            server = {"name": "browser", "status": "ready", "enabled": True, "transport": "http",
+                      "url": "https://example.org/browser", "skills": ["guide"], "tools": tools}
+            pp.route(api_base + "/mcp", lambda route: route.fulfill(json={"servers": [server], "ready": 1, "tools": len(tools)}))
+            settings.get_by_role("tab", name=re.compile(r"^MCP")).first.tap()
+            card = settings.locator(".item").filter(has_text="browser").first
+            expect(card).to_contain_text("도구 12개")
+            expect(card).to_contain_text("가이드 1개")
+            expect(card.get_by_role("switch", name="browser")).to_be_checked()
+            assert card.evaluate("""el => {
+                const box = selector => el.querySelector(selector).getBoundingClientRect();
+                const center = sel => box(sel).top + box(sel).height / 2;
+                return box('.line').height <= 20 && Math.abs(center('.item-icon') - center('[role=switch]')) < 1;
+            }"""), "short MCP row wrapped or lost its switch alignment"
+            card.locator(".expand").tap()
+            expect(settings.locator(".detail-card")).to_contain_text("HTTP")
+            settings.locator(".fhead .back").tap()
+            settings.get_by_role("button", name="뒤로", exact=True).tap()
+            pp.unroute(api_base + "/mcp")
             settings.get_by_role("tab", name="내 설정").tap()
             font = settings.locator("#terminal-font")
             font.press("ArrowDown")

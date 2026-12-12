@@ -2,6 +2,7 @@
 	import { untrack } from "svelte";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -153,7 +154,7 @@
 	{#if form}
 		<form class="form" onsubmit={submit}>
 			{#if form.original}
-				<div class="ftitle"><span class="name mono">/prompt:{form.original}</span><Badge size="sm" variant="outline">{scopeText(form.scope)}</Badge></div>
+				<div class="ftitle"><span class="name mono">/prompt:{form.original}</span><InlineFacts items={[scopeText(form.scope)]} /></div>
 			{:else}
 				<FormField label={t("이름")} hint={t("소문자, 숫자, 하이픈(-)만 쓸 수 있습니다. 입력창에서는 /prompt:이름 으로 부릅니다.")}>
 					<input class="field mono" bind:value={form.name} placeholder="code-review" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" required />

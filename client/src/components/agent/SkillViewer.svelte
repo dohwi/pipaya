@@ -1,5 +1,5 @@
 <script lang="ts">
-	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import DialogBody from "../ui/DialogBody.svelte";
@@ -127,15 +127,11 @@
 			<EmptyState loading />
 		{:else if source}
 			<section class="summary">
-				<div class="badges">
-					<Badge size="sm" variant="outline">{source.scope === "project" ? t("프로젝트") : source.scope === "builtin" ? t("기본 내장") : t("전역")}</Badge>
-					{#if source.manualOnly}
-						<Badge size="sm" variant="outline" title={t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.")}>{t("수동 전용")}</Badge>
-					{/if}
-					{#if source.linked}
-						<Badge size="sm" variant="outline">{t("심볼릭 링크")}</Badge>
-					{/if}
-				</div>
+				<InlineFacts items={[
+					source.scope === "project" ? t("프로젝트") : source.scope === "builtin" ? t("기본 내장") : t("전역"),
+					source.manualOnly && t("수동 전용"),
+					source.linked && t("심볼릭 링크"),
+				]} title={source.manualOnly ? t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.") : undefined} />
 				<p class="desc">{source.description}</p>
 			</section>
 
@@ -178,12 +174,6 @@
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
 		background: var(--bg);
-	}
-	.badges {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px;
 	}
 	.desc {
 		margin: 0;

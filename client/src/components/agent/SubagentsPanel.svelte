@@ -2,6 +2,7 @@
 	import { untrack } from "svelte";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
@@ -176,7 +177,7 @@
 				<div class="ftitle">
 					{#if editingRole}<ItemIcon {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} large />{/if}
 					<span class="name mono">{form.original}</span>
-					<Badge size="sm" variant="outline">{scopeText(form.scope)}</Badge>
+					<InlineFacts items={[scopeText(form.scope)]} />
 				</div>
 			{:else}
 				<FormField label={t("이름")}>

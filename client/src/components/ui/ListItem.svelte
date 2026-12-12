@@ -277,6 +277,7 @@
 			grid-row: 2;
 		}
 		.act > .side {
+			flex-wrap: wrap;
 			grid-row: 3;
 			grid-column: 1 / -1;
 			min-height: 0;

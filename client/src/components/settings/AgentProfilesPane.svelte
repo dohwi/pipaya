@@ -8,6 +8,7 @@
 	import ModelLogo from "../models/ModelLogo.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import DialogBody from "../ui/DialogBody.svelte";
@@ -165,10 +166,10 @@
 		const at = order.indexOf(p.id);
 		return p.sameAccountAs.find((id) => order.indexOf(id) >= 0 && order.indexOf(id) < at);
 	};
-	/** The line under the name: the account (its email only when the name is not already it) and its organization. */
+	/** The line under the name: account, organization and plan. Never repeat an email used as the label. */
 	function accountLine(p: AcpProfile): string {
 		const parts = p.account
-			? [p.label === p.account.email ? "" : p.account.email, p.account.organization ?? ""]
+			? [p.label === p.account.email ? "" : p.account.email, p.account.organization ?? "", planLabel(p.account.plan)]
 			: [p.setup.loggedIn === true ? t("로그인됨 · 계정 정보를 읽지 못했습니다") : t("로그인 전")];
 		return parts.filter(Boolean).join(" · ");
 	}
@@ -476,7 +477,7 @@
 							</span>
 							{#if agentFailover?.enabled || hasCliSettings(g.agent)}
 								<span class="gactions">
-									{#if agentFailover?.enabled}<Badge size="sm" variant="outline">{t("자동 전환")}</Badge>{/if}
+									{#if agentFailover?.enabled}<InlineFacts items={[t("자동 전환")]} />{/if}
 									{#if hasCliSettings(g.agent)}
 										<Button size="sm" variant="ghost" aria-label={t("{name} 설정", { name: g.agent.name })} onclick={() => openCliSettings(g.agent.id)}><Icon name="settings" /> {t("CLI 설정")}</Button>
 									{/if}
@@ -490,30 +491,32 @@
 								{@const repeat = repeatOf(p)}
 								<li class="acct" class:off={!p.enabled} data-profile={p.id}>
 									<div class="phead">
-										<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />
-										<div class="pname">
-											{#if renaming?.id === p.id}
-												<InlineRenameField
-													variant="inline"
-													value={renaming.value}
-													maxlength={60}
-													ariaLabel={t("계정 이름")}
-													oninput={(v) => renaming && (renaming.value = v)}
-													oncommit={commitRename}
-													oncancel={() => (renaming = null)}
-												/>
-											{:else}
-												<span class="ptitle">{p.label}</span>
-												{#if accountLine(p)}<span class="pid">{accountLine(p)}</span>{/if}
-											{/if}
+										<div class="profile-info">
+											<div class="pname">
+												{#if renaming?.id === p.id}
+													<InlineRenameField
+														variant="inline"
+														value={renaming.value}
+														maxlength={60}
+														ariaLabel={t("계정 이름")}
+														oninput={(v) => renaming && (renaming.value = v)}
+														oncommit={commitRename}
+														oncancel={() => (renaming = null)}
+													/>
+												{:else}
+													<span class="ptitle">{p.label}</span>
+													{@const account = accountLine(p)}
+													{#if account}<span class="pid">{account}</span>{/if}
+												{/if}
+											</div>
+											{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
+											{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
+											{:else if p.setup.fault}<Badge tone="danger">{t("오류")}</Badge>
+											{:else if p.spent}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
+											{:else if p.setup.loggedIn === true}<Badge tone="ok">{t("사용 가능")}</Badge>
+											{:else if p.setup.loggedIn === false}<Badge tone="warn">{t("로그인 필요")}</Badge>{/if}
 										</div>
-										{#if planLabel(p.account?.plan)}<Badge variant="outline">{planLabel(p.account?.plan)}</Badge>{/if}
-										{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
-										{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
-										{:else if p.setup.fault}<Badge tone="danger">{t("오류")}</Badge>
-										{:else if p.spent}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
-										{:else if p.setup.loggedIn === true}<Badge tone="ok">{t("사용 가능")}</Badge>
-										{:else if p.setup.loggedIn === false}<Badge tone="warn">{t("로그인 필요")}</Badge>{/if}
+										<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />
 									</div>
 									{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
 									<!-- how the account goes out and whether switching may pick it: only when either is not the default -->
@@ -731,9 +734,10 @@
 	.acct { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
 	.acct:last-child { border-bottom: 0; }
 	.phead { display: flex; align-items: center; gap: 8px; min-height: 22px; } /* the 22px switch sets the row */
-	.phead > :global(.badge) { flex: none; }
+	/* Wrap the status as a unit instead of squeezing the account name to a few letters. */
+	.profile-info { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 	/* name and account share one line; a long email wraps under the name */
-	.pname { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+	.pname { flex: 1 1 200px; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 	.ptitle { font-weight: 550; font-size: var(--fs-md); line-height: 20px; overflow-wrap: anywhere; }
 	.pid { font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
 	.acct.off .ptitle, .acct.off .pid { color: var(--text-faint); }

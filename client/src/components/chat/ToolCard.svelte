@@ -237,6 +237,9 @@
 	});
 
 	const usesCodeFrame = $derived(name === "edit" || name === "write" || readCodeView);
+	// The inner file header only exists for files that can be opened from this pane.
+	const showBody = $derived(open && !questionOnly);
+	const statsInBody = $derived(showBody && (grepView || lsView || delegateView || (usesCodeFrame && !!fileTarget && !!pane.id)));
 </script>
 
 <div class="call" data-part="tool" data-fold class:awaiting class:failed data-state={run.state}>
@@ -246,21 +249,23 @@
 		<span class="name" class:mono={!native} class:shimmer={working} title={native ? heading : undefined}>{heading}</span>
 		{#if summary && !(native && open && delegateView)}<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{summary}</span>{/if}
 		<span class="meta">
-			{#if editDiffs.length > 0 && (editTotals.added || editTotals.removed)}
-				<span class="stat mono" aria-label={`+${editTotals.added} -${editTotals.removed}`}>
-					{#if editTotals.added}<span class="stat-add">+{editTotals.added}</span>{/if}
-					{#if editTotals.removed}<span class="stat-del">-{editTotals.removed}</span>{/if}
-				</span>
-			{:else if name === "write" && writeLinesCount > 0}
-				<span class="stat mono"><span class="stat-add">+{writeLinesCount}</span></span>
-			{:else if readRangeLabel}
-				<span class="stat mono stat-range">{readRangeLabel}</span>
-			{:else if grepMatches != null}
-				<span class="stat mono stat-range">{t("{n}건", { n: grepMatches })}</span>
-			{:else if lsCount != null}
-				<span class="stat mono stat-range">{t("{n}개", { n: lsCount })}</span>
-			{:else if delegateTurns != null}
-				<span class="stat mono stat-range">{t("{n}턴", { n: delegateTurns })}</span>
+			{#if !statsInBody}
+				{#if editDiffs.length > 0 && (editTotals.added || editTotals.removed)}
+					<span class="stat mono" aria-label={`+${editTotals.added} -${editTotals.removed}`}>
+						{#if editTotals.added}<span class="stat-add">+{editTotals.added}</span>{/if}
+						{#if editTotals.removed}<span class="stat-del">-{editTotals.removed}</span>{/if}
+					</span>
+				{:else if name === "write" && writeLinesCount > 0}
+					<span class="stat mono"><span class="stat-add">+{writeLinesCount}</span></span>
+				{:else if readRangeLabel}
+					<span class="stat mono stat-range">{readRangeLabel}</span>
+				{:else if grepMatches != null}
+					<span class="stat mono stat-range">{t("{n}건", { n: grepMatches })}</span>
+				{:else if lsCount != null}
+					<span class="stat mono stat-range">{t("{n}개", { n: lsCount })}</span>
+				{:else if delegateTurns != null}
+					<span class="stat mono stat-range">{t("{n}턴", { n: delegateTurns })}</span>
+				{/if}
 			{/if}
 			{#if working}<span class="dots" role="status" aria-label={label}><i></i><i></i><i></i></span>
 			{:else if awaiting}<span class="need">{label}</span>
@@ -273,7 +278,7 @@
 		</span>
 	</button>
 
-	{#if open && !questionOnly}
+	{#if showBody}
 		<div class="body" in:collapseIn out:collapseOut>
 			{#if locations.length}
 				<ul class="locations mono" aria-label={t("도구가 참조한 파일")}>
