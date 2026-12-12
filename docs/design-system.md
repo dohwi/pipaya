@@ -59,7 +59,9 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   strength in its own `data-level` colour at 12%) and the fill slides. 32px tall (md), so a choice never
   outweighs the field or text beside it. `sm` is the settings-row size: 34px, 14px labels, `--border-strong` frame on
   `--bg`, exactly like the `Select` / `Button` `sm` in the rows above and below it (28px with a faint see-through frame
-  read as a different control under a dropdown). Focus rings sit inside the cell (`outline-offset: -2px`).
+  read as a different control under a dropdown). `toolbar` is the compact mode switch beside icon actions:
+  28px tall, 12px labels and 8px horizontal padding per cell (file preview/source). Focus rings sit inside the
+  cell (`outline-offset: -2px`).
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
     picker (`PickerOption`).
   - **An ordered strength or speed is a `Ladder`** (the same bar; names stay quiet, only the chosen and hovered step
