@@ -27,7 +27,7 @@ function every(): UINode {
 					},
 					{
 						type: "list", id: "list", emptyText: "none",
-						items: [{ id: "i1", title: "One", description: "d", badge: "b" }, { id: "i2", title: "Two" }],
+						items: [{ id: "i1", title: "One", description: "d", badge: "b", tone: "warning" }, { id: "i2", title: "Two" }],
 					},
 					{ type: "button", id: "go", label: "Go", variant: "danger", disabled: false },
 				],
