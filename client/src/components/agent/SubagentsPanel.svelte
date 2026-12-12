@@ -250,22 +250,25 @@
 			<ListGroup title={scopeText(g.scope)} count={t("{on}/{total}개 사용", { on: g.items.filter((r) => r.enabled).length, total: g.items.length })} path={g.path}>
 				<ul class="list">
 					{#each g.items as r (`${r.scope}/${r.name}`)}
-						{@const metaSummary = `${r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}${r.thinking ? ` · ${r.thinking}` : ""} · ${t("도구 {n}개", { n: r.tools.length })} · ${t("최대 {n}회", { n: r.maxTurns })}`}
+						{@const model = r.model ? modelRefName(models, r.model) : t("대화 모델")}
+						{@const modelHint = r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || model) : t("호출한 대화의 모델")}
 						<li animate:reflow in:rowIn out:rowOut data-role={r.name}>
 							<ListItem off={!r.enabled || r.overridden} onopen={() => edit(r)}>
 								{#snippet lead()}<ItemIcon {serverId} kind="role" id={`${r.scope}/${r.name}`} {cwd} {refresh} off={!r.enabled || r.overridden} large />{/snippet}
 								{#snippet title()}
-									<span class="name mono">{r.name}</span>
-									<Badge size="sm" variant="outline" title={r.model && modelRefName(models, r.model) !== r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || undefined) : undefined}>{r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}</Badge>
-									<Badge size="sm" variant="outline">{t("도구 {n}개", { n: r.tools.length })}</Badge>
+									<span class="role-heading">
+										<span class="name mono">{r.name}</span>
+										<span class="role-meta">
+											<span class="role-model" title={modelHint}>{model}</span>
+											<span aria-hidden="true">·</span>
+											<span>{t("도구 {n}개", { n: r.tools.length })}</span>
+										</span>
+									</span>
 									{#if r.enabled && r.overridden}<Badge size="sm" tone="warn">{t("프로젝트 역할이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet sub()}
-									{#if r.description}
-										<span title={r.description}>{r.description}</span>
-									{:else}
-										<span class="mono" title={metaSummary}>{metaSummary}</span>
-									{/if}
+									{@const summary = r.description || [r.thinking, t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
+									<span title={summary}>{summary}</span>
 								{/snippet}
 								{#snippet trail()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}
 							</ListItem>
@@ -291,6 +294,18 @@
 	.groups { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.list > li { border-radius: var(--radius); } /* the ListItem card's corner, so a jump's outline (.flash) follows it */
+	.role-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; width: 100%; min-width: 0; }
+	.role-meta {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		max-width: 100%;
+		color: var(--text-faint);
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		white-space: nowrap;
+	}
+	.role-model { overflow: hidden; text-overflow: ellipsis; }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 	.back { display: inline-flex; align-items: center; gap: 4px; height: var(--control-h-sm); padding: 0 8px 0 0; border-radius: var(--radius-control); color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; }
