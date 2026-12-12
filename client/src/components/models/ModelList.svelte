@@ -80,7 +80,8 @@
 			{@const probe = id ? tests[id] : undefined}
 			<div class="mitem" class:off={r.disabled || r.unavailable} animate:reflow>
 				<div class="mrow">
-					<button type="button" class="mopen" onclick={() => onopen(i)}>
+					<!-- .wide: a row-wide button must not shrink on press, or the chevron at its edge slides out from under the pointer and the click is lost -->
+					<button type="button" class="mopen wide" onclick={() => onopen(i)}>
 						<span class="mlogo"><ModelLogo conn={connection} icon={r.icon} provider={form.id} model={r.id} size={18} /></span>
 						<span class="mname" title={r.name.trim() || id}>{r.name.trim() || id || t("새 모델")}</span>
 						{#if (r.fromUpstream && !r.unavailable) || matchedOf(r)}
@@ -203,6 +204,13 @@
 	}
 	.res.bad {
 		color: var(--danger);
+	}
+	/* pressing the row tints the whole line (test and switch included); the global .wide tint (a square inside the row padding) is switched off */
+	.mitem:has(.mopen:active:not(:disabled)) {
+		background: var(--bg-active);
+	}
+	.mitem .mopen:active:not(:disabled) {
+		background-color: transparent;
 	}
 	.mitem:last-child {
 		border-bottom: 0;
