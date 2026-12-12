@@ -90,8 +90,9 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   `input/textarea/select` no longer reset `outline`. No `0 0 0 3px var(--accent-soft)`.
 - **A jump target flashes.** Opening settings at a setting (search hit, "내 설정에서 열기", a problem's link) adds `.flash`:
   a whole card, list item or connection gets a 2px `--accent` outline that fades; a single row inside a card (`.row`, `.ff`,
-  `.zoom`) gets a 3px `--accent` bar in the card's left padding (10px left of the row, its full height) that fades. A ring or
-  a tinted box around a row inside a bordered card read as a box in a box.
+  `.zoom`) in a `.set-group` gets an `--accent-soft` band across the card's full inner width (square, 6px past the row's
+  top and bottom, behind its content) that fades. A ring, a rounded tint or a side bar around a row inside a bordered card
+  read as a box in a box.
 - **Disabled is explicit.** `--disabled-bg` / `--disabled-border` / `--disabled-fg` (dark #161619 / #26262d / #63636d, light #f5f5f7 / #e4e4e7 / #8f8f99).
   No blanket `opacity` on a `:disabled` / `.disabled` rule (`ui-lint` `disabled`): on dark it made controls vanish.
 - **Hairline tinted groups, no box-in-box.** `.set-group`, `SessionsPanel .group`, and dialog-level `ListItem` / `EmptyState.card` surfaces are tinted groups with a subtle outer `1px solid var(--border)` hairline (`--radius-sm` 8px; light `#e4e4e7`, dark `#2b2b30`), and sidebars carry a `1px solid var(--border)` boundary hairline. Inside a bordered `.set-group`, `--item-bg` (`var(--bg)`) and `--item-border: transparent` keep inner rows/cards (`ListItem`, `EmptyState`, `ModelPage .capsw`, `ExtensionView` cards/lists) borderless or separated by `1px` dividers only — never a bordered card inside another bordered card. A selected row is a Hairline Inset Fill (`--bg-active` + 1px `--border-strong`, `--radius-xs`/6px); inactive siblings carry `1px solid transparent` so selecting never moves the layout.
