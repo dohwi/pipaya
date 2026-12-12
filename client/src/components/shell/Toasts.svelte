@@ -30,19 +30,31 @@
 		const r = (stage.querySelector<HTMLElement>(".overlay") ?? stage).getBoundingClientRect();
 		// the strips at the top of that column (connection / version / "done" banners): toasts float right below them
 		const above = [...stage.querySelectorAll<HTMLElement>(STAGE_STRIPS)].map((e) => e.getBoundingClientRect().bottom);
-		box = stageToastBox(r, above, zoom);
+		const next = stageToastBox(r, above, zoom);
+		if (box && next && box.left === next.left && box.width === next.width && box.top === next.top) return;
+		box = next;
+	}
+
+	let measureRaf = 0;
+	function scheduleMeasure() {
+		if (measureRaf || overModal || (app.feedback.notices.length === 0 && app.globalToasts.length === 0)) return;
+		measureRaf = requestAnimationFrame(() => {
+			measureRaf = 0;
+			measure();
+		});
 	}
 
 	$effect(() => {
 		// re-attach when the layout around the stage or zoom scale changes shape
-		void [app.servers.length, app.feedback.notices.length, app.globalToasts.length, app.compat, app.prefs.uiScale, overModal, app.sidebar.collapsed, app.sidebar.open, viewport.narrow, app.activeGroup?.id, app.graphOpen, app.net];
-		if (overModal) return;
+		const hasItems = app.feedback.notices.length > 0 || app.globalToasts.length > 0;
+		void [app.servers.length, app.compat, app.prefs.uiScale, overModal, app.sidebar.collapsed, app.sidebar.open, viewport.narrow, app.activeGroup?.id, app.graphOpen, app.net];
+		if (overModal || !hasItems) return;
 		let ro: ResizeObserver | undefined;
 		let dead = false;
 		tick().then(() => {
 			if (dead) return;
 			measure();
-			ro = new ResizeObserver(measure);
+			ro = new ResizeObserver(scheduleMeasure);
 			const stage = document.querySelector(".stage");
 			const overlay = stage?.querySelector(".overlay");
 			if (stage) ro.observe(stage);
@@ -51,12 +63,16 @@
 		});
 		return () => {
 			dead = true;
+			if (measureRaf) {
+				cancelAnimationFrame(measureRaf);
+				measureRaf = 0;
+			}
 			ro?.disconnect();
 		};
 	});
 </script>
 
-<svelte:window onresize={measure} />
+<svelte:window onresize={scheduleMeasure} />
 
 <div
 	class="toasts"

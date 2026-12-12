@@ -9,6 +9,7 @@
 	import Icon from "../ui/Icon.svelte";
 	import { orderQueued, queuedLabel, queuedShown, queuedTone } from "../../lib/queue";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
+	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { released } from "../../lib/pointer";
 
 	type Queued = { mode: "steer" | "follow_up"; text: string; deferred?: boolean };
@@ -57,7 +58,10 @@
 	$effect(() => {
 		const pane = wrap?.closest<HTMLElement>('[data-part="pane"]');
 		if (!pane) return;
-		const ro = new ResizeObserver(() => (paneH = pane.clientHeight));
+		const ro = new ResizeObserver(() => {
+			const h = pane.clientHeight;
+			if (h !== paneH) paneH = h;
+		});
 		ro.observe(pane);
 		return () => ro.disconnect();
 	});
@@ -72,9 +76,19 @@
 	});
 	const listH = $derived(userH === null ? baseH : Math.min(maxH, Math.max(baseH, userH)));
 	let resize: { y: number; h: number } | null = null;
+	let pendingGripY: number | null = null;
+	const gripKey = {};
+	function applyGripY(clientY: number) {
+		if (!resize) return;
+		// The composer is anchored at the bottom, so pulling up (smaller clientY) makes the list taller.
+		const h = Math.min(maxH, Math.max(baseH, resize.h + resize.y - clientY));
+		userH = h <= baseH ? null : h;
+	}
 	function onGripDown(e: PointerEvent) {
 		if (e.button !== 0) return;
 		e.preventDefault();
+		pendingGripY = null;
+		unscheduleWrite(gripKey);
 		resize = { y: e.clientY, h: listH };
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
@@ -83,11 +97,25 @@
 	const keepFocus = (e: MouseEvent) => e.preventDefault();
 	function onGripMove(e: PointerEvent) {
 		if (!resize) return;
-		// The composer is anchored at the bottom, so pulling up (smaller clientY) makes the list taller.
-		const h = Math.min(maxH, Math.max(baseH, resize.h + resize.y - e.clientY));
-		userH = h <= baseH ? null : h;
+		if (typeof requestAnimationFrame !== "function") {
+			applyGripY(e.clientY);
+			return;
+		}
+		pendingGripY = e.clientY;
+		scheduleWrite(gripKey, () => {
+			if (!resize || pendingGripY === null) return;
+			const y = pendingGripY;
+			pendingGripY = null;
+			applyGripY(y);
+		});
 	}
 	function onGripUp(e: PointerEvent) {
+		unscheduleWrite(gripKey);
+		if (resize && pendingGripY !== null) {
+			const y = pendingGripY;
+			pendingGripY = null;
+			applyGripY(y);
+		}
 		const el = e.currentTarget as HTMLElement;
 		if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
 		resize = null;
@@ -106,13 +134,10 @@
 		window.addEventListener("resize", sync);
 		window.visualViewport?.addEventListener("resize", sync);
 		return () => {
+			unscheduleWrite(gripKey);
 			window.removeEventListener("resize", sync);
 			window.visualViewport?.removeEventListener("resize", sync);
 		};
-	});
-	$effect(() => {
-		void listH;
-		syncFade();
 	});
 	let drag: { y: number; top: number; moved: boolean } | null = null;
 	// A press that dragged the list is not also a click that opens the row under the pointer.
@@ -169,7 +194,7 @@
 	<!-- A window splitter (WAI-ARIA): focusable, with value attributes; ↑/↓, Home and End resize like the drag. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 	<div class="grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label={t("대기열 높이 조절")} aria-valuemin={baseH} aria-valuemax={maxH} aria-valuenow={listH} title={t("끌어서 높이 조절 · 더블 클릭으로 원래 크기")}
-		onpointerdown={onGripDown} onmousedown={keepFocus} onpointermove={onGripMove} onpointerup={onGripUp} onpointercancel={onGripUp} onlostpointercapture={() => (resize = null)} ondblclick={() => (userH = null)} onkeydown={onGripKey}></div>
+		onpointerdown={onGripDown} onmousedown={keepFocus} onpointermove={onGripMove} onpointerup={onGripUp} onpointercancel={onGripUp} onlostpointercapture={() => { unscheduleWrite(gripKey); pendingGripY = null; resize = null; }} ondblclick={() => (userH = null)} onkeydown={onGripKey}></div>
 {/if}
 {#if thumb || canGrow}
 	<p class="count" role="status" aria-label={t("{n}개 대기 중", { n: total })}>

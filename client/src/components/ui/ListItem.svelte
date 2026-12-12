@@ -23,7 +23,7 @@
 	}: { off?: boolean; lead?: Snippet; title: Snippet; actions?: Snippet; children?: Snippet } = $props();
 </script>
 
-<div class="item" class:off class:act={!!actions}>
+<div class="item" class:off class:act={!!actions} class:no-lead={!lead}>
 	{#if lead}<span class="lead">{@render lead()}</span>{/if}
 	<div class="info">
 		<div class="line">{@render title()}</div>
@@ -127,7 +127,7 @@
 		gap: 0 12px; /* no row gap: the lines keep their own 4 / 8px margins, as in the flex column they came from */
 		align-items: start;
 	}
-	.item.act:not(:has(.lead)) {
+	.item.act.no-lead {
 		grid-template-columns: minmax(0, 1fr) auto;
 	}
 	.act .info {
@@ -141,7 +141,7 @@
 		grid-row: 1;
 		grid-column: 2;
 	}
-	.act:not(:has(.lead)) .line {
+	.act.no-lead .line {
 		grid-column: 1;
 	}
 	.act > .side {
@@ -151,7 +151,7 @@
 	.act .info > :global(:not(.line)) {
 		grid-column: 2 / -1;
 	}
-	.act:not(:has(.lead)) .info > :global(:not(.line)) {
+	.act.no-lead .info > :global(:not(.line)) {
 		grid-column: 1 / -1;
 	}
 	/* A phone: the title row is too narrow for the name, its badges and two buttons, so the actions become the card's last

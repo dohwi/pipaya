@@ -47,8 +47,8 @@ export function onFontsLoaded(fn: () => void): () => void {
 }
 
 /** Build a Canvas `FontSpec` from an element's computed style, with an optional weight override. */
-export function fontSpecOf(el: Element, weightOverride?: string): FontSpec {
-	const cs = getComputedStyle(el);
+export function fontSpecOf(el: Element, weightOverride?: string, precomputed?: CSSStyleDeclaration): FontSpec {
+	const cs = precomputed ?? getComputedStyle(el);
 	const style = cs.fontStyle && cs.fontStyle !== "normal" ? `${cs.fontStyle} ` : "";
 	const weight = weightOverride ?? cs.fontWeight ?? "400";
 	const size = cs.fontSize || "14px";

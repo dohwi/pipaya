@@ -70,6 +70,16 @@
 			maxWidth: () => (typeof window === "undefined" ? 800 : Math.max(DOCK_MIN_W, Math.round(window.innerWidth * 0.7))),
 		},
 	);
+	$effect(() => () => resize.cancel());
+
+	let frozenDockW = 360;
+	const cssDockW = $derived.by(() => {
+		if (!resize.resizing) {
+			frozenDockW = width;
+			return width;
+		}
+		return frozenDockW;
+	});
 
 	let edgeEl = $state<HTMLElement>();
 	function foldDock(e: MouseEvent) {
@@ -100,7 +110,8 @@
 		class:resizing={resize.resizing}
 		class:folding={resize.resizing && resize.foldingPreview}
 		data-part="dock"
-		style:--dock-w="{width}px"
+		style:--dock-w="{cssDockW}px"
+		style:width={resize.resizing && !collapsed ? `min(${width}px, 70vw)` : undefined}
 		aria-label={t("확장 패널")}
 	>
 		{#if !viewport.narrow}

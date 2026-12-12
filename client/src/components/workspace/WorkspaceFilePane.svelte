@@ -5,6 +5,7 @@
 	import { MAX_CLIPBOARD_FILE_BYTES, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { highlightCode, onHighlightReady } from "../../lib/code-highlight";
 	import { baseName, extOf, parseTable, previewKind, sizeLabel, type PreviewKind } from "../../lib/files";
+	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { t, tc } from "../../lib/i18n";
 	import { isPhone, surfaceIn, surfaceOut } from "../../lib/motion";
 	import { saveFile } from "../../lib/save-file";
@@ -564,33 +565,59 @@
 	let sending = $state(false);
 	let popoverEl = $state<HTMLElement>();
 	let draggingPopover = $state(false);
+	let stopPopoverDrag: (() => void) | null = null;
 
 	function startPopoverDrag(e: PointerEvent) {
 		if (e.button !== 0 || !popoverEl) return;
 		const target = e.target as HTMLElement | null;
 		if (target?.closest("button, textarea, input")) return;
 		e.preventDefault();
+		stopPopoverDrag?.();
 		draggingPopover = true;
 		const rect = popoverEl.getBoundingClientRect();
 		const offsetX = e.clientX - rect.left;
 		const offsetY = e.clientY - rect.top;
-		const onMove = (ev: PointerEvent) => {
-			const w = popoverEl?.offsetWidth || rect.width;
-			const h = popoverEl?.offsetHeight || rect.height;
-			const margin = 8;
-			const left = Math.max(margin, Math.min(ev.clientX - offsetX, window.innerWidth - w - margin));
-			const top = Math.max(margin, Math.min(ev.clientY - offsetY, window.innerHeight - h - margin));
+		const w = popoverEl.offsetWidth || rect.width;
+		const h = popoverEl.offsetHeight || rect.height;
+		const margin = 8;
+		const dragKey = {};
+		let pending: { x: number; y: number } | null = null;
+		const apply = (pt: { x: number; y: number }) => {
+			const left = Math.max(margin, Math.min(pt.x - offsetX, window.innerWidth - w - margin));
+			const top = Math.max(margin, Math.min(pt.y - offsetY, window.innerHeight - h - margin));
 			popoverPos = { top: Math.round(top), left: Math.round(left) };
 		};
-		const onUp = () => {
+		const onMove = (ev: PointerEvent) => {
+			pending = { x: ev.clientX, y: ev.clientY };
+			scheduleWrite(dragKey, () => {
+				if (!pending) return;
+				const pt = pending;
+				pending = null;
+				apply(pt);
+			});
+		};
+		const cleanup = (flush: boolean) => {
+			unscheduleWrite(dragKey);
+			if (flush && pending) {
+				const pt = pending;
+				pending = null;
+				apply(pt);
+			} else {
+				pending = null;
+			}
 			draggingPopover = false;
 			window.removeEventListener("pointermove", onMove);
 			window.removeEventListener("pointerup", onUp);
-			window.removeEventListener("pointercancel", onUp);
+			window.removeEventListener("pointercancel", onCancel);
+			if (stopPopoverDrag === abort) stopPopoverDrag = null;
 		};
+		const onUp = () => cleanup(true);
+		const onCancel = () => cleanup(false);
+		const abort = () => cleanup(false);
+		stopPopoverDrag = abort;
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
-		window.addEventListener("pointercancel", onUp);
+		window.addEventListener("pointercancel", onCancel);
 	}
 
 	function clearSelection() {
@@ -1024,6 +1051,7 @@
 	});
 
 	onDestroy(() => {
+		stopPopoverDrag?.();
 		clearTimeout(copiedTimer);
 		workspaceViewer.paneControl = null;
 	});

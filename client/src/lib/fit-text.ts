@@ -1,5 +1,5 @@
 import { schedule, unschedule } from "./frame";
-import { fontSpecOf, measureTextWidth } from "./text-measure";
+import { fontSpecOf, measureTextWidth, onFontsLoaded } from "./text-measure";
 
 /** Shared ResizeObserver so mounting many cards does not create hundreds of observer instances. */
 const roCallbacks = new WeakMap<Element, Set<() => void>>();
@@ -132,22 +132,144 @@ export function tailKeepLast(node: HTMLElement, text: string | readonly string[]
 	return fitTail(node, text, true);
 }
 
+const pxNum = (v: string | null | undefined) => {
+	const n = Number.parseFloat(v ?? "");
+	return Number.isFinite(n) ? n : 0;
+};
+
+/**
+ * Update a text-only element in place by mutating its existing `Text` node's `.data` instead of replacing
+ * `textContent`. Assigning `textContent` destroys and re-inserts a `#text` node, which triggers `childList`
+ * MutationObservers and Chromium's ancestor `:has()` invalidation cascade during live resizes.
+ */
+function setText(node: HTMLElement, text: string) {
+	if (node.childNodes.length === 1 && node.firstChild?.nodeType === 3) {
+		const t = node.firstChild as Text;
+		if (t.data !== text) t.data = text;
+		return;
+	}
+	if (node.textContent !== text) node.textContent = text;
+}
+
+/**
+ * Available content width for `node` in px without mutating its `textContent`.
+ * Flex-grow / block boxes already report their full budget in `clientWidth`; shrink-to-fit boxes
+ * (e.g. `.wp` inside inline-flex `.where`, or `flex: 0 1 auto` `.dname` inside `.dlabel`) derive their
+ * maximum width from their parent / grandparent so shortened text can expand again when the container widens.
+ */
+function availableWidth(node: HTMLElement, cs: CSSStyleDeclaration = getComputedStyle(node)): number {
+	const parent = node.parentElement;
+	if (!parent) return node.clientWidth;
+	const parentCs = getComputedStyle(parent);
+	const parentDisplay = parentCs.display;
+	const isFlexParent = parentDisplay === "flex" || parentDisplay === "inline-flex";
+	const isInlineShrinkParent = parentDisplay === "inline-flex" || parentDisplay === "inline-grid" || parentDisplay === "inline-block";
+
+	// Fast path: flex-grow child inside a non-inline-shrink flex container (e.g. `.dparent`, `.path`) already fills its budget.
+	if (isFlexParent && !isInlineShrinkParent && pxNum(cs.flexGrow) > 0) {
+		return node.clientWidth;
+	}
+	if (!isFlexParent && !isInlineShrinkParent) {
+		return node.clientWidth;
+	}
+
+	const selfInset = Math.max(0, node.offsetWidth - node.clientWidth);
+	const grand = parent.parentElement;
+	const grandCs = grand ? getComputedStyle(grand) : null;
+	const isColumnFlexGrand =
+		grandCs !== null &&
+		(grandCs.display === "flex" || grandCs.display === "inline-flex") &&
+		grandCs.flexDirection.startsWith("column");
+	const parentAlign = parentCs.alignSelf === "auto" ? (grandCs?.alignItems ?? "stretch") : parentCs.alignSelf;
+	// A child of a column flex container with `align-self: flex-start` (e.g. Header `.where`) blockifies `inline-flex`
+	// to `flex` while still shrinking to fit its content width up to the grandparent's width.
+	const parentShrinksToContent =
+		isInlineShrinkParent || (isColumnFlexGrand && parentAlign !== "stretch" && parentAlign !== "normal");
+
+	if (parentShrinksToContent) {
+		if (!grand || !grandCs) return node.clientWidth;
+		const grandInner = grand.clientWidth - pxNum(grandCs.paddingLeft) - pxNum(grandCs.paddingRight);
+		const negMargin = -Math.min(0, pxNum(parentCs.marginLeft)) - Math.min(0, pxNum(parentCs.marginRight));
+		let maxParent = grandInner + negMargin;
+		if (parentCs.maxWidth && parentCs.maxWidth.endsWith("px")) {
+			const mw = pxNum(parentCs.maxWidth);
+			if (mw > 0) maxParent = Math.min(maxParent, mw);
+		}
+		const other = Math.max(0, parent.offsetWidth - node.offsetWidth);
+		return Math.max(0, maxParent - other - selfInset);
+	}
+
+	// Block-level flex parent where `node` is shrink-to-fit (`flex: 0 1 auto`, e.g. `.dname` beside `.dparent`).
+	const parentInner = parent.clientWidth - pxNum(parentCs.paddingLeft) - pxNum(parentCs.paddingRight);
+	const gap = pxNum(parentCs.columnGap && parentCs.columnGap !== "normal" ? parentCs.columnGap : parentCs.gap);
+	let visibleCount = 0;
+	let sibMin = 0;
+	for (let i = 0; i < parent.children.length; i++) {
+		const child = parent.children[i] as HTMLElement;
+		const childCs = getComputedStyle(child);
+		if (childCs.display === "none" || childCs.position === "absolute" || childCs.position === "fixed") continue;
+		visibleCount++;
+		if (child === node) {
+			sibMin += pxNum(childCs.marginLeft) + pxNum(childCs.marginRight);
+			continue;
+		}
+		const w = childCs.flexShrink === "0" ? child.offsetWidth : Math.max(0, pxNum(childCs.minWidth));
+		sibMin += w + pxNum(childCs.marginLeft) + pxNum(childCs.marginRight);
+	}
+	const gaps = visibleCount > 1 ? gap * (visibleCount - 1) : 0;
+	return Math.max(0, parentInner - gaps - sibMin - selfInset);
+}
+
 function fitTail(node: HTMLElement, input: string | readonly string[], keepLast: boolean) {
 	const toList = (v: string | readonly string[]) => (typeof v === "string" ? tailCandidates(v) : v.length ? [...v] : [""]);
 	let candidates = toList(input);
-	const fit = () => {
-		for (const c of candidates) {
-			node.textContent = c;
-			if (node.scrollWidth <= node.clientWidth) return;
+	let rendered = "";
+	const fitRead = (): (() => void) | void => {
+		const cs = getComputedStyle(node);
+		const maxW = availableWidth(node, cs);
+		const spec = fontSpecOf(node, undefined, cs);
+		const firstW = measureTextWidth(candidates[0] ?? "", spec);
+		if (firstW !== null) {
+			if (maxW <= 0 && !node.offsetParent) return;
+			let chosen = keepLast ? candidates[candidates.length - 1]! : "";
+			if (maxW > 0) {
+				for (let i = 0; i < candidates.length; i++) {
+					const c = candidates[i]!;
+					const w = i === 0 ? firstW : measureTextWidth(c, spec)!;
+					if (w <= maxW + 0.5) {
+						chosen = c;
+						break;
+					}
+				}
+			}
+			if (chosen === rendered && node.textContent === chosen) return;
+			return () => {
+				rendered = chosen;
+				setText(node, chosen);
+			};
 		}
-		node.textContent = keepLast ? candidates[candidates.length - 1]! : "";
+		// Fallback when Canvas 2D is unavailable (e.g. happy-dom tests).
+		for (const c of candidates) {
+			setText(node, c);
+			if (node.scrollWidth <= node.clientWidth) {
+				rendered = c;
+				return;
+			}
+		}
+		const fallback = keepLast ? candidates[candidates.length - 1]! : "";
+		rendered = fallback;
+		setText(node, fallback);
 	};
-	const later = () => schedule(node, fit);
+	const later = () => schedule(node, fitRead);
 	const stopSelf = observeResize(node, later);
 	// a shrink-to-fit pill/button (e.g. header `.where`) does not grow back by itself once shortened: watch its ancestors too
 	const stopParent = node.parentElement ? observeResize(node.parentElement, later) : () => {};
 	const stopGrand = node.parentElement?.parentElement ? observeResize(node.parentElement.parentElement, later) : () => {};
-	fit();
+	const stopFonts = onFontsLoaded(later);
+	// Seed initial text immediately so first paint is never empty, then batch the layout measurement into the next frame.
+	rendered = keepLast ? candidates[candidates.length - 1]! : "";
+	setText(node, rendered);
+	later();
 	return {
 		update(next: string | readonly string[]) {
 			const list = toList(next);
@@ -155,7 +277,7 @@ function fitTail(node: HTMLElement, input: string | readonly string[], keepLast:
 			candidates = list;
 			later();
 		},
-		destroy: () => (stopSelf(), stopParent(), stopGrand(), unschedule(node)),
+		destroy: () => (stopSelf(), stopParent(), stopGrand(), stopFonts(), unschedule(node)),
 	};
 }
 
@@ -164,15 +286,21 @@ function fitTail(node: HTMLElement, input: string | readonly string[], keepLast:
  * Idle rows keep the plain ellipsis. Only measures; the animation itself is CSS (see `.title:global([data-over])`).
  */
 export function marquee(node: HTMLElement, _text: string) {
+	let mq: HTMLElement | null = null;
+	let lastOver: boolean | undefined;
+	let lastDuration = "";
 	/** Reads in the frame's read phase, writes in its write phase (lib/frame.ts), so a row that mounts or changes does not force a layout of its own. */
 	const measure = (): (() => void) | void => {
-		const mq = node.querySelector<HTMLElement>(".mq");
+		if (!mq || !mq.isConnected) mq = node.querySelector<HTMLElement>(".mq");
 		if (!mq) return;
 		// measured idle (inline, clipped): the text overflows its box only when it really does not fit
 		// (or the whole text waits unseen beside a shortened one: the graph's ids, `.cut` + an absolute `.track`)
 		const over = node.scrollWidth > node.clientWidth + 1 || mq.offsetWidth > node.clientWidth + 1;
 		const duration = over ? `${Math.max(6, (mq.offsetWidth + 32) / 40)}s` : "";
+		if (over === lastOver && (!over || duration === lastDuration)) return;
 		return () => {
+			lastOver = over;
+			lastDuration = duration;
 			if (over) {
 				node.dataset.over = "";
 				// ~40px per second, never frantic for a title that only just overflows
@@ -184,8 +312,9 @@ export function marquee(node: HTMLElement, _text: string) {
 	// Rows mount in bulk when a conversation appears (a send, a list reload): each measured at once, every one of them forced
 	// a layout of the page. The first fit lands in the next frame instead, together with the other rows'.
 	const stop = observeResize(node, later);
+	const stopFonts = onFontsLoaded(later);
 	later();
-	return { update: later, destroy: () => (stop(), unschedule(node)) };
+	return { update: later, destroy: () => (stop(), stopFonts(), unschedule(node)) };
 }
 
 /** `text` cut to `keep` characters with "…" in the middle: the start (a family, a host) and the end (a size, a port) stay. */
@@ -205,15 +334,13 @@ export function middleCut(text: string, keep: number): string {
 export function middle(node: HTMLElement, text: string) {
 	let full = text;
 	const fitRead = (): (() => void) | void => {
-		// Restore full text before reading `clientWidth` when previously truncated, so a shrink-to-fit box
-		// (like a host in `.meta > .give`) expands again when its parent widens. On mount it is already `full`.
-		if (node.textContent !== full) node.textContent = full;
-		const maxW = node.clientWidth;
-		if (maxW <= 0) return;
-		const spec = fontSpecOf(node);
+		const cs = getComputedStyle(node);
+		const spec = fontSpecOf(node, undefined, cs);
 		const fullW = measureTextWidth(full, spec);
 		if (fullW !== null) {
-			if (fullW <= maxW + 0.5) return () => { if (node.textContent !== full) node.textContent = full; };
+			const maxW = availableWidth(node, cs);
+			if (maxW <= 0) return;
+			if (fullW <= maxW + 0.5) return node.textContent !== full ? () => setText(node, full) : undefined;
 			let lo = 1, hi = [...full].length - 1;
 			while (lo < hi) {
 				const mid = Math.ceil((lo + hi) / 2);
@@ -222,33 +349,34 @@ export function middle(node: HTMLElement, text: string) {
 				else hi = mid - 1;
 			}
 			const out = middleCut(full, lo);
-			return () => { if (node.textContent !== out) node.textContent = out; };
+			return node.textContent !== out ? () => setText(node, out) : undefined;
 		}
 		// Fallback when Canvas 2D is unavailable (e.g. happy-dom tests).
-		node.textContent = full;
+		setText(node, full);
 		if (node.scrollWidth <= node.clientWidth) return;
 		let lo = 1, hi = [...full].length - 1;
 		while (lo < hi) {
 			const mid = Math.ceil((lo + hi) / 2);
-			node.textContent = middleCut(full, mid);
+			setText(node, middleCut(full, mid));
 			if (node.scrollWidth <= node.clientWidth) lo = mid;
 			else hi = mid - 1;
 		}
-		node.textContent = middleCut(full, lo);
+		setText(node, middleCut(full, lo));
 	};
 	const later = () => schedule(node, fitRead);
 	const stopSelf = observeResize(node, later);
 	// a box sized by its own text (a host in a facts line) does not grow back by itself: watch the line it sits in too
 	const stopParent = node.parentElement ? observeResize(node.parentElement, later) : () => {};
-	node.textContent = full;
+	const stopFonts = onFontsLoaded(later);
+	setText(node, full);
 	later();
 	return {
 		update(next: string) {
 			if (next === full) return;
 			full = next;
-			node.textContent = full;
+			setText(node, full);
 			later();
 		},
-		destroy: () => (stopSelf(), stopParent(), unschedule(node)),
+		destroy: () => (stopSelf(), stopParent(), stopFonts(), unschedule(node)),
 	};
 }

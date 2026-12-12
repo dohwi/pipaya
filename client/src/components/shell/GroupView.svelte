@@ -4,6 +4,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { alignPosition, isolate, linkedDividers, measure, moveDividers, positionOf, snapPosition, type Divider, type Layout, type Path } from "../../lib/layout";
 	import type { Group } from "../../lib/types";
+	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { released } from "../../lib/pointer";
 
 	let { group }: { group: Group } = $props();
@@ -11,25 +12,29 @@
 	// px kept between panes. A zoomed pane keeps it too: flush with the group's edges its frame would sit on the window
 	// edge, where a fractional display scale rounds the last pixel away (the right/bottom line vanished).
 	const GAP = 3;
-	const geo = $derived(measure(group.layout));
+	let box: HTMLDivElement | undefined = $state();
+	let active = $state<string | null>(null);
+	/** Local layout override while dragging a divider so moving it never mutates global `app.groups` on every frame. */
+	let live = $state<Layout | null>(null);
+	const geo = $derived(measure(live ?? group.layout));
 	// Cells are absolutely placed, so their DOM order means nothing on screen. Keep it stable (by session id) instead of
 	// following the layout tree: when a split/drop reorders the tree, a keyed each would move the nodes, and moving a node
 	// resets its scroll position and focus (the pane flashes and the input loses the caret).
 	const cells = $derived([...geo.panes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
 
-	let box: HTMLDivElement | undefined = $state();
-	let active = $state<string | null>(null);
-	let live: Layout | null = null;
 	let dragPath: Path = [];
 	let moved = false;
+	let dragRect: DOMRect | null = null;
+	let pendingDrag: { clientX: number; clientY: number; snap: boolean } | null = null;
+	const dragKey = {};
 
 	const key = (d: Divider) => d.path.join("") || "root";
 	const find = (l: Layout, path: Path) => measure(l).dividers.find((x) => x.path.join("") === path.join(""));
 
 	/** Where the pointer is along the divider's axis, as a 0..1 fraction of the whole group. */
-	function posAt(e: PointerEvent, d: Divider): number {
-		const r = box!.getBoundingClientRect();
-		return d.dir === "row" ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
+	function posAt(pt: { clientX: number; clientY: number }, d: Divider): number {
+		const r = dragRect ?? box!.getBoundingClientRect();
+		return d.dir === "row" ? (pt.clientX - r.left) / r.width : (pt.clientY - r.top) / r.height;
 	}
 	/** Shift moves every divider that continues the same line. */
 	const linkedKey = (e: { shiftKey: boolean }) => e.shiftKey;
@@ -72,21 +77,8 @@
 	 * (centre, thirds, quarters, other dividers).
 	 */
 	let grab: { path: Path; at: number | null } | null = null;
-	function down(e: PointerEvent, d: Divider) {
-		const together = linkedKey(e);
-		grab = { path: d.path, at: together ? null : alongOf(e, d) };
-		linked = together ? linkedDividers(group.layout, d.path) : [];
-		live = group.layout;
-		dragPath = d.path;
-		active = key(d);
-		document.body.style.userSelect = "none";
-		window.addEventListener("pointermove", move);
-		window.addEventListener("pointerup", up);
-		window.addEventListener("pointercancel", up);
-	}
-	function move(e: PointerEvent) {
+	function applyDrag(pt: { clientX: number; clientY: number; snap: boolean }) {
 		if (!active || !live) return;
-		if (released(e)) return up(e); // let go where no pointerup reached us: the divider stays where it was left
 		// The tree is only turned once the pointer really drags, so a click or double click changes nothing.
 		if (grab) {
 			const split = grab.at === null ? null : isolate(live, grab.path, grab.at);
@@ -101,10 +93,40 @@
 		const d = find(live, dragPath);
 		if (!d) return;
 		const paths = linked.length ? linked : [dragPath];
-		let pos = posAt(e, d);
-		if (e.ctrlKey || e.metaKey) pos = snapPosition(live, paths, pos);
+		let pos = posAt(pt, d);
+		if (pt.snap) pos = snapPosition(live, paths, pos);
 		live = moveDividers(live, paths, pos);
-		void app.saveLayout(group.id, live, false);
+	}
+	function down(e: PointerEvent, d: Divider) {
+		const together = linkedKey(e);
+		grab = { path: d.path, at: together ? null : alongOf(e, d) };
+		linked = together ? linkedDividers(group.layout, d.path) : [];
+		live = group.layout;
+		dragPath = d.path;
+		dragRect = box?.getBoundingClientRect() ?? null;
+		pendingDrag = null;
+		unscheduleWrite(dragKey);
+		active = key(d);
+		document.body.style.userSelect = "none";
+		window.addEventListener("pointermove", move);
+		window.addEventListener("pointerup", up);
+		window.addEventListener("pointercancel", up);
+	}
+	function move(e: PointerEvent) {
+		if (!active || !live) return;
+		if (released(e)) return up(e); // let go where no pointerup reached us: the divider stays where it was left
+		const pt = { clientX: e.clientX, clientY: e.clientY, snap: e.ctrlKey || e.metaKey };
+		if (typeof requestAnimationFrame !== "function") {
+			applyDrag(pt);
+			return;
+		}
+		pendingDrag = pt;
+		scheduleWrite(dragKey, () => {
+			if (!active || !pendingDrag) return;
+			const next = pendingDrag;
+			pendingDrag = null;
+			applyDrag(next);
+		});
 	}
 	/** The divider under the pointer, if any (enter/leave can't be trusted while a drag moves the divider). */
 	function dividerAt(e: PointerEvent): Path | null {
@@ -116,9 +138,16 @@
 		window.removeEventListener("pointermove", move);
 		window.removeEventListener("pointerup", up);
 		window.removeEventListener("pointercancel", up);
+		unscheduleWrite(dragKey);
+		if (pendingDrag) {
+			const next = pendingDrag;
+			pendingDrag = null;
+			applyDrag(next);
+		}
 		if (!active) return;
 		active = null;
 		grab = null;
+		dragRect = null;
 		document.body.style.userSelect = "";
 		if (live && moved) {
 			// Line it up with a divider it nearly meets, so the pieces of that line stay separate.
@@ -136,6 +165,14 @@
 	}
 	// A drag in progress when the group goes away must not leave listeners on the window.
 	$effect(() => () => {
+		unscheduleWrite(dragKey);
+		pendingDrag = null;
+		dragRect = null;
+		active = null;
+		grab = null;
+		moved = false;
+		live = null;
+		linked = [];
 		window.removeEventListener("pointermove", move);
 		window.removeEventListener("pointerup", up);
 		window.removeEventListener("pointercancel", up);

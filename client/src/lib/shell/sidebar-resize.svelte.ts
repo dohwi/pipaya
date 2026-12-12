@@ -3,6 +3,7 @@
  * Dragging past the fold threshold snaps immediately to the collapsed state; dragging back out past the unfold
  * threshold (with hysteresis) snaps immediately open; a plain click toggles collapsed without changing width.
  */
+import { scheduleWrite, unscheduleWrite } from "../frame";
 import { released } from "../pointer";
 import { SIDEBAR_W } from "../sidebar.svelte";
 
@@ -41,6 +42,7 @@ export class EdgeResizeController {
   private restoreW = 0;
   private startCollapsed = false;
   private moved = false;
+  private pendingX: number | null = null;
 
   constructor(
     private readonly target: EdgeResizeTarget,
@@ -59,26 +61,15 @@ export class EdgeResizeController {
     return typeof this.opts.maxWidth === "function" ? this.opts.maxWidth() : this.opts.maxWidth;
   }
 
-  down = (e: PointerEvent) => {
-    if (e.button && e.button !== 0) return;
-    (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
-    this.startX = e.clientX;
-    this.startCollapsed = this.target.isCollapsed();
-    this.restoreW = this.target.shownWidth();
-    this.startW = this.startCollapsed ? this.opts.collapsedWidth : this.restoreW;
-    this.moved = false;
-    this.resizing = true;
-    this.foldingPreview = false;
-    if (typeof document !== "undefined" && document.body?.style) document.body.style.userSelect = "none";
-  };
-
-  move = (e: PointerEvent) => {
-    if (this.resizing && released(e)) {
-      this.up();
-      return;
+  private setDragChrome(active: boolean) {
+    if (typeof document === "undefined") return;
+    if (document.body?.style) {
+      document.body.style.userSelect = active ? "none" : "";
     }
-    if (!this.resizing) return;
-    const dx = e.clientX - this.startX;
+  }
+
+  private applyX(clientX: number) {
+    const dx = clientX - this.startX;
     if (!this.moved && Math.abs(dx) < CLICK_SLOP) return;
     this.moved = true;
     const want = this.opts.side === "left" ? this.startW + dx : this.startW - dx;
@@ -100,13 +91,57 @@ export class EdgeResizeController {
       this.target.setCollapsed(false, false);
       this.target.setWidth(Math.min(maxW, Math.max(this.opts.minWidth, want)), false);
     }
+  }
+
+  down = (e: PointerEvent) => {
+    if (e.button && e.button !== 0) return;
+    (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+    this.startX = e.clientX;
+    this.startCollapsed = this.target.isCollapsed();
+    this.restoreW = this.target.shownWidth();
+    this.startW = this.startCollapsed ? this.opts.collapsedWidth : this.restoreW;
+    this.moved = false;
+    this.pendingX = null;
+    unscheduleWrite(this);
+    this.resizing = true;
+    this.foldingPreview = false;
+    this.setDragChrome(true);
+  };
+
+  move = (e: PointerEvent) => {
+    if (this.resizing && released(e)) {
+      this.up();
+      return;
+    }
+    if (!this.resizing) return;
+    const dx = e.clientX - this.startX;
+    if (!this.moved && Math.abs(dx) < CLICK_SLOP) return;
+    this.moved = true;
+    if (typeof requestAnimationFrame !== "function") {
+      this.applyX(e.clientX);
+      return;
+    }
+    // Coalesce high-frequency pointermove events into frame.ts's write phase so pending layout reads run cleanly first.
+    this.pendingX = e.clientX;
+    scheduleWrite(this, () => {
+      if (!this.resizing || this.pendingX === null) return;
+      const x = this.pendingX;
+      this.pendingX = null;
+      this.applyX(x);
+    });
   };
 
   up = () => {
     if (!this.resizing) return;
+    unscheduleWrite(this);
+    if (this.pendingX !== null) {
+      const x = this.pendingX;
+      this.pendingX = null;
+      this.applyX(x);
+    }
     this.resizing = false;
     this.foldingPreview = false;
-    if (typeof document !== "undefined" && document.body?.style) document.body.style.userSelect = "";
+    this.setDragChrome(false);
 
     if (!this.moved) {
       this.target.setCollapsed(!this.startCollapsed, true);
@@ -122,6 +157,16 @@ export class EdgeResizeController {
 
     this.target.setWidth(this.target.shownWidth(), true);
     this.target.setCollapsed(false, true);
+  };
+
+  /** Abort an in-flight drag on unmount without toggling collapsed or persisting. */
+  cancel = () => {
+    unscheduleWrite(this);
+    this.pendingX = null;
+    if (!this.resizing) return;
+    this.resizing = false;
+    this.foldingPreview = false;
+    this.setDragChrome(false);
   };
 
   key = (e: KeyboardEvent) => {

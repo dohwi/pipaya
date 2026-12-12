@@ -325,21 +325,21 @@
 	   --tabbar-line (--border is lost on light's strip), so the title row and the tabs read as two rows; it meets the sidebar
 	   brand row's line at the same height. */
 	@media (min-width: 601px) {
-		:global(main:has(> [data-part="tabbar"])) > header {
+		:global(.app.has-tabbar) header {
 			border-bottom-color: var(--tabbar-line);
 			background: var(--bg-tabbar);
 		}
-		:global(main:has(> [data-part="tabbar"])) > header .fico {
+		:global(.app.has-tabbar) header .fico {
 			--pin-ring: var(--bg-tabbar);
 		}
 		@media (hover: hover) {
-			:global(main:has(> [data-part="tabbar"])) > header .tool:hover {
+			:global(.app.has-tabbar) header .tool:hover {
 				background: var(--bg-tabbar-hover); /* --bg-hover is lighter than the strip's tone on light */
 			}
-			:global(main:has(> [data-part="tabbar"])) > header .tool.files-toggle:hover .fico {
+			:global(.app.has-tabbar) header .tool.files-toggle:hover .fico {
 				--pin-ring: var(--bg-tabbar-hover);
 			}
-			:global(main:has(> [data-part="tabbar"])) > header .where:hover:not(:disabled) {
+			:global(.app.has-tabbar) header .where:hover:not(:disabled) {
 				background: var(--bg-tabbar-hover);
 			}
 		}
