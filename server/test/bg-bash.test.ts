@@ -112,6 +112,28 @@ describe("background bash tool & manager", () => {
 		expect(DEFAULT_TOOLS).toContain(BG_BASH_JOB_TOOL);
 	});
 
+	test("only blocking reads count as waits, not zero-time polls or buffered output", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pipaya-bg-wait-"));
+		const mgr = new BackgroundBashManager();
+		try {
+			const { bash, bashJob } = makeTools(dir, mgr, "s1");
+			const started = await bash.execute("start", { command: "echo ready; sleep 60", background: true }, undefined);
+			const id = (started.details as { jobId: string }).jobId;
+			const poll = async (action: string, waitSeconds: number, offset?: number) => {
+				const result = await bashJob.execute("poll", { action, id, waitSeconds, offset }, undefined);
+				return result.details as { waited: boolean; nextOffset: number };
+			};
+			const ready = await poll("output", 2, 0);
+			expect(ready.nextOffset).toBeGreaterThan(0);
+			expect((await poll("output", 1, 0)).waited).toBe(false);
+			expect((await poll("output", 0.02, ready.nextOffset)).waited).toBe(true);
+			expect((await poll("wait", 0)).waited).toBe(false);
+		} finally {
+			await mgr.shutdown();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("background: true starts job, streams incremental output, and reports exitCode 0", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pipaya-bg-"));
 		const mgr = new BackgroundBashManager();

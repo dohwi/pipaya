@@ -494,6 +494,37 @@ describe("end-to-end harness evaluation suite", () => {
 		}
 	});
 
+	test("live RunGuardState allows long job waits but stops polling a finished job", async () => {
+		let jobId = "";
+		const upstream = startScriptedUpstream((req, i) => {
+			if (i === 0) return { toolCalls: [{ id: "start", name: "bash", args: { command: "sleep 60", background: true } }] };
+			if (i === 1) jobId = JSON.stringify(req.messages.at(-1)).match(/bg_[a-f0-9]+/)?.[0] ?? "";
+			if (i > 14) return { text: "Unexpected continuation" };
+			const action = i === 8 ? "stop" : "wait";
+			return { toolCalls: [{ id: `job-${i}`, name: "bash_job", args: { action, id: jobId, waitSeconds: 0.02 } }] };
+		});
+		try {
+			expect((await api("PUT", "/configuration/providers/wait-eval", echoProviderBody(upstream.baseUrl, "Wait"))).status).toBe(200);
+			const id = (await api("POST", "/sessions", { cwd: ws, provider: "wait-eval", model: ECHO_MODEL.id })).json.id as string;
+			const limits: string[] = [];
+			const unsub = app.bus.subscribe((e) => {
+				if (e.sessionId === id && e.type === "run_limit") limits.push((e.data as { reason: string }).reason);
+			});
+			try {
+				await app.sessions.send(id, { text: "wait for a job", mode: "prompt" });
+				await app.sessions.idle();
+				expect(jobId).toBeTruthy();
+				// Start, seven blocking waits, stop, then six immediate reads of the stopped job.
+				expect(upstream.requests).toHaveLength(15);
+				expect(limits).toEqual(["Stopped: the same tool call was repeated 6 times in a row."]);
+			} finally {
+				unsub();
+			}
+		} finally {
+			upstream.stop();
+		}
+	});
+
 	test("live RunGuardState catches 2-step cycles and repeated identical tool errors", async () => {
 		// 1) 2-step cycle: ls(a) -> ls(b) -> ls(a) -> ls(b) -> ls(a) -> ls(b)
 		let cycleTurn = 0;
