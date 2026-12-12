@@ -33,3 +33,28 @@ export async function readBundledBind(): Promise<LocalBind | null> {
 export function moveBundledServer(host: string, port: number): Promise<LocalServerInfo> {
   return call<LocalServerInfo>("set_local_server_bind", { host, port });
 }
+
+/** Restart the bundled desktop server in place so newly imported settings and extensions reload cleanly. */
+export function restartBundledServer(): Promise<LocalServerInfo> {
+  return call<LocalServerInfo>("restart_local_server");
+}
+
+/** Mirror client connections and preferences to this desktop app's local data dir for a sibling canary install. */
+export async function saveClientStateMirror(json: string): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await call<void>("save_client_state", { json });
+  } catch {
+    /* non-fatal: mobile builds or read-only dirs simply skip mirroring */
+  }
+}
+
+/** Canary desktop builds only: read the stable desktop app's mirrored client state file on this PC, if present. */
+export async function readStableClientState(): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    return await call<string | null>("read_stable_client_state");
+  } catch {
+    return null;
+  }
+}

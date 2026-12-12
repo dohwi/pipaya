@@ -47,7 +47,8 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	path === "/acp/refresh" ||
 	path === "/acp/profiles/:id/check" ||
 	path.startsWith("/acp/logins/") ||
-	path === "/server/update";
+	path === "/server/update" ||
+	path === "/server/import-stable";
 
 /**
  * Endpoints a sandboxed client extension holding `server-api` may NOT invoke through `serverApi.request`.

@@ -97,6 +97,7 @@ import { IdleSockets } from "./idle-sockets.ts";
 import { EXTENSION_CALLER_HEADER, isStreamPath } from "./auth-policy.ts";
 import { registerHttpHooks } from "./http-hooks.ts";
 import { registerMetaRoutes } from "./routes/meta-routes.ts";
+import { registerSeedRoutes } from "./routes/seed-routes.ts";
 import { registerProviderRoutes } from "./routes/providers-routes.ts";
 import { registerSessionRoutes } from "./routes/sessions-routes.ts";
 
@@ -585,6 +586,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		corsPolicy,
 		acpOwnerNames: () => acpProfiles.ownerModelNames(),
 	});
+	registerSeedRoutes(server, { dataDir: cfg.dataDir, db, bus });
 	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf, providerLimits });
 	teardown.onClose(() => providerLogins.close());
 	registerSessionRoutes(server, {

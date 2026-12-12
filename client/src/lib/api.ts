@@ -79,6 +79,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path === "/devices/tokens" ||
 		path.startsWith("/devices/tokens/") ||
 		path === "/server/update" ||
+		path === "/server/import-stable" ||
 		path === "/x" ||
 		path.startsWith("/x/") ||
 		path === "/extensions/settings" ||
@@ -551,6 +552,12 @@ export class Api {
 	};
 	/** Cancel a server update that is waiting for running sessions to finish. */
 	cancelServerUpdate = () => this.req<{ ok: boolean; cancelled: boolean }>("DELETE", "/server/update");
+
+	/** Preview what can be imported from a stable server on this machine (admin token only). */
+	stableImportPreview = () => this.req<StableSeedPreview>("GET", "/server/import-stable");
+	/** Import configuration from a stable server on this machine without touching conversations (admin token only). */
+	importFromStable = (body: StableSeedImportOptions = {}) =>
+		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, AbortSignal.timeout(60_000));
 
 	/** Newest persisted event id; used as the starting cursor so we do not replay all history. */
 	latestEventId = () =>
@@ -1333,4 +1340,40 @@ export function describeConnectError(e: unknown, baseUrl: string): string {
 	if ((e as Error)?.name === "AbortError") return t("서버 응답 시간이 초과되었습니다.");
 	if (e instanceof TypeError) return t("{url}에 연결할 수 없습니다. 주소와 서버 실행 여부를 확인하세요.", { url: baseUrl });
 	return (e as Error)?.message || t("연결하지 못했습니다.");
+}
+
+export interface StableSeedPreview {
+	available: boolean;
+	source?: string;
+	counts?: {
+		settings: number;
+		credentials: number;
+		customProviders: number;
+		extensions: number;
+		sharedLogins: number;
+	};
+	skippedOAuth?: string[];
+	lastImportedAt?: string | null;
+}
+
+export interface StableSeedImportOptions {
+	mode?: "merge" | "overwrite";
+	include?: {
+		settings?: boolean;
+		credentials?: boolean;
+		extensions?: boolean;
+		sharedLogins?: boolean;
+	};
+}
+
+export interface StableSeedImportResult {
+	source: string;
+	settings: number;
+	credentials: number;
+	skippedOAuth: string[];
+	extensions: string[];
+	sharedLogins: string[];
+	errors: string[];
+	backupPath?: string;
+	restartRecommended: boolean;
 }
