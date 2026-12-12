@@ -52,7 +52,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 
 ### Which control (toggle, choice, state)
 
-- **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` lead or a switch row). Never a chip or pill that stays pressed.
+- **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` `trail` slot, an `ExtensionRow`, or a switch row). Never a chip or pill that stays pressed.
 - **Every choice of a few is one quiet framed bar of cells** (the model picker's option bar is the model): a 1px
   `--border` frame with `--radius-control`, no fill of its own, equal cells side by side with a short 16px hairline
   between them (gone beside the chosen cell), each label centred in 13px; the chosen cell fills (`--bg-active`, a
@@ -107,7 +107,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 
 - `DialogBody`: the scrolling body of a dialog (`--dlg-px` gutters, body top/bottom, rule under the header). Skills, commands, MCP and the context view (`SessionContext`) all use it.
 - `DialogFooter`: the button row at the bottom of a dialog (`--dlg-px` gutters, `--dlg-foot-t` / `--dlg-foot-b`, `start` slot on the left, actions on the right; `rule`, `safe`, `compact`, `wrap`). Server form, folder picker, pickers, import and extension dialogs use it.
-- `ListItem`: one card row (12px padding, 12px gap): optional leading `Switch`, title line (name + `Badge size="sm"`), body lines (`.meta`, `.desc`), trailing actions. The first row shares one centre line (22px with a switch, 34px with action buttons; actions drop below on a phone). Animate the keyed `<li>` around it (`animate:reflow in:rowIn out:rowOut`).
+- `ListItem`: one card row (12px padding, 12px gap): optional leading `ItemIcon` (`large`, 40px), identity column (`title` + optional single-line `sub`, 20 + 4 + 16 = 40px; pass `onopen` to make the row clickable with a trailing chevron so edit/delete live inside its detail view instead of cluttering the list), optional trailing actions (`actions`), optional far-right `Switch` (`trail`), and full-width detail lines underneath (separated by a 1px hairline when `lead` is present; empty body collapses). The header row shares one centre line (40px with a large icon, 34px with action buttons, 22px with a switch only; on a phone the actions drop below while the icon and switch stay on the header row). Animate the keyed `<li>` around it (`animate:reflow in:rowIn out:rowOut`).
 - `Notice`: the one boxed message. Flat by default (a tinted fill of its tone, no border). Add `raised` when it stands **on a tinted settings group** (`.set-group`): the fill is then an opaque mix of the tone over `--bg-lift` (one step above `--bg-set`, so the box reads as above the card, not painted on it), with a 1px ring of its own colour and `--shadow-soft`. The ring is a shadow, never a `border`, so the text keeps the flat notice's 12px inset and the box its height. A failed load that can be tried again passes `onretry` (a "다시 시도" link at the end) instead of writing the button.
 - `FormField`: label (20px line) + 8px + control = 68px with a 40px field. `group` for a control that is not one input (`Segmented`).
 - `StatusItem`: one item under the input (icon or mark + value + tooltip), a 21px box (19px in a narrow pane) with a 4px gap. A button when it has `onclick` (add `empty` when there is nothing to show, `level` for warn/danger).

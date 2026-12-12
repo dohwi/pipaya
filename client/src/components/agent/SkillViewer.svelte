@@ -1,6 +1,9 @@
 <script lang="ts">
 	import Badge from "../ui/Badge.svelte";
+	import Button from "../ui/Button.svelte";
+	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import DialogBody from "../ui/DialogBody.svelte";
+	import DialogFooter from "../ui/DialogFooter.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Markdown from "../chat/Markdown.svelte";
@@ -29,6 +32,8 @@
 		closeShortcut,
 		onlist,
 		onedit,
+		ondelete,
+		deleting = false,
 		onclose,
 	}: {
 		name: string;
@@ -39,6 +44,8 @@
 		closeShortcut?: ActionId;
 		onlist?: () => void;
 		onedit?: (source: SkillSource) => void;
+		ondelete?: (source: SkillSource) => Promise<void> | void;
+		deleting?: boolean;
 		onclose: () => void;
 	} = $props();
 
@@ -97,9 +104,6 @@
 		{#if source}
 			<IconButton icon={copied ? "check" : "copy"} label={t("복사")} tip onclick={copy} />
 		{/if}
-		{#if source && source.scope !== "builtin" && onedit}
-			<IconButton icon="edit" label={t("수정")} tip onclick={() => source && onedit(source)} />
-		{/if}
 		{#if onlist}
 			<IconButton icon="list" label={t("전체 스킬")} tip onclick={onlist} />
 		{/if}
@@ -138,6 +142,19 @@
 			{/if}
 		{/if}
 	</DialogBody>
+
+	{#if source && source.scope !== "builtin" && (onedit || ondelete)}
+		<DialogFooter rule>
+			{#snippet start()}
+				{#if ondelete}
+					<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => source && ondelete(source)} disabled={deleting}>{t("삭제")}</ConfirmButton>
+				{/if}
+			{/snippet}
+			{#if onedit}
+				<Button size="sm" onclick={() => source && onedit(source)} disabled={deleting}>{t("수정")}</Button>
+			{/if}
+		</DialogFooter>
+	{/if}
 </Modal>
 
 <style>

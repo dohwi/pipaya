@@ -45,7 +45,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <article class="card" class:dim {id} tabindex={id ? -1 : undefined} aria-label={name}>
 	<div class="line">
-		<ItemIcon {...logo} {name} />
+		<ItemIcon {...logo} {name} large />
 		<button type="button" class="expand wide" onclick={onopen}>
 			<span class="who">
 				<span class="top">
@@ -65,7 +65,7 @@
 <style>
 	.card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
 	.card.dim .line { opacity: 0.55; }
-	.line { display: flex; align-items: center; gap: 8px; }
+	.line { display: flex; align-items: center; gap: 12px; }
 	.expand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px; margin: -4px; /* 4px of room for the hover and focus ring, taken back: the name and the arrow sit on the card's 12px line */ border-radius: var(--radius-sm); text-align: left; color: var(--text); }
 	@media (hover: hover) { .expand:hover .ename { text-decoration: underline; text-underline-offset: 3px; } } /* not on touch: a tap left the name underlined */
 	.expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

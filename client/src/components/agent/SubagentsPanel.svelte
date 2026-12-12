@@ -130,6 +130,10 @@
 		if (removed) void saveItemIcon([owner, "role", r.file], null).catch(() => {});
 		return removed;
 	}
+	async function removeAndClose(r: SubagentInfo) {
+		if (await remove(r)) form = null;
+	}
+	const editingRole = $derived(form?.original ? (list?.subagents.find((x) => x.name === form?.original && x.scope === form?.scope) ?? null) : null);
 
 	const scopeText = (s: "global" | "project") => (s === "global" ? t("전역") : t("프로젝트"));
 	/** Project roles first (they win), then global ones. Both tabs always exist so the counts stay visible. */
@@ -166,8 +170,21 @@
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
+			<div class="fhead">
+				<button type="button" class="back" onclick={() => (form = null)} disabled={busy}>
+					<Icon name="chevron-left" />
+					<span>{t("서브에이전트 역할")}</span>
+				</button>
+				{#if editingRole}
+					<Switch checked={editingRole.enabled} disabled={busy} onchange={(on) => toggle(editingRole, on)} label={editingRole.name} />
+				{/if}
+			</div>
 			{#if form.original}
-				<div class="ftitle"><span class="name mono">{form.original}</span><Badge size="sm" variant="outline">{scopeText(form.scope)}</Badge></div>
+				<div class="ftitle">
+					{#if editingRole}<ItemIcon {serverId} kind="role" id={editingRole.file} name={editingRole.name} off={!editingRole.enabled || editingRole.overridden} large />{/if}
+					<span class="name mono">{form.original}</span>
+					<Badge size="sm" variant="outline">{scopeText(form.scope)}</Badge>
+				</div>
 			{:else}
 				<FormField label={t("이름")}>
 					<input class="field mono" bind:value={form.name} placeholder="reviewer" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" required />
@@ -216,8 +233,13 @@
 				<Select width="120px" label={t("최대 모델 호출")} value={form.maxTurns} options={turnOptions(form.maxTurns)} onchange={(n) => { if (form) form.maxTurns = n; }} />
 			</FormField>
 			<div class="actions form-actions">
-				<Button onclick={() => (form = null)} disabled={busy}>{t("취소")}</Button>
-				<Button variant="primary" type="submit" disabled={busy}>{t("저장")}</Button>
+				{#if editingRole}
+					<ConfirmButton danger confirmLabel={t("정말 삭제")} onconfirm={() => removeAndClose(editingRole)} disabled={busy}>{t("삭제")}</ConfirmButton>
+				{/if}
+				<div class="actions-end">
+					<Button onclick={() => (form = null)} disabled={busy}>{t("취소")}</Button>
+					<Button variant="primary" type="submit" disabled={busy}>{t("저장")}</Button>
+				</div>
 			</div>
 		</form>
 	{:else if list}
@@ -235,20 +257,24 @@
 			<ListGroup title={scopeText(g.scope)} count={t("{on}/{total}개 사용", { on: g.items.filter((r) => r.enabled).length, total: g.items.length })} path={g.path}>
 				<ul class="list">
 					{#each g.items as r (`${r.scope}/${r.name}`)}
+						{@const metaSummary = `${r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}${r.thinking ? ` · ${r.thinking}` : ""} · ${t("도구 {n}개", { n: r.tools.length })} · ${t("최대 {n}회", { n: r.maxTurns })}`}
 						<li animate:reflow in:rowIn out:rowOut data-role={r.name}>
-							<ListItem off={!r.enabled || r.overridden}>
-								{#snippet lead()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}
+							<ListItem off={!r.enabled || r.overridden} onopen={() => edit(r)}>
+								{#snippet lead()}<ItemIcon {serverId} kind="role" id={r.file} name={r.name} off={!r.enabled || r.overridden} large />{/snippet}
 								{#snippet title()}
-									<ItemIcon {serverId} kind="role" id={r.file} name={r.name} off={!r.enabled || r.overridden} />
 									<span class="name mono">{r.name}</span>
+									<Badge size="sm" variant="outline" title={r.model && modelRefName(models, r.model) !== r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || undefined) : undefined}>{r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}</Badge>
+									<Badge size="sm" variant="outline">{t("도구 {n}개", { n: r.tools.length })}</Badge>
 									{#if r.enabled && r.overridden}<Badge size="sm" tone="warn">{t("프로젝트 역할이 우선")}</Badge>{/if}
 								{/snippet}
-								{#snippet actions()}
-									<Button size="sm" onclick={() => edit(r)} disabled={busy}>{t("수정")}</Button>
-									<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(r)} disabled={busy}>{t("삭제")}</ConfirmButton>
+								{#snippet sub()}
+									{#if r.description}
+										<span title={r.description}>{r.description}</span>
+									{:else}
+										<span class="mono" title={metaSummary}>{metaSummary}</span>
+									{/if}
 								{/snippet}
-								{#if r.description}<p class="desc">{r.description}</p>{/if}
-								<p class="meta mono" title={r.model && modelRefName(models, r.model) !== r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || undefined) : undefined}>{r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}{r.thinking ? ` · ${r.thinking}` : ""} · {t("도구 {n}개", { n: r.tools.length })} · {t("최대 {n}회", { n: r.maxTurns })}</p>
+								{#snippet trail()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}
 							</ListItem>
 						</li>
 					{:else}
@@ -273,10 +299,15 @@
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.list > li { border-radius: var(--radius); } /* the ListItem card's corner, so a jump's outline (.flash) follows it */
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
-	.ftitle { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+	.back { display: inline-flex; align-items: center; gap: 4px; height: var(--control-h-sm); padding: 0 8px 0 0; border-radius: var(--radius-control); color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; }
+	@media (hover: hover) { .back:hover { background: var(--bg-hover); color: var(--text); } }
+	.back :global(svg) { width: 18px; height: 18px; stroke-width: 1.9; }
+	.ftitle { display: flex; align-items: center; gap: 12px; min-height: 40px; }
 	.ftitle .name { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 	.chips { display: flex; flex-wrap: wrap; gap: 8px; }
 	.flbl { line-height: 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 	.area { height: auto; padding: 8px 12px; resize: vertical; font-size: var(--fs-sm); line-height: 1.5; }
-	.actions { display: flex; justify-content: flex-end; gap: 8px; }
+	.actions { display: flex; align-items: center; gap: 8px; }
+	.actions-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 </style>

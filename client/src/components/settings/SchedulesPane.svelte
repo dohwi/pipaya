@@ -449,7 +449,6 @@
 					{@const result = resultOf(s)}
 					<li animate:reflow in:rowIn out:rowOut>
 						<ListItem off={!s.enabled}>
-							{#snippet lead()}<Switch checked={s.enabled} disabled={busy} onchange={(on) => toggle(s, on)} label={labelOf(s)} />{/snippet}
 							{#snippet title()}
 								<span class="name">{labelOf(s)}</span>
 								<Badge size="sm" variant="outline">{cadence(s)}</Badge>
@@ -460,6 +459,7 @@
 								<Button size="sm" onclick={() => edit(s)} disabled={busy}>{t("수정")}</Button>
 								<Button size="sm" variant="danger" onclick={() => removeOne(s)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
+							{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={(on) => toggle(s, on)} label={labelOf(s)} />{/snippet}
 							<p class="desc">{s.prompt}</p>
 							<p class="meta">
 								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{" · "}

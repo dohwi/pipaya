@@ -6,8 +6,6 @@
 	import Notice from "../ui/Notice.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Switch from "../ui/Switch.svelte";
-	import Button from "../ui/Button.svelte";
-	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import SkillEditor from "./SkillEditor.svelte";
 	import SkillViewer from "./SkillViewer.svelte";
 	import { t } from "../../lib/i18n";
@@ -141,20 +139,8 @@
 	/* ---------- edit / delete: they change the skill's own files, so every skill from a file has them (the built-in ones are read-only) ---------- */
 	let editing = $state<SkillSource | null>(null);
 	let fileBusy = $state(false);
-	async function startEdit(s: SkillInfo) {
-		if (fileBusy) return;
-		fileBusy = true;
-		error = "";
-		try {
-			editing = await api.skillSource(s.name, target.cwd);
-		} catch (e) {
-			error = errorText(e);
-		} finally {
-			fileBusy = false;
-		}
-	}
-	async function remove(s: SkillInfo) {
-		if (fileBusy) return;
+	async function remove(s: Pick<SkillInfo, "name" | "path">): Promise<boolean> {
+		if (fileBusy) return false;
 		fileBusy = true;
 		error = "";
 		try {
@@ -162,10 +148,18 @@
 			data = await api.deleteSkill(s.name, target.cwd);
 			if (owner) void saveItemIcon([owner, "skill", s.path], null).catch(() => {});
 			app.skillsTick++;
+			return true;
 		} catch (e) {
 			error = errorText(e);
+			return false;
 		} finally {
 			fileBusy = false;
+		}
+	}
+	async function removeFromViewer(src: SkillSource) {
+		if (await remove(src)) {
+			if (directOnly) onclose();
+			else viewing = null;
 		}
 	}
 
@@ -176,16 +170,31 @@
 	<ul class="list">
 		{#each sortActiveFirst(shown, (s) => effective(s, mode)) as s (s.name)}
 {@const on = effective(s, mode)}
+{@const hasReset = mode === "project" && s.override !== null}
 <li animate:reflow in:rowIn out:rowOut>
-{#snippet fileActions()}
-	<Button size="sm" onclick={() => (viewing = s.name)} disabled={fileBusy}>{t("보기")}</Button>
-	{#if s.scope !== "builtin"}
-		<Button size="sm" onclick={() => startEdit(s)} disabled={fileBusy}>{t("수정")}</Button>
-		<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(s)} disabled={fileBusy}>{t("삭제")}</ConfirmButton>
-	{/if}
+{#snippet resetAction()}
+	<button type="button" class="link small" onclick={() => reset(s)} disabled={saving[mode + s.name]} title={t("기본값을 따르도록 되돌리기")}>{t("되돌리기")}</button>
 {/snippet}
-	<ListItem off={!on} actions={fileActions}>
+	<ListItem off={!on} onopen={() => (viewing = s.name)} actions={hasReset ? resetAction : undefined}>
 		{#snippet lead()}
+			<ItemIcon serverId={app.serverId} kind="skill" id={s.path} name={s.name} off={!on} large />
+		{/snippet}
+		{#snippet title()}
+			<span class="name mono">{s.name}</span>
+			<Badge size="sm" variant="outline">{s.scope === "project" ? t("프로젝트") : s.scope === "builtin" ? t("기본 내장") : t("전역")}</Badge>
+			{#if !s.modelInvocable}<Badge size="sm" variant="outline" title={t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.")}>{t("수동 전용")}</Badge>{/if}
+			{#if hasReset}
+				<Badge size="sm" variant="solid" tone="accent">{s.override ? t("프로젝트에서 켬") : t("프로젝트에서 끔")}</Badge>
+			{:else if mode === "global" && s.override !== null}
+				<Badge size="sm" variant="outline">{t("프로젝트 설정 있음")}</Badge>
+			{/if}
+			{#if loaded.has(s.name)}<Badge size="sm" tone="ok">{t("이 대화에서 불러옴")}</Badge>
+			{:else if injected.has(s.name)}<Badge size="sm" variant="outline">{t("이 대화에 주입됨")}</Badge>{/if}
+		{/snippet}
+		{#snippet sub()}
+			<span title={s.description || home(s.path)}>{s.description || home(s.path)}</span>
+		{/snippet}
+		{#snippet trail()}
 			<Switch
 				checked={on}
 				disabled={saving[mode + s.name]}
@@ -193,22 +202,6 @@
 				label="{s.name} {mode === 'project' ? t('이 프로젝트') : t('모든 프로젝트')}"
 			/>
 		{/snippet}
-		{#snippet title()}
-			<ItemIcon serverId={app.serverId} kind="skill" id={s.path} name={s.name} off={!on} />
-			<span class="name mono">{s.name}</span>
-			<Badge size="sm" variant="outline">{s.scope === "project" ? t("프로젝트") : s.scope === "builtin" ? t("기본 내장") : t("전역")}</Badge>
-			{#if !s.modelInvocable}<Badge size="sm" variant="outline" title={t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.")}>{t("수동 전용")}</Badge>{/if}
-			{#if mode === "project" && s.override !== null}
-				<Badge size="sm" variant="solid" tone="accent">{s.override ? t("프로젝트에서 켬") : t("프로젝트에서 끔")}</Badge>
-				<button class="link small" onclick={() => reset(s)} disabled={saving[mode + s.name]} title={t("기본값을 따르도록 되돌리기")}>{t("되돌리기")}</button>
-			{:else if mode === "global" && s.override !== null}
-				<Badge size="sm" variant="outline">{t("프로젝트 설정 있음")}</Badge>
-			{/if}
-			{#if loaded.has(s.name)}<Badge size="sm" tone="ok">{t("이 대화에서 불러옴")}</Badge>
-			{:else if injected.has(s.name)}<Badge size="sm" variant="outline">{t("이 대화에 주입됨")}</Badge>{/if}
-		{/snippet}
-		<p class="desc">{s.description}</p>
-		<p class="meta mono">{home(s.path)}</p>
 	</ListItem>
 </li>
 		{:else}
@@ -285,6 +278,8 @@
 		closeShortcut={directOnly ? "skills" : undefined}
 		onlist={directOnly ? () => { directOnly = false; viewing = null; } : undefined}
 		onedit={(src) => (editing = src)}
+		ondelete={removeFromViewer}
+		deleting={fileBusy}
 		onclose={() => { if (directOnly) onclose(); else viewing = null; }}
 	/>
 {/if}
