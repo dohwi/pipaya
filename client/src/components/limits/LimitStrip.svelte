@@ -147,6 +147,8 @@
 {#if tiles.length && server}
 	{#key server}
 		<div class="wrap {place}">
+		<!-- "more this way": its own slot beside the strip (never over a meter), out of the tab order (Tab already walks every meter into view) -->
+		<IconButton icon="chevron-left" label={t("이전 계정 보기")} class="hint prev" tabindex={-1} onclick={() => page(-1)} />
 		<div class="strip edge-fade" role="group" aria-label={t("계정 잔량")} bind:this={scroller} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each families as fam (fam.source)}
 				<!-- keep each source's tiles together without a separate box/background; the popover names the source ("… 제공") -->
@@ -173,8 +175,6 @@
 				</div>
 			{/each}
 		</div>
-		<!-- "more this way": over the faded edge, out of the tab order (Tab already walks every meter into view) -->
-		<IconButton icon="chevron-left" label={t("이전 계정 보기")} class="hint prev" tabindex={-1} onclick={() => page(-1)} />
 		<IconButton icon="chevron-right" label={t("다음 계정 보기")} class="hint next" tabindex={-1} onclick={() => page(1)} />
 		</div>
 	{/key}
@@ -206,10 +206,10 @@
 	.strip::-webkit-scrollbar {
 		display: none;
 	}
-	/* the frame the chevrons float in, so they take no room and the strip keeps its width */
+	/* the strip with a chevron slot on each side; the slots show only while the meters overflow */
 	.wrap {
-		position: relative;
 		display: flex;
+		align-items: center;
 		min-width: 0;
 	}
 	.wrap > .strip {
@@ -235,57 +235,45 @@
 		gap: 4px;
 	}
 
-	/* "more this way": a chevron over each edge that hides meters (edge-fade's data-fade-start / -end), on a fade wide
-	   enough that the cut-off meter under it reads as faded, not as covered */
-	.strip:global([data-fade-start]),
-	.strip:global([data-fade-end]) {
-		--edge-fade: 40px;
-	}
-	.header > .strip:global([data-fade-start]),
-	.header > .strip:global([data-fade-end]) {
-		--edge-fade: 32px;
-	}
+	/* "more this way" chevrons. They sit beside the strip, not over it, so no meter ever hides under one. Both slots
+	   appear while the meters overflow (edge-fade's data-fade-start / -end) and stay put while scrolling; the one at
+	   a dead end only dims, so the meters never jump sideways under a finger. */
 	.wrap :global(.iconbtn.hint) {
-		position: absolute;
-		top: calc(50% - 16px); /* centred on the strip */
-		z-index: 1;
+		display: none;
 		width: 32px;
 		height: 32px;
 		color: var(--text);
-		opacity: 0;
-		pointer-events: none;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	.wrap :global(.iconbtn.hint svg) {
 		width: 16px;
 		height: 16px;
-		stroke-width: 2.2; /* reads at 16px over the faded meters */
 	}
-	/* 32px button, 16px glyph 8px in: right 4 puts the glyph on the strip's 12px gutter */
-	.wrap :global(.iconbtn.hint.prev) {
-		left: 4px;
+	.wrap:has(> :global(.strip[data-fade-start])) :global(.iconbtn.hint),
+	.wrap:has(> :global(.strip[data-fade-end])) :global(.iconbtn.hint) {
+		display: inline-grid;
 	}
-	.wrap :global(.iconbtn.hint.next) {
-		right: 4px;
+	.wrap:not(:has(> :global(.strip[data-fade-start]))) :global(.iconbtn.hint.prev),
+	.wrap:not(:has(> :global(.strip[data-fade-end]))) :global(.iconbtn.hint.next) {
+		opacity: 0.3;
+		pointer-events: none;
+	}
+	/* sidebar: the glyph lands on the 12px gutter (4 + 8 inset), the strip's own gutter shrinks to the 4px meter gap */
+	.sidebar:has(> :global(.strip[data-fade-start])),
+	.sidebar:has(> :global(.strip[data-fade-end])) {
+		padding-inline: 4px;
+	}
+	.sidebar:has(> :global(.strip[data-fade-start])) > .strip,
+	.sidebar:has(> :global(.strip[data-fade-end])) > .strip {
+		padding-inline: 4px;
+		scroll-padding-inline: 4px;
 	}
 	.header :global(.iconbtn.hint) {
-		top: calc(50% - 12px); /* centred on the 30px meters */
 		width: 24px;
 		height: 24px;
 	}
 	.header :global(.iconbtn.hint svg) {
 		width: 14px;
 		height: 14px;
-	}
-	.header :global(.iconbtn.hint.prev) {
-		left: 0;
-	}
-	.header :global(.iconbtn.hint.next) {
-		right: 0;
-	}
-	.wrap:has(> :global(.strip[data-fade-start])) :global(.iconbtn.hint.prev),
-	.wrap:has(> :global(.strip[data-fade-end])) :global(.iconbtn.hint.next) {
-		opacity: 1;
-		pointer-events: auto;
 	}
 </style>
