@@ -98,6 +98,7 @@
 		live = moveDividers(live, paths, pos);
 	}
 	function down(e: PointerEvent, d: Divider) {
+		if (e.pointerType === "mouse" && e.button !== 0) return;
 		const together = linkedKey(e);
 		grab = { path: d.path, at: together ? null : alongOf(e, d) };
 		linked = together ? linkedDividers(group.layout, d.path) : [];

@@ -56,6 +56,7 @@
 		boxes = { ...boxes, [drag.k]: drag.mode === "move" ? { ...f, x: f.x + dx, y: f.y + dy } : { ...f, w: f.w + dx, h: f.h + dy } };
 	}
 	function down(e: PointerEvent, p: ExtensionPanel, mode: "move" | "size") {
+		if (e.pointerType === "mouse" && e.button !== 0) return;
 		if (isPhone()) return; // on phones the panel docks as a bottom sheet and sheetPull owns the header drag
 		if (mode === "move" && (e.target as HTMLElement).closest("button")) return;
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);

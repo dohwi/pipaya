@@ -143,7 +143,7 @@
 		<div class="opts" class:described style:--cols={cols} role={cur.multiple ? "group" : undefined} aria-label={cur.multiple ? cur.question : undefined}>
 			{#each options as o (o)}
 				{@const on = cur.multiple ? picks.includes(o) : !!items && answers[tab] === o}
-				<Button class={["opt", on && "picked", cur.recommended === o && "rec"]} aria-pressed={cur.multiple ? on : undefined} onclick={() => (cur.multiple ? toggle(o) : reply(o))}>
+				<Button class={["opt", "wide", on && "picked", cur.recommended === o && "rec"]} aria-pressed={cur.multiple ? on : undefined} onclick={() => (cur.multiple ? toggle(o) : reply(o))}>
 					{#if cur.multiple}<span class="box" class:on aria-hidden="true">{#if on}<Icon name="check" />{/if}</span>{/if}
 					<span class="txt">
 						<span class="lab">{#if cur.recommended === o}<span class="rec-mark" title={t("추천")} role="img" aria-label={t("추천")}><Icon name="sparkles" /></span>&#8288;{/if}{o}</span>
@@ -165,7 +165,7 @@
 				class="field"
 				placeholder={cur.multiple ? t("직접 입력 (쉼표로 여러 개)") : cur.options?.length ? t("직접 입력") : t("답변을 입력하세요")}
 				bind:value={typed}
-				onkeydown={(e) => e.key === "Enter" && !e.isComposing && (cur.multiple ? sendPicks() : reply(typed))}
+				onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && (cur.multiple ? sendPicks() : reply(typed))}
 			/>
 			{#if !cur.multiple}
 				<button class="go tap" disabled={!typed.trim()} onclick={() => reply(typed)} aria-label={items ? t("저장") : t("보내기")} title={items ? t("저장") : t("보내기")}>

@@ -63,7 +63,7 @@
 		to.scrollIntoView({ block: "nearest" });
 	}
 	function searchKeys(e: KeyboardEvent) {
-		if (e.key !== "ArrowDown") return;
+		if (e.isComposing || e.keyCode === 229 || e.key !== "ArrowDown") return;
 		e.preventDefault();
 		const opts = options();
 		move(opts.find((o) => o.getAttribute("aria-pressed") === "true") ?? opts[0]);

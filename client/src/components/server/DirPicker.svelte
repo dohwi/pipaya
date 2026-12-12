@@ -124,6 +124,7 @@
 
 	/** Arrows move through the list; Tab completes like a shell (the browser lists where it lands). */
 	function onkey(e: KeyboardEvent) {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			if (!browser.arrow(e.key)) return;
 			e.preventDefault();

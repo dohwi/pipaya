@@ -66,7 +66,7 @@
 	}
 </script>
 
-<button type="button" class="go" onclick={() => { if (!blocked()) app.openGoal(sessionId); }} title={tip}>
+<button type="button" class="go wide" onclick={() => { if (!blocked()) app.openGoal(sessionId); }} title={tip}>
 	<span class="gb"><Badge size="sm" tone={goalTone(g.status)} minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="target" />{t("목표")}</span></Badge></span>
 	<span class="gt"><span class="obj">{g.objective}</span>{#if g.status !== "active"}<span class="st {goalTone(g.status)}">{` · ${goalLabel(g.status)}`}</span>{/if}</span>
 	<span class="use {level}">{goalUsage(g)}</span>
@@ -104,6 +104,9 @@
 		font-size: inherit;
 		line-height: 22px; /* the 22px row of the ✕ beside it (ROW in QueuedList) */
 		border-radius: var(--radius-xs);
+	}
+	.go:active {
+		background-color: transparent;
 	}
 	@media (hover: hover) {
 		.go:hover .obj {

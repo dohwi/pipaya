@@ -302,7 +302,7 @@
 	</div>
 
 	<div class="searchbar">
-		<SearchField label={t("설정·단축키 검색")} bind:value={query} onkeydown={(e) => { if (e.key === "Enter" && hits[0]) pick(hits[0]); }} />
+		<SearchField label={t("설정·단축키 검색")} bind:value={query} onkeydown={(e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && hits[0]) pick(hits[0]); }} />
 	</div>
 
 	{/if}

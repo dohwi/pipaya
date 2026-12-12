@@ -55,7 +55,15 @@
 		close();
 		void s.onpick(it);
 	}
+	let scrimPressed = false;
+	const pressScrim = (e: PointerEvent) => (scrimPressed = e.button === 0);
+	const dismissScrim = () => {
+		const own = scrimPressed;
+		scrimPressed = false;
+		if (own) close();
+	};
 	function onKey(e: KeyboardEvent) {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === "ArrowDown") {
 			e.preventDefault();
 			index = Math.min(items.length - 1, index + 1);
@@ -64,7 +72,7 @@
 			e.preventDefault();
 			index = Math.max(0, index - 1);
 			queueMicrotask(scrollToIndex);
-		} else if (e.key === "Enter" && !e.isComposing) {
+		} else if (e.key === "Enter") {
 			e.preventDefault();
 			choose(index);
 		} else if (e.key === "Delete" && e.shiftKey && spec?.ondelete && items[index]) {
@@ -79,7 +87,7 @@
 {#if spec}
 	<!-- The backdrop is a pointer shortcut for closing; the keyboard closes the palette with Esc (modalLayer). -->
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div class="scrim" onclick={close} in:fadeIn out:fadeOut></div>
+	<div class="scrim" onpointerdown={pressScrim} onclick={dismissScrim} in:fadeIn out:fadeOut></div>
 	<!-- Esc, Tab kept inside, focus back to the opener, app shortcuts muted: the same layer every modal uses -->
 	<div class="pal sheet" data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
 		<div class="head" use:sheetPull={{ onclose: close }}>

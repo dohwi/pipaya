@@ -668,7 +668,7 @@
 				{#each agents as a (a.id)}
 					{@const count = (all ?? []).filter((p) => p.agent === a.id).length}
 					<li>
-						<button type="button" class="cli-opt" disabled={busy} onclick={() => { picking = false; void add(a.id); }}>
+						<button type="button" class="cli-opt wide" disabled={busy} onclick={() => { picking = false; void add(a.id); }}>
 							<ModelLogo icon={a.icon} provider={a.provider} size={18} colored />
 							<span class="cli-name">{a.name}</span>
 							{#if count}<span class="cli-count">{t("{n}개", { n: count })}</span>{/if}

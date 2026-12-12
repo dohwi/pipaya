@@ -338,7 +338,7 @@
 					<ul class="list">
 						{#each oauthList as p (p.id)}
 							<li>
-								<button class="item" disabled={busy} onclick={() => start(p, "oauth")}>
+								<button class="item wide" disabled={busy} onclick={() => start(p, "oauth")}>
 									<span class="pname">{p.name}</span>
 									{#if p.storedCredential === "oauth"}<Badge tone="ok" size="sm">{t("로그인됨")}</Badge>{:else if p.configured}<Badge tone="ok" size="sm">{t("사용 가능")}</Badge>{/if}
 									<Icon name="chevron-right" />
@@ -352,7 +352,7 @@
 					<ul class="list">
 						{#each cliList as c (c.id)}
 							<li>
-								<button class="item" onclick={() => agentCli(c.id)}>
+								<button class="item wide" onclick={() => agentCli(c.id)}>
 									<span class="pname">{c.name}</span>
 									<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
 									<Icon name="chevron-right" />
@@ -361,7 +361,7 @@
 						{:else}
 							{#if !clis}
 								<li>
-									<button class="item" onclick={() => agentCli()}>
+									<button class="item wide" onclick={() => agentCli()}>
 										<span class="pname">{t("에이전트 CLI로 로그인")}</span>
 										<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
 										<Icon name="chevron-right" />
@@ -377,7 +377,7 @@
 					<ul class="list">
 						{#each keyList as p (p.id)}
 							<li>
-								<button class="item" disabled={busy} onclick={() => pickKey(p)}>
+								<button class="item wide" disabled={busy} onclick={() => pickKey(p)}>
 									<span class="pname">{p.name}</span>
 									{#if p.configured}<Badge tone="ok" size="sm">{t("사용 가능")}</Badge>{/if}
 									<Icon name="chevron-right" />
@@ -391,7 +391,7 @@
 					<ul class="list">
 						{#each localList as l (l.id)}
 							<li>
-								<button class="item" disabled={taken.has(l.id)} onclick={() => custom(l.id)}>
+								<button class="item wide" disabled={taken.has(l.id)} onclick={() => custom(l.id)}>
 									<span class="pname">{l.name}</span>
 									<span class="mono sub">{l.baseUrl}</span>
 									{#if taken.has(l.id)}<Badge variant="outline" size="sm">{t("추가됨")}</Badge>{/if}
@@ -403,7 +403,7 @@
 					<div class="group">{t("직접 입력")}</div>
 					<ul class="list">
 						<li>
-							<button class="item" onclick={() => custom()}>
+							<button class="item wide" onclick={() => custom()}>
 								<span class="pname">{t("OpenAI 호환 / Anthropic 호환 주소")}</span>
 								<Icon name="chevron-right" />
 							</button>

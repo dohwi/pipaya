@@ -227,7 +227,7 @@
 	$effect(() => {
 		if (!viewport.narrow || !app.sidebar.open) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector(OVERLAY_SELECTOR)) return;
+			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector(OVERLAY_SELECTOR)) return;
 			e.preventDefault();
 			const inside = sideEl?.contains(document.activeElement);
 			app.sidebar.open = false;
@@ -473,6 +473,13 @@
 		if (e.target instanceof Element && e.target.closest('[data-part="chord-strip"]')) return;
 		notePress(e);
 		cancelChord();
+	}}
+	onwheelcapture={(e) => {
+		// Scrolling a settings pane or form over a focused <input type="number"> must scroll the page, not mutate the value.
+		const active = document.activeElement;
+		if (active instanceof HTMLInputElement && active.type === "number" && (e.target === active || (e.target instanceof Node && active.contains(e.target)))) {
+			active.blur();
+		}
 	}}
 	onblur={resetKeyboard}
 />

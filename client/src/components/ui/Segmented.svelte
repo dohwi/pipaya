@@ -64,6 +64,7 @@
 	{#each options as o (o.id)}
 		<button
 			type="button"
+			class="wide"
 			id={o.domId}
 			title={o.title}
 			aria-controls={tabs ? o.controls : undefined}
@@ -90,6 +91,7 @@
 	/* underline: the page's section tabs. The bar is the sliding marker; before it has measured, the selected tab draws its own. */
 	.utabs {
 		position: relative;
+		flex-shrink: 0;
 		display: flex;
 		gap: 4px;
 		overflow-x: auto;
@@ -141,6 +143,7 @@
 	}
 	.cards {
 		position: relative;
+		flex-shrink: 0;
 		display: grid;
 		grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
 		gap: 8px;
@@ -171,11 +174,13 @@
 		font-weight: 600;
 	}
 	/* a risky choice (tone) turns its card red/amber when selected, so the danger is visible at a glance */
-	.cards > button.on[data-tone="danger"] {
+	.cards > button.on[data-tone="danger"],
+	.cards > button.on[data-tone="danger"]:active:not(:disabled) {
 		color: var(--danger);
 		background: var(--danger-soft);
 	}
-	.cards > button.on[data-tone="warn"] {
+	.cards > button.on[data-tone="warn"],
+	.cards > button.on[data-tone="warn"]:active:not(:disabled) {
 		color: var(--warn);
 		background: var(--warn-soft);
 	}
