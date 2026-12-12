@@ -19,6 +19,7 @@ export default (pi) => {
 	pi.registerMethod("panel", (p) => { pi.ui.setPanel(p); return true; });
 	pi.registerMethod("panelBad", (p) => { try { pi.ui.setPanel(p); return "no error"; } catch (e) { return e.message; } });
 	pi.registerMethod("seen", () => seen);
+	pi.registerMethod("features", () => pi.ui.features);
 	pi.registerMethod("own", (p) => pi.settings.set(p));
 };
 `;
@@ -49,6 +50,9 @@ afterAll(async () => {
 });
 
 describe("pi.ui.setPanel", () => {
+	test("pi.ui.features names each addition the client parser accepts", async () => {
+		expect(await method("features")).toEqual(["list.tone"]);
+	});
 	test("an extension without a page is listed exactly as before", async () => {
 		expect(await listed("plain")).not.toHaveProperty("panel");
 		expect(await listed("page")).not.toHaveProperty("panel");
