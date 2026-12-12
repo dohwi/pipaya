@@ -478,7 +478,7 @@
 		{#if full}
 			<p class="hint">{t("예약 작업은 {n}개까지 만들 수 있습니다.", { n: MAX_TASKS })}</p>
 		{:else if !canAddSchedule(dedicatedSupported, eligible.length)}
-			<p class="hint">{sessions.length ? t("CLI 대화는 예약할 수 없습니다") : t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
+			<p class="hint">{sessions.length ? t("이 CLI 대화를 예약하려면 연결된 서버를 업데이트하세요.") : t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
 		{:else}
 			<Button variant="dashed" onclick={() => add()}><Icon name="plus" /> {t("예약 추가")}</Button>
 		{/if}

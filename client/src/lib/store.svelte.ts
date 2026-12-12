@@ -3537,7 +3537,7 @@ class AppStore {
     const sid = link.id;
     if (Boolean(s.scheduled) === scheduled) return true;
     if (scheduled && !canScheduleSession(s)) {
-      this.toast(t("CLI 대화는 예약할 수 없습니다"), "info", sid === this.serverId ? id : null);
+      this.toast(t("이 CLI 대화를 예약하려면 연결된 서버를 업데이트하세요."), "info", sid === this.serverId ? id : null);
       return false;
     }
     try {

@@ -17,8 +17,9 @@ export const isAcpChat = (session: Pick<Session, "runtime"> | undefined): boolea
 export const needsCliChatUpdate = (session: Pick<Session, "runtime" | "provider"> | undefined): boolean =>
 	session?.runtime === "acp-tty" || (session?.runtime === undefined && isAcpProvider(session?.provider));
 
+/** Any chat takes scheduled prompts, an agent CLI one too; not a terminal-only one an older server cannot run as a chat. */
 export const canScheduleSession = (session: Pick<Session, "runtime" | "provider"> | undefined): boolean =>
-	!!session && !isAcpChat(session) && !needsCliChatUpdate(session);
+	!!session && !needsCliChatUpdate(session);
 
 type Ref = { provider: string; model: string };
 

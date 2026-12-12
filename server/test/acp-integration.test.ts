@@ -15,6 +15,7 @@ import type { Config } from "../src/config.ts";
 import { CONTINUATION_PROMPT } from "../src/goals.ts";
 import { GOAL_NOTE } from "../src/session-helpers.ts";
 import type { Live } from "../src/session-types.ts";
+import { ownerScheduledKey } from "../src/sessions.ts";
 import type { SessionStore } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
@@ -39,6 +40,15 @@ const api = async (method: any, url: string, payload?: unknown, token = "test-to
 
 /** The stored transcript: the API wraps each message as `{ seq, role, message }`. */
 const transcript = async (id: string) => ((await api("GET", `/sessions/${id}/messages`)).json.messages as any[]).map((m) => m.message);
+
+/** A permission question is waiting on the session. */
+async function asked(id: string) {
+	for (let i = 0; i < 250; i++) {
+		if (((await api("GET", `/questions?sessionId=${id}`)).json.questions ?? []).length) return;
+		await Bun.sleep(20);
+	}
+	throw new Error("no question was asked");
+}
 
 async function untilIdle(id: string) {
 	for (let i = 0; i < 500; i++) {
@@ -1078,40 +1088,123 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", path); }
 	});
 
-	test("compaction and scheduled runs are refused", async () => {
-		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
-		expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
-		// refused when made, rather than failing at every run
-		const sched = await api("POST", "/schedules", { sessionId: id, prompt: "ping", kind: "once", runAt: Date.now() + 60 * 60_000 });
-		expect(sched.status).toBe(400);
-		expect(JSON.stringify(sched.json)).toContain("agent CLI");
-		expect((await api("GET", "/schedules")).json.schedules ?? []).not.toContainEqual(expect.objectContaining({ sessionId: id }));
-		// a task made while the session was on an API model (older rows) still fails at run time and reaches nothing
-		const db = new Database(join(dir, "db.sqlite"));
+	test("compaction is refused; a scheduled task runs the chat's CLI, its approvals answered once without a person", async () => {
+		// a chat made for scheduled tasks, on a CLI model (as when the new-chat default is one)
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1", scheduled: true })).json.id as string;
 		try {
-			db.query(`INSERT INTO scheduled_tasks (id, session_id, title, prompt, kind, run_at, every_ms, enabled, next_run_at, fail_count, created_at, updated_at)
-				VALUES ('legacy-acp', $sid, NULL, 'ping', 'once', $at, NULL, 1, $at, 0, $now, $now)`).run({ $sid: id, $at: Date.now() + 3_600_000, $now: Date.now() });
-		} finally { db.close(); }
-		const run = await api("POST", "/schedules/legacy-acp/run");
-		expect(run.status).toBe(200);
-		expect(run.json).toMatchObject({ lastStatus: "error" });
-		expect(run.json.lastError).toContain("agent CLI");
-		expect(await transcript(id)).toEqual([]);
-		// switching such a task back on is refused too
-		expect((await api("PATCH", "/schedules/legacy-acp", { enabled: false })).status).toBe(200);
-		expect((await api("PATCH", "/schedules/legacy-acp", { enabled: true, runAt: Date.now() + 3_600_000 })).status).toBe(400);
-		await api("DELETE", "/schedules/legacy-acp");
-		await api("DELETE", `/sessions/${id}`);
+			expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
+			const made = await api("POST", "/schedules", { sessionId: id, prompt: "ask then run", kind: "once", runAt: Date.now() + 60 * 60_000 });
+			expect(made.status).toBe(201);
+			const run = await api("POST", `/schedules/${made.json.id}/run`);
+			expect(run.status).toBe(200);
+			expect(run.json).toMatchObject({ lastStatus: "ok" });
+			await untilIdle(id);
+			const t = await transcript(id);
+			// nobody was there to answer: allowed once (never "always"), and the run finished instead of waiting forever
+			expect(t.at(-1)?.content.at(-1)).toMatchObject({ type: "text", text: "yes" });
+			expect(JSON.stringify(t[0]?.content)).toContain("scheduled task");
+			expect((await api("GET", "/questions")).json.questions ?? []).toEqual([]);
+			// a person's own message still asks, and so does one that claims to come from a scheduled task
+			for (const body of [{ text: "ask permission" }, { text: "ask permission", origin: "schedule" }]) {
+				await api("POST", `/sessions/${id}/messages`, body);
+				await asked(id);
+				await api("POST", `/sessions/${id}/abort`);
+				await untilIdle(id);
+			}
+			await api("DELETE", `/schedules/${made.json.id}`);
+		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
-	test("the bridge's schedule tool refuses a task for its own agent CLI chat", async () => {
+	test("a task an agent made or rewrote asks a person before the CLI's tool runs; the owner saving it again makes it the owner's", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya schedule ${JSON.stringify({ action: "create", prompt: "ask permission", inMinutes: 600 })}` });
+			await untilIdle(id);
+			const task = ((await api("GET", "/schedules")).json.schedules as { id: string; sessionId: string }[]).find((s) => s.sessionId === id)!;
+			const ran = api("POST", `/schedules/${task.id}/run`);
+			await asked(id);
+			expect((await ran).json).toMatchObject({ lastStatus: "ok" });
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			// the owner writes the prompt: its runs are the owner's
+			expect((await api("PATCH", `/schedules/${task.id}`, { prompt: "ask then run", enabled: true, runAt: Date.now() + 3_600_000 })).status).toBe(200);
+			await api("POST", `/schedules/${task.id}/run`);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content.at(-1)).toMatchObject({ type: "text", text: "yes" });
+			// an agent changes it again: a person is asked again
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya schedule ${JSON.stringify({ action: "update", id: task.id, prompt: "ask permission", inMinutes: 600 })}` });
+			await untilIdle(id);
+			const again = api("POST", `/schedules/${task.id}/run`);
+			await asked(id);
+			await again;
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			await api("DELETE", `/schedules/${task.id}`);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("a task a paired device writes or runs asks a person; only the owner's token makes it the owner's", async () => {
+		const code = (await api("POST", "/pairing")).json.code as string;
+		const device = (await api("POST", "/pairing/redeem", { code })).json.token as string;
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			// "ask then run" asks; unattended it is answered "yes" and the run ends by itself
+			const attended = async (token: string, task: string) => {
+				const ran = api("POST", `/schedules/${task}/run`, undefined, token);
+				await asked(id);
+				await api("POST", `/sessions/${id}/abort`);
+				await ran;
+				await untilIdle(id);
+			};
+			const made = (await api("POST", "/schedules", { sessionId: id, prompt: "ask then run", kind: "interval", everyMs: 3_600_000 }, device)).json.id as string;
+			await attended("test-token", made);
+			// the owner writes it anew, then runs it from a paired device: attended
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask permission" }, "test-token")).status).toBe(200);
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask then run" }, "test-token")).status).toBe(200);
+			await attended(device, made);
+			// the owner's own run of it: unattended
+			expect((await api("POST", `/schedules/${made}/run`)).json).toMatchObject({ lastStatus: "ok" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content.at(-1)).toMatchObject({ type: "text", text: "yes" });
+			// rewritten from the device: not the owner's again
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask permission" }, device)).status).toBe(200);
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask then run" }, device)).status).toBe(200);
+			await attended("test-token", made);
+			await api("DELETE", `/schedules/${made}`);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	}, 20_000);
+
+	test("only the scheduler's own prompt of an owner's task runs unattended; anything joining the run ends that", async () => {
+		const { live } = app.sessions as unknown as { live: Map<string, Live> };
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			const unattended = () => live.get(id)?.unattended === true;
+			for (const join of [{ origin: "peer" as const, mode: "follow_up" as const }, { origin: "goal" as const, mode: "steer" as const }, { origin: "user" as const, mode: "follow_up" as const }]) {
+				await app.sessions.send(id, { text: "hang", origin: "schedule", [ownerScheduledKey]: true });
+				expect(unattended()).toBe(true);
+				await app.sessions.send(id, { text: "x", ...join });
+				expect(unattended()).toBe(false);
+				await app.sessions.abortAndWait(id);
+				await untilIdle(id);
+			}
+			// a scheduled prompt without the scheduler's mark (an agent's task) is attended
+			await app.sessions.send(id, { text: "hang", origin: "schedule" });
+			expect(unattended()).toBe(false);
+			await app.sessions.abortAndWait(id);
+			await untilIdle(id);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("the bridge's schedule tool makes a task for its own agent CLI chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya schedule ${JSON.stringify({ action: "create", prompt: "noop", inMinutes: 600 })}` });
 			await untilIdle(id);
 			const reply = (await transcript(id)).at(-1)?.content[0]?.text as string;
-			expect(reply.startsWith("ERROR ")).toBe(true);
-			expect(reply).toContain("agent CLI");
+			expect(reply.startsWith("ERROR ")).toBe(false);
+			const mine = ((await api("GET", "/schedules")).json.schedules as { id: string; sessionId: string }[]).filter((s) => s.sessionId === id);
+			expect(mine).toHaveLength(1);
+			await api("DELETE", `/schedules/${mine[0]!.id}`);
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 

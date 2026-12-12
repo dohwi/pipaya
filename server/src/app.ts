@@ -68,7 +68,7 @@ import { badRequest, HttpError, notFound } from "./errors.ts";
 import { EventBus } from "./events.ts";
 import { createModelRegistry, describeModels } from "./models.ts";
 import { ProviderLimits } from "./provider-limits.ts";
-import { SessionManager } from "./sessions.ts";
+import { ownerScheduledKey, SessionManager } from "./sessions.ts";
 import { McpManager } from "./mcp.ts";
 import { registerMcpRoutes } from "./routes/mcp-routes.ts";
 import { GuardSettings } from "./guard.ts";
@@ -631,13 +631,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	);
 	registerRetentionRoutes(server, retention, bus);
 	let bootWarmupDone = false;
-	const scheduler = new Scheduler(db, { session: (id) => store.get(id), canSchedule: (provider) => !isAcpProvider(provider), isRunning: (id) => sessions.isRunning(id), send: (id, input) => sessions.send(id, input) }, {
+	const scheduler = new Scheduler(db, { session: (id) => store.get(id), isRunning: (id) => sessions.isRunning(id), send: (id, { ownerTask, ...input }) => sessions.send(id, { ...input, ...(ownerTask ? { [ownerScheduledKey]: true as const } : {}) }) }, {
 		deferRun: () => updater.isPending || !bootWarmupDone,
 		onChange: (c) => bus.publish(null, "schedules_updated", c, { ephemeral: true }),
 		log: (m) => server.log.info(m),
 	});
 	bus.subscribe((e) => { if (e.type === "session_deleted") scheduler.onSessionDeleted((e.data as { id: string }).id); });
-	registerSchedulerRoutes(server, scheduler);
+	// the owner's own token, not a paired device's nor a sandboxed extension's (see the route's note)
+	registerSchedulerRoutes(server, scheduler, (raw) => deviceOf.get(raw) == null && !extensionCallerOf.has(raw));
 	sessions.setScheduler(scheduler);
 	const goals = new GoalManager(
 		db,
