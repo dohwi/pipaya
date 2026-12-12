@@ -13,6 +13,24 @@ test("multi-colour official marks are drawn as images; one-colour ones keep the 
 	expect(limitMarkOf("nothing-known")).toBeNull();
 });
 
+test("the agent CLIs' own logos are bundled, one-colour and full-colour, apart from the model makers", async () => {
+	const { BRAND_MARKS, TOOL_MARKS } = await import("../src/lib/brand-marks");
+	for (const k of ["antigravity", "claude-code", "codex"] as const) {
+		expect(TOOL_MARKS[k].d.length).toBeGreaterThan(0);
+		expect(COLOR_MARKS[k]).toStartWith("data:image/svg+xml,");
+		expect(Object.hasOwn(BRAND_MARKS, k)).toBe(false); // never a model's maker
+	}
+});
+
+test("a model's maker comes from its id, whichever connection runs it", async () => {
+	const { brandOf } = await import("../src/lib/brand");
+	expect(brandOf("acp-agy", "agy-1/claude-opus-5-5")).toBe("claude");
+	expect(brandOf("cliproxy", "claude-sonnet-5-5")).toBe("claude");
+	expect(brandOf("acp-agy", "agy-1/gemini-4-neon")).toBe("gemini");
+	expect(brandOf("openrouter", "nothing-known")).toBeNull();
+	expect(brandOf("anthropic", "nothing-known")).toBe("claude"); // the provider only when the id says nothing
+});
+
 test("bundled marks are inline SVG data URLs with nothing that could run or fetch", () => {
 	for (const url of Object.values(COLOR_MARKS)) {
 		expect(url.startsWith("data:image/svg+xml,")).toBe(true);

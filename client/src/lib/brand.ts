@@ -1,36 +1,9 @@
+import { modelMakerOf } from "@shared/model-maker";
 import { BRAND_MARKS, TOOL_MARKS, type BrandMark } from "./brand-marks";
 import { COLOR_MARKS } from "./color-marks";
 
 /** Which model maker a provider/model pair belongs to, for the logo shown next to an agent. null = no known mark (the pipaya face is used). */
 export type Brand = keyof typeof BRAND_MARKS;
-
-/**
- * Matched against the model id first, then the provider. Ids follow OpenRouter's `maker/model` shape
- * (`z-ai/glm-4.6`, `moonshotai/kimi-k2`, `meta-llama/...`), so the maker prefix is enough for most.
- * Order matters: the first match wins.
- */
-const BY_MODEL: [RegExp, Brand][] = [
-	[/claude|anthropic|opus|sonnet|haiku/i, "claude"],
-	[/gpt|^o\d|\bo\d-|codex|openai|chatgpt/i, "openai"],
-	[/gemini|gemma|google/i, "gemini"],
-	[/grok|x-?ai/i, "grok"],
-	[/deepseek/i, "deepseek"],
-	[/qwen|qwq|alibaba/i, "qwen"],
-	[/mistral|mixtral|codestral|devstral|magistral|ministral|pixtral/i, "mistral"],
-	[/llama|\bmeta\b/i, "meta"],
-	[/glm|z-ai|zhipu|\bz\.ai\b/i, "zai"],
-	[/kimi|moonshot/i, "moonshot"],
-	[/minimax|\babab/i, "minimax"],
-	[/nvidia|nemotron/i, "nvidia"],
-	[/perplexity|\bsonar/i, "perplexity"],
-	[/cohere|\bcommand\b|command-[ar]/i, "cohere"],
-	[/microsoft|\bphi-?\d|\bwizardlm/i, "microsoft"],
-	[/amazon|\bnova\b|nova-|bedrock/i, "amazon"],
-	[/hunyuan|tencent/i, "tencent"],
-	[/bytedance|doubao|\bseed\b|seed-/i, "bytedance"],
-	[/xiaomi|\bmimo/i, "xiaomi"],
-	[/stepfun|\bstep-/i, "stepfun"],
-];
 
 /** Each maker's own colour, used only where the logo is shown coloured. OpenAI, Grok and other black marks follow the theme text colour. */
 export const BRAND_COLOR: Record<Brand, string> = {
@@ -75,13 +48,12 @@ export const MAKER_ICONS: Brand[] = [
 export const ICON_ALIASES: Record<string, string> = { claude: "claude", gemini: "gemini gemma", grok: "grok", qwen: "qwen", zai: "glm", moonshot: "kimi", meta: "llama", microsoft: "phi", amazon: "nova", bytedance: "seed doubao", xiaomi: "mimo", nvidia: "nemotron" };
 export const ICON_LABEL: Record<string, string> = { [PIPAYA_ICON]: "pipaya", ...BRAND_LABEL };
 
-/** The model id wins over the provider, so a Claude reached through OpenRouter or Bedrock still shows Claude. */
+/**
+ * The model id wins over the provider, so a Claude reached through OpenRouter, Bedrock or an agent CLI still shows Claude.
+ * (Every maker the shared guess returns has a bundled mark: the return type fails to compile otherwise.)
+ */
 export function brandOf(provider: string | null | undefined, model: string | null | undefined): Brand | null {
-	for (const text of [model, provider]) {
-		if (!text) continue;
-		for (const [re, brand] of BY_MODEL) if (re.test(text)) return brand;
-	}
-	return null;
+	return modelMakerOf(model, provider);
 }
 
 /** The mark and colours an account-limit meter shows: a model maker, or an agent tool that has a mark of its own. */

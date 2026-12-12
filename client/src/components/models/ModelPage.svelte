@@ -124,7 +124,7 @@
 		{/if}
 		<div class="namerow">
 			<button type="button" class="iconpick" onclick={onpickicon} aria-label={`${t("아이콘")}: ${iconName}`} title={`${t("아이콘")}: ${iconName}`}>
-				<span class="mlogo"><ModelLogo conn={connection} icon={r.icon} provider={providerId} model={r.id} size={20} colored={Boolean(r.icon)} /></span>
+				<span class="mlogo"><ModelLogo conn={connection} icon={r.icon} provider={providerId} model={r.id} size={20} /></span>
 				<Icon name="chevron-down" />
 			</button>
 			<label>

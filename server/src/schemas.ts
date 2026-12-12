@@ -470,6 +470,7 @@ export const ProviderInfo = Type.Object({
 	oauthLabel: Type.Optional(Type.String({ description: "Label of the OAuth option, e.g. \"Sign in with ChatGPT\"" })),
 	apiKey: Type.Optional(Type.Boolean({ description: "Takes an API key (false: a subscription sign-in only, e.g. openai-codex)" })),
 	builtin: Type.Boolean({ description: "Ships with the SDK (false = user-defined endpoint or extension)" }),
+	icon: Type.Optional(Type.String({ description: "The connection's own logo beside its name: an agent CLI's logo (antigravity, claude-code, codex), or the one chosen for a custom connection (a mark id or an uploaded `img:` image). Absent = the pipaya mark, or for a built-in provider its maker's mark." })),
 });
 export const ProviderList = Type.Object({ providers: Type.Array(ProviderInfo) });
 export const LoginStartBody = Type.Object({ type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]) }, { additionalProperties: false });

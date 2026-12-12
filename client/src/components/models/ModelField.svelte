@@ -122,7 +122,7 @@
 	aria-label={variant === "field" ? label : undefined}
 	title={variant === "inline" ? label : undefined}
 >
-	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline" || Boolean(current?.icon)} /></span>{/if}
+	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline"} /></span>{/if}
 	<span class="mname">{shownName ?? shown}</span>
 	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} title={t("추론 강도")}>{shownLevel}</span>{/if}
 	{#if takesTier(current) && shownTier}<span class="tag speed opt" data-opt="tier" title={t("응답 속도")}>{tierLabel(shownTier)}</span>{/if}

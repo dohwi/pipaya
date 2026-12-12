@@ -9,7 +9,10 @@
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerModal from "../ui/PickerModal.svelte";
 
-	/** Pick a model's icon from a grid, like an emoji picker: search by name, click to pick (the caller closes). "Auto" follows the model id. */
+	/**
+	 * Pick an icon from a grid, like an emoji picker: search by name, click to pick (the caller closes). For a model,
+	 * "Auto" follows the model id; for a connection (no `model`), "Default" is the pipaya mark.
+	 */
 	let {
 		value,
 		provider,
@@ -20,7 +23,8 @@
 	}: {
 		value: string | undefined;
 		provider: string;
-		model: string;
+		/** The model the icon is for; left out = the connection's own logo. */
+		model?: string;
 		/** The server the model belongs to: uploaded images are stored there. */
 		api: Api | null;
 		onpick: (icon: string | undefined) => void;
@@ -50,17 +54,20 @@
 		}
 	}
 	const q = $derived(query.trim().toLowerCase());
-	const offered: string[] = [PIPAYA_ICON, ...MAKER_ICONS];
+	const forConnection = $derived(model === undefined);
+	// a connection's "default" already is the pipaya mark: it is not offered twice
+	const offered = $derived<string[]>(forConnection ? MAKER_ICONS : [PIPAYA_ICON, ...MAKER_ICONS]);
 	const hits = $derived(offered.filter((k) => !q || `${k} ${ICON_LABEL[k]} ${ICON_ALIASES[k] ?? ""}`.toLowerCase().includes(q)));
-	const showAuto = $derived(!q || t("자동").toLowerCase().includes(q) || "auto".includes(q));
+	const autoLabel = $derived(forConnection ? t("기본") : t("자동"));
+	const showAuto = $derived(!q || autoLabel.toLowerCase().includes(q) || (forConnection ? "default pipaya" : "auto").includes(q));
 </script>
 
-<PickerModal title={t("아이콘")} {onclose} bind:query placeholder={t("아이콘 검색")} width="s" minList="220px" empty={!showAuto && !hits.length ? t("일치하는 항목이 없습니다") : undefined}>
+<PickerModal title={forConnection ? t("연결 로고") : t("아이콘")} {onclose} bind:query placeholder={forConnection ? t("로고 검색") : t("아이콘 검색")} width="s" minList="220px" empty={!showAuto && !hits.length ? t("일치하는 항목이 없습니다") : undefined}>
 	{#snippet list()}
-		<div class="grid" role="group" aria-label={t("아이콘")}>
+		<div class="grid" role="group" aria-label={forConnection ? t("연결 로고") : t("아이콘")}>
 			{#if showAuto}
-				<button type="button" class="pk-opt cell" aria-pressed={!value} title={t("자동")} onclick={() => onpick(undefined)}>
-					<ModelLogo {provider} {model} size={26} colored /><span>{t("자동")}</span>
+				<button type="button" class="pk-opt cell" aria-pressed={!value} title={autoLabel} onclick={() => onpick(undefined)}>
+					<ModelLogo icon={forConnection ? PIPAYA_ICON : undefined} {provider} {model} size={26} colored /><span>{autoLabel}</span>
 				</button>
 			{/if}
 			{#each hits as k (k)}

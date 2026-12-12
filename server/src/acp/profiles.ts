@@ -7,6 +7,7 @@ import Value from "typebox/value";
 import { badRequest } from "../errors.ts";
 import { ALL_PROXY_SCHEMES, maskProxyUrl, normalizeProxyUrl, PROXY_URL_MAX, proxyEnv, restoreProxyPassword } from "../proxy-url.ts";
 import { Nullable } from "../schemas.ts";
+import { modelMakerOf } from "../shared/model-maker.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
 import { AcpCatalogs, capsOf, levelsOf, type AcpCatalog } from "./catalog.ts";
@@ -178,17 +179,24 @@ export const AcpProfilesResult = Type.Object({
 	profiles: Type.Array(AcpProfileView),
 	compaction: AcpCompactionSchema,
 	/** The agent CLIs a profile can use, with their display names (the apps carry no product names of their own). */
-	agents: Type.Array(Type.Object({ id: Type.String(), name: Type.String(), provider: Type.String(), icon: Type.String(), compaction: AcpCompactionCaps })),
+	agents: Type.Array(Type.Object({
+		id: Type.String(), name: Type.String(), provider: Type.String(),
+		icon: Type.String({ description: "The CLI's maker mark: what its models show when their id names no maker" }),
+		logo: Type.String({ description: "The CLI's own logo (antigravity, claude-code, codex), shown beside its name" }),
+		compaction: AcpCompactionCaps,
+	})),
 });
 
-export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon, compaction: AGENT_SPECS[id].compaction }));
+export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon, logo: AGENT_SPECS[id].logo, compaction: AGENT_SPECS[id].compaction }));
 
 interface AgentSpec {
 	name: string;
 	/** The provider's name in the model picker. */
 	provider: string;
-	/** The maker mark the apps show next to the profile's model (a brand id the client already knows). */
+	/** The maker mark of a model whose id names no maker (a brand id the client already knows). */
 	icon: string;
+	/** The CLI's own logo, beside its name in the apps (a tool mark the client bundles). */
+	logo: string;
 	/** Executable on PATH, used when the server has not installed the agent itself. */
 	command: string;
 	args: (configDir: string) => string[];
@@ -210,6 +218,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		name: "Claude Code",
 		provider: "Claude Code CLI",
 		icon: "claude",
+		logo: "claude-code",
 		command: "claude-agent-acp",
 		args: () => [],
 		env: (dir) => ({ CLAUDE_CONFIG_DIR: dir }),
@@ -221,6 +230,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		name: "Codex",
 		provider: "Codex CLI",
 		icon: "openai",
+		logo: "codex",
 		command: "codex-acp",
 		args: () => [],
 		env: (dir) => ({ CODEX_HOME: dir }),
@@ -232,6 +242,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		name: "Antigravity",
 		provider: "Antigravity CLI",
 		icon: "gemini",
+		logo: "antigravity",
 		command: "agy",
 		// `--app-data-dir` only moves logs and caches, `GEMINI_HOME` moves nothing and `--gemini-dir` exists on `agy acp`
 		// only (checked with agy 1.5.23): a separate HOME is what keeps each profile's data apart, for ACP and the TUI.
@@ -955,11 +966,23 @@ export class AcpProfiles {
 		return { profile: p, ...launch, env: proxyEnv(p.proxy, compactionEnv(p.agent, this.compaction(), launch.env)) };
 	}
 
-	/** Model icons for `describeModels`: each model shows its CLI's maker mark. */
+	/**
+	 * Model icons for `describeModels`: each model shows its own maker's mark, whichever CLI runs it (agy's Claude models
+	 * show Claude). A CLI's default entry goes by the model it starts on; a model whose id and name name no maker keeps the
+	 * CLI's maker. The CLI itself is shown by its logo beside its name (`logo`), never on its models.
+	 */
 	icons(): Map<string, string> {
 		const out = new Map<string, string>();
-		for (const p of this.list()) for (const m of this.models(p)) out.set(`${m.provider}/${m.id}`, AGENT_SPECS[p.agent].icon);
-		for (const agent of ACP_AGENT_KINDS) for (const m of this.autoModels(agent)) out.set(`${m.provider}/${m.id}`, AGENT_SPECS[agent].icon);
+		// the CLI's own name for the model (not the row's, which starts with the account's name)
+		const markOf = (agent: AcpAgentKind, c: AcpCatalog | undefined, value: string | undefined) =>
+			(value ? modelMakerOf(value, c?.models.find((m) => m.value === value)?.name) : null) ?? AGENT_SPECS[agent].icon;
+		for (const p of this.list()) {
+			const c = this.catalogs.get(p.id);
+			const start = c?.defaultModel && c.defaultModel !== "default" ? c.defaultModel : undefined;
+			for (const m of this.models(p)) out.set(`${m.provider}/${m.id}`, markOf(p.agent, c, m.id === p.id ? start : m.id.slice(p.id.length + 1)));
+		}
+		// the "any account" rows carry the name of the account that supplied them, without an account label
+		for (const agent of ACP_AGENT_KINDS) for (const m of this.autoModels(agent)) out.set(`${m.provider}/${m.id}`, modelMakerOf(m.id.slice(AUTO_ACCOUNT.length + 1), m.name) ?? AGENT_SPECS[agent].icon);
 		return out;
 	}
 

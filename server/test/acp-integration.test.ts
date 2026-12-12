@@ -112,7 +112,7 @@ describe("agent profiles", () => {
 		const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider.startsWith("acp"));
 		// before any model list was read, each account has its CLI's default model only
 		expect(models.filter((m: any) => !m.id.includes("/")).map((m: any) => `${m.provider}/${m.id}`).sort()).toEqual(["acp-claude/claude1", "acp-codex/codex1"]);
-		// each model shows its CLI's maker mark; the CLIs are not providers to put a key in
+		// a model whose id names no maker (an account's default before its list is read) shows its CLI's maker mark
 		expect(models.find((m: any) => m.id === "claude1").icon).toBe("claude");
 		expect(models.find((m: any) => m.id === "codex1").icon).toBe("openai");
 		// listed for their names (the picker's groups), never as a provider that takes a key; a CLI with no account is not listed
@@ -120,6 +120,9 @@ describe("agent profiles", () => {
 		expect(listed.map((p: any) => [p.id, p.name, p.builtin, p.loginMethods])).toEqual([
 			["acp-claude", "Claude Code CLI", false, []], ["acp-codex", "Codex CLI", false, []],
 		]);
+		// each with its CLI's own logo, beside its name (never on its models)
+		expect(listed.map((p: any) => p.icon)).toEqual(["claude-code", "codex"]);
+		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity"]);
 		expect((await api("PUT", "/providers/acp-claude/credential", { key: "x" })).status).toBe(404);
 		// a custom connection cannot take a CLI's id
 		expect((await api("PUT", "/configuration/providers/acp-codex", { name: "x", baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", models: [{ id: "m" }] })).status).toBe(400);
