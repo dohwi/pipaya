@@ -344,6 +344,18 @@ mod local_server {
             .map_err(|e| e.to_string())?
     }
 
+    /// Stop and restart the bundled desktop server so settings and extensions written on disk take effect immediately.
+    #[tauri::command]
+    pub async fn restart_local_server(app: tauri::AppHandle, state: tauri::State<'_, Arc<State>>) -> Result<Info, String> {
+        let st = state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            stop(&st);
+            start(&app, &st)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     const CLIENT_STATE_FILE: &str = "client-state.json";
     const MAX_CLIENT_STATE_BYTES: usize = 2 * 1024 * 1024;
 
@@ -405,6 +417,11 @@ mod local_server {
 
     #[tauri::command]
     pub async fn local_server() -> Result<(), String> {
+        Err("not available on this platform".into())
+    }
+
+    #[tauri::command]
+    pub async fn restart_local_server() -> Result<(), String> {
         Err("not available on this platform".into())
     }
 
@@ -576,6 +593,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             show_toast,
             local_server::local_server,
+            local_server::restart_local_server,
             local_server::local_server_bind,
             local_server::set_local_server_bind,
             local_server::save_client_state,

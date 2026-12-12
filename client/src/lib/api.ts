@@ -1374,5 +1374,6 @@ export interface StableSeedImportResult {
 	extensions: string[];
 	sharedLogins: string[];
 	errors: string[];
+	backupPath?: string;
 	restartRecommended: boolean;
 }

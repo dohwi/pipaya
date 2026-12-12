@@ -34,6 +34,11 @@ export function moveBundledServer(host: string, port: number): Promise<LocalServ
   return call<LocalServerInfo>("set_local_server_bind", { host, port });
 }
 
+/** Restart the bundled desktop server in place so newly imported settings and extensions reload cleanly. */
+export function restartBundledServer(): Promise<LocalServerInfo> {
+  return call<LocalServerInfo>("restart_local_server");
+}
+
 /** Mirror client connections and preferences to this desktop app's local data dir for a sibling canary install. */
 export async function saveClientStateMirror(json: string): Promise<void> {
   if (!isTauri()) return;

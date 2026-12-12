@@ -51,6 +51,7 @@ const SeedImportResponse = Type.Object({
 	extensions: Type.Array(Type.String()),
 	sharedLogins: Type.Array(Type.String()),
 	errors: Type.Array(Type.String()),
+	backupPath: Type.Optional(Type.String()),
 	restartRecommended: Type.Boolean(),
 });
 

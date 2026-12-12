@@ -60,6 +60,7 @@ export interface SeedResult {
 	extensions: string[];
 	sharedLogins: string[];
 	errors: string[];
+	backupPath?: string;
 }
 
 const real = (p: string): string => {
@@ -266,6 +267,20 @@ export function importFromStable(opts: {
 		sharedLogins: opts.include?.sharedLogins !== false,
 	};
 	const result: SeedResult = { source, settings: 0, credentials: 0, skippedOAuth: [], extensions: [], sharedLogins: [], errors: [] };
+
+	// Before overwriting, snapshot the current canary DB and extensions/ so the user can recover if needed.
+	if (replace) {
+		const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+		const backupDir = join(opts.dataDir, "backup", `pre-import-${stamp}`);
+		mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+		const dbBackup = join(backupDir, "pipaya.db");
+		opts.db.exec(`VACUUM INTO '${dbBackup.replaceAll("'", "''")}'`);
+		const extDir = join(opts.dataDir, "extensions");
+		if (existsSync(extDir) && lstatSync(extDir).isDirectory()) {
+			copyTree(extDir, join(backupDir, "extensions"), true);
+		}
+		result.backupPath = backupDir;
+	}
 
 	const src = openSource(join(source, "pipaya.db"));
 	const dst = opts.db;

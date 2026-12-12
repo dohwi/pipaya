@@ -8,8 +8,9 @@
 		transferBackupAt,
 		type ClientTransferBundle,
 	} from "../../lib/client-transfer";
-	import { readStableClientState } from "../../lib/local-server";
+	import { readStableClientState, restartBundledServer } from "../../lib/local-server";
 	import { IS_CANARY } from "../../lib/release-channel";
+	import { isTauri } from "../../lib/tauri";
 	import { t } from "../../lib/i18n";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -35,6 +36,7 @@
 	let incLogins = $state(true);
 	let incClient = $state(true);
 	let stableBusy = $state(false);
+	let restartingServer = $state(false);
 	let stableError = $state("");
 	let stableResult = $state<{
 		server?: StableSeedImportResult;
@@ -143,6 +145,23 @@
 			stableError = errorText(e, t("설정을 가져오지 못했습니다."));
 		} finally {
 			stableBusy = false;
+		}
+	}
+
+	const canRestartBundled = $derived(isTauri() && Boolean(app.server?.local));
+
+	async function restartLocalServer() {
+		if (restartingServer) return;
+		restartingServer = true;
+		stableError = "";
+		try {
+			await restartBundledServer();
+			app.toast(t("내장 서버를 다시 시작했습니다."), "ok");
+			window.location.reload();
+		} catch (e) {
+			stableError = errorText(e, t("내장 서버를 다시 시작하지 못했습니다."));
+		} finally {
+			restartingServer = false;
 		}
 	}
 
@@ -358,8 +377,11 @@
 							k: stableResult.server.credentials,
 							e: stableResult.server.extensions.length,
 						})}
+						{#if stableResult.server.backupPath}
+							{" "}{t("덮어쓰기 전 백업: {path}", { path: stableResult.server.backupPath })}
+						{/if}
 						{#if stableResult.server.restartRecommended}
-							{" "}{t("일부 서버 설정과 확장은 앱을 다시 시작하면 완전히 반영됩니다.")}
+							{" "}{t("일부 서버 설정과 확장은 서버를 다시 시작하면 완전히 반영됩니다.")}
 						{/if}
 					{/if}
 					{#if stableResult.client}
@@ -371,9 +393,15 @@
 
 			<div class="mfoot">
 				<Button size="sm" onclick={() => (stableModalOpen = false)}>{t("닫기")}</Button>
-				<Button size="sm" variant="primary" disabled={!canRunStableImport} onclick={runStableImport}>
-					{stableBusy ? t("가져오는 중…") : t("가져오기")}
-				</Button>
+				{#if stableResult?.server?.restartRecommended && canRestartBundled}
+					<Button size="sm" variant="primary" disabled={restartingServer} onclick={restartLocalServer}>
+						{restartingServer ? t("다시 시작하는 중…") : t("내장 서버 다시 시작")}
+					</Button>
+				{:else}
+					<Button size="sm" variant="primary" disabled={!canRunStableImport} onclick={runStableImport}>
+						{stableBusy ? t("가져오는 중…") : t("가져오기")}
+					</Button>
+				{/if}
 			</div>
 		</DialogBody>
 	</Modal>
