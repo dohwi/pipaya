@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ACP_BRIDGE_TOOLS } from "../src/acp/bridge.ts";
+import { buildTools } from "../src/tools.ts";
 import { buildApp } from "../src/app.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
@@ -46,6 +48,27 @@ describe("sidebar tool", () => {
 	test("is offered to every session and listed as toggleable", async () => {
 		const info = (await api("GET", "/configuration")).json.tools;
 		expect(info.toggleable).toContain("sidebar");
+	});
+
+	test("native and CLI agents get the same peer project rules", () => {
+		const native = new Map(buildTools(["peer", "sidebar"], ws).map((t) => [t.name, t.description]));
+		for (const tools of [native, ACP_BRIDGE_TOOLS]) {
+			expect(tools.get("peer")).toContain("pipaya-peer");
+			expect(tools.get("peer")).toContain("sidebar");
+			expect(tools.get("sidebar")).toContain("dedicated to this task");
+			expect(tools.get("sidebar")).toContain("user request");
+		}
+	});
+
+	test("rejoining a worker leaves the parent project and other folder choices intact", async () => {
+		const project = { id: "parent", name: "Parent", dirs: [a, b], workdir: b };
+		const original = { projects: [project], pinnedDirs: [a], ungrouped: [ws] };
+		await api("PUT", "/client-settings/sidebar", { value: original });
+		const id = (await api("POST", "/sessions", { cwd: b })).json.id as string;
+		expect((await call(id, { action: "group", project: project.id, dirs: [c] })).error).toBe(false);
+		expect((await stored())!.projects[0].dirs).toEqual([a, b, c]);
+		expect((await call(id, { action: "rejoin", dirs: [c] })).error).toBe(false);
+		expect(await stored()).toEqual(original);
 	});
 
 	test("groups folders into a project, keeps other fields, and tells clients", async () => {
