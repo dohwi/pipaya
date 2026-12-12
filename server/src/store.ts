@@ -481,6 +481,12 @@ export class SessionStore {
 		this.replaceMessageTx(sessionId, seq, message);
 	}
 
+	/** Both halves are needed: total_changes() sees this connection's writes, data_version other connections' commits.
+	 * Deliberately conservative: even unrelated writes expire derived detail metrics. No write-side hooks or migrations. */
+	changeStamp(): string {
+		return (this.db.query("SELECT total_changes() || ':' || data_version AS stamp FROM pragma_data_version").get() as { stamp: string }).stamp;
+	}
+
 	historyRevision(sessionId: string): number {
 		const row = this.stmtHistoryRevision.get({ id: sessionId }) as { r: number } | null;
 		return row && typeof row.r === "number" ? row.r : 0;

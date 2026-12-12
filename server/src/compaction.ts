@@ -266,6 +266,13 @@ export function estimateTokens(m: AgentMessage): number {
  * ignored, and with no newer reply the size is unknown (null) rather than a misleading estimate.
  */
 export function contextTokens(messages: AgentMessage[], systemChars: number, since?: number): number | null {
+	const anchored = anchoredContextTokens(messages, since);
+	if (anchored !== null || since !== undefined) return anchored;
+	return Math.ceil(systemChars / 4 + messages.reduce((n, m) => n + estimateTokens(m), 0));
+}
+
+/** Exact even for a suffix, provided it contains a usable provider measurement. */
+export function anchoredContextTokens(messages: AgentMessage[], since?: number): number | null {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i] as { role?: string; stopReason?: string; timestamp?: number; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number } };
 		if (m.role !== "assistant" || m.stopReason === "aborted" || m.stopReason === "error" || !m.usage) continue;
@@ -277,8 +284,7 @@ export function contextTokens(messages: AgentMessage[], systemChars: number, sin
 		for (let j = i + 1; j < messages.length; j++) trailing += estimateTokens(messages[j]!);
 		return used + trailing;
 	}
-	if (since !== undefined) return null;
-	return Math.ceil(systemChars / 4 + messages.reduce((n, m) => n + estimateTokens(m), 0));
+	return null;
 }
 
 /**

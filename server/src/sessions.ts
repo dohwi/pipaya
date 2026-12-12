@@ -18,9 +18,9 @@ import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption,
 import { streamAtTier } from "./served-tier.ts";
 import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
+import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
-import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel } from "./store.ts";
+import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
@@ -926,15 +926,55 @@ export class SessionManager {
 		};
 	}
 
+	// Only derived scalars, never message bodies, model metadata, live state or whole responses.
+	private detailCache = new Map<string, { usage: UsageTotals; tokens?: number | null }>();
+	private detailStamp?: string;
+
+	/** Repeatedly opening an unchanged, unloaded session should not decode or sum its history again. */
+	detailMetrics(record: SessionRecord): { usage: UsageTotals; context?: { tokens: number | null; contextWindow: number } } {
+		const { id } = record;
+		if (this.live.has(id) || this.store.database.inTransaction) {
+			return { usage: this.store.usage(id), context: this.contextUsage(id) ?? undefined };
+		}
+		const stamp = this.store.changeStamp();
+		if (stamp !== this.detailStamp) {
+			this.detailCache.clear();
+			this.detailStamp = stamp;
+		}
+		const metrics = this.detailCache.get(id) ?? { usage: this.store.usage(id) };
+		const model = this.registry.models.getModel(record.provider, record.model);
+		if (model && metrics.tokens === undefined) {
+			metrics.tokens = this.historyContextTokens(id);
+		}
+		if (!this.detailCache.has(id)) {
+			if (this.detailCache.size >= 128) this.detailCache.delete(this.detailCache.keys().next().value!);
+			this.detailCache.set(id, metrics);
+		}
+		return { usage: { ...metrics.usage }, context: model ? { tokens: metrics.tokens!, contextWindow: model.contextWindow } : undefined };
+	}
+
 	/** Tokens the next model request will carry (last real usage + estimate of what followed) against the model's window. */
 	contextUsage(id: string): { tokens: number | null; contextWindow: number } | null {
 		const record = this.get(id);
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) return null;
 		const live = this.live.get(id);
-		const messages = live ? live.agent.state.messages : this.projectedMessages(id);
-		const systemChars = live ? live.agent.state.systemPrompt.length : 0;
-		return { tokens: contextTokens(messages, systemChars, this.store.latestCompaction(id)?.createdAt), contextWindow: model.contextWindow };
+		const tokens = live
+			? contextTokens(live.agent.state.messages, live.agent.state.systemPrompt.length, this.store.latestCompaction(id)?.createdAt)
+			: this.historyContextTokens(id);
+		return { tokens, contextWindow: model.contextWindow };
+	}
+
+	private historyContextTokens(id: string): number | null {
+		const compacted = this.store.latestCompaction(id);
+		const after = compacted?.uptoSeq ?? -1;
+		const limit = 16;
+		const tail = this.store.messages(id, { after, before: Infinity, tail: limit }).map(row => row.message);
+		if (tail.length < limit) return contextTokens(tail, 0, compacted?.createdAt);
+		// The synthetic summary is a user message before the tail: never an anchor or trailing estimate.
+		return anchoredContextTokens(tail, compacted?.createdAt) ?? contextTokens(
+			this.store.messages(id, { after }).map(row => row.message), 0, compacted?.createdAt,
+		);
 	}
 
 	/** Always-numeric token estimate used for automatic compaction thresholds (never null after compaction). */
