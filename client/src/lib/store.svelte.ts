@@ -70,7 +70,9 @@ import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentL
 import { AcpWarmer } from "./acp-warm";
 import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
-import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
+import { applyDraftPatch, modelDefaultLevelOf, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
+import { clampServiceTier } from "./service-tier";
+import { clampThinkingLevel } from "./thinking";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
 import { cueBackgroundEvent, handleOpenServerEvent } from "./store/event-handler";
@@ -1055,6 +1057,7 @@ class AppStore {
 
   // A model chosen for another connection is a draft choice, not a mutation of the CLI that owns the current chat.
   private nextConnections = $state(read<Record<string, { choice: Draft; requestId: string; destination?: string }>>(K.nextConnections, {}) ?? {});
+  private configureQueues = new Map<string, Promise<unknown>>();
   private forgetNext(key: string) {
     if (!Object.hasOwn(this.nextConnections, key)) return;
     delete this.nextConnections[key];
@@ -1064,39 +1067,84 @@ class AppStore {
     return id ? this.nextConnections[this.sendKey(this.serverId, id)] : undefined;
   }
 
+  private enqueueSessionConfig<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.configureQueues.get(queueKey) ?? Promise.resolve();
+    const next = prev.then(task);
+    const settled = next.catch(() => {}).finally(() => {
+      if (this.configureQueues.get(queueKey) === settled) this.configureQueues.delete(queueKey);
+    });
+    this.configureQueues.set(queueKey, settled);
+    return next;
+  }
+
   async chooseChatModel(patch: Partial<Draft>, id = this.activeId): Promise<boolean> {
     const source = this.session(id);
     if (!id || !source || !this.link) return this.configure(patch, id);
+    const queueKey = this.sendKey(this.serverId, source.id);
+    return this.enqueueSessionConfig(queueKey, () => this.chooseChatModelNow(patch, id));
+  }
+
+  private async chooseChatModelNow(patch: Partial<Draft>, id: string): Promise<boolean> {
+    const source = this.session(id);
+    if (!source || !this.link) return this.configureNow(patch, id);
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
     // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
     if (patch.model !== undefined) patch = { ...patch, model: keepAccount(this.models, { provider: source.provider, model: source.model }, { provider: patch.provider ?? previous.provider, model: patch.model }) };
     const choice = { ...previous, ...patch };
-    if (choice.provider !== previous.provider || choice.model !== previous.model) choice.serviceTier = patch.serviceTier;
+    const target = this.models.find((m) => m.provider === choice.provider && m.id === choice.model);
+    const modelChanged = choice.provider !== previous.provider || choice.model !== previous.model;
+    if (modelChanged) {
+      choice.serviceTier = patch.serviceTier !== undefined
+        ? patch.serviceTier
+        : startingTierOf(this.models, this.serverDefault, choice.provider, choice.model);
+      if (patch.thinkingLevel === undefined) {
+        choice.thinkingLevel = modelDefaultLevelOf(this.models, choice.provider, choice.model) ?? choice.thinkingLevel;
+      }
+      if (patch.accountPinned === undefined && !sameAgentFamily(previous, choice, this.models)) {
+        delete choice.accountPinned;
+      }
+    }
+    choice.thinkingLevel = clampThinkingLevel(choice.thinkingLevel, target);
+    if (choice.serviceTier !== undefined) choice.serviceTier = clampServiceTier(choice.serviceTier, target);
+    if (!choice.accountPinned || !isAcpProvider(choice.provider)) delete choice.accountPinned;
     const key = this.sendKey(this.serverId, id);
     if (!sameAgentFamily(source, choice, this.models)) {
       this.nextConnections[key] = { choice, requestId: uid() };
       write(K.nextConnections, this.nextConnections);
       return true;
     }
-    const ok = await this.configure(patch, id);
-    if (ok) this.forgetNext(key);
+    const beforeNextId = this.nextConnections[key]?.requestId;
+    const nextPatch = {
+      ...patch,
+      ...(patch.thinkingLevel !== undefined ? { thinkingLevel: choice.thinkingLevel } : {}),
+      ...(patch.serviceTier !== undefined ? { serviceTier: choice.serviceTier } : {}),
+    };
+    const ok = await this.configureNow(nextPatch, id);
+    if (ok && this.nextConnections[key]?.requestId === beforeNextId) this.forgetNext(key);
     return ok;
   }
 
   effectiveOf(id: string | null): Draft {
     const pending = this.nextConnection(id);
-    if (pending) return pending.choice;
-    const s = this.session(id);
-    return s
-      ? {
-          provider: s.provider,
-          model: s.model,
-          thinkingLevel: normalizeThinking(s.thinkingLevel),
-          serviceTier: s.serviceTier,
-          ...(s.accountPinned ? { accountPinned: true } : {}),
-        }
-      : this.draft;
+    const raw: Draft = pending
+      ? pending.choice
+      : (() => {
+          const s = this.session(id);
+          return s
+            ? {
+                provider: s.provider,
+                model: s.model,
+                thinkingLevel: normalizeThinking(s.thinkingLevel),
+                serviceTier: s.serviceTier,
+                ...(s.accountPinned ? { accountPinned: true } : {}),
+              }
+            : this.draft;
+        })();
+    const model = this.models.find((m) => m.provider === raw.provider && m.id === raw.model);
+    const thinkingLevel = clampThinkingLevel(raw.thinkingLevel, model);
+    const serviceTier = raw.serviceTier !== undefined ? clampServiceTier(raw.serviceTier, model) : raw.serviceTier;
+    return thinkingLevel === raw.thinkingLevel && serviceTier === raw.serviceTier ? raw : { ...raw, thinkingLevel, serviceTier };
   }
 
   get effectiveModel(): ModelInfo | undefined {
@@ -1764,7 +1812,17 @@ class AppStore {
 
   private ensureDraftModel() {
     const fallback = resolveDraftFallback(this.models, this.draft, this.serverDefault);
-    if (fallback) this.updateDraft(fallback);
+    if (fallback) {
+      this.updateDraft(fallback);
+      return;
+    }
+    const model = this.models.find((m) => m.provider === this.draft.provider && m.id === this.draft.model);
+    const clampedThinking = clampThinkingLevel(this.draft.thinkingLevel, model);
+    const clampedTier = this.draft.serviceTier !== undefined ? clampServiceTier(this.draft.serviceTier, model) : this.draft.serviceTier;
+    const fix: Partial<Draft> = {};
+    if (clampedThinking !== this.draft.thinkingLevel) fix.thinkingLevel = clampedThinking;
+    if (clampedTier !== this.draft.serviceTier) fix.serviceTier = clampedTier;
+    if (fix.thinkingLevel !== undefined || fix.serviceTier !== undefined) this.updateDraft(fix);
   }
 
   private startingTier(provider: string, id: string): ServiceTier | null {
@@ -4169,34 +4227,53 @@ class AppStore {
       return false;
     }
     const s = this.session(id);
-    if (!s || !this.api) {
+    if (!s || !this.api) return this.configureNow(patch, id);
+    const queueKey = this.sendKey(this.serverId, s.id);
+    return this.enqueueSessionConfig(queueKey, () => this.configureNow(patch, id));
+  }
+
+  private async configureNow(patch: Partial<Draft>, id: string | null): Promise<boolean> {
+    if (this.chatOf(id)?.compacting) {
+      this.toast(t("압축이 끝난 뒤 모델 설정을 변경하세요"), "error", id);
+      return false;
+    }
+    const link = this.link;
+    const cur = this.session(id);
+    if (!cur || !link) {
       this.updateDraft(patch);
       // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
       if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
     // A conversation with messages is bound to its agent: another family continues in a new session (after a confirm).
-    const to = patch.provider !== undefined || patch.model !== undefined ? { provider: patch.provider ?? s.provider, model: patch.model ?? s.model } : null;
-    if (to && !sameAgentFamily(s, to, this.models) && (this.chatOf(s.id)?.items.length ?? 0) > 0) {
-      this.askHandoff(s.id, { ...to, ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}) });
+    const to = patch.provider !== undefined || patch.model !== undefined ? { provider: patch.provider ?? cur.provider, model: patch.model ?? cur.model } : null;
+    const target = this.models.find((m) => m.provider === (to?.provider ?? cur.provider) && m.id === (to?.model ?? cur.model));
+    const normalizedPatch = {
+      ...patch,
+      ...(patch.thinkingLevel !== undefined ? { thinkingLevel: clampThinkingLevel(patch.thinkingLevel, target) } : {}),
+      ...(patch.serviceTier !== undefined ? { serviceTier: clampServiceTier(patch.serviceTier, target) } : {}),
+    };
+    if (to && !sameAgentFamily(cur, to, this.models) && (this.chatOf(cur.id)?.items.length ?? 0) > 0) {
+      this.askHandoff(cur.id, { ...to, ...(normalizedPatch.thinkingLevel ? { thinkingLevel: normalizedPatch.thinkingLevel } : {}) });
       return false;
     }
     try {
-      const updated = await this.api.patchSession(s.id, patch);
-      const i = this.sessions.findIndex((x) => x.id === s.id);
+      const updated = await link.api.patchSession(cur.id, normalizedPatch);
+      if (this.link !== link) return true;
+      const i = this.sessions.findIndex((x) => x.id === cur.id);
       if (i >= 0)
         this.sessions[i] = {
           ...this.sessions[i]!,
           ...updated,
-          updatedAt: s.updatedAt,
+          updatedAt: this.sessions[i]!.updatedAt,
         };
       return true;
     } catch (e) {
       if (to && isAgentLocked(e)) {
-        this.askHandoff(s.id, { ...to, ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}) });
+        this.askHandoff(cur.id, { ...to, ...(normalizedPatch.thinkingLevel ? { thinkingLevel: normalizedPatch.thinkingLevel } : {}) });
         return false;
       }
-      this.fail(e, t("변경하지 못했습니다"), s.id);
+      this.fail(e, t("변경하지 못했습니다"), cur.id);
       return false;
     }
   }

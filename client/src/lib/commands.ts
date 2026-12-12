@@ -4,6 +4,7 @@ import { modelArgument } from "./model-name";
 import { cliValue } from "./acp-auto";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
+import { startingThinkingLevel } from "./thinking";
 import { btw } from "./btw.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { copyText } from "./clipboard";
@@ -224,8 +225,9 @@ const DEFINITIONS: SlashCommand[] = [
 				usable.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
 				usable.filter((m) => m.id.toLowerCase() === q || m.name.toLowerCase() === q)[0];
 			if (!hit) return void app.toast(t("모델을 찾을 수 없습니다: {name}", { name: a.trim() }), "error", id);
-			// A model and its starting strength travel together (like the model picker): the target's own default, else "medium".
-			const lvl = hit.reasoning ? (hit.defaultThinkingLevel ?? "medium") : undefined;
+			// A model and its starting strength travel together (like the model picker): the target's own default, else "medium",
+			// clamped to a strength the target actually supports.
+			const lvl = startingThinkingLevel(hit);
 			if (await app.chooseChatModel({ provider: hit.provider, model: hit.id, ...(lvl ? { thinkingLevel: lvl } : {}) }, id))
 				app.toast(t("모델을 {name}(으)로 바꿨습니다", { name: hit.name }), "ok", id);
 		},

@@ -118,6 +118,23 @@ export interface ModelRegistry {
 	defaultSelection?: () => { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null } | null;
 }
 
+/** Reasoning strengths this model accepts, weakest first; empty when it has no reasoning. */
+export function supportedThinkingLevels(m: Model<Api> | undefined): ThinkingLevel[] {
+	if (!m?.reasoning) return [];
+	return getSupportedThinkingLevels(m).filter((l): l is ThinkingLevel => (THINKING_LEVELS as readonly string[]).includes(l));
+}
+
+/**
+ * Keeps a thinking level within the strengths `m` actually accepts, picking the nearest higher supported level (or the
+ * highest one it has) when `level` is unsupported. Models without reasoning or a restricted list pass through unchanged.
+ */
+export function clampThinkingLevel(level: ThinkingLevel, m: Model<Api> | undefined): ThinkingLevel {
+	const supported = supportedThinkingLevels(m);
+	if (!supported.length || supported.includes(level)) return level;
+	const i = THINKING_LEVELS.indexOf(level);
+	return supported.find((l) => THINKING_LEVELS.indexOf(l) >= i) ?? supported[supported.length - 1]!;
+}
+
 /**
  * The `reasoning` option for a model call: "off" means "ask for no reasoning at all" (the provider keeps its own
  * default), so nothing is sent — passing it on would turn thinking *on* for providers that read a level as a switch.
@@ -201,7 +218,7 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		...(!isOpenRouterChat(m) && modelDefaultTier(m) ? { defaultServiceTier: modelDefaultTier(m) } : {}),
 		reasoning: m.reasoning,
 		// Every strength the model accepts, `off` included: "empty" means the model has no reasoning at all.
-		thinkingLevels: m.reasoning ? getSupportedThinkingLevels(m).filter((l): l is ThinkingLevel => THINKING_LEVELS.includes(l as ThinkingLevel)) : [],
+		thinkingLevels: supportedThinkingLevels(m),
 		contextWindow: m.contextWindow,
 		maxTokens: m.maxTokens,
 		vision: m.input.includes("image"),

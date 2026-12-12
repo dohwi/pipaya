@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -107,5 +108,58 @@ describe("server default model carries a thinking level", () => {
 		expect(cfg.defaults).toEqual(model);
 		expect("thinkingLevel" in cfg.defaults).toBe(false);
 		expect((await api("POST", "/sessions", {})).status).toBe(201);
+	});
+
+	test("sessions clamp unsupported thinking levels on create, switch, late patch, and read", async () => {
+		const providerBody = {
+			name: "Restricted upstream",
+			baseUrl: upstream.baseUrl,
+			api: "openai-completions" as const,
+			authRequired: false,
+			models: [
+				{ id: "full-think", name: "Full", contextWindow: 8192, maxTokens: 1024, reasoning: true, vision: false, thinkingLevels: ["low", "medium", "high"] },
+				{ id: "no-medium", name: "No Medium", contextWindow: 8192, maxTokens: 1024, reasoning: true, vision: false, thinkingLevels: ["low", "high", "xhigh", "max"] },
+			],
+		};
+		expect((await api("PUT", "/configuration/providers/restricted", providerBody)).status).toBe(200);
+
+		// Creating on a model without medium clamps both default and explicit unsupported values to the nearest higher level ("high").
+		const createdDefault = await api("POST", "/sessions", { provider: "restricted", model: "no-medium" });
+		expect(createdDefault.status).toBe(201);
+		expect(createdDefault.json.thinkingLevel).toBe("high");
+
+		const createdExplicit = await api("POST", "/sessions", { provider: "restricted", model: "no-medium", thinkingLevel: "medium" });
+		expect(createdExplicit.status).toBe(201);
+		expect(createdExplicit.json.thinkingLevel).toBe("high");
+
+		// Switching from a medium session to a model without medium clamps even when thinkingLevel is omitted or passed as medium.
+		const s = (await api("POST", "/sessions", { provider: "restricted", model: "full-think", thinkingLevel: "medium" })).json;
+		expect(s.thinkingLevel).toBe("medium");
+
+		const switchedNoLevel = await api("PATCH", `/sessions/${s.id}`, { provider: "restricted", model: "no-medium" });
+		expect(switchedNoLevel.status).toBe(200);
+		expect(switchedNoLevel.json.thinkingLevel).toBe("high");
+
+		// A stale thinkingLevel patch arriving right after a fast model switch cannot stick an unsupported strength.
+		const latePatch = await api("PATCH", `/sessions/${s.id}`, { thinkingLevel: "medium" });
+		expect(latePatch.status).toBe(200);
+		expect(latePatch.json.thinkingLevel).toBe("high");
+
+		// Explicit switch carrying an unsupported thinkingLevel also clamps cleanly.
+		expect((await api("PATCH", `/sessions/${s.id}`, { provider: "restricted", model: "full-think", thinkingLevel: "medium" })).json.thinkingLevel).toBe("medium");
+		const switchedBadLevel = await api("PATCH", `/sessions/${s.id}`, { provider: "restricted", model: "no-medium", thinkingLevel: "medium" });
+		expect(switchedBadLevel.status).toBe(200);
+		expect(switchedBadLevel.json.thinkingLevel).toBe("high");
+
+		// Pre-existing DB rows with an unsupported level are healed on read and list.
+		const rawDb = new Database(join(dir, "db.sqlite"));
+		try {
+			rawDb.query("UPDATE sessions SET thinking_level = 'medium' WHERE id = ?").run(s.id);
+		} finally {
+			rawDb.close();
+		}
+		expect((await api("GET", `/sessions/${s.id}`)).json.thinkingLevel).toBe("high");
+		const listed = (await api("GET", "/sessions")).json.sessions.find((x: any) => x.id === s.id);
+		expect(listed.thinkingLevel).toBe("high");
 	});
 });

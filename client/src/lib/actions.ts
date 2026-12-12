@@ -50,12 +50,12 @@ import { chord } from "./chord.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { composing, releasedByKeyUp, type ShortcutUpReason } from "./extensions/shortcuts";
 import { voice, voiceKeyPress } from "./voice.svelte";
-import { THINKING_LEVELS, type ThinkingLevel } from "./types";
+import { availableThinkingLevels, createSerialQueue, startingThinkingLevel } from "./thinking";
 import { t } from "./i18n";
 import { viewport } from "./viewport.svelte";
 
 
-const LEVELS: ThinkingLevel[] = [...THINKING_LEVELS];
+const enqueueModelCycle = createSerialQueue();
 /** Step to the next entry (wrapping), or the first entry when `current` is not in the list. */
 function next<T>(
   list: readonly T[],
@@ -65,39 +65,44 @@ function next<T>(
   return list[(i + 1) % list.length];
 }
 
-async function cycleModel() {
-  // Only the starred models, in the order they were starred
-  const starred = app.favModelList.filter((m) => m.configured && m.available !== false);
-  const openPicker = { label: t("모델 선택"), run: () => { app.modelPickerTick++; } };
-  if (!starred.length)
-    return void app.toast(
-      t("즐겨찾기한 모델이 없습니다. 모델 선택창에서 별표를 눌러 추가하세요"),
-      "error",
-      undefined,
-      openPicker,
+function cycleModel() {
+  return enqueueModelCycle(async () => {
+    // Only the starred models, in the order they were starred
+    const starred = app.favModelList.filter((m) => m.configured && m.available !== false);
+    const openPicker = { label: t("모델 선택"), run: () => { app.modelPickerTick++; } };
+    if (!starred.length)
+      return void app.toast(
+        t("즐겨찾기한 모델이 없습니다. 모델 선택창에서 별표를 눌러 추가하세요"),
+        "error",
+        undefined,
+        openPicker,
+      );
+    const e = app.effective;
+    // a chat on an account's model is on that model's "any account" star too
+    const cur = starred.findIndex(
+      (x) => x.provider === e.provider && (x.id === e.model || (!!x.acpAuto && !!e.model && cliValue(x.id) === cliValue(e.model))),
     );
-  const e = app.effective;
-  // a chat on an account's model is on that model's "any account" star too
-  const cur = starred.findIndex(
-    (x) => x.provider === e.provider && (x.id === e.model || (!!x.acpAuto && !!e.model && cliValue(x.id) === cliValue(e.model))),
-  );
-  if (starred.length === 1 && cur === 0)
-    return void app.toast(t("바꿀 다른 즐겨찾기 모델이 없습니다"), "error", undefined, openPicker);
-  const m = starred[(cur + 1) % starred.length];
-  if (!m) return;
-  // A model and its starting strength travel together (like the model picker): the target's own default, else "medium".
-  const lvl = m.reasoning ? (m.defaultThinkingLevel ?? "medium") : undefined;
-  await app.chooseChatModel({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) });
+    if (starred.length === 1 && cur === 0)
+      return void app.toast(t("바꿀 다른 즐겨찾기 모델이 없습니다"), "error", undefined, openPicker);
+    const m = starred[(cur + 1) % starred.length];
+    if (!m) return;
+    // A model and its starting strength travel together (like the model picker): the target's own default, else "medium",
+    // clamped to a strength the target actually supports.
+    const lvl = startingThinkingLevel(m);
+    await app.chooseChatModel({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) });
+  });
 }
 
-async function cycleThinking() {
-  const model = app.effectiveModel;
-  if (!model?.reasoning)
-    return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", app.activeId);
-  // Only the strengths this model accepts.
-  const own = model.thinkingLevels.length ? LEVELS.filter((x) => model.thinkingLevels.includes(x)) : LEVELS;
-  const l = next(own, (x) => x === app.effective.thinkingLevel);
-  if (l) await app.chooseChatModel({ thinkingLevel: l });
+function cycleThinking() {
+  return enqueueModelCycle(async () => {
+    const model = app.effectiveModel;
+    if (!model?.reasoning)
+      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", app.activeId);
+    // Only the strengths this model accepts.
+    const own = availableThinkingLevels(model);
+    const l = next(own, (x) => x === app.effective.thinkingLevel);
+    if (l) await app.chooseChatModel({ thinkingLevel: l });
+  });
 }
 
 /** Every server as the sidebar lists it, for stepping across them. */

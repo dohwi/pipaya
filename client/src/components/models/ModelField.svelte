@@ -2,14 +2,15 @@
 	import { modelDisplayName } from "../../lib/model-name";
 	import type { Api } from "../../lib/api";
 	import type { ServiceTier } from "../../lib/types";
-	import { takesTier, tierLabel } from "../../lib/service-tier";
+	import { clampServiceTier, takesTier, tierLabel } from "../../lib/service-tier";
 	import { t } from "../../lib/i18n";
 	import ModelLogo from "./ModelLogo.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ModelPickerModal from "./ModelPickerModal.svelte";
 	import Select from "../ui/Select.svelte";
 	import TierOptions from "./TierOptions.svelte";
-	import { THINKING_LEVELS, type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
+	import { availableThinkingLevels, clampThinkingLevel } from "../../lib/thinking";
+	import { type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
 	/**
 	 * "Which model, at which reasoning strength": the button that shows the current pair and opens the shared
@@ -98,8 +99,16 @@
 	}
 	const current = $derived(value ? models.find((m) => m.provider === value.provider && m.id === value.model) : undefined);
 	/** the strengths this model accepts, in order (as in the picker) */
-	const levels = $derived<ThinkingLevel[]>(current?.thinkingLevels.length ? THINKING_LEVELS.filter((l) => current.thinkingLevels.includes(l)) : [...THINKING_LEVELS]);
+	const levels = $derived<ThinkingLevel[]>(availableThinkingLevels(current));
+	const shownLevel = $derived<ThinkingLevel | null>(level && current?.reasoning ? clampThinkingLevel(level, current) : level);
+	const shownTier = $derived<ServiceTier | null>(clampServiceTier(tier, current));
 	const shown = $derived(value ? modelDisplayName(models, value.provider, value.model) : (placeholder ?? t("모델 없음")));
+	let lastValueKey = "";
+	$effect(() => {
+		const nextKey = value ? `${value.provider}\u0000${value.model}` : "";
+		if (lastValueKey && nextKey !== lastValueKey) quick = null;
+		lastValueKey = nextKey;
+	});
 </script>
 
 <button
@@ -115,19 +124,19 @@
 >
 	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline" || Boolean(current?.icon)} /></span>{/if}
 	<span class="mname">{shownName ?? shown}</span>
-	{#if current?.reasoning && level}<span class="tag think opt" data-opt="level" data-level={level} title={t("추론 강도")}>{level}</span>{/if}
-	{#if takesTier(current) && tier}<span class="tag speed opt" data-opt="tier" title={t("응답 속도")}>{tierLabel(tier)}</span>{/if}
+	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} title={t("추론 강도")}>{shownLevel}</span>{/if}
+	{#if takesTier(current) && shownTier}<span class="tag speed opt" data-opt="tier" title={t("응답 속도")}>{tierLabel(shownTier)}</span>{/if}
 	{#if account}<span class="tag acct opt" data-opt="account" title={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
 </button>
 
-{#if quick?.kind === "level" && level && onoption}
-	<Select size="sm" label={t("추론 강도")} anchor={quick?.el ?? null} onclose={() => (quick = null)} value={level}
+{#if quick?.kind === "level" && current?.reasoning && shownLevel && onoption}
+	<Select size="sm" label={t("추론 강도")} anchor={quick?.el ?? null} onclose={() => (quick = null)} value={shownLevel}
 		options={levels.map((l) => ({ value: l, label: l, level: l }))} onchange={(l) => onoption({ thinkingLevel: l })} />
-{:else if quick?.kind === "tier" && current && onoption}
+{:else if quick?.kind === "tier" && current && takesTier(current) && onoption}
 	<TierOptions cell anchor={quick?.el ?? null} onclose={() => (quick = null)} api={tierApi} model={current.tierCatalogId ?? current.id} lookup={!!current.openRouterTiers || !!current.tierCatalogId}
-		offered={current.serviceTiers} proxy={!current.openRouterTiers} cli={current.api === "acp"} value={tier} onchange={(s) => onoption({ serviceTier: s })} />
+		offered={current.serviceTiers} proxy={!current.openRouterTiers} cli={current.api === "acp"} value={shownTier} onchange={(s) => onoption({ serviceTier: s })} />
 {/if}
 
 {#if open}
@@ -140,7 +149,7 @@
 		{value}
 		{pinned}
 		{focus}
-		{level}
+		level={shownLevel}
 		{tier}
 		{tierApi}
 		{favs}
