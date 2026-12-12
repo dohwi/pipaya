@@ -246,7 +246,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions/:id/messages", {
 		bodyLimit: imageBodyLimit, // a route option, not part of `schema`
 		schema: { params: S.IdParams, body: S.SendBody, response: { 202: S.SendResult, ...S.errors(400, 401, 404, 409, 413) } },
-		handler: async (req, reply) => reply.status(202).send(await sessions.send(req.params.id, req.body)),
+		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
+		handler: async (req, reply) => {
+			const { text, mode, command, images, files, clientRequestId } = req.body;
+			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId }));
+		},
 	});
 	app.post("/sessions/:id/btw", {
 		schema: { params: S.IdParams, body: S.BtwBody, response: { ...S.errors(400, 401, 404, 409, 502) } },

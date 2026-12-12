@@ -113,6 +113,11 @@ export type DelegateRun = DelegateCall & { free: boolean; running: boolean; mode
 
 // A JSON message body cannot tag itself as a server-generated notice.
 const questionNoticeKey = Symbol("questionNotice");
+/**
+ * Set only by the scheduler, for a task the owner made as it stands: nobody is at the keyboard, so an agent CLI's tool
+ * approvals in that run are answered without asking. A symbol, so no request body (HTTP, socket, extension) can carry it.
+ */
+export const ownerScheduledKey = Symbol("ownerScheduled");
 
 type SendInput = {
 	text: string;
@@ -125,6 +130,7 @@ type SendInput = {
 	clientRequestId?: string;
 	onAccepted?: () => void;
 	[questionNoticeKey]?: QuestionRequest;
+	[ownerScheduledKey]?: true;
 };
 
 export class SessionManager {
@@ -681,14 +687,14 @@ export class SessionManager {
 		return {
 			list: (all) => s.list(all ? undefined : selfId),
 			create: ({ session, title, prompt, runAt, everyMs }) =>
-				s.create({ sessionId: target(session), title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId }),
-			update: (id, patch) => s.update(id, patch),
+				s.create({ sessionId: target(session), title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId, byAgent: true }),
+			update: (id, patch) => s.update(id, patch, { byAgent: true }),
 			delete: (id) => {
 				const t = s.get(id);
 				s.delete(id);
 				return t;
 			},
-			run: (id) => s.runNow(id),
+			run: (id) => s.runNow(id, { byAgent: true }),
 			createdBy: (id) => s.createdBy(id),
 			label: (id) => {
 				if (id === selfId) return "this session";
@@ -1789,9 +1795,6 @@ export class SessionManager {
 		preparing?.throwIfAborted();
 		this.assertChatModel(record.provider, record.model);
 		if (isAcpProvider(record.provider)) {
-			// Subscription agent CLIs are for a person at the keyboard: unattended scheduled runs go through API models instead.
-			// 400, not 409: the scheduler reads 409 as "busy, try later"; this is a failure it records (and switches off after repeats)
-			if (input.origin === "schedule") throw badRequest("scheduled tasks cannot run on an agent CLI profile; give the task's session an API model");
 			if (input.command?.name === "compact") throw badRequest("the agent CLI manages its own context; /compact is not available here");
 		}
 		const requestedMode = input.mode ?? "prompt";
@@ -1921,6 +1924,8 @@ export class SessionManager {
 			if (!isAuto) this.assertJoinable(id, mode); // again: the uploads above took a while, the run may have ended or been stopped
 			// A person joining a run that another session started makes it a run for the person; a peer never takes it back.
 			if (origin === "user") live.origin = "user";
+			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
+			live.unattended = false;
 			sentText.set(message, input.text);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
@@ -1986,6 +1991,8 @@ export class SessionManager {
 			const next = this.promptOrNextQueued(live, message);
 			if (next) await live.agent.prompt(next);
 		}, question ? undefined : message, undefined, recallCandidate);
+		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
+		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
 		return { accepted: "prompt" };
 	}
 
@@ -2380,7 +2387,7 @@ export class SessionManager {
 	warmAcp(id: string): boolean {
 		if (!this.acp || this.closing || this.rewinding.has(id) || this.terminalImports.has(id)) return false;
 		const record = this.store.get(id);
-		// scheduled chats never run on a CLI; a legacy terminal conversation is reopened by its own import on send
+		// a scheduled chat starts its CLI when its task runs, not when it is opened; a legacy terminal conversation is reopened by its own import on send
 		if (!record || record.closed || record.scheduled || !isAcpProvider(record.provider) || this.legacyResume(record)) return false;
 		// a removed worktree moves the chat home when it next runs; opening or typing in it must not do that
 		if (isGone(record.activeDir)) return false;
@@ -2424,6 +2431,7 @@ export class SessionManager {
 		live.running = true;
 		this.stopped.delete(id);
 		live.origin = origin;
+		live.unattended = false;
 		live.runStartedAt = Date.now();
 		live.turns = 0;
 		live.hinted = undefined;
@@ -3118,7 +3126,9 @@ export class SessionManager {
 			acp = createAcpAgent(deps, {
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
-				asksUser: () => !this.disabledTools().includes(ASK_USER_TOOL),
+				// a scheduled run has nobody at the keyboard: its CLI's approvals are answered like pi's own agent runs its tools
+				// (allow once, never one that drops later approvals) until a person joins the run
+				asksUser: () => !this.disabledTools().includes(ASK_USER_TOOL) && !live.unattended,
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,

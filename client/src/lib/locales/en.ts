@@ -2598,7 +2598,7 @@ export const en: Record<string, string> = {
 	"CLI 작업 계획": "CLI plan",
 	"도구가 참조한 파일": "Files referenced by the tool",
 	"CLI 채팅에서는 사용할 수 없습니다": "Unavailable in CLI chats",
-	"CLI 대화는 예약할 수 없습니다": "CLI sessions cannot be scheduled",
+	"이 CLI 대화를 예약하려면 연결된 서버를 업데이트하세요.": "Update the connected server to schedule this CLI conversation.",
 	"이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.": "Update the connected server to open this CLI conversation in chat.",
 	"막힘": "Stalled",
 	"사용 한도": "Usage limited",

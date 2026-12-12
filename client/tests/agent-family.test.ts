@@ -78,12 +78,13 @@ describe("continue in another agent", () => {
 });
 
 
-test("ACP conversations use chat and do not offer scheduled prompts", () => {
+test("ACP conversations use chat and take scheduled prompts; terminal-only ones do not", () => {
 	expect(needsCliChatUpdate({ provider: "acp-codex", runtime: "acp-tty" })).toBe(true);
 	expect(needsCliChatUpdate({ provider: "acp-codex" })).toBe(true);
 	expect(needsCliChatUpdate({ provider: "acp-codex", runtime: "acp" })).toBe(false);
 	expect(isAcpChat({ runtime: "acp" })).toBe(true);
-	expect(canScheduleSession({ provider: "acp-codex", runtime: "acp" })).toBe(false);
+	expect(canScheduleSession({ provider: "acp-codex", runtime: "acp" })).toBe(true);
+	expect(canScheduleSession({ provider: "acp-codex", runtime: "acp-tty" })).toBe(false);
 	expect(canScheduleSession({ provider: "acp-codex" })).toBe(false);
 	expect(canScheduleSession({ provider: "openai" })).toBe(true);
 });

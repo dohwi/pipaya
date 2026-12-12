@@ -191,8 +191,9 @@ export async function registerWebSocket(
 				return { unsubscribed: key };
 			},
 			prompt: async (m) => {
-				const a = parse(Prompt, m);
-				return deps.sessions.send(a.sessionId, a);
+				const { sessionId, text, mode, images } = parse(Prompt, m);
+				// only the fields the schema names (see POST /sessions/:id/messages)
+				return deps.sessions.send(sessionId, { text, mode, images });
 			},
 			abort: async (m) => ({ aborted: await deps.sessions.abortAndWait(parse(Abort, m).sessionId) }),
 			answer: (m) => {
