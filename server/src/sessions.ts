@@ -10,7 +10,7 @@ import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
 import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, measureHistoryBytes, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
-import { mentionedSkills, readSkillText, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
+import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
@@ -1887,7 +1887,7 @@ export class SessionManager {
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
 		if (input.origin !== "goal") this.goals?.cancelPending(id);
-		if (this.skills && !cliCommand) {
+		if (this.skills && !cliCommand && input.text.includes(SKILL_CALL_PREFIX)) {
 			const callable = this.skills.callable(fresh.cwd, id);
 			for (const name of mentionedSkills(input.text, callable.map((s) => s.name))) {
 				const skill = callable.find((s) => s.name === name)!;
@@ -2421,7 +2421,8 @@ export class SessionManager {
 			const profile = acpProfileOf(selected);
 			if (!this.registry.models.getModel(provider, selected) || !this.acp.profiles.warmable(provider, profile)) return false;
 			if ([...this.live.values()].filter(l => l.acp?.warmed && !l.running).length >= ACP_WARM_MAX) return false;
-			return this.standby.prepare({ profile, cwd: dir, launch: chatLaunch(this.acp.profiles, profile) });
+			const { agent, launch } = chatLaunch(this.acp.profiles, profile);
+			return this.standby.prepare({ profile, cwd: dir, launch }, agent);
 		} catch { return false; } // The actual create request validates the choice and reports errors.
 	}
 

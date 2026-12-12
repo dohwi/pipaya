@@ -5,16 +5,24 @@
  */
 export const ACP_WARM_EVERY_MS = 20_000;
 
+/** This CLI defers startup until its first session RPC, so only it gets the earlier, speculative hints. */
+export const needsEarlyPrepare = (provider?: string) => provider === "acp-agy";
+
 export class AcpWarmer {
 	private last = new Map<string, number>();
 	constructor(private readonly call: (key: string) => Promise<unknown>, private readonly now = () => Date.now(), private readonly every = ACP_WARM_EVERY_MS) {}
+
+	/** Creation already warmed the session, including on the server before the first focus event. */
+	mark(key: string, at = this.now()): void {
+		this.last.set(key, at);
+		if (this.last.size > 200) this.last.delete(this.last.keys().next().value!);
+	}
 
 	/** Asks at most once per `every` for one key; a failure (an older server, offline) is ignored and retried after the wait. */
 	poke(key: string): void {
 		const at = this.now();
 		if (at - (this.last.get(key) ?? -Infinity) < this.every) return;
-		this.last.set(key, at);
-		if (this.last.size > 200) this.last.delete(this.last.keys().next().value!);
+		this.mark(key, at);
 		void Promise.resolve().then(() => this.call(key)).catch(() => {});
 	}
 }

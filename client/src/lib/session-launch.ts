@@ -154,6 +154,27 @@ export function endpointModels(ref: LaunchRef, models: readonly ModelInfo[]): Mo
 	return models.filter(m => m.configured && m.available !== false && !m.imageGeneration && same(ref, launchConnection({provider:m.provider, model:m.id})));
 }
 
+function automaticDefault(models: readonly ModelInfo[], selection: DefaultModelSelection | null) {
+	return selection && isAutoModelId(selection.model)
+		? models.find(m => m.provider === selection.provider && m.id === selection.model && m.configured && m.available !== false)
+		: undefined;
+}
+
+/** On reconnect, a known selection can launch during a slow refresh. An account change, unlike
+ * a reconnect, invalidates the cached CLI choices. Never make a known API wait for a CLI. */
+export function needsLaunchProfiles(prefs: LaunchPrefs, choices: readonly LaunchChoice[], models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, invalidated = false): boolean {
+	const preferred = preferredLaunch(prefs);
+	const selected = preferred && choices.find(c => same(c.ref, preferred));
+	if (selected) return selected.cli && invalidated;
+	if (isAcpProvider(preferred?.provider)) return true;
+	if (serverDefault && isAcpProvider(serverDefault.provider)) {
+		if (invalidated) return true;
+		const wanted = launchConnection(serverDefault);
+		return !automaticDefault(models, serverDefault) && !choices.some(c => same(c.ref, wanted));
+	}
+	return !choices.length || (invalidated && choices[0]!.cli && !choices.some(c => c.ref.provider === serverDefault?.provider));
+}
+
 export function resolveLaunch(
 	prefs: LaunchPrefs, choices: readonly LaunchChoice[], models: readonly ModelInfo[],
 	serverDefault: DefaultModelSelection | null, explicit?: LaunchRef,
@@ -164,7 +185,7 @@ export function resolveLaunch(
 	// A click must not silently create a chat on a different endpoint if its account disappears.
 	if (explicit && !selected) return null;
 	// "any account" of a CLI (`*/<model>`): no endpoint of its own; the server puts the chat on an account that can run it
-	const anyAccount = serverDefault && isAutoModelId(serverDefault.model) ? models.find(m => m.provider === serverDefault.provider && m.id === serverDefault.model && m.configured && m.available !== false) : undefined;
+	const anyAccount = automaticDefault(models, serverDefault);
 	if (anyAccount && !selected) return sameDefault({ provider: anyAccount.provider, model: anyAccount.id }, models, serverDefault);
 	const serverEndpoint = serverDefault && launchConnection(serverDefault);
 	const endpoint = selected ?? choices.find(c => serverEndpoint && same(c.ref, serverEndpoint)) ?? choices[0];

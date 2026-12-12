@@ -35,9 +35,11 @@ export class AcpResumeError extends Error {}
 
 type AcpConnection = { rpc: AcpRpc; replay?: ReplayedTurn[] };
 
-/** Durations only: no account, path, message or MCP data. */
-export interface AcpFirstTurnTiming {
+/** Durations and categories only: no account, path, message or MCP data. */
+export interface AcpTurnTiming {
 	kind: AcpAgentKind;
+	connection: "new" | "resume" | "reused";
+	output: "text" | "thinking" | "tool";
 	standby: boolean;
 	initializeMs: number;
 	openMs: number;
@@ -46,7 +48,7 @@ export interface AcpFirstTurnTiming {
 }
 
 export interface AcpAgentOptions {
-	onFirstTurn?: (timing: AcpFirstTurnTiming) => void;
+	onTurnTiming?: (timing: AcpTurnTiming) => void;
 	sessionId: string; cwd: string; kind: AcpAgentKind;
 	launch: { command: string; args: string[]; env: Record<string, string> };
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
@@ -141,8 +143,8 @@ export class AcpAgent {
 	private rpc?: AcpRpc;
 	private id?: string;
 	private ready = false;
-	private opening?: Pick<AcpFirstTurnTiming, "standby" | "initializeMs" | "openMs">;
-	private firstPrompt?: { sent: number; setupWaitMs: number };
+	private opening?: Pick<AcpTurnTiming, "connection" | "standby" | "initializeMs" | "openMs">;
+	private pendingTiming?: { sent: number; setupWaitMs: number };
 	private sentBridgeInstructions = false;
 	private bridgeSeen = false;
 	/** Called only by authenticated tools/list or tools/call on this live session. */
@@ -278,8 +280,20 @@ export class AcpAgent {
 		this.deltaCarry = hold ? safe.slice(-hold) : "";
 		this.appendDelta(type, hold ? safe.slice(0, -hold) : safe);
 	}
+	/** Measure actual output rather than setup events, empty frames or the CLI's config updates. */
+	private firstOutput(output: AcpTurnTiming["output"]) {
+		if (!this.pendingTiming) return;
+		const { sent, setupWaitMs } = this.pendingTiming;
+		const timing: AcpTurnTiming = {
+			kind: this.kind, output, setupWaitMs, firstOutputMs: Math.round(performance.now() - sent),
+			...(this.opening ?? { connection: "reused", standby: false, initializeMs: 0, openMs: 0 }),
+		};
+		this.pendingTiming = this.opening = undefined;
+		try { this.opts.onTurnTiming?.(timing); } catch { /* diagnostics cannot interrupt the stream */ }
+	}
 	private appendDelta(type: "text" | "thinking", delta: string) {
 		if (!delta) return;
+		this.firstOutput(type);
 		const partial = this.state.streamingMessage!, contentIndex = partial.content.length - 1, b = partial.content[contentIndex]!;
 		if (b.type === "text") b.text += delta;
 		else if (b.type === "thinking") b.thinking += delta;
@@ -311,6 +325,7 @@ export class AcpAgent {
 	}
 	private flushCalls() {
 		clearTimeout(this.flushTimer);
+		this.flushTimer = undefined;
 		if (!this.batch.length) return;
 		this.previous = this.finishAssistant("toolUse");
 		for (const call of this.batch) {
@@ -451,12 +466,6 @@ export class AcpAgent {
 			return;
 		}
 		if (parentCall(u) && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk")) return;
-		if (this.firstPrompt && this.opening && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk" || u.sessionUpdate === "tool_call")) {
-			const { sent, setupWaitMs } = this.firstPrompt;
-			const timing = { kind: this.kind, ...this.opening, setupWaitMs, firstOutputMs: Math.round(performance.now() - sent) };
-			this.firstPrompt = this.opening = undefined;
-			try { this.opts.onFirstTurn?.(timing); } catch { /* diagnostics cannot interrupt the stream */ }
-		}
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk": case "agent_thought_chunk":
 				this.flushCalls(); this.advanceTurn(); this.chunk(u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking", contentText(u.content)); break;
@@ -471,6 +480,7 @@ export class AcpAgent {
 			this.askedFirst.delete(u.toolCallId); this.toolUpdate(u);
 			return;
 		}
+		this.firstOutput("tool");
 		this.sawTool = true;
 		if (asked) this.askedFirst.add(u.toolCallId);
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
@@ -479,7 +489,8 @@ export class AcpAgent {
 		const { call } = mapTool(u.toolCallId, wire, this.state.model.provider, this.codexBridgeName);
 		this.calls.set(call.id, { call, wire, message: m, turn: this.turnId });
 		m.content.push(call); this.batch.push(call);
-		clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
+		// Adjacent calls in one frame share a bubble; later frames must not postpone it indefinitely.
+		this.flushTimer ??= setTimeout(() => this.flushCalls(), 0);
 		if (finalStatus(u.status) || u.content?.length || u.rawOutput != null) this.toolUpdate(u);
 		else if (this.kind === "codex") this.observeCodex(u);
 	}
@@ -774,7 +785,8 @@ export class AcpAgent {
 				if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error("missing ACP session id");
 				this.id = opened.sessionId;
 			}
-			if (this.opts.onFirstTurn) this.opening = {
+			if (this.opts.onTurnTiming) this.opening = {
+				connection: replay ? "resume" : "new",
 				standby: rpc === standby,
 				initializeMs: Math.round(initialized - initializing),
 				openMs: Math.round(performance.now() - initialized),
@@ -866,7 +878,7 @@ export class AcpAgent {
 		if (this.modeOption || this.collab || res.configOptions.some((o: Wire) => o?.category === "mode" || o?.category === "collaboration_mode")) this.patchState(this.modesFrom(res));
 	}
 	private closeTurn(): void {
-		if (this.firstPrompt) this.firstPrompt = this.opening = undefined;
+		if (this.pendingTiming) this.pendingTiming = this.opening = undefined;
 		this.accepting = false;
 		this.turnController?.abort();
 		this.turnController = undefined;
@@ -922,9 +934,9 @@ export class AcpAgent {
 			// only a steer that came in while this very turn was being set up makes it yield at once
 			this.yieldFor = this.steeredDuringSetup ? this.turnId : 0;
 			this.steeredDuringSetup = false; this.settingUp = false;
-			if (this.opening) {
+			if (this.opts.onTurnTiming) {
 				const sent = performance.now();
-				this.firstPrompt = { sent, setupWaitMs: Math.round(sent - began) };
+				this.pendingTiming = { sent, setupWaitMs: Math.round(sent - began) };
 			}
 			const pending = rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());

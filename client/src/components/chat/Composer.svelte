@@ -43,6 +43,7 @@
 	import SlashMenu from "./SlashMenu.svelte";
 	import { cdArgOf, cdCompletion, cdHint, cdRowsOf, cdTab } from "../../lib/workdir-path";
 	import { allCommands, argumentSuggestions, argumentValuesOf, commandText, isUnavailableInAcpChat, matchCommands, matchFamilyEntries, matchSkills, matchTemplates, parseSlash, SKILL_PREFIX, type SlashCommand } from "../../lib/commands";
+	import { needsEarlyPrepare } from "../../lib/acp-warm";
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -96,6 +97,16 @@
 	const compacting = $derived(chat?.compacting ?? false);
 	/** Most recent prompt of this conversation, shown in the empty input: glows softly while it runs, grey once done. */
 	const lastPrompt = $derived(lastPromptOf(chat?.items));
+	// Start the expensive first session RPC while an empty CLI composer is in view, not on Enter.
+	// One hint per change, never a background keepalive. Typing can renew an expired hint.
+	$effect(() => {
+		if (pane.id || !pane.focused || app.net !== "online" || !needsEarlyPrepare(app.draft.provider) || !app.draft.model) return;
+		const sid = app.serverId, cwd = app.workdir;
+		const timer = setTimeout(() => {
+			if (document.visibilityState === "visible" && !app.isSending(null)) app.prepareChat(sid, cwd, "draft");
+		}, 100);
+		return () => clearTimeout(timer);
+	});
 	/** Idle only: while a run works the textarea shows the running hint, so the last prompt never reads as an unsent draft. */
 	const promptHint = $derived(!compacting && !running && text.length === 0 && lastPrompt ? lastPrompt : "");
 	const vision = $derived(app.effectiveModelOf(pane.id)?.vision ?? false);
@@ -974,7 +985,7 @@
 		voiceEnter = false;
 		syncCaret();
 		if (acpChat) app.warmChat(pane.id);
-		else if (!pane.id && text.trim()) app.prepareChat(app.serverId, app.workdir, true);
+		else if (!pane.id && text.trim()) app.prepareChat(app.serverId, app.workdir, "draft");
 		const combo = ime.inserted();
 		if (combo !== null) enterAction(null, combo);
 	}

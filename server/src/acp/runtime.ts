@@ -10,13 +10,13 @@ import { resetFromReading, type AcpFailover } from "./failover.ts";
 import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
-import type { AcpLaunch, AcpProfiles } from "./profiles.ts";
+import type { AcpAgentKind, AcpLaunch, AcpProfiles } from "./profiles.ts";
 import type { AcpStandby } from "./standby.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
 
 /** What SessionManager needs to run a session on an agent CLI instead of pi's own loop. */
 export interface AcpRuntimeDeps {
-	onFirstTurn?: AcpAgentOptions["onFirstTurn"];
+	onTurnTiming?: AcpAgentOptions["onTurnTiming"];
 	profiles: AcpProfiles;
 	ids: AcpSessionIds;
 	questions: QuestionManager;
@@ -41,9 +41,10 @@ const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
 const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-_ ]?access|dangerously/i.test(`${o.optionId} ${o.name}`);
 
 /** Match the actual session's launch exactly, including the account's proxy and CLI settings. */
-export function chatLaunch(profiles: AcpProfiles, profileId: string): AcpLaunch {
+export function chatLaunch(profiles: AcpProfiles, profileId: string): { agent: AcpAgentKind; launch: AcpLaunch } {
 	const { command, args, env, profile } = profiles.launch(profileId);
-	return { command, args, env: profile.agent === "agy" ? { ...env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } : env };
+	const chatEnv = profile.agent === "agy" ? { ...env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } : env;
+	return { agent: profile.agent, launch: { command, args, env: chatEnv } };
 }
 
 /**
@@ -56,7 +57,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
 	const binding = deps.ids.get(input.sessionId, profileId);
-	const launch = chatLaunch(deps.profiles, profileId);
+	const { launch } = chatLaunch(deps.profiles, profileId);
 	const bridge = input.bridge?.entry;
 	const configDir = deps.profiles.configDir(profile);
 	const agy = profile.agent === "agy";
@@ -90,7 +91,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		codexBridge,
 		promptNote: input.promptNote,
 		onState: input.onState,
-		onFirstTurn: deps.onFirstTurn,
+		onTurnTiming: deps.onTurnTiming,
 		archivedCalls: input.archivedCalls,
 		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,

@@ -336,7 +336,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		log: (m) => server.log.info(m),
 	});
 	sessions.attachAcp({
-		onFirstTurn: timing => server.log.info(timing, "ACP first output"),
+		onTurnTiming: timing => server.log.info(timing, "ACP first output"),
 		bridge: acpBridge,
 		profiles: acpProfiles,
 		ids: new AcpSessionIds(db),

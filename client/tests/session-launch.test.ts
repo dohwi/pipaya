@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accountNamedModels, DEFAULT_LAUNCH_PREFS, fetchNamedModels, launchChoices, launchConnection, launchKey, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
+import { accountNamedModels, DEFAULT_LAUNCH_PREFS, fetchNamedModels, launchChoices, launchConnection, launchKey, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
 import { newMenuEntries } from "../src/lib/sidebar-model";
 import type { AcpProfile, ModelInfo } from "../src/lib/types";
 
@@ -94,6 +94,21 @@ describe("account-named models", () => {
 });
 
 describe("launch defaults", () => {
+	test("a refreshing catalog waits only for missing CLI accounts, not a usable pin, recent or default", () => {
+		const pending = launchChoices(models, providers, []);
+		expect(needsLaunchProfiles({ default: cliEndpoint }, choices, models, serverDefault)).toBe(false);
+		expect(needsLaunchProfiles({ default: "recent", recent: cliEndpoint }, choices, models, null)).toBe(false);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, choices, models, cli)).toBe(false);
+		expect(needsLaunchProfiles({ default: apiEndpoint }, pending, models, cli)).toBe(false);
+		expect(needsLaunchProfiles({ default: cliEndpoint }, pending, models, serverDefault)).toBe(true);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, pending, models, cli)).toBe(true);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, [], models, null)).toBe(true);
+		// An ACP settings event invalidates the cached CLI accounts, but never the API endpoint.
+		expect(needsLaunchProfiles({ default: apiEndpoint }, choices, models, cli, true)).toBe(false);
+		expect(needsLaunchProfiles({ default: cliEndpoint }, choices, models, serverDefault, true)).toBe(true);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, choices, models, cli, true)).toBe(true);
+	});
+
 	test("server, recent, pinned and explicit choices share one resolver", () => {
 		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, choices, models, serverDefault)).toEqual(serverDefault);
 		expect(resolveLaunch({ default: "recent", recent: cliEndpoint }, choices, models, serverDefault)).toMatchObject(cli);
@@ -123,6 +138,8 @@ describe("launch defaults", () => {
 		const two = [...models, model(cli.provider, "agy-2", { api: "acp" }), model(cli.provider, "agy-2/fast", { api: "acp" }), model(cli.provider, "*/fast", { api: "acp", acpAuto: true })];
 		const list = launchChoices(two, providers, [...profiles, account("agy-2", "Work")]);
 		const anyDefault = { provider: cli.provider, model: "*/fast", thinkingLevel: "high" as const, serviceTier: null };
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, [], two, anyDefault)).toBe(false);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, choices, models, anyDefault)).toBe(true);
 		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, list, two, anyDefault)).toEqual(anyDefault);
 		expect(resolveLaunch({ default: { provider: cli.provider, profile: "agy-2" } }, list, two, anyDefault)).toEqual({ ...anyDefault, model: "agy-2/fast" });
 		expect(resolveLaunch({ default: apiEndpoint }, list, two, anyDefault)?.provider).toBe("studio");

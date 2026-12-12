@@ -124,15 +124,43 @@ describe("pi compaction state", () => {
 		expect(chat.context?.tokens).toBe(1000);
 	});
 
+	test("finished usage is available immediately and survives an older in-flight detail read", async () => {
+		let complete!: (value: unknown) => void;
+		const { chat } = setup({ getSession: () => new Promise(r => { complete = r; }) });
+		const refresh = chat.refreshContext();
+		chat.apply(event("run_finished", { status: "ok", usage: { turns: 2 } }));
+		expect(chat.usage?.turns).toBe(2);
+		complete({ context, status: { compacting: false }, usage: { turns: 1 } });
+		await refresh;
+		expect(chat.usage?.turns).toBe(2);
+	});
+
+	test("rewound usage survives a new run and a late pre-rewind wake snapshot", async () => {
+		const completions: ((value: unknown) => void)[] = [];
+		const { chat } = setup({ getSession: () => new Promise(r => { completions.push(r); }) });
+		chat.ready = true;
+		const wake = chat.catchUp();
+		chat.rollbackToSeq(1, "rewind");
+		const refresh = chat.refreshContext();
+		chat.apply(event("run_started"));
+		completions[1]!({ context, status: { running: false }, usage: { turns: 1 } });
+		await refresh;
+		expect(chat.usage?.turns).toBe(1);
+		completions[0]!({ context, status: { running: false }, usage: { turns: 2 } });
+		await wake;
+		expect(chat.usage?.turns).toBe(1);
+	});
+
 	test("only the latest requested context snapshot is applied", async () => {
 		const completions: ((value: unknown) => void)[] = [];
 		const { chat } = setup({ getSession: () => new Promise((r) => { completions.push(r); }) });
 		const first = chat.refreshContext();
 		const second = chat.refreshContext();
-		completions[1]!({ context, status: { compacting: false } });
+		completions[1]!({ context, status: { compacting: false }, usage: { turns: 2 } });
 		await second;
-		completions[0]!({ context: { ...context, tokens: 80000 }, status: { compacting: true } });
+		completions[0]!({ context: { ...context, tokens: 80000 }, status: { compacting: true }, usage: { turns: 1 } });
 		await first;
+		expect(chat.usage?.turns).toBe(2);
 		expect(chat.context?.tokens).toBe(1000);
 		expect(chat.compacting).toBe(false);
 	});

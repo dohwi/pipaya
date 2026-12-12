@@ -271,6 +271,8 @@ export class ChatState {
 	private compactRequest = $state(false);
 	private contextRevision = 0;
 	private contextRefreshToken = 0;
+	// Billing snapshots survive the next run starting, but not a rewind, newer read or completed turn.
+	private usageRevision = 0;
 
 	get compacting(): boolean {
 		return this.serverCompacting || this.compactRequest;
@@ -307,9 +309,11 @@ export class ChatState {
 	async refreshContext(): Promise<void> {
 		const refreshToken = ++this.contextRefreshToken;
 		const revision = this.contextRevision;
+		const usageRevision = ++this.usageRevision;
 		const acpRevision = ++this.acpRevision;
 		try {
 			const detail = await this.api.getSession(this.id);
+			if (this.usageRevision === usageRevision && detail.usage) this.usage = detail.usage;
 			if (revision !== this.contextRevision || refreshToken !== this.contextRefreshToken) return;
 			this.context = detail.context;
 			if (this.acpRevision === acpRevision) this.acp = detail.status.acp;
@@ -525,6 +529,7 @@ export class ChatState {
 			// Joined mid-run: the best guess for its start is the last prompt.
 			this.runStartedAt = st.running ? (this.runStartedAt ?? [...items].reverse().find((i) => i.kind === "user")?.ts ?? Date.now()) : null;
 			this.usage = detail.usage;
+			this.usageRevision++;
 			this.context = detail.context;
 			this.compaction = detail.compaction ?? null;
 			this.serverCompacting = st.compacting ?? false;
@@ -586,6 +591,7 @@ export class ChatState {
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
+		const usageRevision = ++this.usageRevision;
 		const acpRevision = ++this.acpRevision;
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(AbortSignal.timeout(10_000)) : this.api;
 		let detail: Awaited<ReturnType<Api["getSession"]>>;
@@ -615,7 +621,7 @@ export class ChatState {
 			}
 		}
 		this.serverCompacting = st.compacting ?? false;
-		this.usage = detail.usage;
+		if (this.usageRevision === usageRevision && detail.usage) this.usage = detail.usage;
 		this.context = detail.context;
 		this.compaction = detail.compaction ?? null;
 		this.loadedAt = Date.now();
@@ -822,6 +828,7 @@ export class ChatState {
 	}
 
 	private applyTruncate(fromSeq: number): void {
+		this.usageRevision++;
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
 			if ((item.kind === "user" || item.kind === "assistant") && (item.seq === null || item.seq >= fromSeq)) {
@@ -966,6 +973,7 @@ export class ChatState {
 				this.serverCompacting = false;
 				this.compactionError = "";
 				this.context = d.context;
+				this.usageRevision++;
 				if (d.usage) this.usage = d.usage;
 				break;
 
@@ -1006,6 +1014,9 @@ export class ChatState {
 				break;
 
 			case "run_finished": {
+				this.contextRevision++;
+				this.usageRevision++;
+				if (d.usage) this.usage = d.usage;
 				this.runRev++;
 				this.streamRev++;
 				this.retrying = null;

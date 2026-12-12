@@ -314,7 +314,6 @@ describe("SidebarState.replaceTab", () => {
 				refreshActivity: () => {},
 				syncLocales: () => {},
 				onClientSettings: () => {},
-				refreshUsage: () => {},
 				flushHeld: () => {},
 			};
 			handleOpenServerEvent(

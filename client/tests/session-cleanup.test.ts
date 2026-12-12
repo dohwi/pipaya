@@ -252,7 +252,6 @@ describe("handleOpenServerEvent lifecycle cleanup callbacks", () => {
 			refreshActivity: () => {},
 			syncLocales: () => {},
 			onClientSettings: () => {},
-			refreshUsage: () => {},
 			flushHeld: () => {},
 		};
 		return { ctx, closed, deleted, groupsDeleted, fullDropped };
