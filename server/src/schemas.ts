@@ -632,6 +632,11 @@ export const EVENTS: EventDef[] = [
 		data: Type.Object({ key: Type.String(), updatedAt: Type.Integer(), origin: Type.Optional(Type.String()) }),
 	},
 	{
+		type: "device_prefs_requested", persisted: false,
+		description: "An agent asked one device to change its own preferences (sessionId is null). That device fetches GET /device-prefs/:deviceId/changes, applies them and acknowledges; every other device ignores it. Live only",
+		data: Type.Object({ deviceId: Type.String(), id: Type.String() }),
+	},
+	{
 		type: "locales_updated", persisted: true,
 		description: "A UI language pack was saved or deleted (sessionId is null; refetch GET /locales, then GET /locales/:tag for changed packs)",
 		data: Type.Object({ tag: Type.String(), action: Type.Union([Type.Literal("saved"), Type.Literal("deleted")]), updatedAt: Type.Integer() }),

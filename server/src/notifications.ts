@@ -222,6 +222,13 @@ export class NotificationService {
   }
   removeRule(owner: string, id: string) { this.db.query("DELETE FROM notification_rules WHERE owner = ? AND id = ?").run(owner, id); }
   private live() { return [...this.presence.entries()].filter(([, p]) => this.now() - p.at < LEASE_MS); }
+  /** Whether a device's app is open now (heard within the lease) and in front, for picking the device a person is at. */
+  liveness(id: string): { live: boolean; focused: boolean; at: number } | undefined {
+    const p = this.presence.get(id);
+    if (!p) return undefined;
+    const live = this.now() - p.at < LEASE_MS;
+    return { live, focused: live && p.focused, at: p.at };
+  }
   private attended() {
     return this.live().some(([, p]) => p.focused && (p.platform === "desktop" || p.platform === "web" || this.now() - p.at < MOBILE_FOCUS_MS));
   }

@@ -46,7 +46,8 @@ network problem leaves it on.
 ## Recording
 
 - **Tap** the microphone to start, tap again to stop. **Hold** it to record while held. The same two gestures work from
-  the shortcut.
+  the shortcut (action `voiceInput`, unbound by default; set it, `voiceKeyInInputs` and media ducking per device with
+  the `app_settings` tool, see `app-settings.md`).
 - While recording, a pill shows the elapsed time, a small waveform and a cancel button; it never covers the draft.
 - The recording goes through the pipaya server to the transcription server; the server does not store it. The text is
   inserted at the caret and is **not** sent: review it and send it yourself.

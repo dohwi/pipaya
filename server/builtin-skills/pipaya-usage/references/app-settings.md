@@ -1,0 +1,71 @@
+# App settings kept on each device
+
+Some settings live in the app on each device, not on the server: theme, language, app zoom, notification sound,
+keyboard shortcuts, terminal look, footer items, send key, click behaviour, reduced motion, voice-input ducking, the
+account-limit strip, and the device's new-chat default connection. The server never stores them, but every open app
+reports its values to the server, and an agent can ask that app to change them. The app applies a change with the same
+setters as Settings, saves it on that device, and shows the user a short notice.
+
+## With the `app_settings` tool (preferred)
+
+| Action | Does |
+|---|---|
+| `devices` | Lists the devices that have the app open (id, name, OS, client, when each last reported). The first is the default. |
+| `show` (`device?`) | Shows a device's current values and every shortcut action as `id: combo [default] — label`. Actions marked `fixed` cannot change. |
+| `set` (`device?`, `values?`, `keybindings?`) | Applies the change and reports what the device applied and skipped. Waits up to 15 s for the device to confirm. |
+
+- Leave out `device` to use the device that reported most recently, usually the one the user is typing on. With more
+  than one device open, call `devices` first and pass the id of the one the user means.
+- A device must have the app open (desktop, web or phone). If none is open, ask the user to open pipaya.
+- Change only what the user asked for. To change a shortcut, call `show` first to get the action id.
+
+## `values`
+
+| Key | Values |
+|---|---|
+| `theme` | `"system"`, `"dark"`, `"light"` |
+| `language` | `"system"` or a tag the device lists under "Languages it can show" (`"ko"`, `"en"`, or a language-pack tag) |
+| `sound` · `volume` | boolean · 0–200 (100 = base loudness) |
+| `uiScale` | 50–200 in steps of 10 (whole-app zoom, percent) |
+| `sendKey` | `"enter"` or `"mod-enter"` (Ctrl/⌘+Enter sends) |
+| `runningEnter` | What the send key does while a run is going: `"steer"` or `"queue"` |
+| `mentionClick` · `graphClick` · `noticeClick` | `"peek"` (quick modal) or `"open"` (go to the session) |
+| `mentionHover` · `seasonal` · `expandWork` · `holdToQueue` | boolean (hover cards on @mentions · winter decorations · tool calls open by default · on touch, holding send queues the message) |
+| `reducedMotion` | `"system"` or `"on"` |
+| `nativeInputKeys` | boolean. In text fields, the OS editing keys (⌘←/→) win over app shortcuts |
+| `voiceKeyInInputs` · `voiceDuckMedia` · `voiceDuckLevel` | boolean · boolean · 0–80 (media volume in percent while dictating) |
+| `limitStrip` · `limitAlert` | `"auto"` or `"off"` · `0`, `10`, `20`, `30` (remaining percent that shows a toast; 0 = never) |
+| `terminal` | `{ fontFamily, fontSize 8–32, lineHeight 1–2, cursorBlink, scrollback 0–100000, appKeysFirst }`. Name only the fields to change. |
+| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start" }`. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. Name only the fields to change. |
+| `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
+
+## `keybindings`
+
+`{ "<action id>": combo }`. A combo is `Mod`, then `Alt`, then `Shift` (each optional, in that order), then one to three
+keys: `"Mod+K"`, `"Mod+Shift+P"`, `"Mod+B+V"` (Ctrl+B, then V). `Mod` is Ctrl on Windows/Linux and ⌘ on macOS. Key names
+come from `KeyboardEvent.code` with the `Key`/`Digit` prefix dropped: `K`, `1`, `Comma`, `Period`, `Slash`, `Minus`,
+`Equal`, `BracketLeft`, `Backslash`, `Space`, `ArrowUp`, `F6`.
+
+- `""` unbinds the action. `null` restores its default.
+- A combo that another action already uses moves to the new action, and the other action is left unbound. The result
+  says `(taken from <id>)`.
+- The device skips fixed shortcuts (`stop` Esc, `steer` Enter, `renameTab` F2) and any combo they use.
+
+## Over HTTP
+
+The same steps work with `curl` (see `server-settings.md` for the address and token):
+
+| Method | Path | Body / notes |
+|---|---|---|
+| `GET` | `/device-prefs` | `{ devices: [{ deviceId, reportedAt, values, keybindings, languages, app? }] }`, newest first |
+| `GET` | `/device-prefs/:deviceId` | One device's report (`404` once it has stopped reporting, about 10 min after the app closes) |
+| `POST` | `/device-prefs/:deviceId/changes?wait=<0-30>` | `{ values?, keybindings? }` → `{ change, result }`. With `wait`, the server holds the reply until the device applies the change (`result.applied`, `result.skipped`); without it, `result` is `null`. `400` names the bad field. `404` means the device has not reported. |
+
+A change the device does not pick up within 5 minutes is dropped. Each device has at most one pending change, so a new
+change replaces one still waiting. The `device_prefs_requested` event (live only) tells devices to fetch.
+
+## Not here
+
+- Server-wide settings that every device shares (models, tools, MCP, skills, compaction, guard, retention, voice keys,
+  notification escalation, favourites, sidebar arrangement): `server-settings.md`, the `mcp` tool, and the `sidebar` tool.
+- A whole settings file or backup (server list, tokens): ask the user to use Settings → General → Transfer.

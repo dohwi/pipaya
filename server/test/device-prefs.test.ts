@@ -1,0 +1,252 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildApp, type App } from "../src/app.ts";
+import type { Config } from "../src/config.ts";
+import { DevicePrefsStore, PENDING_TTL_MS, REPORT_TTL_MS } from "../src/device-prefs.ts";
+import { devicePrefsTool } from "../src/device-prefs-tool.ts";
+import { devicePrefChangeProblem } from "../src/shared/device-prefs.ts";
+import { DEFAULT_TOOLS, TOGGLEABLE_TOOLS } from "../src/tools.ts";
+import { ACP_BRIDGE_TOOLS } from "../src/acp/bridge.ts";
+
+const report = (over: Record<string, unknown> = {}) => ({
+	values: { theme: "system", language: "system", uiScale: 100 },
+	keybindings: [
+		{ id: "newChat", combo: "Mod+N", default: "Mod+N", label: "New chat" },
+		{ id: "stop", combo: "Escape", default: "Escape", fixed: true },
+	],
+	languages: ["system", "ko", "en"],
+	...over,
+});
+
+describe("change validation", () => {
+	test("accepts known values, partial objects and shortcut forms", () => {
+		expect(devicePrefChangeProblem({ values: { theme: "dark", uiScale: 120, terminal: { fontSize: 15 }, footer: { hidden: ["cost"] }, language: "en", launchDefault: { provider: "acp/claude", profile: "p1" } } })).toBeNull();
+		expect(devicePrefChangeProblem({ keybindings: { newChat: "Mod+Shift+K", toggleSidebar: "Mod+B+V", openGraph: "", settings: null } })).toBeNull();
+		expect(devicePrefChangeProblem({ values: { sound: false, volume: 0, limitAlert: 0 } })).toBeNull(); // falsy values are values
+	});
+	test("refuses unknown keys, bad values and empty changes with a reason", () => {
+		expect(devicePrefChangeProblem({})).toContain("nothing to change");
+		expect(devicePrefChangeProblem({ values: { colour: "red" } as never })).toContain("unknown preference colour");
+		expect(devicePrefChangeProblem({ values: { theme: "blue" } })).toContain("theme must be one of");
+		expect(devicePrefChangeProblem({ values: { uiScale: 500 } })).toContain("50 to 200");
+		expect(devicePrefChangeProblem({ values: { uiScale: Number.NaN } })).toContain("50 to 200");
+		expect(devicePrefChangeProblem({ values: { sound: "yes" } })).toContain("true or false");
+		expect(devicePrefChangeProblem({ values: { terminal: { fontSize: 99 } } })).toContain("terminal.fontSize");
+		expect(devicePrefChangeProblem({ values: { terminal: { colour: 1 } } })).toContain("no field colour");
+		expect(devicePrefChangeProblem({ values: { language: "Klingon" } })).toContain("language tag");
+		expect(devicePrefChangeProblem({ values: { launchDefault: { provider: "" } } })).toContain("launchDefault");
+		expect(devicePrefChangeProblem({ keybindings: { newChat: "ctrl+k" } })).toContain("combo");
+		expect(devicePrefChangeProblem({ keybindings: { newChat: "Mod+A+B+C+D" } })).toContain("combo");
+		expect(devicePrefChangeProblem({ keybindings: { "bad id": "Mod+K" } })).toContain("not an action id");
+	});
+});
+
+describe("store", () => {
+	test("queues for a reported device, rejects fixed/unknown actions and languages it lacks", () => {
+		const s = new DevicePrefsStore();
+		expect(() => s.request("d1", { values: { theme: "dark" } }, "t")).toThrow("not found");
+		s.report("d1", report());
+		expect(() => s.request("d1", { keybindings: { stop: "Mod+K" } }, "t")).toThrow("fixed");
+		expect(() => s.request("d1", { keybindings: { nope: "Mod+K" } }, "t")).toThrow("no shortcut action");
+		expect(() => s.request("d1", { values: { language: "ja" } }, "t")).toThrow("no language");
+		const c = s.request("d1", { values: { theme: "dark" } }, "t");
+		expect(s.pendingFor("d1").map((p) => p.id)).toEqual([c.id]);
+		expect(s.pendingFor("d2")).toEqual([]);
+	});
+
+	test("a newer change replaces an unpicked one, and its waiter gets null", async () => {
+		const s = new DevicePrefsStore();
+		s.report("d1", report());
+		const a = s.request("d1", { values: { theme: "dark" } }, "t");
+		const waiting = s.waitFor(a.id, 5_000);
+		const b = s.request("d1", { values: { theme: "light" } }, "t");
+		expect(await waiting).toBeNull();
+		expect(s.pendingFor("d1").map((p) => p.id)).toEqual([b.id]);
+	});
+
+	test("acknowledge resolves waiters once; another device or unknown id is refused", async () => {
+		const s = new DevicePrefsStore();
+		s.report("d1", report());
+		const c = s.request("d1", { values: { theme: "dark" } }, "t");
+		const w1 = s.waitFor(c.id, 5_000);
+		const w2 = s.waitFor(c.id, 5_000);
+		expect(s.acknowledge("d2", c.id, { applied: ["theme"], skipped: [] })).toBe(false);
+		expect(s.acknowledge("d1", c.id, { applied: ["theme"], skipped: [] })).toBe(true);
+		expect(s.acknowledge("d1", c.id, { applied: ["theme"], skipped: [] })).toBe(false);
+		expect((await w1)?.applied).toEqual(["theme"]);
+		expect((await w2)?.applied).toEqual(["theme"]);
+		expect((await s.waitFor(c.id, 10))?.applied).toEqual(["theme"]); // already done
+		expect(await s.waitFor("nope", 10)).toBeNull();
+	});
+
+	test("wait times out and abort ends it", async () => {
+		const s = new DevicePrefsStore();
+		s.report("d1", report());
+		const c = s.request("d1", { values: { theme: "dark" } }, "t");
+		expect(await s.waitFor(c.id, 20)).toBeNull();
+		const ac = new AbortController();
+		const w = s.waitFor(c.id, 5_000, ac.signal);
+		ac.abort();
+		expect(await w).toBeNull();
+	});
+
+	test("reports and changes expire", () => {
+		let now = 1_000_000;
+		const s = new DevicePrefsStore(() => now);
+		s.report("d1", report());
+		s.request("d1", { values: { theme: "dark" } }, "t");
+		now += PENDING_TTL_MS + 1;
+		expect(s.pendingFor("d1")).toEqual([]);
+		now += REPORT_TTL_MS;
+		expect(s.list()).toEqual([]);
+	});
+});
+
+describe("which device", () => {
+	test("in front first, then open, then closed; the tool will not guess between two open ones", async () => {
+		const now = 1_000_000;
+		const presence: Record<string, { live: boolean; focused: boolean; at: number }> = {
+			phone: { live: true, focused: false, at: now },
+			pc: { live: true, focused: true, at: now - 5_000 },
+			old: { live: false, focused: false, at: now - 60_000 },
+		};
+		const s = new DevicePrefsStore(() => now, (id) => presence[id]);
+		for (const id of ["old", "pc", "phone"]) s.report(id, report());
+		expect(s.list().map((d) => [d.deviceId, d.live, d.focused])).toEqual([["pc", true, true], ["phone", true, false], ["old", false, false]]);
+		const tool = devicePrefsTool.create("/", [], { devicePrefs: { list: () => s.list(), get: (id) => s.get(id), request: (id, c) => s.request(id, c, "a"), waitFor: async () => null } });
+		const run = async (p: Record<string, unknown>) => ((await tool.execute("c", p as never)).content[0] as { text: string }).text;
+		expect(await run({ action: "show" })).toContain("Device pc");
+		expect(await run({ action: "devices" })).toContain("pc · open, in front");
+		presence.pc = { live: true, focused: false, at: now - 5_000 };
+		await expect(tool.execute("c", { action: "show" } as never)).rejects.toThrow("several devices");
+		expect(await run({ action: "show", device: "phone" })).toContain("Device phone");
+		presence.pc = { live: false, focused: false, at: now - 60_000 };
+		presence.phone = { live: false, focused: false, at: now - 60_000 };
+		await expect(tool.execute("c", { action: "show" } as never)).rejects.toThrow("open pipaya");
+		// a set that is not confirmed says the device will pick it up later
+		presence.phone = { live: true, focused: true, at: now };
+		expect(await run({ action: "set", values: { theme: "dark" } })).toContain("did not confirm");
+	});
+});
+
+describe("tool", () => {
+	test("is toggleable, built in, and offered to agent CLI sessions (with sidebar)", () => {
+		expect(TOGGLEABLE_TOOLS).toContain("app_settings");
+		expect(DEFAULT_TOOLS).toContain("app_settings");
+		expect(ACP_BRIDGE_TOOLS.has("app_settings")).toBe(true);
+		expect(ACP_BRIDGE_TOOLS.has("sidebar")).toBe(true);
+	});
+
+	test("devices / show / set end to end against a device that applies", async () => {
+		const s = new DevicePrefsStore();
+		const tool = devicePrefsTool.create("/", [], {
+			devicePrefs: {
+				list: () => s.list(),
+				get: (id) => s.get(id),
+				request: (id, change) => {
+					const e = s.request(id, change, "agent");
+					// the device answers at once
+					queueMicrotask(() => s.acknowledge(id, e.id, { applied: Object.keys(change.values ?? {}), skipped: [{ key: "keybindings.newChat", reason: "test" }] }));
+					return e;
+				},
+				waitFor: (id, ms, sig) => s.waitFor(id, ms, sig),
+				describe: () => "MacBook · macOS",
+			},
+		});
+		const run = async (p: Record<string, unknown>) => ((await tool.execute("c", p as never)).content[0] as { text: string }).text;
+		expect(await run({ action: "devices" })).toContain("No device");
+		await expect(tool.execute("c", { action: "show" } as never)).rejects.toThrow("open pipaya");
+		s.report("d1", report());
+		expect(await run({ action: "devices" })).toContain("d1 (MacBook · macOS)");
+		const shown = await run({ action: "show" });
+		expect(shown).toContain("theme: \"system\"");
+		expect(shown).toContain("newChat: Mod+N [Mod+N] — New chat");
+		expect(shown).toContain("stop: Escape [Escape] fixed");
+		const set = await run({ action: "set", values: { theme: "dark" }, keybindings: { newChat: "Mod+Shift+K" } });
+		expect(set).toContain("applied: theme");
+		expect(set).toContain("skipped keybindings.newChat: test");
+		await expect(tool.execute("c", { action: "set", values: { theme: "blue" } } as never)).rejects.toThrow("theme must be one of");
+		await expect(tool.execute("c", { action: "show", device: "zz" } as never)).rejects.toThrow("no device \"zz\"");
+	});
+
+	test("without ops it says so", async () => {
+		const tool = devicePrefsTool.create("/", [], {});
+		await expect(tool.execute("c", { action: "devices" } as never)).rejects.toThrow("cannot be changed");
+	});
+});
+
+describe("routes", () => {
+	let app: App;
+	let dir: string;
+	const api = async (method: string, url: string, payload?: unknown) => {
+		const r = await app.server.inject({
+			method: method as "GET",
+			url,
+			headers: { authorization: "Bearer test-token", ...(payload !== undefined ? { "content-type": "application/json" } : {}) },
+			...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}),
+		});
+		return { status: r.statusCode, json: r.body ? r.json() : undefined };
+	};
+	beforeAll(async () => {
+		dir = mkdtempSync(join(tmpdir(), "pipaya-device-prefs-"));
+		const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: join(dir, "ws"), logLevel: "silent" };
+		app = await buildApp(cfg, { strictResponses: true });
+	});
+	afterAll(async () => {
+		await app.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("report, request (event to the device), fetch, ack, wait", async () => {
+		expect((await api("POST", "/device-prefs/d1/changes", { values: { theme: "dark" } })).status).toBe(404);
+		expect((await api("PUT", "/device-prefs/d1", report())).json).toEqual({ pending: [] });
+		expect((await api("GET", "/device-prefs")).json.devices.map((d: { deviceId: string }) => d.deviceId)).toEqual(["d1"]);
+		expect((await api("POST", "/device-prefs/d1/changes", { values: { theme: "blue" } })).status).toBe(400);
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe((e) => { if (e.type === "device_prefs_requested") seen.push(e.data); });
+		const waiting = api("POST", "/device-prefs/d1/changes?wait=5", { values: { theme: "dark" } });
+		await Bun.sleep(20);
+		const { pending } = (await api("GET", "/device-prefs/d1/changes")).json;
+		expect(pending).toHaveLength(1);
+		expect(seen).toEqual([{ deviceId: "d1", id: pending[0].id }]);
+		expect((await api("POST", `/device-prefs/d1/changes/${pending[0].id}/ack`, { applied: ["theme"], skipped: [] })).json).toEqual({ ok: true });
+		const done = await waiting;
+		expect(done.status).toBe(200);
+		expect(done.json.result.applied).toEqual(["theme"]);
+		off();
+	});
+
+	test("the tool is in a new session's tool list", async () => {
+		const tools = (await api("GET", "/tools")).json;
+		expect(JSON.stringify(tools)).toContain("app_settings");
+	});
+});
+
+describe("agent commands know where the server is", () => {
+	test("bash and agent CLIs get PIPAYA_URL and the token file path, never the token", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pipaya-self-addr-"));
+		const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token-that-is-long-enough-1234", workspaceRoot: join(dir, "ws"), logLevel: "silent" };
+		const app = await buildApp(cfg);
+		try {
+			await app.server.listen({ host: "127.0.0.1", port: 0 });
+			const port = (app.server.server.address() as { port: number }).port;
+			const { selfAddressEnv } = await import("../src/self-address.ts");
+			const { agentEnv, AGENT_SPECS } = await import("../src/acp/profiles.ts");
+			const env = selfAddressEnv();
+			expect(env.PIPAYA_URL).toBe(`http://127.0.0.1:${port}`);
+			expect(env.PIPAYA_TOKEN_FILE).toBe(join(dir, "token"));
+			expect(Object.values(env).join(" ")).not.toContain(cfg.token);
+			const cli = agentEnv(AGENT_SPECS.claude, "/p/c", { PATH: "/bin" });
+			expect(cli.PIPAYA_URL).toBe(env.PIPAYA_URL);
+			const { buildTools } = await import("../src/tools.ts");
+			const [bash] = buildTools(["bash"], dir);
+			const out = await bash!.execute("c", { command: "echo \"$PIPAYA_URL|$PIPAYA_TOKEN_FILE|${PIPAYA_TOKEN:-none}\"" } as never);
+			expect((out.content[0] as { text: string }).text.trim()).toBe(`http://127.0.0.1:${port}|${join(dir, "token")}|none`);
+		} finally {
+			await app.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
