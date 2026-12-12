@@ -100,9 +100,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		// a CLI that fails to start or dies shows as broken in the settings until it works again
 		onHealth: (h) => deps.profiles.report(profileId, h),
 		// a spent limit takes the account out of automatic switching until it resets (a lost login is known from its status)
-		onTurnFailure: (f) => {
+		onTurnFailure: (f, retryable) => {
 			if (f.kind === "limit") deps.failover?.mark(profileId, "limit", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
-			input.onTurnFailure?.(f);
+			input.onTurnFailure?.(f, retryable);
 		},
 		holdQueueOn: input.holdQueueOn,
 		askPermission: (req, signal) => {

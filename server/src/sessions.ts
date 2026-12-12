@@ -3179,7 +3179,8 @@ export class SessionManager {
 						this.bus.publish(record.id, "tool_execution_end", { ...fields, result: stripOversizedToolResultImages(result) }, { persistData: { ...fields, result: stripToolResultImages(result) } });
 					}
 				},
-				onTurnFailure: (f) => { live.acpFailure = f; },
+				// a turn that already tried a tool is not re-run on another account (whether it took effect is unknown)
+				onTurnFailure: (f, retryable) => { live.acpFailure = retryable ? f : undefined; },
 				// the queue waits for the next account only when there is one to switch to
 				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
 			});

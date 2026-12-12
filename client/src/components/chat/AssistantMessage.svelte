@@ -15,7 +15,7 @@
 	import { reveal } from "../../lib/reveal.svelte";
 	import { CopyFlag } from "../../lib/copy-flag.svelte";
 	import { onDestroy } from "svelte";
-	import { compact, duration, formatCost, fullTime } from "../../lib/format";
+	import { compact, duration, formatCost, fullTime, shortDateTime, timeOfDay } from "../../lib/format";
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
 	import { formatRunError } from "../../lib/chat.svelte";
 	import { canContinueRun, liveSegment, plainTextOf, replyActions, runningUnderText, segmentsOf, type Segment } from "../../lib/reply-blocks";
@@ -80,6 +80,14 @@
 			}),
 	);
 	const actions = $derived(replyActions(tail, last, live, canContinue));
+	/** The account's usage limit stopped this reply and no other account took over: offer to go on with another model. */
+	const limitStop = $derived(!!tail?.limit && last && !live && !pane.readonly && !session?.closed && !(chat?.running ?? false));
+	/** Another model is already chosen for this chat's next message (it goes there when the person sends). */
+	const prepared = $derived(limitStop && !!app.nextConnection(session?.id ?? null));
+	const ranTools = $derived(!!tail?.limit?.ranTools);
+	/** "오후 3:37" today, "12월 13일 오후 3:37" on another day. */
+	const resetLabel = (ts: number) => (new Date(ts).toDateString() === new Date().toDateString() ? timeOfDay(ts) : shortDateTime(ts));
+	const resetsAt = $derived(tail?.limit?.resetsAt && tail.limit.resetsAt > Date.now() ? tail.limit.resetsAt : undefined);
 	/** A model that cannot think shows "off" instead of the session's level, which it ignores. */
 	const tailModel = $derived(tail ? app.models.find((m) => m.provider === tail.provider && m.id === tail.model) : undefined);
 	/** The name the model is registered under on this server ("Echo"), else its id as the reply recorded it ("echo-model"). */
@@ -152,7 +160,13 @@
 		{/if}
 
 		{#snippet continueBtn()}
-			{#if actions.retry}
+			{#if limitStop}
+				{#if prepared}
+					<Button size="sm" disabled={app.isSending(paneId)} onclick={() => app.modelPickerTick++}>{t("모델 다시 고르기")}</Button>
+				{:else}
+					<Button size="sm" disabled={app.isSending(paneId)} onclick={() => session && app.prepareContinueElsewhere(session.id, ranTools)}>{t("다른 모델로 이어가기")}</Button>
+				{/if}
+			{:else if actions.retry}
 				<Button size="sm" disabled={app.isSending(paneId)} onclick={() => void app.retry(paneId)}>{t("이어서 진행하기")}</Button>
 			{/if}
 		{/snippet}
@@ -160,7 +174,13 @@
 		{#if actions.interrupt === "error" && tail}
 			<div class="interrupt">
 				<Notice tone="danger" role="alert" action={continueBtn}>
-					{tail.error ? formatRunError(tail.error) : t("오류로 작업이 중단되었습니다.")}
+					{#if limitStop}
+						{ranTools ? t("사용량 한도로 작업 도중 멈췄습니다. 이미 실행된 단계가 있어 자동으로 다시 시도하지 않았습니다.") : t("사용량 한도에 도달했고 전환할 계정이 없습니다.")}
+						{#if resetsAt}{t("{time}에 다시 사용할 수 있습니다.", { time: resetLabel(resetsAt) })}{/if}
+						{#if prepared}{t("입력창에서 대상 모델과 내용을 확인한 뒤 보내세요.")}{/if}
+					{:else}
+						{tail.error ? formatRunError(tail.error) : t("오류로 작업이 중단되었습니다.")}
+					{/if}
 				</Notice>
 			</div>
 		{:else if actions.interrupt === "aborted"}

@@ -222,3 +222,35 @@ for (const mode of ["manual", "automatic"]) {
 		expect(chat.items.filter(i => i.kind === "entry").map(i => i.id)).toEqual([1]);
 	});
 }
+
+test("continue with another model after a spent limit only prepares the composer: no request goes out until the person sends", () => {
+	const calls: string[] = [];
+	const ctx = Object.create(Object.getPrototypeOf(app));
+	const source = { id: "c", provider: "acp-agy", model: "agy-1/gemini" } as Session;
+	const models = [{ provider: "acp-agy", id: "agy-1/gemini", agentFamily: "acp:agy-1" }, { provider: "cliproxy", id: "sol", agentFamily: "pi" }];
+	const link = { id: "test", models, fallbackModel: { model: { provider: "cliproxy", model: "sol", thinkingLevel: "high" } }, api: new Proxy({}, { get: (_t, k) => () => { calls.push(`api.${String(k)}`); } }) };
+	const ui = { insertText: null as null | { paneId: string; text: string }, modelPickerTick: 0 };
+	Object.defineProperties(ctx, Object.fromEntries(Object.entries({
+		link, serverId: "test", ui, sendingMap: {}, chats: { c: { items: [1, 2, 3] } }, continueDrafted: new Set<string>(),
+		session: (id: string) => (id === "c" ? source : undefined),
+		chooseChatModel: async (patch: object, id: string) => { calls.push(`next ${id} ${JSON.stringify(patch)}`); return true; },
+		send: async () => { calls.push("send"); return true; },
+	}).map(([k, value]) => [k, { value, writable: true }])));
+	const c = ctx as typeof store;
+	// a fallback of another agent: it becomes the chat's next connection, and a draft waits in the composer
+	expect(c.prepareContinueElsewhere("c")).toBe("fallback");
+	expect(calls).toEqual([`next c ${JSON.stringify({ provider: "cliproxy", model: "sol", thinkingLevel: "high" })}`]);
+	expect(ui.insertText?.paneId).toBe("c");
+	// pressing again does not draft twice
+	ui.insertText = null;
+	c.prepareContinueElsewhere("c");
+	expect(ui.insertText).toBeNull();
+	// no usable fallback (same agent): the picker opens instead; a turn that ran tools asks to check the state first
+	link.fallbackModel = { model: { provider: "acp-agy", model: "agy-1/gemini", thinkingLevel: "high" } };
+	ctx.chats.c.items.push(4);
+	expect(c.prepareContinueElsewhere("c", true)).toBe("picker");
+	expect(ui.modelPickerTick).toBe(1);
+	expect(ui.insertText!.text).toMatch(/check the current state first|현재 상태를 먼저 확인/);
+	// nothing was sent and the server was never called
+	expect(calls.filter((x) => x === "send" || x.startsWith("api."))).toEqual([]);
+});

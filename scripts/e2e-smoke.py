@@ -832,7 +832,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             chips.get_by_role("button", name=re.compile("API demo$")).click()
             chip.click(button="right")  # not the focused session
             menu = page.get_by_role("menu")
-            expect(menu.get_by_role("menuitem", name="다른 에이전트로 이어가기…")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             pane = page.locator(f'[data-pane="{cli}"]')
@@ -840,6 +841,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             header.click(button="right")
             expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             entry = pane.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
