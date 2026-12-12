@@ -9,7 +9,15 @@ import {
 } from "./api";
 import { promptInputText } from "./composer-text";
 import { normalizeWorkdir, relPath, workdirAbs } from "./workdir-model";
-import { moveBundledServer, readBundledBind, startBundledServer, type LocalBind, type LocalServerInfo } from "./local-server";
+import { moveBundledServer, readBundledBind, saveClientStateMirror, startBundledServer, type LocalBind, type LocalServerInfo } from "./local-server";
+import {
+  buildClientTransfer,
+  mergeTransferServers,
+  readTransferBackup,
+  replaceTransferServers,
+  saveTransferBackup,
+  type ClientTransferBundle,
+} from "./client-transfer";
 import { compat, compareVersions, type Compat, type ServerVersions } from "./protocol";
 import { serverUpdater } from "./server-update.svelte";
 import { hostOf, uid } from "./format";
@@ -41,7 +49,7 @@ import { ClosedSessionStack, reopenLastClosedSession } from "./closed-sessions";
 import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
-import { getLang, onLangChange, setRemotePacks, t } from "./i18n";
+import { getLang, getLangPref, onLangChange, setLangPref, setRemotePacks, t } from "./i18n";
 import { queuedShown } from "./queue";
 import { graphRuns } from "./graph-runs.svelte";
 import { fetchLocalePacks } from "./locale-sync";
@@ -1290,8 +1298,20 @@ class AppStore {
 
   /* ---------- servers ---------- */
 
+  private mirrorTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Debounced desktop-only mirror of remote servers, preferences and shortcuts for a sibling canary install. */
+  scheduleClientStateMirror() {
+    if (this.mirrorTimer) clearTimeout(this.mirrorTimer);
+    this.mirrorTimer = setTimeout(() => {
+      this.mirrorTimer = null;
+      void saveClientStateMirror(JSON.stringify(this.exportClientTransfer(true)));
+    }, 800);
+  }
+
   private saveServers() {
     write(K.servers, this.servers);
+    this.scheduleClientStateMirror();
   }
 
   /** Display name: the user's label, else the host. */
@@ -4274,9 +4294,59 @@ class AppStore {
     // A backup taken before shortcuts were part of it has none: leave the current ones.
     if (parsed.bindings) this.prefs.replaceBindings(parsed.bindings);
   }
+
+  /* ---------- client settings transfer (canary / cross-device) ---------- */
+
+  exportClientTransfer(includeTokens: boolean): ClientTransferBundle {
+    return buildClientTransfer({
+      servers: this.servers,
+      preferences: this.prefs.captureFull(),
+      language: getLangPref(),
+      keybindings: this.prefs.changedBindings(),
+      includeTokens,
+    });
+  }
+
+  applyClientTransfer(bundle: ClientTransferBundle, mode: "merge" | "overwrite"): { serversAdded: number; serversTotal: number } {
+    saveTransferBackup({
+      servers: JSON.parse(JSON.stringify(this.servers)),
+      preferences: this.prefs.captureFull(),
+      language: getLangPref(),
+      bindings: { ...this.prefs.bindings },
+    });
+    let serversAdded = 0;
+    if (mode === "overwrite") {
+      const next = replaceTransferServers(this.servers, bundle.servers);
+      serversAdded = bundle.servers.length;
+      this.replaceServerList(next);
+      this.prefs.replaceBindings(bundle.keybindings);
+    } else {
+      serversAdded = mergeTransferServers(this.servers, bundle.servers);
+      this.saveServers();
+      this.syncLinks();
+      this.prefs.mergeBindings(bundle.keybindings);
+    }
+    this.prefs.applyFull(bundle.preferences);
+    if (bundle.language) setLangPref(bundle.language);
+    this.scheduleClientStateMirror();
+    return { serversAdded, serversTotal: bundle.servers.length };
+  }
+
+  restoreClientTransferBackup(): boolean {
+    const backup = readTransferBackup();
+    if (!backup) return false;
+    this.replaceServerList(backup.servers);
+    this.prefs.applyFull(backup.preferences);
+    if (backup.language) setLangPref(backup.language);
+    if (backup.bindings) this.prefs.replaceBindings(backup.bindings);
+    this.scheduleClientStateMirror();
+    return true;
+  }
 }
 
 export const app = new AppStore();
+// Mirror desktop client state once shortly after boot so a sibling canary can pick it up immediately.
+if (typeof setTimeout === "function") setTimeout(() => app.scheduleClientStateMirror(), 2000);
 setGoalActivity((id) => {
   const g = app.goals.bySessionId(id, app.serverId);
   return g ? goalActivity(g.status) : null;

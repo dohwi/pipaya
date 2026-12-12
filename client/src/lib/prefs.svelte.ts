@@ -75,6 +75,28 @@ export interface PreferenceValues {
   volume?: number;
 }
 
+export interface FullPreferenceValues extends PreferenceValues {
+  uiScale?: number;
+  expandWork?: boolean;
+  holdToQueue?: boolean;
+  mentionClick?: SessionOpenMode;
+  graphClick?: SessionOpenMode;
+  noticeClick?: SessionOpenMode;
+  mentionHover?: boolean;
+  seasonal?: boolean;
+  sendKey?: SendKeyMode;
+  runningEnter?: RunningEnterMode;
+  reducedMotion?: ReducedMotionPref;
+  nativeInputKeys?: boolean;
+  voiceKeyInInputs?: boolean;
+  voiceDuckMedia?: boolean;
+  voiceDuckLevel?: number;
+  limitStrip?: LimitStripMode;
+  limitAlert?: LimitAlertAt;
+  terminal?: TerminalPrefs;
+  footer?: FooterPrefs;
+}
+
 export class Preferences {
   theme = $state<ThemePref>(readTheme());
   prefersDark = $state(typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -458,5 +480,61 @@ export class Preferences {
       write(K.sound, p.sound);
     }
     if (p.volume !== undefined) this.setSoundVolume(p.volume);
+  }
+
+  captureFull(): FullPreferenceValues {
+    return {
+      theme: this.theme,
+      sound: this.soundOn,
+      volume: this.soundVolume,
+      uiScale: this.uiScale,
+      expandWork: this.expandWork,
+      holdToQueue: this.holdToQueue,
+      mentionClick: this.mentionClick,
+      graphClick: this.graphClick,
+      noticeClick: this.noticeClick,
+      mentionHover: this.mentionHover,
+      seasonal: this.seasonal,
+      sendKey: this.sendKey,
+      runningEnter: this.runningEnter,
+      reducedMotion: this.reducedMotion,
+      nativeInputKeys: this.nativeInputKeys,
+      voiceKeyInInputs: this.voiceKeyInInputs,
+      voiceDuckMedia: this.voiceDuckMedia,
+      voiceDuckLevel: this.voiceDuckLevel,
+      limitStrip: this.limitStrip,
+      limitAlert: this.limitAlert,
+      terminal: { ...this.terminal },
+      footer: { ...this.footer, order: [...this.footer.order], hidden: [...this.footer.hidden] },
+    };
+  }
+
+  applyFull(p: FullPreferenceValues) {
+    this.apply(p);
+    if (typeof p.uiScale === "number") this.setUiScale(p.uiScale);
+    if (typeof p.expandWork === "boolean") this.setExpandWork(p.expandWork);
+    if (typeof p.holdToQueue === "boolean") this.setHoldToQueue(p.holdToQueue);
+    if (p.mentionClick !== undefined) this.setMentionClick(parseSessionOpenMode(p.mentionClick, "peek"));
+    if (p.graphClick !== undefined) this.setGraphClick(parseSessionOpenMode(p.graphClick, "peek"));
+    if (p.noticeClick !== undefined) this.setNoticeClick(parseSessionOpenMode(p.noticeClick, "open"));
+    if (typeof p.mentionHover === "boolean") this.setMentionHover(p.mentionHover);
+    if (typeof p.seasonal === "boolean") this.setSeasonal(p.seasonal);
+    if (p.sendKey !== undefined) this.setSendKey(parseSendKeyMode(p.sendKey));
+    if (p.runningEnter !== undefined) this.setRunningEnter(parseRunningEnterMode(p.runningEnter));
+    if (p.reducedMotion !== undefined) this.setReducedMotion(parseReducedMotionPref(p.reducedMotion));
+    if (typeof p.nativeInputKeys === "boolean") this.setNativeInputKeys(p.nativeInputKeys);
+    if (typeof p.voiceKeyInInputs === "boolean") this.setVoiceKeyInInputs(p.voiceKeyInInputs);
+    if (typeof p.voiceDuckMedia === "boolean") this.setVoiceDuckMedia(p.voiceDuckMedia);
+    if (typeof p.voiceDuckLevel === "number") this.setVoiceDuckLevel(p.voiceDuckLevel);
+    if (p.limitStrip !== undefined) this.setLimitStrip(parseLimitStripMode(p.limitStrip));
+    if (p.limitAlert !== undefined) this.setLimitAlert(parseLimitAlertAt(p.limitAlert));
+    if (p.terminal !== undefined) {
+      this.terminal = sanitizeTerminal(p.terminal);
+      write(K.terminal, this.terminal);
+    }
+    if (p.footer !== undefined) {
+      this.footer = sanitizeFooter(p.footer);
+      write(K.footer, this.footer);
+    }
   }
 }

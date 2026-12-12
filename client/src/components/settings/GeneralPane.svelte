@@ -16,6 +16,7 @@
 	import FooterSettings from "./FooterSettings.svelte";
 	import LimitSettings from "./LimitSettings.svelte";
 	import TerminalSettings from "../terminal/TerminalSettings.svelte";
+	import SettingsTransfer from "./SettingsTransfer.svelte";
 	import UpdateSettings from "./UpdateSettings.svelte";
 	import VoiceDuckSettings from "./VoiceDuckSettings.svelte";
 	import {
@@ -179,6 +180,7 @@
 	</SettingRow>
 	<p class="hint ext-safe-hint">{t("이 화면까지 오지 못하면 주소 끝에")} <code>?extensions=off</code>{t("를 붙여 여세요.")}</p>
 </section>
+<section class="set-group"><SettingsTransfer /></section>
 <section class="set-group"><UpdateSettings /></section>
 
 

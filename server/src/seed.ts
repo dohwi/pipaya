@@ -1,16 +1,15 @@
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { ConnectionKeys } from "./connection-keys.ts";
 import { SqliteCredentialStore } from "./credential-store.ts";
 import { openDb } from "./db.ts";
 
 /**
- * One-time import of a stable server's configuration into a canary server on the same machine
- * (`PIPAYA_SEED_FROM`, set by the canary desktop app and installer), so a canary behaves like the person's main
- * install without being set up again. It runs before the app opens its database, at most once per data dir
- * (`seeded-from.json`; delete it to import again). What the canary already has is kept: only missing rows, extensions
- * and files are added.
+ * Import of a stable server's configuration into a canary server on the same machine (`PIPAYA_SEED_FROM`, set by the
+ * canary desktop app and installer), so a canary behaves like the person's main install without being set up again.
+ * Runs automatically once on first start (`seeded-from.json`), and can also be triggered on demand from the settings
+ * UI (`inspectSeedSource` / `importFromStable`) in either merge or overwrite mode.
  *
  * Copied: settings rows, API keys, custom providers, client settings (extension list, favourites, sidebar), model
  * icons, extra connection keys, server extensions with their settings, and locale packs. Agent CLI
@@ -26,9 +25,32 @@ export const SEED_MARKER = "seeded-from.json";
 
 /** Rows that belong to one installation, or are run state rather than configuration. */
 const SKIPPED_SETTINGS = new Set(["device_id", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test"]);
-/** Configuration tables copied row by row; a row the canary already has is kept. */
+/** Configuration tables copied row by row. */
 const TABLES = ["custom_providers", "client_settings", "model_icons", "connection_keys", "connection_proxies"] as const;
 const SKIPPED_ENTRIES = new Set(["node_modules", ".git"]);
+
+export type SeedMode = "merge" | "overwrite";
+
+export interface SeedInclude {
+	settings?: boolean;
+	credentials?: boolean;
+	extensions?: boolean;
+	sharedLogins?: boolean;
+}
+
+export interface SeedPreview {
+	available: boolean;
+	source?: string;
+	counts?: {
+		settings: number;
+		credentials: number;
+		customProviders: number;
+		extensions: number;
+		sharedLogins: number;
+	};
+	skippedOAuth?: string[];
+	lastImportedAt?: string | null;
+}
 
 export interface SeedResult {
 	source: string;
@@ -67,16 +89,26 @@ function openSource(path: string): Database {
 	}
 }
 
+const hasTable = (db: Database, table: string): boolean =>
+	db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== null;
+
 const tableColumns = (db: Database, table: string): string[] =>
 	(db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
 
 /** Copies the rows of `table` over the shared columns; returns how many. */
-function copyTable(src: Database, dst: Database, table: string, filter?: (row: Record<string, unknown>) => Record<string, unknown> | undefined): number {
+function copyTable(
+	src: Database,
+	dst: Database,
+	table: string,
+	replace: boolean,
+	filter?: (row: Record<string, unknown>) => Record<string, unknown> | undefined,
+): number {
 	const have = new Set(tableColumns(dst, table));
 	const cols = tableColumns(src, table).filter((c) => have.has(c));
 	if (!cols.length) return 0;
 	const list = cols.map((c) => `"${c}"`).join(", ");
-	const insert = dst.prepare(`INSERT OR IGNORE INTO ${table} (${list}) VALUES (${cols.map((c) => `$${c}`).join(", ")})`);
+	const verb = replace ? "INSERT OR REPLACE" : "INSERT OR IGNORE";
+	const insert = dst.prepare(`${verb} INTO ${table} (${list}) VALUES (${cols.map((c) => `$${c}`).join(", ")})`);
 	let n = 0;
 	for (const row of src.query(`SELECT ${list} FROM ${table}`).all() as Record<string, unknown>[]) {
 		const next = filter ? filter(row) : row;
@@ -86,8 +118,8 @@ function copyTable(src: Database, dst: Database, table: string, filter?: (row: R
 	return n;
 }
 
-/** Copies a folder without symlinks, dependency folders or git metadata; files already there are kept. */
-function copyTree(from: string, to: string): void {
+/** Copies a folder without symlinks, dependency folders or git metadata. */
+function copyTree(from: string, to: string, overwrite: boolean): void {
 	mkdirSync(to, { recursive: true, mode: 0o700 });
 	for (const name of readdirSync(from)) {
 		if (SKIPPED_ENTRIES.has(name)) continue;
@@ -95,28 +127,31 @@ function copyTree(from: string, to: string): void {
 		const b = join(to, name);
 		const st = lstatSync(a);
 		if (st.isSymbolicLink()) continue;
-		if (st.isDirectory()) copyTree(a, b);
-		else if (st.isFile() && !existsSync(b)) copyFileSync(a, b);
+		if (st.isDirectory()) copyTree(a, b, overwrite);
+		else if (st.isFile() && (overwrite || !existsSync(b))) copyFileSync(a, b);
 	}
 }
 
 interface CopyOptions {
+	overwrite?: boolean;
 	/** Called with each child copied. */
 	each?: (name: string) => void;
 }
 
-/** Copies each child folder or file of `from` that `to` lacks. */
-function copyMissing(from: string, to: string, result: SeedResult, what: string, o: CopyOptions = {}): void {
+/** Copies each child folder or file of `from` into `to` (skipping existing entries unless `overwrite` is set). */
+function copyDirEntries(from: string, to: string, result: SeedResult, what: string, o: CopyOptions = {}): void {
 	if (!existsSync(from) || !lstatSync(from).isDirectory()) return;
 	mkdirSync(to, { recursive: true, mode: 0o700 });
+	const overwrite = o.overwrite === true;
 	for (const name of readdirSync(from)) {
 		if (name.startsWith(".")) continue;
 		const a = join(from, name);
 		const b = join(to, name);
 		try {
 			const st = lstatSync(a);
-			if (st.isSymbolicLink() || existsSync(b)) continue;
-			if (st.isDirectory()) copyTree(a, b);
+			if (st.isSymbolicLink()) continue;
+			if (!overwrite && existsSync(b)) continue;
+			if (st.isDirectory()) copyTree(a, b, overwrite);
 			else if (st.isFile()) copyFileSync(a, b);
 			else continue;
 			o.each?.(name);
@@ -128,46 +163,143 @@ function copyMissing(from: string, to: string, result: SeedResult, what: string,
 
 type Profile = { id?: unknown; configDir?: unknown; pendingSince?: unknown; [k: string]: unknown };
 
-/**
- * Imports the configuration of `source` into `dataDir`. Must run before the server opens `dbPath`.
- * Returns undefined when there is nothing to do (already seeded, or no source).
- */
-export function seedFromStable(opts: { dataDir: string; dbPath: string; sources: string | undefined }): SeedResult | undefined {
-	const marker = join(opts.dataDir, SEED_MARKER);
-	if (existsSync(marker)) return undefined;
+function readMarkerTime(marker: string): string | null {
+	if (!existsSync(marker)) return null;
+	try {
+		const raw = JSON.parse(readFileSync(marker, "utf8")) as { at?: unknown };
+		return typeof raw.at === "string" ? raw.at : null;
+	} catch {
+		return null;
+	}
+}
+
+function countVisibleEntries(dir: string): number {
+	if (!existsSync(dir)) return 0;
+	try {
+		if (!lstatSync(dir).isDirectory()) return 0;
+		let n = 0;
+		for (const name of readdirSync(dir)) {
+			if (name.startsWith(".")) continue;
+			const st = lstatSync(join(dir, name));
+			if (!st.isSymbolicLink() && (st.isDirectory() || st.isFile())) n++;
+		}
+		return n;
+	} catch {
+		return 0;
+	}
+}
+
+/** Read-only preview of what can be imported from the stable server on this machine. */
+export function inspectSeedSource(opts: { dataDir: string; sources: string | undefined }): SeedPreview {
 	const source = pickSeedSource(opts.sources, opts.dataDir);
-	if (!source) return undefined;
+	if (!source) return { available: false };
+	const counts = { settings: 0, credentials: 0, customProviders: 0, extensions: countVisibleEntries(join(source, "extensions")), sharedLogins: 0 };
+	const skippedOAuth: string[] = [];
+
+	const src = openSource(join(source, "pipaya.db"));
+	try {
+		src.exec("BEGIN");
+		try {
+			if (hasTable(src, "settings")) {
+				for (const row of src.query("SELECT key, data FROM settings").all() as { key: string; data: string }[]) {
+					if (SKIPPED_SETTINGS.has(row.key)) continue;
+					if (row.key === "acp_profiles") {
+						try {
+							const list = JSON.parse(row.data);
+							if (Array.isArray(list)) {
+								counts.sharedLogins = (list as Profile[]).filter((p) => p && typeof p.id === "string" && p.pendingSince === undefined).length;
+							}
+						} catch { /* ignore malformed */ }
+						continue;
+					}
+					counts.settings++;
+				}
+			}
+			if (hasTable(src, "credentials")) {
+				for (const row of src.query("SELECT provider_id, data FROM credentials").all() as { provider_id: string; data: string }[]) {
+					try {
+						const type = (JSON.parse(row.data) as { type?: unknown }).type;
+						if (type === "api_key") counts.credentials++;
+						else skippedOAuth.push(row.provider_id);
+					} catch { /* ignore malformed */ }
+				}
+			}
+			if (hasTable(src, "custom_providers")) {
+				const r = src.query("SELECT COUNT(*) AS n FROM custom_providers").get() as { n: number } | null;
+				counts.customProviders = r?.n ?? 0;
+			}
+		} finally {
+			src.exec("ROLLBACK");
+		}
+	} finally {
+		src.close();
+	}
+
+	return {
+		available: true,
+		source,
+		counts,
+		skippedOAuth,
+		lastImportedAt: readMarkerTime(join(opts.dataDir, SEED_MARKER)),
+	};
+}
+
+/**
+ * Imports the configuration of a stable server on this machine into an open database and data dir.
+ * Never touches conversations, sessions, device tokens, push registrations, admin tokens, OAuth logins, or extension-data.
+ */
+export function importFromStable(opts: {
+	dataDir: string;
+	db: Database;
+	sources: string | undefined;
+	mode?: SeedMode;
+	include?: SeedInclude;
+}): SeedResult {
+	const source = pickSeedSource(opts.sources, opts.dataDir);
+	if (!source) throw new Error("No stable server data folder found on this machine");
+	const mode: SeedMode = opts.mode ?? "merge";
+	const replace = mode === "overwrite";
+	const include = {
+		settings: opts.include?.settings !== false,
+		credentials: opts.include?.credentials !== false,
+		extensions: opts.include?.extensions !== false,
+		sharedLogins: opts.include?.sharedLogins !== false,
+	};
 	const result: SeedResult = { source, settings: 0, credentials: 0, skippedOAuth: [], extensions: [], sharedLogins: [], errors: [] };
 
 	const src = openSource(join(source, "pipaya.db"));
-	const dst = openDb(opts.dbPath);
+	const dst = opts.db;
 	try {
 		new ConnectionKeys(dst, new SqliteCredentialStore(dst)); // creates its tables, which no migration does
-		const has = (db: Database, table: string) => db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== null;
 		src.exec("BEGIN"); // one consistent snapshot of a server that may be running
 		try {
 			dst.transaction(() => {
-				// a canary that already has accounts keeps them (and the import does not touch its conversations)
+				// a canary that already has accounts keeps them in merge mode (and the import does not touch its conversations)
 				const ownProfiles = dst.query("SELECT 1 FROM settings WHERE key = 'acp_profiles'").get() !== null;
-				result.settings = copyTable(src, dst, "settings", (row) => {
-					const key = String(row.key);
-					if (SKIPPED_SETTINGS.has(key)) return undefined;
-					if (key !== "acp_profiles") return row;
-					if (ownProfiles) return undefined;
-					let list: unknown;
-					try { list = JSON.parse(String(row.data)); } catch { return undefined; }
-					if (!Array.isArray(list)) return undefined;
-					const next = (list as Profile[]).filter((p) => p && typeof p.id === "string" && p.pendingSince === undefined).map((p) => {
-						if (typeof p.configDir === "string" && p.configDir) return p;
-						const dir = join(source, "acp-profiles", p.id as string);
-						if (!existsSync(dir)) return p;
-						result.sharedLogins.push(p.id as string);
-						return { ...p, configDir: dir };
+				if ((include.settings || include.sharedLogins) && hasTable(src, "settings") && hasTable(dst, "settings")) {
+					result.settings = copyTable(src, dst, "settings", replace, (row) => {
+						const key = String(row.key);
+						if (SKIPPED_SETTINGS.has(key)) return undefined;
+						if (key === "acp_profiles") {
+							if (!include.sharedLogins) return undefined;
+							if (!replace && ownProfiles) return undefined;
+							let list: unknown;
+							try { list = JSON.parse(String(row.data)); } catch { return undefined; }
+							if (!Array.isArray(list)) return undefined;
+							const next = (list as Profile[]).filter((p) => p && typeof p.id === "string" && p.pendingSince === undefined).map((p) => {
+								if (typeof p.configDir === "string" && p.configDir) return p;
+								const dir = join(source, "acp-profiles", p.id as string);
+								if (!existsSync(dir)) return p;
+								result.sharedLogins.push(p.id as string);
+								return { ...p, configDir: dir };
+							});
+							return { ...row, data: JSON.stringify(next) };
+						}
+						return include.settings ? row : undefined;
 					});
-					return { ...row, data: JSON.stringify(next) };
-				});
-				if (has(src, "credentials")) {
-					result.credentials = copyTable(src, dst, "credentials", (row) => {
+				}
+				if (include.credentials && hasTable(src, "credentials") && hasTable(dst, "credentials")) {
+					result.credentials = copyTable(src, dst, "credentials", replace, (row) => {
 						let type: unknown;
 						try { type = (JSON.parse(String(row.data)) as { type?: unknown }).type; } catch { return undefined; }
 						if (type === "api_key") return row;
@@ -175,21 +307,47 @@ export function seedFromStable(opts: { dataDir: string; dbPath: string; sources:
 						return undefined;
 					});
 				}
-				for (const t of TABLES) if (has(src, t) && has(dst, t)) copyTable(src, dst, t);
+				if (include.settings) {
+					for (const t of TABLES) if (hasTable(src, t) && hasTable(dst, t)) copyTable(src, dst, t, replace);
+				}
 			})();
 		} finally {
 			src.exec("ROLLBACK");
 		}
 	} finally {
 		src.close();
-		dst.close();
 	}
 
-	copyMissing(join(source, "extensions"), join(opts.dataDir, "extensions"), result, "extension", { each: (name) => result.extensions.push(name) });
-	copyMissing(join(source, "locales"), join(opts.dataDir, "locales"), result, "locale");
+	if (include.extensions) {
+		copyDirEntries(join(source, "extensions"), join(opts.dataDir, "extensions"), result, "extension", {
+			overwrite: replace,
+			each: (name) => result.extensions.push(name),
+		});
+		copyDirEntries(join(source, "locales"), join(opts.dataDir, "locales"), result, "locale", { overwrite: replace });
+	}
 
-	writeFileSync(marker, `${JSON.stringify({ source, at: new Date().toISOString(), extensions: result.extensions, sharedLogins: result.sharedLogins, skippedOAuth: result.skippedOAuth }, null, 2)}\n`, { mode: 0o600 });
+	writeFileSync(
+		join(opts.dataDir, SEED_MARKER),
+		`${JSON.stringify({ source, mode, at: new Date().toISOString(), extensions: result.extensions, sharedLogins: result.sharedLogins, skippedOAuth: result.skippedOAuth }, null, 2)}\n`,
+		{ mode: 0o600 },
+	);
 	return result;
+}
+
+/**
+ * One-time import of `source` into `dataDir`. Must run before the server opens `dbPath`.
+ * Returns undefined when there is nothing to do (already seeded, or no source).
+ */
+export function seedFromStable(opts: { dataDir: string; dbPath: string; sources: string | undefined }): SeedResult | undefined {
+	const marker = join(opts.dataDir, SEED_MARKER);
+	if (existsSync(marker)) return undefined;
+	if (!pickSeedSource(opts.sources, opts.dataDir)) return undefined;
+	const dst = openDb(opts.dbPath);
+	try {
+		return importFromStable({ dataDir: opts.dataDir, db: dst, sources: opts.sources, mode: "merge" });
+	} finally {
+		dst.close();
+	}
 }
 
 /** One log line for the server log. */

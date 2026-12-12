@@ -5,7 +5,8 @@ import { delimiter, join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { ConnectionKeys } from "../src/connection-keys.ts";
 import { SqliteCredentialStore } from "../src/credential-store.ts";
-import { pickSeedSource, SEED_MARKER, seedFromStable } from "../src/seed.ts";
+import { importFromStable, inspectSeedSource, pickSeedSource, SEED_MARKER, seedFromStable } from "../src/seed.ts";
+import { isAdminOnlyRoute, isExtensionForbiddenRoute } from "../src/auth-policy.ts";
 
 let root: string;
 let stable: string;
@@ -152,5 +153,71 @@ describe("seedFromStable", () => {
 		const db = openDb(join(canary, "pipaya.db"));
 		expect((db.query("SELECT data FROM settings WHERE key = 'mcp_servers'").get() as { data: string }).data).toBe('"live"');
 		db.close();
+	});
+
+	test("inspectSeedSource previews counts, skipped OAuth and lastImportedAt without modifying anything", () => {
+		expect(inspectSeedSource({ dataDir: canary, sources: undefined })).toEqual({ available: false });
+		const preview = inspectSeedSource({ dataDir: canary, sources: stable });
+		expect(preview.available).toBe(true);
+		expect(preview.source).toBe(stable);
+		expect(preview.counts).toEqual({ settings: 2, credentials: 1, customProviders: 1, extensions: 2, sharedLogins: 3 });
+		expect(preview.skippedOAuth).toEqual(["anthropic"]);
+		expect(preview.lastImportedAt).toBeNull();
+		expect(existsSync(join(canary, "pipaya.db"))).toBe(false);
+	});
+
+	test("importFromStable overwrite replaces settings and extensions while preserving sessions and extension-data", () => {
+		const db = openDb(join(canary, "pipaya.db"));
+		setting(db, "default_model", { provider: "mine", id: "m" });
+		setting(db, "acp_profiles", [{ id: "codex-9", label: "Mine", agent: "codex", enabled: true }]);
+		db.query("INSERT INTO sessions (id, title, cwd, provider, model, thinking_level, system_prompt, tools, created_at, updated_at) VALUES ('canary-s1', 'keep', '/', 'p', 'm', 'off', '', '[]', 1, 1)").run();
+		mkdirSync(join(canary, "extensions", "guard"), { recursive: true });
+		writeFileSync(join(canary, "extensions", "guard", "settings.json"), '{"on":false}');
+		mkdirSync(join(canary, "extension-data", "guard"), { recursive: true });
+		writeFileSync(join(canary, "extension-data", "guard", "peer.json"), '{"mine":1}');
+
+		try {
+			const r = importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" });
+			expect(r.extensions.sort()).toEqual(["guard", "single.ts"]);
+			expect(JSON.parse((db.query("SELECT data FROM settings WHERE key = 'default_model'").get() as { data: string }).data)).toEqual({ provider: "x", id: "y" });
+			expect(JSON.parse((db.query("SELECT data FROM settings WHERE key = 'acp_profiles'").get() as { data: string }).data)[0].id).toBe("claude-1");
+			// Canary sessions and extension-data must remain untouched.
+			expect(db.query("SELECT id FROM sessions").all()).toEqual([{ id: "canary-s1" }]);
+			expect(readFileSync(join(canary, "extensions", "guard", "settings.json"), "utf8")).toBe('{"on":true}');
+			expect(readFileSync(join(canary, "extension-data", "guard", "peer.json"), "utf8")).toBe('{"mine":1}');
+		} finally {
+			db.close();
+		}
+
+		const after = inspectSeedSource({ dataDir: canary, sources: stable });
+		expect(after.lastImportedAt).toBeString();
+	});
+
+	test("importFromStable respects include flags", () => {
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			const r = importFromStable({
+				dataDir: canary,
+				db,
+				sources: stable,
+				mode: "merge",
+				include: { settings: true, credentials: false, extensions: false, sharedLogins: false },
+			});
+			expect(r.settings).toBe(2);
+			expect(r.credentials).toBe(0);
+			expect(r.extensions).toEqual([]);
+			expect(db.query("SELECT COUNT(*) AS n FROM credentials").get()).toEqual({ n: 0 });
+			expect(db.query("SELECT 1 FROM settings WHERE key = 'acp_profiles'").get()).toBeNull();
+			expect(existsSync(join(canary, "extensions"))).toBe(false);
+		} finally {
+			db.close();
+		}
+	});
+
+	test("/server/import-stable is admin-only and forbidden to extensions", () => {
+		expect(isAdminOnlyRoute("GET", "/server/import-stable")).toBe(true);
+		expect(isAdminOnlyRoute("POST", "/server/import-stable")).toBe(true);
+		expect(isExtensionForbiddenRoute("GET", "/server/import-stable")).toBe(true);
+		expect(isExtensionForbiddenRoute("POST", "/server/import-stable")).toBe(true);
 	});
 });
