@@ -86,6 +86,16 @@
 
 	$effect(() => () => clearTimeout(copyTimer));
 
+	async function remove() {
+		if (!source || !ondelete || deleting) return;
+		error = "";
+		try {
+			await ondelete(source);
+		} catch (e) {
+			error = errorText(e);
+		}
+	}
+
 	async function copy() {
 		if (!source) return;
 		const text = source.body || source.description;
@@ -147,7 +157,9 @@
 		<DialogFooter rule>
 			{#snippet start()}
 				{#if ondelete}
-					<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => source && ondelete(source)} disabled={deleting}>{t("삭제")}</ConfirmButton>
+					{#key source?.path}
+						<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={remove} disabled={deleting}>{t("삭제")}</ConfirmButton>
+					{/key}
 				{/if}
 			{/snippet}
 			{#if onedit}

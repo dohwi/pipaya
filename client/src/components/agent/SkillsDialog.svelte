@@ -139,27 +139,19 @@
 	/* ---------- edit / delete: they change the skill's own files, so every skill from a file has them (the built-in ones are read-only) ---------- */
 	let editing = $state<SkillSource | null>(null);
 	let fileBusy = $state(false);
-	async function remove(s: Pick<SkillInfo, "name" | "path">): Promise<boolean> {
-		if (fileBusy) return false;
+	async function removeFromViewer(src: SkillSource) {
+		if (fileBusy) return;
 		fileBusy = true;
-		error = "";
 		try {
 			const owner = app.serverId;
-			data = await api.deleteSkill(s.name, target.cwd);
-			if (owner) void saveItemIcon([owner, "skill", s.path], null).catch(() => {});
+			data = await api.deleteSkill(src.name, target.cwd, src.path);
+			if (owner) void saveItemIcon([owner, "skill", src.path], null).catch(() => {});
 			app.skillsTick++;
-			return true;
-		} catch (e) {
-			error = errorText(e);
-			return false;
-		} finally {
-			fileBusy = false;
-		}
-	}
-	async function removeFromViewer(src: SkillSource) {
-		if (await remove(src)) {
+			if (viewing !== src.name) return;
 			if (directOnly) onclose();
 			else viewing = null;
+		} finally {
+			fileBusy = false;
 		}
 	}
 

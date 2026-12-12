@@ -512,9 +512,11 @@ export class SkillService {
 	}
 
 	/** Deletes the skill's folder (only the link when the folder is a symlink) and its on/off records. */
-	remove(name: string, cwdInput?: string): SkillList {
+	remove(name: string, cwdInput?: string, expectedPath?: string): SkillList {
 		const cwd = this.resolveCwd(cwdInput);
 		const skill = this.editable(name, cwd);
+		// A same-named skill in another scope may have become active while the viewer was open.
+		if (expectedPath !== undefined && skill.path !== expectedPath) throw conflict("skill location changed; reopen the skill before deleting it");
 		// `walk` stops at the first SKILL.md, so baseDir is the skill's own folder, never a root that holds several skills.
 		if (!SKILL_ROOT_GUARD(skill.baseDir)) throw badRequest("refusing to delete a skills root");
 		if (lstatSync(skill.baseDir).isSymbolicLink()) unlinkSync(skill.baseDir);

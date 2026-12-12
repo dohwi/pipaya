@@ -880,7 +880,8 @@ export class Api {
 	createSkill = (body: { name: string; description: string; manualOnly: boolean; body: string; cwd?: string }) =>
 		this.req<SkillCreateResult>("POST", "/skills", body);
 	saveSkill = (name: string, body: { description: string; manualOnly: boolean; body: string; cwd?: string }) => this.req<SkillList>("PUT", `/skills/${encodeURIComponent(name)}/source`, body);
-	deleteSkill = (name: string, cwd?: string) => this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
+	deleteSkill = (name: string, cwd: string, expectedPath: string) =>
+		this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}?${new URLSearchParams({ cwd, expectedPath })}`);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
 	/** Saves the whole list. A secret sent back as the mask keeps its stored value. */
 	setMcp = (servers: McpServer[]) => this.req<McpInfo>("PUT", "/mcp", { servers }, undefined, 60_000);

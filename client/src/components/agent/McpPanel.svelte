@@ -113,10 +113,16 @@
 		if (await remove(s)) closeForm();
 	}
 	async function reconnect(s: McpServerInfo) {
+		if (busy) return;
+		busy = true;
+		error = "";
 		try {
-			data = await api.reloadMcp(s.name);
+			await api.reloadMcp(s.name);
+			app.mcpTick++;
 		} catch (e) {
 			error = errorText(e);
+		} finally {
+			busy = false;
 		}
 	}
 
@@ -183,18 +189,6 @@
 			if (!skillMap.has(candidate)) return candidate;
 		}
 		return `${base}-${Date.now() % 10000}`;
-	}
-	async function openSkillEditor(name: string) {
-		if (skillBusy) return;
-		skillBusy = true;
-		error = "";
-		try {
-			editingSkill = await api.skillSource(name, skillList?.cwd);
-		} catch (e) {
-			error = errorText(e);
-		} finally {
-			skillBusy = false;
-		}
 	}
 	async function createGuideSkill() {
 		if (!form || skillBusy) return;
@@ -398,9 +392,7 @@
 										{/if}
 									</div>
 									<div class="skill-actions">
-										{#if info && info.scope === "global"}
-											<Button size="sm" onclick={() => openSkillEditor(skillName)} disabled={busy || skillBusy}>{t("수정")}</Button>
-										{:else if info && info.scope === "builtin"}
+										{#if info && info.scope !== "project"}
 											<Button size="sm" onclick={() => (viewingSkill = skillName)} disabled={busy}>{t("내용 보기")}</Button>
 										{/if}
 										<IconButton icon="x" size="sm" label={t("가이드 첨부 해제")} tip onclick={() => detachSkill(skillName)} disabled={busy} />
