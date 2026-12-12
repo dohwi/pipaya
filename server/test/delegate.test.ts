@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
@@ -40,6 +40,27 @@ describe("loadSubagents", () => {
 
 describe("subagent editing", () => {
 	const input = { description: "finds: things # now", model: "p/m", thinking: "medium" as const, tools: ["read", "delegate", "grep"], maxTurns: 99, prompt: "Be brief." };
+	test.skipIf(process.platform === "win32")("legacy role links within a scope stay readable but are not edited or removed", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-role-links-"));
+		try {
+			const home = join(root, "home"), cwd = join(root, "work"), dir = join(home, ".agents/subagents");
+			const source = join(dir, "shared/role.md"), link = join(dir, "review.md");
+			mkdirSync(join(dir, "shared"), { recursive: true });
+			writeFileSync(source, "Review changes.");
+			symlinkSync("shared/role.md", link);
+			expect(loadSubagents(cwd, home).get("review")).toMatchObject({ file: link, prompt: "Review changes." });
+			writeFileSync(source, "Updated instructions.");
+			expect(listSubagents(cwd, home)[0]?.prompt).toBe("Updated instructions.");
+			expect(() => saveSubagent("global", cwd, home, "review", input, false)).toThrow();
+			expect(() => removeSubagent("global", cwd, home, "review")).toThrow();
+			expect(readFileSync(link, "utf8")).toBe("Updated instructions.");
+			rmSync(link);
+			writeFileSync(join(root, "outside.md"), "Not a role");
+			symlinkSync(join(root, "outside.md"), link);
+			expect(loadSubagents(cwd, home).has("review")).toBe(false);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
 	test("folder definitions win over flat files; editing and deleting preserve other resources", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-role-folder-"));
 		try {

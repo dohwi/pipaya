@@ -88,7 +88,7 @@ function toolIcons({ dataDir, home = homedir(), confineTo, config, skills, mcp, 
 			if (r.scope === "project" && confineTo && !isInside(confineTo, r.file)) continue;
 			const aliases = [`role:${r.scope}/${r.name}`];
 			if (r.enabled && !r.overridden) aliases.push(`role:${r.name}`);
-			add(subagentIconPath(r), aliases);
+			add(subagentIconPath(r, dir, home), aliases);
 		}
 		const entries = skills.list(dir).skills;
 		const counts = new Map<string, number>();

@@ -15,6 +15,11 @@ test("icon files follow installed definitions, active roles and workspace bounda
 	};
 	put(join(home, ".agents/subagents/review.md"), "Review");
 	put(join(home, ".agents/subagents/review.png"));
+	// Same filename in both layouts: use the layout, not the role name, to choose the artwork.
+	put(join(home, ".agents/subagents/SUBAGENT.md"), "Global");
+	put(join(home, ".agents/subagents/SUBAGENT.png"));
+	put(join(workspaceRoot, ".agents/subagents/SUBAGENT/SUBAGENT.md"), "Project");
+	put(join(workspaceRoot, ".agents/subagents/SUBAGENT/icon.png"));
 	put(join(workspaceRoot, ".agents/subagents/review/SUBAGENT.md"), "Project review");
 	put(join(workspaceRoot, ".agents/skills/sample/SKILL.md"), "---\nname: sample\ndescription: Sample\n---\nBody");
 	put(join(workspaceRoot, ".agents/skills/sample/icon.png"));
@@ -41,6 +46,9 @@ test("icon files follow installed definitions, active roles and workspace bounda
 		expect((await app.server.inject({ method: "GET", url: "/tool-icons", headers: { ...headers, [EXTENSION_CALLER_HEADER]: "demo" } })).statusCode).toBe(403);
 		expect((await app.server.inject({ method: "PUT", url: "/mcp", headers, payload: { servers: [{ name: "my_search", enabled: false, transport: "http", url: "https://example.org" }] } })).statusCode).toBe(200);
 		const initial = await get();
+		expect(initial("role:global/SUBAGENT")).toBe(png);
+		expect(initial("role:project/SUBAGENT")).toBe(png);
+		expect(initial("role:SUBAGENT")).toBe(png);
 		for (const key of ["skill:sample", "role:global/review", "tool:bash", "server:demo", "mcp:my_search", "client:paper"]) expect(initial(key)).toBe(png);
 		for (const key of ["role:review", "role:project/review", "tool:read", "tool:edit", "tool:grep", "tool:write"]) expect(initial(key)).toBeUndefined();
 		put(join(workspaceRoot, ".agents/subagents/review/icon.png"));

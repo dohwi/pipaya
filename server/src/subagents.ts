@@ -4,8 +4,8 @@
  * testable without a session.
  */
 import type { AgentMessage, AgentTurnContext } from "@earendil-works/pi-agent-core";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { parseFrontmatter } from "./skills.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
@@ -89,9 +89,9 @@ export interface SubagentDef {
 	scope: "global" | "project";
 }
 
-function parseDef(file: string, name: string, scope: SubagentDef["scope"]): SubagentDef | null {
+function parseDef(file: string, name: string, scope: SubagentDef["scope"], source = file): SubagentDef | null {
 	let raw: string;
-	try { raw = readFileSync(file, "utf8"); } catch { return null; }
+	try { raw = readFileSync(source, "utf8"); } catch { return null; }
 	const meta = parseFrontmatter(raw) ?? {};
 	const body = raw.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").trim();
 	if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) return null;
@@ -117,8 +117,17 @@ const dirOf = (scope: SubagentDef["scope"], cwd: string, home: string) => join(s
 const ENTRY = "SUBAGENT.md";
 const packageFile = (dir: string, name: string) => join(dir, name, ENTRY);
 
-export function subagentIconPath({ file, name }: Pick<SubagentDef, "file" | "name">): string {
-	return join(dirname(file), basename(file) === `${name}.md` ? `${name}.png` : "icon.png");
+export function subagentIconPath({ file, name, scope }: SubagentDef, cwd: string, home: string): string {
+	// The role can itself be named SUBAGENT, so the basename alone is ambiguous.
+	const dir = dirOf(scope, cwd, home);
+	return file === packageFile(dir, name) ? join(dir, name, "icon.png") : join(dir, `${name}.png`);
+}
+
+/** A legacy link can share a definition in the same scope. Keep its own name and icon, never edit through it. */
+function linkedSource(dir: string, file: string): string | null {
+	const source = realpathSync(file);
+	const rel = relative(realpathSync(dir), source);
+	return isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`) || !source.endsWith(".md") ? null : source;
 }
 
 const MAX_SCOPE_CACHE = 64;
@@ -132,7 +141,7 @@ export function clearSubagentCache(): void {
 /** Every readable definition of one scope, by file name, cached by directory & file mtime/size/inode fingerprint. */
 function readScope(dir: string, scope: SubagentDef["scope"]): SubagentDef[] {
 	const cacheKey = `${scope}\0${dir}`;
-	const roles = new Map<string, { file: string; fingerprint: string }>();
+	const roles = new Map<string, { file: string; source: string; fingerprint: string }>();
 	let entries;
 	try { entries = readdirSync(dir, { withFileTypes: true }); } catch {
 		scopeCache.delete(cacheKey);
@@ -140,13 +149,15 @@ function readScope(dir: string, scope: SubagentDef["scope"]): SubagentDef[] {
 	}
 	for (const entry of entries) {
 		const folder = entry.isDirectory();
-		if (!folder && !(entry.isFile() && entry.name.endsWith(".md"))) continue;
+		if (!folder && !entry.name.endsWith(".md")) continue;
 		const name = folder ? entry.name : entry.name.slice(0, -3);
 		if (!folder && roles.has(name)) continue;
 		const file = folder ? packageFile(dir, name) : join(dir, entry.name);
 		try {
-			const st = lstatSync(file, { throwIfNoEntry: false });
-			if (st?.isFile()) roles.set(name, { file, fingerprint: `${file}:${st.mtimeMs}:${st.size}:${st.ino}` });
+			const source = entry.isSymbolicLink() ? linkedSource(dir, file) : file;
+			if (!source) continue;
+			const st = lstatSync(source, { throwIfNoEntry: false });
+			if (st?.isFile()) roles.set(name, { file, source, fingerprint: `${file}:${source}:${st.mtimeMs}:${st.size}:${st.ino}` });
 		} catch { /* skip unreadable file */ }
 	}
 	const names = [...roles.keys()].sort();
@@ -161,7 +172,8 @@ function readScope(dir: string, scope: SubagentDef["scope"]): SubagentDef[] {
 
 	const out: SubagentDef[] = [];
 	for (const name of names) {
-		const def = parseDef(roles.get(name)!.file, name, scope);
+		const { file, source } = roles.get(name)!;
+		const def = parseDef(file, name, scope, source);
 		if (def) out.push(def);
 	}
 	scopeCache.delete(cacheKey);
