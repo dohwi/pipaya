@@ -9,12 +9,13 @@
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import FormField from "../ui/FormField.svelte";
 	import Icon from "../ui/Icon.svelte";
+	import ListBack from "../ui/ListBack.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import { Api, errorText } from "../../lib/api";
-	import { recentreOn } from "../../lib/dialog";
+	import { listDetail } from "../../lib/dialog";
 	import { t } from "../../lib/i18n";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -77,7 +78,7 @@
 		body: string;
 	};
 	let form = $state<Form | null>(null);
-	keepDraft(() => `template:${serverId}`, () => form, (f) => (form = f));
+	keepDraft(() => `template:${JSON.stringify([serverId, cwd])}`, () => form, (f) => (form = f));
 
 	function add() {
 		error = "";
@@ -121,7 +122,7 @@
 	const remove = (tpl: TemplateInfo) => run((a) => a.deleteTemplate(tpl.name, tpl.scope, cwd));
 
 	const scopeText = (s: TemplateScope) => (s === "global" ? t("전역") : t("프로젝트"));
-	let tab = $state<TemplateScope>("project");
+	let tab = $state<TemplateScope>(untrack(() => form?.scope ?? "project"));
 	const tilde = (p: string) => {
 		const h = p.replace(/^\/home\/[^/]+/, "~");
 		return h.length > 44 ? `…${h.slice(-43)}` : h;
@@ -137,12 +138,14 @@
 	const scopeHint = $derived(form?.scope === "project" ? (list?.projectDir ?? "") : (list?.globalDir ?? "~/.agents/templates"));
 </script>
 
-<section class:set-group={!bare} class:bare use:recentreOn={form !== null} data-focus="templates">
+<section class:set-group={!bare} class:bare use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : null} data-focus="templates">
 	{#if !bare}<div class="section-label">{t("프롬프트 템플릿")}</div>{/if}
-	<ExtrasIntro
-		what={t("입력창에 /prompt:이름 을 입력해 자주 쓰는 프롬프트를 빠르게 불러오는 템플릿입니다.")}
-		how={t("템플릿마다 파일 하나(.md)이며, 본문의 $ARGUMENTS 자리에 뒤에 적은 내용이 들어갑니다. 같은 이름이면 프로젝트 템플릿이 우선합니다.")}
-	/>
+	{#if !form}
+		<ExtrasIntro
+			what={t("입력창에 /prompt:이름 을 입력해 자주 쓰는 프롬프트를 빠르게 불러오는 템플릿입니다.")}
+			how={t("템플릿마다 파일 하나(.md)이며, 본문의 $ARGUMENTS 자리에 뒤에 적은 내용이 들어갑니다. 같은 이름이면 프로젝트 템플릿이 우선합니다.")}
+		/>
+	{/if}
 	{#if loadError}<Notice tone="warn" raised={!bare}>{loadError}</Notice>{/if}
 	{#if error}<Notice tone="warn" raised={!bare} animated>{error}</Notice>{/if}
 	{#if list?.warnings.length}
@@ -153,6 +156,7 @@
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
+			<ListBack label={t("프롬프트 템플릿")} onclick={() => (form = null)} disabled={busy} />
 			{#if form.original}
 				<div class="ftitle"><span class="name mono">/prompt:{form.original}</span><InlineFacts items={[scopeText(form.scope)]} /></div>
 			{:else}
@@ -198,7 +202,7 @@
 									{#if tpl.overridden}<Badge size="sm" tone="warn">{t("다른 템플릿이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet actions()}
-									<Button size="sm" onclick={() => edit(tpl)} disabled={busy}>{t("수정")}</Button>
+									<Button size="sm" data-list-key="edit:{tpl.name}" onclick={() => edit(tpl)} disabled={busy}>{t("수정")}</Button>
 									<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(tpl)} disabled={busy}>{t("삭제")}</ConfirmButton>
 								{/snippet}
 								{#if tpl.description}<p class="desc">{tpl.description}</p>{/if}
@@ -211,7 +215,7 @@
 				</ul>
 			</ListGroup>
 		</div>
-		<Button variant="dashed" onclick={add}><Icon name="plus" /> {t("프롬프트 템플릿 추가")}</Button>
+		<Button variant="dashed" data-list-key="add" onclick={add}><Icon name="plus" /> {t("프롬프트 템플릿 추가")}</Button>
 	{:else if !loadError}
 		<EmptyState loading />
 	{/if}
@@ -227,6 +231,8 @@
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.ftitle { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 	.ftitle .name { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
-	.area { height: auto; padding: 8px 12px; resize: vertical; font-size: var(--fs-sm); line-height: 1.5; }
+	.area { font-size: var(--fs-sm); line-height: 20px; }
+	/* Keep iOS from zooming the sheet on focus. */
+	@media (pointer: coarse) { .area { font-size: var(--fs-lg); line-height: 24px; } }
 	.actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

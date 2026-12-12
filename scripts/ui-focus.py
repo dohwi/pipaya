@@ -171,6 +171,14 @@ CHECK = r"""() => {
     if (Object.keys(sides).length)
       cuts.push({by: describe(p), sides: Object.fromEntries(Object.entries(sides).map(([k, v]) => [k, Math.round(v * 10) / 10]))});
   }
+  // Sticky actions are a sibling, not a clipping ancestor. A field may be inside the scroll box
+  // yet have its last lines (or the entire switch) hidden behind the save row.
+  const footer = el.closest('form')?.querySelector(':scope > .form-actions');
+  if (footer && !footer.contains(el)) {
+    const box = footer.getBoundingClientRect();
+    if (ring.b - box.top >= 0.5 && ring.t < box.bottom)
+      cuts.push({by: 'form-actions', sides: {bottom: Math.round((ring.b - box.top) * 10) / 10}});
+  }
   const vw = innerWidth, vh = innerHeight, off = {};
   if (ring.l <= -0.5) off.left = -ring.l; if (ring.r >= vw + 0.5) off.right = ring.r - vw;
   if (ring.t <= -0.5) off.top = -ring.t; if (ring.b >= vh + 0.5) off.bottom = ring.b - vh;

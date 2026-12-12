@@ -21,6 +21,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
+  opener    keep leading artwork inside the single detail button, switches outside.
   facts     outline badges side by side: use InlineFacts instead of boxing each detail.
   chip      markup `class="chip …"`: a hand-made state pill (use Badge; a toggle is a Switch, one-of-N a Segmented).
             Allowed when the element carries `data-lint-ok` or the line holds a <!-- comment --> saying why
@@ -230,6 +231,11 @@ def main():
         if f.suffix != ".svelte":
             continue
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
+        if f.name in ("ListItem.svelte", "ExtensionRow.svelte"):
+            opener = re.search(r'<button\b[^>]*class="expand\b[^>]*>(.*?)</button>', text, re.S)
+            lead = "{@render lead()}" if f.name == "ListItem.svelte" else "<ItemIcon"
+            if not opener or lead not in opener[1] or re.search(r'<Switch\b|\{@render (?:trail|control|actions)', opener[1]):
+                hits.append((str(f.relative_to(ROOT)), "opener", "Include the icon, not the switch, in the open button"))
         # Multiple outline badges in a title wrap like independent buttons on small screens.
         for title in re.finditer(r"\{#snippet title\(\)\}(.*?)\{/snippet\}", text, re.S):
             if len(re.findall(r'<Badge\b[^>]*variant="outline"', title.group(1))) > 1:

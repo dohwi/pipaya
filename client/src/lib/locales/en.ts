@@ -838,6 +838,7 @@ export const en: Record<string, string> = {
 	"자동 삭제": "Auto-delete",
 	/* ---- scheduled tasks ---- */
 	"예약 작업": "Scheduled tasks",
+	"예약 작업 목록": "Scheduled task list",
 	"정해진 때에 대화로 프롬프트 보내기": "Send a prompt to a chat at set times",
 	"정해진 때나 일정한 간격으로 대화에 프롬프트를 자동으로 보냅니다. 새 예약 전용 대화로 만들면 일반 작업 폴더 목록과 섞이지 않습니다.": "Sends a prompt to a chat automatically, at a set time or at regular intervals. Create a dedicated scheduled chat to keep it separate from your regular workspace folders.",
 	"대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지고 {days}일 뒤 지워집니다.": "If the chat is running or closed at that moment, the prompt is skipped, not queued. A repeat missed while the server was off runs once; a one-time task more than a day late does not run. Five failures in a row switch it off. A one-time task that has run moves to past tasks and is deleted {days} days later.",
@@ -2185,6 +2186,8 @@ export const en: Record<string, string> = {
 	"확장 마켓플레이스": "Extension Marketplace",
 	"도구·테마·자동화 확장을 찾아 한 번에 설치합니다.": "Browse and install tools, themes, and automation extensions in one click.",
 	"MCP 서버 목록": "MCP server list",
+	"이 서버 컴퓨터에서 실행되니 믿을 수 있는 명령만 입력하세요.": "This runs on the server. Only enter commands you trust.",
+	"목록에 ‘{name}’ 서버가 없어 변경 사항을 저장할 수 없습니다.": "Can’t save changes because ‘{name}’ is no longer in the server list.",
 	"마켓플레이스 형식이 올바르지 않습니다.": "This marketplace has an invalid format.",
 	"공개 카탈로그에서 확장을 찾아 설치합니다. 설치 전에 권한을 다시 확인합니다.": "Find and install extensions from a public catalog. Permissions are shown again before installing.",
 	"확장 검색": "Search extensions",

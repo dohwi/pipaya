@@ -313,7 +313,7 @@
 		{/if}
 
 		{#if !listing || words.length}
-		<div class="body">
+		<div class="body editor-scroll">
 			{#if words.length}
 				<div class="pane" role="region" aria-label={t("검색 결과")} in:fadeIn>
 					<SearchHits {hits} onpick={pick} />
@@ -512,6 +512,7 @@
 		overflow-x: clip; /* the incoming pane starts a few px to the side */
 		scroll-padding-block: 12px; /* Tab scrolls the focused control in with its focus ring, not flush with the edge */
 	}
+	.pane:has(> :global(.schedule-editor)) { min-height: 100%; }
 	.pane {
 		display: flex;
 		flex-direction: column;

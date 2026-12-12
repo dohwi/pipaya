@@ -807,20 +807,53 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             tools = [{"tool": f"tool{i}", "name": f"mcp_browser_tool{i}", "description": ""} for i in range(12)]
             server = {"name": "browser", "status": "ready", "enabled": True, "transport": "http",
                       "url": "https://example.org/browser", "skills": ["guide"], "tools": tools}
-            pp.route(api_base + "/mcp", lambda route: route.fulfill(json={"servers": [server], "ready": 1, "tools": len(tools)}))
+            servers = [{**server, "name": f"demo{i}", "tools": [], "skills": []} for i in range(18)] + [server]
+            pp.route(api_base + "/mcp", lambda route: route.fulfill(json={"servers": servers, "ready": len(servers), "tools": len(tools)}))
             settings.get_by_role("tab", name=re.compile(r"^MCP")).first.tap()
-            card = settings.locator(".item").filter(has_text="browser").first
+            card = settings.locator(".item").filter(has=pp.get_by_role("switch", name="browser")).first
             expect(card).to_contain_text("도구 12개")
             expect(card).to_contain_text("가이드 1개")
             expect(card.get_by_role("switch", name="browser")).to_be_checked()
             assert card.evaluate("""el => {
                 const box = selector => el.querySelector(selector).getBoundingClientRect();
                 const center = sel => box(sel).top + box(sel).height / 2;
-                return box('.line').height <= 20 && Math.abs(center('.item-icon') - center('[role=switch]')) < 1;
+                return box('.expand').height >= 44 && box('.expand').right < box('[role=switch]').left &&
+                    box('.line').height <= 20 && Math.abs(center('.item-icon') - center('[role=switch]')) < 1;
             }"""), "short MCP row wrapped or lost its switch alignment"
-            card.locator(".expand").tap()
+            # The icon opens the same action as Enter. Neither the tall list's offset nor a stale focus
+            # should follow it into the form; on Back the original row returns to the same spot.
+            opener = card.locator(".expand")
+            opener.evaluate("el => el.scrollIntoView({block:'center'})")
+            scroller = settings.locator(".layout > .body")
+            offset = scroller.evaluate("el => el.scrollTop")
+            assert offset > 0
+            card.locator(".item-icon").tap()
+            back = settings.locator(".fhead .back")
+            expect(back).to_be_focused()
             expect(settings.locator(".detail-card")).to_contain_text("HTTP")
-            settings.locator(".fhead .back").tap()
+            assert scroller.evaluate("el => el.scrollTop") == 0
+            assert scroller.evaluate("""el => Math.abs(el.getBoundingClientRect().bottom -
+                el.querySelector('.form-actions').getBoundingClientRect().bottom) <= 1"""), "gap under sticky form actions"
+            back.tap()
+            expect(opener).to_be_focused()
+            assert abs(scroller.evaluate("el => el.scrollTop") - offset) <= 1
+            opener.press("Enter")
+            name = settings.locator('form input[placeholder="github"]')
+            name.fill("unsaved-name")
+            settings.get_by_role("button", name="뒤로", exact=True).tap()
+            expect(opener).to_be_focused()
+            expect(opener).to_contain_text("작성 중")
+            # Rebuild the entire pane, then reopen this draft. Cancel, unlike Back, clears it.
+            settings.get_by_role("button", name="뒤로", exact=True).tap()
+            settings.get_by_role("tab", name=re.compile(r"^MCP")).first.tap()
+            opener.tap()
+            expect(name).to_have_value("unsaved-name")
+            settings.locator("form").get_by_role("button", name="취소", exact=True).tap()
+            expect(opener).to_be_focused()
+            expect(opener).not_to_contain_text("작성 중")
+            opener.tap()
+            expect(name).to_have_value("browser")
+            back.tap()
             settings.get_by_role("button", name="뒤로", exact=True).tap()
             pp.unroute(api_base + "/mcp")
             settings.get_by_role("tab", name="내 설정").tap()
