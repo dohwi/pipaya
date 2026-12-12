@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canContinueRun, hasUnansweredPrompt, liveSegment, plainTextOf, replyActions, segmentsOf } from "../src/lib/reply-blocks";
+import { canContinueRun, hasUnansweredPrompt, liveSegment, plainTextOf, replyActions, runningUnderText, segmentsOf } from "../src/lib/reply-blocks";
 import type { AssistantBlock, StopReason } from "../src/lib/types";
 
 const text = (t: string): AssistantBlock => ({ type: "text", text: t });
@@ -124,6 +124,26 @@ test("subagent cards own their child calls across text and concurrent helpers, l
 		{ kind: "subagent", call: a, children: [nested, child] }, { kind: "text" }, { kind: "subagent", call: b, children: [early] }, { kind: "work", steps: [{ id: "o" }] },
 	]);
 	expect(segmentsOf([call("a", "subagent", "b"), call("b", "subagent", "a")], false)).toHaveLength(2);
+});
+
+describe("runningUnderText", () => {
+	const running = (ids: string[]) => (id: string) => ids.includes(id);
+	const ids = (steps: { id: string }[]) => steps.map((s) => s.id);
+	test("names calls still running above the closing text, newest first", () => {
+		const segs = segmentsOf([tool("1"), text("started the build"), tool("2"), tool("3"), text("waiting for it")], true);
+		expect(ids(runningUnderText(segs, true, running(["1", "3"])))).toEqual(["3", "1"]);
+	});
+	test("nothing while the newest segment is a work box, when nothing runs, or once the reply ended", () => {
+		expect(runningUnderText(segmentsOf([text("a"), tool("1")], true), true, running(["1"]))).toEqual([]);
+		expect(runningUnderText(segmentsOf([tool("1"), text("done")], true), true, running([]))).toEqual([]);
+		expect(runningUnderText(segmentsOf([tool("1"), text("x")], false), false, running(["1"]))).toEqual([]);
+		expect(runningUnderText([], true, running(["1"]))).toEqual([]);
+	});
+	test("a running subagent counts; a call with no id yet does not", () => {
+		const sub: AssistantBlock = { type: "tool", id: "s", name: "subagent", args: {} };
+		const prep: AssistantBlock = { type: "tool", id: "", name: "", args: {} };
+		expect(ids(runningUnderText(segmentsOf([sub, prep, text("x")], true), true, () => true))).toEqual(["s"]);
+	});
 });
 
 describe("liveSegment", () => {

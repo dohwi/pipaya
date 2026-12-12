@@ -6,6 +6,7 @@
 	import QuestionReply from "./QuestionReply.svelte";
 	import ToolCard from "./ToolCard.svelte";
 	import WorkBox from "./WorkBox.svelte";
+	import RunningUnder from "./RunningUnder.svelte";
 	import ModelLogo from "../models/ModelLogo.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Button from "../ui/Button.svelte";
@@ -17,7 +18,7 @@
 	import { compact, duration, formatCost, fullTime } from "../../lib/format";
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
 	import { formatRunError } from "../../lib/chat.svelte";
-	import { canContinueRun, liveSegment, plainTextOf, replyActions, segmentsOf, type Segment } from "../../lib/reply-blocks";
+	import { canContinueRun, liveSegment, plainTextOf, replyActions, runningUnderText, segmentsOf, type Segment } from "../../lib/reply-blocks";
 	import { modelDisplayName, modelRefHint } from "../../lib/model-name";
 	import { replySpeed, tierLabel } from "../../lib/service-tier";
 	import type { AssistantItem, Session } from "../../lib/types";
@@ -53,15 +54,18 @@
 	let lastSegments: Segment[] = [];
 	const segments = $derived((lastSegments = segmentsOf(parts.flatMap((p) => p.blocks), live, lastSegments)));
 	/** One box of a streaming reply is live: the newest, or the one whose call still runs under text written meanwhile. */
-	const liveSeg = $derived(
-		liveSegment(segments, live, (id) => {
-			const s = chat?.tools[id]?.state;
-			return s === "running" || s === "pending";
-		}),
-	);
+	const isRunning = (id: string) => {
+		const s = chat?.tools[id]?.state;
+		return s === "running" || s === "pending";
+	};
+	const liveSeg = $derived(liveSegment(segments, live, isRunning));
+	/** Calls still running above the reply's closing text: named under it, so the reply does not look stopped. */
+	const runningBelow = $derived(runningUnderText(segments, live, isRunning));
 	/** When each block was written: the time its message (one model call) started. A text the reply went on from (a
 	 *  progress note between tool calls) shows it underneath; the closing text has it in the foot. */
 	const blockTs = $derived(parts.flatMap((p) => p.blocks.map(() => p.ts)));
+	/** When a call started: seen live, else (a page opened mid-call) the start of the message that made it, a few seconds early at most. */
+	const callStart = (id: string) => chat?.tools[id]?.startedAt ?? parts.find((p) => p.blocks.some((b) => b.type === "tool" && b.id === id))?.ts;
 	const pane = getPane();
 	const chat = $derived(pane.chat ?? app.chatOf(paneId));
 	const canContinue = $derived(
@@ -134,13 +138,18 @@
 					{/if}
 				{/each}
 			{:else}
-				<Markdown text={seg.text} streaming={live && n === segments.length - 1} sessionId={session?.id ?? null} mentions />
+				<!-- no caret when the line under it says what still runs: the text itself is done -->
+				<Markdown text={seg.text} streaming={live && n === segments.length - 1 && !runningBelow.length} sessionId={session?.id ?? null} mentions />
 				{#if n < segments.length - 1 && blockTs[seg.i]}
 					{@const ts = blockTs[seg.i]!}
 					<time class="note-when" use:tapTitle datetime={new Date(ts).toISOString()} title={fullTime(ts)}>{liveMessageTime(ts)}</time>
 				{/if}
 			{/if}
 		{/each}
+
+		{#if runningBelow.length}
+			<RunningUnder calls={runningBelow} since={callStart} />
+		{/if}
 
 		{#snippet continueBtn()}
 			{#if actions.retry}

@@ -3,7 +3,7 @@
 	import { localeTag, t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
-	import { compact, formatCost } from "../../lib/format";
+	import { clock, compact, formatCost } from "../../lib/format";
 	import type { AssistantItem } from "../../lib/types";
 	import StatusItem from "./StatusItem.svelte";
 	import SessionContext from "./SessionContext.svelte";
@@ -229,13 +229,6 @@
 		const timer = setInterval(() => (now = Date.now()), 1000);
 		return () => clearInterval(timer);
 	});
-	const clock = (ms: number) => {
-		const s = Math.floor(ms / 1000);
-		const m = Math.floor(s / 60);
-		const h = Math.floor(m / 60);
-		const two = (n: number) => String(n).padStart(2, "0");
-		return h > 0 ? `${h}:${two(m % 60)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
-	};
 	const elapsed = $derived(startedAt === null ? "" : clock(Math.max(0, now - startedAt)));
 
 	const footer = $derived(app.prefs.footer);

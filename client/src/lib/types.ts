@@ -1067,6 +1067,8 @@ export interface ToolRun {
 	images?: ImageBlock[];
 	details?: Record<string, unknown>;
 	durationMs?: number;
+	/** When this client saw the call start (epoch ms); unknown for a call already running when the transcript loaded. */
+	startedAt?: number;
 	/** When the call finished (epoch ms): the result message's timestamp, or the moment the live end event came in. */
 	endedAt?: number;
 	/** Set while a call using ctx.ask waits for the user (state is "awaiting_input"). */
