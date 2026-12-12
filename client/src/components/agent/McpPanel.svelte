@@ -9,6 +9,7 @@
 	import FormField from "../ui/FormField.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
+	import ItemIcon from "../ui/ItemIcon.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -19,6 +20,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { recentreOn } from "../../lib/dialog";
 	import { errorText, type Api } from "../../lib/api";
+	import { renameMcpIcon, saveItemIcon } from "../../lib/item-icons";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { t } from "../../lib/i18n";
@@ -29,6 +31,7 @@
 	/** The MCP server list and its add/edit form for one server (`api`): the dialog and the settings page both show it. */
 	let {
 		api,
+		serverId = app.serverId,
 		data = $bindable(null),
 		loading = $bindable(true),
 		refresh = 0,
@@ -36,6 +39,7 @@
 		onselect,
 	}: {
 		api: Api;
+		serverId?: string | null;
 		data?: McpInfo | null;
 		loading?: boolean;
 		refresh?: number;
@@ -99,7 +103,12 @@
 	};
 	const all = () => (data?.servers ?? []).map(plain);
 	const toggle = (s: McpServerInfo, enabled: boolean) => save(all().map(x => (x.name === s.name ? { ...x, enabled } : x)));
-	const remove = (s: McpServerInfo) => save(all().filter(x => x.name !== s.name));
+	async function remove(s: McpServerInfo) {
+		const owner = serverId;
+		const removed = await save(all().filter(x => x.name !== s.name));
+		if (removed && owner) void saveItemIcon([owner, "mcp", s.name], null).catch(() => {});
+		return removed;
+	}
 	async function reconnect(s: McpServerInfo) {
 		try {
 			data = await api.reloadMcp(s.name);
@@ -263,7 +272,9 @@
 		};
 		const rest = all().filter(x => x.name !== f.original);
 		const list = f.original ? all().map(x => (x.name === f.original ? next : x)) : [...rest, next];
+		const owner = serverId;
 		if (await save(list)) {
+			if (owner && old && old.name !== next.name) void renameMcpIcon(owner, old.name, next.name).catch(() => {});
 			form = null;
 			if (f.original) onselect?.(null);
 		}
@@ -410,6 +421,7 @@
 					<ListItem off={!s.enabled}>
 						{#snippet lead()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
 						{#snippet title()}
+							<ItemIcon {serverId} kind="mcp" id={s.name} name={s.name} off={!s.enabled} />
 							<span class="name mono">{s.name}</span>
 							<Badge size="sm" tone={statusTone(s.status)}>{statusText(s.status)}</Badge>
 							{#if s.status === "ready"}<Badge size="sm" variant="outline">{t("도구 {n}개", { n: s.tools.length })}</Badge>{/if}

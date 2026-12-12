@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ItemIcon from "../ui/ItemIcon.svelte";
 	import { errorText, type Api } from "../../lib/api";
 	import SearchField from "../ui/SearchField.svelte";
 	import Button from "../ui/Button.svelte";
@@ -203,6 +204,7 @@
 				{@const newer = have ? compareVersions(entry.version, have.version) > 0 : false}
 				<li class="item">
 					<div class="top">
+						<ItemIcon serverId={serverId ?? app.serverId} kind={entry.kind} id={entry.id} name={entry.name} large />
 						<strong class="name">{entry.name}</strong>
 						{#if pairOf(entry)}{@const other = pairOf(entry)}
 							<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
@@ -300,9 +302,9 @@
 	.hints { display: flex; flex-direction: column; gap: 4px; }
 	.hints .hint { margin: 0; }
 	.hint { overflow-wrap: anywhere; }
-	.list { font-size: var(--fs-md); line-height: 1.5; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 8px; }
+	.list { font-size: var(--fs-md); line-height: 1.5; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 8px; }
 	.item { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
-	.top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+	.top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 	.name { font-size: var(--fs-md); line-height: 20px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 	.ver { margin-left: auto; flex: none; font-family: var(--mono); font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
 	.foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }

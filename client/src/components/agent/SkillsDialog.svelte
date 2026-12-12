@@ -16,11 +16,13 @@
 	import { untrack } from "svelte";
 	import { errorText, type Api, type ApiError } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
+	import { saveItemIcon } from "../../lib/item-icons";
 	import { skillOf } from "../../lib/tools";
 	import type { SessionContext, SkillInfo, SkillList, SkillSource } from "../../lib/types";
 	import DialogBody from "../ui/DialogBody.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
+	import ItemIcon from "../ui/ItemIcon.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -156,7 +158,9 @@
 		fileBusy = true;
 		error = "";
 		try {
+			const owner = app.serverId;
 			data = await api.deleteSkill(s.name, target.cwd);
+			if (owner) void saveItemIcon([owner, "skill", s.path], null).catch(() => {});
 			app.skillsTick++;
 		} catch (e) {
 			error = errorText(e);
@@ -190,6 +194,7 @@
 			/>
 		{/snippet}
 		{#snippet title()}
+			<ItemIcon serverId={app.serverId} kind="skill" id={s.path} name={s.name} off={!on} />
 			<span class="name mono">{s.name}</span>
 			<Badge size="sm" variant="outline">{s.scope === "project" ? t("프로젝트") : s.scope === "builtin" ? t("기본 내장") : t("전역")}</Badge>
 			{#if !s.modelInvocable}<Badge size="sm" variant="outline" title={t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.")}>{t("수동 전용")}</Badge>{/if}

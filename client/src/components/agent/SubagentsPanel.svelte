@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from "svelte";
+	import { saveItemIcon } from "../../lib/item-icons";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -10,6 +11,7 @@
 	import FormField from "../ui/FormField.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
+	import ItemIcon from "../ui/ItemIcon.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import ServerModelField from "../models/ServerModelField.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -122,7 +124,12 @@
 		if (ok) form = null;
 	}
 	const toggle = (r: SubagentInfo, on: boolean) => run((a) => a.setSubagentEnabled(r.name, r.scope, on, cwd));
-	const remove = (r: SubagentInfo) => run((a) => a.deleteSubagent(r.name, r.scope, cwd));
+	async function remove(r: SubagentInfo) {
+		const owner = serverId;
+		const removed = await run((a) => a.deleteSubagent(r.name, r.scope, cwd));
+		if (removed) void saveItemIcon([owner, "role", r.file], null).catch(() => {});
+		return removed;
+	}
 
 	const scopeText = (s: "global" | "project") => (s === "global" ? t("전역") : t("프로젝트"));
 	/** Project roles first (they win), then global ones. Both tabs always exist so the counts stay visible. */
@@ -232,6 +239,7 @@
 							<ListItem off={!r.enabled || r.overridden}>
 								{#snippet lead()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}
 								{#snippet title()}
+									<ItemIcon {serverId} kind="role" id={r.file} name={r.name} off={!r.enabled || r.overridden} />
 									<span class="name mono">{r.name}</span>
 									{#if r.enabled && r.overridden}<Badge size="sm" tone="warn">{t("프로젝트 역할이 우선")}</Badge>{/if}
 								{/snippet}

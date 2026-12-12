@@ -2,6 +2,7 @@
 	import type { Snippet } from "svelte";
 	import { t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
+	import ItemIcon from "../ui/ItemIcon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 
 	/**
@@ -17,6 +18,7 @@
 	let {
 		id,
 		name,
+		logo,
 		meta,
 		brief,
 		busy = false,
@@ -27,6 +29,7 @@
 	}: {
 		id?: string;
 		name: string;
+		logo: { serverId: string | null; kind: "client" | "server"; id: string; off?: boolean };
 		meta?: Snippet;
 		brief?: string;
 		busy?: boolean;
@@ -42,6 +45,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <article class="card" class:dim {id} tabindex={id ? -1 : undefined} aria-label={name}>
 	<div class="line">
+		<ItemIcon {...logo} {name} />
 		<button type="button" class="expand" onclick={onopen}>
 			<span class="who">
 				<span class="top">

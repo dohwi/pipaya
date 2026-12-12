@@ -58,7 +58,7 @@
 		font-weight: 500;
 	}
 	/* The first row (switch, title + badges, actions) shares one centre line: it is as tall as its tallest part, the 34px
-	   action buttons, or the 22px switch when there are none. On a phone the actions drop below, so the row is 22px again. */
+	   action buttons, or the 22px switch when there are none. On a phone the actions drop below, leaving the 28px item icon or the switch. */
 	.item {
 		--row: 22px;
 	}
@@ -159,6 +159,9 @@
 	@media (max-width: 640px) {
 		.act {
 			--row: 22px;
+		}
+		.act:has(.line > :global(.item-icon)) {
+			--row: 28px;
 		}
 		.act > .side {
 			grid-row: auto;
