@@ -10,7 +10,6 @@
 	import Badge from "../ui/Badge.svelte";
 	import PickerModal from "../ui/PickerModal.svelte";
 	import ModelLogo from "./ModelLogo.svelte";
-	import ConnectionLogo from "./ConnectionLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
 	import { chatModelOptions } from "../../lib/chat-model-options";
 	import Select from "../ui/Select.svelte";
@@ -134,7 +133,7 @@
 		}
 		return [...by.entries()]
 			// models the upstream no longer lists go last in their group (the connection card does the same)
-			.map(([id, list]) => ({ id, name: names.get(id)!, provider: providers.find((p) => p.id === list[0]!.provider) ?? { id: list[0]!.provider }, configured: list.some((m) => m.configured), models: [...list].sort((a, b) => Number(a.available === false) - Number(b.available === false)) }))
+			.map(([id, list]) => ({ id, name: names.get(id)!, configured: list.some((m) => m.configured), models: [...list].sort((a, b) => Number(a.available === false) - Number(b.available === false)) }))
 			.sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name, localeTag()));
 	});
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
@@ -248,10 +247,10 @@
 {#snippet opt(m: ModelInfo, inFavs: boolean)}
 	{@const fav = isFav(m)}
 	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={!m.configured || m.available === false} onclick={() => choose(m)}>
-		<!-- the maker's mark in the text colour, whichever connection runs it: the connection is the group's logo and name -->
+		<!-- the maker's mark in the text colour, whichever connection runs it: the group heading says where it runs -->
 		{#snippet lead()}<ModelLogo {conn} icon={m.icon} provider={m.provider} model={m.id} size={20} />{/snippet}
 		{#snippet name()}{rowName(m)}{/snippet}
-		{#snippet meta()}{#if inFavs}<span class="via"><ConnectionLogo {conn} provider={providers.find((p) => p.id === m.provider) ?? { id: m.provider }} size={12} />{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
+		{#snippet meta()}{#if inFavs}<span>{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
 		{#snippet trailing()}
 			{#if inFavs && movable}
 				{@const i = starred.indexOf(m)}
@@ -283,7 +282,7 @@
 			</PickerOption>
 		{/if}
 		{#if starred.length}
-			<div class="pk-group"><span class="gstar"><Icon name="star" /></span>{t("즐겨찾기")}</div>
+			<div class="pk-group">{t("즐겨찾기")}</div>
 			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
@@ -293,7 +292,7 @@
 			</div>
 		{/if}
 		{#each shown as g (g.id)}
-			<div class="pk-group"><ConnectionLogo {conn} provider={g.provider} size={14} />{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
+			<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
 			{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
 		{/each}
 	{/snippet}
@@ -419,24 +418,6 @@
 	.mv :global(svg) {
 		width: 14px;
 		height: 14px;
-		stroke-width: 1.8;
-	}
-	/* a favourite's connection, as its group would show it: the connection's logo, then its name */
-	.via {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		vertical-align: top;
-	}
-	.gstar {
-		flex: none;
-		display: inline-flex;
-		align-items: center;
-	}
-	.gstar :global(svg) {
-		width: 12px;
-		height: 12px;
-		fill: currentColor;
 		stroke-width: 1.8;
 	}
 	/* the option bar: one 32px frame the width of the list, equal cells with a short hairline between them, each cell's

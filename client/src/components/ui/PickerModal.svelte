@@ -142,18 +142,21 @@
 		margin: 0 -4px; /* 4px of room for the rows' focus ring, taken back so the rows stay on the gutter */
 		padding: 0 4px;
 	}
-	/* group labels are plain markup from the caller */
+	/* group labels are plain text headings from the caller: separated by a hairline so sections read apart from icon-led rows */
 	.pk-list :global(.pk-group) {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 8px 12px 4px;
-		font-family: var(--mono);
-		font-size: var(--fs-2xs);
-		line-height: 16px; /* whole pixels: 1.55 of 11px made each group label 29.05px */
-		font-weight: 500;
-		letter-spacing: 0.04em;
-		color: var(--text-faint);
+		padding: 4px 12px;
+		font-size: var(--fs-xs);
+		line-height: 16px; /* whole pixels: keeps each group heading on the 4px grid */
+		font-weight: 600;
+		color: var(--text-dim);
+	}
+	.pk-list :global(.pk-group:not(:first-child)) {
+		margin-top: 8px;
+		padding-top: 12px;
+		border-top: 1px solid var(--border);
 	}
 	@media (max-width: 640px) {
 		.pk-search {
