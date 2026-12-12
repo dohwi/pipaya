@@ -82,7 +82,9 @@
 	const actions = $derived(replyActions(tail, last, live, canContinue));
 	/** The account's usage limit stopped this reply and no other account took over: offer to go on with another model. */
 	const limitStop = $derived(!!tail?.limit && last && !live && !pane.readonly && !session?.closed && !(chat?.running ?? false));
-	const moving = $derived(limitStop && app.continuingElsewhere(session?.id));
+	/** Another model is already chosen for this chat's next message (it goes there when the person sends). */
+	const prepared = $derived(limitStop && !!app.nextConnection(session?.id ?? null));
+	const ranTools = $derived(!!tail?.limit?.ranTools);
 	/** "오후 3:37" today, "12월 13일 오후 3:37" on another day. */
 	const resetLabel = (ts: number) => (new Date(ts).toDateString() === new Date().toDateString() ? timeOfDay(ts) : shortDateTime(ts));
 	const resetsAt = $derived(tail?.limit?.resetsAt && tail.limit.resetsAt > Date.now() ? tail.limit.resetsAt : undefined);
@@ -159,7 +161,11 @@
 
 		{#snippet continueBtn()}
 			{#if limitStop}
-				<Button size="sm" disabled={moving || app.isSending(paneId)} onclick={() => app.continueElsewhere(session?.id)}>{moving ? t("요약하는 중…") : t("다른 모델로 이어가기")}</Button>
+				{#if prepared}
+					<Button size="sm" disabled={app.isSending(paneId)} onclick={() => app.modelPickerTick++}>{t("모델 다시 고르기")}</Button>
+				{:else}
+					<Button size="sm" disabled={app.isSending(paneId)} onclick={() => session && app.prepareContinueElsewhere(session.id, ranTools)}>{t("다른 모델로 이어가기")}</Button>
+				{/if}
 			{:else if actions.retry}
 				<Button size="sm" disabled={app.isSending(paneId)} onclick={() => void app.retry(paneId)}>{t("이어서 진행하기")}</Button>
 			{/if}
@@ -169,7 +175,9 @@
 			<div class="interrupt">
 				<Notice tone="danger" role="alert" action={continueBtn}>
 					{#if limitStop}
-						{resetsAt ? t("사용량 한도에 도달했고 전환할 계정이 없습니다. {time}에 다시 사용할 수 있습니다.", { time: resetLabel(resetsAt) }) : t("사용량 한도에 도달했고 전환할 계정이 없습니다.")}
+						{ranTools ? t("사용량 한도로 작업 도중 멈췄습니다. 이미 실행된 단계가 있어 자동으로 다시 시도하지 않았습니다.") : t("사용량 한도에 도달했고 전환할 계정이 없습니다.")}
+						{#if resetsAt}{t("{time}에 다시 사용할 수 있습니다.", { time: resetLabel(resetsAt) })}{/if}
+						{#if prepared}{t("입력창에서 대상 모델과 내용을 확인한 뒤 보내세요.")}{/if}
 					{:else}
 						{tail.error ? formatRunError(tail.error) : t("오류로 작업이 중단되었습니다.")}
 					{/if}

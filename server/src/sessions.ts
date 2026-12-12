@@ -3165,7 +3165,8 @@ export class SessionManager {
 						this.bus.publish(record.id, "tool_execution_end", { ...fields, result: stripOversizedToolResultImages(result) }, { persistData: { ...fields, result: stripToolResultImages(result) } });
 					}
 				},
-				onTurnFailure: (f) => { live.acpFailure = f; },
+				// a turn that already tried a tool is not re-run on another account (whether it took effect is unknown)
+				onTurnFailure: (f, retryable) => { live.acpFailure = retryable ? f : undefined; },
 				// the queue waits for the next account only when there is one to switch to
 				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
 			});
@@ -3340,15 +3341,11 @@ export class SessionManager {
 		const earlier = (asked >= 0 ? messages.slice(0, asked) : messages).filter((m) => !expiredNoticeTurns.has(m.seq));
 		const body = handoffContext(compaction?.summary ?? null, earlier, HANDOFF_MAX_CHARS);
 		// what the previous account already did on this message before it stopped (files it changed are still changed)
-		const started = !firstDelivery && asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX, true) : "";
+		const started = !firstDelivery && asked >= 0 ? handoffTranscript(messages.slice(asked + 1).filter((m) => !isSwitchPrompt(m.message)), SWITCH_PARTIAL_MAX) : "";
 		return [
 			SWITCH_HINT_HEAD,
 			...(body.trim() ? ["The conversation so far (older messages left out):", body] : []),
-			...(started.trim() ? [
-				"What the previous account had already done on this message before it stopped:",
-				started,
-				"Pick up the work from where it stopped: check the current state first and do not repeat steps that already took effect (files it changed are still changed).",
-			] : []),
+			...(started.trim() ? ["What the previous account had already done on this message before it stopped:", started] : []),
 		].join("\n\n");
 	}
 

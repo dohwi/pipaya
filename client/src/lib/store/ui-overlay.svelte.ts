@@ -57,8 +57,6 @@ export interface HandoffTarget {
   model: { provider: string; model: string; thinkingLevel?: ThinkingLevel } | null;
   /** Sent with the request: a retry or double click gets the session the first one made */
   requestId: string;
-  /** Go on at once (no confirm) and ask the new session to continue the work: the account's limit stopped the chat */
-  proceed?: boolean;
 }
 
 /** Custom folder-picking dialog (e.g. changing a hand-made project's main working folder). */

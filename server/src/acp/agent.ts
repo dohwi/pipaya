@@ -5,7 +5,7 @@ import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE, questionNotices, skipQuestionNotice } from "../session-helpers.ts";
 import { bridgeToolName, newCodexBridgeName } from "./bridge.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
-import { classifyAcpFailure, quotaNotice, type AcpFailure } from "./failover.ts";
+import { classifyAcpFailure, quotaNotice, type AcpFailure, type AcpLimitMark } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
 import { commandFailed, contentText, mapTool, newTurns, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
@@ -62,8 +62,11 @@ export interface AcpAgentOptions {
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">, fresh?: boolean) => void;
 	/** Whether the CLI started and answered (ok), says it is not logged in (auth), or failed to start or died (fault). */
 	onHealth?: (health: AcpProbeHealth) => void;
-	/** A turn failed: why, as far as switching accounts goes (a spent usage limit, a lost login, anything else). */
-	onTurnFailure?: (failure: AcpFailure) => void;
+	/**
+	 * A turn failed: why, as far as switching accounts goes (a spent usage limit, a lost login, anything else).
+	 * `retryable` is false when the turn already tried a tool: it must not be re-run automatically on another account.
+	 */
+	onTurnFailure?: (failure: AcpFailure, retryable: boolean) => void;
 	/** A turn failed this way: keep the messages queued behind it (true) for the account the chat switches to, instead of dropping them. */
 	holdQueueOn?: (failure: AcpFailure) => boolean;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
@@ -191,6 +194,7 @@ export class AcpAgent {
 	serviceTier: string | null = null;
 
 	/** Why the last turn failed, when it did (cleared by a turn that did not fail). */
+	private sawTool = false;
 	private lastFailure?: AcpFailure;
 	private codexBridgeName?: string;
 	// Restore both the permission mode and the independent collaboration/plan mode before sending any text.
@@ -267,11 +271,12 @@ export class AcpAgent {
 		else if (b.type === "thinking") b.thinking += delta;
 		this.update({ type: `${type}_delta`, partial, contentIndex, delta });
 	}
-	private finishAssistant(stopReason: StopReason, errorMessage?: string, failure?: AcpFailure) {
+	private finishAssistant(stopReason: StopReason, errorMessage?: string, failure?: AcpFailure, ranTools = false) {
 		const m = this.assistant(); this.endBlock(); m.stopReason = stopReason;
 		if (errorMessage) m.errorMessage = errorMessage;
-		// the apps offer to go on with another model when the account's limit is what stopped the reply
-		if (failure?.kind === "limit") (m as AssistantMessage & { pipayaLimit?: { resetsAt?: number } }).pipayaLimit = failure.resetsAt ? { resetsAt: failure.resetsAt } : {};
+		// the apps offer to go on with another model when the account's limit is what stopped the reply; `ranTools`: the
+		// turn had tried tools, so it was not re-run on another account (what took effect is for the person to check)
+		if (failure?.kind === "limit") (m as AssistantMessage & { pipayaLimit?: AcpLimitMark }).pipayaLimit = { ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}), ...(ranTools ? { ranTools: true } : {}) };
 		if (stopReason !== "toolUse") m.usage.totalTokens = this.used;
 		this.record(m); this.state.streamingMessage = undefined; return m;
 	}
@@ -446,6 +451,7 @@ export class AcpAgent {
 			this.askedFirst.delete(u.toolCallId); this.toolUpdate(u);
 			return;
 		}
+		this.sawTool = true;
 		if (asked) this.askedFirst.add(u.toolCallId);
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
 		if (this.kind === "codex") u = this.codex.withParent(u);
@@ -807,6 +813,7 @@ export class AcpAgent {
 		const start = () => { this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message); };
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
+		this.sawTool = false;
 		// keep a steer that came in since prompt() for the first turn; later turns start their setup clean
 		if (!this.settingUp) { this.steeredDuringSetup = false; this.yieldSteers.clear(); }
 		this.settingUp = true;
@@ -877,9 +884,11 @@ export class AcpAgent {
 			const notice = this.quotaReply();
 			if (notice) { reason = "error"; error = notice.text; failure = notice.failure; }
 		}
-		// A turn that already ran tools goes on, not over, on another account: the switch note lists what was done.
-		this.lastFailure = reason === "error" ? failure : undefined;
-		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure); } catch { /* a listener never breaks the turn */ } }
+		// A turn that already tried a tool is never repeated automatically (whether it took effect is unknown): the account
+		// is still marked spent (so later chats skip it) and the reply still carries the limit, but this prompt is not re-run.
+		const retryable = !this.sawTool;
+		this.lastFailure = reason === "error" && retryable ? failure : undefined;
+		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure, retryable); } catch { /* a listener never breaks the turn */ } }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {
 			if (entry.result) continue;
@@ -893,7 +902,7 @@ export class AcpAgent {
 		this.attachBridgeDetails();
 		this.retainNativeCalls();
 		this.advanceTurn(); this.state.errorMessage = error;
-		const final = this.finishAssistant(reason, error, reason === "error" ? failure : undefined); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
+		const final = this.finishAssistant(reason, error, reason === "error" ? failure : undefined, this.sawTool); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;
 	}
 	prompt(input: AgentMessage | AgentMessage[] | string, images: ImageContent[] = []): Promise<void> {
@@ -1000,6 +1009,7 @@ export class AcpAgent {
 	 */
 	bridgeCallStarted(name: string, args: unknown): (details?: unknown) => void {
 		this.bridgeCalls++;
+		this.sawTool = true;
 		const turn = this.turnId;
 		const key = bridgeKey(name, args);
 		// every call of the turn counts for matching, also one that fails or returns nothing

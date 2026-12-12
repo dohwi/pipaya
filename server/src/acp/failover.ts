@@ -39,6 +39,9 @@ export const SIGNED_OUT_MS = 10 * 60_000;
 /** Why a CLI turn failed, as far as switching accounts goes. */
 export type AcpFailure = { kind: "limit"; resetsAt?: number } | { kind: "auth" } | { kind: "other" };
 
+/** On a reply the account's usage limit stopped (`pipayaLimit`): when it resets, and whether the turn had tried tools. */
+export type AcpLimitMark = { resetsAt?: number; ranTools?: true };
+
 /** "Resets in 1h28m52s" (Antigravity), "resets in 45m": when the limit comes back, from now. */
 export function resetFromText(text: string, now = Date.now()): number | undefined {
 	const m = /resets?\s+in\s+((?:\d+\s*[dhms]\s*)+)/i.exec(text);

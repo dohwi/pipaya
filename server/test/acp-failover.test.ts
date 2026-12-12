@@ -434,15 +434,13 @@ describe("automatic account switching in a chat", () => {
 		expect(existsSync(join(folder("c2"), ".fake-login"))).toBe(true);
 	});
 
-	test("a turn that already ran tools goes on with the next account, told what was done", async () => {
-		const id = await chat(); await say(id, "first"); spend("c1", "after-tool");
+	test("a tool already attempted is never repeated on another account", async () => {
+		const id = await chat(); spend("c1", "after-tool");
 		await say(id, "hello");
-		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c2");
-		const all = await transcript(id);
-		expect(all.at(-1).stopReason).toBe("stop");
-		expect(all.at(-2).pipayaAccountSwitch).toEqual({ from: "Claude A", to: "Claude B", reason: "limit" });
-		// the tool call ran once, on A; B only hears about it
-		expect(all.flatMap((m: any) => Array.isArray(m.content) ? m.content : []).filter((b: any) => b.type === "toolCall").length).toBe(1);
+		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1");
+		const last = (await transcript(id)).at(-1);
+		expect(last.stopReason).toBe("error");
+		expect(last.pipayaLimit).toEqual(expect.objectContaining({ ranTools: true }));
 		unspend("c1");
 		await api("POST", "/acp/profiles/c1/available");
 	});
@@ -462,13 +460,24 @@ describe("automatic account switching in a chat", () => {
 		expect(failed.pipayaLimit.resetsAt).toBeGreaterThan(Date.now() + 80 * 60_000);
 		expect(texts([failed])[0]).toBe("");
 		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "agy-t1").spent.reason).toBe("limit");
-		// both spent: the turn ends on the limit, marked so the apps offer another model
-		spend("agy-t2", "agy-text-after-tool");
+		// none left: the turn ends on the limit (with its reset), marked so the apps offer another model
+		spend("agy-t2", "agy-text");
 		await say(r.json.id, "again");
 		const last = (await transcript(r.json.id)).at(-1);
 		expect(last.stopReason).toBe("error");
-		expect(last.pipayaLimit).toBeDefined();
+		expect(last.pipayaLimit.resetsAt).toBeGreaterThan(Date.now());
+		expect(last.pipayaLimit.ranTools).toBeUndefined();
 		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-t2");
+		for (const p of ["agy-t1", "agy-t2"]) { unspend(p); await api("POST", `/acp/profiles/${p}/available`); }
+		// a notice after a tool ran: the account is marked spent, but the prompt is not re-run on the free one
+		spend("agy-t2", "agy-text-after-tool");
+		await say(r.json.id, "with a tool");
+		const after = (await transcript(r.json.id)).at(-1);
+		expect(after.stopReason).toBe("error");
+		expect(after.pipayaLimit).toEqual(expect.objectContaining({ ranTools: true }));
+		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-t2");
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "agy-t2").spent.reason).toBe("limit");
+		expect((await transcript(r.json.id)).filter((m: any) => m.pipayaAccountSwitch).length).toBe(1);
 		for (const p of ["agy-t1", "agy-t2"]) { unspend(p); await api("POST", `/acp/profiles/${p}/available`); }
 		await api("DELETE", `/sessions/${r.json.id}`);
 	});

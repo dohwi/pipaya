@@ -11,8 +11,7 @@
 	 * "Continue in another agent". A conversation is bound to the agent that keeps its memory (all API models, or one agent
 	 * CLI profile); moving it to another one makes a new session whose first prompt carries a summary of this one.
 	 * From the row menu the model picker comes first (only models of other agents); from the composer's model picker the
-	 * model is already chosen and only the confirm shows. A chat the account's limit stopped (`proceed`) skips the confirm:
-	 * the summary is written in the background while its notice shows the progress.
+	 * model is already chosen and only the confirm shows.
 	 */
 	const target = $derived(app.handoffDialog);
 	const link = $derived(target ? app.links[target.serverId] : null);
@@ -43,15 +42,10 @@
 		favs={app.favModels}
 		conn={link?.conn ?? null}
 		title={t("다른 에이전트로 이어가기")}
-		onpick={(c) => {
-			if (!c) return;
-			const model = { provider: c.provider, model: c.model, ...(c.thinkingLevel ? { thinkingLevel: c.thinkingLevel } : {}) };
-			if (target.proceed) app.proceedHandoff(target, model);
-			else app.askHandoff(target.sessionId, model, target.serverId);
-		}}
+		onpick={(c) => c && app.askHandoff(target.sessionId, { provider: c.provider, model: c.model, ...(c.thinkingLevel ? { thinkingLevel: c.thinkingLevel } : {}) }, target.serverId)}
 		onclose={() => app.closeHandoff()}
 	/>
-{:else if target && !target.proceed}
+{:else if target}
 	<ConfirmDialog
 		id="handoff"
 		layer={5}
