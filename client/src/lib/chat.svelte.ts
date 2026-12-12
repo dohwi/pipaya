@@ -350,6 +350,7 @@ export class ChatState {
 		this.contextRefreshToken++;
 		this.checkpointsToken++;
 		this.loading?.abort();
+		this.entriesLoad?.abort();
 		this.earlierToken++;
 		this.ahead = null;
 		this.buffer = [];
@@ -406,6 +407,7 @@ export class ChatState {
 	private supersededBuffer: PipayaEvent[] = [];
 	/** Cancels the requests of the load in progress (a newer load, or its deadline). */
 	private loading: AbortController | null = null;
+	private entriesLoad: AbortController | null = null;
 
 	constructor(
 		readonly id: string,
@@ -462,6 +464,7 @@ export class ChatState {
 		const loaded = this.ready && this.lastSeq >= 0 ? this.lastSeq - this.firstSeq + 1 : 0;
 		const want = Math.min(MAX_RELOAD, Math.max(FIRST_PAGE, loaded + FIRST_PAGE));
 		this.loading?.abort();
+		this.entriesLoad?.abort();
 		const ctl = (this.loading = new AbortController());
 		const deadline = setTimeout(() => ctl.abort(), LOAD_TIMEOUT_MS);
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api; // test doubles have no scope
@@ -678,17 +681,22 @@ export class ChatState {
 
 	/** Display-only records: a first prompt can leave while these load. Live entries merge by id. */
 	private async loadEntries(token: number): Promise<void> {
+		const ctl = (this.entriesLoad = new AbortController());
 		try {
-			const entries = await this.api.serverExtensionEntries(this.id);
+			const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api;
+			const entries = await api.serverExtensionEntries(this.id);
 			if (token !== this.token) return;
 			for (const en of entries) this.insertEntry(this.items, en);
 		} catch { /* optional on older servers */ }
+		finally { if (this.entriesLoad === ctl) this.entriesLoad = null; }
 	}
 
 	private insertEntry(items: ChatItem[], en: { id: number; extension: string; type: string; data: unknown; createdAt: number }) {
 		if (items.some((x) => x.kind === "entry" && x.id === en.id)) return;
 		const item: ChatItem = { kind: "entry", key: `e${en.id}`, id: en.id, extension: en.extension, entryType: en.type, data: en.data, ts: en.createdAt };
-		let at = items.length;
+		// The stream reducer updates the trailing assistant in place, even across a late or clock-skewed entry.
+		const tail = items.at(-1);
+		let at = tail?.kind === "assistant" && tail.streaming ? items.length - 1 : items.length;
 		while (at > 0) {
 			const prev = items[at - 1]!;
 			if (prev.ts < en.createdAt || (prev.ts === en.createdAt && (prev.kind !== "entry" || prev.id < en.id))) break;

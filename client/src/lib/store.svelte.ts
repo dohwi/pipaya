@@ -2913,6 +2913,9 @@ class AppStore {
    */
   prefetchChat(serverId: string, id: string) {
     if (serverId !== this.serverId || isTerminalId(id) || this.chats[id] || !this.session(id)) return;
+    // The creation event can expose the draft's row before POST /sessions returns its id.
+    // Don't let a speculative hover take ownership while a first send is preparing its transcript.
+    if (this.isSending(null)) return;
     void this.ensureChat(id);
   }
 

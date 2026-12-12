@@ -138,3 +138,60 @@ test("entries from a superseded bootstrap cannot modify a newer snapshot", async
 	await Promise.resolve();
 	expect(ctx.chat!.items.filter(i => i.kind === "entry").map(i => i.id)).toEqual([3]);
 });
+
+test("hover before create returns or during bootstrap does not steal the draft transcript", async () => {
+	const { ctx, api, loading, snapshot, calls } = setup();
+	const created = gate<Session>();
+	const s = await api.createSession();
+	api.createSession = () => created.promise;
+	const send = ctx.send("first");
+	ctx.sessions.push(s); // session_created SSE exposes the row before the HTTP result
+	ctx.prefetchChat("test", s.id);
+	expect(ctx.chats.s).toBeUndefined();
+	created.resolve(s);
+	await loading.promise;
+	ctx.prefetchChat("test", s.id);
+	expect(ctx.chats.s).toBeUndefined();
+	snapshot.resolve();
+	expect(await send).toBe(true);
+	expect(calls).toEqual(["prompt:first"]);
+});
+
+test("late future-dated entry keeps delta and message_end on the same assistant", async () => {
+	const { ctx, entries, snapshot } = setup();
+	snapshot.resolve();
+	await ctx.send("first");
+	const chat = ctx.chat!;
+	chat.apply(event("message_start", { message: { role: "assistant" } }));
+	const key = chat.items.at(-1)?.key;
+	entries.resolve([{ ...entry(2), createdAt: Date.now() + 60_000 }]);
+	await Promise.resolve();
+	chat.apply(event("message_update", { event: { type: "text_delta", contentIndex: 0, delta: "ok" } }));
+	expect(chat.lastAssistant?.key).toBe(key);
+	expect(chat.lastAssistant?.blocks.map(b => b.type === "text" && b.text)).toEqual(["ok"]);
+	chat.apply(event("message_end", { seq: 2, message: { role: "assistant", timestamp: 12, content: [{ type: "text", text: "ok" }], stopReason: "stop" } }));
+	expect(chat.items.filter(i => i.kind === "assistant")).toHaveLength(1);
+	expect(chat.lastAssistant?.key).toBe(key);
+	expect(chat.lastAssistant?.seq).toBe(2);
+	expect(chat.lastAssistant?.streaming).toBe(false);
+	expect(chat.items.some(i => i.kind === "entry" && i.id === 2)).toBe(true);
+});
+
+for (const action of ["dispose", "reload"]) {
+	test(`${action} aborts the deferred entries read`, async () => {
+		const { ctx, api, snapshot, entries } = setup();
+		const scopes: AbortSignal[] = [];
+		Object.assign(api, { scoped: (signal: AbortSignal) => { scopes.push(signal); return api; } });
+		snapshot.resolve();
+		await ctx.send("first");
+		const pending = scopes.at(-1)!;
+		expect(pending.aborted).toBe(false);
+		if (action === "dispose") ctx.chat!.dispose();
+		else {
+			api.serverExtensionEntries = async () => [];
+			await ctx.chat!.load();
+		}
+		expect(pending.aborted).toBe(true);
+		entries.resolve([]);
+	});
+}
