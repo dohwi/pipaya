@@ -195,3 +195,30 @@ for (const action of ["dispose", "reload"]) {
 		entries.resolve([]);
 	});
 }
+
+for (const mode of ["manual", "automatic"]) {
+	test(`${mode} retry replaces the failed seq even after a delayed entry takes the tail`, async () => {
+		const { ctx, entries, snapshot } = setup();
+		snapshot.resolve();
+		await ctx.send("hello");
+		const chat = ctx.chat!;
+		const end = (text: string, stopReason: string) => event("message_end", { seq: 2, message: {
+			role: "assistant", timestamp: 100, content: [{ type: "text", text }], stopReason,
+		} });
+		chat.apply(end("failed", "error"));
+		entries.resolve([{ ...entry(1), createdAt: Date.now() + 60_000 }]);
+		await Promise.resolve();
+		expect(chat.items.at(-1)?.kind).toBe("entry");
+		if (mode === "manual") {
+			chat.apply(event("run_finished", { status: "error", error: "failure" }));
+			expect(chat.items.some(i => i.kind === "notice")).toBe(false);
+			chat.apply(event("run_started", { mode: "retry", droppedSeq: 2 }));
+		} else chat.apply(event("run_retrying", { attempt: 1, maxRetries: 3, delayMs: 10, restart: true }));
+		chat.apply(end("replacement", "stop"));
+		expect(chat.items.filter(i => i.kind === "assistant")).toHaveLength(1);
+		expect(chat.lastAssistant?.seq).toBe(2);
+		expect(chat.lastAssistant?.stopReason).toBe("stop");
+		expect(chat.lastAssistant?.blocks.map(b => b.type === "text" && b.text)).toEqual(["replacement"]);
+		expect(chat.items.filter(i => i.kind === "entry").map(i => i.id)).toEqual([1]);
+	});
+}

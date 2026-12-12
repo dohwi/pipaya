@@ -715,15 +715,23 @@ export class ChatState {
 		return last && last.kind === "assistant" && last.streaming ? last : null;
 	}
 
+	/** Extension entries are display records, not turns or run notices. They never block tail cleanup. */
+	private runTailIndex(before = this.items.length): number {
+		let i = before - 1;
+		while (i >= 0 && this.items[i]!.kind === "entry") i--;
+		return i;
+	}
+
 	/**
 	 * The server dropped a reply that was cut off mid-stream and asks the model again: forget what the failed attempt
 	 * had shown, so the retried answer replaces it instead of being appended to a half-written message. Also rolls
 	 * `lastSeq` back when that reply had already been persisted, because the server reuses its seq for the replacement.
 	 */
 	private dropPartialReply(): void {
-		const last = this.items[this.items.length - 1];
+		const i = this.runTailIndex();
+		const last = this.items[i];
 		if (last?.kind === "assistant") {
-			this.items.pop();
+			this.items.splice(i, 1);
 			if (last.seq !== null && last.seq === this.lastSeq) this.lastSeq = last.seq - 1;
 		}
 	}
@@ -735,17 +743,19 @@ export class ChatState {
 	 * `stopReason` so a replayed `run_started` can never drop a newer finished reply or an unrelated failed reply.
 	 */
 	private prepareRetry(droppedSeq?: number): void {
-		while (this.items.length > 0 && this.items[this.items.length - 1]!.kind === "notice") {
-			this.items.pop();
+		let i = this.runTailIndex();
+		while (this.items[i]?.kind === "notice") {
+			this.items.splice(i, 1);
+			i = this.runTailIndex(i);
 		}
 		if (droppedSeq === undefined) return;
-		const last = this.items[this.items.length - 1];
+		const last = this.items[i];
 		if (
 			last?.kind === "assistant" &&
 			(last.stopReason === "error" || last.stopReason === "aborted") &&
 			last.seq === droppedSeq
 		) {
-			this.items.pop();
+			this.items.splice(i, 1);
 			if (last.seq !== null && last.seq === this.lastSeq) this.lastSeq = last.seq - 1;
 		}
 	}
@@ -1035,14 +1045,15 @@ export class ChatState {
 				this.mine = this.mine.filter((m) => m.pending || this.queued.some((q) => q.text === m.text));
 				// The run-limit abort cut a model call short and left an empty error reply; the server drops it, so hide it here too.
 				if (d.cause === "limit") {
-					const tail = this.items[this.items.length - 1];
+					const i = this.runTailIndex();
+					const tail = this.items[i];
 					if (tail?.kind === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted") && tail.blocks.length === 0) {
-						this.items.pop();
+						this.items.splice(i, 1);
 						if (tail.seq !== null && tail.seq === this.lastSeq) this.lastSeq = tail.seq - 1;
 					}
 				}
 				if (d.status === "error" && d.error) {
-					const last = this.items[this.items.length - 1];
+					const last = this.items[this.runTailIndex()];
 					if (last?.kind !== "notice" && (last?.kind !== "assistant" || last.stopReason !== "error")) {
 						const resumable =
 							last?.kind === "user" ||
@@ -1128,8 +1139,8 @@ export class ChatState {
 						this.items.push({ kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? e.ts, fresh: true, ...userFields(m) });
 					}
 				} else if (m.role === "assistant") {
-					const tail = this.items[this.items.length - 1];
-					const s = this.streamItem() ?? (tail?.kind === "assistant" && tail.seq === null ? tail : null);
+					const tail = this.items[this.runTailIndex()];
+					const s = tail?.kind === "assistant" && tail.seq === null ? tail : null;
 					if (s) {
 						Object.assign(s, assistantFields(m), { seq, streaming: false });
 					} else {
