@@ -98,9 +98,6 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
   for (const ev of appEventsOf(e)) extensions.emit(ev);
   const fromServer = serverEventOf(e);
   if (fromServer) {
-    if (fromServer.kind === "entry" && sid) {
-      ctx.chats[sid]?.addEntry(e.data as { id: number; extension: string; type: string; data: unknown; createdAt?: number });
-    }
     extensions.emitServer(fromServer);
   } else if (e.type === "extensions_updated") {
     ctx.refreshServerExtensions();

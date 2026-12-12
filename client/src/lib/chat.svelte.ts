@@ -350,6 +350,7 @@ export class ChatState {
 		this.contextRefreshToken++;
 		this.checkpointsToken++;
 		this.loading?.abort();
+		this.entriesLoad?.abort();
 		this.earlierToken++;
 		this.ahead = null;
 		this.buffer = [];
@@ -406,6 +407,7 @@ export class ChatState {
 	private supersededBuffer: PipayaEvent[] = [];
 	/** Cancels the requests of the load in progress (a newer load, or its deadline). */
 	private loading: AbortController | null = null;
+	private entriesLoad: AbortController | null = null;
 
 	constructor(
 		readonly id: string,
@@ -443,7 +445,7 @@ export class ChatState {
 		return null;
 	}
 
-	async load(): Promise<void> {
+	async load(options?: { firstPrompt?: boolean }): Promise<void> {
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
@@ -462,16 +464,20 @@ export class ChatState {
 		const loaded = this.ready && this.lastSeq >= 0 ? this.lastSeq - this.firstSeq + 1 : 0;
 		const want = Math.min(MAX_RELOAD, Math.max(FIRST_PAGE, loaded + FIRST_PAGE));
 		this.loading?.abort();
+		this.entriesLoad?.abort();
 		const ctl = (this.loading = new AbortController());
 		const deadline = setTimeout(() => ctl.abort(), LOAD_TIMEOUT_MS);
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api; // test doubles have no scope
 		try {
-			const [msgs, detail, questions, entries] = await Promise.all([
+			const [msgs, detail, initialQuestions, entries] = await Promise.all([
 				api.tailMessages(this.id, want),
 				api.getSession(this.id),
-				api.questions(this.id),
-				Promise.resolve().then(() => api.serverExtensionEntries(this.id)).catch(() => []), // a server without extensions has none
+				options?.firstPrompt ? null : api.questions(this.id),
+				options?.firstPrompt ? [] : Promise.resolve().then(() => api.serverExtensionEntries(this.id)).catch(() => []), // a server without extensions has none
 			]);
+			if (token !== this.token) return;
+			// A new session normally has no questions. The detail confirms it; newer question events are buffered.
+			const questions = initialQuestions ?? (detail.status.pendingQuestions === 0 ? [] : await api.questions(this.id));
 			if (token !== this.token) return;
 
 			const items: ChatItem[] = [];
@@ -534,6 +540,7 @@ export class ChatState {
 			fetched = true;
 			setTimeout(() => { if (token === this.token) this.prefetchEarlier(); }, 0);
 			void this.loadCheckpoints();
+			if (options?.firstPrompt) void this.loadEntries(token);
 		} catch (e) {
 			if (token !== this.token) return;
 			this.notFound = e instanceof ApiError && e.status === 404;
@@ -672,11 +679,29 @@ export class ChatState {
 		}
 	}
 
+	/** Display-only records: a first prompt can leave while these load. Live entries merge by id. */
+	private async loadEntries(token: number): Promise<void> {
+		const ctl = (this.entriesLoad = new AbortController());
+		try {
+			const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api;
+			const entries = await api.serverExtensionEntries(this.id);
+			if (token !== this.token) return;
+			for (const en of entries) this.insertEntry(this.items, en);
+		} catch { /* optional on older servers */ }
+		finally { if (this.entriesLoad === ctl) this.entriesLoad = null; }
+	}
+
 	private insertEntry(items: ChatItem[], en: { id: number; extension: string; type: string; data: unknown; createdAt: number }) {
 		if (items.some((x) => x.kind === "entry" && x.id === en.id)) return;
 		const item: ChatItem = { kind: "entry", key: `e${en.id}`, id: en.id, extension: en.extension, entryType: en.type, data: en.data, ts: en.createdAt };
-		let at = items.length;
-		while (at > 0 && items[at - 1]!.ts > en.createdAt && items[at - 1]!.kind !== "entry") at--;
+		// The stream reducer updates the trailing assistant in place, even across a late or clock-skewed entry.
+		const tail = items.at(-1);
+		let at = tail?.kind === "assistant" && tail.streaming ? items.length - 1 : items.length;
+		while (at > 0) {
+			const prev = items[at - 1]!;
+			if (prev.ts < en.createdAt || (prev.ts === en.createdAt && (prev.kind !== "entry" || prev.id < en.id))) break;
+			at--;
+		}
 		items.splice(at, 0, item);
 	}
 
@@ -690,15 +715,23 @@ export class ChatState {
 		return last && last.kind === "assistant" && last.streaming ? last : null;
 	}
 
+	/** Extension entries are display records, not turns or run notices. They never block tail cleanup. */
+	private runTailIndex(before = this.items.length): number {
+		let i = before - 1;
+		while (i >= 0 && this.items[i]!.kind === "entry") i--;
+		return i;
+	}
+
 	/**
 	 * The server dropped a reply that was cut off mid-stream and asks the model again: forget what the failed attempt
 	 * had shown, so the retried answer replaces it instead of being appended to a half-written message. Also rolls
 	 * `lastSeq` back when that reply had already been persisted, because the server reuses its seq for the replacement.
 	 */
 	private dropPartialReply(): void {
-		const last = this.items[this.items.length - 1];
+		const i = this.runTailIndex();
+		const last = this.items[i];
 		if (last?.kind === "assistant") {
-			this.items.pop();
+			this.items.splice(i, 1);
 			if (last.seq !== null && last.seq === this.lastSeq) this.lastSeq = last.seq - 1;
 		}
 	}
@@ -710,17 +743,19 @@ export class ChatState {
 	 * `stopReason` so a replayed `run_started` can never drop a newer finished reply or an unrelated failed reply.
 	 */
 	private prepareRetry(droppedSeq?: number): void {
-		while (this.items.length > 0 && this.items[this.items.length - 1]!.kind === "notice") {
-			this.items.pop();
+		let i = this.runTailIndex();
+		while (this.items[i]?.kind === "notice") {
+			this.items.splice(i, 1);
+			i = this.runTailIndex(i);
 		}
 		if (droppedSeq === undefined) return;
-		const last = this.items[this.items.length - 1];
+		const last = this.items[i];
 		if (
 			last?.kind === "assistant" &&
 			(last.stopReason === "error" || last.stopReason === "aborted") &&
 			last.seq === droppedSeq
 		) {
-			this.items.pop();
+			this.items.splice(i, 1);
 			if (last.seq !== null && last.seq === this.lastSeq) this.lastSeq = last.seq - 1;
 		}
 	}
@@ -904,6 +939,10 @@ export class ChatState {
 	private reduce(e: PipayaEvent): void {
 		const d = e.data;
 		switch (e.type) {
+			case "extension_entry":
+				this.addEntry(d);
+				break;
+
 			case "acp_state":
 				this.acpRevision++;
 				this.acp = d.acp;
@@ -1006,14 +1045,15 @@ export class ChatState {
 				this.mine = this.mine.filter((m) => m.pending || this.queued.some((q) => q.text === m.text));
 				// The run-limit abort cut a model call short and left an empty error reply; the server drops it, so hide it here too.
 				if (d.cause === "limit") {
-					const tail = this.items[this.items.length - 1];
+					const i = this.runTailIndex();
+					const tail = this.items[i];
 					if (tail?.kind === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted") && tail.blocks.length === 0) {
-						this.items.pop();
+						this.items.splice(i, 1);
 						if (tail.seq !== null && tail.seq === this.lastSeq) this.lastSeq = tail.seq - 1;
 					}
 				}
 				if (d.status === "error" && d.error) {
-					const last = this.items[this.items.length - 1];
+					const last = this.items[this.runTailIndex()];
 					if (last?.kind !== "notice" && (last?.kind !== "assistant" || last.stopReason !== "error")) {
 						const resumable =
 							last?.kind === "user" ||
@@ -1099,8 +1139,8 @@ export class ChatState {
 						this.items.push({ kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? e.ts, fresh: true, ...userFields(m) });
 					}
 				} else if (m.role === "assistant") {
-					const tail = this.items[this.items.length - 1];
-					const s = this.streamItem() ?? (tail?.kind === "assistant" && tail.seq === null ? tail : null);
+					const tail = this.items[this.runTailIndex()];
+					const s = tail?.kind === "assistant" && tail.seq === null ? tail : null;
 					if (s) {
 						Object.assign(s, assistantFields(m), { seq, streaming: false });
 					} else {
