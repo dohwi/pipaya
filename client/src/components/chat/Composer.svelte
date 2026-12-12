@@ -16,6 +16,7 @@
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
 	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
+	import { typedAfter } from "../../lib/composer/draft-base";
 	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
@@ -102,7 +103,12 @@
 	const sendingState = $derived(app.sendingOf(pane.id));
 	const paneSending = $derived(Boolean(sendingState) || submitBusy || duringBusy);
 	const uploadActive = $derived(Boolean(sendingState?.hasAttachments && sendingState.visible));
-	const canSend = $derived((text.trim().length > 0 || attached.any) && (app.net === "online" || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy);
+	// A send that arrives before the link says "online" is not lost: the first sync is still in flight (the composer is usable
+	// a moment before the stream opens, and a message typed and sent in that window used to do nothing at all). The link is
+	// late, not away: offline and unauthorized stay blocked below.
+	let sending = $state(false); // a send went out and has not come back yet (its request has not registered as `sendingState`)
+	const linkReady = $derived(app.net === "online" || app.net === "connecting" || app.net === "idle");
+	const canSend = $derived((text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending);
 
 	export function focus() {
 		editor?.focus();
@@ -652,21 +658,46 @@
 	}
 
 	/**
+	 * Text typed while a message was in flight. A send is not instant (a new chat is created first), and sending from one
+	 * switches this pane to the new session mid-await: the switch stashes this input under the new-chat key and clears it, so
+	 * what was typed after the message left is tracked here and put back once it is out.
+	 */
+	let typedDuringSend = "";
+	let sendBase = "";
+	$effect(() => {
+		const now = text;
+		untrack(() => {
+			if (!sending) return;
+			if (now !== sendBase) typedDuringSend = typedAfter(now, sendBase) || typedDuringSend;
+		});
+	});
+
+	/**
 	 * After a successful send, forget the input. Sending from a new chat creates a session and switches this pane to it
 	 * mid-await, which stashes the just-sent text under the new-chat key; drop that or the next new chat shows it again.
+	 *
+	 * What is left behind is decided against what the input held when the message left (`domAtSend`): text typed while the
+	 * send was in flight is kept, the sent text is not. A blind wipe took that typing with it, and keeping the input because
+	 * it had changed left the sent text behind with the new typing stuck to it (see `typedAfter`).
 	 */
-	function clearSent(key: string | null, sentText: string) {
+	function clearSent(key: string | null, sentText: string, domAtSend: string) {
+		// Read the editor, not `text`: a key typed a moment ago is in the DOM before its `input` event reaches this component,
+		// and clearing on the older `text` would wipe that keystroke (the pending event then writes it back).
+		const typed = typedDuringSend || typedAfter(editor?.currentText() ?? text, domAtSend);
 		if (pane.id !== key) {
-			// already moved to the new session, whose input was restored empty
+			// Already moved to the new session, whose input was restored empty. What was typed meanwhile goes back in the next
+			// flush: the pane switch that moved us here is still stashing this input, and would restore the draft it saved
+			// (with the sent text in it) over anything written now.
 			releaseMemoryDraft(key ?? "");
 			forgetDraft(key ?? "");
 			forgetAttachments(key ?? "");
+			if (typed) queueMicrotask(() => setAfterSend(typed));
 			return;
 		}
-		// Keep text the user typed while a slow send/upload was in flight instead of wiping it.
-		if (text === sentText) {
-			deleteMemoryDraft(key ?? "");
-			forgetDraft(key ?? "");
+		deleteMemoryDraft(key ?? "");
+		forgetDraft(key ?? "");
+		if (typed) setAfterSend(typed);
+		else {
 			text = "";
 			caret = 0;
 		}
@@ -675,12 +706,24 @@
 		attached.clear();
 	}
 
+	/** Put `next` in the input and leave the caret at its end. */
+	function setAfterSend(next: string) {
+		text = next;
+		caret = next.length;
+		queueMicrotask(() => {
+			editor?.setSelection(caret, caret);
+			syncCaret();
+		});
+	}
+
 	/**
 	 * Turn the input into what goes to the server, or handle it here: a known slash command runs, unrecognized `/...`
 	 * inputs stay message text, and an extension may veto or rewrite the text. Returns null when there is nothing to send.
 	 */
 	async function prepare() {
-		const raw = text;
+		// The DOM is the input's truth: a key typed between the last `input` event and this call is already in it.
+		const dom = editor?.currentText() ?? text;
+		const raw = dom;
 		const parsed = parseSlash(raw);
 		if (parsed) return void runSlash(parsed.cmd, parsed.arg), null;
 		const cliCommand = !!acp && isCliCommandMessage(acp.commands, raw);
@@ -690,6 +733,8 @@
 		return {
 			key: pane.id,
 			sentText: raw,
+			// What the input held when this message left: what is typed while it is in flight is kept, the rest is dropped.
+			domAtSend: dom,
 			// Do not turn indented plain text into a CLI command through ordinary send trimming.
 			verbatim: cliCommand || (!!acp && !replyCopy && preserveCliIndentation(acp.commands, filtered.text)),
 			body: (replyCopy ? makeQuote(replyCopy.text, replyCopy.who) : "") + filtered.text,
@@ -716,8 +761,18 @@
 	}
 
 	async function submit() {
-		if (!canSend || submitBusy) return;
+		// A second Enter while the first is in flight would send the same text twice. The short window before the request is
+		// registered stays silent (the input empties itself when that send returns); a slow upload stays registered for
+		// seconds, and there the Enter is answered instead of doing nothing while the input seems stuck.
+		if (sending || submitBusy || Boolean(sendingState)) {
+			if (hasInput && Boolean(sendingState)) app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
+			return;
+		}
+		if (!canSend) return;
 		submitBusy = true;
+		sending = true;
+		sendBase = editor?.currentText() ?? text;
+		typedDuringSend = "";
 		try {
 			const out = await prepare();
 			if (!out) return;
@@ -725,12 +780,13 @@
 			let recalled = false;
 			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim)) {
 				retryKey = null;
-				clearSent(out.key, out.sentText);
+				clearSent(out.key, out.sentText, out.domAtSend);
 			} else if (recalled) {
 				retryKey = null;
 			}
 		} finally {
 			submitBusy = false;
+			sending = false;
 		}
 	}
 
@@ -738,8 +794,13 @@
 
 	/** While a run is active: deliver the input as `steer` (between tool calls) or `follow_up` (after the run). */
 	async function during(kind: "steer" | "queue") {
-		if (!hasInput || duringBusy || Boolean(sendingState)) return;
-		if (app.net !== "online") return void app.toast(t("서버에 연결되어 있지 않아 보내지 못했습니다"), "error", pane.id);
+		if (!hasInput) return;
+		if (duringBusy || Boolean(sendingState)) {
+			app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
+			return;
+		}
+		// Late, not away: the first sync after a connect may still be opening the stream, so this one is tried like an online one.
+		if (app.net === "offline" || app.net === "unauthorized" || app.net === "incompatible") return void app.toast(t("서버에 연결되어 있지 않아 보내지 못했습니다"), "error", pane.id);
 		duringBusy = true;
 		try {
 			const out = await prepare();
@@ -752,7 +813,7 @@
 				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim));
 			if (ok) {
 				retryKey = null;
-				clearSent(out.key, out.sentText);
+				clearSent(out.key, out.sentText, out.domAtSend);
 			} else if (recalled) {
 				retryKey = null;
 			}
@@ -876,24 +937,50 @@
 		if (isTouch()) return;
 		const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
 		if (ime.composing || e.isComposing || e.keyCode === 229) {
-			// IME (Korean etc.): this Enter only commits the last syllable. Remember it and send once the composition ends,
-			// so the user does not have to press Enter twice (skipping combinations that only insert a newline).
+			// IME (Korean etc.): this Enter only commits the last syllable. Remember it and send once that syllable is in the
+			// input, so the user does not have to press Enter twice (skipping combinations that only insert a newline).
 			if (shouldDeferEnter({ running, combo, queueCombo: app.prefs.bindings.queueMessage, shift: e.shiftKey, sendKey: app.prefs.sendKey })) {
 				ime.deferEnter(combo);
+				// With no real input method (a synthetic key, some remote-desktop and virtual-keyboard paths) this Enter is what
+				// ends the composition: release it right away rather than waiting for a `compositionend` that will never come.
+				if (e.key === "Enter") setTimeout(releaseDeferredEnter, 0);
 			}
 			return;
 		}
 		enterAction(e, combo);
 	}
 
+	/**
+	 * Act on a deferred Enter once the committed text is in the input. Called from `compositionend`, from the `input` event
+	 * right after it, and from a timer for the paths that send no such event; `Ime` hands the combo out exactly once.
+	 */
+	function releaseDeferredEnter() {
+		const combo = ime.release();
+		if (combo !== null) enterAction(null, combo);
+	}
+
 	function onCompositionEnd(e: CompositionEvent) {
 		const combo = ime.end(e.data);
-		if (combo === null) return;
-		// The committed text lands in `text` after this event; act on the next tick.
-		setTimeout(() => enterAction(null, combo), 0);
+		if (combo !== null) return void enterAction(null, combo);
+		if (ime.waiting) {
+			// A Hangul syllable is inserted by the `input` event right after this one; the timer covers an IME that does not send it.
+			setTimeout(releaseDeferredEnter, 0);
+		}
+	}
+
+	/** A key was typed, or an IME insertion landed: a deferred Enter (Hangul) acts once its syllable is in the input. */
+	function onEditorInput() {
+		voiceEnter = false;
+		syncCaret();
+		if (acpChat) app.warmChat(pane.id);
+		const combo = ime.inserted();
+		if (combo !== null) enterAction(null, combo);
 	}
 
 	function enterAction(e: KeyboardEvent | null, combo: string) {
+		// A deferred Enter acts on its own: the keydown that should have stopped the browser was mid-composition, so the
+		// browser has already put its newline (or confirmed a conversion) into the input. Drop it here, before reading the text.
+		if (!e) editor?.dropLastNewline();
 		const parsed = parseSlash(text);
 		const plan = enterPlan({
 			running,
@@ -1181,7 +1268,7 @@
 			ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 			onkeydown={onKey}
-			oninput={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
+			oninput={onEditorInput}
 			onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}
 			onclick={syncCaret}
 			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}

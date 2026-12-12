@@ -428,6 +428,24 @@ describe("modals mounted by their parent animate", () => {
 	});
 });
 
+describe("the composer's queue moves instead of jumping", () => {
+	const { readFileSync } = require("node:fs") as typeof import("node:fs");
+	const read = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
+	const markup = (src: string) => src.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "");
+	test("the rows are not flipped: a flip takes a leaving row out of the flow, so the strip collapsed at once", () => {
+		const s = markup(read("components/chat/QueuedList.svelte"));
+		expect(s).not.toMatch(/animate:\w+/);
+		expect(s).toMatch(/<li in:rowIn out:rowOut>/);
+	});
+	test("the queue appears and leaves with the strip itself (its own {#if} is in Composer, so it needs |global)", () => {
+		const s = markup(read("components/chat/QueuedList.svelte"));
+		expect(s).toMatch(/class="queued-wrap"[^>]*in:rowIn\|global out:rowOut\|global/);
+	});
+	test("rows are keyed by what they are, not by their display number", () => {
+		expect(read("components/chat/QueuedList.svelte")).toMatch(/\{#each keyedQueued\(queued\) as q \(q\.key\)\}/);
+	});
+});
+
 describe("motion goes through lib/motion", () => {
 	const { readFileSync, readdirSync } = require("node:fs") as typeof import("node:fs");
 	const { join } = require("node:path") as typeof import("node:path");

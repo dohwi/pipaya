@@ -418,6 +418,72 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(composer()).to_be_visible()
             composer().fill("")
 
+        def b0_send_race():
+            """The composer's send path: a fast double Enter sends once, and typing while it is in flight is kept."""
+            # A second Enter while the first is still in flight must not send the same text twice. The echo upstream answers in
+            # a few frames, so a held POST is what makes that window real here (a slow link or an upload is the everyday case).
+            sent: list[str] = []
+
+            def hold(route):
+                if route.request.method == "POST" and route.request.url.endswith("/messages"):
+                    sent.append(route.request.post_data or "")
+                    time.sleep(0.8)
+                route.continue_()
+            page.route("**/*", hold)
+            try:
+                c = composer()
+                c.fill("enter twice")
+                c.press("Enter")
+                c.press("Enter")
+                # what is typed while the first message is still in flight stays in the input
+                c.click()
+                page.keyboard.type(" + typed")
+                page.wait_for_timeout(1500)
+                # one request, one message, and the input holds only what was typed after (not the sent text in front of it)
+                assert len(sent) == 1, f"{len(sent)} sends: {sent}"
+                expect(page.locator('[data-part="message.user"]').get_by_text("enter twice", exact=False)).to_have_count(1)
+                expect(c).to_have_attribute("data-value", " + typed")
+                c.fill("")
+            finally:
+                page.unroute("**/*", hold)
+
+        def b0b_queue_moves():
+            """A message queued mid-run slides the strip above the input in (the rows are not flipped out of the flow)."""
+            composer().fill("!bash sleep 20")  # holds the run open; stopped at the end of the step
+            composer().press("Enter")
+            expect(page.get_by_role("button", name="중지", exact=True)).to_be_visible(timeout=8000)
+            running = page.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
+            page.evaluate("""() => { window.__h = []; const t0 = performance.now();
+                const tick = () => {
+                    const box = document.querySelector('[data-part="composer.box"]');
+                    window.__h.push(box ? Math.round(box.getBoundingClientRect().height) : null);
+                    if (performance.now() - t0 < 700) requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick); }""")
+            running.fill("queued and sliding")
+            running.press("Alt+Enter")
+            waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
+            expect(waiting.get_by_role("listitem")).to_have_count(1, timeout=8000)
+            page.wait_for_timeout(400)
+            heights = [h for h in dict.fromkeys(page.evaluate("window.__h")) if h is not None]
+            assert len(heights) >= 3, f"the queue popped in instead of sliding: {heights}"
+            # and it closes smoothly on the way out
+            page.evaluate("window.__h = []")
+            page.evaluate("""() => { const t0 = performance.now();
+                const tick = () => {
+                    const box = document.querySelector('[data-part="composer.box"]');
+                    window.__h.push(box ? Math.round(box.getBoundingClientRect().height) : null);
+                    if (performance.now() - t0 < 700) requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick); }""")
+            waiting.get_by_role("button", name=re.compile("취소")).first.click()
+            page.wait_for_timeout(400)
+            closing = [h for h in dict.fromkeys(page.evaluate("window.__h")) if h is not None]
+            assert len(closing) >= 3, f"the row vanished instead of closing: {closing}"
+            page.get_by_role("button", name="중지", exact=True).click()
+            expect(composer()).to_be_visible()
+            composer().fill("")
+
         def b2_draft_survives_reload():
             composer().fill("kept across a reload")
             expect(composer()).to_have_attribute("data-value", "kept across a reload")
@@ -955,6 +1021,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
+            step("b0. double Enter sends once and keeps what was typed meanwhile", b0_send_race)
+            step("b0b. a queued message slides the strip above the input", b0b_queue_moves)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)
             step("b3. attached picture and file survive a reload", b3_attachments_survive_reload)
             step("b4. annotate, restore and send a draft image", b4_annotate_attachment)

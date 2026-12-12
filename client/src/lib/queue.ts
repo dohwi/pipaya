@@ -4,11 +4,30 @@ export type QueuedItem = { mode: "steer" | "follow_up"; text: string; deferred?:
 export type QueuedView = QueuedItem & { n: number };
 
 /** Delivery order: steers go into the running turn first, then queued follow-ups. `n` counts per mode, from 1. */
-export function orderQueued(items: readonly QueuedItem[]): QueuedView[] {
+export function orderQueued<T extends QueuedItem>(items: readonly T[]): (T & { n: number })[] {
 	let s = 0;
 	let f = 0;
 	const numbered = items.map((q) => ({ ...q, n: q.mode === "steer" ? ++s : ++f }));
 	return [...numbered.filter((q) => q.mode === "steer"), ...numbered.filter((q) => q.mode !== "steer")];
+}
+
+/**
+ * The rows of the queue in delivery order, each with a number and a key that survives its neighbours leaving.
+ *
+ * The number is the row's place (1, 2, 3) and keying the `{#each}` by it made every row after a removed one a new row: its
+ * text slid nowhere and its exit never played, and two rows of the same text collided under one key. The key is what the row
+ * is — mode, whether the server defers it, its text, and which occurrence of that it is (counted in the order the messages
+ * were queued, so the display order does not enter into it).
+ */
+export function keyedQueued(items: readonly QueuedItem[]): (QueuedView & { key: string })[] {
+	const seen = new Map<string, number>();
+	const rows = items.map((q) => {
+		const base = `${q.mode}\u0000${q.deferred ? "deferred" : ""}\u0000${q.text}`;
+		const occurrence = (seen.get(base) ?? 0) + 1;
+		seen.set(base, occurrence);
+		return { ...q, key: `${base}\u0000${occurrence}` };
+	});
+	return orderQueued(rows);
 }
 
 /**

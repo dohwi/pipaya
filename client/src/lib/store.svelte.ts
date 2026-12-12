@@ -3174,6 +3174,14 @@ class AppStore {
       }
       if (!to) {
         const focus = this.activeId;
+        // The composer is usable a moment before the server's model list is read: a message typed and sent in that window
+        // used to be refused as "no model". Wait for the first load (bounded), then let the draft resolve from it.
+        if (!this.draft.model && !this.sessionsLoaded) {
+          await this.link?.waitForLoaded();
+          if (tx.abort.signal.aborted || this.link !== link) return false;
+          if (this.activeId !== focus) return false;
+          this.ensureDraftModel();
+        }
         const d = this.draft;
         if (!d.model) {
           this.toastNoModel();

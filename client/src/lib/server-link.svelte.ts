@@ -154,6 +154,17 @@ export class ServerLink {
 		} finally { clearTimeout(timer); }
 	}
 
+	/**
+	 * Resolves once the first full load is in, or after `ms` (an unreachable server must not hang the caller). A send that
+	 * arrives in the second between the composer appearing and the model list being read waits for it here instead of being
+	 * refused as "no model".
+	 */
+	async waitForLoaded(ms = 4_000): Promise<boolean> {
+		const end = Date.now() + ms;
+		while (!this.loaded && !this.stopped && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 50));
+		return this.loaded;
+	}
+
 	/** Providers indexed by id for O(1) name and endpoint lookups. */
 	providerById: Map<string, ProviderInfo> = $derived(new Map(this.providers.map((p) => [p.id, p] as const)));
 	tools = $state<ToolInfo[]>([]);
