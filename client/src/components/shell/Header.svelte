@@ -250,7 +250,7 @@
 								label={t("보기 모드")}
 								options={fileCtrl.modeOptions}
 								value={fileCtrl.activeModeId}
-								size="sm"
+								size="toolbar"
 								full={false}
 								onchange={fileCtrl.onModeChange}
 							/>

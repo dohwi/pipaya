@@ -9,6 +9,7 @@
 	 *  - `variant="ring"`: the same bar with a hairline around the chosen cell;
 	 *  - `variant="cards"`: equal-width outlined cards, for a setting (language, theme);
 	 *  - `variant="underline"`: text tabs over a hairline with a sliding 2px bar, for the sections of a page (use with `tabs`).
+	 * `size="toolbar"`: compact fill/ring for mode switches next to icon actions.
 	 * `tabs`: the options switch what is shown below (role=tablist/tab); otherwise they are a pressed-button group.
 	 * `option` renders an option's inside when it needs more than its label (an icon).
 	 */
@@ -32,7 +33,7 @@
 		tabs?: boolean;
 		/** fill, underline: stretch to the container's width (underline: equal tabs; otherwise each as wide as its label) */
 		full?: boolean;
-		size?: "sm" | "md";
+		size?: "sm" | "md" | "toolbar";
 		/** cards: how many per row (default: all options in one row) */
 		columns?: number;
 		option?: Snippet<[{ id: T; label: string }]>;
@@ -53,6 +54,7 @@
 	class:full={variant !== "cards" && full}
 	class:ring={variant === "ring"}
 	class:sm={size === "sm"}
+	class:toolbar={size === "toolbar"}
 	style:--cols={columns ?? options.length}
 	role={tabs ? "tablist" : "group"}
 	aria-label={label}

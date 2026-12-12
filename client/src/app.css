@@ -1205,8 +1205,6 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 	background-color: var(--bg-active);
 }
 
-/* Segmented control (SegmentedControl): one track, one sliding marker. Pair with use:slidingIndicator.
-   Inner radius = outer radius - padding. Variants: .full stretches, .sm is the compact 32px size. */
 /* Segmented (fill/ring): one quiet framed bar, the options side by side in equal cells with a short hairline between
    them, each label centred; the chosen cell fills (the fill slides, lib/sliding-indicator). Kept light: a --border frame,
    13px labels, 32px tall (md), so a choice never outweighs the field or the text beside it; sm is the settings-row size
@@ -1275,6 +1273,16 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 	height: calc(var(--control-h-sm) - 2px); /* less the 1px frame top and bottom */
 	padding: 0 12px;
 	font-size: var(--fs-md);
+}
+/* Toolbar mode switches sit beside 32px icon buttons without taking over the row. */
+.seg.toolbar {
+	border-radius: var(--radius-sm);
+}
+.seg.toolbar > button {
+	height: 26px; /* 28px including the frame */
+	line-height: 16px;
+	padding: 0 8px;
+	font-size: var(--fs-xs);
 }
 @media (hover: hover) {
 	.seg > button:hover:not(:disabled) {

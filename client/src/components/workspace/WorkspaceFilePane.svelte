@@ -1085,7 +1085,7 @@
 							label={t("보기 모드")}
 							options={modeOptions}
 							value={activeModeId}
-							size="sm"
+							size="toolbar"
 							full={false}
 							onchange={onModeChange}
 						/>
