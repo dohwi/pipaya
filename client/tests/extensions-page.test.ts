@@ -6,7 +6,7 @@ import ts from "typescript";
 import { OWNED_PAGE_NAMES, parsePackage, UI_PARTS, UI_SLOTS, type SettingField } from "../src/lib/extensions/schema";
 import { planPartialSave } from "../src/lib/extensions/settings-save";
 import { formKeys, keepUnowned, writableKeys } from "../src/lib/extensions/settings-store";
-import { serverPanelView } from "../src/lib/server-panel";
+import { serverPanelView, splitHeadBadge } from "../src/lib/server-panel";
 import type { ServerExtensionFeed as FeedType } from "../src/lib/server-extension-feed.svelte";
 import { serverFields } from "../src/lib/server-extension";
 
@@ -126,6 +126,20 @@ describe("the page a server extension shows", () => {
 		expect(kids[1].items[0]).toMatchObject({ id: "i", title: "Item", badge: "New" });
 		expect(kids[1].emptyText).toBe("None");
 		expect(kids[2]).toMatchObject({ id: "sel", value: "b", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }] });
+	});
+	test("a first badge in the root stack or card goes to the heading; anything else stays in the body", () => {
+		const view = (tree: unknown) => serverPanelView(tree, undefined, "ko").view;
+		const lifted = splitHeadBadge(view({ type: "stack", id: "s", children: [
+			{ type: "badge", id: "state", tone: "success", text: { ko: "정상", en: "Healthy" } },
+			{ type: "text", id: "facts", text: "a" },
+		] }));
+		expect(lifted.badge).toMatchObject({ type: "badge", id: "state", tone: "success", text: "정상" });
+		expect((lifted.view as any).children.map((c: any) => c.id)).toEqual(["facts"]);
+		const later = view({ type: "stack", id: "s", children: [{ type: "text", id: "t", text: "a" }, { type: "badge", id: "b", text: "x" }] });
+		expect(splitHeadBadge(later)).toEqual({ badge: null, view: later });
+		const alone = view({ type: "badge", id: "b", text: "x" });
+		expect(splitHeadBadge(alone)).toEqual({ badge: null, view: alone });
+		expect(splitHeadBadge(null)).toEqual({ badge: null, view: null });
 	});
 	test("no page, a page of a newer kind, or a broken one shows nothing and says why", () => {
 		expect(serverPanelView(undefined)).toEqual({ view: null });

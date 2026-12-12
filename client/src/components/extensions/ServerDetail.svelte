@@ -13,7 +13,8 @@
 	import ExtensionPart from "./ExtensionPart.svelte";
 	import ExtensionSurface from "./ExtensionSurface.svelte";
 	import SettingsForm from "./SettingsForm.svelte";
-	import { serverPanelView } from "../../lib/server-panel";
+	import { serverPanelView, splitHeadBadge } from "../../lib/server-panel";
+	import Badge from "../ui/Badge.svelte";
 	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
 	import type { Api } from "../../lib/api";
 	import type { UIEvent } from "../../lib/extensions/ui";
@@ -90,7 +91,10 @@
 	/** The page, in the language in use and validated like a client extension's UI. */
 	const shownPage = $derived(serverPanelView(page, ext.translations));
 	const run = (event: UIEvent) => onpageevent(event).then(() => {});
-	const surface = $derived(shownPage.view ? { owner: ext.name, id: "page", view: shownPage.view, run } : null);
+	/** The page's state badge sits on the heading's right end (see `splitHeadBadge`); the rest is the body. */
+	const split = $derived(splitHeadBadge(shownPage.view));
+	const headTone = (tone?: string) => (tone === "success" ? "ok" : tone === "warning" ? "warn" : tone === "danger" || tone === "info" ? tone : "neutral");
+	const surface = $derived(split.view ? { owner: ext.name, id: "page", view: split.view, run } : null);
 	/**
 	 * Who may draw this page with Svelte: the client extension this one names as its client half (`pipaya.companion`). Its
 	 * components run in the open server's app, so another server's page, whose client half is not running here, gets the
@@ -213,7 +217,10 @@
 
 	{#if surface}
 		<section class="block set-group">
-			<h3 class="section-label">{t("현재 상태")}</h3>
+			<div class="head">
+				<h3 class="section-label">{t("현재 상태")}</h3>
+				{#if split.badge}<Badge size="sm" tone={headTone(split.badge.tone)} title={split.badge.text}>{split.badge.text}</Badge>{/if}
+			</div>
 			<ExtensionSurface panel={surface} />
 		</section>
 	{:else if shownPage.problem}
@@ -252,4 +259,5 @@
 	section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 	.notices { display: flex; flex-direction: column; gap: 8px; }
 	.notices:not(:has(*)) { display: none; }
+	.head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
 </style>

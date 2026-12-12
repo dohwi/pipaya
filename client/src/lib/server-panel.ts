@@ -51,3 +51,15 @@ export function serverPanelView(raw: unknown, translations?: unknown, lang = get
 		return { view: null, problem: cause instanceof Error ? cause.message : String(cause) };
 	}
 }
+
+/**
+ * The page's state badge, lifted out of the tree: when the root is a `stack` or `card` whose first child is a `badge`, the
+ * app shows that badge at the right end of the "현재 상태" heading and the body starts with what follows. Any other tree is
+ * left as it is. An older app, which does not lift it, shows the same badge as the body's first line.
+ */
+export function splitHeadBadge(view: UINode | null): { badge: Extract<UINode, { type: "badge" }> | null; view: UINode | null } {
+	if (!view || (view.type !== "stack" && view.type !== "card")) return { badge: null, view };
+	const [first, ...rest] = view.children;
+	if (first?.type !== "badge") return { badge: null, view };
+	return { badge: first, view: { ...view, children: rest } };
+}

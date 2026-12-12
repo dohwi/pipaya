@@ -54,6 +54,8 @@ export default (pi) => {
 
 The tree is the client's declarative UI (`pipaya-client-extensions`, `references/ui.md`): `stack grid card tabs form text badge divider code alert progress stat table list button input textarea select checkbox`; `icon` too. Limits are the client's: 200 nodes, 8 levels, 60 KB of JSON, ids `[a-z][a-z0-9-]{0,39}` unique in the tree. The server checks the shape and size when you call `setPanel`; the client validates every node again and shows nothing when it refuses one (for example a node type from a newer server). Every text (`text`, `title`, `label`, `description`, table cells, list titles, ...) is a string or `{ "ko": "...", "en": "..." }`; a plain string is also looked up in `pipaya.translations`. Values of fields and options are data and are not translated. No HTML, URLs or styles: it is data only and needs no consent.
 
+The app shows the page under its own "현재 상태" heading. When the root is a `stack` or `card` whose **first child is a `badge`**, that badge moves to the heading's right end (the page's one state: `정상`, `연결 실패`, ...) and the body starts with the next node; an older app shows it as the first line. Put the state there instead of a leading `●`/`○` in a text line.
+
 Live: `GET /server-extensions` has `panel`; a change is the live-only event `extension_panel_updated` (`{extension, panel}`, `panel` null when removed); the client posts events to `POST /server-extensions/:extension/panel/event` `{event}`. A page that must draw more than the nodes can (a slider, an editor) uses the client half, below.
 
 ### A richer page: Svelte without a client half (`pipaya.components`)
