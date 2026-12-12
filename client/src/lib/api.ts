@@ -84,6 +84,8 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/x/") ||
 		path === "/extensions/settings" ||
 		path.startsWith("/extensions/") ||
+		path === "/device-prefs" ||
+		path.startsWith("/device-prefs/") ||
 		path === "/client-settings" ||
 		path.startsWith("/client-settings/") ||
 		path === "/server-extensions" ||

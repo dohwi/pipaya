@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import type { DevicePrefsStore } from "../device-prefs.ts";
-import { notFound } from "../errors.ts";
+import { HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
@@ -41,23 +41,46 @@ const Ack = Type.Object({
 
 /**
  * Device preferences an agent may change on the user's word (see device-prefs.ts). A device reports and applies; an agent
- * (or any admin/paired caller) reads them and queues a change. `wait` (seconds, up to 30) holds the answer until the device
+ * (or the admin) reads them and queues a change. Paired callers see only their own devices. `wait` (seconds, up to 30) holds the answer until the device
  * applied it.
  */
-export function registerDevicePrefsRoutes(server: FastifyInstance, store: DevicePrefsStore, bus: EventBus): void {
+export function registerDevicePrefsRoutes(
+	server: FastifyInstance,
+	store: DevicePrefsStore,
+	bus: EventBus,
+	callerOf: (raw: object) => string | null,
+	canManage: (id: string, caller: string | null) => boolean,
+): void {
+	const check = (req: { raw: object; params: { deviceId: string } }) => {
+		const caller = callerOf(req.raw);
+		const { deviceId } = req.params;
+		if (!store.canAccess(deviceId, caller) || !canManage(deviceId, caller)) {
+			throw new HttpError(403, "forbidden", "device belongs to another paired token");
+		}
+		return caller;
+	};
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	app.get("/device-prefs", {
-		schema: { description: "Devices that reported their preferences: in front first, then open, then closed in the last 10 minutes", response: { 200: Type.Object({ devices: Type.Array(Entry) }), ...errors(401) } },
-		handler: async () => ({ devices: store.list() }),
+		schema: { description: "Devices that reported their preferences: in front first, then open, then closed in the last 10 minutes", response: { 200: Type.Object({ devices: Type.Array(Entry) }), ...errors(401, 403) } },
+		handler: async (req) => {
+			const caller = callerOf(req.raw);
+			return { devices: store.list(caller).filter((d) => canManage(d.deviceId, caller)) };
+		},
 	});
 	app.get("/device-prefs/:deviceId", {
-		schema: { params: Params, response: { 200: Entry, ...errors(401, 404) } },
-		handler: async (req) => store.get(req.params.deviceId) ?? Promise.reject(notFound("device")),
+		schema: { params: Params, response: { 200: Entry, ...errors(401, 403, 404) } },
+		handler: async (req) => {
+			check(req);
+			const entry = store.get(req.params.deviceId);
+			if (!entry) throw notFound("device");
+			return entry;
+		},
 	});
 	app.put("/device-prefs/:deviceId", {
-		schema: { params: Params, body: Report, response: { 200: Type.Object({ pending: Type.Array(Pending) }), ...errors(400, 401) } },
+		schema: { params: Params, body: Report, response: { 200: Type.Object({ pending: Type.Array(Pending) }), ...errors(400, 401, 403) } },
 		handler: async (req) => {
-			store.report(req.params.deviceId, req.body);
+			const caller = check(req);
+			store.report(req.params.deviceId, req.body, caller);
 			return { pending: store.pendingFor(req.params.deviceId) };
 		},
 	});
@@ -66,9 +89,10 @@ export function registerDevicePrefsRoutes(server: FastifyInstance, store: Device
 			params: Params,
 			querystring: Type.Object({ wait: Type.Optional(Type.Integer({ minimum: 0, maximum: 30, description: "Seconds to wait for the device to apply it" })) }),
 			body: Change,
-			response: { 200: Type.Object({ change: Pending, result: Type.Union([Result, Type.Null()]) }), ...errors(400, 401, 404) },
+			response: { 200: Type.Object({ change: Pending, result: Type.Union([Result, Type.Null()]) }), ...errors(400, 401, 403, 404) },
 		},
 		handler: async (req) => {
+			check(req);
 			const change = store.request(req.params.deviceId, req.body, "api");
 			bus.publish(null, "device_prefs_requested", { deviceId: change.deviceId, id: change.id }, { ephemeral: true });
 			const wait = req.query.wait ?? 0;
@@ -77,11 +101,17 @@ export function registerDevicePrefsRoutes(server: FastifyInstance, store: Device
 		},
 	});
 	app.get("/device-prefs/:deviceId/changes", {
-		schema: { params: Params, response: { 200: Type.Object({ pending: Type.Array(Pending) }), ...errors(401) } },
-		handler: async (req) => ({ pending: store.pendingFor(req.params.deviceId) }),
+		schema: { params: Params, response: { 200: Type.Object({ pending: Type.Array(Pending) }), ...errors(401, 403) } },
+		handler: async (req) => {
+			check(req);
+			return { pending: store.pendingFor(req.params.deviceId) };
+		},
 	});
 	app.post("/device-prefs/:deviceId/changes/:id/ack", {
-		schema: { params: Type.Object({ deviceId: DeviceId, id: Type.String({ maxLength: 80 }) }), body: Ack, response: { 200: Type.Object({ ok: Type.Boolean() }), ...errors(400, 401) } },
-		handler: async (req) => ({ ok: store.acknowledge(req.params.deviceId, req.params.id, req.body) }),
+		schema: { params: Type.Object({ deviceId: DeviceId, id: Type.String({ maxLength: 80 }) }), body: Ack, response: { 200: Type.Object({ ok: Type.Boolean() }), ...errors(400, 401, 403) } },
+		handler: async (req) => {
+			check(req);
+			return { ok: store.acknowledge(req.params.deviceId, req.params.id, req.body) };
+		},
 	});
 }
