@@ -516,7 +516,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--dlg-gap);
-		max-width: 680px;
+		/* fills the body: a 680px cap left a 100–200px blank column on the right once the dialog widens on big screens */
 	}
 	@media (max-width: 600px) {
 		.layout.phone {
