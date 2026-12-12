@@ -14,7 +14,6 @@
 	import { untrack } from "svelte";
 	import { errorText, type Api, type ApiError } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
-	import { saveItemIcon } from "../../lib/item-icons";
 	import { skillOf } from "../../lib/tools";
 	import type { SessionContext, SkillInfo, SkillList, SkillSource } from "../../lib/types";
 	import DialogBody from "../ui/DialogBody.svelte";
@@ -143,9 +142,7 @@
 		if (fileBusy) return;
 		fileBusy = true;
 		try {
-			const owner = app.serverId;
 			data = await api.deleteSkill(src.name, target.cwd, src.path);
-			if (owner) void saveItemIcon([owner, "skill", src.path], null).catch(() => {});
 			app.skillsTick++;
 			if (viewing !== src.name) return;
 			if (directOnly) onclose();
@@ -169,7 +166,7 @@
 {/snippet}
 	<ListItem off={!on} onopen={() => (viewing = s.name)} actions={hasReset ? resetAction : undefined}>
 		{#snippet lead()}
-			<ItemIcon serverId={app.serverId} kind="skill" id={s.path} name={s.name} off={!on} large />
+			<ItemIcon serverId={app.serverId} kind="skill" id={s.name} cwd={target.cwd} {refresh} off={!on} large />
 		{/snippet}
 		{#snippet title()}
 			<span class="name mono">{s.name}</span>

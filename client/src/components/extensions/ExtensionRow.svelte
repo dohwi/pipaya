@@ -45,7 +45,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <article class="card" class:dim {id} tabindex={id ? -1 : undefined} aria-label={name}>
 	<div class="line">
-		<ItemIcon {...logo} {name} large />
+		<ItemIcon {...logo} large />
 		<button type="button" class="expand wide" onclick={onopen}>
 			<span class="who">
 				<span class="top">

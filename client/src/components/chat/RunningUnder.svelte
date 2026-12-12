@@ -1,8 +1,8 @@
 <script lang="ts">
-	import Icon from "../ui/Icon.svelte";
+	import ToolMark from "./ToolMark.svelte";
 	import { t } from "../../lib/i18n";
 	import { clock } from "../../lib/format";
-	import { toolIcon, toolSummary } from "../../lib/tools";
+	import { toolSummary } from "../../lib/tools";
 	import type { ToolStep } from "../../lib/reply-blocks";
 
 	/**
@@ -32,7 +32,7 @@
 </script>
 
 <div class="running" role="status" aria-label={label} title={label}>
-	<Icon name={toolIcon(first.name, first.args)} />
+	<ToolMark id={first.id} name={first.name} args={first.args} />
 	<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
 	<span class="lbl">{t("실행 중")}</span>
 	<span class="what mono">{what}</span>

@@ -1,35 +1,33 @@
 import { describe, expect, test } from "bun:test";
-import { checkIconFile, itemInitial, itemTone, pngPrefix, presets, saveItemIcon, validIcon } from "../src/lib/item-icons";
-import { iconFileToBase64 } from "../src/lib/model-icon-image";
+import { callImage, decodeIcons } from "../src/lib/item-icons";
+import { isExtensionForbiddenClientPath } from "../src/lib/api";
 
-describe("personal item icons", () => {
-	test("the fallback handles whitespace, Unicode and empty labels", () => {
-		expect(itemInitial("  browser-bridge")).toBe("B");
-		expect(itemInitial("검색")).toBe("검");
-		expect(itemInitial("📱 device")).toBe("📱");
-		expect(itemInitial("0")).toBe("0");
-		expect(itemInitial("  ")).toBe("?");
-		expect(["ok", "info", "warn", "danger", "peer"]).toContain(itemTone("browser-bridge"));
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+describe("file-backed item icons", () => {
+	test("only bounded PNG data is used, never an external image URL or emoji", () => {
+		const result = decodeIcons({ images: [png, "https://example.org/logo.png", "🌐", png.repeat(1000)], keys: { good: 0, url: 1, emoji: 2, large: 3, missing: 4 } });
+		expect([...result]).toEqual([["good", `data:image/png;base64,${png}`]]);
+		expect(isExtensionForbiddenClientPath("GET", "/tool-icons")).toBe(true);
 	});
-	test("only the picker presets or a bounded PNG data URL are displayed", () => {
-		for (const value of presets) expect(validIcon(value)).toBe(value);
-		const png = pngPrefix + "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-		expect(validIcon(png)).toBe(png);
-		for (const value of [null, undefined, false, 0, "", {}, "https://example.org/logo.png", "data:image/svg+xml,<svg/>", pngPrefix + "oops", png + "A".repeat(32768)]) {
-			expect(validIcon(value)).toBeNull();
-		}
+	test("role, skill and tool images have separate namespaces", () => {
+		const icons = new Map([["role:review", "role"], ["skill-dir:review", "skill"], ["tool:review", "tool"], ["role:global/review", "global"]]);
+		for (const name of ["delegate", "subagent"]) expect(callImage(icons, name, { role: "review" })).toBe("role");
+		expect(callImage(icons, "delegate", { role: "global/review" })).toBeUndefined();
+		expect(callImage(icons, "read", { path: "C:\\skills\\review\\SKILL.md" })).toBe("skill");
+		expect(callImage(icons, "review", {})).toBe("tool");
+		expect(callImage(icons, "bash", {})).toBeUndefined();
 	});
-	test("bounds the header dimensions before decoding and rejects mismatched image formats", async () => {
-		const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"), (c) => c.charCodeAt(0));
-		const image = (type = "image/png") => new File([bytes], "test.png", { type });
-		expect(await checkIconFile(image())).toBeNull();
-		expect(await checkIconFile(image("image/jpeg"))).toBe("invalid");
-		new DataView(bytes.buffer).setUint32(16, 100000);
-		expect(await checkIconFile(image())).toBe("large");
-		expect(await checkIconFile(new File([new Uint8Array(5242881)], "test.png"))).toBe("large");
+	test("an MCP tool with known ownership never borrows a prefix match", () => {
+		const icons = decodeIcons({ images: [png], keys: { "mcp:web_hub": 0 }, owners: { mcp_web_hub_search: "web" } });
+		expect(callImage(icons, "mcp_web_hub_search", {})).toBeUndefined();
+		expect(callImage(icons, "acp_tool", {}, { mcpServer: "web_hub" })).toBe(`data:image/png;base64,${png}`);
+		expect(callImage(icons, "acp_tool", { acpTitle: "web_hub: search" })).toBeUndefined();
 	});
-	test("a non-image is rejected before decoding or storing it", async () => {
-		await expect(iconFileToBase64(new File(["data"], "fake.png", { type: "text/plain" }), 64)).rejects.toThrow();
-		await expect(saveItemIcon(["dev", "role", "review"], "not an icon")).rejects.toThrow();
+	test("exact names win over MCP prefixes, including underscores and ACP names", () => {
+		const icons = new Map([["mcp:web", "w"], ["mcp:web_hub", "hub"], ["tool:mcp_web_hub_search", "specific"]]);
+		expect(callImage(icons, "mcp_web_hub_search", {})).toBe("specific");
+		expect(callImage(icons, "mcp_web_hub_fetch_page", {})).toBe("hub");
+		expect(callImage(icons, "mcp__web_hub__fetch_page", {})).toBe("hub");
+		expect(callImage(icons, "mcp_webster_read", {})).toBeUndefined();
 	});
 });

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { untrack } from "svelte";
-	import { saveItemIcon } from "../../lib/item-icons";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -124,14 +123,8 @@
 		if (ok) form = null;
 	}
 	const toggle = (r: SubagentInfo, on: boolean) => run((a) => a.setSubagentEnabled(r.name, r.scope, on, cwd));
-	async function remove(r: SubagentInfo) {
-		const owner = serverId;
-		const removed = await run((a) => a.deleteSubagent(r.name, r.scope, cwd));
-		if (removed) void saveItemIcon([owner, "role", r.file], null).catch(() => {});
-		return removed;
-	}
 	async function removeAndClose(r: SubagentInfo) {
-		if (await remove(r)) form = null;
+		if (await run((a) => a.deleteSubagent(r.name, r.scope, cwd))) form = null;
 	}
 	const editingRole = $derived(form?.original ? (list?.subagents.find((x) => x.name === form?.original && x.scope === form?.scope) ?? null) : null);
 
@@ -181,7 +174,7 @@
 			</div>
 			{#if form.original}
 				<div class="ftitle">
-					{#if editingRole}<ItemIcon {serverId} kind="role" id={editingRole.file} name={editingRole.name} off={!editingRole.enabled || editingRole.overridden} large />{/if}
+					{#if editingRole}<ItemIcon {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} large />{/if}
 					<span class="name mono">{form.original}</span>
 					<Badge size="sm" variant="outline">{scopeText(form.scope)}</Badge>
 				</div>
@@ -260,7 +253,7 @@
 						{@const metaSummary = `${r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}${r.thinking ? ` · ${r.thinking}` : ""} · ${t("도구 {n}개", { n: r.tools.length })} · ${t("최대 {n}회", { n: r.maxTurns })}`}
 						<li animate:reflow in:rowIn out:rowOut data-role={r.name}>
 							<ListItem off={!r.enabled || r.overridden} onopen={() => edit(r)}>
-								{#snippet lead()}<ItemIcon {serverId} kind="role" id={r.file} name={r.name} off={!r.enabled || r.overridden} large />{/snippet}
+								{#snippet lead()}<ItemIcon {serverId} kind="role" id={`${r.scope}/${r.name}`} {cwd} {refresh} off={!r.enabled || r.overridden} large />{/snippet}
 								{#snippet title()}
 									<span class="name mono">{r.name}</span>
 									<Badge size="sm" variant="outline" title={r.model && modelRefName(models, r.model) !== r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || undefined) : undefined}>{r.model ? modelRefName(models, r.model) : t("호출한 대화의 모델")}</Badge>

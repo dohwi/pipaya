@@ -1,0 +1,16 @@
+# 도구 로고 파일 · Tool icons
+
+서버가 읽는 위치에 정사각형 PNG를 두면 목록(40px)과 대화의 도구 호출(16px)에 같은 그림이 표시됩니다. 권장 크기는 128×128, 최대 512×512·64 KiB입니다. PNG가 없거나 잘못됐으면 종류별 기본 아이콘을 씁니다. 아이콘을 누르는 설정이나 기기별 이모지 선택은 없습니다. 예전 기기별 선택값은 읽거나 삭제하지 않습니다.
+
+| 대상 / Source | 경로 / PNG path |
+| --- | --- |
+| 서브에이전트 / Role | `.agents/subagents/review.png` next to `review.md` (project or home) |
+| 스킬 / Skill | `icon.png` next to `SKILL.md` |
+| 서버 확장 / Server extension | `icon.png` in the extension root, or `notes.png` next to a standalone `notes.ts` |
+| MCP | `<dataDir>/icons/mcp/<server-name>.png` (one per server) |
+| 내장 도구 / Built-in tool | `<dataDir>/icons/tools/<tool-name>.png`, e.g. `bash.png` |
+| 클라이언트 확장 / Client extension | `<dataDir>/icons/client/<id>.png`, otherwise its server companion's icon |
+
+`<dataDir>`는 해당 서버의 데이터 폴더입니다(기본 `~/.pipaya`, 카나리 등 별도 설치는 다를 수 있음). 파일 추가·교체 후 목록의 새로고침을 누르거나 앱을 다시 여세요. 역할 이름이 같으면 현재 프로젝트에서 실제로 선택된 역할을 따릅니다. 다른 폴더로 옮기거나 이름을 바꿀 때 파일도 함께 옮기세요. 기존 대화도 현재 파일을 사용합니다. 여러 도구의 묶음은 요약 아이콘을 유지하고, 펼치면 각각의 로고가 보입니다.
+
+Place a PNG in the server-side location above. Reload the list or reopen the client after replacing files. The catalog is limited to 2 MiB of image bytes per workspace. Missing or invalid images and older servers fall back to standard glyphs. No external image fetches. Mixed tool groups keep their summary glyph; individual calls and single-tool summaries use the applicable image.

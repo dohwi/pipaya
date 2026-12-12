@@ -231,6 +231,8 @@ def main():
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
         tlines = text.split("\n")
         for i, line in enumerate(tlines):
+            if f.name in ("ItemIcon.svelte", "ToolMark.svelte") and re.search(r"<(?:button|input|IconButton|Modal)\b|\bonclick=", line):
+                hits.append((f"{f.relative_to(ROOT)}:{i + 1}", "read-only-icon", line.strip()[:90]))
             if CHIP.search(line):
                 ok = "data-lint-ok" in line or "<!--" in line or str(f.relative_to(ROOT)) in CHIP_OK
                 (allowed if ok else hits).append((f"{f.relative_to(ROOT)}:{i + 1}", "chip", line.strip()[:90]))

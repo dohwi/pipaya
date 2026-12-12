@@ -655,6 +655,14 @@ export class ExtensionHost {
 		await this.unloadAll();
 	}
 
+	/** Fixed image beside a single script, or at the root of a folder package. */
+	iconSources() {
+		return this.loaded.map(({ rootDir, path, settingsId, companion, tools }) => ({
+			file: rootDir ? join(rootDir, "icon.png") : `${path.slice(0, -extname(path).length)}.png`,
+			settingsId, companion, tools,
+		}));
+	}
+
 	list(): ExtensionInfo[] {
 		return this.loaded.map(({ name, path, tools, commands, commandFamilies, methods, routes, providers, flags, events, companion, title, version, description, descriptions, translations, settings, settingsId, clientFile, panel, ui, error }) => ({
 			name, path, tools, commands, commandFamilies, methods, routes, providers, settingsId, ...(companion ? { companion } : {}), ...(clientFile && existsSync(clientFile) ? { clientPackage: true } : {}),

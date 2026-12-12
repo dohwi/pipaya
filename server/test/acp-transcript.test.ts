@@ -9,6 +9,13 @@ const meta = { provider: "acp-claude", model: "claude1" };
 const user = (text: string) => ({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 
+test("MCP icons use adapter metadata, not text in the heading or arguments", () => {
+	const rawInput = { server: "web_hub", tool: "search", arguments: {} };
+	expect(mapTool("t", { title: "web_hub: search", rawInput }, "acp-codex").details.acp.mcpServer).toBe("web_hub");
+	expect(mapTool("t", { title: "web_hub: search", rawInput: { server: "web_hub" } }, "acp-codex").details.acp.mcpServer).toBeUndefined();
+	expect(mapTool("t", { _meta: { claudeCode: { mcpServer: { name: "web_hub" } } } }, "acp-claude").details.acp.mcpServer).toBe("web_hub");
+});
+
 describe("Antigravity command outcomes", () => {
 	const truncated = "The tool's output was truncated due to being too long. You can find the full output in a file at /example/log\n\nHere is a preview with the middle of the output truncated:\n";
 	for (const [prefix, code] of [["", 0], ["", 127], ["Duration: 10s\n", 1], [truncated, 2], [`${truncated}Duration: 1m2s\n`, 4]] as const) {

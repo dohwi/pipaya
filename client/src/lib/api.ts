@@ -84,6 +84,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/x/") ||
 		path === "/extensions/settings" ||
 		path.startsWith("/extensions/") ||
+		path === "/tool-icons" ||
 		path === "/device-prefs" ||
 		path.startsWith("/device-prefs/") ||
 		path === "/client-settings" ||
@@ -882,6 +883,7 @@ export class Api {
 	saveSkill = (name: string, body: { description: string; manualOnly: boolean; body: string; cwd?: string }) => this.req<SkillList>("PUT", `/skills/${encodeURIComponent(name)}/source`, body);
 	deleteSkill = (name: string, cwd: string, expectedPath: string) =>
 		this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}?${new URLSearchParams({ cwd, expectedPath })}`);
+	toolIcons = (cwd?: string | null) => this.req<import("./item-icons").IconCatalog>("GET", `/tool-icons${cwd === null ? "?scope=server" : cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
 	/** Saves the whole list. A secret sent back as the mask keeps its stored value. */
 	setMcp = (servers: McpServer[]) => this.req<McpInfo>("PUT", "/mcp", { servers }, undefined, 60_000);

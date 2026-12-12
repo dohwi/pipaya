@@ -20,7 +20,6 @@
 	import { abortable } from "../../lib/abortable";
 	import { recentreOn } from "../../lib/dialog";
 	import { errorText, type Api } from "../../lib/api";
-	import { renameMcpIcon, saveItemIcon } from "../../lib/item-icons";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { t } from "../../lib/i18n";
@@ -103,14 +102,8 @@
 	};
 	const all = () => (data?.servers ?? []).map(plain);
 	const toggle = (s: McpServerInfo, enabled: boolean) => save(all().map(x => (x.name === s.name ? { ...x, enabled } : x)));
-	async function remove(s: McpServerInfo) {
-		const owner = serverId;
-		const removed = await save(all().filter(x => x.name !== s.name));
-		if (removed && owner) void saveItemIcon([owner, "mcp", s.name], null).catch(() => {});
-		return removed;
-	}
 	async function removeAndClose(s: McpServerInfo) {
-		if (await remove(s)) closeForm();
+		if (await save(all().filter(x => x.name !== s.name))) closeForm();
 	}
 	async function reconnect(s: McpServerInfo) {
 		if (busy) return;
@@ -269,9 +262,7 @@
 		};
 		const rest = all().filter(x => x.name !== f.original);
 		const list = f.original ? all().map(x => (x.name === f.original ? next : x)) : [...rest, next];
-		const owner = serverId;
 		if (await save(list)) {
-			if (owner && old && old.name !== next.name) void renameMcpIcon(owner, old.name, next.name).catch(() => {});
 			form = null;
 			if (f.original) onselect?.(null);
 		}
@@ -317,7 +308,7 @@
 			{#if editingServer}
 				<div class="detail-card">
 					<div class="detail-head">
-						<ItemIcon {serverId} kind="mcp" id={editingServer.name} name={editingServer.name} off={!editingServer.enabled} large />
+						<ItemIcon {serverId} kind="mcp" id={editingServer.name} {refresh} off={!editingServer.enabled} large />
 						<div class="detail-ident">
 							<div class="detail-title">
 								<span class="detail-name mono">{editingServer.name}</span>
@@ -449,7 +440,7 @@
 			{#each shown as s (s.name)}
 				<li animate:reflow in:rowIn out:rowOut>
 					<ListItem off={!s.enabled} onopen={() => edit(s)}>
-						{#snippet lead()}<ItemIcon {serverId} kind="mcp" id={s.name} name={s.name} off={!s.enabled} large />{/snippet}
+						{#snippet lead()}<ItemIcon {serverId} kind="mcp" id={s.name} {refresh} off={!s.enabled} large />{/snippet}
 						{#snippet title()}
 							<span class="name mono">{s.name}</span>
 							<Badge size="sm" tone={statusTone(s.status)}>{statusText(s.status)}</Badge>
