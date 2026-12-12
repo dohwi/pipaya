@@ -22,7 +22,7 @@ import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPromp
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
-import { BackgroundBashManager } from "./bg-bash.ts";
+import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
@@ -3826,7 +3826,12 @@ export class SessionManager {
 				return `${r.toolName}:${JSON.stringify(args ?? {})}:${msg}`;
 			});
 		const errorSignature = errorParts.length ? errorParts.join("|") : undefined;
-		const next = afterTurn(live, rawContent, limits, errorSignature);
+		// Waiting on a live job isn't a stuck loop. Still count the turn and any sibling calls in the batch.
+		const waits = event.toolResults.filter((r) => r.toolName === BG_BASH_JOB_TOOL && !r.isError && (r.details as { waited?: boolean } | undefined)?.waited);
+		const guardedContent = waits.length && Array.isArray(rawContent)
+			? rawContent.filter((b) => !waits.some((r) => r.toolCallId === b?.id))
+			: rawContent;
+		const next = afterTurn(live, guardedContent, limits, errorSignature);
 		live.turns = next.turns;
 		live.recentCalls = next.recentCalls;
 		live.cycleWindow = next.cycleWindow ?? [];
