@@ -52,7 +52,6 @@
 	import ExtensionPanels from "./components/extensions/ExtensionPanels.svelte";
 	import ExtensionDock from "./components/extensions/ExtensionDock.svelte";
 	import WorkspaceFileTree from "./components/workspace/WorkspaceFileTree.svelte";
-	import WorkspaceFilePane from "./components/workspace/WorkspaceFilePane.svelte";
 	import { workspaceViewer } from "./lib/workspace-viewer.svelte";
 	import { isScheduledDir, workDir } from "./lib/nav";
 	import ExtensionFloating from "./components/extensions/ExtensionFloating.svelte";
@@ -101,6 +100,7 @@
 		queue: () => import("./components/chat/QueueModal.svelte"),
 		goal: () => import("./components/agent/GoalDialog.svelte"),
 		filePreview: () => import("./components/chat/FilePreview.svelte"),
+		workspaceFile: () => import("./components/workspace/WorkspaceFilePane.svelte"),
 		dirPicker: () => import("./components/server/DirPicker.svelte"),
 		serverForm: () => import("./components/server/ServerForm.svelte"),
 		linkCard: () => import("./components/chat/LinkCard.svelte"),
@@ -534,7 +534,7 @@
 						     window listeners); the chat comes back as it was when the graph closes -->
 						{#if !app.graphOpen}
 							{#if workspaceViewer.activeFile}
-								<WorkspaceFilePane />
+								<Lazy load={load.workspaceFile} />
 							{:else if group}
 								<GroupView {group} />
 							{:else}
