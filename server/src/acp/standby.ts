@@ -1,0 +1,68 @@
+import { statSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import type { AcpLaunch } from "./profiles.ts";
+import { AcpRpc, RpcError } from "./rpc.ts";
+
+interface Target { profile: string; cwd: string; launch: AcpLaunch }
+interface Slot extends Target {
+	rpc: AcpRpc;
+	folder: string;
+	timer: ReturnType<typeof setTimeout>;
+}
+
+// A worktree can be replaced at the same path while the menu is open.
+function folderId(cwd: string) {
+	const st = statSync(cwd, { bigint: true });
+	return `${st.dev}:${st.ino}`;
+}
+
+/** One short-lived process per server. Only initialize: never open a conversation, attach MCP, or send a prompt. */
+export class AcpStandby {
+	private slot?: Slot;
+	private closing?: Promise<void>;
+	private last = -Infinity;
+	constructor(private readonly ttl = 15_000) {}
+
+	prepare(target: Target): boolean {
+		if (this.slot) {
+			if (this.matches(this.slot, target)) return true;
+			void this.clear();
+			return false;
+		}
+		if (this.closing || Date.now() - this.last < 2_000) return false;
+		this.last = Date.now();
+		const folder = folderId(target.cwd);
+		const rpc = new AcpRpc(target.launch, target.cwd, () => {}, async () => { throw new RpcError(-32601, "Method not found"); });
+		const expire = () => { if (this.slot?.rpc === rpc) this.clear(); };
+		const timer = setTimeout(expire, this.ttl);
+		timer.unref?.();
+		this.slot = { ...target, folder, rpc, timer };
+		void rpc.initialize().catch(expire);
+		return true;
+	}
+
+	private matches(slot: Slot, target: Target) {
+		return !slot.rpc.dead && slot.profile === target.profile && slot.cwd === target.cwd
+			&& isDeepStrictEqual(slot.launch, target.launch) && slot.folder === folderId(target.cwd);
+	}
+
+	take(target: Target): AcpRpc | undefined {
+		const slot = this.slot;
+		if (!slot) return;
+		if (!this.matches(slot, target)) {
+			void this.clear();
+			return;
+		}
+		this.slot = undefined;
+		clearTimeout(slot.timer);
+		return slot.rpc;
+	}
+
+	clear(profile?: string) {
+		const slot = this.slot;
+		if (!slot || (profile && slot.profile !== profile)) return this.closing;
+		this.slot = undefined;
+		clearTimeout(slot.timer);
+		return this.closing = slot.rpc.close().catch(() => {}).finally(() => { this.closing = undefined; });
+	}
+}

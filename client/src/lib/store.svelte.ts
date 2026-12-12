@@ -2813,11 +2813,29 @@ class AppStore {
     remove(`${K.sessionLaunch}.${serverId}`);
   }
 
+  private preparingChat?: { key: string; at: number };
+
+  /** A launch menu opened or typing began in a session-less draft. Never wait for this hint. */
+  prepareChat(serverId: string | null, cwd: string, draft = false) {
+    const link = serverId && this.links[serverId];
+    if (!link || !link.online || !link.loaded || (!draft && link.loadingLaunchProfiles)) return;
+    const choice = draft ? this.draft : resolveLaunch(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
+    if (!choice?.model || !isAcpProvider(choice.provider)) return;
+    const { provider, model } = choice;
+    const key = JSON.stringify([link.id, provider, model, cwd]);
+    const last = this.preparingChat;
+    const at = Date.now();
+    if (last?.key === key && at - last.at < 10_000) return;
+    this.preparingChat = { key, at };
+    void link.api.prepareAcp(provider, model, cwd).catch(() => {}); // older servers simply start on create
+  }
+
   /** Start a fresh session in the requested folder, even if another empty session is already open. */
   async startChat(selection?: Draft, { cwd = this.workdir }: { cwd?: string } = {}): Promise<void> {
     const link = this.link;
     if (!link) return this.newChat();
     const sid = link.id;
+    this.preparingChat = undefined;
     if (!selection) {
       const preferred = preferredLaunch(this.launchPrefsOf(sid));
       // Don't wait on CLI status for a normal API choice. If the selection or fallback can be a CLI, resolve once
@@ -3231,6 +3249,7 @@ class AppStore {
           this.toastNoModel();
           return false;
         }
+        this.preparingChat = undefined;
         const s = await api.createSession({
           cwd: this.workdir === "." ? undefined : this.workdir,
           provider: d.provider,

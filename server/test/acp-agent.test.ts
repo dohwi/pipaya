@@ -349,6 +349,35 @@ test("picking another model while answering applies to the queued turn, not the 
 	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
 	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
 });
+test("first output timing is reported once and excludes prompt content", async () => {
+	const samples: unknown[] = [];
+	const { agent } = setup({ onFirstTurn: timing => samples.push(timing) });
+	await agent.warm();
+	expect(samples).toEqual([]);
+	await agent.prompt("say hello");
+	await agent.prompt("which model");
+	expect(samples).toEqual([{ kind: "agy", standby: false, initializeMs: expect.any(Number), openMs: expect.any(Number), setupWaitMs: expect.any(Number), firstOutputMs: expect.any(Number) }]);
+});
+test("the first prompt skips redundant settings but still applies changed choices", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "acp-choices-")), log = join(dir, "life");
+	const { agent, last } = setup({ modelValue: "default", launch: { ...launch, env: { FAKE_ACP_LIFECYCLE: log } } });
+	try {
+		await agent.warm();
+		await agent.prompt("which model");
+		expect(last().content).toEqual([{ type: "text", text: "default/default" }]);
+		const writes = () => readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("set ")).map(l => l.split(" ")[1]);
+		expect(writes()).toEqual([]);
+		agent.selectNextModel({ ...agent.state.model, id: "agy1/big" }, "big");
+		agent.serviceTier = "default";
+		agent.state.thinkingLevel = "high";
+		await agent.prompt("which model");
+		expect(last().content).toEqual([{ type: "text", text: "big/high" }]);
+		expect(writes()).toEqual(["model=big", "effort=high"]);
+		agent.serviceTier = "priority";
+		await agent.prompt("which model");
+		expect(writes()).toEqual(["model=big", "effort=high", "fast=true"]);
+	} finally { await agent.dispose(); rmSync(dir, { recursive: true, force: true }); }
+});
 test("warming starts the CLI and sends the model once; the prompt reuses that process without a second start", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "acp-warm-")), log = join(dir, "life");
 	try {

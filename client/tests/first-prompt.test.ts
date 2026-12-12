@@ -254,3 +254,28 @@ test("continue with another model after a spent limit only prepares the composer
 	// nothing was sent and the server was never called
 	expect(calls.filter((x) => x === "send" || x.startsWith("api."))).toEqual([]);
 });
+
+
+test("opening the launch menu and typing share one CLI hint, not a chat or a prompt", async () => {
+	const { ctx, calls } = setup();
+	const choice = { provider: "acp-claude", model: "claude1" };
+	const hints: string[][] = [];
+	const link = { id: "test", loaded: true, online: true, serverDefault: choice,
+		models: [{ provider: choice.provider, id: choice.model, configured: true }],
+		launchChoices: [{ ref: { provider: choice.provider, profile: choice.model }, cli: true }],
+		api: { prepareAcp: async (...args: string[]) => { hints.push(args); throw new Error("old server"); } },
+	};
+	Object.defineProperty(ctx, "links", { value: { test: link } });
+	ctx.prepareChat("test", ".", true); // initially an API draft
+	link.online = false;
+	ctx.prepareChat("test", ".");
+	expect(hints).toEqual([]);
+	link.online = true;
+	ctx.prepareChat("test", ".");
+	Object.assign(ctx.draft, choice);
+	ctx.prepareChat("test", ".", true);
+	ctx.prepareChat("test", "other", true);
+	expect(hints).toEqual([[choice.provider, choice.model, "."], [choice.provider, choice.model, "other"]]);
+	expect(calls).toEqual([]);
+	expect(ctx.sessions).toEqual([]);
+});

@@ -21,8 +21,8 @@ export class AcpRpc {
 	get dead() { return !!this.failure || this.child.exitCode !== null || !!this.closing; }
 
 	constructor(launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string,
-		private readonly notifyHandler: (method: string, params: Wire) => void,
-		private readonly requestHandler: (method: string, params: Wire) => Promise<Wire>, private readonly bridgeBearer?: string) {
+		private notifyHandler: (method: string, params: Wire) => void,
+		private requestHandler: (method: string, params: Wire) => Promise<Wire>, private bridgeBearer?: string) {
 		this.child = Bun.spawn([launch.command, ...launch.args], {
 			windowsHide: true,
 			cwd, env: launch.env, detached: this.grouped, stdin: "pipe", stdout: "pipe", stderr: "pipe",
@@ -39,6 +39,16 @@ export class AcpRpc {
 			const tail = redactSecrets(this.redactBridgeBearer(this.tail.toString().trim())).slice(-600);
 			this.fail(new Error(`agent process exited (code ${code})${tail ? `: ${tail}` : ""}`));
 		});
+	}
+	private initialized?: Promise<Wire>;
+	initialize() {
+		return this.initialized ??= this.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
+	}
+	/** Bind an unused standby process before the first session/new. */
+	attach(notify: typeof this.notifyHandler, request: typeof this.requestHandler, bearer?: string) {
+		this.notifyHandler = notify;
+		this.requestHandler = request;
+		this.bridgeBearer = bearer;
 	}
 	private redactBridgeBearer(text: string): string {
 		return this.bridgeBearer ? text.replaceAll(this.bridgeBearer, "[redacted]") : text;

@@ -1,6 +1,7 @@
 <script lang="ts" module>
 	import type { IconName } from "./Icon.svelte";
 	export interface RowMenuItem {
+		prepare?: () => void;
 		icon: IconName;
 		label: string;
 		/** Tooltip; "" for none */
@@ -242,7 +243,7 @@
 }} />
 
 {#snippet menuItem(it: RowMenuItem)}
-	<button class="mi wide" role="menuitem" tabindex="-1" title={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onclick={() => pick(it.run)}><Icon name={it.icon} /><span>{it.label}</span></button>
+	<button class="mi wide" role="menuitem" tabindex="-1" title={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onpointerenter={it.prepare} onfocus={it.prepare} onclick={() => pick(it.run)}><Icon name={it.icon} /><span>{it.label}</span></button>
 {/snippet}
 
 {#if shown && position}

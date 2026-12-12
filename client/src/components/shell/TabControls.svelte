@@ -35,6 +35,7 @@
 		const sid = app.serverId;
 		const cwd = workdir;
 		return () => newMenuEntries(platformName(sid ? app.links[sid]?.terminalSupport?.platform : undefined), {
+			prepareChat: () => app.prepareChat(sid, cwd),
 			chat: () => void (sid && app.openIn(sid, { workdir: cwd })),
 			terminal: () => void (sid && app.openIn(sid, { workdir: cwd, terminal: true })),
 		});

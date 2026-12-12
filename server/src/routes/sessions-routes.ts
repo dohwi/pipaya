@@ -60,6 +60,13 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return { ok: true };
 		},
 	});
+	app.post("/acp/prepare", {
+		schema: {
+			body: Type.Object({ provider: Type.String({ maxLength: 64 }), model: Type.String({ maxLength: 1024 }), cwd: Type.Optional(Type.String({ maxLength: 4096 })) }),
+			response: { 200: Type.Object({ warm: Type.Boolean() }), ...S.errors(400, 401, 403) },
+		},
+		handler: async ({ body }) => ({ warm: sessions.prepareAcp(body.provider, body.model, body.cwd) }),
+	});
 	app.post("/sessions", {
 		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 502) } },
 		handler: async (req, reply) => {

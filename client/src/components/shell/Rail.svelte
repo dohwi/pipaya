@@ -153,6 +153,7 @@
 				: null;
 		const items: MenuEntry[] = [
 			...newMenuEntries(os(sec), {
+				prepareChat: () => app.prepareChat(sid, workdir),
 				chat: () => app.openIn(sid, { workdir }),
 				terminal: () => app.openIn(sid, { workdir, terminal: true }),
 			}),
@@ -203,6 +204,7 @@
 		const workdir = asWorkdir(dir, app.links[sid]?.workspace?.root);
 		const copyTarget = manual ? (dir && dir !== "." ? dir : null) : b.root;
 		const items = projectMenuEntries(os(sec), false, {
+			prepareChat: () => app.prepareChat(sid, workdir),
 			chat: () => app.openIn(sid, { workdir }),
 			terminal: () => app.openIn(sid, { workdir, terminal: true }),
 			setWorkdir: manual ? () => pickProjectWorkdir(sid, b.root.slice("manual:".length), b.dirs) : undefined,

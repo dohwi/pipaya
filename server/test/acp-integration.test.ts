@@ -450,6 +450,51 @@ describe("plan usage", () => {
 });
 
 describe("agent CLI sessions", () => {
+	if (process.platform !== "win32") test("a new chat takes the menu's initialized CLI exactly once, even on immediate send", async () => {
+		const target = { provider: "acp-claude", model: "claude1", cwd: ws };
+		const request = AcpRpc.prototype.request;
+		// Other tests can leave a background model probe finishing. Track the actual RPCs by identity.
+		const started = new Set<AcpRpc>();
+		const opened: AcpRpc[] = [];
+		const prompted: AcpRpc[] = [];
+		const calls = spyOn(AcpRpc.prototype, "request").mockImplementation(function (this: AcpRpc, method, params, onReply) {
+			if (method === "initialize") started.add(this);
+			if (method === "session/new" && params.cwd === ws) opened.push(this);
+			if (method === "session/prompt" && opened.includes(this)) prompted.push(this);
+			return request.call(this, method, params, onReply);
+		});
+		const ids: string[] = [];
+		try {
+			const missing = join(ws, "not-created");
+			expect((await api("POST", "/acp/prepare", { ...target, cwd: missing })).json.warm).toBe(false);
+			expect(existsSync(missing)).toBe(false);
+			expect((await api("POST", "/acp/prepare", { ...target, model: "off1" })).json.warm).toBe(false);
+			expect((await api("POST", "/acp/prepare", target, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+			expect(started.size).toBe(0);
+			const before = (await api("GET", "/sessions")).json;
+			for (let i = 0; i < 2; i++) expect((await api("POST", "/acp/prepare", target)).json.warm).toBe(true);
+			expect((await api("GET", "/sessions")).json).toEqual(before);
+			expect(started.size).toBe(1);
+			const [prepared] = started;
+			expect(opened).toHaveLength(0);
+			for (let n = 1; n <= 2; n++) {
+				const id = (await api("POST", "/sessions", target)).json.id;
+				ids.push(id);
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: expect.stringMatching(/^default\//) }]);
+				expect(opened).toHaveLength(n);
+				expect(prompted).toHaveLength(n);
+				expect(prompted[n - 1]).toBe(opened[n - 1]);
+				if (n === 1) expect(opened[0]).toBe(prepared);
+				else expect(opened[1]).not.toBe(prepared);
+			}
+		} finally {
+			calls.mockRestore();
+			for (const id of ids) await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
 	test("publishes ephemeral ACP state, changes mode and sends a known slash command verbatim", async () => {
 		const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" });
 		const id = created.json.id as string;
@@ -670,6 +715,11 @@ describe("agent CLI sessions", () => {
 			]);
 			expect(messages.find((m) => m.role === "toolResult")?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
 			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+			const refresh = spyOn(app.sessions, "refreshChatModels");
+			try {
+				expect(JSON.stringify((await call("peer", { action: "list_models" })).content)).toContain("acp-claude");
+				expect(refresh).toHaveBeenCalledTimes(1);
+			} finally { refresh.mockRestore(); }
 			expect((await call("goal", { action: "get" })).content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
 			expect((await call("goal", { action: "create", objective: "test", tokenBudget: 0 })).isError).toBe(true);
 			expect((await call("bash", { command: "true" })).isError).toBe(true);
@@ -1041,6 +1091,20 @@ describe("agent CLI sessions", () => {
 			expect(lines[0]?.slice(5)).toBe(lines[1]?.slice(6));
 			expect(app.bus.history({ sessionId: id, after: 0, limit: 100 }).filter((e) => e.type === "run_finished").map((e) => e.data)).toMatchObject([{ status: "ok" }, { status: "ok" }]);
 		} finally { delete process.env.FAKE_ACP_LIFECYCLE; await api("DELETE", path); }
+	});
+
+	test("the first ACP prompt reaches the CLI without enumerating unrelated providers", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const refresh = spyOn(app.sessions, "refreshChatModels");
+		try {
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: expect.stringMatching(/^default\//) }]);
+			expect(refresh).not.toHaveBeenCalled();
+		} finally {
+			refresh.mockRestore();
+			await api("DELETE", `/sessions/${id}`);
+		}
 	});
 
 	if (process.platform !== "win32") test("a new chat starts its CLI before the first prompt, which reuses it; warming is limited and never for extensions", async () => {
