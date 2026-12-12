@@ -8,7 +8,7 @@
 	 * when `onopen` is given), optional trailing actions, an optional trailing control (a Switch) at the far right,
 	 * and full-width detail lines underneath.
 	 *
-	 *  lead     leading element, top-aligned with the header row (e.g. a 40px ItemIcon)
+	 *  lead     leading element, vertically centred in the header row (e.g. a 40px ItemIcon)
 	 *  onopen   turns the identity area into a button with a trailing chevron to open the item's detail/edit view
 	 *  title    the first line: the name followed by Badges (wraps on a narrow screen)
 	 *  sub      optional single-line subtitle under the title, sharing the leading icon's height (20 + 4 + 16 = 40px)
@@ -111,6 +111,8 @@
 	}
 	.lead,
 	.trail {
+		/* Wrapped badges can make the header taller than --row. Centre within it, excluding details below. */
+		align-self: center;
 		flex: none;
 		display: inline-flex;
 		align-items: center;
