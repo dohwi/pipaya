@@ -5,6 +5,7 @@
 	import { MAX_CLIPBOARD_FILE_BYTES, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { highlightCode, onHighlightReady } from "../../lib/code-highlight";
 	import { baseName, extOf, parseTable, previewKind, sizeLabel, type PreviewKind } from "../../lib/files";
+	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { t, tc } from "../../lib/i18n";
 	import { isPhone, surfaceIn, surfaceOut } from "../../lib/motion";
 	import { saveFile } from "../../lib/save-file";
@@ -574,15 +575,32 @@
 		const rect = popoverEl.getBoundingClientRect();
 		const offsetX = e.clientX - rect.left;
 		const offsetY = e.clientY - rect.top;
-		const onMove = (ev: PointerEvent) => {
-			const w = popoverEl?.offsetWidth || rect.width;
-			const h = popoverEl?.offsetHeight || rect.height;
-			const margin = 8;
-			const left = Math.max(margin, Math.min(ev.clientX - offsetX, window.innerWidth - w - margin));
-			const top = Math.max(margin, Math.min(ev.clientY - offsetY, window.innerHeight - h - margin));
+		const w = popoverEl.offsetWidth || rect.width;
+		const h = popoverEl.offsetHeight || rect.height;
+		const margin = 8;
+		const dragKey = {};
+		let pending: { x: number; y: number } | null = null;
+		const apply = (pt: { x: number; y: number }) => {
+			const left = Math.max(margin, Math.min(pt.x - offsetX, window.innerWidth - w - margin));
+			const top = Math.max(margin, Math.min(pt.y - offsetY, window.innerHeight - h - margin));
 			popoverPos = { top: Math.round(top), left: Math.round(left) };
 		};
+		const onMove = (ev: PointerEvent) => {
+			pending = { x: ev.clientX, y: ev.clientY };
+			scheduleWrite(dragKey, () => {
+				if (!pending) return;
+				const pt = pending;
+				pending = null;
+				apply(pt);
+			});
+		};
 		const onUp = () => {
+			unscheduleWrite(dragKey);
+			if (pending) {
+				const pt = pending;
+				pending = null;
+				apply(pt);
+			}
 			draggingPopover = false;
 			window.removeEventListener("pointermove", onMove);
 			window.removeEventListener("pointerup", onUp);

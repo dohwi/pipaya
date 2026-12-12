@@ -3,6 +3,7 @@
  * Dragging past the fold threshold snaps immediately to the collapsed state; dragging back out past the unfold
  * threshold (with hysteresis) snaps immediately open; a plain click toggles collapsed without changing width.
  */
+import { scheduleWrite, unscheduleWrite } from "../frame";
 import { released } from "../pointer";
 import { SIDEBAR_W } from "../sidebar.svelte";
 
@@ -42,7 +43,6 @@ export class EdgeResizeController {
   private startCollapsed = false;
   private moved = false;
   private pendingX: number | null = null;
-  private raf = 0;
 
   constructor(
     private readonly target: EdgeResizeTarget,
@@ -102,10 +102,7 @@ export class EdgeResizeController {
     this.startW = this.startCollapsed ? this.opts.collapsedWidth : this.restoreW;
     this.moved = false;
     this.pendingX = null;
-    if (this.raf && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(this.raf);
-      this.raf = 0;
-    }
+    unscheduleWrite(this);
     this.resizing = true;
     this.foldingPreview = false;
     this.setDragChrome(true);
@@ -124,25 +121,19 @@ export class EdgeResizeController {
       this.applyX(e.clientX);
       return;
     }
-    // Coalesce high-frequency pointermove events (120Hz–1000Hz mice/trackpads) to one layout update per frame.
+    // Coalesce high-frequency pointermove events into frame.ts's write phase so pending layout reads run cleanly first.
     this.pendingX = e.clientX;
-    if (!this.raf) {
-      this.raf = requestAnimationFrame(() => {
-        this.raf = 0;
-        if (!this.resizing || this.pendingX === null) return;
-        const x = this.pendingX;
-        this.pendingX = null;
-        this.applyX(x);
-      });
-    }
+    scheduleWrite(this, () => {
+      if (!this.resizing || this.pendingX === null) return;
+      const x = this.pendingX;
+      this.pendingX = null;
+      this.applyX(x);
+    });
   };
 
   up = () => {
     if (!this.resizing) return;
-    if (this.raf && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(this.raf);
-      this.raf = 0;
-    }
+    unscheduleWrite(this);
     if (this.pendingX !== null) {
       const x = this.pendingX;
       this.pendingX = null;

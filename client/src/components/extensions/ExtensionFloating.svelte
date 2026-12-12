@@ -5,6 +5,7 @@
 	import { extensions, type ExtensionPanel } from "../../lib/extensions/host.svelte";
 	import type { UIPanelPosition } from "../../lib/extensions/ui";
 	import ExtensionSurface from "./ExtensionSurface.svelte";
+	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { released } from "../../lib/pointer";
 	import { backLayer } from "../../lib/dialog";
 	import { isPhone, modalIn, modalOut, surfaceIn, surfaceOut } from "../../lib/motion";
@@ -47,11 +48,20 @@
 	}
 
 	let drag: { k: string; mode: "move" | "size"; x: number; y: number; from: Box } | null = null;
+	let pendingPt: { x: number; y: number } | null = null;
+	const dragKey = {};
+	function applyDrag(pt: { x: number; y: number }) {
+		if (!drag) return;
+		const dx = pt.x - drag.x, dy = pt.y - drag.y, f = drag.from;
+		boxes = { ...boxes, [drag.k]: drag.mode === "move" ? { ...f, x: f.x + dx, y: f.y + dy } : { ...f, w: f.w + dx, h: f.h + dy } };
+	}
 	function down(e: PointerEvent, p: ExtensionPanel, mode: "move" | "size") {
 		if (isPhone()) return; // on phones the panel docks as a bottom sheet and sheetPull owns the header drag
 		if (mode === "move" && (e.target as HTMLElement).closest("button")) return;
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 		raise(p);
+		pendingPt = null;
+		unscheduleWrite(dragKey);
 		drag = { k: key(p), mode, x: e.clientX, y: e.clientY, from: boxOf(p) };
 		document.body.style.userSelect = "none";
 	}
@@ -60,10 +70,26 @@
 	function move(e: PointerEvent) {
 		if (!drag) return;
 		if (released(e)) return up();
-		const dx = e.clientX - drag.x, dy = e.clientY - drag.y, f = drag.from;
-		boxes = { ...boxes, [drag.k]: drag.mode === "move" ? { ...f, x: f.x + dx, y: f.y + dy } : { ...f, w: f.w + dx, h: f.h + dy } };
+		const pt = { x: e.clientX, y: e.clientY };
+		if (typeof requestAnimationFrame !== "function") {
+			applyDrag(pt);
+			return;
+		}
+		pendingPt = pt;
+		scheduleWrite(dragKey, () => {
+			if (!drag || !pendingPt) return;
+			const next = pendingPt;
+			pendingPt = null;
+			applyDrag(next);
+		});
 	}
 	function up() {
+		unscheduleWrite(dragKey);
+		if (drag && pendingPt) {
+			const next = pendingPt;
+			pendingPt = null;
+			applyDrag(next);
+		}
 		drag = null;
 		document.body.style.userSelect = "";
 	}
@@ -94,7 +120,7 @@
 {#each shown as p (key(p))}
 	{@const b = boxOf(p)}
 	<section class="float sheet" data-part="floating" data-sheet-root="" aria-label={p.title}
-		style:--fx="{b.x}px" style:--fy="{b.y}px" style:--fw="{b.w}px" style:--fh="{b.h}px" style:z-index="calc(var(--z-float) + {Math.min(Math.max(0, order.indexOf(key(p))), 8)})"
+		style:left={vw > 640 ? `${b.x}px` : undefined} style:top={vw > 640 ? `${b.y}px` : undefined} style:width={vw > 640 ? `${b.w}px` : undefined} style:height={vw > 640 ? `${b.h}px` : undefined} style:z-index="calc(var(--z-float) + {Math.min(Math.max(0, order.indexOf(key(p))), 8)})"
 		in:floatIn out:floatOut
 		onpointerdowncapture={() => raise(p)}>
 		<!-- The title bar is a drag handle; its keyboard twin is the arrow keys (named in its label). -->
@@ -111,7 +137,7 @@
 {/each}
 
 <style>
-	.float { position: fixed; left: var(--fx); top: var(--fy); width: var(--fw); height: var(--fh); display: flex; flex-direction: column; min-width: 0; background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-panel); box-shadow: var(--shadow-overlay); overflow: hidden; }
+	.float { position: fixed; display: flex; flex-direction: column; min-width: 0; background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-panel); box-shadow: var(--shadow-overlay); overflow: hidden; }
 	.bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 12px; background: var(--bg-side); border-bottom: 1px solid var(--border); cursor: grab; touch-action: none; }
 	/* the 19px glyph of the 38px button lands on the body's 12px right edge: 12 - 9.5 bleed */
 	.bar :global(.iconbtn:last-child) { margin-right: -9.5px; }

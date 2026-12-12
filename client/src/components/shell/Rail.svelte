@@ -2,6 +2,7 @@
 	import { tick } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { liveNext } from "../../lib/minute-clock.svelte";
+	import { schedule, unschedule } from "../../lib/frame";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
@@ -91,7 +92,11 @@
 		void app.serverId;
 		if (!app.sidebar.collapsed || !agentsEl) return;
 		const host = agentsEl;
-		void tick().then(() => host.querySelector<HTMLElement>(".agent.active")?.scrollIntoView({ block: "nearest" }));
+		schedule(host, () => {
+			const row = host.querySelector<HTMLElement>(".agent.active");
+			return row ? () => row.scrollIntoView({ block: "nearest" }) : undefined;
+		});
+		return () => unschedule(host);
 	});
 	/** Open a dir tile: pointer clicks blur the tile so the opened pane takes focus; keyboard activation keeps focus in the rail. */
 	function activateDir(e: MouseEvent, serverId: string, path: string, hasTabs: boolean) {

@@ -114,23 +114,37 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 	let snapped = false;
 	let disposed = false;
 	const observed = new Set<Element>();
+	let childrenDirty = true;
+	let cachedClipTarget: HTMLElement | null = null;
+	let cachedClippers: { node: HTMLElement; x: boolean; y: boolean }[] = [];
 
 	const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => schedule());
 
 	function clippingAncestors(selected: HTMLElement | null): { node: HTMLElement; rect: Rect; x: boolean; y: boolean }[] {
-		const out: { node: HTMLElement; rect: Rect; x: boolean; y: boolean }[] = [];
-		let cur = selected?.parentElement ?? null;
-		while (cur && cur !== container) {
-			const cs = view!.getComputedStyle(cur);
-			const x = cs.overflowX === "hidden" || cs.overflowX === "clip";
-			const y = cs.overflowY === "hidden" || cs.overflowY === "clip";
-			if (x || y) out.push({ node: cur, rect: cur.getBoundingClientRect(), x, y });
-			cur = cur.parentElement;
+		if (!selected) {
+			cachedClipTarget = null;
+			cachedClippers = [];
+			return [];
 		}
-		return out;
+		if (selected !== cachedClipTarget || childrenDirty) {
+			cachedClipTarget = selected;
+			const found: { node: HTMLElement; x: boolean; y: boolean }[] = [];
+			let cur = selected.parentElement;
+			while (cur && cur !== container) {
+				const cs = view!.getComputedStyle(cur);
+				const x = cs.overflowX === "hidden" || cs.overflowX === "clip";
+				const y = cs.overflowY === "hidden" || cs.overflowY === "clip";
+				if (x || y) found.push({ node: cur, x, y });
+				cur = cur.parentElement;
+			}
+			cachedClippers = found;
+		}
+		return cachedClippers.map((c) => ({ node: c.node, rect: c.node.getBoundingClientRect(), x: c.x, y: c.y }));
 	}
 
 	function observeChildren(selected: HTMLElement | null, clippers: readonly { node: HTMLElement }[]) {
+		if (!childrenDirty && selected === last) return;
+		childrenDirty = false;
 		const next = new Set<Element>([container, ...Array.from(container.children).filter((c) => c !== el)]);
 		if (selected) next.add(selected);
 		for (const c of clippers) next.add(c.node);
@@ -266,6 +280,7 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 	const mutations = new MutationObserver((records) => {
 		// our own style writes are not interesting; everything else may move the target
 		if (records.every((r) => r.target === el || (r.type === "childList" && [...r.addedNodes, ...r.removedNodes].every((n) => n === el)))) return;
+		childrenDirty = true;
 		schedule();
 	});
 	mutations.observe(container, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "aria-current", "aria-selected", "aria-checked", "aria-pressed", "data-state", "hidden"] });
