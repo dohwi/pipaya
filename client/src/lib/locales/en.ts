@@ -1089,7 +1089,7 @@ export const en: Record<string, string> = {
 	"예약 작업 만들기·변경·삭제 (schedule)": "Create, change and remove scheduled tasks (schedule)",
 	"MCP 서버 조회·추가·변경·삭제 (mcp)": "List, add, change and remove MCP servers (mcp)",
 	"서버 제공 스킬 허용": "Allow server-provided skills",
-	"켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다.": "Show this server’s skill descriptions to the agent and let it read skill files on demand.",
+	"켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다. 서버 안내문이 가리키는 스킬은 에이전트가 이 서버의 도구를 처음 사용하기 전에 읽도록 합니다.": "Show this server’s skill descriptions to the agent and let it read skill files on demand. Skills the server’s instructions point to are read before its tools are first used.",
 	"MCP 서버가 제공하는 스킬 읽기 (mcp_skill)": "Read skills served by MCP servers (mcp_skill)",
 	"설정": "Settings",
 

@@ -532,16 +532,7 @@ export class SessionManager {
 		if (set) return set;
 		set = new Set<string>();
 		const compactionSeq = this.store.latestCompaction(sessionId)?.uptoSeq ?? 0;
-		for (const row of this.store.toolResults(sessionId, MCP_SEARCH_TOOL)) {
-			if (row.seq <= compactionSeq) continue;
-			const details = (row.message as { details?: { guided?: unknown; instructed?: unknown } }).details;
-			for (const list of [details?.guided, details?.instructed]) {
-				if (!Array.isArray(list)) continue;
-				for (const srv of list) {
-					if (typeof srv === "string" && srv) set.add(srv);
-				}
-			}
-		}
+		for (const key of this.store.toolResultDetailStrings(sessionId, [MCP_SEARCH_TOOL, MCP_SKILL_TOOL], ["guided", "instructed"], compactionSeq)) set.add(key);
 		this.guidedMcpServers.set(sessionId, set);
 		return set;
 	}
@@ -550,6 +541,16 @@ export class SessionManager {
 		if (!servers.length || sessionId === "preview") return;
 		const set = this.getGuidedMcpServers(sessionId);
 		for (const srv of servers) set.add(srv);
+	}
+
+	/**
+	 * Delivery from a tool result (`mcp_skill`, `mcp_search`): seen from now on, and "just shown" for the rest of the
+	 * current step, so a sibling call later in the same assistant message waits until the model has read it.
+	 */
+	private markDeliveredMcpGuides(sessionId: string, keys: readonly string[]): void {
+		this.markGuidedMcpServers(sessionId, keys);
+		const step = this.live.get(sessionId)?.instructionsGate;
+		if (step) for (const k of keys) step.shown.add(k);
 	}
 
 	/**
@@ -641,13 +642,20 @@ export class SessionManager {
 	 */
 	private mcpInstructionsHold(server: string, hit: McpCallInstructions, state: McpInstructionsGateState): string | undefined {
 		const step = state.step.current;
-		if (step?.shown.has(hit.key)) {
+		const parts = [{ key: hit.key, block: hit.block }, ...(hit.guides ?? [])];
+		if (parts.some((p) => step?.shown.has(p.key))) {
 			return `Not executed: the server instructions for "${server}" were just shown with another call in this step; read them, then call the tool again if it is still appropriate.`;
 		}
-		if (state.seen(hit.key)) return undefined;
-		state.markSeen(hit.key);
-		step?.shown.add(hit.key);
-		return `Not executed yet: MCP server "${server}" sent usage instructions you have not seen in this conversation. Read them, then call the tool again if it is still appropriate.\n\n${hit.block}`;
+		const unseen = parts.filter((p) => !state.seen(p.key));
+		if (!unseen.length) return undefined;
+		for (const p of unseen) {
+			state.markSeen(p.key);
+			step?.shown.add(p.key);
+		}
+		const instr = unseen.some((p) => p.key === hit.key);
+		const guide = unseen.some((p) => p.key !== hit.key);
+		const what = instr && guide ? "usage instructions and a required usage guide" : instr ? "usage instructions" : "a required usage guide";
+		return `Not executed yet: MCP server "${server}" sent ${what} you have not seen in this conversation. Read and follow them, then call the tool again if it is still appropriate.\n\n${unseen.map((p) => p.block).join("\n\n")}`;
 	}
 
 	/**
@@ -3871,7 +3879,10 @@ export class SessionManager {
 	/** Session-scoped tool definitions, adding `mcp_search` when active MCP tools are in deferred mode. */
 	private sessionToolDefs(sessionId?: string): Record<string, ToolDef> {
 		let defs = this.toolDefs();
-		if (this.mcp && !defs[MCP_SKILL_TOOL] && this.mcp.serverSkillCatalog().length) defs = { ...defs, [MCP_SKILL_TOOL]: this.mcp.skillToolDef() };
+		if (this.mcp && !defs[MCP_SKILL_TOOL] && this.mcp.serverSkillCatalog().length) {
+			const sid = sessionId ?? "preview";
+			defs = { ...defs, [MCP_SKILL_TOOL]: this.mcp.skillToolDef({ markSeen: (keys) => this.markDeliveredMcpGuides(sid, keys) }) };
+		}
 		if (!this.mcp?.isDeferred() || defs[MCP_SEARCH_TOOL]) return defs;
 		const sid = sessionId ?? "preview";
 		return {
@@ -3880,7 +3891,7 @@ export class SessionManager {
 				getLoaded: () => (sid === "preview" ? new Set<string>() : this.getLoadedMcpTools(sid)),
 				load: (names) => this.loadSessionMcpTools(sid, names),
 				getGuidedServers: () => (sid === "preview" ? new Set<string>() : this.getGuidedMcpServers(sid)),
-				markGuidedServers: (servers) => this.markGuidedMcpServers(sid, servers),
+				markGuidedServers: (servers) => this.markDeliveredMcpGuides(sid, servers),
 				resolveSkills: (names) => {
 					if (!this.skills || sid === "preview") return [];
 					const snapshot = this.store.context(sid);

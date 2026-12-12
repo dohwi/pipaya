@@ -344,7 +344,7 @@
 			<FormField label={t("제외할 도구 (한 줄에 하나)")} hint={t("비워 두면 이 서버의 모든 도구를 에이전트에 보여 줍니다.")}>
 				<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.denyTools} rows="2" placeholder="delete_file" spellcheck="false"></textarea>
 			</FormField>
-			<FormField label={t("서버 제공 스킬 허용")} group hint={t("켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다.")}>
+			<FormField label={t("서버 제공 스킬 허용")} group hint={t("켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다. 서버 안내문이 가리키는 스킬은 에이전트가 이 서버의 도구를 처음 사용하기 전에 읽도록 합니다.")}>
 				<Switch checked={!!form.allowSkills} disabled={busy} onchange={(on) => { if (form) { form.allowSkills = on; form.allowSkillsEdited = true; } }} label={t("서버 제공 스킬 허용")} />
 			</FormField>
 			<FormField label={t("첨부된 가이드 스킬")} group hint={t("이 MCP 서버의 도구를 불러오거나 사용할 때 에이전트에 자동으로 전달됩니다. 수동 전용 스킬도 첨부할 수 있습니다.")}>
