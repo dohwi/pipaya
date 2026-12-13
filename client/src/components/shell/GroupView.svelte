@@ -204,17 +204,18 @@
 		const want = full ? app.activeId : app.zoomId;
 		return want && geo.panes.some((p) => p.id === want) ? want : null;
 	});
-	// Transitions only run around a zoom change, so dragging a divider stays instant.
+	// Animate entering or leaving zoom, never switching panes at full size (even mid-transition).
 	let animating = $state(false);
 	let animTimer: ReturnType<typeof setTimeout> | undefined;
 	let prevZoom: string | null = null;
 	$effect.pre(() => {
 		const z = zoomId;
 		if (z === prevZoom) return;
+		const resizing = prevZoom === null || z === null;
 		prevZoom = z;
-		animating = true;
 		clearTimeout(animTimer);
-		animTimer = setTimeout(() => (animating = false), 500);
+		animating = resizing;
+		if (resizing) animTimer = setTimeout(() => (animating = false), 500);
 	});
 	// A zoom never outlives its group or session.
 	$effect(() => {

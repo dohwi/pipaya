@@ -915,7 +915,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                      "a":{"type":"pane", "sessionId":other}, "b":{"type":"pane", "sessionId":cli}}})
             chips = page.get_by_role("navigation", name="Demo group 그룹의 대화")
             chip = chips.get_by_role("button", name=re.compile("CLI demo$"))
-            chips.get_by_role("button", name=re.compile("API demo$")).click()
+            api_chip = chips.get_by_role("button", name=re.compile("API demo$"))
+            api_chip.click()
+            # Switching full-size panes must snap even if the initial expansion hasn't finished.
+            page.locator(f'[data-pane="{other}"] header.bar').dblclick(position={"x": 3, "y": 10})
+            zoomed = page.locator(".cell.zoomed")
+            expect(zoomed.locator(f'[data-pane="{other}"]')).to_be_visible()
+            def expect_instant_switch(sid):
+                expect(zoomed.locator(f'[data-pane="{sid}"]')).to_be_visible()
+                assert zoomed.evaluate("e => e.offsetWidth === e.parentElement.offsetWidth && !e.getAnimations().length"), "full-size pane switch animated"
+            page.keyboard.press("F6")
+            expect_instant_switch(cli)
+            api_chip.click()
+            expect_instant_switch(other)
+            zoomed.get_by_role("button", name="작게 보기", exact=True).click()
             chip.click(button="right")  # not the focused session
             menu = page.get_by_role("menu")
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
