@@ -2,7 +2,7 @@ import { fileRejection, fileToDraft, isInlineImage, MAX_FILE_BYTES, MAX_FILES, M
 import { fileToAttachment, type AnnotationDraft, type Attachment, type ImageEncoding } from "./images";
 import { t } from "./i18n";
 
-/** What the composer needs from the outside: a place to report problems, and to type the `#imageN` token. */
+/** What the composer needs from the outside: a place to report problems, and to type the `#imageN` / `#fileN` token. */
 export interface AttachmentHost {
 	/** Whether the model in use can look at pictures (else they travel as plain files) */
 	vision(): boolean;
@@ -11,6 +11,8 @@ export interface AttachmentHost {
 	notice?(message: string): void;
 	/** An image was added: put its `#imageN` token in the text */
 	imageAdded(n: number): void;
+	/** A file was added: put its `#fileN` token in the text */
+	fileAdded?(n: number): void;
 }
 
 export const rejectionText = (reason: "count" | "size" | "total", name: string): string =>
@@ -67,6 +69,7 @@ export class Attachments {
 			}
 			try {
 				this.files.push(await fileToDraft(f));
+				this.host.fileAdded?.(this.files.length);
 				if (f.type.startsWith("image/") && !this.host.vision()) blind++;
 			} catch {
 				fail(f.name, t("파일"));
@@ -104,10 +107,13 @@ export class Attachments {
 		return true;
 	}
 
-	removeFile(id: string): void {
-		const f = this.files.find((x) => x.id === id);
-		if (f) releaseFiles([f]);
+	/** Remove a file; returns its 1-based number so the caller can drop the `#fileN` token. */
+	removeFile(id: string): number | null {
+		const i = this.files.findIndex((x) => x.id === id);
+		if (i < 0) return null;
+		releaseFiles([this.files[i]!]);
 		this.files = this.files.filter((x) => x.id !== id);
+		return i + 1;
 	}
 
 	/** Forget everything (after a send), freeing the thumbnails. */

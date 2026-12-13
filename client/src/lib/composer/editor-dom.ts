@@ -1001,8 +1001,8 @@ function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, to
 	chip.dataset.token = token;
 	chip.dataset.kind = kind;
 
-	if (kind === "image") {
-		chip.appendChild(makeIconSvg(doc, "image"));
+	if (kind === "image" || kind === "attachment") {
+		chip.appendChild(makeIconSvg(doc, kind === "image" ? "image" : "attach"));
 		const label = doc.createElement("span");
 		label.className = "tlabel";
 		label.textContent = token.slice(1);

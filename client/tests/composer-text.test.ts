@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { dropImageToken, extractSkillNames, insertToken, knownMention, mentionAt, mirrorHtml, promptInputText, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
+import { applyRestoredMessages, dropAttachmentToken, dropImageToken, extractSkillNames, mergeReturned, shiftAttachmentTokens, insertToken, knownMention, mentionAt, mirrorHtml, promptInputText, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
 
 describe("mentionAt", () => {
 	test("finds the token that ends at the caret", () => {
@@ -118,6 +118,18 @@ describe("splitTokens", () => {
 		expect(splitTokens("#image2 랑 #src/a.ts, 비교", known)).toEqual([{ text: "#image2", kind: "image", name: "2" }, { text: " 랑 " }, { text: "#src/a.ts", kind: "file", name: "src/a.ts" }, { text: ", 비교" }]);
 		expect(splitTokens("#README.md 봐", known)[0]).toEqual({ text: "#README.md", kind: "file", name: "README.md" });
 	});
+	test("marks attached files as #fileN up to the count, and never as a path", () => {
+		const withFiles = { ...known, files: 2 };
+		expect(splitTokens("#file2 영상과 #image1, 비교", withFiles)).toEqual([
+			{ text: "#file2", kind: "attachment", name: "2" },
+			{ text: " 영상과 " },
+			{ text: "#image1", kind: "image", name: "1" },
+			{ text: ", 비교" },
+		]);
+		for (const t of ["#file3", "#file0", "#file1x"]) expect(splitTokens(t, withFiles)).toEqual([{ text: t }]);
+		expect(splitTokens("#file1", known)).toEqual([{ text: "#file1" }]);
+		expect(splitTokens("#file1.ts", withFiles)).toEqual([{ text: "#file1.ts", kind: "file", name: "file1.ts" }]);
+	});
 	test("leaves unknown names, e-mail addresses, missing images, issue numbers and words alone", () => {
 		for (const t of ["@누구 a@미나.com https://x.com/@미나 @@미나", "#image3", "PR #96 병합", "#main 브랜치", "hello"]) expect(splitTokens(t, known)).toEqual([{ text: t }]);
 		expect(splitTokens("@미나", { names: [] })).toEqual([{ text: "@미나" }]);
@@ -183,6 +195,17 @@ describe("tokenizeComposer", () => {
 	});
 	test("returns empty array for empty text", () => {
 		expect(tokenizeComposer("", known)).toEqual([]);
+	});
+	test("marks #fileN for attached files only, beside #imageN", () => {
+		expect(tokenizeComposer("#file1 #image2 #file2", { ...known, files: 1 })).toEqual([
+			{ kind: "attachment", text: "#file1", name: "1" },
+			{ kind: "text", text: " " },
+			{ kind: "image", text: "#image2", name: "2" },
+			{ kind: "text", text: " #file2" },
+		]);
+		expect(tokenizeComposer("#file1", known)).toEqual([{ kind: "text", text: "#file1" }]);
+		expect(tokenizeComposer("#image3", known)).toEqual([{ kind: "text", text: "#image3" }]);
+		expect(mirrorHtml("#file1", { ...known, files: 1 })).toBe('<mark class="attachment">#file1</mark>\n');
 	});
 });
 
@@ -299,6 +322,26 @@ describe("dropImageToken", () => {
 	});
 	test("a token with a longer number is not mistaken for the removed one", () => {
 		expect(dropImageToken("a #image1 #image10", 1)).toBe("a #image9");
+	});
+});
+
+describe("attachment tokens", () => {
+	test("dropping a file renumbers only #fileN, images keep their numbers", () => {
+		expect(dropAttachmentToken("see #file1 #image2 #file2 #file3", "file", 2)).toBe("see #file1 #image2 #file2");
+		expect(dropAttachmentToken("#image1 #file1", "image", 1)).toBe(" #file1");
+		expect(dropAttachmentToken("#file1.ts stays", "file", 1)).toBe("#file1.ts stays");
+	});
+	test("shifting moves only the message's own tokens of that kind", () => {
+		expect(shiftAttachmentTokens("#file1 #file2 #file5 #image1", "file", 3, 2)).toBe("#file4 #file5 #file5 #image1");
+		expect(shiftAttachmentTokens("#file1", "file", 0, 1)).toBe("#file1");
+	});
+	test("a returned message's #fileN follows the files already attached", () => {
+		expect(mergeReturned("now #file1", 1, { text: "was #file1 #image1", images: 1, files: 1 }, 2)).toBe("was #file3 #image2\nnow #file1");
+		const res = applyRestoredMessages("typed #file1", 0, null, [
+			{ text: "a #file1", images: 0, files: 1 },
+			{ text: "b #file1 #file2", images: 0, files: 2 },
+		], 1);
+		expect(res.text).toBe("a #file2\nb #file3 #file4\ntyped #file1");
 	});
 });
 

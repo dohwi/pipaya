@@ -38,8 +38,9 @@ const file = (name: string, size = 10, type = "text/plain") => ({ name, size, ty
 function host(vision = true) {
 	const errors: string[] = [];
 	const tokens: number[] = [];
+	const fileTokens: number[] = [];
 	const notices: string[] = [];
-	return { errors, tokens, notices, h: { vision: () => vision, error: (m: string) => void errors.push(m), notice: (m: string) => void notices.push(m), imageAdded: (n: number) => void tokens.push(n) } };
+	return { errors, tokens, fileTokens, notices, h: { vision: () => vision, error: (m: string) => void errors.push(m), notice: (m: string) => void notices.push(m), imageAdded: (n: number) => void tokens.push(n), fileAdded: (n: number) => void fileTokens.push(n) } };
 }
 
 describe("Attachments.add", () => {
@@ -52,12 +53,21 @@ describe("Attachments.add", () => {
 		expect(a.files).toEqual([]);
 	});
 	test("a model that cannot see pictures gets them as plain files", async () => {
-		const { h, tokens } = host(false);
+		const { h, tokens, fileTokens } = host(false);
 		const a = new Attachments(h);
 		await a.add([file("a.png", 10, "image/png")]);
 		expect(a.images).toEqual([]);
 		expect(a.files.map((x) => x.name)).toEqual(["a.png"]);
 		expect(tokens).toEqual([]);
+		expect(fileTokens).toEqual([1]);
+	});
+	test("a file asks for its #fileN token, numbered from 1 apart from the images; a rejected or unreadable one asks for none", async () => {
+		const { h, tokens, fileTokens } = host();
+		const a = new Attachments(h);
+		await a.add([file("clip.mp4", 10, "video/mp4"), file("a.png", 10, "image/png"), file("broken"), file("doc.pdf", 10, "application/pdf"), file("big.zip", 500)]);
+		expect(a.files.map((x) => x.name)).toEqual(["clip.mp4", "doc.pdf"]);
+		expect(fileTokens).toEqual([1, 2]);
+		expect(tokens).toEqual([1]);
 	});
 	test("pictures sent as files to a blind model are said once per batch; other files say nothing", async () => {
 		const blind = host(false);
@@ -196,7 +206,8 @@ describe("removing and clearing", () => {
 		try {
 			const a = new Attachments(h);
 			await a.add([file("a.png", 1, "image/png"), file("b.png", 1, "image/png")]);
-			a.removeFile("f-a.png");
+			expect(a.removeFile("f-a.png")).toBe(1);
+			expect(a.removeFile("nope")).toBeNull();
 			expect(revoked).toEqual(["blob:a.png"]);
 			expect(a.files.map((x) => x.name)).toEqual(["b.png"]);
 		} finally { URL.revokeObjectURL = orig; }

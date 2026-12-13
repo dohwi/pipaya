@@ -164,6 +164,14 @@ describe("recommendation menu rows", () => {
 			["a.ts", "#a.ts", "파일", ""],
 		]);
 	});
+	test("attached files sit between images and paths", () => {
+		const rows = fileRows([{ n: 1, name: "a.png" }], [{ path: "a.ts", dir: false }], [{ n: 1, name: "clip.mp4" }]);
+		expect(rows.map((r) => [r.id, r.text, r.group, r.desc])).toEqual([
+			["image1", "#image1", "이미지", "a.png"],
+			["file1", "#file1", "첨부 파일", "clip.mp4"],
+			["a.ts", "#a.ts", "파일", ""],
+		]);
+	});
 	test("folders insert the typed prefix plus the name", () => {
 		expect(folderRows([{ name: "docs", path: "/w/docs" }], (n) => `~/${n}/`)).toEqual([{ id: "/w/docs", text: "~/docs/", desc: "", group: "폴더" }]);
 	});
