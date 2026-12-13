@@ -21,6 +21,7 @@
 	import EntryCard from "../extensions/EntryCard.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { skeletonGate } from "../../lib/skeleton-gate.svelte";
+	import { SKELETON_DELAY_MS } from "../../lib/skeleton-hold";
 	import ChatSkeleton from "./ChatSkeleton.svelte";
 	import { promptDuration } from "../../lib/prompt-duration";
 	import { app } from "../../lib/store.svelte";
@@ -119,6 +120,18 @@
 	const EARLIER_ZONE = () => Math.max(2400, (scroller?.clientHeight ?? 0) * 3);
 	let restTimer: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => () => clearTimeout(restTimer));
+
+	// Most earlier pages have already been fetched. Mounting a transient loading row would
+	// force another layout and include its height in the scroll correction for a single tick.
+	let showEarlierWait = $state(false);
+	$effect(() => {
+		if (!chat.loadingEarlier) {
+			showEarlierWait = false;
+			return;
+		}
+		const timer = setTimeout(() => { showEarlierWait = true; }, SKELETON_DELAY_MS);
+		return () => clearTimeout(timer);
+	});
 
 	/** Put the next older page in front without moving what the reader is looking at (Safari has no scroll anchoring). */
 	async function loadEarlier() {
@@ -382,7 +395,7 @@
 				<Button onclick={() => chat.load()}>{t("다시 시도")}</Button>
 			</div>
 		{:else}
-			{#if chat.hasEarlier && (chat.loadingEarlier || chat.earlierFailed)}
+			{#if chat.hasEarlier && (chat.loadingEarlier ? showEarlierWait : chat.earlierFailed)}
 				<!-- older pages arrive by themselves while scrolling; only a loading hint, or a retry after a failure, is shown -->
 				<div class="earlier">
 					{#if chat.loadingEarlier}

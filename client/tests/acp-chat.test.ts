@@ -259,3 +259,18 @@ test("history text resolves once on demand; old servers, retry, reused seq and r
 	expect(chat.tools.r?.output).toBe("original");
 	expect(reads).toHaveLength(6);
 });
+
+test("buffered tool completion replaces deferred text even when message_end is already in the snapshot", async () => {
+	const result = { role: "toolResult", toolCallId: "large", toolName: "bash", timestamp: 25, content: [{ type: "text", text: "big".repeat(2000) }] };
+	const row = { seq: 4, deferredTextBytes: 6000, message: { ...result, content: [] }, createdAt: 26 };
+	const chat = new ChatState("s", { getSession: async () => snapshot(), questions: async () => [], tailMessages: async () => [row] } as unknown as Api);
+	const loading = chat.load();
+	chat.apply(event("tool_execution_end", { toolCallId: "large", toolName: "bash", result }));
+	chat.apply(event("message_end", { seq: 4, message: result }));
+	await loading;
+	await chat.loadToolText("large");
+	expect(chat.tools.large).toMatchObject({ state: "done", resultSeq: 4, endedAt: 25, output: "big".repeat(2000) });
+	expect(chat.tools.large?.deferredText).toBeUndefined();
+	chat.rollbackToSeq(4);
+	expect(chat.tools.large).toBeUndefined();
+});

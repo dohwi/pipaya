@@ -1310,12 +1310,15 @@ export class ChatState {
 				const prev = this.tools[d.toolCallId];
 				this.tools[d.toolCallId] = {
 					...prev,
+					// A buffered completion can arrive after its row was installed from history.
+					// The full event body supersedes the deferred placeholder, not its persisted identity.
+					deferredText: undefined,
 					state: d.isError ? "error" : "done",
 					output: textOf(d.result?.content),
 					images: imagesOf(d.result?.content),
 					details: d.result?.details,
-					durationMs: d.durationMs,
-					endedAt: Date.now(),
+					durationMs: d.durationMs ?? prev?.durationMs,
+					endedAt: prev?.resultSeq !== undefined ? prev.endedAt : Date.now(),
 				};
 				break;
 			}
