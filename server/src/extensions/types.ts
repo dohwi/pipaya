@@ -35,7 +35,7 @@ export interface AskRequest {
 	question: string;
 	options?: string[];
 	recommended?: string;
-	/** The options are steps of one ordered scale (low → high): drawn as a ladder instead of buttons. */
+	/** The options are steps of one ordered scale (low → high). */
 	scale?: boolean;
 	/** Any number of the options may be picked; the answer holds them one per line. */
 	multiple?: boolean;

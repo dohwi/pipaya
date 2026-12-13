@@ -28,8 +28,10 @@ export function axisKey(key: string, axis: RovingAxis): string {
 	return key;
 }
 
-export function rovingKeys(node: HTMLElement, options: { item: string; axis?: RovingAxis }) {
-	let { item, axis = "x" } = options;
+type RovingOptions = { item: string; axis?: RovingAxis; manual?: boolean };
+
+export function rovingKeys(node: HTMLElement, options: RovingOptions) {
+	let { item, axis = "x", manual } = options;
 	const onKey = (e: KeyboardEvent) => {
 		if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
 		const items = Array.from(node.querySelectorAll<HTMLElement>(item)).filter((el) => !(el as HTMLButtonElement).disabled);
@@ -37,11 +39,12 @@ export function rovingKeys(node: HTMLElement, options: { item: string; axis?: Ro
 		if (next == null) return;
 		e.preventDefault();
 		items[next].focus();
-		items[next].click();
+		if (!manual) items[next].click();
 	};
 	node.addEventListener("keydown", onKey);
 	return {
-		update(o: { item: string; axis?: RovingAxis }) {
+		update(o: RovingOptions) {
+			manual = o.manual;
 			item = o.item;
 			axis = o.axis ?? "x";
 		},
