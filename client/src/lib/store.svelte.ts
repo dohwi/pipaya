@@ -1323,7 +1323,7 @@ class AppStore {
       language = getLang();
       extensions.emit({ type: "language_changed", sessionId: null, at: Date.now() });
     });
-    const stopWake = watchWake((force) => this.resyncLinks(force));
+    const stopWake = watchWake((force, networkRestored) => this.resyncLinks(force, networkRestored));
     const saved = read<string | null>(K.currentServer, null);
     const first = this.servers.find((s) => s.id === saved) ?? this.servers[0];
     this.syncLinks(); // every saved server goes live at once; `first` is only the one in view
@@ -1651,7 +1651,7 @@ class AppStore {
     this.sidebar.open = false;
     if (!link) return;
     if (link.online && link.loaded) void this.attach(link);
-    else void link.sync(); // not reachable yet (or refused earlier): try now instead of waiting for the next retry
+    else void link.ensureConnected(); // join the boot snapshot, or retry a failed server now
   }
 
   private closeServer() {
@@ -1724,8 +1724,8 @@ class AppStore {
    * The window came back. `force` reopens every stream outright (a long absence: the socket is probably gone); otherwise
    * a link that still says "online" is only pinged and reopens its stream when the ping fails. Neither reloads anything.
    */
-  private resyncLinks(force: boolean) {
-    for (const l of Object.values(this.links)) void l.resume(force);
+  private resyncLinks(force: boolean, networkRestored: boolean) {
+    for (const l of Object.values(this.links)) void l.resume(force, networkRestored);
   }
 
   /** Keep a server's scheduled tasks and goals live (all saved servers, not only the open one). */

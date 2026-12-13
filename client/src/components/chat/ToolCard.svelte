@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Button from "../ui/Button.svelte";
 	import ToolMark from "./ToolMark.svelte";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut } from "../../lib/motion";
@@ -24,7 +25,8 @@
 	let { id, name: callName, args: callArgs, children, externalQuestion = false }: { externalQuestion?: boolean; children?: import("svelte").Snippet; id: string; name: string; args: Record<string, unknown> } = $props();
 
 	const pane = getPane();
-	const run = $derived<ToolRun>((pane.chat ?? app.chatOf(pane.id))?.tools[id] ?? { state: "pending", output: "" });
+	const chat = $derived(pane.chat ?? app.chatOf(pane.id));
+	const run = $derived<ToolRun>(chat?.tools[id] ?? { state: "pending", output: "" });
 	const name = $derived(run.toolName ?? callName);
 	const args = $derived(run.args ?? callArgs);
 	const locations = $derived(acpToolLocations(run.details));
@@ -43,12 +45,17 @@
 	$effect(() => {
 		const r = renderer;
 		const done = run.state === "done" || run.state === "error";
-		if (!r || !done) { custom = null; return; }
+		if (!r || !done || run.deferredText) { custom = null; return; }
 		let live = true;
 		r.render({ toolName: name, state: run.state, args, output: run.output, details: run.details ?? null })
 			.then((view) => { if (live) custom = view; })
 			.catch(() => { if (live) custom = null; });
 		return () => { live = false; };
+	});
+	// The card exposes failures as a retry button; never send partial input to an extension renderer.
+	const fetchText = () => { void chat?.loadToolText(id).catch(() => {}); };
+	$effect(() => {
+		if (open && run.deferredText?.status === "idle") fetchText();
 	});
 	const noop = () => {};
 	const none = async () => {};
@@ -620,7 +627,13 @@
 				<pre class="mono">{JSON.stringify(args, null, 2)}</pre>
 			{/if}
 
-			{#if custom}
+			{#if run.deferredText}
+				{#if run.deferredText.status === "error"}
+					<Button size="sm" onclick={fetchText}>{t("다시 시도")}</Button>
+				{:else}
+					<span class="label" role="status">{t("불러오는 중…")}</span>
+				{/if}
+			{:else if custom}
 				<div class="custom"><ExtensionView node={custom} namespace={`tool-${renderer?.owner ?? ""}-${id}`} values={{}} onchange={noop} ondispatch={none} /></div>
 			{:else if showStandaloneOutput}
 				<div class="label">{t("출력")}</div>

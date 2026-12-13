@@ -391,9 +391,11 @@ export const MessagesQuery = Type.Object({
 	tail: Type.Optional(Type.Integer({ minimum: 1, maximum: 5000, description: "Return only the newest N messages (oldest first); with `before`, the newest N below it" })),
 	before: Type.Optional(Type.Integer({ minimum: 0, description: "With `tail`: only messages with seq below this (paging back)" })),
 	turn: Type.Optional(Type.Boolean({ description: "With `tail`: a page that starts inside a reply also carries the earlier part of that reply, back to its prompt" })),
+	deferToolText: Type.Optional(Type.Boolean({ description: "Defer large plain read/bash/grep outputs; fetch the original row with after=seq-1 and limit=1" })),
 	omitToolImages: Type.Optional(Type.Boolean({ description: "Strip inline base64 image blocks from toolResult messages (UI clients load saved images via /files)" })),
 });
 export const StoredMessage = Type.Object({
+	deferredTextBytes: Type.Optional(Type.Integer()),
 	seq: Type.Integer(),
 	role: Type.String(),
 	createdAt: Type.Integer(),

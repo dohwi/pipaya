@@ -89,6 +89,15 @@
 	const tail = (text: string) => peekLines(text, PEEK_LINES * 3);
 	const text = (v: unknown) => (typeof v === "string" ? v : "");
 	const peekIdx = $derived(cur >= 0 ? cur : steps.length - 1);
+	// A reload between two steps can land on a completed, deferred result. Only the one
+	// active preview needs its text; folded history boxes must not hydrate their steps.
+	$effect(() => {
+		if (!active || open) return;
+		const step = steps[peekIdx];
+		if (step?.kind === "tool" && step.id && runs[peekIdx]?.deferredText?.status === "idle") {
+			void (pane.chat ?? app.chatOf(pane.id))?.loadToolText(step.id).catch(() => {});
+		}
+	});
 	const peek = $derived.by((): { lines: string[]; kind: "out" | "src" | "think" } => {
 		const none = { lines: [], kind: "out" as const };
 		if (!active) return none;

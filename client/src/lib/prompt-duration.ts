@@ -12,52 +12,24 @@ export interface PromptDuration {
 	endedAt: number;
 }
 
-/**
- * Computes total wall-clock elapsed time for each completed user prompt unit.
- *
- * A prompt's work spans every following turn (including automatic goal continuations, `user.goal`)
- * until the next non-goal user prompt or the end of the transcript. While the trailing work is
- * still running or any assistant message in the span is streaming, no duration is returned so the
- * elapsed label only appears after the task finishes.
- */
-export function promptDurations(
-	units: readonly TranscriptUnit[],
-	tools: Readonly<Record<string, Pick<ToolRun, "endedAt">>>,
+/** From a prompt through its automatic continuations, stopping before the next independent prompt. */
+export function promptDuration(
+	span: readonly TranscriptUnit[],
+	toolEnd: (id: string) => ToolRun["endedAt"],
 	running: boolean,
-): (PromptDuration | undefined)[] {
-	const out: (PromptDuration | undefined)[] = new Array(units.length);
-	for (let i = 0; i < units.length; i++) {
-		const u = units[i]!;
-		if (u.kind !== "user" || u.item.goal || u.item.switched) continue;
-		const startTs = u.item.ts;
-		if (!startTs || startTs <= 0) continue;
-
-		let j = i + 1;
-		let hasTurn = false;
-		let hasStreaming = false;
-		let endTs = 0;
-
-		for (; j < units.length; j++) {
-			const next = units[j]!;
-			if (next.kind === "user" && !next.item.goal && !next.item.switched) break;
-			if (next.kind !== "turn") continue;
-			hasTurn = true;
-			for (const part of next.items) {
-				if (part.streaming) hasStreaming = true;
-				const partEnd = (part.ts || 0) + (part.durationMs ?? 0);
-				if (partEnd > endTs) endTs = partEnd;
-				for (const b of part.blocks) {
-					if (b.type === "tool") {
-						const ended = tools[b.id]?.endedAt;
-						if (ended && ended > endTs) endTs = ended;
-					}
-				}
+): PromptDuration | undefined {
+	const prompt = span[0];
+	if (running || prompt?.kind !== "user" || !prompt.item.ts || prompt.item.ts <= 0) return undefined;
+	let end = 0;
+	for (const next of span) {
+		if (next.kind !== "turn") continue;
+		for (const part of next.items) {
+			if (part.streaming) return undefined;
+			end = Math.max(end, (part.ts || 0) + (part.durationMs ?? 0));
+			for (const b of part.blocks) {
+				if (b.type === "tool") end = Math.max(end, toolEnd(b.id) || 0);
 			}
 		}
-
-		const reachesTail = j === units.length;
-		if ((running && reachesTail) || hasStreaming || !hasTurn || endTs <= startTs) continue;
-		out[i] = { elapsedMs: endTs - startTs, endedAt: endTs };
 	}
-	return out;
+	return end > prompt.item.ts ? { elapsedMs: end - prompt.item.ts, endedAt: end } : undefined;
 }

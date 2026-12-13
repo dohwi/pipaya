@@ -108,6 +108,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { awaitsHighlight, isSafeExternalUrl, renderMarkdown, renderStreamingParts } from "../../lib/markdown";
 	import { onHighlightReady } from "../../lib/code-highlight";
+	import { markdownFrames } from "../../lib/markdown-frames";
 	import { copyText } from "../../lib/clipboard";
 	import { ICON_PATHS } from "../../lib/icons";
 	import { errorText } from "../../lib/api";
@@ -139,25 +140,26 @@
 	const paneServer = $derived(pane.server ?? app.serverId);
 	const mentionIdx = $derived(app.mentionIndexOf(paneServer));
 
-	// While streaming, re-parsing on every token is wasteful on phones; coalesce to one parse per frame.
 	let shown = $state("");
-	let frame = 0;
+	let frames: ReturnType<typeof markdownFrames> | undefined;
 	$effect(() => {
-		const next = text;
 		if (!streaming) {
-			cancelAnimationFrame(frame);
-			shown = next;
+			frames?.cancel();
+			frames = undefined;
+			// A tool pause can resume this same paragraph. Keep the DOM and text selection
+			// intact until the first new stream frame is ready.
+			shown = text;
 			return;
 		}
-		cancelAnimationFrame(frame);
-		frame = requestAnimationFrame(() => (shown = next));
-		return () => cancelAnimationFrame(frame);
+		frames ??= markdownFrames(next => { shown = next; });
+		// Read only the last rendered tail. A frame arriving must not queue another one.
+		frames.push(text, untrack(() => rendered.tailChars));
 	});
 
 	// A code block whose grammar was still loading is drawn plain; when the grammar arrives, draw the text again in colour.
 	let hlTick = $state(0);
 	// While streaming, only the block being written is parsed again; the blocks above it come from the cache.
-	const rendered = $derived((void hlTick, streaming ? renderStreamingParts(shown) : { html: renderMarkdown(shown), settled: "" }));
+	const rendered = $derived((void hlTick, streaming ? renderStreamingParts(shown) : { html: renderMarkdown(text), settled: "", tailChars: 0 }));
 	const html = $derived(rendered.html);
 	const waiting = $derived(awaitsHighlight(html));
 	$effect(() => {
@@ -578,6 +580,7 @@
 	const copyTimers = new Set<ReturnType<typeof setTimeout>>();
 	let destroyed = false;
 	onDestroy(() => {
+		frames?.cancel();
 		destroyed = true;
 		for (const id of copyTimers) clearTimeout(id);
 		copyTimers.clear();

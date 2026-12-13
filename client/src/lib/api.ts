@@ -178,6 +178,7 @@ export interface Connection {
 }
 
 export interface StoredMessage {
+	deferredTextBytes?: number;
 	seq: number;
 	role: string;
 	createdAt: number;
@@ -973,7 +974,7 @@ export class Api {
 	tailMessages = (id: string, n: number, before?: number) =>
 		this.req<{ messages: StoredMessage[] }>(
 			"GET",
-			`/sessions/${id}/messages?limit=5000&tail=${n}&turn=true&omitToolImages=true${before !== undefined ? `&before=${before}` : ""}`,
+			`/sessions/${id}/messages?limit=5000&tail=${n}&turn=true&omitToolImages=true&deferToolText=true${before !== undefined ? `&before=${before}` : ""}`,
 		).then((r) => r.messages);
 	/** The newest `n` messages, oldest first, without reaching back to the turn's prompt: a preview needs only the end. */
 	recentMessages = (id: string, n: number, signal?: AbortSignal) =>
@@ -1136,8 +1137,9 @@ export class Api {
 
 	/* ---------- workspace read-only file viewer ---------- */
 
-	workspaceTree(sessionId: string, opts: { dir?: string; q?: string } = {}, signal?: AbortSignal) {
+	workspaceTree(sessionId: string, opts: { dir?: string; q?: string; includeChanges?: boolean } = {}, signal?: AbortSignal) {
 		const params = new URLSearchParams();
+		if (opts.includeChanges === false) params.set("includeChanges", "false");
 		if (opts.dir) params.set("dir", opts.dir);
 		if (opts.q) params.set("q", opts.q);
 		const qs = params.toString();

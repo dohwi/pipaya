@@ -110,6 +110,13 @@ describe("workspace viewer routes", () => {
 			expect(root.entries.map((e: { name: string }) => e.name)).toEqual(["src", "README.md"]);
 			expect(root.changes.map((c: { path: string }) => c.path).sort()).toEqual(["src/app.ts", "src/new.ts"]);
 
+			// Metadata-only viewers need the same root listing and branch, but not the repository-wide diff.
+			const light = await app.inject({ url: "/sessions/s1/workspace/tree?includeChanges=false" });
+			expect(light.statusCode).toBe(200);
+			expect(light.json()).toEqual({ ...root, changes: [] });
+			const full = await app.inject({ url: "/sessions/s1/workspace/tree?includeChanges=true" });
+			expect(full.json()).toEqual(root);
+
 			// Subdir listing keeps git metadata without full diff work
 			const subRes = await app.inject({ method: "GET", url: "/sessions/s1/workspace/tree?dir=src" });
 			expect(subRes.statusCode).toBe(200);

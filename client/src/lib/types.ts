@@ -1071,6 +1071,9 @@ export interface MessageNote { text: string; call: string; collapse?: boolean; d
 export type ToolState = "pending" | "awaiting_input" | "running" | "done" | "error" | "skipped";
 
 export interface ToolRun {
+	/** For history results loaded on demand. Keep the source seq even once loaded so rewind can evict it. */
+	resultSeq?: number;
+	deferredText?: { bytes: number; status: "idle" | "loading" | "error" };
 	/** Latest ACP tool metadata while the call is streaming. */
 	args?: Record<string, unknown>;
 	toolName?: string;

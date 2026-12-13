@@ -221,11 +221,11 @@ export function renderStreaming(full: string): string {
 }
 
 /** Preserve the boundary between independently sanitized blocks for incremental DOM updates. */
-export function renderStreamingParts(full: string): { html: string; settled: string } {
+export function renderStreamingParts(full: string): { html: string; settled: string; tailChars: number } {
 	const src = hideMarkerTail(hideFenceTail(full));
 	const cut = streamSplit(src);
 	const settled = cut ? renderHead(src.slice(0, cut)) : "";
-	return { html: settled + renderTail(src.slice(cut)), settled };
+	return { html: settled + renderTail(src.slice(cut)), settled, tailChars: src.length - cut };
 }
 
 /** A settled head drawn in a recent frame, block by block. */

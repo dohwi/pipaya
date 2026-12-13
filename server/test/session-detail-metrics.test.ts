@@ -17,6 +17,7 @@ test("detail metrics skip unchanged history scans, but never reuse live, stale o
 	const store = sessions["store"];
 	const db = openDb(cfg.dbPath);
 	const other = new SessionStore(db);
+	const readPage = store.messages.bind(store);
 	const projection = spyOn(store, "messages");
 	const usage = spyOn(store, "usage");
 	try {
@@ -36,6 +37,20 @@ test("detail metrics skip unchanged history scans, but never reuse live, stale o
 		expect([projection.mock.calls.length, usage.mock.calls.length]).toEqual(scans);
 		store.appendMessage(id, 0, user("1234"));
 		expect((await get()).context.tokens).toBe(1);
+		const fork = { ...record, id: "fork", name: "fork" };
+		store.create(fork);
+		expect(sessions.detailMetrics(fork).context?.tokens).toBe(0);
+		store.copyMessages(id, fork.id);
+		expect(sessions.detailMetrics(fork).context?.tokens).toBe(1);
+		const cached = [projection.mock.calls.length, usage.mock.calls.length];
+		store.touch(fork.id);
+		store.appendMessage(fork.id, 1, user("unrelated"));
+		expect((await get()).context.tokens).toBe(1);
+		expect([projection.mock.calls.length, usage.mock.calls.length]).toEqual(cached);
+		store.delete(fork.id);
+		store.create(fork);
+		store.appendMessage(fork.id, 0, user("more than 4")); // same id and revision as the cached copy
+		expect(sessions.detailMetrics(fork).context?.tokens).toBe(3);
 		other.replaceMessage(id, 0, user("12345")); // same seq, different connection
 		expect((await get()).context.tokens).toBe(2);
 		expect(() => store.database.transaction(() => {
@@ -79,6 +94,25 @@ test("detail metrics skip unchanged history scans, but never reuse live, stale o
 		// A model disappearing must omit context; its window is not part of cached history.
 		expect(sessions.detailMetrics({ ...record, model: "unknown" }).context).toBeUndefined();
 		expect(sessions.detailMetrics(record).context?.contextWindow).toBe(ECHO_MODEL.contextWindow);
+		// Stop paging once a valid measurement is found, even with a sparse transcript.
+		const big = { ...record, id: "paged", name: "paged" };
+		store.create(big);
+		for (let seq = 0; seq < 300; seq++) store.appendMessage(big.id, seq, user("12345"));
+		store.appendMessage(big.id, 500, assistant);
+		for (let seq = 0; seq < 145; seq++) store.appendMessage(big.id, 600 + seq, user("12345"));
+		const start = projection.mock.calls.length;
+		expect(sessions.detailMetrics(big).context?.tokens).toBe(10 + 2 * 145);
+		expect(projection.mock.calls.slice(start).map(([, opts]) => opts?.tail)).toEqual([16, 128, 128]);
+		// A rewind committed on another connection mid-read must not mix old and new pages.
+		projection.mockImplementationOnce((sid, opts) => {
+			const first = readPage(sid, opts);
+			other.deleteMessagesFrom(big.id, 500);
+			return first;
+		});
+		expect(sessions.contextUsage(big.id)?.tokens).toBe(300);
+		expect(sessions.detailMetrics(big).context?.tokens).toBe(600);
+		store.addCompaction(big.id, { uptoSeq: 20, summary: "hidden", tokensBefore: 42, usage: null });
+		expect(sessions.detailMetrics(big).context?.tokens).toBeNull();
 		// Fill the cache without intervening writes, then confirm its FIFO bound by counting cold reads.
 		const ids = Array.from({ length: 129 }, (_, i) => `other${i}`);
 		for (const key of ids) store.create({ ...record, id: key, name: key });

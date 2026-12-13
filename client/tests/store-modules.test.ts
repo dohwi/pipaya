@@ -179,7 +179,8 @@ describe("store/wake", () => {
     try {
       let t = 10_000;
       const calls: boolean[] = [];
-      const stop = watchWake((force) => calls.push(force), () => t);
+      const networks: boolean[] = [];
+      const stop = watchWake((force, network) => { calls.push(force); networks.push(network); }, () => t);
 
       // Short absence: visibility hidden -> visible after 5s
       hidden = true;
@@ -201,6 +202,7 @@ describe("store/wake", () => {
       for (const fn of winListeners.get("online") ?? []) fn();
       for (const fn of winListeners.get("online") ?? []) fn();
       expect(calls).toEqual([false, true, true]);
+      expect(networks).toEqual([false, false, true]);
 
       stop();
       expect(winListeners.get("focus")?.size).toBe(0);

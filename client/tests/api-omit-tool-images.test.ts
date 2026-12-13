@@ -32,8 +32,8 @@ describe("Api message readers omit inline tool images", () => {
 		expect(seen).toEqual([
 			"/sessions/s1/messages?limit=5000&omitToolImages=true",
 			"/sessions/s1/messages?limit=5000&omitToolImages=true&after=0",
-			"/sessions/s1/messages?limit=5000&tail=12&turn=true&omitToolImages=true",
-			"/sessions/s1/messages?limit=5000&tail=100&turn=true&omitToolImages=true&before=0",
+			"/sessions/s1/messages?limit=5000&tail=12&turn=true&omitToolImages=true&deferToolText=true",
+			"/sessions/s1/messages?limit=5000&tail=100&turn=true&omitToolImages=true&deferToolText=true&before=0",
 			"/sessions/s1/messages?tail=6&omitToolImages=true",
 			"/sessions/s1/messages?after=0&limit=50&omitToolImages=true",
 		]);

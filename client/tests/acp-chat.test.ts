@@ -214,3 +214,63 @@ test("another device's prompt cannot take a pending local bubble or its attachme
 	chat.apply(event("message_end", { seq: 1, clientRequestId: "mine", message: { role: "user", content: "local" } }));
 	expect(visible()).toEqual([{ text: "other", seq: 0, files: 0 }, { text: "local", seq: 1, files: 1 }]);
 });
+
+test("history text resolves once on demand; old servers, retry, reused seq and rewind", async () => {
+	const m = { role: "toolResult", toolCallId: "r", toolName: "read", timestamp: 51, content: [{ type: "text", text: "original" }] };
+	const row = { seq: 4, createdAt: 50, message: m };
+	const partial = { ...row, deferredTextBytes: 8, message: { ...m, content: [] } };
+	let rows: unknown[] = [partial];
+	let request = Promise.resolve([row]);
+	const reads: unknown[] = [];
+	const chat = new ChatState("s", { getSession: async () => snapshot(), questions: async () => [],
+		tailMessages: async () => rows, messagesAfter: (...args: unknown[]) => { reads.push(args); return request; },
+	} as unknown as Api);
+	await chat.load();
+	expect(reads).toEqual([]);
+	expect(chat.tools.r).toMatchObject({ output: "", state: "done", endedAt: 51 });
+	request = Promise.reject(new Error("offline"));
+	await expect(chat.loadToolText("r")).rejects.toThrow("offline");
+	expect(chat.tools.r?.deferredText?.status).toBe("error");
+	request = Promise.resolve([{ ...row, seq: 5 }]);
+	await expect(chat.loadToolText("r")).rejects.toThrow();
+	expect(chat.tools.r?.output).toBe("");
+	request = Promise.resolve([{ ...row, message: { ...m, toolCallId: "another" } }]);
+	await expect(chat.loadToolText("r")).rejects.toThrow();
+	expect(chat.tools.r?.output).toBe("");
+	request = Promise.resolve([row]);
+	await Promise.all([chat.loadToolText("r"), chat.loadToolText("r")]);
+	await chat.loadToolText("r");
+	expect(reads).toEqual(Array(4).fill(["s", 3, 1]));
+	expect(chat.tools.r?.output).toBe("original");
+	expect(chat.tools.r?.deferredText).toBeUndefined();
+	await chat.load();
+	const delayed = chat.loadToolText("r");
+	chat.rollbackToSeq(4);
+	await delayed;
+	expect(chat.tools.r).toBeUndefined();
+	await chat.load();
+	const evicted = chat.loadToolText("r");
+	chat.dispose();
+	await evicted;
+	expect(chat.tools.r?.output).toBe("");
+	rows = [row]; // An old server ignoring deferToolText returned the whole result immediately.
+	await chat.load();
+	await chat.loadToolText("r");
+	expect(chat.tools.r?.output).toBe("original");
+	expect(reads).toHaveLength(6);
+});
+
+test("buffered tool completion replaces deferred text even when message_end is already in the snapshot", async () => {
+	const result = { role: "toolResult", toolCallId: "large", toolName: "bash", timestamp: 25, content: [{ type: "text", text: "big".repeat(2000) }] };
+	const row = { seq: 4, deferredTextBytes: 6000, message: { ...result, content: [] }, createdAt: 26 };
+	const chat = new ChatState("s", { getSession: async () => snapshot(), questions: async () => [], tailMessages: async () => [row] } as unknown as Api);
+	const loading = chat.load();
+	chat.apply(event("tool_execution_end", { toolCallId: "large", toolName: "bash", result }));
+	chat.apply(event("message_end", { seq: 4, message: result }));
+	await loading;
+	await chat.loadToolText("large");
+	expect(chat.tools.large).toMatchObject({ state: "done", resultSeq: 4, endedAt: 25, output: "big".repeat(2000) });
+	expect(chat.tools.large?.deferredText).toBeUndefined();
+	chat.rollbackToSeq(4);
+	expect(chat.tools.large).toBeUndefined();
+});
