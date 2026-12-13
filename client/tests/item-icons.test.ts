@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { callImage, decodeIcons } from "../src/lib/item-icons";
+import { builtinSkillIcon, callImage, decodeIcons } from "../src/lib/item-icons";
 import { isExtensionForbiddenClientPath } from "../src/lib/api";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -30,4 +30,17 @@ describe("file-backed item icons", () => {
 		expect(callImage(icons, "mcp__web_hub__fetch_page", {})).toBe("hub");
 		expect(callImage(icons, "mcp_webster_read", {})).toBeUndefined();
 	});
+});
+
+test("bundled skill art is local, limited to built-ins and respects installed icons", async () => {
+	for (const id of ["pipaya-usage", "pipaya-peer", "pipaya-client-extensions", "pipaya-server-extensions"]) {
+		const url = builtinSkillIcon(id);
+		expect(url).toBe(`/skills/${id}.png`);
+		expect(await Bun.file(`${import.meta.dir}/../public${url}`).exists()).toBe(true);
+		const path = `server/builtin-skills/${id}/SKILL.md`;
+		expect(callImage(new Map(), "read", { path: path.replaceAll("/", "\\") })).toBe(url);
+		expect(callImage(new Map([[`path:${path}`, "custom"]]), "read", { path })).toBe("custom");
+		expect(callImage(new Map(), "read", { path: `.agents/skills/${id}/SKILL.md` })).toBeUndefined();
+	}
+	expect(builtinSkillIcon("../pipaya-peer")).toBeUndefined();
 });
