@@ -7,7 +7,7 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export type Measure = (text: string, size: number) => number;
 interface Ink { color: string; width: number }
 export type Annotation = Ink & (
-	| { kind: "box" | "arrow"; from: ImagePoint; to: ImagePoint }
+	| { kind: "box" | "arrow" | "line"; from: ImagePoint; to: ImagePoint }
 	| { kind: "pen"; points: ImagePoint[] }
 	| { kind: "text"; at: ImagePoint; text: string }
 );
@@ -72,7 +72,7 @@ export function hitMark(marks: readonly Annotation[], point: ImagePoint, toleran
 		const reach = tolerance + (mark.kind === "text" ? 0 : mark.width / 2);
 		if (mark.kind === "text") {
 			if (inside(point, textBox(mark, image, measure), reach)) return i;
-		} else if (mark.kind === "arrow") {
+		} else if (mark.kind === "arrow" || mark.kind === "line") {
 			if (segmentDistance(point, mark.from, mark.to) <= reach) return i;
 		} else if (mark.kind === "pen") {
 			const pts = mark.points;
@@ -104,9 +104,9 @@ export function moveMark(mark: Annotation, dx: number, dy: number, image: Size, 
 	return { ...mark, from: shift(mark.from), to: shift(mark.to) };
 }
 
-/** The grab points of a shape that can be reshaped: a box's four corners (clockwise from `from`), an arrow's two ends. */
+/** The grab points of a shape that can be reshaped: a box's four corners (clockwise from `from`), an arrow's or a line's two ends. */
 export function markHandles(mark: Annotation): ImagePoint[] {
-	if (mark.kind === "arrow") return [mark.from, mark.to];
+	if (mark.kind === "arrow" || mark.kind === "line") return [mark.from, mark.to];
 	if (mark.kind !== "box") return [];
 	const { from: a, to: b } = mark;
 	return [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }];
@@ -128,7 +128,7 @@ export function hitHandle(mark: Annotation, point: ImagePoint, tolerance: number
 
 /** `mark` with handle `index` (see `markHandles`) moved to `point`; the opposite corner or end stays put. */
 export function reshapeMark(mark: Annotation, index: number, point: ImagePoint): Annotation {
-	if (mark.kind === "arrow") return index === 0 ? { ...mark, from: point } : index === 1 ? { ...mark, to: point } : mark;
+	if (mark.kind === "arrow" || mark.kind === "line") return index === 0 ? { ...mark, from: point } : index === 1 ? { ...mark, to: point } : mark;
 	if (mark.kind !== "box") return mark;
 	const { from, to } = mark;
 	if (index === 0) return { ...mark, from: point };
@@ -202,6 +202,11 @@ function paintMark(ctx: CanvasRenderingContext2D, mark: Annotation): void {
 		ctx.fillText(mark.text, box.x, box.y, width);
 	} else if (mark.kind === "box") {
 		ctx.strokeRect(mark.from.x, mark.from.y, mark.to.x - mark.from.x, mark.to.y - mark.from.y);
+	} else if (mark.kind === "line") {
+		ctx.beginPath();
+		ctx.moveTo(mark.from.x, mark.from.y);
+		ctx.lineTo(mark.to.x, mark.to.y);
+		ctx.stroke();
 	} else if (mark.kind === "pen") {
 		const first = mark.points[0];
 		if (!first) return;

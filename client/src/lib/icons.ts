@@ -3,7 +3,7 @@
  * (`lib/video-view.ts` draws the video's own buttons) uses the same shapes instead of copying them.
  */
 export type IconName =
-	| "menu" | "plus" | "minus" | "cursor" | "square" | "arrow-up-right" | "type" | "send" | "stop" | "mic" | "mic-rec" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
+	| "menu" | "plus" | "minus" | "cursor" | "square" | "arrow-up-right" | "line" | "type" | "send" | "stop" | "mic" | "mic-rec" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
 	| "chevron-right" | "chevron-left" | "settings" | "sun" | "moon" | "monitor" | "image" | "terminal" | "file" | "attach" | "search"
 	| "folder" | "pencil" | "brain" | "fork" | "reply" | "retry" | "shield" | "alert" | "wifi-off" | "key" | "arrow-down" | "arrow-up"
 	| "undo" | "download" | "bolt" | "list" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
@@ -16,10 +16,12 @@ export const ICON_PATHS: Record<IconName, string> = {
 	pin: "M9 4.75h6l-1 6 3 3v2H7v-2l3-3zM12 15.75v5.5",
 	plus: "M12 5v14M5 12h14",
 	minus: "M5 12h14",
-	// image editor tools: select, box, arrow, text
+	// image editor tools: select, box, arrow, line, text
 	cursor: "M4.04 4.69a.5.5 0 0 1 .65-.65l16 6.5a.5.5 0 0 1-.06.95l-6.13 1.58a2 2 0 0 0-1.43 1.43l-1.58 6.13a.5.5 0 0 1-.95.06z",
 	square: "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
 	"arrow-up-right": "M7 17 17 7M8 7h9v9",
+	// the arrow's shaft without its head, the same diagonal so the two tools read as a pair
+	line: "M6 18 18 6",
 	type: "M4 7V4h16v3M9 20h6M12 4v16",
 	send: "M12 19V5M5 12l7-7 7 7",
 	// a microphone: the capsule, its stand and the base

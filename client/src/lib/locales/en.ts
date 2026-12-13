@@ -471,6 +471,7 @@ export const en: Record<string, string> = {
 	"그리기 도구": "Drawing tools",
 	"사각형": "Rectangle",
 	"화살표": "Arrow",
+	"직선": "Line",
 	"펜": "Pen",
 	"텍스트": "Text",
 	"색상": "Color",
