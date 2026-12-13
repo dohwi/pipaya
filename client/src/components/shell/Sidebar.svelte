@@ -523,7 +523,7 @@
 		});
 	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.hover(e, newKey(key), () => newItems(n, path));
+		rowMenu?.hover(e, newKey(key), () => newItems(n, path), () => app.prepareChat(n.server.id, path, "menu"));
 	};
 	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);

@@ -125,8 +125,8 @@ export class Preferences {
   /** Desktop composer send key ("enter" = Enter, "mod-enter" = Ctrl/⌘+Enter). */
   sendKey = $state<SendKeyMode>(parseSendKeyMode(read<unknown>(K.sendKey, "enter")));
   /** Primary send-key behavior while a run is active ("steer" = inject mid-run, "queue" = follow up after). */
-  // A CLI steer can cancel an unfinished answer, unlike a native between-tools steer.
-  cliRunningEnter = $state<RunningEnterMode>(parseRunningEnterMode(read<unknown>(K.cliRunningEnter, null), "queue"));
+  // Keep explicit CLI choices independent, with the same default key order as native chats.
+  cliRunningEnter = $state<RunningEnterMode>(parseRunningEnterMode(read<unknown>(K.cliRunningEnter, null)));
   runningEnter = $state<RunningEnterMode>(parseRunningEnterMode(read<unknown>(K.runningEnter, "steer")));
   /** In-app reduced motion ("system" follows OS prefers-reduced-motion; "on" forces reduced motion). */
   reducedMotion = $state<ReducedMotionPref>(parseReducedMotionPref(read<unknown>(K.reducedMotion, "system")));
@@ -178,7 +178,7 @@ export class Preferences {
     this.mentionHover = parseMentionHover(read<unknown>(K.mentionHover, true));
     this.seasonal = parseSeasonal(read<unknown>(K.seasonal, true));
     this.sendKey = parseSendKeyMode(read<unknown>(K.sendKey, "enter"));
-    this.cliRunningEnter = parseRunningEnterMode(read<unknown>(K.cliRunningEnter, null), "queue");
+    this.cliRunningEnter = parseRunningEnterMode(read<unknown>(K.cliRunningEnter, null));
     this.runningEnter = parseRunningEnterMode(read<unknown>(K.runningEnter, "steer"));
     this.reducedMotion = parseReducedMotionPref(read<unknown>(K.reducedMotion, "system"));
     this.nativeInputKeys = read<unknown>(K.nativeInputKeys, true) !== false;
@@ -329,7 +329,7 @@ export class Preferences {
   }
 
   setCliRunningEnter(mode: RunningEnterMode) {
-    this.cliRunningEnter = parseRunningEnterMode(mode, "queue");
+    this.cliRunningEnter = parseRunningEnterMode(mode);
     write(K.cliRunningEnter, this.cliRunningEnter);
   }
 

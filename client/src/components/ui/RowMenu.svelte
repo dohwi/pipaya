@@ -93,8 +93,10 @@
 		open = null;
 	}
 	/** Mouse: hovering the button is enough. Touch has no hover, so it falls through to the click. */
-	export function hover(e: PointerEvent, id: string, items: MenuItems) {
-		if (e.pointerType === "mouse" && !(shown?.sticky && shown.id === id)) show(e.currentTarget as HTMLElement, id, items);
+	export function hover(e: PointerEvent, id: string, items: MenuItems, onOpen?: () => void) {
+		if (e.pointerType !== "mouse" || (shown?.sticky && shown.id === id)) return;
+		show(e.currentTarget as HTMLElement, id, items);
+		onOpen?.();
 	}
 	export function leave(e: PointerEvent) {
 		if (!shown || e.pointerType !== "mouse" || shown.sticky) return;

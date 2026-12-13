@@ -30,10 +30,6 @@ describe("ux-prefs parsers", () => {
 		}
 	});
 
-	test("CLI follow-ups default to queue even with missing or invalid preferences", () => {
-		for (const raw of [undefined, null, "", "invalid", "queue"]) expect(parseRunningEnterMode(raw, "queue")).toBe("queue");
-		expect(parseRunningEnterMode("steer", "queue")).toBe("steer");
-	});
 	test("parseRunningEnterMode accepts queue and defaults everything else to steer", () => {
 		expect(parseRunningEnterMode("queue")).toBe("queue");
 		for (const bad of ["steer", null, undefined, "", 0, false, "followup"]) {

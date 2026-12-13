@@ -97,15 +97,27 @@
 	const compacting = $derived(chat?.compacting ?? false);
 	/** Most recent prompt of this conversation, shown in the empty input: glows softly while it runs, grey once done. */
 	const lastPrompt = $derived(lastPromptOf(chat?.items));
-	// Start the expensive first session RPC while an empty CLI composer is in view, not on Enter.
-	// One hint per change, never a background keepalive. Typing can renew an expired hint.
+	// A hidden window can miss the initial hint or outlive its standby. Retry on return,
+	// only for the focused composer. The store coalesces window focus, typing and menu hints.
 	$effect(() => {
-		if (pane.id || !pane.focused || app.net !== "online" || !needsEarlyPrepare(app.draft.provider) || !app.draft.model) return;
+		if (!pane.focused || app.net !== "online" || !app.sessionsLoaded) return;
+		const id = pane.id;
+		const choice = id ? app.session(id) : app.draft;
+		if (!choice?.model || !needsEarlyPrepare(choice.provider)) return;
 		const sid = app.serverId, cwd = app.workdir;
-		const timer = setTimeout(() => {
-			if (document.visibilityState === "visible" && !app.isSending(null)) app.prepareChat(sid, cwd, "draft");
-		}, 100);
-		return () => clearTimeout(timer);
+		const prepare = () => {
+			if (document.visibilityState !== "visible" || app.isSending(id)) return;
+			if (id) app.warmChat(id);
+			else app.prepareChat(sid, cwd, "draft");
+		};
+		const timer = setTimeout(prepare, 100);
+		window.addEventListener("focus", prepare);
+		document.addEventListener("visibilitychange", prepare);
+		return () => {
+			clearTimeout(timer);
+			window.removeEventListener("focus", prepare);
+			document.removeEventListener("visibilitychange", prepare);
+		};
 	});
 	/** Idle only: while a run works the textarea shows the running hint, so the last prompt never reads as an unsent draft. */
 	const promptHint = $derived(!compacting && !running && text.length === 0 && lastPrompt ? lastPrompt : "");

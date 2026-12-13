@@ -31,6 +31,21 @@ for (const other of [{ profile: "two" }, { cwd: tmpdir() }, { launch: { ...launc
 	});
 }
 
+test("typing renews the same CLI past the menu hint's original expiry", async () => {
+	const pool = new AcpStandby(500);
+	const requests = spyOn(AcpRpc.prototype, "request");
+	try {
+		expect(pool.prepare(target, "agy")).toBe(true);
+		await Bun.sleep(300);
+		expect(pool.prepare(target, "agy")).toBe(true);
+		await Bun.sleep(300);
+		const rpc = pool.take(target);
+		expect(rpc).toBeDefined();
+		await rpc?.close();
+		expect(requests.mock.calls.filter(([method]) => method === "initialize")).toHaveLength(1);
+	} finally { requests.mockRestore(); await pool.clear(); }
+});
+
 test("abandoned launch hints expire without a session", async () => {
 	const pool = new AcpStandby(25);
 	try {

@@ -23,8 +23,8 @@ export function parseSendKeyMode(raw: unknown): SendKeyMode {
 	return raw === "mod-enter" ? "mod-enter" : "enter";
 }
 
-export function parseRunningEnterMode(raw: unknown, fallback: RunningEnterMode = "steer"): RunningEnterMode {
-	return raw === "queue" || raw === "steer" ? raw : fallback;
+export function parseRunningEnterMode(raw: unknown): RunningEnterMode {
+	return raw === "queue" ? "queue" : "steer";
 }
 
 export function parseReducedMotionPref(raw: unknown): ReducedMotionPref {

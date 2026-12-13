@@ -48,7 +48,7 @@ async function loadRunes(name: string) {
 
 let dir = "";
 let saved: Record<string, unknown> = {};
-let Preferences: new () => PrefsLike & { theme: string; soundOn: boolean; soundVolume: number; uiScale: number; limitAlert: number; sendKey: string };
+let Preferences: new () => PrefsLike & { reload(): void; theme: string; soundOn: boolean; soundVolume: number; uiScale: number; limitAlert: number; sendKey: string };
 beforeAll(async () => {
 	// Other test files may leave a bare stand-in behind: these globals are set for this file and put back after it.
 	const win = new Window();
@@ -98,6 +98,16 @@ describe("the shared list matches the app", () => {
 
 describe("applying a change", () => {
 	beforeEach(() => mem.clear());
+
+	test("CLI defaults to steer on first read and reload; an explicit queue preference still wins", () => {
+		const prefs = new Preferences();
+		expect(prefs.captureFull().cliRunningEnter).toBe("steer");
+		prefs.applyFull({ cliRunningEnter: "queue" });
+		expect(new Preferences().captureFull()).toMatchObject({ cliRunningEnter: "queue", runningEnter: "steer" });
+		mem.delete("pipaya.input.cliRunningEnter");
+		prefs.reload();
+		expect(prefs.captureFull().cliRunningEnter).toBe("steer");
+	});
 
 	test("values land through the same setters, falsy ones included", () => {
 		const h = host();

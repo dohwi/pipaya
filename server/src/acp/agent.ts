@@ -55,7 +55,7 @@ export interface AcpAgentOptions {
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
-	bridgeInstructions?: string;
+	bridgeInstructions?: () => string;
 	expectBridge?: boolean;
 	codexBridge?: Extract<AcpMcpServer, { command: string }>;
 	promptNote?: () => string | null;
@@ -958,7 +958,7 @@ export class AcpAgent {
 			}
 			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !command) {
 				const target = this.codexBridgeName ? `For Pipaya tools, use only MCP server ${this.codexBridgeName}, not any other server named pipaya. ` : "";
-				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions}</pipaya-hint>` });
+				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions()}</pipaya-hint>` });
 				this.sentBridgeInstructions = true;
 			}
 			const note = this.opts.promptNote?.();
