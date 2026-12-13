@@ -489,10 +489,13 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		expect(link.listed).toBe(true);
 		expect(link.loaded).toBe(true);
 		const first = openStream;
-		// An explicit reconnect must still be able to cut through a stalled handshake.
+		// Browser online and manual reconnect must still cut through a stalled handshake.
+		await link.resume(true, true);
+		const second = openStream;
 		await link.sync();
 		first?.();
-		expect(order).toEqual(["listSessions", "models", "listSessions", "models"]);
+		second?.();
+		expect(order).toEqual(["listSessions", "models", "listSessions", "models", "listSessions", "models"]);
 		// Must not claim "online" or fire ready() before EventSource opens.
 		expect(link.online).toBe(false);
 		expect(readyCount).toBe(0);

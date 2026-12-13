@@ -1019,6 +1019,12 @@ export class SessionManager {
 	}
 
 	private historyContextTokens(id: string): number | null {
+		// Keep the compaction boundary and every page in one read snapshot, including
+		// when another connection rewinds this session between two pages.
+		return this.store.database.transaction(() => this.readHistoryTokens(id))();
+	}
+
+	private readHistoryTokens(id: string): number | null {
 		const compacted = this.store.latestCompaction(id);
 		const after = compacted?.uptoSeq ?? -1;
 		// A valid usage anchor can sit just outside the first page (e.g. a batch of tool calls).
@@ -4269,6 +4275,12 @@ export class SessionManager {
 	private async afterSessionTool(sessionId: string, c: Parameters<SessionManager["extensionToolResult"]>[1]) {
 		const out = await this.extensionToolResult(sessionId, c);
 		const failed = out?.isError ?? c.isError;
+		if (!failed && c.toolCall.name === IMAGE_TOOL) {
+			const paths = (c.result.details as { paths?: unknown } | undefined)?.paths;
+			if (Array.isArray(paths)) for (const path of paths) {
+				if (typeof path === "string") this.bus.publish(sessionId, "workspace_changed", { tool: IMAGE_TOOL, path }, { ephemeral: true });
+			}
+		}
 		if (!failed && (c.toolCall.name === "write" || c.toolCall.name === "edit" || c.toolCall.name === "bash")) {
 			const touched = c.args && typeof c.args === "object" && typeof (c.args as { path?: unknown }).path === "string"
 				? (c.args as { path: string }).path

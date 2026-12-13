@@ -17,6 +17,7 @@ test("detail metrics skip unchanged history scans, but never reuse live, stale o
 	const store = sessions["store"];
 	const db = openDb(cfg.dbPath);
 	const other = new SessionStore(db);
+	const readPage = store.messages.bind(store);
 	const projection = spyOn(store, "messages");
 	const usage = spyOn(store, "usage");
 	try {
@@ -102,7 +103,13 @@ test("detail metrics skip unchanged history scans, but never reuse live, stale o
 		const start = projection.mock.calls.length;
 		expect(sessions.detailMetrics(big).context?.tokens).toBe(10 + 2 * 145);
 		expect(projection.mock.calls.slice(start).map(([, opts]) => opts?.tail)).toEqual([16, 128, 128]);
-		store.deleteMessagesFrom(big.id, 500);
+		// A rewind committed on another connection mid-read must not mix old and new pages.
+		projection.mockImplementationOnce((sid, opts) => {
+			const first = readPage(sid, opts);
+			other.deleteMessagesFrom(big.id, 500);
+			return first;
+		});
+		expect(sessions.contextUsage(big.id)?.tokens).toBe(300);
 		expect(sessions.detailMetrics(big).context?.tokens).toBe(600);
 		store.addCompaction(big.id, { uptoSeq: 20, summary: "hidden", tokensBefore: 42, usage: null });
 		expect(sessions.detailMetrics(big).context?.tokens).toBeNull();

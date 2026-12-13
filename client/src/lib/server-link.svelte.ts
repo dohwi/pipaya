@@ -447,11 +447,13 @@ export class ServerLink {
 	 * The app came back to the foreground. A mobile OS may have killed the stream without telling us, so a link that
 	 * still says "online" is checked with a short ping and resynced if it does not answer. Backoff starts over.
 	 */
-	async resume(force: boolean): Promise<void> {
+	async resume(force: boolean, networkRestored = false): Promise<void> {
 		if (this.stopped) return;
 		this.retryDelay = 1000;
 		this.reopenFails = 0;
-		if (!this.online) return this.ensureConnected();
+		// The first pageshow can share startup. An actual network transition cannot:
+		// the old snapshot or EventSource may be waiting on a dead route.
+		if (!this.online) return networkRestored ? this.sync() : this.ensureConnected();
 		if (!force) {
 			if (this.resuming) return;
 			this.resuming = true;
