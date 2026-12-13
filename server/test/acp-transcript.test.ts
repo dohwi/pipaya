@@ -225,6 +225,22 @@ describe("newTurns, harder cases", () => {
 		// stored: hi, x, hi (newest not replayed); replay: hi, y — the first "hi" is stored prompt 0, not 2
 		expect(newTurns(turns("hi", "y"), ["hi", "x", "hi", "lost"]).map((t) => t.text)).toEqual(["y"]);
 	});
+	test("prefix ancestors and extensions both compete for the latest position, not lexical order", () => {
+		const replay = turns("open", "fix z", "open", "fix", "open", "fix ab", "next");
+		expect(newTurns(replay, ["open", "fix a", "not sent"])).toEqual(replay.slice(6));
+		expect(newTurns(replay, ["open", "fix y", "not sent"])).toEqual(replay.slice(4));
+		expect(newTurns(replay, ["open", "fix", "not sent"])).toEqual(replay.slice(6));
+	});
+	test("a rare predecessor finds the right repeated prompt, even next to empty and last positions", () => {
+		const replay = turns("", "again", "specific", "again", "other", "again", "specific");
+		expect(newTurns(replay, ["specific", "again", "unseen"])).toEqual(replay.slice(4));
+		expect(newTurns(replay, ["gone", "specific", "again", "other", "again", "unseen"])).toEqual(replay.slice(6));
+	});
+	test("a single letter does not collapse sibling prompts sharing long prefixes", () => {
+		const prompts = ["r", ...Array.from({ length: 5000 }, (_, i) => `review this change and report the result: ${i}.`)];
+		const replay = turns(...prompts.slice(0, 3000), "new turn");
+		expect(newTurns(replay, prompts)).toEqual(replay.slice(3000));
+	});
 	test("nothing lines up: the chat's own conversation skips as many turns as it stored", () => {
 		expect(newTurns(turns("A", "B", "C"), ["a", "b"], 2).map((t) => t.text)).toEqual(["C"]);
 		expect(newTurns(turns("A"), ["a", "b"], 2)).toEqual([]);
