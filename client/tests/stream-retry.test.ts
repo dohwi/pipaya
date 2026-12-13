@@ -102,6 +102,17 @@ describe("a reply cut off mid-stream", () => {
 		expect(JSON.stringify(chat.items)).toContain("earlier answer");
 	});
 
+	test("switching to the selected model clears the countdown without ending the run or losing prior replies", () => {
+		const chat = setup();
+		chat.apply(event("message_end", { seq: 1, message: assistant("earlier answer") }));
+		chat.apply(event("run_started", { mode: "prompt" }));
+		chat.apply(event("run_retrying", { provider: "p", model: "a", attempt: 3, maxRetries: 6, delayMs: 8000 }));
+		chat.apply(event("run_model_switched", { provider: "p", model: "a", target: { provider: "p", model: "b" } }));
+		expect(chat.retrying).toBeNull();
+		expect(chat.running).toBe(true);
+		expect(JSON.stringify(chat.items)).toContain("earlier answer");
+	});
+
 	test("manual retry drops trailing error reply and accepts the replacement at the same seq", () => {
 		const chat = setup();
 		chat.apply(event("message_end", { seq: 1, message: { role: "user", content: [{ type: "text", text: "fix it" }], timestamp: Date.now() } }));

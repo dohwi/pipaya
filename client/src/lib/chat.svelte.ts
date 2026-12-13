@@ -1077,6 +1077,10 @@ export class ChatState {
 				if (d.seq === this.lastSeq) this.prepareRetry(d.seq, false);
 				break;
 
+			case "run_model_switched":
+				this.retrying = null;
+				break;
+
 			case "run_retrying":
 				this.retrying = parseRetrying(d, Date.now());
 				if (d.restart && !d.pendingDrop) this.dropPartialReply(); // legacy server without reply_dropped
