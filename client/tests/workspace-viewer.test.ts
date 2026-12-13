@@ -309,6 +309,29 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.head).toBeNull();
 	});
 
+	it("does not poll Git for read-only messages and refreshes metadata once for an edit burst", async () => {
+		const store = new WorkspaceViewerStore();
+		const calls: unknown[] = [];
+		store.bind({
+			baseUrl: "http://example.test",
+			workspaceTree: async (sid: string, opts: unknown) => {
+				calls.push([sid, opts]);
+				return { workDir: "/repo", entries: [], isRepo: true, branch: "main" };
+			},
+		} as never, "s", "/repo");
+		const result = (toolName: string) => store.onEvent({ id: 1, sessionId: "s", ts: 1, type: "message_end", data: { message: { role: "toolResult", toolName } } });
+		for (let i = 0; i < 10; i++) result("read");
+		await Bun.sleep(300);
+		expect(calls).toEqual([]);
+		result("write");
+		result("edit");
+		await Bun.sleep(300);
+		expect(calls).toEqual([["s", { includeChanges: false }]]);
+		store.onEvent({ id: 2, sessionId: "s", ts: 1, type: "run_finished", data: {} });
+		await Bun.sleep(300);
+		expect(calls).toHaveLength(2);
+	});
+
 	it("does not look up sibling folders or schedule edit scans for a burst of prose", () => {
 		const store = new WorkspaceViewerStore();
 		let lookups = 0;

@@ -1136,8 +1136,9 @@ export class Api {
 
 	/* ---------- workspace read-only file viewer ---------- */
 
-	workspaceTree(sessionId: string, opts: { dir?: string; q?: string } = {}, signal?: AbortSignal) {
+	workspaceTree(sessionId: string, opts: { dir?: string; q?: string; includeChanges?: boolean } = {}, signal?: AbortSignal) {
 		const params = new URLSearchParams();
+		if (opts.includeChanges === false) params.set("includeChanges", "false");
 		if (opts.dir) params.set("dir", opts.dir);
 		if (opts.q) params.set("q", opts.q);
 		const qs = params.toString();

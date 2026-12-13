@@ -399,7 +399,7 @@ export class WorkspaceViewerStore {
 
 		try {
 			if (this.supported) {
-				const res = await api.workspaceTree(sid);
+				const res = await api.workspaceTree(sid, { includeChanges: false });
 				if (this.api !== api || this.sessionId !== sid || this.workDir !== dir || this.seq.tree !== ticket) return;
 				if (!this.applyTreeMeta(res, true)) return;
 				this.rootEntries = res.entries;
@@ -782,7 +782,15 @@ export class WorkspaceViewerStore {
 			if (data?.toolName === "write" || data?.toolName === "edit" || data?.toolName === "bash") {
 				this.scheduleLiveRefresh();
 			}
-		} else if (e.type === "run_finished" || e.type === "message_end") {
+		} else if (e.type === "message_end") {
+			// A read-only turn can contain hundreds of messages. Preserve live edits for
+			// CLI tools without workspace_changed, but don't poll Git on every message.
+			this.scheduleSyncRecentChanges();
+			const m = e.data?.message;
+			if (m?.role === "toolResult" && (m.toolName === "write" || m.toolName === "edit" || m.toolName === "bash")) {
+				this.scheduleLiveRefresh();
+			}
+		} else if (e.type === "run_finished") {
 			this.syncRecentChanges();
 			this.scheduleLiveRefresh();
 		}

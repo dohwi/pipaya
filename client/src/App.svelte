@@ -287,43 +287,48 @@
 		lastActivePaneId = id;
 	});
 
+	// Only primitive binding values drive disk reads. A title change replaces the session object,
+	// and bind() reads the transcript to compute recent edits (tracked separately below).
+	const targetDir = $derived.by(() => {
+		if (app.current) return workDir(app.current);
+		const tab = app.tabDir;
+		return app.terminal(app.activeId)?.cwd ?? (tab && !isScheduledDir(tab.path) ? tab.path : "");
+	});
+	const workspaceSessionId = $derived(app.current?.id ?? (targetDir ? app.sessions.find((x) => workDir(x) === targetDir)?.id : null) ?? null);
 	let lastRepoSyncKey = "";
 	$effect(() => {
 		const api = app.api;
-		const s = app.current;
-		const term = !s ? app.terminal(app.activeId) : undefined;
-		const targetDir = term?.cwd ?? (app.tabDir && !isScheduledDir(app.tabDir.path) ? app.tabDir.path : "");
-		const fallbackSession = !s && targetDir ? app.sessions.find((x) => workDir(x) === targetDir) ?? null : null;
-		const boundSession = s ?? fallbackSession;
-		const dir = boundSession ? workDir(boundSession) : targetDir;
+		const sid = workspaceSessionId;
+		const dir = targetDir;
 		const online = app.net === "online";
-		const initialRepo = untrack(() => (dir ? app.link?.repos[dir] ?? null : null));
-		workspaceViewer.bind(api, boundSession?.id ?? null, dir, (id) => app.chatOf(id), {
-			initialRepo,
-			getSessionDir: (id) => {
-				const found = app.session(id);
-				return found ? workDir(found) : null;
-			},
-			onMeta: (meta) => {
-				const link = app.link;
-				if (!link || !meta.workDir) return;
-				const known = link.repos[meta.workDir];
-				const knownIsRepo = Boolean(known);
-				const knownBranch = known?.branch ?? null;
-				if (!(meta.workDir in link.repos) || knownIsRepo !== meta.isRepo || knownBranch !== meta.branch) {
-					// Dedupe repeated discrepancies (e.g. home-dir dotfiles repos omitted by repoOf(), or servers without a git binary).
-					const syncKey = `${link.id}\0${meta.workDir}\0${meta.isRepo}\0${meta.branch ?? ""}`;
-					if (syncKey === lastRepoSyncKey) return;
-					lastRepoSyncKey = syncKey;
-					link.refreshRepos([meta.workDir]);
-				} else {
-					lastRepoSyncKey = "";
-				}
-			},
+		untrack(() => {
+			workspaceViewer.bind(api, sid, dir, (id) => app.chatOf(id), {
+				initialRepo: dir ? app.link?.repos[dir] ?? null : null,
+				getSessionDir: (id) => {
+					const found = app.session(id);
+					return found ? workDir(found) : null;
+				},
+				onMeta: (meta) => {
+					const link = app.link;
+					if (!link || !meta.workDir) return;
+					const known = link.repos[meta.workDir];
+					const knownIsRepo = Boolean(known);
+					const knownBranch = known?.branch ?? null;
+					if (!(meta.workDir in link.repos) || knownIsRepo !== meta.isRepo || knownBranch !== meta.branch) {
+						// Dedupe repeated discrepancies (e.g. home-dir dotfiles repos omitted by repoOf(), or servers without a git binary).
+						const syncKey = `${link.id}\0${meta.workDir}\0${meta.isRepo}\0${meta.branch ?? ""}`;
+						if (syncKey === lastRepoSyncKey) return;
+						lastRepoSyncKey = syncKey;
+						link.refreshRepos([meta.workDir]);
+					} else {
+						lastRepoSyncKey = "";
+					}
+				},
+			});
+			if (api && online && sid) {
+				void workspaceViewer.refreshTree({ preserveOpenDirs: true });
+			}
 		});
-		if (api && online && boundSession) {
-			void workspaceViewer.refreshTree({ preserveOpenDirs: true });
-		}
 	});
 
 	// Keep recent/pending edits in sync whenever the active session's transcript or tool states change.
