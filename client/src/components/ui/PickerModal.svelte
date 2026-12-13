@@ -118,7 +118,8 @@
 		gap: 12px;
 		flex: 1;
 		min-height: 0;
-		overflow: hidden;
+		overflow-x: hidden;
+		overflow-y: auto; /* short or zoomed screens: keep options reachable below the minimum list height */
 		padding: 4px 16px 12px; /* the compact header's and footer's fixed 16px gutter: search field, rows and Close share one left and one right line */
 	}
 	.pk-search-wrap {
