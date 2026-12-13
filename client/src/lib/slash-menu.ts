@@ -78,9 +78,11 @@ export function folderRows(dirs: readonly { name: string; path: string }[], valu
 	return dirs.map((d) => ({ id: d.path, text: value(d.name), desc: "", group: msg("폴더") }));
 }
 
-export function fileRows(images: readonly { n: number; name: string }[], files: readonly { path: string; dir: boolean }[]): MenuRow[] {
+/** Rows of the `#` menu: attached images, attached files (`#fileN`), then workspace paths. */
+export function fileRows(images: readonly { n: number; name: string }[], files: readonly { path: string; dir: boolean }[], attachments: readonly { n: number; name: string }[] = []): MenuRow[] {
 	return [
 		...images.map((a) => ({ id: `image${a.n}`, text: `#image${a.n}`, desc: a.name, group: msg("이미지") })),
+		...attachments.map((a) => ({ id: `file${a.n}`, text: `#file${a.n}`, desc: a.name, group: msg("첨부 파일") })),
 		...files.map((f) => ({ id: f.path, text: `#${f.path}`, desc: f.dir ? msg("폴더") : "", group: msg("파일") })),
 	];
 }

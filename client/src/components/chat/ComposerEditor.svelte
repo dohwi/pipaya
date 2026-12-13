@@ -491,7 +491,8 @@
 		color: var(--hue);
 		font-weight: 600;
 	}
-	.editor :global(.tok.image) {
+	.editor :global(.tok.image),
+	.editor :global(.tok.attachment) {
 		--hue: var(--mark-img);
 	}
 	.editor :global(.tok.skill),

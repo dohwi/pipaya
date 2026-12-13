@@ -24,7 +24,7 @@
 	import type { ImageBlock } from "../../lib/types";
 	import { baseName, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
 	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
-	import { applyRestoredMessages, dropImageToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
+	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
@@ -82,7 +82,8 @@
 		vision: () => vision,
 		error: (m) => app.toast(m, "error", pane.id),
 		notice: (m) => app.toast(m, "info", pane.id),
-		imageAdded: (n) => insertImageToken(n),
+		imageAdded: (n) => insertAttachmentToken(`#image${n}`),
+		fileAdded: (n) => insertAttachmentToken(`#file${n}`),
 	});
 	/** Message being answered: shown as a badge above the input, quoted into the prompt on send (never pasted into the text). */
 	let reply = $state<{ text: string; who?: string } | null>(null);
@@ -280,12 +281,13 @@
 		if (!back?.length || !chat || chat.id !== pane.id) return;
 		const list = back.splice(0).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
 		untrack(() => {
-			// In the order they were sent, as one block ahead of what is typed; each one's #imageN follows the pictures before it.
+			// In the order they were sent, as one block ahead of what is typed; each one's #imageN / #fileN follows the attachments before it.
 			const merged = applyRestoredMessages(
 				text,
 				attached.images.length,
 				reply,
-				list.map((m) => ({ text: placeholderless(m), images: m.images.length, reply: m.reply, replyBody: m.replyBody })),
+				list.map((m) => ({ text: placeholderless(m), images: m.images.length, files: m.files.length, reply: m.reply, replyBody: m.replyBody })),
+				attached.files.length,
 			);
 			if (merged.text !== text) {
 				text = merged.text;
@@ -480,12 +482,13 @@
 	const cdRows = $derived(cdRowsOf(cdTarget, cdList.rows, cdList.for?.dir ?? null));
 	const cdValue = (name: string) => cdCompletion(cdTarget, name);
 	const mention = $derived(slashQuery !== null || argSuggestions || cdArg !== null ? null : mentionAt("file", text, caret));
-	// Attached images share the `#` menu, above the files: "compare #image1 and #image2". A fully typed token is done, so Enter stays free to send.
-	const imageMatches = $derived(
+	// Attached images and files share the `#` menu, above the workspace paths: "compare #image1 and #file1". A fully typed token is done, so Enter stays free to send.
+	const numberedMatches = (list: readonly { name: string }[], kind: "image" | "file") =>
 		mention
-			? attached.images.map((a, i) => ({ n: i + 1, name: a.name })).filter((a) => `image${a.n}`.startsWith(mention.query.toLowerCase()) && `image${a.n}` !== mention.query)
-			: [],
-	);
+			? list.map((a, i) => ({ n: i + 1, name: a.name })).filter((a) => `${kind}${a.n}`.startsWith(mention.query.toLowerCase()) && `${kind}${a.n}` !== mention.query)
+			: [];
+	const imageMatches = $derived(numberedMatches(attached.images, "image"));
+	const attachmentMatches = $derived(numberedMatches(attached.files, "file"));
 
 	// ── @mentions: the other sessions and groups, then whatever extensions add (`sdk.mentions.set`) ──
 	const mentionItems = $derived([...peerMentions(app.sessions, app.groups, pane.id), ...extensions.mentions().filter((m) => !m.except || m.except !== pane.id)]);
@@ -508,7 +511,7 @@
 			cdRows: cdRows.length,
 			fileLoaded: mentionLoaded,
 			files: mentionFiles.length,
-			images: imageMatches.length,
+			images: imageMatches.length + attachmentMatches.length,
 			mentions: atMatches.length,
 			attachments: attached.images.length,
 			slashRows: argSuggestions ? argSuggestions.options.length : slashList.length,
@@ -524,7 +527,7 @@
 		menuKind === "cd"
 			? folderRows(cdRows, cdValue)
 			: menuKind === "file"
-				? fileRows(imageMatches, mentionFiles)
+				? fileRows(imageMatches, mentionFiles, attachmentMatches)
 				: menuKind === "mention"
 					? mentionRows(atMatches)
 					: argSuggestions
@@ -551,7 +554,9 @@
 	function pickMention(index: number) {
 		if (!mention) return;
 		if (index < imageMatches.length) return applyMention(mention, `#image${imageMatches[index]!.n} `);
-		const file = mentionFiles[index - imageMatches.length];
+		const numbered = imageMatches.length + attachmentMatches.length;
+		if (index < numbered) return applyMention(mention, `#file${attachmentMatches[index - imageMatches.length]!.n} `);
+		const file = mentionFiles[index - numbered];
 		if (!file) return;
 		if (!pickedPaths.includes(file.path)) pickedPaths.push(file.path);
 		applyMention(mention, `#${file.path}${file.dir ? "" : " "}`, file.dir);
@@ -1032,11 +1037,11 @@
 		return !!p && (!p.cmd.needsChat || Boolean(pane.id));
 	});
 	const slashArgValues = $derived(argumentValuesOf(text));
-	const parts = $derived(tokenizeComposer(text, { slashCommands: slashCommandNames, slashArgs: slashArgValues, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, paths: pickedPaths }));
+	const parts = $derived(tokenizeComposer(text, { slashCommands: slashCommandNames, slashArgs: slashArgValues, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, files: attached.files.length, paths: pickedPaths }));
 
-	function insertImageToken(n: number) {
+	function insertAttachmentToken(token: string) {
 		const pos = editor?.isFocused() ? editor.getSelection().start : caret;
-		const next = insertToken(text, Math.min(pos, text.length), `#image${n}`);
+		const next = insertToken(text, Math.min(pos, text.length), token);
 		text = next.text;
 		caret = next.caret;
 		void tick().then(() => {
@@ -1062,7 +1067,15 @@
 	function removeAttachment(id: string) {
 		const gone = attached.removeImage(id);
 		if (gone !== null) {
-			text = dropImageToken(text, gone);
+			text = dropAttachmentToken(text, "image", gone);
+			caret = Math.min(caret, text.length);
+		}
+	}
+
+	function removeFile(id: string) {
+		const gone = attached.removeFile(id);
+		if (gone !== null) {
+			text = dropAttachmentToken(text, "file", gone);
 			caret = Math.min(caret, text.length);
 		}
 	}
@@ -1277,7 +1290,7 @@
 			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
 		{/if}
 		{#if attached.files.length}
-			<FileStrip files={attached.files} onremove={(id) => attached.removeFile(id)} />
+			<FileStrip files={attached.files} onremove={removeFile} />
 		{/if}
 
 		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>

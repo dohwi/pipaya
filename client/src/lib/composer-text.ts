@@ -91,8 +91,8 @@ export function knownMention(token: string, names: readonly string[]): string | 
 	return best;
 }
 
-/** A run of message text: plain, or a token the chat draws as a chip (`@name` of a known session or group, `#imageN`, `#path`, `/skill:name`, `/prompt:name`). */
-export type TextPart = { text: string; kind?: "mention" | "image" | "file" | "skill" | "prompt"; name?: string };
+/** A run of message text: plain, or a token the chat draws as a chip (`@name` of a known session or group, `#imageN`, `#fileN`, `#path`, `/skill:name`, `/prompt:name`). */
+export type TextPart = { text: string; kind?: "mention" | "image" | "attachment" | "file" | "skill" | "prompt"; name?: string };
 
 /** A `#` token that reads as a file path (optional `:line` / `:line-end`): has a `/` or ends in a letter-led extension (`#src/a.ts:42`, `#README.md`), not `#96`, `#v1.5`, or `#main`. */
 export const FILE_TOKEN = /^(?=[^\s#]*[A-Za-z])[^\s#]*(?:\/[^\s#]*|\.[A-Za-z][A-Za-z0-9]{0,7})(?::\d+(?:-\d+)?)?$/;
@@ -100,11 +100,11 @@ export const FILE_TOKEN = /^(?=[^\s#]*[A-Za-z])[^\s#]*(?:\/[^\s#]*|\.[A-Za-z][A-
 /**
  * A sent message cut into plain runs and the tokens the composer marks: `@name` for a known session or group (at the
  * start, after whitespace, or after opening/delimiter punctuation like `(@서아, ...)` — never inside an email or path),
- * `#imageN` for an attached image (1..images), `#path` when it reads as a path (with optional `:line`), `/skill:name`
- * for a skill the server confirmed it injected (`<pipaya-hint>`), and `/prompt:name` for prompt templates. Trailing
- * particles and punctuation stay text.
+ * `#imageN` for an attached image (1..images), `#fileN` for an attached file (1..files), `#path` when it reads as a path
+ * (with optional `:line`), `/skill:name` for a skill the server confirmed it injected (`<pipaya-hint>`), and
+ * `/prompt:name` for prompt templates. Trailing particles and punctuation stay text.
  */
-export function splitTokens(text: string, known: { names: readonly string[]; images?: number; skills?: readonly string[] }): TextPart[] {
+export function splitTokens(text: string, known: { names: readonly string[]; images?: number; files?: number; skills?: readonly string[] }): TextPart[] {
 	const hasSkills = !!known.skills?.length && text.includes("/skill:");
 	const hasPrompts = text.includes("/prompt:");
 	if (!/[@#]/.test(text) && !hasSkills && !hasPrompts) return [{ text }];
@@ -138,10 +138,11 @@ export function splitTokens(text: string, known: { names: readonly string[]; ima
 			continue;
 		}
 		const body = m[2]!;
-		const img = /^image(\d+)(?![\w./-])/.exec(body);
+		const img = /^(image|file)(\d+)(?![\w./-])/.exec(body);
 		if (img) {
-			const n = Number(img[1]);
-			if (n >= 1 && n <= (known.images ?? 0)) push(at, { text: `#${img[0]}`, kind: "image", name: img[1] });
+			const n = Number(img[2]);
+			const isImage = img[1] === "image";
+			if (n >= 1 && n <= ((isImage ? known.images : known.files) ?? 0)) push(at, { text: `#${img[0]}`, kind: isImage ? "image" : "attachment", name: img[2] });
 			continue;
 		}
 		const path = body.replace(/[.,;:!?)\]}'"]+$/, "");
@@ -160,6 +161,8 @@ export interface Known {
 	mentions: readonly string[];
 	/** How many images are attached (#image1..#imageN are valid) */
 	images: number;
+	/** How many files are attached (#file1..#fileN are valid) */
+	files?: number;
 	/** Paths picked from the # menu: only these exact tokens are marked */
 	paths: readonly string[];
 	/** Lowercased active slash command names and aliases (`goal`, `rm`): a leading `/name` becomes a chip */
@@ -170,17 +173,17 @@ export interface Known {
 
 /** A run of composer text: plain, or a token drawn as an inline chip matching TokenText. */
 export type ComposerPart = {
-	kind: "text" | "mention" | "image" | "file" | "skill" | "prompt" | "command";
+	kind: "text" | "mention" | "image" | "attachment" | "file" | "skill" | "prompt" | "command";
 	text: string;
 	name?: string;
 };
 
-const MIRROR_TOKEN = /(^|\s)(#image(\d+)(?=\s|$)|#[^\s#]+|@[^\s@]+|\/skill:[^\s]+|\/[a-z][a-z0-9-]*:[A-Za-z0-9_.-]+)(?=\s|$)/g;
+const MIRROR_TOKEN = /(^|\s)(#(image|file)(\d+)(?=\s|$)|#[^\s#]+|@[^\s@]+|\/skill:[^\s]+|\/[a-z][a-z0-9-]*:[A-Za-z0-9_.-]+)(?=\s|$)/g;
 const LEADING_SLASH = /^(\s*)(\/([a-z][a-z0-9-]*))(?=\s|$)/i;
 const MIRROR_SKILL = /^\/skill:([a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9_/-])(.*)$/;
 
 /**
- * Cut composer draft text into plain runs and known inline tokens (`#imageN`, `#path`, `@name`, `/skill:name`,
+ * Cut composer draft text into plain runs and known inline tokens (`#imageN`, `#fileN`, `#path`, `@name`, `/skill:name`,
  * `/prompt:name`, `/prefix:name`). Adjacent plain runs are merged so the DOM renderer sees minimal text nodes.
  */
 export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
@@ -218,7 +221,8 @@ export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
 		const full = m[0]!;
 		const lead = m[1]!;
 		const tok = m[2]!;
-		const n = m[3];
+		const numbered = m[3];
+		const n = m[4];
 
 		let matched: ComposerPart | null = null;
 		let tail = "";
@@ -247,8 +251,10 @@ export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
 				matched = { kind: "mention", text: `@${rest.slice(0, hit.length)}`, name: hit };
 				tail = rest.slice(hit.length);
 			}
-		} else if (n !== undefined && Number(n) >= 1 && Number(n) <= known.images) {
-			matched = { kind: "image", text: tok, name: n };
+		} else if (n !== undefined && Number(n) >= 1 && Number(n) <= (numbered === "image" ? known.images : (known.files ?? 0))) {
+			matched = { kind: numbered === "image" ? "image" : "attachment", text: tok, name: n };
+		} else if (n !== undefined) {
+			// `#image3` / `#file3` past what is attached is plain text, never a path.
 		} else if (tok.startsWith("#")) {
 			pathSet ??= new Set(known.paths.map((p) => `#${p}`));
 			const rawPath = tok.slice(1);
@@ -287,28 +293,38 @@ export function mirrorHtml(text: string, known: Known): string {
 	);
 }
 
-/** `#image1`-style reserved words refer to attachments by position (1-based). */
-const IMG_TOKEN = /#image(\d+)\b/g;
-const IMG_TOKEN_OPT_LEAD = /([ \t]?)#image(\d+)\b/g;
+/** `#image1` / `#file1` reserved words refer to attachments by position (1-based). */
+export type AttachmentTokenKind = "image" | "file";
+/** Ends where `splitTokens` ends it: `#file1.ts` and `#image2/x` are paths, not attachment tokens. */
+const TOKEN_END = String.raw`(?![\w./-])`;
 
-/** The image at 1-based position `gone` was removed: drop its token (and the space before it) and renumber the later ones. */
-export function dropImageToken(text: string, gone: number): string {
-	if (!text.includes("#image")) return text;
-	return text.replace(IMG_TOKEN_OPT_LEAD, (m, lead: string, nStr: string) => {
+/** The attachment of `kind` at 1-based position `gone` was removed: drop its token (and the space before it) and renumber the later ones. */
+export function dropAttachmentToken(text: string, kind: AttachmentTokenKind, gone: number): string {
+	if (!text.includes(`#${kind}`)) return text;
+	return text.replace(new RegExp(`([ \\t]?)#${kind}(\\d+)${TOKEN_END}`, "g"), (m, lead: string, nStr: string) => {
 		const n = Number(nStr);
 		if (n === gone) return "";
-		if (n > gone) return `${lead}#image${n - 1}`;
+		if (n > gone) return `${lead}#${kind}${n - 1}`;
 		return m;
 	});
 }
 
+/** The image at 1-based position `gone` was removed: drop its token (and the space before it) and renumber the later ones. */
+export const dropImageToken = (text: string, gone: number): string => dropAttachmentToken(text, "image", gone);
+
+/** `#{kind}1..#{kind}{count}` move up by `by` (the attachments already there come first); others stay as written. */
+export function shiftAttachmentTokens(text: string, kind: AttachmentTokenKind, by: number, count: number): string {
+	if (!by || !text.includes(`#${kind}`)) return text;
+	return text.replace(new RegExp(`#${kind}(\\d+)${TOKEN_END}`, "g"), (m, n: string) => (Number(n) >= 1 && Number(n) <= count ? `#${kind}${Number(n) + by}` : m));
+}
+
 /**
  * A message handed back to the input after it was not sent (its run was stopped), merged with what is typed now: the
- * returned text goes first (it was written first), what is typed follows. Pictures are added after the ones already
- * attached, so the message's `#imageN` tokens are renumbered to their new places.
+ * returned text goes first (it was written first), what is typed follows. Pictures and files are added after the ones
+ * already attached, so the message's `#imageN` / `#fileN` tokens are renumbered to their new places.
  */
-export function mergeReturned(current: string, imagesBefore: number, back: { text: string; images: number }): string {
-	const shifted = imagesBefore ? back.text.replace(IMG_TOKEN, (m, n) => (Number(n) >= 1 && Number(n) <= back.images ? `#image${Number(n) + imagesBefore}` : m)) : back.text;
+export function mergeReturned(current: string, imagesBefore: number, back: { text: string; images: number; files?: number }, filesBefore = 0): string {
+	const shifted = shiftAttachmentTokens(shiftAttachmentTokens(back.text, "image", imagesBefore, back.images), "file", filesBefore, back.files ?? 0);
 	return current.trim() ? `${shifted.replace(/\s+$/, "")}\n${current}` : shifted;
 }
 
@@ -316,35 +332,39 @@ export type RestoredReply = { text: string; who?: string };
 export type RestoredItem = {
 	text: string;
 	images: number;
+	files?: number;
 	reply?: RestoredReply | null;
 	replyBody?: string;
 };
 
 /**
  * Combine one or more restored messages (already sorted in written order) ahead of the current composer draft,
- * shifting `#imageN` tokens past any already-attached images and restoring `reply` only when the composer has
- * none set (so a new reply the user started is never overwritten).
+ * shifting `#imageN` / `#fileN` tokens past any already-attached images and files and restoring `reply` only when the
+ * composer has none set (so a new reply the user started is never overwritten).
  */
 export function applyRestoredMessages(
 	currentText: string,
 	currentImages: number,
 	currentReply: RestoredReply | null,
 	list: readonly RestoredItem[],
+	currentFiles = 0,
 ): { text: string; reply: RestoredReply | null } {
 	let nextReply = currentReply;
 	let back = "";
 	let pictures = 0;
+	let files = 0;
 	for (const m of list) {
 		let itemText = m.text;
 		if (m.reply && !nextReply) {
 			nextReply = { ...m.reply };
 			itemText = m.replyBody ?? splitQuote(m.text).rest;
 		}
-		const own = mergeReturned("", pictures, { text: itemText, images: m.images });
+		const own = mergeReturned("", pictures, { text: itemText, images: m.images, files: m.files ?? 0 }, files);
 		if (own.trim()) back = back ? `${back.replace(/\s+$/, "")}\n${own}` : own;
 		pictures += m.images;
+		files += m.files ?? 0;
 	}
-	const nextText = back ? mergeReturned(currentText, currentImages, { text: back, images: pictures }) : currentText;
+	const nextText = back ? mergeReturned(currentText, currentImages, { text: back, images: pictures, files }, currentFiles) : currentText;
 	return { text: nextText, reply: nextReply };
 }
 
