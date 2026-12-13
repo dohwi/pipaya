@@ -53,10 +53,10 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 ### Which control (toggle, choice, state)
 
 - **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` `trail` slot, an `ExtensionRow`, or a switch row). Never a chip or pill that stays pressed.
-- **Every choice of a few is one quiet framed bar of cells** (`Segmented`; an ordered scale is a `Ladder`, below): a 1px
+- **Every choice of a few is one quiet framed bar of cells** (`Segmented`, including ordered scales): a 1px
   `--border` frame with `--radius-control`, no fill of its own, equal cells side by side with a short 16px hairline
   between them (gone beside the chosen cell), each label centred in 13px; the chosen cell fills (`--bg-active`, a
-  strength in its own `data-level` colour at 12%) and the fill slides. 32px tall (md), so a choice never
+  strength’s label in its own `data-level` colour) and the fill slides. 32px tall (md), so a choice never
   outweighs the field or text beside it. `sm` is the settings-row size: 34px, 14px labels, `--border-strong` frame on
   `--bg`, exactly like the `Select` / `Button` `sm` in the rows above and below it (28px with a faint see-through frame
   read as a different control under a dropdown). `toolbar` is the compact mode switch beside icon actions:
@@ -64,10 +64,12 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   cell (`outline-offset: -2px`).
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
     picker (`PickerOption`).
-  - **In model settings, an ordered strength or speed is a `Ladder`**: round 12px nodes on a quiet 2px rail ("○─○─●─○", the rail stops
-    4px short of each ring), each name (12px) under its node, 36px tall, no frame. Names stay quiet; only the chosen
-    and hovered step show their colour (a strength its `data-level` colour), so seven strengths do not shout. Columns
-    are equal and at most 80px. Seven or more steps on a phone: 11px names.
+  - **Ordered choices use `Segmented scale size="sm"`** in the picker, model settings and short scale questions.
+    Use the full line, quiet unselected labels and the same edges for every row. Colour selected strength labels
+    by `data-level` and paid speeds with `--warn`. Dense rows can borrow width from shorter labels, then wrap.
+    On touch screens, each scale cell is at least 44px tall inside the frame.
+    A single choice has one Tab stop and a sliding fill. An array of choices is a set of independent toggles:
+    each is a Tab stop with its own static fill. Keep a short separator between adjacent active cells.
   - **A one-of list whose options carry a description** (an extension's `select` dialog, an agent's question with
     descriptions) stays a list of rows, drawn like `PickerOption`: no frame per row, the chosen row fills
     (`--bg-active`), the hovered one tints. An answered question button fills the same way (no white ring).
@@ -266,7 +268,8 @@ Applies to `ToolCard`, `QuestionReply` and the work box. Measured on 320 / 390 /
 - **One red word, no marks.** No check for work that went fine, no cross for a failure. A folded box says a failure once: a red "실패" / "N개 실패" in the time's size after its summary . Opened, a failed call keeps its colours and says how it ended in a short red word by its time ("종료 코드 2", "실패"; a skipped call says "실행 안 됨" in the faint colour); its output is not tinted. A waiting call turns icon and name to the warn colour and its question is the one framed block (warn border) under it. Running is three dots. A shell summary drops a leading `cd <dir> &&` (`splitCd`), hovering it says the whole line.
 - **Opened**, a call's body (command, diff, output) hangs 24px in, under the name, 8px above the next line. A thought is the same line with a brain icon and its text under it in the dim colour (no italic: Hangul has no italic face).
 - **Question block** (`.reply`): padding 12, groups 12 apart, left and right edges of the question, options and input all on the same 12px line.
-- **Options** are equal-width buttons, 40px high (a long answer wraps to 58): two or three short answers (8 characters or fewer, the recommended one counts 2 more) share a row, four short ones make a 2x2, anything else is one per row. No numbers, no pills.
+- **Short ordered answers** (2–8 steps, up to 10 characters each, no descriptions) use the scale bar above. Keep the recommendation sparkle independent of selection. For questions, arrow keys only move focus; Enter or Space confirms.
+- **Other options** are equal-width buttons, 40px high (a long answer wraps to 58): two or three short answers (8 characters or fewer, the recommended one counts 2 more) share a row, four short ones make a 2x2, anything else is one per row. No numbers, no pills.
 - **Recommended** answer: a 14px sparkle leading its text, in the warn colour. The button itself looks like the others, so it never reads as "already chosen". **Chosen** answer: a 2px text-colour border and a green check.
 - **Input**: 40px high with the send arrow *inside* its right end (32px, 4px inset on three sides), hidden until there is text. The same control for typing and for "save" (check icon) in a multi-question block.
 - **Steps** (several questions): up to 4 are numbered 28px circles joined by 16x2px lines, centred; answered = green outline and check, current = filled with the warn colour (a touch darker, 5:1 contrast), ahead = grey outline. From 5 questions on it is `‹ 3 / 8 ›` between two 28px arrows. Every circle and arrow carries `.tap`. The row is 28px and 12px above the question.
@@ -452,7 +455,7 @@ sidebar, header, tab bar, composer, status line, messages, terminal, split tab.
 - 색만 바꾸는 `:hover`는 `@media (hover: hover)` 안에 둡니다. 터치에서는 마지막으로 탭한 행에 hover가 남아 선택된 것처럼 보입니다(`ui-lint`의 `hover`).
 - 펼친 카드·그룹 카드 안쪽은 위·아래·좌우 여백을 같게 하고, 안쪽 행 사이 간격은 바깥 카드 사이와 같게 합니다. 부모가 `gap`을 주면 자식은 마진을 더하지 않습니다.
 - 로딩 스켈레톤: 얇은 선 여러 줄 대신 굵은 블록 몇 개(사이드바 16px, 답변 줄 24px 두 줄, 질문 버블 40px)를 씁니다. 모서리는 4 / 8 / 12, 알약 모양은 쓰지 않습니다. 각 블록은 실제 내용이 놓일 자리에 재서 맞추고(사이드바 x 41, 버블 위치·첫 답변 줄), 색·움직임은 `app.css`의 `.skeleton-bar`만 씁니다.
-- 질문·도구 호출 블록: 상태는 색으로 말하고 칩은 쓰지 않습니다(실행 중·준비 중·실행 안 됨만 칩). 실패는 빨간 테두리와 빨간 글씨, 대기는 주황 테두리. 보기는 같은 폭의 40px 버튼, 추천은 글자 앞 반짝이, 고른 답은 굵은 테두리와 체크, 입력창 안에 보내기 화살표. 여러 질문은 28px 번호 원(4개까지)을 선으로 이은 단계 표시, 5개부터는 `‹ 3 / 8 ›`. 어느 탭에서도 카드 높이는 같습니다.
+- 질문·도구 호출 블록: 상태는 색으로 말하고 칩은 쓰지 않습니다(실행 중·준비 중·실행 안 됨만 칩). 실패는 빨간 테두리와 빨간 글씨, 대기는 주황 테두리. 짧은 단계형 보기는 `Segmented` 선택 막대, 나머지 보기는 같은 폭의 40px 버튼, 추천은 글자 앞 반짝이, 고른 답은 굵은 테두리와 체크, 입력창 안에 보내기 화살표. 여러 질문은 28px 번호 원(4개까지)을 선으로 이은 단계 표시, 5개부터는 `‹ 3 / 8 ›`. 어느 탭에서도 카드 높이는 같습니다.
 
 ## Rail projects (collapsed sidebar)
 

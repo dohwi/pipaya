@@ -137,7 +137,7 @@ export interface AskRequest {
 	question: string;
 	options?: string[];
 	recommended?: string;
-	/** The options are ordered steps of one scale (shown as a ladder). */
+	/** The options are ordered steps of one scale. */
 	scale?: boolean;
 	/** Any number of the options may be picked; the answer holds them one per line. */
 	multiple?: boolean;
@@ -1790,7 +1790,7 @@ const ASK_USER_DESCRIPTION =
 	"Ask the user a question and wait for the answer. Use it only when a requirement is genuinely ambiguous or a decision is hard to undo; " +
 	"for minor details, make a reasonable assumption and continue. Offer `options` when the choices are known, " +
 	"and set `recommended` to the option you suggest (it is highlighted for the user). " +
-	"Set `scale` when the options are short steps of one ordered scale, lowest first (effort, size, 1-5): they are shown as a ladder. " +
+	"Set `scale` when the options are short steps of one ordered scale, lowest first (effort, size, 1-5). " +
 	"Set `multiple` when the user may pick several options (the answer lists them one per line). " +
 	"Give `descriptions` (one short line per option) when a label alone does not say what it means. " +
 	"The user may also leave a question to you; then decide yourself and continue.";

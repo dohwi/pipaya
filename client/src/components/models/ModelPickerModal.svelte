@@ -315,9 +315,7 @@
 			{/if}
 			{#if reasoning && sel}
 				<span class="opt-label">{t("추론")}</span>
-				<Segmented size="sm" label={t("추론 강도")} options={available.map(id => ({ id, label: id }))} value={shownLvl} onchange={strength} autofocus={opening === "level"}>
-					{#snippet option(o)}<span data-level={o.id}>{o.label}</span>{/snippet}
-				</Segmented>
+				<Segmented scale size="sm" label={t("추론 강도")} options={available.map(id => ({ id, label: id, level: id }))} value={shownLvl} onchange={strength} autofocus={opening === "level"} />
 			{/if}
 			{#if showsTier && info}
 				{#key info.provider + ":" + info.id}<TierOptions inline label={t("속도")} api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}
@@ -447,46 +445,16 @@
 	.acct {
 		min-width: 0;
 	}
-	.opts :global(.seg > button) {
-		padding-inline: 0;
-		font-size: var(--fs-sm);
-	}
-	.opts :global(.seg > button.on [data-level]) {
-		color: var(--lv);
-	}
-	/* Let long names borrow space from short ones on small screens. */
 	@media (max-width: 520px) {
 		.opts {
 			grid-template-columns: max-content minmax(0, 1fr);
 			column-gap: 12px;
 		}
 	}
-	@container (max-width: 488px) {
-		.opts :global(.seg) {
-			grid-auto-columns: minmax(max-content, 1fr);
-		}
-		.opts :global(.seg > button) {
-			padding-inline: 4px;
-			font-size: var(--fs-xs);
-		}
-	}
-	@container (max-width: 360px) {
-		.opts :global(.seg:has(button:nth-of-type(6)) > button) {
-			font-size: var(--fs-2xs);
-			padding-inline: 2px; /* 4px between names in a seven-choice row */
-		}
-	}
 	@container (max-width: 320px) {
 		/* At the smallest widths put the names above the bars rather than clip a choice. */
 		.opts > :global(*) {
 			grid-column: 1 / -1;
-		}
-	}
-	@container (max-width: 264px) {
-		/* High UI zoom: keep every choice visible rather than clipping the last cells. */
-		.opts :global(.seg) {
-			grid-auto-flow: row;
-			grid-template-columns: repeat(auto-fit, minmax(min(100%, 60px), 1fr));
 		}
 	}
 	.manage {
