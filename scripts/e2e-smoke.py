@@ -769,6 +769,34 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="중지")).to_have_count(0)
             expect(page.get_by_role("button", name="보내기", exact=True)).to_be_visible()
 
+        def goal_history():
+            # A goal on an empty session starts the transcript with an automatic prompt, not a user bubble.
+            sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Goal history"})["id"]
+            page.locator(f'[data-tab="{sid}"]').click()
+            pane = page.locator(f'[data-pane="{sid}"]')
+            expect(pane.get_by_role("textbox")).to_be_visible()
+            history = pane.locator('[data-part="messages"]')
+            start = history.get_by_role("separator", name=re.compile("^목표로 대화 시작 · "))
+            path = f"/sessions/{sid}/goal"
+            objective = "Check the full transcript"
+            api.call("PUT", path, {"objective": objective, "tokenBudget": 2000})
+            try:
+                expect(history.get_by_role("separator", name="목표를 이어서 진행").first).to_be_visible()
+            finally:
+                api.call("PATCH", path, {"status": "paused"})
+            expect(start).to_have_count(1)
+            expect(history.get_by_text(objective, exact=True)).to_have_count(1)
+            page.reload()
+            expect(start).to_be_visible()
+            expect(history.get_by_text(objective, exact=True)).to_be_visible()
+            # Replacing the goal must not rewrite the opening of the old conversation.
+            api.call("PUT", path, {"objective": "A later goal", "replace": True, "tokenBudget": 2000})
+            api.call("PATCH", path, {"status": "paused"})
+            expect(pane.get_by_text("A later goal", exact=True)).to_be_visible()
+            expect(history.get_by_text(objective, exact=True)).to_have_count(0)
+            expect(history.get_by_text("A later goal", exact=True)).to_have_count(0)
+            expect(start).to_be_visible()
+
         def e_phone_settings():
             api.default_model("echo", "echo-model")
             ph = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=1)
@@ -1107,6 +1135,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b4. annotate, restore and send a draft image", b4_annotate_attachment)
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
+            step("d2. goal starts the transcript once, including after reload", goal_history)
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)
             step("f. no page or console errors", f_no_errors)

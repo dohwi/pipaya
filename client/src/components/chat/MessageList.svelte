@@ -7,8 +7,7 @@
 	import Notice from "../ui/Notice.svelte";
 	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
-	import { fullTime } from "../../lib/format";
-	import { dayLabel, dayStart } from "../../lib/format";
+	import { dayLabel, dayStart, fullTime, timeOfDay } from "../../lib/format";
 	import { today } from "../../lib/today.svelte";
 	import { fadeIn, fadeOut, ms } from "../../lib/motion";
 	import { tick, untrack } from "svelte";
@@ -449,8 +448,17 @@
 						{:else if u.kind === "entry"}
 							<EntryCard item={u.item} />
 						{:else if u.kind === "user" && u.item.goal}
-							<!-- a turn the goal started by itself: no bubble (the person did not write it), a line like the day heading -->
-							<div class="cont" role="separator" aria-label={t("목표를 이어서 진행")} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{t("목표를 이어서 진행")}</span></div>
+							<!-- A goal can start an empty session. Only seq 0 starts the conversation, not the first row of a page. -->
+							{@const start = u.item.seq === 0}
+							{@const label = start ? t("목표로 대화 시작 · {time}", { time: timeOfDay(u.item.ts, localeTag()) }) : t("목표를 이어서 진행")}
+							<div class="cont" role="separator" aria-label={label} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{label}</span></div>
+							{#if start}
+								<!-- The transcript stores only the automatic prompt. Never attribute a replacement goal to this turn. -->
+								{@const goal = app.goals.of(pane.server, chat.id)}
+								{#if goal && goal.createdAt <= u.item.ts}
+									<div class="objective">{goal.objective}</div>
+								{/if}
+							{/if}
 						{:else if u.kind === "user" && u.item.switched}
 							<!-- the same message asked again on another account after automatic switching: a line naming both accounts -->
 							{@const sw = u.item.switched}
@@ -618,6 +626,12 @@
 		width: 12px;
 		height: 12px;
 		stroke-width: 2;
+	}
+	.objective {
+		white-space: pre-wrap;
+		word-break: normal;
+		overflow-wrap: anywhere;
+		line-height: 24px;
 	}
 	.notice-row {
 		margin: 8px 0;
