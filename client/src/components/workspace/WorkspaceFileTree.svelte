@@ -378,14 +378,16 @@
 			<EmptyState>{t("대화를 열면 현재 작업 폴더의 파일과 실시간 변경 내역을 볼 수 있습니다.")}</EmptyState>
 		</div>
 	{:else}
-		<div class="tctrl">
+		<div class="tseg">
 			<Segmented
 				label={t("파일 필터")}
 				options={filterOptions}
 				value={workspaceViewer.filter}
-				size="sm"
+				size="toolbar"
 				onchange={(id) => (workspaceViewer.filter = id as "all" | "changed")}
 			/>
+		</div>
+		<div class="tctrl">
 			<input
 				class="search"
 				type="search"
@@ -877,11 +879,25 @@
 	.hact :global(.iconbtn:focus-visible) {
 		outline-offset: -2px;
 	}
+	/* the filter band: 37px + hairline = the tab strip's 38px (and the left Rail .tools), so its line meets the strip's;
+	   the 28px toolbar Segmented is a tab chip's height and sits on the chips' row (5px down, whole pixels) */
+	.tseg {
+		flex: none;
+		box-sizing: content-box;
+		height: 28px;
+		display: flex;
+		padding: 5px 12px 4px; /* 5 + 28 + 4 + 1px hairline = the strip's 38px, chip row at the tabs' y */
+		border-bottom: 1px solid var(--border);
+	}
+	@media (min-width: 601px) {
+		:global(.app.has-tabbar) .tseg {
+			border-bottom-color: var(--tabbar-line);
+		}
+	}
 	.tctrl {
 		flex: none;
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
 		padding: 8px 12px;
 		border-bottom: 1px solid var(--border);
 	}
