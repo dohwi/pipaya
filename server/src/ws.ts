@@ -52,8 +52,6 @@ export const HEARTBEAT_MS = 30_000;
  * replay cursor, instead of buffering every token of every session in memory.
  */
 export const MAX_BUFFERED = 8 * 1024 * 1024;
-/** Most events replayed to a client that reconnects with a cursor (the same bound as the SSE stream). */
-const REPLAY_LIMIT = 5000;
 /** Most live events buffered while an async replay is in flight before dropping the replaying socket. */
 export const MAX_REPLAY_BUFFER = 2000;
 
@@ -128,7 +126,7 @@ export async function registerWebSocket(
 				}
 				sendRaw(serializeEvent(e));
 			};
-			const off = deps.bus.subscribe((e) => {
+			const off = deps.bus.subscribeStream((e) => {
 				if (cancelled) return;
 				if (wanted && !wanted.has(e.type)) return;
 				if (!replaying) return emit(e);
@@ -150,18 +148,17 @@ export async function registerWebSocket(
 			if (after !== undefined) {
 				// Replay in async batches yielding via setImmediate so a large backlog never starves other sockets or HTTP requests.
 				void (async () => {
-					let cursor = after;
-					for (;;) {
-						if (cancelled || socket.readyState !== socket.OPEN) return;
-						const batch = deps.bus.history({ sessionId, after: cursor, limit: 500 });
-						for (const e of batch) {
+					for (const { events, overflow } of deps.bus.replay(after, sessionId, wanted)) {
+						for (const e of events) {
 							if (cancelled || socket.readyState !== socket.OPEN) return;
 							emit(e);
 						}
-						if (cancelled || socket.readyState !== socket.OPEN || batch.length < 500) break;
-						cursor = batch[batch.length - 1]!.id;
-						if (cursor - after > REPLAY_LIMIT) break; // like SSE: a client that far behind resyncs from a snapshot
+						if (overflow) {
+							if (socket.readyState === socket.OPEN) socket.close(1013, "replay limit; resume from last received id");
+							return;
+						}
 						await new Promise<void>((resolve) => setImmediate(resolve));
+						if (cancelled || socket.readyState !== socket.OPEN) return;
 					}
 					if (cancelled || socket.readyState !== socket.OPEN) return;
 					while (buffered.length > 0) {
@@ -171,7 +168,11 @@ export async function registerWebSocket(
 						}
 					}
 					replaying = false;
-				})();
+				})().catch(() => {
+					if (cancelled) return;
+					unsubscribe();
+					if (socket.readyState === socket.OPEN) socket.close(1011, "replay failed");
+				});
 			}
 		};
 

@@ -174,3 +174,43 @@ test("a reply the account's limit stopped carries the mark (and its reset) the n
 	const replies = chat.items.filter((i) => i.kind === "assistant");
 	expect(replies.map((r) => r.kind === "assistant" ? r.limit : null)).toEqual([{ resetsAt: 99 }, undefined]);
 });
+
+test("cached ACP revisions follow the newest call across ID reuse, insertions, rewind and reload", async () => {
+	const chat = setup();
+	const add = (seq: number) => chat.apply(event("message_end", { seq, message: { role: "assistant", timestamp: seq, content: [{ type: "toolCall", id: "x", name: "read", arguments: {} }] } }));
+	const rename = (toolName: string) => chat.apply(event("tool_execution_update", { toolCallId: "x", toolName, args: {}, partialResult: null }));
+	const names = () => chat.items.flatMap(item => item.kind === "assistant" ? item.blocks.flatMap(b => b.type === "tool" ? [b.name] : []) : []);
+	add(1); rename("first"); rename("updated");
+	add(2); rename("second");
+	chat.addEntry({ id: 5, createdAt: 0, type: "note", extension: "ex", data: {} });
+	rename("later");
+	expect(names()).toEqual(["updated", "later"]);
+	chat.rollbackToSeq(2); rename("remaining");
+	expect(names()).toEqual(["remaining"]);
+	await chat.load();
+	rename("gone");
+	expect(names()).toEqual([]);
+});
+
+test("optimistic user echoes keep FIFO order through entries and reset on rewind", () => {
+	const chat = setup();
+	chat.addOptimisticUser("one", []); chat.addOptimisticUser("two", []);
+	chat.addEntry({ id: 1, type: "note", extension: "ex", data: {} });
+	const echo = (seq: number, content: string) => chat.apply(event("message_end", { seq, message: { role: "user", content } }));
+	echo(0, "one"); echo(1, "two");
+	chat.addOptimisticUser("discard", []);
+	chat.rollbackToSeq(2);
+	echo(2, "other device");
+	expect(chat.items.flatMap(i => i.kind === "user" ? [`${i.seq}:${i.text}`] : [])).toEqual(["0:one", "1:two", "2:other device"]);
+});
+
+test("another device's prompt cannot take a pending local bubble or its attachments", () => {
+	const chat = setup();
+	const visible = () => chat.items.flatMap(i => i.kind === "user" ? [{ text: i.text, seq: i.seq, files: i.files.length }] : []);
+	chat.addOptimisticUser("local", [], [{ path: "", name: "note.txt", size: 1 }], "mine");
+	chat.apply(event("message_end", { seq: 0, clientRequestId: "elsewhere", message: { role: "user", content: "other" } }));
+	chat.dropOptimisticUser("elsewhere");
+	expect(visible()).toEqual([{ text: "other", seq: 0, files: 0 }, { text: "local", seq: null, files: 1 }]);
+	chat.apply(event("message_end", { seq: 1, clientRequestId: "mine", message: { role: "user", content: "local" } }));
+	expect(visible()).toEqual([{ text: "other", seq: 0, files: 0 }, { text: "local", seq: 1, files: 1 }]);
+});

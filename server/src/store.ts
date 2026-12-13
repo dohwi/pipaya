@@ -168,6 +168,8 @@ export class SessionStore {
 	private stmtDescribeStateSet: Statement;
 	private stmtLatestCompaction: Statement;
 	private stmtLatestAssistantText: Statement;
+	// Only retain scalar totals for a committed prefix, never the messages or tool outputs.
+	private readonly usageCache = new Map<string, { revision: number; version: number; through: number; totals: UsageTotals }>();
 	private stmtUsageMain: Statement;
 	private stmtUsageSummaries: Statement;
 	private stmtUsageSubagents: Statement;
@@ -209,7 +211,7 @@ export class SessionStore {
 		this.stmtLatestAssistantText = db.query("SELECT data FROM messages WHERE session_id = $sid AND role = 'assistant' ORDER BY seq DESC LIMIT 6");
 		this.stmtUsageMain = db.query(
 			`SELECT COUNT(*) AS turns, ${usageSums("data", "$.usage", "$.usage.cost.total")}
-			 FROM messages WHERE session_id = $sid AND role = 'assistant' AND json_type(data, '$.usage') = 'object'`,
+			 FROM messages WHERE session_id = $sid AND role = 'assistant' AND seq > $after AND json_type(data, '$.usage') = 'object'`,
 		);
 		this.stmtUsageSummaries = db.query(
 			`SELECT ${usageSums("usage", "$", "$.cost")}
@@ -217,22 +219,22 @@ export class SessionStore {
 		);
 		this.stmtUsageSubagents = db.query(
 			`SELECT ${usageSums("data", "$.details.usage", "$.details.usage.cost")}
-			 FROM messages WHERE session_id = $sid AND role = 'toolResult' AND instr(data, '"delegate"') > 0 AND json_extract(data, '$.toolName') = 'delegate' AND json_type(data, '$.details.usage') = 'object'`,
+			 FROM messages WHERE session_id = $sid AND role = 'toolResult' AND seq > $after AND instr(data, '"delegate"') > 0 AND json_extract(data, '$.toolName') = 'delegate' AND json_type(data, '$.details.usage') = 'object'`,
 		);
+		const touchHistory = db.query("UPDATE sessions SET updated_at = $t, history_revision = history_revision + 1 WHERE id = $id");
 		this.appendMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			const t = Date.now();
 			this.stmtAppendMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message), t });
-			this.stmtTouch.run({ id: sessionId, t });
-			this.stmtBumpHistoryRevision.run({ id: sessionId });
+			touchHistory.run({ id: sessionId, t });
 		});
 		this.replaceMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			this.stmtReplaceMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message) });
-			this.stmtTouch.run({ id: sessionId, t: Date.now() });
-			this.stmtBumpHistoryRevision.run({ id: sessionId });
+			touchHistory.run({ id: sessionId, t: Date.now() });
 		});
 	}
 
 	create(r: SessionRecord): void {
+		this.usageCache.delete(r.id);
 		this.db
 			.query(
 				`INSERT INTO sessions (id, title, name, purpose, cwd, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, parent_id, scheduled, created_at, updated_at)
@@ -424,6 +426,7 @@ export class SessionStore {
 
 	/** Cascade-deletes messages, contexts, compactions, events, and all other per-session rows via foreign keys. */
 	delete(id: string): boolean {
+		this.usageCache.delete(id);
 		return this.db.query("DELETE FROM sessions WHERE id = $id").run({ id }).changes > 0;
 	}
 
@@ -475,6 +478,12 @@ export class SessionStore {
 
 	appendMessage(sessionId: string, seq: number, message: AgentMessage): void {
 		this.appendMessageTx(sessionId, seq, message);
+		const prefix = this.usageCache.get(sessionId);
+		if (!prefix) return;
+		// Expect exactly one revision bump per committed append. Any other edit (including
+		// a replacement at the same seq) will miss the revision check on the next read.
+		if (this.db.inTransaction || seq <= prefix.through) this.usageCache.delete(sessionId);
+		else prefix.revision++;
 	}
 
 	replaceMessage(sessionId: string, seq: number, message: AgentMessage): void {
@@ -755,6 +764,7 @@ export class SessionStore {
 
 	/** Copy messages with seq <= upToSeq (all when omitted) into another session. */
 	copyMessages(fromId: string, toId: string, upToSeq?: number): number {
+		this.usageCache.delete(toId);
 		return this.db.transaction(() => {
 			this.db.query(`INSERT INTO session_contexts (session_id, data)
 				SELECT $to, data FROM session_contexts WHERE session_id = $from`)
@@ -771,26 +781,37 @@ export class SessionStore {
 		})();
 	}
 
-	/**
-	 * Summed in SQLite (json_extract) instead of parsing every stored message in JS: this runs after every
-	 * run and on each session fetch, and a long transcript made it the hottest path on the server.
-	 */
+	/** Goals read this after every assistant message. Sum only the appended suffix on the normal path. */
 	usage(sessionId: string): UsageTotals {
-		type Row = Omit<UsageTotals, "turns">;
-		const params = { sid: sessionId };
-		const main = this.stmtUsageMain.get(params) as Row & { turns?: number };
-		// Summaries are model calls too.
-		const summaries = this.stmtUsageSummaries.get(params) as Row;
-		// Subagents of `delegate` are model calls too: their totals ride on the tool result's details.
-		const subagents = this.stmtUsageSubagents.get(params) as Row;
+		// Never cache an uncommitted snapshot, which could survive an outer rollback.
+		if (this.db.inTransaction) return this.sumUsage(sessionId, -1);
+		const version = (this.db.query("PRAGMA data_version").get() as { data_version: number }).data_version;
+		const revision = this.historyRevision(sessionId);
+		const cached = this.usageCache.get(sessionId);
+		const prefix = cached?.revision === revision && cached.version === version ? cached : undefined;
+		const through = this.nextSeq(sessionId) - 1;
+		if (prefix?.through === through) return { ...prefix.totals };
+		const totals = this.sumUsage(sessionId, prefix?.through ?? -1, prefix?.totals);
+		if (cached) this.usageCache.delete(sessionId);
+		if (this.usageCache.size >= 128) this.usageCache.delete(this.usageCache.keys().next().value!);
+		this.usageCache.set(sessionId, { revision, version, through, totals });
+		return { ...totals };
+	}
+
+	private sumUsage(sessionId: string, after: number, prefix?: UsageTotals): UsageTotals {
+		const params = { sid: sessionId, after };
+		const main = this.stmtUsageMain.get(params) as UsageTotals;
+		// A new or removed summary bumps the revision without an append, forcing a full read.
+		const base = prefix ?? this.stmtUsageSummaries.get({ sid: sessionId }) as UsageTotals;
+		const subagents = this.stmtUsageSubagents.get(params) as Omit<UsageTotals, "turns">;
 		return {
-			input: main.input + summaries.input + subagents.input,
-			output: main.output + summaries.output + subagents.output,
-			cacheRead: main.cacheRead + summaries.cacheRead + subagents.cacheRead,
-			cacheWrite: main.cacheWrite + summaries.cacheWrite + subagents.cacheWrite,
-			totalTokens: main.totalTokens + summaries.totalTokens + subagents.totalTokens,
-			cost: main.cost + summaries.cost + subagents.cost,
-			turns: main.turns ?? 0,
+			input: main.input + base.input + subagents.input,
+			output: main.output + base.output + subagents.output,
+			cacheRead: main.cacheRead + base.cacheRead + subagents.cacheRead,
+			cacheWrite: main.cacheWrite + base.cacheWrite + subagents.cacheWrite,
+			totalTokens: main.totalTokens + base.totalTokens + subagents.totalTokens,
+			cost: main.cost + base.cost + subagents.cost,
+			turns: main.turns + (prefix?.turns ?? 0),
 		};
 	}
 }

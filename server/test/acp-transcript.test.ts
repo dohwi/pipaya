@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mapTool, newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
+import { createReplay, mapTool, newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
 
 /**
  * What an agent CLI replays of a conversation on `session/load` becomes pi messages, so turns made in the CLI's own
@@ -236,4 +236,32 @@ test("a newest prompt the CLI never got, equal to its first, does not bring the 
 	expect(newTurns(turns("say hello", "fix", "thanks"), ["say hello", "fix", "thanks", "say hello"], 4)).toEqual([]);
 	// after a compaction the transcript starts mid-conversation
 	expect(newTurns(turns("p1", "p2", "p3", "t1"), ["p2", "p3"]).map((t) => t.text)).toEqual(["t1"]);
+});
+
+test("indexed fallback matches the reference search across short prefixes, hints, repeated and missing prompts", () => {
+	const choices = ["", "   ", "a", "ab", "ab\n[hint]", "start", " continue ", "continue", "한글", "한글로", "😀"];
+	let seed = 48;
+	const pick = () => choices[(seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % choices.length]!;
+	const same = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
+	for (let n = 0; n < 400; n++) {
+		const prompts = Array.from({ length: n % 13 }, pick);
+		const turns = Array.from({ length: 15 }, () => ({ text: pick(), messages: [] }));
+		const a = prompts.map(s => s.trim()).filter(Boolean), b = turns.map(t => t.text.trim());
+		let cut = n % 7;
+		outer: for (let s = a.length - 1; s >= 0; s--) for (let i = b.length - 1; i >= 0; i--) {
+			if (same(a[s]!, b[i]!) && (!s || i > 0 && same(a[s - 1]!, b[i - 1]!))) { cut = i + 1; break outer; }
+		}
+		expect(newTurns(turns, prompts, n % 7)).toEqual(turns.slice(cut));
+	}
+});
+
+
+test("replay charges retained content, not overwritten progress, and matches chunked user prompts", () => {
+	const replay = createReplay(meta);
+	replay.push(user("first ")); replay.push(user("question")); replay.push(agent("답"));
+	expect(replay.retainedBytes).toBe(Buffer.byteLength("first question답"));
+	const patch = { sessionUpdate: "tool_call_update", toolCallId: "x", rawOutput: "x".repeat(10000) };
+	for (let i = 0; i < 100; i++) replay.push(patch);
+	expect(replay.retainedBytes).toBeLessThan(11000);
+	expect(newTurns(replay.finish(), ["first question"])).toHaveLength(0);
 });

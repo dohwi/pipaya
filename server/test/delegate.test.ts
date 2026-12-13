@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -628,6 +628,20 @@ describe("delegate tool", () => {
 		expect(await text({ chatModels: ids, noDelegateProviders: () => [] })).not.toContain("not for delegate");
 		expect(await text({ chatModels: ids })).not.toContain("not for delegate");
 		expect(await text({ chatModels: () => [], noDelegateProviders: () => ["acp-agy"] })).toContain("No chat models");
+	});
+
+	test("a regular prompt skips provider enumeration and only builds its tools once", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const refresh = spyOn(app.sessions, "refreshChatModels");
+		const tools = spyOn(app.sessions as unknown as { sessionTools(): unknown }, "sessionTools");
+		try {
+			for (let round = 1; round <= 2; round++) {
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "hello" })).status).toBe(202);
+				await idle(id);
+				expect(refresh).not.toHaveBeenCalled();
+				expect(tools).toHaveBeenCalledTimes(round);
+			}
+		} finally { tools.mockRestore(); refresh.mockRestore(); }
 	});
 
 	test("a running session's peer tool supports list_models and keeps its schema cache-stable", async () => {

@@ -3,7 +3,7 @@ import type { EventBus, PipayaEvent } from "./events.ts";
 import type { CorsPolicy } from "./security.ts";
 
 const HEARTBEAT_MS = 15_000;
-const REPLAY_LIMIT = 5000;
+const MAX_REPLAY_BUFFER = 2000;
 const REPLAY_DRAIN_TIMEOUT_MS = 15_000;
 /** A client this far behind (bytes queued in the socket, not yet sent) is cut off; it reconnects and replays from its cursor, like the WebSocket's limit. */
 export const SSE_MAX_BUFFERED = 16 * 1024 * 1024;
@@ -28,7 +28,8 @@ export function streamEvents(
 ): void {
 	const query = req.query as { after?: string; ping?: string };
 	const header = req.headers["last-event-id"];
-	const afterRaw = query.after ?? (Array.isArray(header) ? header[0] : header);
+	// EventSource reconnects to the original URL; its newer cursor supersedes the initial query.
+	const afterRaw = (Array.isArray(header) ? header[0] : header) ?? query.after;
 	const after = afterRaw !== undefined && afterRaw !== "" ? Number.parseInt(afterRaw, 10) : undefined;
 	const namedPing = query.ping === "1";
 	const limit = opts.maxBuffered ?? SSE_MAX_BUFFERED;
@@ -113,7 +114,8 @@ export function streamEvents(
 		if (closed || !wants(e)) return !closed;
 		if (e.id !== 0 && e.id <= lastSent) return true;
 		const chunk = encodeSse(e);
-		if (res.writableLength > 0 && res.writableLength + Buffer.byteLength(chunk) > limit) {
+		// A write below the socket high-water mark may never emit drain.
+		if (res.writableNeedDrain !== false && res.writableLength > 0 && res.writableLength + Buffer.byteLength(chunk) > limit) {
 			if (!(await waitDrain())) return false;
 		}
 		if (closed) return false;
@@ -128,19 +130,26 @@ export function streamEvents(
 		return !closed;
 	};
 
-	unsubscribe = bus.subscribe((e) => (replaying ? buffered.push(e) : send(e)), opts.sessionId);
+	unsubscribe = bus.subscribeStream((e) => {
+		if (!replaying) return send(e);
+		if (!wants(e)) return;
+		if (buffered.length >= MAX_REPLAY_BUFFER) return close(true);
+		buffered.push(e);
+	}, opts.sessionId);
 
 	if (after !== undefined) {
 		void (async () => {
-			let cursor = after;
-			for (;;) {
-				const batch = bus.history({ sessionId: opts.sessionId, after: cursor, limit: 500 });
-				for (const e of batch) {
+			for (const { events, overflow } of bus.replay(after, opts.sessionId, opts.types)) {
+				for (const e of events) {
 					if (!(await replayOne(e))) return;
 				}
-				if (closed || batch.length < 500) break;
-				cursor = batch[batch.length - 1]!.id;
-				if (cursor - after > REPLAY_LIMIT) break;
+				if (overflow) {
+					close();
+					res.end(); // reconnect from the last received ID instead of skipping to live
+					return;
+				}
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				if (closed) return;
 			}
 			while (buffered.length > 0) {
 				for (const e of buffered.splice(0)) {
@@ -148,7 +157,7 @@ export function streamEvents(
 				}
 			}
 			replaying = false;
-		})();
+		})().catch(() => close(true));
 	}
 
 	heartbeat = setInterval(() => {
@@ -158,5 +167,6 @@ export function streamEvents(
 	}, opts.heartbeatMs ?? HEARTBEAT_MS);
 	if (closed) clearInterval(heartbeat);
 	req.raw.on("close", () => close());
+	res.on("close", () => close());
 	res.on("error", () => close());
 }

@@ -625,3 +625,61 @@ test("late native identity and non-native hook-only updates cannot blank a live 
 		{ toolCallId: "read", toolName: "read", isError: true, content: [{ text: "interrupted" }] },
 	]);
 });
+
+test("a load with over 50,000 deltas imports the last prompt too", async () => {
+	const { agent } = setup({ resumeSessionId: "long", launch: { ...launch, env: { FAKE_ACP_LONG_REPLAY: "1" } } });
+	const turns = await agent.open({ prompts: [], sameConversation: false });
+	expect(turns?.map(t => t.text)).toEqual(["earlier", "newest"]);
+	expect(turns?.[0]?.messages.at(-1)?.content).toEqual([{ type: "text", text: "a".repeat(50_001) }]);
+	expect(turns?.[1]?.messages.at(-1)?.content).toEqual([{ type: "text", text: "tail" }]);
+}, 15000);
+
+for (const method of ["initialize", "session/new", "session/load", "session/set_config_option"]) test(`silent ${method} is bounded and the next prompt starts clean`, async () => {
+	const env = { FAKE_ACP_SILENT: method };
+	const { agent, last } = setup({ launch: { ...launch, env }, setupTimeoutMs: 500, modelValue: "big", resumeSessionId: method === "session/load" ? "resume" : undefined });
+	await expect(agent.warm()).rejects.toThrow(`timed out during ${method}`);
+	expect(agent.warmed).toBe(false);
+	env.FAKE_ACP_SILENT = "";
+	await agent.prompt("which model");
+	expect(last().content).toEqual([{ type: "text", text: "big/default" }]);
+});
+
+test("a prompt waiting for permission has no setup deadline", async () => {
+	const { agent, last } = setup({ setupTimeoutMs: 500, askPermission: async () => { await Bun.sleep(600); return "yes"; } });
+	const turn = agent.prompt("ask permission");
+	await expect(agent.setMode("review")).rejects.toThrow("wait for the current CLI operation");
+	await turn;
+	expect(last().content).toEqual([{ type: "text", text: "yes" }]);
+});
+
+test("ongoing session/load progress refreshes the inactivity deadline", async () => {
+	const { agent } = setup({ resumeSessionId: "slow", setupTimeoutMs: 500, launch: { ...launch, env: { FAKE_ACP_SLOW_REPLAY: "1" } } });
+	const turns = await agent.open({ prompts: [], sameConversation: false });
+	expect(turns?.[0]?.messages.at(-1)?.content).toEqual([{ type: "text", text: "replaying".repeat(4) }]);
+});
+
+test("an idle final report repairs an interrupted card, never a new turn's reused ID", async () => {
+	const changes: unknown[] = [];
+	const { agent, events } = setup({ onToolCallChanged: m => changes.push(structuredClone(m)) });
+	await agent.prompt("late ordinary tool");
+	for (let i = 0; i < 100 && changes.length < 3; i++) await Bun.sleep(10);
+	expect(changes).toMatchObject([
+		{ role: "toolResult", isError: true, content: [{ text: "partial" }] },
+		{ role: "toolResult", isError: false, content: [{ text: "partial" }] },
+		{ role: "toolResult", isError: false, content: [{ text: "delayed" }] },
+	]);
+	expect(events.filter(e => e.type === "tool_execution_start")).toHaveLength(1);
+	await agent.prompt("late ordinary tool");
+	await agent.prompt("use tool");
+	await Bun.sleep(150);
+	expect(changes).toHaveLength(3);
+	expect(agent.state.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ content: [{ text: "abc" }] });
+});
+
+
+test("too many distinct replay blocks stop load without waiting for a reply or importing a prefix", async () => {
+	const { agent } = setup({ resumeSessionId: "oversized", launch: { ...launch, env: { FAKE_ACP_OVERSIZED_REPLAY: "1" } } });
+	await expect(agent.open({ prompts: [], sameConversation: false })).rejects.toThrow("too large to restore safely");
+	expect(agent.warmed).toBe(false);
+	expect(agent.state.messages).toEqual([]);
+}, 15000);

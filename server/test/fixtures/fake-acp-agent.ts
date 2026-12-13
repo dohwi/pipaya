@@ -91,6 +91,7 @@ if (process.env.FAKE_ACP_LIFECYCLE) {
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
 for await (const line of createInterface({ input: process.stdin })) {
 	const { id, method, params, result, error } = JSON.parse(line);
+	if (method && method === process.env.FAKE_ACP_SILENT) continue;
 	if (!method && hanging !== undefined) {
 		// like Antigravity: the call is reported only once it was allowed, then runs
 		if (runAfterAsk && result?.outcome?.optionId === "yes") {
@@ -141,7 +142,18 @@ for await (const line of createInterface({ input: process.stdin })) {
 				const saved = `${process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME}/.fake-history/${sessionId}.json`;
 				const { existsSync } = await import("node:fs");
 				if (existsSync(saved)) for (const u of JSON.parse(readFileSync(saved, "utf8")) as object[]) update((u as { sessionUpdate: string }).sessionUpdate, u);
-				else { text("replay", "user_message_chunk"); text("replay"); }
+				else if (process.env.FAKE_ACP_SLOW_REPLAY) {
+					text("start", "user_message_chunk");
+					for (let i = 0; i < 4; i++) { await Bun.sleep(200); text("replaying"); }
+				} else if (process.env.FAKE_ACP_OVERSIZED_REPLAY) {
+					text("first", "user_message_chunk");
+					for (let i = 0; i < 100_001; i++) text("a", i % 2 ? "agent_thought_chunk" : "agent_message_chunk");
+					continue; // never reply to load: overflow must abort without waiting for the idle timeout
+				} else if (process.env.FAKE_ACP_LONG_REPLAY) {
+					text("earlier", "user_message_chunk");
+					for (let i = 0; i < 50_001; i++) text("a");
+					text("newest", "user_message_chunk"); text("tail");
+				} else { text("replay", "user_message_chunk"); text("replay"); }
 			}
 			update("plan", { entries: [{ content: "replayed plan", status: "pending" }] });
 			if (process.env.FAKE_ACP_LOAD_STATE) {
@@ -412,6 +424,15 @@ for await (const line of createInterface({ input: process.stdin })) {
 					update("tool_call_update", { toolCallId: "x", status: "completed", content: [{ type: "content", content: { type: "text", text: "Duration: 1s\nCommand exited with code 1.\n\nCommand output:" } }] });
 					if (input === "corrected shell failure") update("tool_call_update", { toolCallId: "x", rawOutput: "Command exited with code 0." });
 					break;
+				case "late ordinary tool":
+					update("tool_call", { toolCallId: "a", kind: "read", title: "Read", rawInput: { path: "a" } });
+					done(id);
+					setTimeout(() => {
+						update("tool_call_update", { toolCallId: "a", rawOutput: "partial" });
+						update("tool_call_update", { toolCallId: "a", status: "completed" });
+						update("tool_call_update", { toolCallId: "a", rawOutput: "delayed" });
+					}, 80);
+					continue;
 				case "use tool": case "interrupt tools":
 					update("tool_call", { toolCallId: "a", kind: "read", title: "Read", rawInput: { path: "a" } });
 					if (input === "interrupt tools") update("tool_call", { toolCallId: "b", title: "Another" });

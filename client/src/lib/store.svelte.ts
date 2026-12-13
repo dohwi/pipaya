@@ -3193,6 +3193,7 @@ class AppStore {
     const api = link?.api;
     if (!api || !link) return false;
     if (needsCliChatUpdate(this.session(to))) return void this.toast(t("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요."), "info", to), false;
+    clientRequestId ??= uid();
     if (this.isSending(to)) return void this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", to), false;
     text = promptInputText(text, verbatim);
     if (!text && !images.length && !files.length) return false;
@@ -3272,7 +3273,7 @@ class AppStore {
           if (this.chats[s.id] !== fresh) fresh.dispose();
         }
         if (!fresh.running && !fresh.compacting) {
-          fresh.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })));
+          fresh.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })), clientRequestId);
           seeded = true;
         }
         to = s.id;
@@ -3294,7 +3295,7 @@ class AppStore {
       const mode: SendMode = chat.running ? "follow_up" : "prompt";
       let ownPrompt: Outgoing | null = null;
       if (mode === "prompt") {
-        if (!seeded) chat.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })));
+        if (!seeded) chat.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })), clientRequestId);
         ownPrompt = { text, images, files, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
         chat.activePrompt = ownPrompt;
       }
@@ -3320,7 +3321,7 @@ class AppStore {
           ownPrompt.pending = false;
           if (chat.activePrompt === ownPrompt) chat.activePrompt = null;
         }
-        if (mode === "prompt") chat.dropOptimisticUser();
+        if (mode === "prompt") chat.dropOptimisticUser(clientRequestId);
         throw e;
       }
       if (sourceId && pending) {

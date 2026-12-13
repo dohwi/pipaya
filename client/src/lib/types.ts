@@ -1051,6 +1051,7 @@ export interface PipayaEvent<T = any> {
 export interface StreamDelta {
 	type: string;
 	contentIndex?: number;
+	offset?: number;
 	delta?: string;
 	content?: string;
 	toolCall?: ToolCallBlock;

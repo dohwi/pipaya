@@ -134,7 +134,16 @@ export interface AcpCallEntry { wire: Wire; call: ToolCall; message: AssistantMe
  * one entry per user prompt. Tool calls become `toolCall` blocks with their results after the message that made them,
  * as a live turn records them. Updates before the first prompt (and plan, mode or usage updates) are left out.
  */
-export function replayTurns(updates: Wire[], meta: { provider: string; model: string; codexBridgeName?: string; calls?: Map<string, AcpCallEntry>; codex?: CodexOutcomes }, now = Date.now()): ReplayedTurn[] {
+export function replayTurns(updates: Wire[], meta: ReplayMeta, now = Date.now()): ReplayedTurn[] {
+	const replay = createReplay(meta);
+	for (const u of updates) replay.push(u);
+	return replay.finish(now);
+}
+
+interface ReplayMeta { provider: string; model: string; codexBridgeName?: string; calls?: Map<string, AcpCallEntry>; codex?: CodexOutcomes }
+
+/** Fold the stream as it arrives instead of buffering one JSON envelope per token until session/load returns. */
+export function createReplay(meta: ReplayMeta) {
 	const turns: ReplayedTurn[] = [];
 	let turn: ReplayedTurn | undefined;
 	let user: UserMessage | undefined;
@@ -152,7 +161,9 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" || commandFailed(details) });
 	};
 	let pending: string[] = [];
-	let at = now - updates.length;
+	let at = 0, blocks = 0, retainedBytes = 0;
+	// Charge the current merged payload, not the cumulative size of every progress snapshot.
+	const toolSizes = new Map<string, number>();
 	const closeReply = (stop: "stop" | "toolUse" | "aborted") => {
 		if (!reply || !turn) return;
 		reply.stopReason = stop === "aborted" ? stop : pending.length ? "toolUse" : stop;
@@ -179,9 +190,9 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		closeReply("aborted");
 		turn = undefined;
 	};
-	for (const u of updates) {
+	const push = (u: Wire) => {
 		// Child text/inner prompts are not words said by the parent or by the person.
-		if (u && parentCall(u) && ["agent_thought_chunk", "agent_message_chunk", "user_message_chunk"].includes(u.sessionUpdate)) continue;
+		if (u && parentCall(u) && ["agent_thought_chunk", "agent_message_chunk", "user_message_chunk"].includes(u.sessionUpdate)) return;
 		switch (u?.sessionUpdate) {
 			case "user_message_chunk": {
 				const c = object(u.content);
@@ -196,12 +207,17 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 				}
 				userMessageId = messageId;
 				const parts = user.content as (TextContent | ImageContent)[];
-				if (c.type === "image" && typeof c.data === "string" && c.data && typeof c.mimeType === "string") parts.push({ type: "image", data: c.data, mimeType: c.mimeType });
-				else {
+				if (c.type === "image" && typeof c.data === "string" && c.data && typeof c.mimeType === "string") {
+					retainedBytes += Buffer.byteLength(c.data) + Buffer.byteLength(c.mimeType);
+					blocks++;
+					parts.push({ type: "image", data: c.data, mimeType: c.mimeType });
+				} else {
 					const text = contentText(c);
+					retainedBytes += Buffer.byteLength(text);
 					if (!text) break;
 					const last = parts.at(-1);
-					if (last?.type === "text") last.text += text; else parts.push({ type: "text", text });
+					if (last?.type === "text") last.text += text;
+					else { blocks++; parts.push({ type: "text", text }); }
 					if (!turn!.text) turn!.text = text;
 				}
 				break;
@@ -212,8 +228,10 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 				if (pending.length) closeReply("toolUse");
 				const m = answer()!;
 				const text = contentText(object(u.content));
+				retainedBytes += Buffer.byteLength(text);
 				if (!text) break;
 				const last = m.content.at(-1);
+				if (last?.type !== (u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking")) blocks++;
 				if (u.sessionUpdate === "agent_message_chunk") {
 					if (last?.type === "text") last.text += text; else m.content.push({ type: "text", text });
 				} else if (last?.type === "thinking") last.thinking += text; else m.content.push({ type: "thinking", thinking: text });
@@ -232,15 +250,23 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 					calls.set(id, { wire, call, message: m });
 					m.content.push(call); pending.push(id);
 				}
-				if (meta.provider === "acp-codex") codex.observe(calls.get(id)!.wire, revise);
+				const wire = calls.get(id)!.wire;
+				const size = Buffer.byteLength(JSON.stringify(wire));
+				retainedBytes += size - (toolSizes.get(id) ?? 0);
+				toolSizes.set(id, size);
+				if (meta.provider === "acp-codex") codex.observe(wire, revise);
 				break;
 			}
 		}
-	}
-	if (user && turn) turn.messages.push(user);
-	closeReply("stop");
-	// a prompt the CLI shows nothing for (an empty or local command) is not a turn of the conversation
-	return turns.filter((t) => t.text.trim() || t.messages.some((m) => m.role !== "user"));
+	};
+	const finish = (now = Date.now()) => {
+		if (user && turn) turn.messages.push(user);
+		closeReply("stop");
+		for (const t of turns) for (const m of t.messages) m.timestamp += now - at;
+		// A prompt the CLI shows nothing for (an empty or local command) is not a turn.
+		return turns.filter(t => t.text.trim() || t.messages.some(m => m.role !== "user"));
+	};
+	return { push, finish, get blockCount() { return blocks; }, get messageCount() { return at; }, get retainedBytes() { return retainedBytes; } };
 }
 
 /** The text a person typed for a stored user message: its first text part. */
@@ -251,10 +277,7 @@ export function promptText(message: { role: string; content?: unknown }): string
 	return typeof first?.text === "string" ? first.text : "";
 }
 
-const samePrompt = (replayed: string, stored: string) => {
-	const a = replayed.trim(), b = stored.trim();
-	return !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a));
-};
+const samePrompt = (a: string, b: string) => !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a));
 
 /**
  * The replayed turns the transcript does not hold yet: those after the replayed copy of a stored prompt. The newest
@@ -265,12 +288,29 @@ const samePrompt = (replayed: string, stored: string) => {
  * never added a second time.
  */
 export function newTurns(turns: ReplayedTurn[], storedPrompts: string[], unmatched = 0): ReplayedTurn[] {
-	const prompts = storedPrompts.filter((p) => p.trim());
-	// the oldest stored prompt has nothing before it to compare (a compaction may have dropped what was)
-	const prevAgrees = (i: number, s: number) => s === 0 || (i > 0 && samePrompt(turns[i - 1]!.text, prompts[s - 1]!));
-	for (let s = prompts.length - 1; s >= 0; s--) {
-		for (let i = turns.length - 1; i >= 0; i--) {
-			if (samePrompt(turns[i]!.text, prompts[s]!) && prevAgrees(i, s)) return turns.slice(i + 1);
+	const prompts = storedPrompts.map(p => p.trim()).filter(Boolean);
+	if (!prompts.length || !turns.length) return turns.slice(Math.min(unmatched, turns.length));
+	const replay = turns.map(t => t.text.trim());
+	const matches = (i: number, s: number) => samePrompt(replay[i]!, prompts[s]!) &&
+		(s === 0 || (i > 0 && samePrompt(replay[i - 1]!, prompts[s - 1]!)));
+	// Usually the newest prompt is present. Don't build an index for that case.
+	const last = prompts.length - 1;
+	for (let i = replay.length - 1; i >= 0; i--) if (matches(i, last)) return turns.slice(i + 1);
+	if (last > 0) {
+		// A CLI can add a hint to either copy. Equal prefixes are necessary, not sufficient:
+		// only use a key as long as the shortest nonempty prompt, then check both full texts.
+		let width = 32;
+		for (const text of prompts) width = Math.min(width, text.length);
+		for (const text of replay) if (text) width = Math.min(width, text.length);
+		const candidates = new Map<string, number[]>();
+		for (let i = replay.length - 1; i >= 0; i--) {
+			const key = replay[i]!.slice(0, width);
+			const bucket = candidates.get(key);
+			if (bucket) bucket.push(i); else candidates.set(key, [i]);
+		}
+		for (let s = last - 1; s >= 0; s--) {
+			const bucket = candidates.get(prompts[s]!.slice(0, width));
+			if (bucket) for (const i of bucket) if (matches(i, s)) return turns.slice(i + 1);
 		}
 	}
 	return turns.slice(Math.min(unmatched, turns.length));

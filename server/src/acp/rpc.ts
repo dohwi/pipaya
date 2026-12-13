@@ -22,7 +22,8 @@ export class AcpRpc {
 
 	constructor(launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string,
 		private notifyHandler: (method: string, params: Wire) => void,
-		private requestHandler: (method: string, params: Wire) => Promise<Wire>, private bridgeBearer?: string) {
+		private requestHandler: (method: string, params: Wire) => Promise<Wire>, private bridgeBearer?: string,
+		private readonly setupTimeoutMs = 60_000) {
 		this.child = Bun.spawn([launch.command, ...launch.args], {
 			windowsHide: true,
 			cwd, env: launch.env, detached: this.grouped, stdin: "pipe", stdout: "pipe", stderr: "pipe",
@@ -86,7 +87,7 @@ export class AcpRpc {
 				if (size > MAX_LINE) throw new Error("frame too large");
 				parts.push(part);
 				if (newline < 0) break;
-				const line = Buffer.concat(parts, size).toString().trim();
+				const line = (parts.length === 1 ? Buffer.from(part.buffer, part.byteOffset, part.length) : Buffer.concat(parts, size)).toString().trim();
 				if (line) {
 					const frame = JSON.parse(line);
 					const sensitive = this.bridgeBearer && (line.includes(this.bridgeBearer) || line.includes("\\u"));
@@ -97,10 +98,14 @@ export class AcpRpc {
 		}
 		if (size) throw new Error("incomplete frame");
 	}
+	private loading?: { sessionId: string; timer: ReturnType<typeof setTimeout> };
 	private dispatch(msg: Wire) {
 		if (msg.jsonrpc !== "2.0") throw new Error("invalid frame");
 		if (typeof msg.method === "string") {
-			if (msg.id === undefined) this.notifyHandler(msg.method, msg.params ?? {});
+			if (msg.id === undefined) {
+				if (this.loading && msg.method === "session/update" && msg.params?.sessionId === this.loading.sessionId && msg.params.update) this.loading.timer.refresh();
+				this.notifyHandler(msg.method, msg.params ?? {});
+			}
 			else void this.requestHandler(msg.method, msg.params ?? {}).then(
 				result => this.send({ id: msg.id, result }),
 				e => this.send({ id: msg.id, error: { code: e instanceof RpcError ? e.code : -32603, message: e instanceof RpcError ? e.message : "internal error" } }),
@@ -122,7 +127,14 @@ export class AcpRpc {
 	notify(method: string, params: Wire) { return this.send({ method, params }); }
 	request(method: string, params: Wire, onReply?: () => void): Promise<Wire> {
 		const id = ++this.sequence;
-		return new Promise((resolve, reject) => {
+		// A prompt may be waiting for a person or a long-running tool. Only bound setup RPCs;
+		// in particular a speculative standby session/list must never kill a claimed chat.
+		const setup = method === "initialize" || method === "session/new" || method === "session/load" || method.startsWith("session/set_");
+		const timer = setup ? setTimeout(() => {
+			if (!this.pending.has(id)) return;
+			this.abort(new Error(`agent CLI timed out during ${method}`));
+		}, this.setupTimeoutMs) : undefined;
+		const reply = new Promise<Wire>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, onReply });
 			void this.send({ id, method, params }).catch(e => {
 				if (this.failure) { this.pending.delete(id); reject(this.failure); return; }
@@ -131,6 +143,17 @@ export class AcpRpc {
 				setTimeout(() => { if (this.pending.delete(id)) reject(this.failure ?? e); }, 1000);
 			});
 		});
+		if (!timer) return reply;
+		if (method === "session/load") this.loading = { sessionId: params.sessionId, timer };
+		return reply.finally(() => {
+			clearTimeout(timer);
+			if (this.loading?.timer === timer) this.loading = undefined;
+		});
+	}
+	/** Reject outstanding requests immediately; a late reply cannot change the next session. */
+	abort(error: Error) {
+		this.fail(error);
+		void this.close();
 	}
 	close(): Promise<void> { return this.closing ??= this.terminate(); }
 	private async terminate() {

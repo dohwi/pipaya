@@ -86,7 +86,7 @@ export interface ToolContext {
 	/** Wait for a free running-subagent slot of this session and take it (a batch entry waits instead of failing). */
 	delegateSlot?(signal?: AbortSignal): Promise<() => void>;
 	/** The chat models a new session or subagent may run on now, as provider/model (returned by `peer(action="list_models")`). */
-	chatModels?(): readonly string[];
+	chatModels?(signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
 	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
 	noDelegateProviders?(): readonly string[];
 	/** Whether the `peer` tool is enabled for this session (controls whether `delegate` references `peer(action="list_models")`). */
@@ -1927,10 +1927,10 @@ const peerTool: ToolDef = {
 				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: session names, without @ (yourself may be one)" })),
 				groupName: Type.Optional(Type.String({ maxLength: 100, description: "group_create: the group's name" })),
 			}),
-			async execute(_id, p) {
+			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
 				if (a === "list_models") {
-					const ids = ctx?.chatModels?.() ?? [];
+					const ids = await ctx?.chatModels?.(signal) ?? [];
 					const list = modelList(ids);
 					const cli = (ctx?.noDelegateProviders?.() ?? []).filter((p) => ids.some((id) => id.startsWith(`${p}/`)));
 					const note = cli.length ? ` (${cli.join(", ")}: sessions only, not for delegate)` : "";

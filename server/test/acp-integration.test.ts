@@ -939,7 +939,7 @@ describe("agent CLI sessions", () => {
 			store.watch(asker, watcher);
 			await app.sessions.send(asker, { text: "ask permission" });
 			await queued;
-			await app.sessions.send(watcher, { text: "next ACP prompt", mode: "follow_up" });
+			await app.sessions.send(watcher, { text: "next ACP prompt", mode: "follow_up", clientRequestId: "follow-up-1" });
 			// Hold the already-dequeued notice inside ACP startup, before the session/prompt RPC.
 			const acp = live.get(watcher)!.acp as unknown as { restoreModes: () => Promise<void> };
 			const restore = acp.restoreModes.bind(acp);
@@ -952,6 +952,8 @@ describe("agent CLI sessions", () => {
 			release();
 			await untilIdle(watcher);
 			expect(prompts.filter((p) => p.includes("next ACP prompt"))).toHaveLength(1);
+			const echoed = app.bus.history({ sessionId: watcher, after: 0, limit: 100 }).filter(e => e.type === "message_end" && (e.data as { clientRequestId?: string }).clientRequestId === "follow-up-1");
+			expect(echoed).toHaveLength(1);
 			expect(prompts.join("\n")).not.toContain("is waiting for an answer");
 			expect(JSON.stringify(await transcript(watcher))).not.toContain("is waiting for an answer");
 		} finally {

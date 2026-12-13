@@ -191,6 +191,13 @@ const LOAD_TIMEOUT_MS = 30_000;
  */
 export class ChatState {
 	items = $state<ChatItem[]>([]);
+	// Retain the reactive proxies (not the objects passed to push). A user echo should
+	// not have to walk the whole transcript, even when it came from another device.
+	private optimistic: UserItem[] = [];
+	private readonly optimisticKeys = new WeakMap<UserItem, string>();
+	// ACP refines the same finished cards many times. Index positions at message_end and
+	// validate them on use: pagination and extension entries can shift the array.
+	private readonly toolPositions = new Map<string, { item: number; block: number }>();
 	tools = $state<Record<string, ToolRun>>({});
 	/** `deferred`: the server holds it until the run ends (a /compact and what was queued behind it), so it outlives run_finished. */
 	queued = $state<{ mode: "steer" | "follow_up"; text: string; deferred?: boolean }[]>([]);
@@ -380,6 +387,7 @@ export class ChatState {
 			for (const { seq, message, createdAt } of msgs) this.ingest(items, tools, seq, message, createdAt);
 			beforeInsert?.(); // the reader may have moved while the page was on its way: measure now, not when the request left
 			this.items = [...items, ...this.items];
+			this.toolPositions.clear();
 			this.tools = { ...tools, ...this.tools };
 			if (msgs.length) this.firstSeq = msgs[0]!.seq;
 			this.hasEarlier = msgs.length > 0 && this.firstSeq > 0;
@@ -507,6 +515,8 @@ export class ChatState {
 			}
 
 			this.items = items;
+			this.optimistic = [];
+			this.toolPositions.clear();
 			this.tools = tools;
 			if (this.supersededBuffer.length > 0) {
 				for (const ev of this.supersededBuffer.splice(0)) {
@@ -666,13 +676,25 @@ export class ChatState {
 		if (partial.stopReason) item.stopReason = partial.stopReason;
 	}
 
-	addOptimisticUser(text: string, images: ImageBlock[], files: FileRef[] = []): void {
+	addOptimisticUser(text: string, images: ImageBlock[], files: FileRef[] = [], requestId?: string): void {
 		this.clearSuggestions();
 		this.items.push({ kind: "user", key: `u${uid()}`, seq: null, text, images, files, ts: Date.now(), fresh: true });
+		const item = this.items.at(-1) as UserItem;
+		if (requestId) this.optimisticKeys.set(item, requestId);
+		this.optimistic.push(item);
 	}
 
-	dropOptimisticUser(): void {
-		const i = this.items.findIndex((x) => x.kind === "user" && x.seq === null);
+	private takeOptimistic(requestId?: string | null) {
+		// Older servers and snapshot catch-up lack this field. `null` is explicitly unkeyed.
+		if (requestId === undefined) return this.optimistic.shift();
+		const at = this.optimistic.findIndex(item => (this.optimisticKeys.get(item) ?? null) === requestId);
+		return at >= 0 ? this.optimistic.splice(at, 1)[0] : undefined;
+	}
+
+	dropOptimisticUser(requestId?: string): void {
+		const item = this.takeOptimistic(requestId);
+		if (!item) return;
+		const i = this.items.lastIndexOf(item);
 		if (i >= 0) this.items.splice(i, 1);
 	}
 
@@ -710,11 +732,32 @@ export class ChatState {
 			at--;
 		}
 		items.splice(at, 0, item);
+		this.toolPositions.clear();
 	}
 
 	/** A record a server extension just stored on this conversation. */
 	addEntry(en: { id: number; extension: string; type: string; data: unknown; createdAt?: number }): void {
 		this.insertEntry(this.items, { ...en, createdAt: en.createdAt ?? Date.now() });
+	}
+
+	private toolBlock(id: string) {
+		const pending = this.streamItem()?.blocks.find(b => b.type === "tool" && b.id === id);
+		if (pending?.type === "tool") return pending;
+		const saved = this.toolPositions.get(id);
+		if (saved) {
+			const item = this.items[saved.item];
+			const block = item?.kind === "assistant" ? item.blocks[saved.block] : undefined;
+			if (block?.type === "tool" && block.id === id) return block;
+		}
+		for (let i = this.items.length - 1; i >= 0; i--) {
+			const item = this.items[i]!;
+			if (item.kind !== "assistant") continue;
+			const j = item.blocks.findIndex(b => b.type === "tool" && b.id === id);
+			const block = item.blocks[j];
+			if (block?.type !== "tool") continue;
+			this.toolPositions.set(id, { item: i, block: j });
+			return block;
+		}
 	}
 
 	private streamItem(): AssistantItem | null {
@@ -749,9 +792,9 @@ export class ChatState {
 	 * replacement `message_end` (reusing that seq) is not ignored as a duplicate. Guarded by exact `droppedSeq` + failed
 	 * `stopReason` so a replayed `run_started` can never drop a newer finished reply or an unrelated failed reply.
 	 */
-	private prepareRetry(droppedSeq?: number): void {
+	private prepareRetry(droppedSeq?: number, clearNotices = true): void {
 		let i = this.runTailIndex();
-		while (this.items[i]?.kind === "notice") {
+		while (clearNotices && this.items[i]?.kind === "notice") {
 			this.items.splice(i, 1);
 			i = this.runTailIndex(i);
 		}
@@ -783,6 +826,7 @@ export class ChatState {
 				}
 				if (!droppedUser && item.kind === "user" && item.seq === null) {
 					this.items.splice(i, 1);
+					this.optimistic = this.optimistic.filter(user => user !== item);
 					droppedUser = true;
 					break;
 				}
@@ -797,6 +841,7 @@ export class ChatState {
 				continue;
 			}
 			if (item.kind === "user" && (item.seq === null || item.seq >= fromSeq)) {
+				if (item.seq === null) this.optimistic = this.optimistic.filter(user => user !== item);
 				this.items.splice(i, 1);
 				continue;
 			}
@@ -828,6 +873,8 @@ export class ChatState {
 	}
 
 	private applyTruncate(fromSeq: number): void {
+		this.optimistic = [];
+		this.toolPositions.clear();
 		this.usageRevision++;
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
@@ -909,23 +956,29 @@ export class ChatState {
 	private applyDelta(item: AssistantItem, ev: StreamDelta) {
 		const i = ev.contentIndex ?? item.blocks.length;
 		const cur = item.blocks[i];
+		// An in-flight batch may already be in the partial snapshot installed by load or
+		// catchUp. Never dedupe by string matching: repeated words can be intentional.
+		let delta = ev.delta ?? "";
+		if (ev.offset !== undefined && (cur?.type === "text" || cur?.type === "thinking") && cur.text.length > ev.offset) {
+			delta = delta.slice(cur.text.length - ev.offset);
+		}
 		switch (ev.type) {
 			case "text_start":
-				item.blocks[i] = { type: "text", text: "" };
+				if (cur?.type !== "text") item.blocks[i] = { type: "text", text: "" };
 				break;
 			case "text_delta":
-				if (cur?.type === "text") cur.text += ev.delta ?? "";
-				else item.blocks[i] = { type: "text", text: ev.delta ?? "" };
+				if (cur?.type === "text") cur.text += delta;
+				else item.blocks[i] = { type: "text", text: delta };
 				break;
 			case "text_end":
 				if (cur?.type === "text") cur.text = ev.content ?? cur.text;
 				break;
 			case "thinking_start":
-				item.blocks[i] = { type: "thinking", text: "", done: false };
+				if (cur?.type !== "thinking") item.blocks[i] = { type: "thinking", text: "", done: false };
 				break;
 			case "thinking_delta":
-				if (cur?.type === "thinking") cur.text += ev.delta ?? "";
-				else item.blocks[i] = { type: "thinking", text: ev.delta ?? "", done: false };
+				if (cur?.type === "thinking") cur.text += delta;
+				else item.blocks[i] = { type: "thinking", text: delta, done: false };
 				break;
 			case "thinking_end":
 				if (cur?.type === "thinking") {
@@ -989,9 +1042,13 @@ export class ChatState {
 				this.waitingSlot = parseQueued(d);
 				break;
 
+			case "reply_dropped":
+				if (d.seq === this.lastSeq) this.prepareRetry(d.seq, false);
+				break;
+
 			case "run_retrying":
 				this.retrying = parseRetrying(d, Date.now());
-				if (d.restart) this.dropPartialReply();
+				if (d.restart && !d.pendingDrop) this.dropPartialReply(); // legacy server without reply_dropped
 				break;
 
 			case "run_started":
@@ -1139,7 +1196,7 @@ export class ChatState {
 						// abort-recall preserves its attachments and reply quote instead of restoring text-only.
 						if (!this.activePrompt && delivered) this.activePrompt = delivered;
 					}
-					const opt = this.items.find((x): x is UserItem => x.kind === "user" && x.seq === null);
+					const opt = this.takeOptimistic(d.clientRequestId);
 					if (opt) {
 						opt.seq = seq;
 						if (m.timestamp) opt.ts = m.timestamp;
@@ -1148,16 +1205,24 @@ export class ChatState {
 						if (full.note) Object.assign(opt, { text: full.text, note: full.note });
 						if (full.skills?.length) opt.skills = full.skills;
 					} else {
-						this.items.push({ kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? e.ts, fresh: true, ...userFields(m) });
+						const incoming: UserItem = { kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? e.ts, fresh: true, ...userFields(m) };
+						const pending = this.optimistic[0];
+						const before = pending ? this.items.lastIndexOf(pending) : -1;
+						if (before === -1) this.items.push(incoming);
+						else this.items.splice(before, 0, incoming);
 					}
 				} else if (m.role === "assistant") {
-					const tail = this.items[this.runTailIndex()];
+					const index = this.runTailIndex();
+					const tail = this.items[index];
 					const s = tail?.kind === "assistant" && tail.seq === null ? tail : null;
-					if (s) {
-						Object.assign(s, assistantFields(m), { seq, streaming: false });
-					} else {
-						this.items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, fresh: true, ...assistantFields(m) });
-					}
+					const fields = assistantFields(m);
+					const item = s ? index : this.items.length;
+					if (s) Object.assign(s, fields, { seq, streaming: false });
+					else this.items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, fresh: true, ...fields });
+					// An adapter may reuse a call ID in another turn. Always prefer the newest card.
+					fields.blocks.forEach((b, block) => {
+						if (b.type === "tool") this.toolPositions.set(b.id, { item, block });
+					});
 				} else if (m.role === "toolResult") {
 					const prev = this.tools[m.toolCallId];
 					const next = toolRunFrom(m);
@@ -1203,15 +1268,9 @@ export class ChatState {
 				if (d.toolName) prev.toolName = d.toolName;
 				// Parentage and native identity can arrive in a refinement, after the call was rendered.
 				if ((d.partialResult === null && d.args !== undefined) || d.toolName === "subagent" || typeof prev.args?.acpParentId === "string") {
-					for (let i = this.items.length - 1; i >= 0; i--) {
-						const item = this.items[i]!;
-						if (item.kind !== "assistant") continue;
-						const block = item.blocks.find(b => b.type === "tool" && b.id === d.toolCallId);
-						if (block?.type !== "tool") continue;
-						if (prev.args) block.args = prev.args;
-						if (d.toolName) block.name = d.toolName;
-						break;
-					}
+					const block = this.toolBlock(d.toolCallId);
+					if (block && prev.args) block.args = prev.args;
+					if (block && d.toolName) block.name = d.toolName;
 				}
 				break;
 			}
