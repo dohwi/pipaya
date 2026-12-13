@@ -1,3 +1,4 @@
+import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -366,6 +367,32 @@ describe("delegate tool", () => {
 		expect(await call(id, { role: "explore", task: `!read ${JSON.stringify({ path: "note.txt" })}` })).toContain("secret-marker-42");
 		const denied = await call(id, { role: "explore", task: `!bash ${JSON.stringify({ command: "echo hi" })}` });
 		expect(denied).not.toContain("\\nhi");
+	});
+
+	test("delegate uses its own stable provider session until the task finishes", async () => {
+		const id = (await api("POST", "/sessions", { cwd: join(dir, "ws") })).json.id as string;
+		const release: (string | undefined)[] = [];
+		const off = registerSessionResourceCleanup(key => release.push(key));
+		const models = app.sessions["registry"].models;
+		const stream = models.streamSimple;
+		const calls: { task: string; key?: string }[] = [];
+		models.streamSimple = (model, ctx, options) => {
+			calls.push({ task: taskOf(ctx), key: options?.sessionId });
+			return stream(model, ctx, options);
+		};
+		try {
+			for (let n = 0; n < 2; n++) {
+				const task = budgetTask(`cache key ${n}`);
+				await call(id, { role: "two", task });
+				const keys = calls.filter(c => c.task === task).map(c => c.key);
+				expect(keys).toHaveLength(2);
+				expect(keys[0]).toBeTruthy();
+				expect(keys[0]).not.toBe(id);
+				expect(keys[1]).toBe(keys[0]);
+				expect(release).toContain(keys[0]);
+			}
+			expect(new Set(release).size).toBe(2);
+		} finally { models.streamSimple = stream; off(); }
 	});
 
 	test("the policy cap includes a final tool-free request with the earlier tool result", async () => {

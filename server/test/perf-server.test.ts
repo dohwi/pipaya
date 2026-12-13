@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { contextTokens } from "../src/compaction.ts";
 import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
@@ -105,6 +106,24 @@ describe("SessionStore transactional writes & usage pre-filter", () => {
 		expect(totals.cacheWrite).toBe(6);
 		expect(totals.totalTokens).toBe(198);
 		expect(totals.cost).toBeCloseTo(0.012, 6);
+	});
+
+	test("ACP context gauges, including legacy records, are anchors but not billable tokens", () => {
+		const db = openDb(":memory:"), store = new SessionStore(db);
+		try {
+			store.create(makeSession("cli"));
+			const legacy = { role: "assistant", api: "acp", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 8000 }, content: [], timestamp: 1 } as unknown as AgentMessage;
+			store.appendMessage("cli", 0, legacy);
+			expect(contextTokens([legacy], 0)).toBe(8000);
+			expect(store.usage("cli").totalTokens).toBe(0);
+			const current = { ...legacy, usage: { totalTokens: 0 }, acpContextTokens: 9200 } as unknown as AgentMessage;
+			store.appendMessage("cli", 1, current);
+			expect(contextTokens([legacy, current], 0)).toBe(9200);
+			expect(contextTokens([legacy, { ...current, acpContextTokens: 0 } as unknown as AgentMessage], 0)).toBe(0);
+			expect(store.usage("cli").totalTokens).toBe(0);
+			store.appendMessage("cli", 2, { role: "toolResult", toolName: "delegate", toolCallId: "d", details: { usage: { input: 20, output: 2, totalTokens: 22 } }, content: [], timestamp: 5, isError: false });
+			expect(store.usage("cli").totalTokens).toBe(22);
+		} finally { db.close(); }
 	});
 
 	test("usage reuses only an intact committed prefix, even with sparse seqs, retries, forks and rollback", () => {

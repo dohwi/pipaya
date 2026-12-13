@@ -2,7 +2,8 @@ import type { ServiceTier } from "./openrouter-catalog.ts";
 import { parseJson } from "./json-column.ts";
 import type { Database, Statement } from "bun:sqlite";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ContextSnapshot } from "./context.ts";
+import { aggregateReadFiles, measureHistoryBytes, type ContextSnapshot, type ReadFileTrace } from "./context.ts";
+import { summaryMessage } from "./compaction.ts";
 import type { RunOrigin } from "./session-types.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./shared/thinking.ts";
 
@@ -146,10 +147,16 @@ export interface UsageTotals {
 	turns: number;
 }
 
-const usageSums = (col: string, base: string, cost: string) => {
+const usageSums = (col: string, base: string, cost: string, main = false) => {
 	const n = (path: string) => `COALESCE(SUM(COALESCE(json_extract(${col}, '${path}'), 0)), 0)`;
+	// Old ACP messages put a context gauge in totalTokens with all usage components zero.
+	// Preserve real usage (including delegates) and the context anchor, without rewriting history.
+	const total = main ? `COALESCE(SUM(CASE WHEN json_extract(data, '$.api') = 'acp'
+		AND COALESCE(json_extract(data, '$.usage.input'), 0) = 0 AND COALESCE(json_extract(data, '$.usage.output'), 0) = 0
+		AND COALESCE(json_extract(data, '$.usage.cacheRead'), 0) = 0 AND COALESCE(json_extract(data, '$.usage.cacheWrite'), 0) = 0
+		THEN 0 ELSE json_extract(data, '$.usage.totalTokens') END), 0)` : n(`${base}.totalTokens`);
 	return `${n(`${base}.input`)} AS input, ${n(`${base}.output`)} AS output, ${n(`${base}.cacheRead`)} AS cacheRead, ` +
-		`${n(`${base}.cacheWrite`)} AS cacheWrite, ${n(`${base}.totalTokens`)} AS totalTokens, ${n(cost)} AS cost`;
+		`${n(`${base}.cacheWrite`)} AS cacheWrite, ${total} AS totalTokens, ${n(cost)} AS cost`;
 };
 
 export class SessionStore {
@@ -181,6 +188,8 @@ export class SessionStore {
 	// Only retain scalar totals for a committed prefix, never the messages or tool outputs.
 	private readonly usageCache = new Map<string, { revision: number; version: number; through: number; totals: UsageTotals }>();
 	private readonly detailCache = new Map<string, { revision: number; version: number; usage: UsageTotals; tokens?: number | null }>();
+	// At most 32 x 64 KiB of serialized read paths/ranges, not transcript text, file contents or prompts.
+	private readonly historyCache = new Map<string, { revision: number; version: number; through: number; cwd: string; files: string; bytes?: number }>();
 	private stmtUsageMain: Statement;
 	private stmtUsageSummaries: Statement;
 	private stmtUsageSubagents: Statement;
@@ -221,7 +230,7 @@ export class SessionStore {
 		this.stmtLatestCompaction = db.query("SELECT upto_seq, summary, tokens_before, created_at FROM session_compactions WHERE session_id = $sid ORDER BY id DESC LIMIT 1");
 		this.stmtLatestAssistantText = db.query("SELECT data FROM messages WHERE session_id = $sid AND role = 'assistant' ORDER BY seq DESC LIMIT 6");
 		this.stmtUsageMain = db.query(
-			`SELECT COUNT(*) AS turns, ${usageSums("data", "$.usage", "$.usage.cost.total")}
+			`SELECT COUNT(*) AS turns, ${usageSums("data", "$.usage", "$.usage.cost.total", true)}
 			 FROM messages WHERE session_id = $sid AND role = 'assistant' AND seq > $after AND json_type(data, '$.usage') = 'object'`,
 		);
 		this.stmtUsageSummaries = db.query(
@@ -247,6 +256,7 @@ export class SessionStore {
 	create(r: SessionRecord): void {
 		this.usageCache.delete(r.id);
 		this.detailCache.delete(r.id);
+		this.historyCache.delete(r.id);
 		this.db
 			.query(
 				`INSERT INTO sessions (id, title, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
@@ -465,6 +475,7 @@ export class SessionStore {
 	delete(id: string): boolean {
 		this.usageCache.delete(id);
 		this.detailCache.delete(id);
+		this.historyCache.delete(id);
 		return this.db.query("DELETE FROM sessions WHERE id = $id").run({ id }).changes > 0;
 	}
 
@@ -516,12 +527,14 @@ export class SessionStore {
 
 	appendMessage(sessionId: string, seq: number, message: AgentMessage): void {
 		this.appendMessageTx(sessionId, seq, message);
-		const prefix = this.usageCache.get(sessionId);
-		if (!prefix) return;
 		// Expect exactly one revision bump per committed append. Any other edit (including
 		// a replacement at the same seq) will miss the revision check on the next read.
-		if (this.db.inTransaction || seq <= prefix.through) this.usageCache.delete(sessionId);
-		else prefix.revision++;
+		for (const cache of [this.usageCache, this.historyCache]) {
+			const prefix = cache.get(sessionId);
+			if (!prefix) continue;
+			if (this.db.inTransaction || seq <= prefix.through) cache.delete(sessionId);
+			else prefix.revision++;
+		}
 	}
 
 	replaceMessage(sessionId: string, seq: number, message: AgentMessage): void {
@@ -744,6 +757,7 @@ export class SessionStore {
 			if (stripped === parsed) continue;
 			update.run({ sid: sessionId, seq: row.seq, data: JSON.stringify(stripped) });
 			this.detailCache.delete(sessionId);
+			this.historyCache.delete(sessionId);
 			updated++;
 		}
 		return updated;
@@ -790,12 +804,52 @@ export class SessionStore {
 					if (stripped === parsed) continue;
 					update.run({ sid: row.session_id, seq: row.seq, data: JSON.stringify(stripped) });
 					this.detailCache.delete(row.session_id);
+					this.historyCache.delete(row.session_id);
 					updated++;
 				}
 			})();
 			if (rows.length < PAGE) break;
 		}
 		return updated;
+	}
+
+	/** One snapshot and one pass: reads are historical, bytes only cover the summary and its active suffix.
+	 * Keep only bounded metadata. A cache hit never reuses a mutable array exposed to the caller. */
+	contextHistory(id: string, cwd: string, breakdown: boolean): { readFiles: ReadFileTrace[]; historyBytes?: number } {
+		const committed = !this.db.inTransaction;
+		return this.db.transaction(() => {
+			const version = this.dataVersion(), revision = this.historyRevision(id);
+			const cached = committed ? this.historyCache.get(id) : undefined;
+			const prefix = cached?.revision === revision && cached.version === version && cached.cwd === cwd && (!breakdown || cached.bytes !== undefined) ? cached : undefined;
+			const through = this.nextSeq(id) - 1;
+			const files: ReadFileTrace[] = prefix ? JSON.parse(prefix.files) : [];
+			if (prefix?.through === through) return { readFiles: files, historyBytes: breakdown ? prefix.bytes : undefined };
+
+			const measure = breakdown || prefix?.bytes !== undefined;
+			const compacted = measure ? this.latestCompaction(id) : undefined;
+			const upto = measure ? compacted?.uptoSeq ?? -1 : through;
+			let bytes = prefix?.bytes ?? (compacted?.summary ? measureHistoryBytes([summaryMessage(compacted.summary)]) : 0);
+			const rows = this.db.query(`SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after
+				AND (seq > $upto OR (role = 'toolResult' AND json_extract(data, '$.toolName') = 'read')) ORDER BY seq`)
+				.iterate({ sid: id, after: prefix?.through ?? -1, upto });
+			function* reads() {
+				for (const row of rows) {
+					const stored = toStored(row as MessageRow);
+					if (stored.seq > upto) bytes += measureHistoryBytes([stored.message]);
+					if (stored.role === "toolResult") yield stored;
+				}
+			}
+			const readFiles = aggregateReadFiles(cwd, reads(), files);
+			if (committed) {
+				this.historyCache.delete(id);
+				const encoded = JSON.stringify(readFiles);
+				if (Buffer.byteLength(encoded) <= 64 * 1024) {
+					if (this.historyCache.size >= 32) this.historyCache.delete(this.historyCache.keys().next().value!);
+					this.historyCache.set(id, { revision, version, through, cwd, files: encoded, bytes: measure ? bytes : undefined });
+				}
+			}
+			return { readFiles, historyBytes: breakdown ? bytes : undefined };
+		})();
 	}
 
 	/** What the model sees: the latest summary (if any) followed by the messages after it. */

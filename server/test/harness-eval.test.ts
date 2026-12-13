@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import { attachTouchedFiles } from "../src/compaction.ts";
 import {
+	collapseRepeatedReads,
 	createContextPruneState,
 	DEFAULT_PRUNE_BATCH_MIN_BYTES,
 	DEFAULT_PRUNE_IDLE_MS,
@@ -121,6 +122,30 @@ function makeAssistantTurn(id: string): AgentMessage {
 }
 
 describe("rare batched cache-safe tool-result pruning", () => {
+	test("only exact large read duplicates collapse and the reference never survives its source", () => {
+		const a = "한".repeat(10_000), b = `${a}!`;
+		const read = (text: string, id: string, path = "file", from = 1) => makeToolResult(id, text, { path, from, to: 50 });
+		const first = read(a, "1"), copy = read(a, "2");
+		const history = [first, makeAssistantTurn("2"), copy];
+		const compact = collapseRepeatedReads(history);
+		expect(compact[0]).toBe(first);
+		expect(compact[1]).toBe(history[1]);
+		expect(compact[2]).toMatchObject({ toolCallId: "2", content: [{ type: "text", text: expect.stringContaining("identical") }] });
+		expect(JSON.stringify(compact[2]).length).toBeLessThan(400);
+		expect(JSON.stringify(history[2])).toContain(a);
+		expect(collapseRepeatedReads([...history, read(a, "3")]).slice(0, history.length)).toEqual(compact);
+		const pruned = pruneOldToolResults(history, { keepRecentTurns: 1 }).messages;
+		expect(collapseRepeatedReads(pruned)[2]).toBe(copy);
+		expect(collapseRepeatedReads(history.slice(1))[1]).toBe(copy);
+		for (const other of [read(b, "3"), read(a, "4", "elsewhere"), read(a, "5", "file", 2),
+			{ ...copy, isError: true }, { ...copy, toolName: "bash" }, { ...copy, content: [{ type: "text", text: a }, { type: "image", data: "img", mimeType: "image/png" }] }]) {
+			const pair = [first, other] as AgentMessage[];
+			expect(collapseRepeatedReads(pair)).toBe(pair);
+		}
+		const changedBack = [first, read(b, "changed"), copy];
+		expect(collapseRepeatedReads(changedBack)).toBe(changedBack);
+	});
+
 	test("preserves recent turns, keeps prefix byte-identical between batch passes, preserves spill paths, and resets on compaction", () => {
 		const state = createContextPruneState();
 		const buildTranscript = (turnCount: number, payloadSize: number, withSpill = false): AgentMessage[] => {
@@ -435,6 +460,15 @@ describe("end-to-end harness evaluation suite", () => {
 			// Single-prompt long run (> 20k tokens of tool output, no second user message)
 			expect((await api("POST", `/sessions/${id}/messages`, { text: "do a lot of reads in one prompt" })).status).toBe(202);
 			await app.sessions.idle();
+
+			// The provider sees one full file and light references; the transcript retains all three reads.
+			const wireReads = scripted.requests.at(-1).messages.filter((m: { role: string }) => m.role === "tool");
+			expect(wireReads[0].content.length).toBeGreaterThan(20_000);
+			expect(wireReads[2].content).toContain("identical");
+			expect(wireReads[3].content).toContain("identical");
+			const saved = app.sessions["store"].toolResults(id, "read");
+			expect(saved).toHaveLength(3);
+			expect(saved.every(r => JSON.stringify(r.message).length > 20_000)).toBe(true);
 
 			// Manual /compact now succeeds via assistant-boundary fallback!
 			const compacted = await api("POST", `/sessions/${id}/compact`, {});

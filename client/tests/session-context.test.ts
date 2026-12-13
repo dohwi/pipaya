@@ -29,6 +29,13 @@ describe("session context REST contract", () => {
 			expect(request?.headers).toEqual({ Authorization: "Bearer secret", "x-pipaya-protocol": "1" });
 			expect(request?.body).toBeUndefined();
 			expect(request?.signal).toBe(controller.signal);
+			// The footer can use a full response from an older server, but only requests paths.
+			const result = await api.instructionPaths("id/with space", "", controller.signal);
+			expect(result.instructions.map(i => i.path)).toEqual([snapshot.instructions[0]!.path]);
+			expect(url).toEndWith("/sessions/id%2Fwith%20space/context?breakdown=0&view=paths");
+			expect(request?.signal).toBe(controller.signal);
+			await api.instructionPaths(null, "/a b");
+			expect(url).toEndWith("/context?view=paths&cwd=%2Fa+b");
 		} finally { globalThis.fetch = original; }
 	});
 

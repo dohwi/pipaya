@@ -117,15 +117,20 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return { tokensBefore: r.tokensBefore, context: r.context, model: r.model };
 		},
 	});
+	// The status line only needs the instruction paths. Older servers ignore the view and
+	// return the full context, which has the same instructions[].path fields.
+	const view = Type.Optional(Type.Literal("paths"));
+	const contextResponse = Type.Union([S.SessionContext, Type.Object({ instructions: Type.Array(Type.Object({ path: Type.String() })) })]);
 	app.get("/sessions/:id/context", {
 		schema: {
 			params: S.IdParams,
 			querystring: Type.Object({
-				breakdown: Type.Optional(Type.Union([Type.Literal("0"), Type.Literal("1")])),
+				breakdown: Type.Optional(Type.Union([Type.Literal("0"), Type.Literal("1")])), view,
 			}),
-			response: { 200: S.SessionContext, ...S.errors(401, 404) },
+			response: { 200: contextResponse, ...S.errors(401, 404) },
 		},
 		handler: async (req) => {
+			if (req.query.view === "paths") return sessions.instructionPaths({ id: req.params.id });
 			// The Claude Code identity line is only added for a subscription (OAuth) sign-in, not an API key.
 			const provider = sessions.get(req.params.id).provider;
 			const credential = await credentials.read(provider).catch(() => undefined);
@@ -137,8 +142,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 	});
 	app.get("/context", {
-		schema: { querystring: Type.Object({ cwd: Type.Optional(Type.String({ maxLength: 4096 })) }), response: { 200: S.SessionContext, ...S.errors(400, 401) } },
+		schema: { querystring: Type.Object({ cwd: Type.Optional(Type.String({ maxLength: 4096 })), view }), response: { 200: contextResponse, ...S.errors(400, 401) } },
 		handler: async (req) => {
+			if (req.query.view === "paths") return sessions.instructionPaths({ cwd: req.query.cwd });
 			await sessions.refreshChatModels();
 			return sessions.previewContext(req.query.cwd);
 		},

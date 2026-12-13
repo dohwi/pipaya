@@ -658,7 +658,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			tokens: (id) => {
 				const u = store.usage(id);
 				const billable = u.input + u.output;
-				return billable > 0 ? billable : u.totalTokens;
+				return billable > 0 ? billable : Math.max(0, u.totalTokens - u.cacheRead - u.cacheWrite);
 			},
 			send: (id, input) => sessions.send(id, input),
 			steer: (id, text) => {

@@ -1,5 +1,5 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
+import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
@@ -7,8 +7,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
-import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, measureHistoryBytes, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
-import { createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
+import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
+import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
@@ -134,6 +134,10 @@ type SendInput = {
 	[questionNoticeKey]?: QuestionRequest;
 	[ownerScheduledKey]?: true;
 };
+
+function releaseProviderSession(id: string): void {
+	try { cleanupSessionResources(id); } catch { /* a provider cleanup must not mask an answer or prevent disposal */ }
+}
 
 export class SessionManager {
 	private live = new Map<string, Live>();
@@ -886,6 +890,17 @@ export class SessionManager {
 		return this.rewinding.has(id);
 	}
 
+	private previewCwd(input?: string): string {
+		return this.skills?.resolveCwd(input) ?? resolve(this.defaultWorkdir(), input?.trim() || ".");
+	}
+
+	/** Same discovery and limits as the dialog, without building tools, reading history or sending file contents. */
+	instructionPaths(target: { id: string } | { cwd?: string }) {
+		const cwd = "id" in target ? this.get(target.id).cwd : this.previewCwd(target.cwd);
+		const { instructions } = this.currentInstructions({ cwd });
+		return { instructions: instructions.map(({ path }) => ({ path })) };
+	}
+
 	context(id: string, opts: { anthropicOAuth?: boolean; includeBreakdown?: boolean } = {}): SessionContext {
 		const record = this.get(id);
 		const snapshot = this.store.context(id);
@@ -899,15 +914,15 @@ export class SessionManager {
 		const renderedMcpGuides = this.currentMcpGuides(id, snapshot ? snapshot : base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
-		const includeBreakdown = opts.includeBreakdown !== false;
-		const breakdown = includeBreakdown
+		const { readFiles, historyBytes } = this.store.contextHistory(id, record.cwd, opts.includeBreakdown !== false);
+		const breakdown = historyBytes !== undefined
 			? buildContextBreakdown({
 					systemPrompt: sysPrompt,
 					envContext,
 					skillsPrompt: combinedSkillsPrompt,
 					instructions,
 					toolSpecs,
-					historyBytes: measureHistoryBytes(this.projectedMessages(id)),
+					historyBytes,
 				})
 			: undefined;
 		return {
@@ -928,7 +943,7 @@ export class SessionManager {
 			capturedAt: snapshot?.capturedAt ?? null,
 			toolSpecs,
 			systemPrompts: this.systemPromptList(record.provider, record.model, opts.anthropicOAuth),
-			readFiles: aggregateReadFiles(record.cwd, this.store.toolResults(id, "read")),
+			readFiles,
 			...(cacheStats && cacheStats.turns > 0 ? { cache: { ...cacheStats } } : {}),
 			...(breakdown ? { breakdown } : {}),
 		};
@@ -936,7 +951,7 @@ export class SessionManager {
 
 	/** What a new conversation in `cwd` would start with, before any session exists (the composer of a new chat). */
 	previewContext(cwdInput?: string): SessionContext {
-		const cwd = this.skills?.resolveCwd(cwdInput) ?? resolve(this.defaultWorkdir(), cwdInput?.trim() || ".");
+		const cwd = this.previewCwd(cwdInput);
 		const tools = this.ext?.defaultTools() ?? DEFAULT_TOOLS;
 		const base = previewContext({ cwd, tools, systemPrompt: this.defaultSystemPrompt() } as SessionRecord, this.skills?.active(cwd), undefined);
 		const skills = base.skills ?? [];
@@ -1013,7 +1028,7 @@ export class SessionManager {
 		if (!model) return null;
 		const live = this.live.get(id);
 		const tokens = live
-			? contextTokens(live.agent.state.messages, live.agent.state.systemPrompt.length, this.store.latestCompaction(id)?.createdAt)
+			? contextTokens(live.agent.state.messages, 0, this.store.latestCompaction(id)?.createdAt)
 			: this.historyContextTokens(id);
 		return { tokens, contextWindow: model.contextWindow };
 	}
@@ -1049,8 +1064,9 @@ export class SessionManager {
 		if (!model) return null;
 		const live = this.live.get(id);
 		const messages = live ? live.agent.state.messages : this.projectedMessages(id);
-		const systemChars = live ? live.agent.state.systemPrompt.length : 0;
-		return { tokens: effectiveContextTokens(messages, systemChars, this.store.latestCompaction(id)?.createdAt), contextWindow: model.contextWindow };
+		// pi keeps the system prompt IN messages. Reading state.systemPrompt also replays
+		// the entire tool history, and adding its length would count the prompt twice.
+		return { tokens: effectiveContextTokens(messages, 0, this.store.latestCompaction(id)?.createdAt), contextWindow: model.contextWindow };
 	}
 
 	/** What the model sees for a session: the latest summary, then everything after it. */
@@ -1084,6 +1100,7 @@ export class SessionManager {
 		// Limit /btw to one in-flight upstream call per session: preempt before any await (including checkAuth).
 		this.activeBtw.get(id)?.abort();
 		const own = new AbortController();
+		const btwSessionId = randomUUID();
 		this.activeBtw.set(id, own);
 		const onCallerAbort = () => own.abort();
 		let released = false;
@@ -1145,13 +1162,15 @@ export class SessionManager {
 				this.registry,
 				model,
 				{ systemPrompt, messages: [...resized, btwUserMessage] },
-				{ signal: own.signal, sessionId: record.id },
+				// Tool-free side questions must not share the main run’s continuation state.
+				{ signal: own.signal, sessionId: btwSessionId, disableContinuation: true },
 				tier,
 			);
-			void stream.result().finally(release).catch(() => {});
+			void stream.result().finally(() => { release(); releaseProviderSession(btwSessionId); }).catch(() => {});
 			return { stream, provider: record.provider, model: record.model, release };
 		} catch (e) {
 			release();
+			releaseProviderSession(btwSessionId);
 			throw e;
 		}
 	}
@@ -3074,9 +3093,8 @@ export class SessionManager {
 		const window = live.agent.state.model?.contextWindow;
 		const minTokens = window && window > 0 ? Math.min(ZERO_OUTPUT_COMPACT_MIN_TOKENS, Math.floor(window * 0.25)) : ZERO_OUTPUT_COMPACT_MIN_TOKENS;
 		const summaryAt = this.store.latestCompaction(id)?.createdAt;
-		const sysLen = live.agent.state.systemPrompt.length;
-		const estimated = messages.reduce((sum, m) => sum + estimateTokens(m), Math.ceil(sysLen / 4));
-		const tokens = Math.max(contextTokens(messages, sysLen, summaryAt) ?? 0, estimated);
+		const estimated = messages.reduce((sum, m) => sum + estimateTokens(m), 0);
+		const tokens = Math.max(contextTokens(messages, 0, summaryAt) ?? 0, estimated);
 		if (tokens < minTokens) return false;
 		return this.compactAndDropFailedReply(id, live);
 	}
@@ -3275,7 +3293,8 @@ export class SessionManager {
 			cycleWindow: [],
 			recentErrors: [],
 		};
-		live.unsubscribe = agent.subscribe((event) => this.onAgentEvent(record.id, live, event));
+		const unsubscribe = agent.subscribe((event) => this.onAgentEvent(record.id, live, event));
+		live.unsubscribe = () => { unsubscribe(); releaseProviderSession(record.id); };
 		this.mcpCatalogRevisions.set(live, this.mcp?.catalogRevision ?? 0);
 		this.live.set(record.id, live);
 		return live;
@@ -3892,7 +3911,11 @@ export class SessionManager {
 		const parentProfile = parentAcp?.turnSignal ? acpProfileOf(parentAcp.state.model.id) : undefined;
 		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
 		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
+		// Keep one provider cache key across every step/retry of this task, separate from the parent and siblings.
+		const delegateId = cli ? undefined : randomUUID();
 		const agent = new Agent({
+			sessionId: delegateId,
+			transformContext: !cli && readOnly.has("read") ? async messages => collapseRepeatedReads(messages) : undefined,
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
 			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
@@ -3973,7 +3996,10 @@ export class SessionManager {
 							},
 						});
 					}
-				} finally { release(); }
+				} finally {
+					release();
+					if (delegateId) releaseProviderSession(delegateId);
+				}
 			},
 			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, this.delegateTimeoutMs,
 		).finally(async () => { await prewarm?.close(); });
@@ -4173,7 +4199,7 @@ export class SessionManager {
 				if (Array.isArray(r.messages)) out = r.messages;
 			});
 		}
-		return out;
+		return collapseRepeatedReads(out);
 	}
 
 	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId?: number | null }>();
@@ -4278,7 +4304,8 @@ export class SessionManager {
 						const blocks = Array.isArray(m.content) ? m.content : [];
 						const hasToolCalls = blocks.some((b) => b?.type === "toolCall");
 						const textLength = blocks.reduce((sum, b) => sum + (b?.type === "text" ? String(b.text ?? "").trim().length : 0), 0);
-						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, textLength });
+						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, textLength,
+							unmetered: m.api === "acp" && m.stopReason !== "toolUse" && !m.usage?.totalTokens });
 					} else if (m.role === "toolResult") {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}

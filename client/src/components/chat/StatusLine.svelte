@@ -36,13 +36,13 @@
 		const id = pane.id;
 		const key = ctxKey;
 		const api = app.api;
-		// A run captures the instructions, so re-read when the conversation progresses (not on streaming deltas).
-		chat?.items.length;
+		// Run boundaries and file changes matter; streaming bubbles and loading older pages don't.
 		chat?.running;
 		app.skillsTick;
-		const cwd = app.workdirAbs;
+		const cwd = id ? "" : app.workdirAbs;
 		if (!api) return;
-		return abortable((signal) => (id ? api.sessionContext(id, signal, { breakdown: false }) : api.previewContext(cwd, signal)), {
+		return abortable((signal) => api.instructionPaths(id, cwd, signal), {
+			delay: 100, // coalesce workspace selection and startup events
 			ok: (r) => (loaded = { key, files: r.instructions.map(i => i.path) }),
 			fail: () => { if (loaded?.key === key) loaded = null; },
 		});
@@ -76,7 +76,7 @@
 		const api = app.api;
 		app.skillsTick;
 		app.serverExtensionsTick;
-		chat?.items.length;
+		chat?.running;
 		if (!api) return;
 		return abortable((signal) => api.commandFamilies(cwd, signal), {
 			// Shown even when empty (dimmed), like the other items, so the line keeps its shape.
