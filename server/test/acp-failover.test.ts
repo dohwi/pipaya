@@ -174,7 +174,11 @@ describe("concurrent ACP turns per account", () => {
 	afterEach(async () => {
 		off();
 		notices.length = 0;
-		for (const id of ids.splice(0)) await api("DELETE", `/sessions/${id}`);
+		// DELETE detaches the CLI before its pending prompt releases the account slot. Stop all
+		// turns first, then wait for them to settle while their running state is still observable.
+		for (const id of ids) app.sessions.abort(id);
+		await Promise.all(ids.map(untilIdle));
+		for (const id of ids.splice(0)) expect((await api("DELETE", `/sessions/${id}`)).status).toBe(204);
 		await api("PUT", "/acp/profiles", { profiles: PROFILES });
 	});
 	const configure = (maxConcurrent?: number) => api("PUT", "/acp/profiles", {
