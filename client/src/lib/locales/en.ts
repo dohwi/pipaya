@@ -2611,6 +2611,7 @@ export const en: Record<string, string> = {
 	"{m}분 {s}초": "{m}m {s}s",
 	"{m}분": "{m}m",
 	"{s}초": "{s}s",
+	"목표로 대화 시작 · {time}": "Conversation started with a goal · {time}",
 	"목표를 이어서 진행": "Continuing the goal",
 	"끝났다고 판단하거나, 같은 문제로 세 번 막히거나, 멈출 때까지 이어서 작업합니다. 컨텍스트가 차면 압축하고 계속합니다.": "Keeps working until it judges the goal met, the same obstacle stops it three times, or you stop it. The context is compacted as it fills.",
 	"무엇을 끝낼까요": "What should be finished",
