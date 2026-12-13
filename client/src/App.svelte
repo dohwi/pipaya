@@ -34,7 +34,6 @@
 	import { navChain } from "./lib/nav-focus";
 	import Header from "./components/shell/Header.svelte";
 	import Pane from "./components/shell/Pane.svelte";
-	import SessionQuickModal from "./components/shell/SessionQuickModal.svelte";
 	import MentionHoverCard from "./components/chat/MentionHoverCard.svelte";
 	import GroupView from "./components/shell/GroupView.svelte";
 	import TabBar from "./components/shell/TabBar.svelte";
@@ -105,6 +104,7 @@
 		serverForm: () => import("./components/server/ServerForm.svelte"),
 		linkCard: () => import("./components/chat/LinkCard.svelte"),
 		sessions: () => import("./components/agent/SessionsDialog.svelte"),
+		chatPeek: () => import("./components/shell/SessionQuickModal.svelte"),
 	};
 
 	// "작업 완료" on what is on screen is read as soon as the user comes back to the window or clicks on it (blank space included).
@@ -168,7 +168,11 @@
 		const run = () => {
 			warmMarkdown();
 			// Settings is the dialog people open most: fetched on the first click, its sheet arrived ~0.6s late on a phone.
-			void preload(load.settings).catch(() => {});
+			// Don't spend the idle window fetching optional panels on a metered or very slow connection.
+			const net = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+			if (!net?.saveData && net?.effectiveType !== "slow-2g" && net?.effectiveType !== "2g") {
+				void preload(load.settings).catch(() => {});
+			}
 		};
 		const win = window as {
 			requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
@@ -615,7 +619,7 @@
 	{#key app.serverId}<Lazy load={load.templates} dialog={app.templatesDialog} api={app.api} onclose={() => (app.templatesDialog = null)} />{/key}
 {/if}
 {#if !app.graphOpen && app.chatPeek && app.sessionAny(app.chatPeek.session, app.chatPeek.server)}
-	<SessionQuickModal server={app.chatPeek.server} session={app.chatPeek.session} mode="chat" onclose={() => app.closeChatPeek()} />
+	<Lazy load={load.chatPeek} server={app.chatPeek.server} session={app.chatPeek.session} mode="chat" onclose={() => app.closeChatPeek()} />
 {/if}
 {#if app.servers.length === 0}
 	<button class="extension-entry" onclick={() => app.openSettings("srvext")}>{t("설정 · 확장")}</button>

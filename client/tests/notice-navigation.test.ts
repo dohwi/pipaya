@@ -117,7 +117,8 @@ describe("notice navigation & actionable feedback", () => {
 	test("App.svelte mounts SessionQuickModal after management modals and before lightbox/preview/goal dialogs", async () => {
 		const src = await Bun.file("src/App.svelte").text();
 		const templatesPos = src.indexOf("{#if app.templatesDialog");
-		const peekPos = src.indexOf("<SessionQuickModal");
+		expect(src).toContain('chatPeek: () => import("./components/shell/SessionQuickModal.svelte")');
+		const peekPos = src.indexOf("<Lazy load={load.chatPeek}");
 		const viewerPos = src.indexOf("{#if app.viewer");
 		expect(templatesPos).toBeGreaterThan(-1);
 		expect(peekPos).toBeGreaterThan(templatesPos);
