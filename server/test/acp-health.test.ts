@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,6 +48,23 @@ async function waitFor(fn: () => boolean, ms = 5000) {
 	for (let t = 0; t < ms && !fn(); t += 20) await Bun.sleep(20);
 	expect(fn()).toBe(true);
 }
+
+test("a profile lookup error after a queued turn is granted releases its slot", async () => {
+	const { profiles } = setup("exit 0");
+	profiles.set([{ ...profiles.get("acc")!, maxConcurrent: 1 }]);
+	const release = await profiles.acquireTurn("acc");
+	const waiting = profiles.acquireTurn("acc");
+	release(); // granted synchronously; the waiter checks the profile on the next microtask
+	const lookup = spyOn(profiles, "get").mockImplementationOnce(() => { throw new Error("lookup failed"); });
+	try {
+		await expect(waiting).rejects.toThrow("lookup failed");
+		const next = await profiles.acquireTurn("acc", AbortSignal.timeout(1000));
+		next();
+	} finally {
+		lookup.mockRestore();
+		await profiles.close();
+	}
+});
 
 describe("agent CLI health", () => {
 	test("a session's report marks the profile broken, a working start clears it", () => {

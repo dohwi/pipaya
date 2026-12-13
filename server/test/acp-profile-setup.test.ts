@@ -415,6 +415,11 @@ describe("agent CLIs as subagents", () => {
 		try {
 			expect(JSON.stringify(await run(claude))).toContain("verified fixture");
 			expect(acquire).not.toHaveBeenCalled();
+			// Simulate a persisted account change ahead of the live turn. Public PATCH refuses cross-family edits.
+			app.sessions["store"].update(claude, { provider: "acp-agy", model: "agy1" });
+			expect(app.sessions.get(claude).model).toBe("agy1");
+			expect(JSON.stringify(await run(claude))).toContain("verified fixture");
+			expect(acquire).not.toHaveBeenCalled();
 			const other = run(agy);
 			await until(() => queued.length, "delegate waiting for Claude");
 			expect(queued).toEqual([true]);

@@ -330,11 +330,13 @@ export class AcpProfiles {
 				try { onQueue?.(waiting); } catch { /* observers never interrupt a turn */ }
 			});
 			// Removing or disabling an account wakes its waiters too, but they must not use a captured CLI launch.
-			if (waiting && !this.get(id)?.enabled) {
+			try {
+				if (waiting && !this.get(id)?.enabled) throw badRequest("This CLI account was removed or switched off while waiting");
+				return release;
+			} catch (error) {
 				release();
-				throw badRequest("this agent CLI account was removed or switched off while waiting");
+				throw error;
 			}
-			return release;
 		} finally {
 			if (waiting) try { onQueue?.({ ...waiting, queued: false }); } catch { /* ignore */ }
 		}

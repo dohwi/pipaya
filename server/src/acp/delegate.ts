@@ -75,7 +75,8 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 	let release: (() => void) | undefined;
 	void (async () => {
 		const { profile, value } = profiles.resolveModel(model.id);
-		// A bridge caller holds its slot until this tool returns. Reuse it on the same account to avoid self-deadlock.
+		// Parallel children on the caller's account share its slot to avoid self-deadlock, so they can exceed the limit.
+		// Across accounts, mutual delegation with a limit of one on each can still wait until the delegate timeout.
 		if (parentProfile !== profile.id) release = await profiles.acquireTurn(profile.id, opts?.signal);
 		opts?.signal?.throwIfAborted();
 		const tools = getCurrentTools(ctx.messages);

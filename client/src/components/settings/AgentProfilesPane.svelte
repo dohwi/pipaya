@@ -330,7 +330,7 @@
 		const draft = limits[key];
 		if (draft === undefined) return;
 		const maxConcurrent = parseLimit(draft);
-		if (maxConcurrent !== null && await edit(p, { maxConcurrent })) delete limits[key];
+		if (maxConcurrent !== null && maxConcurrent !== p.maxConcurrent && await edit(p, { maxConcurrent })) delete limits[key];
 	}
 
 	async function commitRename() {
@@ -500,7 +500,8 @@
 								{@const l = request?.state}
 								{@const repeat = repeatOf(p)}
 								{@const limit = limits[`${serverId}:${p.id}`] ?? String(p.maxConcurrent ?? "")}
-								{@const invalid = parseLimit(limit) === null}
+								{@const parsedLimit = parseLimit(limit)}
+								{@const invalid = parsedLimit === null}
 								<li class="acct" class:off={!p.enabled} data-profile={p.id}>
 									<div class="phead">
 										<div class="profile-info">
@@ -637,7 +638,7 @@
 											<input class="field mono" inputmode="numeric" placeholder={t("제한 없음")} autocomplete="off" disabled={busy}
 												value={limit} aria-invalid={invalid} oninput={(e) => (limits[`${serverId}:${p.id}`] = e.currentTarget.value)} />
 										</label>
-										{#if limit !== String(p.maxConcurrent ?? "")}<Button size="sm" type="submit" disabled={busy || invalid}>{t("저장")}</Button>{/if}
+										{#if parsedLimit !== p.maxConcurrent}<Button size="sm" type="submit" disabled={busy || invalid}>{t("저장")}</Button>{/if}
 									</form>
 									{#if invalid}<Notice tone="danger" size="sm">{t("동시 실행 수는 1부터 {max}까지의 정수여야 합니다.", { max: MAX_CONCURRENT })}</Notice>{/if}
 									<!-- one row of labelled actions, like a connection card: the main step first, then the routine ones, delete last -->

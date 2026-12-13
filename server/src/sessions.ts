@@ -3825,7 +3825,8 @@ export class SessionManager {
 		let turns = 0, repeatCount = 0;
 		let lastRead: string | undefined, limit: SubagentLimit | undefined;
 		let startedAt = 0, stopping = false;
-		const parentProfile = this.live.get(sessionId)?.acp?.turnSignal ? acpProfileOf(rec.model) : undefined;
+		const parentAcp = this.live.get(sessionId)?.acp;
+		const parentProfile = parentAcp?.turnSignal ? acpProfileOf(parentAcp.state.model.id) : undefined;
 		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
 		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
 		const agent = new Agent({

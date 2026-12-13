@@ -30,7 +30,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" "${PIPAYA_URL:-http://127.0.0.1:8787}
 
 `maxConcurrent` (integer **1–64**, omitted = unlimited) limits simultaneous turns on one profile across all models and sessions on this server. For example, set `maxConcurrent: 3` on **each** of `agy-1` and `agy-2` for two independent queues. Preserve this field on other profiles when replacing the list. Extra turns wait in order; changing the limit wakes eligible waiters without interrupting active turns. Idle chats take no slot. After automatic switching the new account's limit applies.
 
-Pipaya subagent steps count against the account they use. A CLI chat delegating to its own account shares its slot with those subagents to avoid deadlock. This limits turns, **not** individual upstream requests: Antigravity's internal subagents and `/swarm` workers run inside the CLI and cannot be gated by pipaya.
+Pipaya subagent steps count against the account they use. To avoid deadlock, parallel subagents on the same account as their parent CLI chat share its slot and can exceed the configured limit. If two accounts each have a limit of 1 and delegate to each other, both can wait until the delegation timeout. This limits turns, **not** individual upstream requests: Antigravity's internal subagents and `/swarm` workers run inside the CLI and cannot be gated by pipaya.
 
 **Admin** routes return `403` for paired devices. Client extensions can only `GET /acp/profiles` and `GET /acp/usage` (cached readings, no account details).
 
