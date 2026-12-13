@@ -331,7 +331,13 @@ export class ChatState {
 		}
 	}
 
-	private lastSeq = -1;
+	private lastSeq = $state(-1);
+	// A CLI can correct the contents of a persisted result without adding a row.
+	historyEdits = $state(0);
+	/** Persisted tail, including tool results. Loading earlier pages and token deltas never move it. */
+	get historyTail(): number {
+		return this.lastSeq;
+	}
 	/** seq of the oldest message loaded; anything below it is still on the server. */
 	private firstSeq = 0;
 	/** Older messages exist on the server than the ones loaded (only the newest page is fetched on open). */
@@ -1077,6 +1083,10 @@ export class ChatState {
 				if (d.seq === this.lastSeq) this.prepareRetry(d.seq, false);
 				break;
 
+			case "run_model_switched":
+				this.retrying = null;
+				break;
+
 			case "run_retrying":
 				this.retrying = parseRetrying(d, Date.now());
 				if (d.restart && !d.pendingDrop) this.dropPartialReply(); // legacy server without reply_dropped
@@ -1308,6 +1318,7 @@ export class ChatState {
 
 			case "tool_execution_end": {
 				const prev = this.tools[d.toolCallId];
+				if (prev?.state === "done" || prev?.state === "error") this.historyEdits++;
 				this.tools[d.toolCallId] = {
 					...prev,
 					// A buffered completion can arrive after its row was installed from history.

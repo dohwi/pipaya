@@ -2,7 +2,6 @@
 	import { focusOnDesktop } from "../../lib/focus";
 	import Button from "../ui/Button.svelte";
 	import Segmented from "../ui/Segmented.svelte";
-	import Ladder from "../ui/Ladder.svelte";
 	import { t, tc } from "../../lib/i18n";
 	import { ICON_LABEL } from "../../lib/brand";
 	import { isImageIcon } from "../../lib/model-icon-image";
@@ -162,11 +161,11 @@
 		<section class="fsec set-group">
 			<div class="section-label">{t("선택 가능한 추론 강도")}</div>
 			<div class="stack">
-			<Ladder
+			<Segmented scale size="sm"
 				label={t("선택 가능한 추론 강도")}
 				options={ALL_LEVELS.map((l) => ({ id: l, label: l, level: l, disabled: isLastLevel(r, matched, l), title: isLastLevel(r, matched, l) ? t("하나는 남겨 두어야 합니다") : undefined }))}
-				selected={shown}
-				ontoggle={(l) => toggleLevel(r, matched, l)}
+				value={shown}
+				onchange={(l) => toggleLevel(r, matched, l)}
 			/>
 			<p class="hint note">
 				{#if r.thinkingLevels.length}
@@ -181,7 +180,7 @@
 
 			<div class="section-label next">{t("새 대화 기본 강도")}</div>
 			<div class="stack">
-			<Ladder
+			<Segmented scale size="sm"
 				label={t("새 대화 기본 강도")}
 				options={[{ id: "auto" as const, label: t("자동") }, ...levels.map((l) => ({ id: l, label: l, level: l }))]}
 				value={fallbackLevel}
@@ -199,11 +198,11 @@
 		<section class="fsec set-group">
 			<div class="section-label">{t("선택 가능한 속도")}</div>
 			<div class="stack">
-			<Ladder
+			<Segmented scale size="sm"
 				label={t("선택 가능한 속도")}
-				options={EXTRA_TIERS.map((id) => ({ id, label: tierLabel(id), color: id === "flex" ? undefined : "var(--warn)" }))}
-				selected={offered}
-				ontoggle={toggleTier}
+				options={EXTRA_TIERS.map((id) => ({ id, label: tierLabel(id), tone: id === "flex" ? undefined : "warn" as const }))}
+				value={offered}
+				onchange={toggleTier}
 			/>
 			<p class="hint note">
 				{#if follows && offered.length}
@@ -456,13 +455,13 @@
 	.note {
 		margin: 0;
 	}
-	/* a ladder and its hint: the hint 4px under the ladder it explains, not 12px like the next block */
+	/* Keep a hint closer to its choice bar than to the next block. */
 	.stack {
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
 	}
-	/* the second ladder's label starts a new block: 24px above it, so it does not read as the first ladder's hint's */
+	/* Start a new group 24px after the previous hint. */
 	.section-label.next,
 	div.next {
 		margin-top: 12px;

@@ -1,10 +1,12 @@
 <script lang="ts" generics="T extends string">
 	import type { Snippet } from "svelte";
+	import { fromAction } from "svelte/attachments";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { rovingKeys } from "../../lib/roving";
 
 	/**
-	 * One choice out of a few, with the sliding marker (lib/sliding-indicator.ts) and arrow keys (lib/roving.ts).
+	 * Single choices slide and activate on arrow keys. An array value means independent toggles:
+	 * each has its own Tab stop and the callback receives the id to toggle, not a replacement set.
 	 *  - `variant="fill"`: one framed bar of cells with hairlines between them (`.seg` in app.css), the chosen cell filled;
 	 *  - `variant="ring"`: the same bar with a hairline around the chosen cell;
 	 *  - `variant="cards"`: equal-width outlined cards, for a setting (language, theme);
@@ -20,13 +22,24 @@
 		label,
 		variant = "fill",
 		tabs = false,
+		scale = false,
+		manual = false,
+		disabled = false,
 		full = true,
 		size = "md",
 		columns,
+		autofocus = false,
 		option,
 	}: {
-		options: { id: T; label: string; disabled?: boolean; lang?: string; tone?: "danger" | "warn"; /** the button's DOM id */ domId?: string; /** tabs: the id of the panel it shows */ controls?: string; title?: string }[];
-		value: T;
+		options: { id: T; label: string; disabled?: boolean; lang?: string; tone?: "danger" | "warn"; level?: string; /** the button's DOM id */ domId?: string; /** tabs: the id of the panel it shows */ controls?: string; title?: string }[];
+		value: T | readonly T[] | null;
+		/** Dense, ordered choices share the model picker’s sizing and wrap in narrow panels. */
+		scale?: boolean;
+		/** When choosing sends an answer, arrows must only move focus. */
+		manual?: boolean;
+		disabled?: boolean;
+		/** Focus the current choice when opened from a shortcut. */
+		autofocus?: boolean;
 		onchange: (id: T) => void;
 		label: string;
 		variant?: "fill" | "ring" | "cards" | "underline";
@@ -38,6 +51,18 @@
 		columns?: number;
 		option?: Snippet<[{ id: T; label: string }]>;
 	} = $props();
+
+	const multi = $derived(Array.isArray(value));
+	const active = (id: T) => Array.isArray(value) ? value.includes(id) : value === id;
+	// Manual activation separates focus from the saved answer. Shift+Tab must still leave in one step.
+	let focused = $state<T | null>(null);
+	// A saved choice can be unavailable. Keep the group reachable without changing the saved value.
+	const stop = $derived(options.find(o => o.id === (manual ? focused ?? value : value) && !o.disabled) ?? options.find(o => !o.disabled));
+	function focusChoice(node: HTMLElement) {
+		if (!autofocus) return;
+		const frame = requestAnimationFrame(() => node.querySelector<HTMLElement>('button[tabindex="0"]')?.focus());
+		return { destroy: () => cancelAnimationFrame(frame) };
+	}
 
 	const indicator = $derived(
 		variant === "cards"
@@ -54,29 +79,37 @@
 	class:full={variant !== "cards" && full}
 	class:ring={variant === "ring"}
 	class:sm={size === "sm"}
+	class:multi
+	class:scale
 	class:toolbar={size === "toolbar"}
 	style:--cols={columns ?? options.length}
 	role={tabs ? "tablist" : "group"}
 	aria-label={label}
-	use:slidingIndicator={indicator}
-	use:rovingKeys={{ item: "button" }}
+	aria-disabled={disabled || undefined}
+	use:focusChoice
+	{@attach multi ? undefined : fromAction(slidingIndicator, () => indicator)}
+	{@attach multi ? undefined : fromAction(rovingKeys, () => ({ item: "button", manual }))}
 >
 	{#each options as o (o.id)}
+		{@const pressed = active(o.id)}
 		<button
 			type="button"
 			class="wide"
 			id={o.domId}
 			title={o.title}
 			aria-controls={tabs ? o.controls : undefined}
-			class:on={value === o.id}
+			class:on={pressed}
 			role={tabs ? "tab" : undefined}
-			aria-selected={tabs ? value === o.id : undefined}
-			aria-pressed={tabs ? undefined : value === o.id}
-			tabindex={value === o.id ? 0 : -1}
-			disabled={o.disabled}
+			aria-selected={tabs ? pressed : undefined}
+			aria-pressed={tabs ? undefined : pressed}
+			tabindex={multi || stop?.id === o.id ? 0 : -1}
+			disabled={disabled || o.disabled}
+			data-level={o.level}
 			lang={o.lang}
 			data-tone={o.tone}
-			onclick={() => value !== o.id && onchange(o.id)}
+			onfocus={manual && !multi ? () => (focused = o.id) : undefined}
+			onblur={manual && !multi ? () => (focused = null) : undefined}
+			onclick={() => (multi || !pressed) && onchange(o.id)}
 		>
 			{#if option}{@render option(o)}{:else}{o.label}{/if}
 		</button>
@@ -84,6 +117,39 @@
 </div>
 
 <style>
+	/* Equal cells on wide rows; a long label may borrow space before the bar wraps. */
+	.seg.scale {
+		container-type: inline-size;
+		display: flex;
+		flex-wrap: wrap;
+		min-width: 0;
+	}
+	.seg.scale > button {
+		flex: 1 0 0;
+		min-width: min-content;
+		max-width: 100%;
+		padding-inline: 4px;
+		gap: 4px;
+		font-size: var(--fs-sm);
+	}
+	.seg.scale > button.on[data-level]:not(:disabled) { color: var(--lv); }
+	.seg.scale > button.on[data-tone="warn"]:not(:disabled) { color: var(--warn); }
+	/* Two adjacent toggles can both be on: keep a boundary between their fills. */
+	.seg.multi > button.on + button.on::before { opacity: 1; background: var(--border-strong); }
+	/* The frame clips .tap's invisible padding. Give touch rows real height instead. */
+	@media (pointer: coarse) {
+		.seg.scale > button { min-height: 44px; }
+	}
+	@container (max-width: 440px) {
+		.seg.scale > button { font-size: var(--fs-xs); }
+	}
+	@container (max-width: 360px) {
+		.seg.scale:has(button:nth-of-type(6)) > button {
+			font-size: var(--fs-2xs);
+			padding-inline: 2px; /* 4px between neighbouring names */
+		}
+	}
+
 	/* Keep the static ring until the sliding marker has measured its first position. */
 	.ring:not(:global([data-indicator-ready])) > button.on {
 		box-shadow: inset 0 0 0 1px var(--text-faint);

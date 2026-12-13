@@ -274,12 +274,14 @@ export function contextTokens(messages: AgentMessage[], systemChars: number, sin
 /** Exact even for a suffix, provided it contains a usable provider measurement. */
 export function anchoredContextTokens(messages: AgentMessage[], since?: number): number | null {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const m = messages[i] as { role?: string; stopReason?: string; timestamp?: number; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number } };
+		const m = messages[i] as Partial<AssistantMessage> & { acpContextTokens?: number };
 		if (m.role !== "assistant" || m.stopReason === "aborted" || m.stopReason === "error" || !m.usage) continue;
 		if (since !== undefined && !((m.timestamp ?? 0) > since)) continue;
 		const u = m.usage;
-		const used = u.totalTokens || (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
-		if (used <= 0) continue;
+		// Older ACP histories stored this snapshot in usage.totalTokens instead.
+		const snapshot = m.api === "acp" ? m.acpContextTokens : undefined;
+		const used = snapshot ?? (u.totalTokens || (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0));
+		if (used <= 0 && snapshot !== 0) continue;
 		let trailing = 0;
 		for (let j = i + 1; j < messages.length; j++) trailing += estimateTokens(messages[j]!);
 		return used + trailing;

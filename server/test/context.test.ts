@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { aggregateReadFiles, discoverInstructions, type ContextSnapshot } from "../src/context.ts";
+import { summaryMessage } from "../src/compaction.ts";
+import { aggregateReadFiles, discoverInstructions, measureHistoryBytes, type ContextSnapshot } from "../src/context.ts";
 import { openDb } from "../src/db.ts";
 import { SessionStore, type SessionRecord } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
@@ -127,6 +128,40 @@ describe("stored context and read traces", () => {
 		} finally { db.close(); f.cleanup(); }
 	});
 
+	test("context metadata matches full history across append, same-seq edits, compaction, rollback and external writes", () => {
+		const f = fixture(), file = join(f.root, "history.db");
+		const db = openDb(file), second = openDb(file);
+		try {
+			const store = new SessionStore(db), id = "history";
+			store.create(record(id, f.cwd));
+			const check = (breakdown = true) => {
+				const { summary, messages } = store.projection(id);
+				const expected = [...(summary ? [summaryMessage(summary)] : []), ...messages.map(r => r.message)];
+				const got = store.contextHistory(id, f.cwd, breakdown);
+				expect(got.readFiles).toEqual(aggregateReadFiles(f.cwd, store.messages(id)));
+				expect(got.historyBytes).toBe(breakdown ? measureHistoryBytes(expected) : undefined);
+				return got;
+			};
+			check(false);
+			store.appendMessage(id, 0, readResult("a", 1, 2, 1));
+			store.appendMessage(id, 2, { role: "user", content: "한글", timestamp: 2 });
+			check(false); check().readFiles[0]!.ranges.length = 0; check();
+			store.appendMessage(id, 3, readResult("a", 3, 4, 3));
+			check(false); check();
+			store.appendMessage(id, 1, readResult("b", 5, 6, 4)); check();
+			store.addCompaction(id, { uptoSeq: 1, summary: "압축된 요약", tokensBefore: 12, usage: null }); check();
+			store.replaceMessage(id, 3, readResult("c", 1, 5, 6)); check();
+			expect(() => db.transaction(() => {
+				store.appendMessage(id, 4, readResult("rolled-back", 1, 1, 7)); check();
+				throw Error("rollback");
+			})()).toThrow("rollback");
+			store.appendMessage(id, 4, readResult("d", 2, 3, 8)); check();
+			new SessionStore(second).replaceMessage(id, 4, readResult("external", 1, 1, 9)); check();
+			store.truncateFrom(id, 1); check();
+			store.delete(id); store.create(record(id, f.cwd)); check();
+		} finally { second.close(); db.close(); f.cleanup(); }
+	});
+
 	test("aggregates persisted successful read results only, normalizes paths and merges ranges", () => {
 		const f = fixture();
 		const db = openDb(join(f.root, "test.db"));
@@ -175,7 +210,20 @@ describe("context API and application", () => {
 			expect((await api("GET", `/sessions/${id}/context`, undefined, false)).status).toBe(401);
 			expect((await api("GET", `/sessions/${id}/context?token=${cfg.token}`, undefined, false)).status).toBe(401);
 			expect((await api("GET", "/sessions/missing/context")).status).toBe(404);
+			const history = spyOn(app.sessions["store"], "contextHistory");
+			const refresh = spyOn(app.sessions, "refreshChatModels");
+			const pathsUrl = `/sessions/${id}/context?breakdown=0&view=paths`;
+			const paths = await api("GET", pathsUrl);
+			try {
+				expect(paths.status).toBe(200);
+				expect((await api("GET", pathsUrl, undefined, false)).status).toBe(401);
+				expect((await api("GET", "/sessions/missing/context?view=paths")).status).toBe(404);
+				expect((await api("GET", `/context?view=paths&cwd=${encodeURIComponent(f.cwd)}`)).json).toEqual(paths.json);
+				expect(history).not.toHaveBeenCalled();
+				expect(refresh).not.toHaveBeenCalled();
+			} finally { history.mockRestore(); refresh.mockRestore(); }
 			const preview = (await api("GET", `/sessions/${id}/context`)).json;
+			expect(paths.json).toEqual({ instructions: preview.instructions.map(({ path }: { path: string }) => ({ path })) });
 			expect(Object.keys(preview).sort()).toEqual(["cwd", "state", "capturedAt", "systemPrompt", "effectiveSystemPrompt", "instructions", "warnings", "tools", "toolSpecs", "systemPrompts", "skills", "skillsPrompt", "readFiles", "breakdown"].sort());
 			expect(preview).toMatchObject({ cwd: f.cwd, state: "preview", capturedAt: null, systemPrompt: "Base", tools: ["read"], readFiles: [] });
 			expect(preview.instructions.at(-1)).toEqual({ path: join(f.cwd, "AGENTS.md"), scope: "cwd", content: "Preview version", bytes: 15 });

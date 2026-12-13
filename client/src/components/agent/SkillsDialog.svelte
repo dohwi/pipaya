@@ -55,7 +55,7 @@
 		untrack(() => { if (!data) loading = true; error = ""; });
 		return abortable((signal) => Promise.all([
 			api.skills(cwd, signal, sessionId),
-			sessionId ? api.sessionContext(sessionId, signal).catch(() => null) : null,
+			sessionId ? api.sessionContext(sessionId, signal, { breakdown: false }).catch(() => null) : null,
 		]), {
 			ok: ([list, ctx]) => {
 				data = list;

@@ -98,6 +98,7 @@ export const en: Record<string, string> = {
 	"접근 토큰은 서버를 설치한 컴퓨터에서 확인합니다.": "Find the access token on the computer where the server is installed.",
 	"토큰 확인": "Show the token",
 	/* ---- model retry notice ---- */
+	"{from} 응답 오류로 {to} 모델로 전환했습니다": "Switched to {to} after {from} failed to respond",
 	"{who} 모델이 응답하지 않아 다시 시도 중": "{who} is not responding, retrying",
 	"모델이 응답하지 않아 다시 시도 중": "The model is not responding, retrying",
 	"{who}의 동시 요청이 가득 차서 차례를 기다리는 중": "{who} is at its request limit, waiting for a free slot",

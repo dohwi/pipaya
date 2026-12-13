@@ -2,7 +2,7 @@ import { createAssistantMessageEventStream, isContextOverflow, isRetryableAssist
 
 type Stream<A extends unknown[]> = (...args: A) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 
-type RetryModel = Pick<AssistantMessage, "provider" | "model">;
+export type RetryModel = Pick<AssistantMessage, "provider" | "model">;
 
 export interface UpstreamRetryOptions {
 	/** Retries after the first attempt (0 = off). */
@@ -15,6 +15,8 @@ export interface UpstreamRetryOptions {
 	baseDelayMs: number;
 	maxDelayMs: number;
 	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+	/** Yield the failure to the session so it can rebuild the request on a newly selected model. */
+	shouldSwitch?: (source: RetryModel) => boolean;
 	onRetry?: (attempt: number, maxRetries: number, delayMs: number, errorMessage: string, source?: RetryModel) => void;
 	/** Called once per error that is neither known transient nor known permanent (it gets a single retry). */
 	onUnknown?: (errorMessage: string) => void;
@@ -328,7 +330,7 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 					zeroOutputStreak = isZeroOutputError(message) ? zeroOutputStreak + 1 : 0;
 					// A thrown error before any content is the same transient failure; after content, surface it.
 					if (committed) throw e;
-					const probe = { role: "assistant", stopReason: "error", errorMessage: message } as AssistantMessage;
+					const probe = { ...source, role: "assistant", content: [], stopReason: "error", errorMessage: message, timestamp: Date.now() } as unknown as AssistantMessage;
 					if (!(kind = retryable(probe))) throw e;
 					failure = probe;
 				}
@@ -349,14 +351,21 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 							? Math.min(opts.maxRetries, attempt + (warmupCap - warmupAttempts))
 							: opts.maxRetries;
 				const delay = kind === "unknown" ? opts.baseDelayMs : retryDelayMs({ baseDelayMs: opts.baseDelayMs, maxAgentDelayMs: opts.maxDelayMs }, attempt);
-				opts.onRetry?.(attempt, maxAnnounced, delay, failure.errorMessage ?? "", source);
-				await wait(delay, signal);
+				const switching = () => source && opts.shouldSwitch?.(source);
+				if (!switching()) {
+					opts.onRetry?.(attempt, maxAnnounced, delay, failure.errorMessage ?? "", source);
+					if (!switching()) await wait(delay, signal);
+				}
 				if (signal?.aborted) {
 					// Cancelled while waiting: report it like any other abort.
 					const { errorMessage: _drop, ...rest } = failure;
 					const aborted = { ...rest, stopReason: "aborted" } as AssistantMessage;
 					out.push({ type: "error", reason: "aborted", error: aborted });
 					return out.end(aborted);
+				}
+				if (switching()) {
+					out.push({ type: "error", reason: "error", error: failure });
+					return out.end(failure);
 				}
 			}
 		})().catch((e) => {

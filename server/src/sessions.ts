@@ -1,5 +1,5 @@
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
+import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
@@ -7,8 +7,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
-import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, measureHistoryBytes, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
-import { createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
+import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
+import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
@@ -47,7 +47,7 @@ import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResult
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, loadSubagents, SUBAGENT_NAME, SUBAGENT_TIMEOUT_MS, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
-import { COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
+import { classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
@@ -134,6 +134,10 @@ type SendInput = {
 	[questionNoticeKey]?: QuestionRequest;
 	[ownerScheduledKey]?: true;
 };
+
+function releaseProviderSession(id: string): void {
+	try { cleanupSessionResources(id); } catch { /* a provider cleanup must not mask an answer or prevent disposal */ }
+}
 
 export class SessionManager {
 	private live = new Map<string, Live>();
@@ -886,6 +890,17 @@ export class SessionManager {
 		return this.rewinding.has(id);
 	}
 
+	private previewCwd(input?: string): string {
+		return this.skills?.resolveCwd(input) ?? resolve(this.defaultWorkdir(), input?.trim() || ".");
+	}
+
+	/** Same discovery and limits as the dialog, without building tools, reading history or sending file contents. */
+	instructionPaths(target: { id: string } | { cwd?: string }) {
+		const cwd = "id" in target ? this.get(target.id).cwd : this.previewCwd(target.cwd);
+		const { instructions } = this.currentInstructions({ cwd });
+		return { instructions: instructions.map(({ path }) => ({ path })) };
+	}
+
 	context(id: string, opts: { anthropicOAuth?: boolean; includeBreakdown?: boolean } = {}): SessionContext {
 		const record = this.get(id);
 		const snapshot = this.store.context(id);
@@ -899,15 +914,15 @@ export class SessionManager {
 		const renderedMcpGuides = this.currentMcpGuides(id, snapshot ? snapshot : base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
-		const includeBreakdown = opts.includeBreakdown !== false;
-		const breakdown = includeBreakdown
+		const { readFiles, historyBytes } = this.store.contextHistory(id, record.cwd, opts.includeBreakdown !== false);
+		const breakdown = historyBytes !== undefined
 			? buildContextBreakdown({
 					systemPrompt: sysPrompt,
 					envContext,
 					skillsPrompt: combinedSkillsPrompt,
 					instructions,
 					toolSpecs,
-					historyBytes: measureHistoryBytes(this.projectedMessages(id)),
+					historyBytes,
 				})
 			: undefined;
 		return {
@@ -928,7 +943,7 @@ export class SessionManager {
 			capturedAt: snapshot?.capturedAt ?? null,
 			toolSpecs,
 			systemPrompts: this.systemPromptList(record.provider, record.model, opts.anthropicOAuth),
-			readFiles: aggregateReadFiles(record.cwd, this.store.toolResults(id, "read")),
+			readFiles,
 			...(cacheStats && cacheStats.turns > 0 ? { cache: { ...cacheStats } } : {}),
 			...(breakdown ? { breakdown } : {}),
 		};
@@ -936,7 +951,7 @@ export class SessionManager {
 
 	/** What a new conversation in `cwd` would start with, before any session exists (the composer of a new chat). */
 	previewContext(cwdInput?: string): SessionContext {
-		const cwd = this.skills?.resolveCwd(cwdInput) ?? resolve(this.defaultWorkdir(), cwdInput?.trim() || ".");
+		const cwd = this.previewCwd(cwdInput);
 		const tools = this.ext?.defaultTools() ?? DEFAULT_TOOLS;
 		const base = previewContext({ cwd, tools, systemPrompt: this.defaultSystemPrompt() } as SessionRecord, this.skills?.active(cwd), undefined);
 		const skills = base.skills ?? [];
@@ -1013,7 +1028,7 @@ export class SessionManager {
 		if (!model) return null;
 		const live = this.live.get(id);
 		const tokens = live
-			? contextTokens(live.agent.state.messages, live.agent.state.systemPrompt.length, this.store.latestCompaction(id)?.createdAt)
+			? contextTokens(live.agent.state.messages, 0, this.store.latestCompaction(id)?.createdAt)
 			: this.historyContextTokens(id);
 		return { tokens, contextWindow: model.contextWindow };
 	}
@@ -1049,8 +1064,9 @@ export class SessionManager {
 		if (!model) return null;
 		const live = this.live.get(id);
 		const messages = live ? live.agent.state.messages : this.projectedMessages(id);
-		const systemChars = live ? live.agent.state.systemPrompt.length : 0;
-		return { tokens: effectiveContextTokens(messages, systemChars, this.store.latestCompaction(id)?.createdAt), contextWindow: model.contextWindow };
+		// pi keeps the system prompt IN messages. Reading state.systemPrompt also replays
+		// the entire tool history, and adding its length would count the prompt twice.
+		return { tokens: effectiveContextTokens(messages, 0, this.store.latestCompaction(id)?.createdAt), contextWindow: model.contextWindow };
 	}
 
 	/** What the model sees for a session: the latest summary, then everything after it. */
@@ -1084,6 +1100,7 @@ export class SessionManager {
 		// Limit /btw to one in-flight upstream call per session: preempt before any await (including checkAuth).
 		this.activeBtw.get(id)?.abort();
 		const own = new AbortController();
+		const btwSessionId = randomUUID();
 		this.activeBtw.set(id, own);
 		const onCallerAbort = () => own.abort();
 		let released = false;
@@ -1145,13 +1162,15 @@ export class SessionManager {
 				this.registry,
 				model,
 				{ systemPrompt, messages: [...resized, btwUserMessage] },
-				{ signal: own.signal, sessionId: record.id },
+				// Tool-free side questions must not share the main run’s continuation state.
+				{ signal: own.signal, sessionId: btwSessionId, disableContinuation: true },
 				tier,
 			);
-			void stream.result().finally(release).catch(() => {});
+			void stream.result().finally(() => { release(); releaseProviderSession(btwSessionId); }).catch(() => {});
 			return { stream, provider: record.provider, model: record.model, release };
 		} catch (e) {
 			release();
+			releaseProviderSession(btwSessionId);
 			throw e;
 		}
 	}
@@ -1454,7 +1473,13 @@ export class SessionManager {
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
 				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
-				if (m && !live.acp && !isAcpProvider(updated.provider)) live.agent.state.model = m;
+				if (m && !live.acp && !isAcpProvider(updated.provider)) {
+					live.agent.state.model = m;
+					if (modelChanged && live.running) {
+						live.retrySelection = { provider: m.provider, model: m.id };
+						live.retryWait?.abort();
+					}
+				}
 			}
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
 			if (live.acp && "serviceTier" in clean) live.acp.serviceTier = updated.serviceTier ?? null;
@@ -2559,6 +2584,7 @@ export class SessionManager {
 		this.peers.resetRun(id);
 		this.delegates.resetRun(id);
 		live.running = true;
+		live.retrySelection = undefined;
 		this.stopped.delete(id);
 		live.origin = origin;
 		live.unattended = false;
@@ -2618,34 +2644,11 @@ export class SessionManager {
 						error = e instanceof Error ? e.message : String(e);
 					}
 				}
-				// The gateway closed the socket after part of the reply had streamed: a half-written answer cannot be resumed,
-				// so drop it and ask again with backoff instead of ending the run on a transport hiccup.
-				if (ownLoop && !error && !live.forceStopped && live.stopCause !== "shutdown") {
-					const retried = await retryDroppedMidStream({
-						getLastMessage: () => live.agent.state.messages[live.agent.state.messages.length - 1],
-						shouldStop: () => live.forceStopped || live.stopCause === "shutdown",
-						sleep: async (delayMs) => {
-							const wait = new AbortController();
-							live.retryWait = wait;
-							await sleepAbortable(delayMs, wait.signal);
-							live.retryWait = undefined;
-							return { aborted: wait.signal.aborted, forceStopped: live.forceStopped };
-						},
-						dropLastReply: () => this.dropLastReply(id, live),
-						continueRun: () => live.agent.continue(),
-						onRetry: (notice) => this.bus.publish(id, "run_retrying", notice.restart ? { ...notice, pendingDrop: true } : notice, { ephemeral: true }),
-						catchErrors: true,
-					});
-					if (retried.forceStopped) return; // run_finished was already published when it was cut loose
-					if (retried.aborted && (live.stopCause as RunStopCause | undefined) !== "shutdown") interrupted = true;
-					if (retried.error !== null) error = retried.error;
-				}
-				// When the primary model stalls repeatedly with zero output, switch to the configured fallback model for this run.
-				if (ownLoop && !error && !interrupted && !live.forceStopped && !live.stopCause) {
-					const fb = await this.recoverWithFallbackModel(id, live);
+				if (ownLoop && !error && !live.forceStopped && !live.stopCause) {
+					const recovery = await this.recoverModelFailure(id, live);
 					if (live.forceStopped) return;
-					if (fb.interrupted) interrupted = true;
-					if (fb.error !== undefined && fb.error !== null) error = fb.error;
+					interrupted = !!recovery.interrupted;
+					error = recovery.error ?? null;
 				}
 				// Repeated zero-output failures on a large transcript (e.g. 300k+ tokens where Gemini/CLIProxyAPI stalls
 				// deterministically even after pre-commit / mid-stream retries): compact once and continue.
@@ -2655,6 +2658,13 @@ export class SessionManager {
 					error = null;
 					try {
 						await live.agent.continue();
+						// Don't compact twice, but still honor a selection made during this final request.
+						const last = live.agent.state.messages.at(-1);
+						if (last?.role === "assistant" && last.stopReason === "error" && this.shouldSwitchRetry(live, last)) {
+							const recovery = await this.recoverModelFailure(id, live);
+							interrupted = !!recovery.interrupted;
+							error = recovery.error ?? null;
+						}
 					} catch (e) {
 						error = e instanceof Error ? e.message : String(e);
 					}
@@ -2950,14 +2960,92 @@ export class SessionManager {
 		return { error };
 	}
 
+	private shouldSwitchRetry(live: Live, source: RetryModel): boolean {
+		const target = live.retrySelection;
+		return !!target && (target.provider !== source.provider || target.model !== source.model);
+	}
+
+	private async waitForRetry(live: Live, delayMs: number, signal?: AbortSignal) {
+		const wait = new AbortController();
+		live.retryWait = wait;
+		try {
+			if (!live.stopCause && !live.forceStopped) await sleepAbortable(delayMs, signal ? AbortSignal.any([signal, wait.signal]) : wait.signal);
+		} finally {
+			live.retryWait = undefined;
+		}
+		return { aborted: !!live.stopCause, forceStopped: live.forceStopped };
+	}
+
+	/** pi polls steering at the very start of continue(). Keep the failed request intact, then put
+	 * pending steers back in order before dispatch so the next turn receives them as usual. */
+	private async retrySelectedModel(live: Live) {
+		const { agent } = live;
+		const held = agentQueue(live, "steer")?.splice(0) ?? [];
+		if (!held.length) return agent.continue();
+		const prepare = agent.prepareRequest;
+		const restore = () => {
+			agent.prepareRequest = prepare;
+			if (!live.stopCause && !live.forceStopped) agentQueue(live, "steer")?.unshift(...held.splice(0));
+		};
+		agent.prepareRequest = (request, signal) => {
+			restore();
+			return prepare?.(request, signal);
+		};
+		try { await agent.continue(); } finally { restore(); }
+	}
+
+	/** A new agent continuation rebuilds the provider context, reasoning level and tier. Only the failed
+	 * assistant reply is replaced: earlier tool calls and their results stay in the transcript. */
+	private async recoverModelFailure(id: string, live: Live): Promise<{ interrupted?: boolean; error?: string | null }> {
+		const lastMessage = () => live.agent.state.messages.at(-1);
+		const switching = () => {
+			const last = lastMessage();
+			return last?.role === "assistant" && last.stopReason === "error" && this.shouldSwitchRetry(live, last);
+		};
+		while (!live.forceStopped && !live.stopCause) {
+			const last = lastMessage();
+			if (last?.role !== "assistant" || last.stopReason !== "error") break;
+			if (switching()) {
+				if (classifyUpstreamError(last) === "permanent") break;
+				const target = live.retrySelection!;
+				live.retrySelection = undefined;
+				this.dropLastReply(id, live);
+				this.bus.publish(id, "run_model_switched", { provider: last.provider, model: last.model, target }, { ephemeral: true });
+				try {
+					await this.retrySelectedModel(live);
+				} catch (e) {
+					return { error: e instanceof Error ? e.message : String(e) };
+				}
+				continue;
+			}
+			const retried = await retryDroppedMidStream({
+				getLastMessage: lastMessage,
+				shouldStop: () => live.forceStopped || !!live.stopCause || switching(),
+				sleep: (delayMs) => this.waitForRetry(live, delayMs),
+				dropLastReply: () => this.dropLastReply(id, live),
+				continueRun: () => live.agent.continue(),
+				onRetry: (notice) => this.bus.publish(id, "run_retrying", { ...notice, pendingDrop: true }, { ephemeral: true }),
+				catchErrors: true,
+			});
+			if (retried.forceStopped || retried.aborted || retried.error !== null || live.stopCause) {
+				return { interrupted: retried.aborted && live.stopCause !== "shutdown", error: retried.error };
+			}
+			if (switching()) continue;
+			const fb = await this.recoverWithFallbackModel(id, live, switching);
+			if (!switching() || fb.interrupted || fb.error) return fb;
+		}
+		return {};
+	}
+
 	/**
 	 * When the primary model repeatedly terminates with zero output, retries the failed turn on the configured fallback
 	 * model for the remainder of this run without altering the session's saved primary model.
 	 */
-	private async recoverWithFallbackModel(id: string, live: Live): Promise<{ attempted: boolean; interrupted?: boolean; error?: string | null }> {
+	private async recoverWithFallbackModel(id: string, live: Live, switching: () => boolean): Promise<{ attempted: boolean; interrupted?: boolean; error?: string | null }> {
 		if (!this.fallbackModel) return { attempted: false };
 		const fallbackSettings = this.fallbackModel;
 		const res = await recoverWithFallback({
+			shouldSwitch: switching,
 			getLastMessage: () => live.agent.state.messages[live.agent.state.messages.length - 1],
 			resolveFallback: async () => {
 				const activeModel = live.agent.state.model;
@@ -2969,13 +3057,7 @@ export class SessionManager {
 				if (!fbModel) return null;
 				return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 			},
-			sleep: async (delayMs) => {
-				const wait = new AbortController();
-				live.retryWait = wait;
-				await sleepAbortable(delayMs, wait.signal);
-				live.retryWait = undefined;
-				return { aborted: wait.signal.aborted, forceStopped: live.forceStopped };
-			},
+			sleep: (delayMs) => this.waitForRetry(live, delayMs),
 			dropLastReply: () => this.dropLastReply(id, live),
 			runWithFallback: async ({ fb, fbModel }) => {
 				const prevModel = live.agent.state.model;
@@ -3011,9 +3093,8 @@ export class SessionManager {
 		const window = live.agent.state.model?.contextWindow;
 		const minTokens = window && window > 0 ? Math.min(ZERO_OUTPUT_COMPACT_MIN_TOKENS, Math.floor(window * 0.25)) : ZERO_OUTPUT_COMPACT_MIN_TOKENS;
 		const summaryAt = this.store.latestCompaction(id)?.createdAt;
-		const sysLen = live.agent.state.systemPrompt.length;
-		const estimated = messages.reduce((sum, m) => sum + estimateTokens(m), Math.ceil(sysLen / 4));
-		const tokens = Math.max(contextTokens(messages, sysLen, summaryAt) ?? 0, estimated);
+		const estimated = messages.reduce((sum, m) => sum + estimateTokens(m), 0);
+		const tokens = Math.max(contextTokens(messages, 0, summaryAt) ?? 0, estimated);
 		if (tokens < minTokens) return false;
 		return this.compactAndDropFailedReply(id, live);
 	}
@@ -3157,6 +3238,8 @@ export class SessionManager {
 			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver), requestedTier(m.provider, m.id));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
+			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
+			sleep: async (ms, signal) => { await this.waitForRetry(live, ms, signal); },
 			onRetry: (attempt, maxRetries, delayMs, errorMessage, source) => {
 				const reason = retryReason(errorMessage);
 				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}) }, { ephemeral: true });
@@ -3171,6 +3254,7 @@ export class SessionManager {
 				messages: history,
 			},
 			streamFn: async (m, ctx, opts) => {
+				if (live.retrySelection?.provider === m.provider && live.retrySelection.model === m.id) live.retrySelection = undefined;
 				const { isProvisionalInputValid, ...options } = opts ?? {};
 				if (!isProvisionalInputValid) return stream(m, ctx, opts);
 				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
@@ -3209,7 +3293,8 @@ export class SessionManager {
 			cycleWindow: [],
 			recentErrors: [],
 		};
-		live.unsubscribe = agent.subscribe((event) => this.onAgentEvent(record.id, live, event));
+		const unsubscribe = agent.subscribe((event) => this.onAgentEvent(record.id, live, event));
+		live.unsubscribe = () => { unsubscribe(); releaseProviderSession(record.id); };
 		this.mcpCatalogRevisions.set(live, this.mcp?.catalogRevision ?? 0);
 		this.live.set(record.id, live);
 		return live;
@@ -3826,7 +3911,11 @@ export class SessionManager {
 		const parentProfile = parentAcp?.turnSignal ? acpProfileOf(parentAcp.state.model.id) : undefined;
 		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
 		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
+		// Keep one provider cache key across every step/retry of this task, separate from the parent and siblings.
+		const delegateId = cli ? undefined : randomUUID();
 		const agent = new Agent({
+			sessionId: delegateId,
+			transformContext: !cli && readOnly.has("read") ? async messages => collapseRepeatedReads(messages) : undefined,
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
 			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
@@ -3907,7 +3996,10 @@ export class SessionManager {
 							},
 						});
 					}
-				} finally { release(); }
+				} finally {
+					release();
+					if (delegateId) releaseProviderSession(delegateId);
+				}
 			},
 			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, this.delegateTimeoutMs,
 		).finally(async () => { await prewarm?.close(); });
@@ -4107,7 +4199,7 @@ export class SessionManager {
 				if (Array.isArray(r.messages)) out = r.messages;
 			});
 		}
-		return out;
+		return collapseRepeatedReads(out);
 	}
 
 	private readonly acpToolMessages = new WeakMap<AgentMessage, { seq: number; eventId?: number | null }>();
@@ -4212,7 +4304,8 @@ export class SessionManager {
 						const blocks = Array.isArray(m.content) ? m.content : [];
 						const hasToolCalls = blocks.some((b) => b?.type === "toolCall");
 						const textLength = blocks.reduce((sum, b) => sum + (b?.type === "text" ? String(b.text ?? "").trim().length : 0), 0);
-						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, textLength });
+						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, textLength,
+							unmetered: m.api === "acp" && m.stopReason !== "toolUse" && !m.usage?.totalTokens });
 					} else if (m.role === "toolResult") {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}

@@ -49,7 +49,37 @@ export interface PruneResult {
 	triggered: boolean;
 }
 
-const SPILL_PATH_RE = /full output saved to ([^\n\]—]+?)(?:\s*—|\])/;
+// Only match the actual truncation notice, not a string literal in a file the agent just read.
+const SPILL_PATH_RE = /\[output truncated: \d+ lines, [^\n\]]*; full output saved to ([^\n\]—]+?)(?:\s*—|\])/;
+
+/** Keep the full first copy in this request. Re-reading still hits disk (and the edit guard),
+ * and the transcript, UI and extensions still have the original. Rebuild after pruning/compaction:
+ * a reference must never point outside the actual provider input. Don't group unrelated files,
+ * ranges, mixed content, errors or A → B → A changes. Appending a result cannot rewrite a prefix. */
+export function collapseRepeatedReads(messages: AgentMessage[]): AgentMessage[] {
+	const last = new Map<string, string>();
+	let result: AgentMessage[] | undefined;
+	for (let i = 0; i < messages.length; i++) {
+		const m = messages[i]!;
+		if (m.role !== "toolResult" || m.toolName !== "read") continue;
+		const { path, from, to } = (m.details ?? {}) as { path?: string; from?: number; to?: number };
+		if (!path || typeof path !== "string" || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)) continue;
+		const key = JSON.stringify([path, from, to]);
+		const block = m.content?.[0];
+		if (m.isError || m.content?.length !== 1 || block?.type !== "text" || typeof block.text !== "string" || block.text.length < DEFAULT_PRUNE_MIN_CHARS) {
+			last.delete(key);
+			continue;
+		}
+		if (last.get(key) !== block.text) {
+			last.set(key, block.text);
+			continue;
+		}
+		result ??= messages.slice();
+		const text = `[Re-read lines ${from}-${to}: identical to the earlier result for this path and range.]`;
+		result[i] = { ...m, content: [{ type: "text", text }] };
+	}
+	return result ?? messages;
+}
 
 function extractSpillPath(message: AgentMessage, text: string): string | null {
 	const details = (message as { details?: unknown }).details;

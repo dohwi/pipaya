@@ -1,3 +1,4 @@
+import { modelDisplayName, providerDisplayName } from "./model-name";
 import { keepAccount, sameChoice } from "./acp-auto";
 import { usageChanged } from "./account-limit-view.svelte";
 import {
@@ -1892,6 +1893,14 @@ class AppStore {
     if (!link) return;
     const loading = this.draftLoads.get(link);
     if (loading && loading.id === e.sessionId) loading.apply(e);
+    if (e.type === "run_model_switched" && e.sessionId && this.visibleIds.includes(e.sessionId)) {
+      type Choice = { provider: string; model: string };
+      const source = e.data as Choice & { target: Choice };
+      const name = (c: Choice) => modelDisplayName(this.models, c.provider, c.model);
+      const sameName = name(source) === name(source.target);
+      const label = (c: Choice) => sameName ? `${providerDisplayName(this.providers, c.provider)} / ${name(c)}` : name(c);
+      this.toast(t("{from} 응답 오류로 {to} 모델로 전환했습니다", { from: label(source), to: label(source.target) }), "info", e.sessionId);
+    }
     if (e.type === "server_update_changed") {
       serverUpdater.onServerEvent(e.data as Parameters<typeof serverUpdater.onServerEvent>[0], link.api, () => this.notifyServerUpdated());
       return;

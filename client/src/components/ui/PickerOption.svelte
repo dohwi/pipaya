@@ -80,9 +80,13 @@
 		text-align: left;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	.pk-opt:focus-visible {
+	/* The keyboard highlight follows the same bounds as the selection, including the check and actions. */
+	.pk-row:has(.pk-opt:focus-visible) {
 		outline: 2px solid var(--accent);
 		outline-offset: -2px;
+	}
+	.pk-opt:focus-visible {
+		outline: none;
 	}
 	.pk-opt.dim {
 		color: var(--disabled-fg);

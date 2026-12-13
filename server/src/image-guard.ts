@@ -8,16 +8,26 @@ type Block = { type?: string; data?: string; mimeType?: string; [k: string]: unk
 /** Result per picture (keyed by a cheap fingerprint), so a long history is not decoded again on every turn. `null` means already within limits. */
 const cache = new Map<string, Block | null>();
 const CACHE_MAX = 200;
+// The count alone allowed ~900 MiB of base64. Keep only conversion data, never the caller’s metadata.
+const CACHE_BYTES = 32 * 1024 * 1024;
+let cacheBytes = 0;
 
 const fingerprint = (data: string, limits: ResizeLimits) =>
-	`${limits.maxWidth}x${limits.maxHeight}:${limits.maxBytes}:${data.length}:${Bun.hash(data)}`;
+	`${limits.maxWidth}x${limits.maxHeight}:${limits.maxBytes}:${limits.jpegQuality}:${data.length}:${Bun.hash(data)}`;
 
 const placeholder = (why: string): Block => ({ type: "text", text: `[image omitted: ${why}]` });
 
 function remember(key: string, val: Block | null): void {
-	if (cache.has(key)) cache.delete(key);
-	else if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
+	const drop = (k: string) => {
+		cacheBytes -= cache.get(k)?.data?.length ?? 0;
+		cache.delete(k);
+	};
+	if (cache.has(key)) drop(key);
+	const bytes = val?.data?.length ?? 0;
+	if (bytes > CACHE_BYTES) return;
+	while (cache.size >= CACHE_MAX || cacheBytes + bytes > CACHE_BYTES) drop(cache.keys().next().value!);
 	cache.set(key, val);
+	cacheBytes += bytes;
 }
 
 async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Promise<Block> {
@@ -30,7 +40,7 @@ async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Pr
 		const hit = cache.get(key) ?? null;
 		cache.delete(key);
 		cache.set(key, hit);
-		return hit ?? block;
+		return hit ? (hit.type === "image" ? { ...block, ...hit } : { ...hit }) : block;
 	}
 
 	const bytes = Buffer.from(data, "base64");
@@ -44,10 +54,10 @@ async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Pr
 	const resized = await resizeImage(bytes, limits, signal);
 	if (!resized && signal?.aborted) return block;
 	const out: Block = resized
-		? { ...block, data: resized.data, mimeType: resized.mimeType }
+		? { type: "image", data: resized.data, mimeType: resized.mimeType }
 		: placeholder(`${info?.width ?? "?"}x${info?.height ?? "?"} picture could not be resized to fit the model's limits`);
 	remember(key, out);
-	return out;
+	return resized ? { ...block, ...out } : { ...out };
 }
 
 /** Note that replaces a picture left out of a request after the provider refused the request's pictures. */

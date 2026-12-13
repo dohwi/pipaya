@@ -77,6 +77,7 @@ export async function retryDroppedMidStream(opts: MidStreamRetryOptions): Promis
 		const waited = await opts.sleep(delayMs);
 		if (waited.forceStopped) return { attempts, aborted: false, forceStopped: true, error: null };
 		if (waited.aborted) return { attempts, aborted: true, forceStopped: false, error: null };
+		if (opts.shouldStop()) break;
 
 		opts.dropLastReply();
 		attempts = attempt;
@@ -94,6 +95,8 @@ export async function retryDroppedMidStream(opts: MidStreamRetryOptions): Promis
 export interface FallbackRecoveryOptions<T extends { label: string }> {
 	getLastMessage: () => AgentMessage | undefined;
 	resolveFallback: () => Promise<T | null>;
+	/** A manual selection supersedes the fallback, including while resolving it or waiting to dispatch. */
+	shouldSwitch?: () => boolean;
 	sleep: (delayMs: number) => Promise<RetrySleepResult>;
 	dropLastReply: () => void;
 	runWithFallback: (target: T) => Promise<void>;
@@ -119,7 +122,7 @@ export async function recoverWithFallback<T extends { label: string }>(opts: Fal
 		return { attempted: false, aborted: false, forceStopped: false, error: null };
 	}
 	const target = await opts.resolveFallback();
-	if (!target) return { attempted: false, aborted: false, forceStopped: false, error: null };
+	if (!target || opts.shouldSwitch?.()) return { attempted: false, aborted: false, forceStopped: false, error: null };
 
 	const delayMs = opts.delayMs ?? 1000;
 	const reason = retryReason(`${last.errorMessage ?? "zero output"} → ${target.label}`);
@@ -128,6 +131,7 @@ export async function recoverWithFallback<T extends { label: string }>(opts: Fal
 	const waited = await opts.sleep(delayMs);
 	if (waited.forceStopped) return { attempted: false, aborted: false, forceStopped: true, error: null };
 	if (waited.aborted) return { attempted: true, aborted: true, forceStopped: false, error: null };
+	if (opts.shouldSwitch?.()) return { attempted: false, aborted: false, forceStopped: false, error: null };
 
 	opts.dropLastReply();
 	try {

@@ -979,6 +979,9 @@ export class Configuration {
 	private buildProvider(p: CustomProvider) {
 		const models: (Model<CustomProvider["api"]> & { defaultThinkingLevel?: ThinkingLevel; imageApi?: ImageApi; serviceTiers?: string[]; tierCatalogId?: string; streamReasoning?: true; maxConcurrent?: number; providerMaxConcurrent?: number; compaction?: ModelCompaction })[] = p.models.filter((m) => !m.disabled).map((m) => ({
 			id: m.id, name: m.name ?? m.id, api: p.api, provider: p.id, baseUrl: p.baseUrl,
+			// pi only auto-detects Anthropic cache breakpoints for a provider literally named "openrouter".
+			...(p.api === "openai-completions" && isOpenRouterChat(p) && m.id.startsWith("anthropic/") && !m.imageGeneration
+				? { compat: { cacheControlFormat: "anthropic" as const } } : {}),
 			// read by the concurrency gate (concurrency-gate.ts) on every call, so a changed limit applies to the next waiter
 			...(p.maxConcurrent ? { providerMaxConcurrent: p.maxConcurrent } : {}),
 			...(m.maxConcurrent ? { maxConcurrent: m.maxConcurrent } : {}),

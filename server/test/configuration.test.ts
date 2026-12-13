@@ -1,3 +1,5 @@
+import { normalizeContext, type Model } from "@earendil-works/pi-ai";
+import { streamSimple as completions } from "@earendil-works/pi-ai/api/openai-completions";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,6 +105,30 @@ describe("settings", () => {
 			await api("PUT", "/configuration/endpoint-default", { provider, model: null });
 			await api("DELETE", `/configuration/providers/${provider}`);
 		}
+	});
+
+	test("a renamed OpenRouter connection marks Claude cache breakpoints, not proxies or unrelated models", async () => {
+		const id = "my-router", path = `/configuration/providers/${id}`;
+		const claude = { ...body().models[0]!, id: "anthropic/claude-test" };
+		const payload = async (url: string, modelId: string, cacheRetention: "short" | "none" = "short") => {
+			expect((await api("PUT", path, { ...body(), baseUrl: url, models: [claude, ...body().models] })).status).toBe(200);
+			const model = app.sessions["registry"].models.getModel(id, modelId)!;
+			if (model.api !== "openai-completions") throw Error("wrong api");
+			let wire = "";
+			await completions(model as Model<"openai-completions">, normalizeContext({ systemPrompt: "system", messages: [{ role: "user", content: "hello", timestamp: 1 }] }), {
+				apiKey: "fixture", cacheRetention, maxRetries: 0,
+				fetch: (async (_, init) => { wire = String(init?.body); return new Response(null, { status: 400 }); }) as typeof fetch,
+			}).result();
+			expect(wire).toContain("hello");
+			return wire;
+		};
+		try {
+			const router = "https://openrouter.ai/api/v1";
+			expect(await payload(router, claude.id)).toContain('"cache_control":{"type":"ephemeral"}');
+			expect(await payload(router, claude.id, "none")).not.toContain("cache_control");
+			expect(await payload(router, "test-model")).not.toContain("cache_control");
+			expect(await payload(baseUrl, claude.id)).not.toContain("cache_control");
+		} finally { await api("DELETE", path); }
 	});
 
 	test("validates endpoint, provider IDs, duplicate models and limits", async () => {

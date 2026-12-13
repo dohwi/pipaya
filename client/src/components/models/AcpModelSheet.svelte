@@ -5,7 +5,7 @@
 	import Button from "../ui/Button.svelte";
 	import DialogBody from "../ui/DialogBody.svelte";
 	import DialogFooter from "../ui/DialogFooter.svelte";
-	import Ladder from "../ui/Ladder.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import TierOptions from "./TierOptions.svelte";
@@ -68,7 +68,7 @@
 		<section class="fsec">
 			<div class="section-label">{t("새 대화 기본 강도")}</div>
 			{#if caps.levels.length}
-				<Ladder label={t("새 대화 기본 강도")} disabled={busy}
+				<Segmented scale size="sm" label={t("새 대화 기본 강도")} disabled={busy}
 					options={[{ id: "auto" as const, label: t("자동") }, ...caps.levels.map((l) => ({ id: l, label: l, level: l }))]}
 					value={level} onchange={(l) => (level = l)} />
 				<small class="hint">
@@ -83,7 +83,7 @@
 		<section class="fsec">
 			{#if caps.fast}
 				<!-- the picker's own speed row (CLI mode): the same choices and wording as when picking the model for a chat -->
-				<TierOptions model={value} lookup={false} offered={["priority"]} cli label={t("새 대화 기본 속도")}
+				<TierOptions disabled={busy} model={value} lookup={false} offered={["priority"]} cli label={t("새 대화 기본 속도")}
 					value={tier === "auto" ? null : tier} onchange={(v) => { if (!busy) tier = v === "priority" || v === "default" ? v : "auto"; }} />
 			{:else}
 				<div class="section-label">{t("새 대화 기본 속도")}</div>

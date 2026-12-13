@@ -372,6 +372,37 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 expect(picker).to_have_count(0)
             page.evaluate("v => localStorage.setItem('pipaya.keys', v)", original)
 
+        def b_scale_answers():
+            # Arrows must not send a reply. Confirm a single choice, then toggle multiple
+            # choices in reverse order and verify the submitted answer retains option order.
+            questions = [
+                {"question": "강도", "options": ["low", "medium", "high"], "scale": True, "recommended": "medium"},
+                {"question": "포함 범위", "options": ["1", "2", "3"], "scale": True, "multiple": True},
+            ]
+            composer().fill("!ask_user " + json.dumps({"questions": questions}, ensure_ascii=False))
+            composer().press("Enter")
+            one = page.get_by_role("group", name="강도", exact=True)
+            expect(one.get_by_role("img", name="추천")).to_be_visible()
+            expect(one.locator('[aria-pressed="true"]')).to_have_count(0)
+            one.get_by_role("button", name="low").press("ArrowRight")
+            suggested = one.get_by_role("button", name=re.compile("medium"))
+            expect(suggested).to_be_focused()
+            expect(suggested).to_have_attribute("tabindex", "0")
+            expect(one.locator('[tabindex="0"]')).to_have_count(1)
+            expect(suggested).to_have_attribute("aria-pressed", "false")
+            suggested.press("Enter")
+            many = page.get_by_role("group", name="포함 범위", exact=True)
+            last = many.get_by_role("button", name="3")
+            last.press("Space")
+            last.press("ArrowLeft")
+            expect(last).to_be_focused()
+            many.get_by_role("button", name="1").click()
+            expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+            with page.expect_request(lambda r: r.method == "POST" and "/questions/" in r.url) as req:
+                page.get_by_role("button", name="2개 선택 완료").click()
+            assert req.value.post_data_json["answers"] == ["medium", "1\n3"]
+            expect(composer()).to_be_visible()
+
         def b_queue_shortcut():
             composer().fill("!bash sleep 60")  # hold the echo run open; the step stops it below
             composer().press("Enter")
@@ -1147,6 +1178,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
+            step("b1c. scale answers wait for confirmation and keep multiple picks", b_scale_answers)
             step("b0. double Enter sends once and keeps what was typed meanwhile", b0_send_race)
             step("b0b. a queued message slides the strip above the input", b0b_queue_moves)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)

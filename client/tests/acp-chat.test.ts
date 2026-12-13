@@ -158,6 +158,10 @@ test("a cursor-visible ACP revision replaces a finished block's name, args and p
 	const item = chat.items[0];
 	expect(item?.kind === "assistant" && item.blocks[0]).toEqual({ type: "tool", id: "c", name: "grep", args: { pattern: "new" } });
 	expect(chat.tools.c).toMatchObject({ state: "done", output: "result" });
+	const revision = chat.historyEdits;
+	chat.apply(event("tool_execution_end", { toolCallId: "c", result: { content: [{ type: "text", text: "fixed" }] } }));
+	expect(chat.historyEdits).toBeGreaterThan(revision);
+	expect(chat.historyTail).toBe(2);
 });
 
 test("a reply the account's limit stopped carries the mark (and its reset) the notice offers another model on", async () => {

@@ -59,13 +59,16 @@
 		refresh;
 		// AGENTS.md / skills edited on disk arrive as skills_updated (AgentsWatcher).
 		app.skillsTick;
-		const chat = sessionId ? app.chatOf(sessionId) : null;
-		chat?.items.length;
-		chat?.running;
+		chat?.historyTail;
+		chat?.historyEdits;
+		chat?.compacting;
+		const running = chat?.running;
 		const id = sessionId;
-		const dir = cwd;
+		const dir = id ? "" : cwd;
+		const source = api;
 		untrack(() => { loading = true; error = ""; });
-		return abortable((signal) => (id ? api.sessionContext(id, signal) : api.previewContext(dir, signal)), {
+		return abortable((signal) => (id ? source.sessionContext(id, signal) : source.previewContext(dir, signal)), {
+			delay: running && untrack(() => data !== null) ? 200 : 0,
 			ok: (result) => (data = result),
 			// Duck-typed: don't depend on class identity (HMR/duplicated module instances break instanceof).
 			fail: (e) => (error = (e as ApiError)?.status === 404 && /route/i.test((e as Error).message)

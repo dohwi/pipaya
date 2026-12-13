@@ -3,7 +3,7 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import Icon from "../ui/Icon.svelte";
-	import Ladder from "../ui/Ladder.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import { THINKING_LEVELS, type Question } from "../../lib/types";
 	import { unique } from "../../lib/unique";
 
@@ -55,13 +55,8 @@
 		return o.length === 3 ? 3 : 2;
 	});
 
-	/**
-	 * Options the agent marked as one ordered scale (low → high) are drawn as the strength ladder, when they fit one:
-	 * two to eight steps, each a short word (a name runs under its node, so a sentence would not fit). Reasoning
-	 * strengths take their own colours. Anything else stays a button grid.
-	 */
-	const LADDER_LABEL = 10;
-	const ladder = $derived(!!cur.scale && !cur.multiple && !described && options.length >= 2 && options.length <= 8 && options.every((o) => [...o].length <= LADDER_LABEL));
+	// Keep prose and described answers in the ordinary grid. Short scales use the same bar as model settings.
+	const scale = $derived(!!cur.scale && !described && options.length >= 2 && options.length <= 8 && options.every((o) => [...o].length <= 10));
 	const isLevel = (o: string) => (THINKING_LEVELS as readonly string[]).includes(o);
 
 	// Show the saved answer of the tab being opened in the text field.
@@ -131,15 +126,18 @@
 <div class="reply">
 	{#if items}{@render stepper()}{/if}
 	<div class="q">{cur.question}</div>
-	{#if ladder}
-		<Ladder
-			label={cur.question}
-			options={options.map((o) => ({ id: o, label: o, level: isLevel(o) ? o : undefined, marked: cur.recommended === o, title: cur.recommended === o ? t("추천") : undefined }))}
-			value={items && typeof answers[tab] === "string" ? (answers[tab] as string) : null}
-			onchange={reply}
-		/>
+	{#if cur.multiple && options.length}<p class="how">{t("여러 개를 고를 수 있습니다")}</p>{/if}
+	{#if scale}
+		<Segmented scale size="sm" manual label={cur.question}
+			options={options.map(o => ({ id: o, label: o, level: isLevel(o) ? o : undefined, title: cur.recommended === o ? t("추천") : undefined }))}
+			value={cur.multiple ? picks : items ? answers[tab] ?? null : null}
+			onchange={cur.multiple ? toggle : reply}>
+			{#snippet option(o)}
+				{#if cur.recommended === o.id}<span class="rec-mark" role="img" aria-label={t("추천")}><Icon name="sparkles" /></span>{/if}
+				{o.label}
+			{/snippet}
+		</Segmented>
 	{:else if options.length}
-		{#if cur.multiple}<p class="how">{t("여러 개를 고를 수 있습니다")}</p>{/if}
 		<div class="opts" class:described style:--cols={cols} role={cur.multiple ? "group" : undefined} aria-label={cur.multiple ? cur.question : undefined}>
 			{#each options as o (o)}
 				{@const on = cur.multiple ? picks.includes(o) : !!items && answers[tab] === o}
@@ -216,7 +214,7 @@
 		place-items: center;
 		width: 28px;
 		height: 28px;
-		border: 2px solid var(--border-strong); /* the ladder's ring weight (ui/Ladder.svelte) */
+		border: 2px solid var(--border-strong);
 		border-radius: 50%;
 		background: transparent;
 		color: var(--text-dim);
@@ -229,7 +227,7 @@
 			border-color var(--motion-fast) var(--ease-std),
 			color var(--motion-fast) var(--ease-std);
 	}
-	/* the line between two circles: the ladder's rail (2px, --border-strong), green once the question before it is answered */
+	/* Green once the previous question is answered. */
 	.link {
 		flex: none;
 		width: 24px;
@@ -387,6 +385,7 @@
 		vertical-align: -2px;
 		color: var(--warn);
 	}
+	:global(.seg) .rec-mark { flex: none; margin-right: 0; }
 	.rec-mark :global(svg) {
 		width: 14px;
 		height: 14px;
