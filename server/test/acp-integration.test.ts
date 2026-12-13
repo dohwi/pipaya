@@ -728,6 +728,12 @@ describe("agent CLI sessions", () => {
 			expect((await api("PUT", "/configuration/tools", { disabled: ["peer"] })).status).toBe(200);
 			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["app_settings", "ask_user", "delegate", "goal", "schedule", "sidebar", "workdir"]);
 			expect((await call("peer", { action: "list" })).isError).toBe(true);
+			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { peer: true, goal: false } })).status).toBe(200);
+			const changed = (await client.listTools()).tools.map(({ name }) => name);
+			expect(changed).toContain("peer");
+			expect(changed).not.toContain("goal");
+			expect((await call("goal", { action: "get" })).isError).toBe(true);
+			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: {} })).status).toBe(200);
 			const frame = (id: number, name: string, args: object) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
 			const sendFrames = (frames: unknown) => fetch(url, { method: "POST", headers: { ...headers, authorization }, body: JSON.stringify(frames) });
 			const question = { question: "Should this tool survive closing the session?", allowFreeText: false };
@@ -850,30 +856,19 @@ describe("agent CLI sessions", () => {
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
 	});
 
-	test("with ask_user switched off a CLI's approval is answered without a question", async () => {
+	test("hiding ask_user never auto-approves CLI actions, by default or for one session", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
-			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).status).toBe(200);
-			// a plain allow-once answer is picked, nobody is asked
-			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
-			await untilIdle(id);
-			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "yes" }]);
-			// an answer that would also drop every later approval is never picked: the plain allow-once one is
-			await api("POST", `/sessions/${id}/messages`, { text: "ask exit plan" });
-			await untilIdle(id);
-			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "exit-plan-default" }]);
-			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
-			// switched on again: asked as before
-			expect((await api("PUT", "/configuration/tools", { disabled: [] })).status).toBe(200);
-			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
-			let q: any;
-			for (let i = 0; i < 200 && !q; i++) {
-				q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-				if (!q) await Bun.sleep(20);
+			for (const local of [false, true]) {
+				if (local) expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: false } })).status).toBe(200);
+				expect((await api("PUT", "/configuration/tools", { disabled: local ? [] : ["ask_user"] })).status).toBe(200);
+				await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+				await asked(id);
+				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				expect(q).toMatchObject({ permission: true, options: ["Allow"] });
+				expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+				await untilIdle(id);
 			}
-			expect(q).toMatchObject({ permission: true, options: ["Allow"] });
-			expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
-			await untilIdle(id);
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [] });
 			await api("DELETE", `/sessions/${id}`);

@@ -257,8 +257,11 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => mcp.close());
 	// Seed once from an older copy's saved settings when the built-in setting is not yet in SQLite.
 	const guard = new GuardSettings(db, join(cfg.dataDir, "extensions", "guard", "settings.json"));
-	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
+	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, configuration, systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
+	bus.subscribe((e) => {
+		if (e.type === "configuration_updated" && (e.data as { scope?: string }).scope === "tools") sessions.notifyToolDefaultsChanged();
+	});
 	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
 	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
 	// a crash leaves CLI subagent folders (with a copy of a login) behind: sweep them at start and every hour after,

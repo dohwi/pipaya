@@ -104,6 +104,9 @@ describe("default commands", () => {
 	test("/new and /clear are two commands: new opens a chat, clear starts over in the open pane", () => {
 		expect(commands.parseSlash("/new")?.cmd.name).toBe("new");
 		expect(commands.parseSlash("/clear")?.cmd.name).toBe("clear");
+		expect(commands.parseSlash("./clear")?.cmd.name).toBe("clear");
+		expect(commands.parseSlash("./clear --help")).toBeNull();
+		expect(commands.parseSlash("./clear/path")).toBeNull();
 		expect(commands.matchCommands("clear")[0]?.name).toBe("clear");
 		expect(commands.matchCommands("new")[0]?.name).toBe("new");
 		// "cl" reaches clear, and "ne" new: neither is an alias of the other

@@ -198,7 +198,7 @@ const DEFINITIONS: SlashCommand[] = [
 	},
 	{
 		name: "clear",
-		desc: msg("이 창에서 새 대화로 비우기 · 이전 대화는 닫힘"),
+		desc: msg("세션 설정을 유지하고 새로 시작 · 이전 대화는 닫힘"),
 		run: () => app.clearChatInPane(),
 	},
 	{
@@ -478,9 +478,10 @@ export function matchTemplates<T extends { name: string }>(templates: T[], query
 	return rankBy(templates, query, (k, q) => familyRank("prompt", k.name, q));
 }
 
-/** Parse "/name rest" -> command + argument. No translated or alternate command names. */
+/** Parse "/name rest" -> command + argument. Only the exact ./clear shorthand is also a command. */
 export function parseSlash(text: string): { cmd: SlashCommand; arg: string } | null {
-	const m = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+	const input = text.trim();
+	const m = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(input === "./clear" ? "/clear" : input);
 	if (!m) return null;
 	const name = m[1]!.toLowerCase();
 	const cmd = allCommands().find((c) => c.name === name) ?? allCommands().find((c) => c.aliases?.includes(name));

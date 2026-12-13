@@ -23,7 +23,7 @@ import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
-import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
+import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
@@ -54,7 +54,7 @@ import type { FallbackModelSettings } from "./fallback-model.ts";
 import type { GuardSettings } from "./guard.ts";
 import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
-import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
+import { DEFAULT_DELEGATE_POLICY, type Configuration, type DelegatePolicyValue } from "./configuration.ts";
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
@@ -206,8 +206,8 @@ export class SessionManager {
 		private questions?: QuestionManager,
 		private compaction?: CompactionSettings,
 		private ext?: ExtensionHost,
-		/** Switchable tools the user turned off in the settings; withheld from every session. */
-		private disabledTools: () => string[] = () => [],
+		/** Server defaults; a session may override switchable tools only. */
+		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable">,
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
 		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
@@ -464,6 +464,37 @@ export class SessionManager {
 		};
 	}
 
+	private toolChoices(id?: string): { disabled: string[]; pinned: string[] } {
+		const defaults = this.toolSettings?.disabledTools() ?? [];
+		const overrides = id && id !== "preview" ? this.store.toolOverrides(id) : {};
+		const pinned: string[] = [];
+		if (!Object.keys(overrides).length) return { disabled: defaults, pinned };
+		const off = new Set(defaults);
+		// An extension may have left or become locked since this preference was saved.
+		for (const name of this.toolSettings?.toggleable() ?? []) {
+			if (overrides[name] === false) off.add(name);
+			else if (overrides[name] === true) {
+				off.delete(name);
+				pinned.push(name);
+			}
+		}
+		return { disabled: [...off], pinned };
+	}
+
+	private disabledTools(id?: string): string[] {
+		return this.toolChoices(id).disabled;
+	}
+
+	private refreshTools(live: Live): void {
+		live.toolsDirty = true;
+		// Some CLIs cache tools/list at startup. Keep the active lease until the run ends.
+		if (live.acp) live.retireAcp = true;
+	}
+
+	notifyToolDefaultsChanged(): void {
+		for (const live of this.live.values()) this.refreshTools(live);
+	}
+
 	/** Called when the server's MCP tool set changes so active runs pick up added/removed MCP tools on their next turn. */
 	notifyMcpToolsChanged(): void {
 		if (this.mcp) {
@@ -567,7 +598,7 @@ export class SessionManager {
 	 */
 	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
 		if (out) out.instructionKeys = undefined;
-		const serverSkills = this.promptMcpServerSkills();
+		const serverSkills = this.promptMcpServerSkills(id);
 		const guides = this.mcpGuidesAndInstructions(id, snapshot, out);
 		return [guides, serverSkills].filter(Boolean).join("\n\n");
 	}
@@ -576,8 +607,8 @@ export class SessionManager {
 	 * Metadata of skills served by MCP servers themselves (untrusted, bodies fetched on demand with `mcp_skill`), in both
 	 * deferred and non-deferred mode. Empty when no server serves skills or `mcp_skill` is switched off.
 	 */
-	private promptMcpServerSkills(): string {
-		if (!this.mcp || this.disabledTools().includes(MCP_SKILL_TOOL)) return "";
+	private promptMcpServerSkills(id?: string): string {
+		if (!this.mcp || this.disabledTools(id).includes(MCP_SKILL_TOOL)) return "";
 		return formatMcpSkillsPrompt(this.mcp.serverSkillCatalog());
 	}
 
@@ -588,7 +619,7 @@ export class SessionManager {
 	 */
 	private mcpGuidesAndInstructions(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
 		if (!this.mcp || this.mcp.isDeferred()) return "";
-		const rendered = this.promptMcpInstructions();
+		const rendered = this.promptMcpInstructions(id);
 		if (out && rendered.keys.length) out.instructionKeys = new Set(rendered.keys);
 		const serverInstructions = rendered.text;
 		const configured = this.skills ? this.mcp.enabledServerSkills() : [];
@@ -608,9 +639,9 @@ export class SessionManager {
 	 * Untrusted server-sent `InitializeResult.instructions` for the non-deferred system prompt (scoped, escaped, capped),
 	 * only for servers with at least one tool sessions are actually offered (switched-off tools excluded).
 	 */
-	private promptMcpInstructions(): { text: string; keys: string[] } {
+	private promptMcpInstructions(id?: string): { text: string; keys: string[] } {
 		if (!this.mcp || this.mcp.isDeferred()) return { text: "", keys: [] };
-		const disabled = new Set(this.disabledTools());
+		const disabled = new Set(this.disabledTools(id));
 		const exposed = new Set([...this.mcp.toolServers()].filter(([n]) => !disabled.has(n)).map(([, srv]) => srv));
 		return formatMcpInstructionsPrompt(this.mcp.enabledServerInstructions().filter((e) => exposed.has(e.server)));
 	}
@@ -776,7 +807,7 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -791,26 +822,40 @@ export class SessionManager {
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
 		this.assertVisibleModel(provider, model);
 		const liveModel = this.registry.models.getModel(provider, model);
+		// Re-read after model resolution. /clear moves the handle and copies preferences, never messages or a CLI binding.
+		const source = opts?.clearFrom ? this.get(opts.clearFrom) : undefined;
+		if (source?.closed) throw conflict("cannot clear a closed session");
+		const pending = source && this.store.clearReplacement(source.id);
+		if (pending) return this.view(pending);
+		const freshName = this.peers.newName(parentId);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
-			title: input.title?.trim() || "New session",
-			name: this.peers.newName(parentId),
-			purpose: "",
+			title: source?.title ?? (input.title?.trim() || "New session"),
+			name: source?.name || freshName,
+			...(source?.name ? { namePinned: true } : {}),
+			purpose: source && !this.store.describeState(source.id).purposeAuto ? source.purpose : "",
 			cwd,
+			...(source?.activeDir ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
 			provider,
 			model,
 			thinkingLevel: clampThinkingLevel(input.thinkingLevel ?? this.defaultThinkingLevel(provider, model), liveModel),
 			...(isAcpProvider(provider) && input.accountPinned && !auto ? { accountPinned: true } : {}),
-			systemPrompt: input.systemPrompt ?? this.defaultSystemPrompt(),
-			tools,
+			systemPrompt: source?.systemPrompt ?? input.systemPrompt ?? this.defaultSystemPrompt(),
+			tools: source?.tools ?? tools,
+			// Derived chats keep explicit restrictions, but a parent's opt-in is not permission for a new agent.
+			toolOverrides: source?.toolOverrides ?? (parentId ? Object.fromEntries(Object.entries(this.store.toolOverrides(parentId)).filter(([, on]) => !on)) : {}),
 			parentId,
 			closed: false,
 			scheduled: Boolean(input.scheduled),
 			createdAt: now,
 			updatedAt: now,
 		};
-		this.store.create(record);
+		if (source) {
+			const previous = this.store.createReplacement(source.id, record, freshName);
+			this.workdirOps.noteInitialDir(record);
+			this.bus.publish(source.id, "session_updated", this.view(previous));
+		} else this.store.create(record);
 		const view = this.view(record);
 		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
@@ -1283,12 +1328,24 @@ export class SessionManager {
 		return live ? { context: { messages: live.agent.state.messages.slice(), tools } } : undefined;
 	}
 
-	async configureSession(id: string, patch: SessionPatch): Promise<SessionRecord> {
+	async configureSession(id: string, input: Omit<SessionPatch, "toolOverrides"> & { toolOverrides?: Record<string, boolean | null> }): Promise<SessionRecord> {
+		const { toolOverrides, ...rest } = input;
+		let patch: SessionPatch = rest;
 		if (patch.serviceTier) {
 			const current = this.get(id);
 			const { provider, model } = this.splitSpec(patch.provider, patch.model ?? current.model, current.provider);
 			await checkServiceTier(this.registry, provider ?? current.provider, model ?? current.model, patch.serviceTier);
 			patch = { ...patch, provider: provider ?? current.provider, model: model ?? current.model };
+		}
+		if (toolOverrides) {
+			// Merge after the last await: edits from other devices to untouched tools survive.
+			const changes = Object.entries(toolOverrides);
+			const next = changes.length ? { ...this.get(id).toolOverrides } : {};
+			for (const [key, on] of changes) {
+				if (on === null) delete next[key];
+				else next[key] = on;
+			}
+			patch.toolOverrides = next;
 		}
 		return this.update(id, patch);
 	}
@@ -1302,6 +1359,17 @@ export class SessionManager {
 			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
 		}
 		const clean: SessionPatch = { ...patch };
+		if (patch.name !== undefined && !options?.automatic) {
+			this.peers.validateName(patch.name, current.name);
+			clean.namePinned = true;
+		}
+		if (patch.toolOverrides) {
+			const can = new Set(this.toolSettings?.toggleable());
+			for (const [name, on] of Object.entries(patch.toolOverrides)) {
+				// Allow keeping a dormant preference (e.g. while no image model is configured), not adding one.
+				if (!can.has(name) && current.toolOverrides?.[name] !== on) throw badRequest(`${name} is not switchable`);
+			}
+		}
 		// only an agent CLI chat has an account to keep; moving to an API model drops the mark
 		if (!isAcpProvider(patch.provider ?? current.provider)) {
 			delete clean.accountPinned;
@@ -1342,7 +1410,7 @@ export class SessionManager {
 		if (patch.closed === false && current.closed) {
 			this.assertRoom();
 			// A closed session keeps its name (nobody else may take it), so on resume it has it again.
-			clean.name = this.peers.resumedName(current);
+			clean.name ??= this.peers.resumedName(current);
 		}
 		const updated = this.store.update(id, clean);
 		if (!updated) throw notFound("session");
@@ -1388,6 +1456,7 @@ export class SessionManager {
 			this.goals?.onSessionClosed(id);
 		}
 		if (live) {
+			if (clean.toolOverrides) this.refreshTools(live);
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
 				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
@@ -1451,9 +1520,10 @@ export class SessionManager {
 		return this.live.get(id)?.running ?? false;
 	}
 
-	/** True when the session has no messages, no saved context, no goal or scheduled tasks, and no active/pending run. */
+	/** Keep an intentionally configured session even if it has not received a message yet. */
 	isEmpty(id: string): boolean {
-		this.get(id);
+		const record = this.get(id);
+		if (record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
 		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
@@ -1494,6 +1564,16 @@ export class SessionManager {
 		}
 		this.store.delete(id);
 		this.bus.publish(null, "session_deleted", { id });
+	}
+
+	/** The client swaps this empty replacement into the old pane before closing the original. */
+	async clearedSession(id: string): Promise<SessionRecord> {
+		const src = this.get(id);
+		if (src.closed) throw conflict("cannot clear a closed session");
+		const pending = this.store.clearReplacement(id);
+		if (pending) return this.view(pending);
+		const { cwd, provider, model, thinkingLevel, serviceTier, accountPinned, scheduled } = src;
+		return this.create({ cwd, provider, model, thinkingLevel, serviceTier, accountPinned, scheduled }, null, { clearFrom: id, warm: true });
 	}
 
 	async fork(id: string, atSeq?: number, title?: string): Promise<SessionRecord> {
@@ -3184,7 +3264,7 @@ export class SessionManager {
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				// a scheduled run has nobody at the keyboard: its CLI's approvals are answered like pi's own agent runs its tools
 				// (allow once, never one that drops later approvals) until a person joins the run
-				asksUser: () => !this.disabledTools().includes(ASK_USER_TOOL) && !live.unattended,
+				unattended: () => !!live.unattended,
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -3486,7 +3566,8 @@ export class SessionManager {
 	}
 
 	private toolPlan(names: string[], sessionId?: string) {
-		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		const { disabled, pinned } = this.toolChoices(sessionId);
+		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -3507,7 +3588,7 @@ export class SessionManager {
 	}
 
 	private toolSpecs(names: string[], cwd: string, sessionId = "preview"): ContextTool[] {
-		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, this.toolContext("preview", undefined, cwd));
+		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, { ...this.toolContext("preview", undefined, cwd), peerEnabled: () => !this.disabledTools(sessionId).includes("peer") });
 	}
 
 	private spillDir(sessionId: string): string | undefined {
@@ -3580,7 +3661,7 @@ export class SessionManager {
 				return this.chatModelIds;
 			},
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
-			peerEnabled: () => !this.disabledTools().includes("peer"),
+			peerEnabled: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
 				send: (to, message, opts) => this.peers.send(sessionId, to, message, opts),
 				read: (from, count, detail) => this.peers.read(sessionId, from, count, detail),
@@ -3721,7 +3802,7 @@ export class SessionManager {
 		const model = this.registry.models.getModel(provider, modelId);
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		const defs2 = this.toolDefs();
-		const off = this.disabledTools();
+		const off = this.disabledTools(sessionId);
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
 		// MCP server instructions this subagent has seen in its own context (the parent session's state does not apply).
 		const seenInstructions = new Set<string>();
@@ -3889,6 +3970,8 @@ export class SessionManager {
 			});
 			if (blocked) return blocked;
 		}
+		// A prior model request can still contain a tool just switched off here or on the server.
+		if (this.disabledTools(sessionId).includes(toolCall.name)) return { block: true, reason: `Tool ${toolCall.name} is disabled` };
 		if (toolCall.name === "bash" && this.guard) {
 			const cmd = args && typeof args === "object" && typeof (args as { command?: unknown }).command === "string" ? (args as { command: string }).command : "";
 			const reason = cmd ? this.guard.check(cmd) : null;

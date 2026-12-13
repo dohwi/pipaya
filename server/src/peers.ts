@@ -351,6 +351,11 @@ export class PeerService {
 		return taken;
 	}
 
+	validateName(to: string, current: string): void {
+		if (!SESSION_NAME_RE.test(to)) throw conflict("the new name must be 1-30 letters, digits, - or _", { reason: "invalid_name" });
+		if (!sameName(to, current) && this.taken().has(nameKey(to))) throw conflict(`@${to} is already taken by a session or a group`, { reason: "name_taken" });
+	}
+
 	/** A free codename for a new session (fresh prefix for top-level, parent's prefix for derived sessions). */
 	newName(parentId?: string | null): string {
 		const parentName = parentId ? this.host.store.get(parentId)?.name : undefined;
@@ -533,8 +538,7 @@ export class PeerService {
 			}
 			case "rename": {
 				const to = (a.newName ?? "").replace(/^@/, "");
-				if (!SESSION_NAME_RE.test(to)) throw conflict("the new name must be 1-30 letters, digits, - or _");
-				if (!sameName(to, peer.name) && this.taken().has(nameKey(to))) throw conflict(`@${to} is already taken by a session or a group`);
+				this.validateName(to, peer.name);
 				this.host.rename(peer.id, to);
 				return `Renamed @${peer.name} to @${to}.`;
 			}

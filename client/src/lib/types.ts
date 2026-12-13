@@ -170,6 +170,8 @@ export interface Session {
 	accountPinned?: boolean;
 	systemPrompt: string;
 	tools: string[];
+	/** Missing on older servers; omitted tool names inherit the server default. */
+	toolOverrides?: Record<string, boolean>;
 	parentId: string | null;
 	/** Closed sessions are hidden from the active list; reopen with PATCH closed=false */
 	closed: boolean;
@@ -925,6 +927,7 @@ export interface SubagentInput {
 export interface ToolsInfo {
 	delegate?: DelegatePolicy;
 	toggleable: string[];
+	acp?: string[];
 	locked: string[];
 	disabled: string[];
 }

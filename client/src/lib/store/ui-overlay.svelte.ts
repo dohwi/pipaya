@@ -106,6 +106,7 @@ export class UiOverlayState {
 
   skillsDialog = $state<{ cwd: string; sessionId: string | null; skill?: string } | null>(null);
   mcpDialog = $state(false);
+  sessionSettings = $state<{ serverId: string; id: string } | null>(null);
   goalDialog = $state<string | null>(null);
   schedulesDialog = $state(false);
   scheduleFor = $state<string | null>(null);
@@ -167,6 +168,7 @@ export class UiOverlayState {
     this.subagentsDialog = null;
     this.commandsDialog = null;
     this.templatesDialog = null;
+    this.sessionSettings = null;
     this.goalDialog = null;
     this.dirPicker = false;
     this.customDirPicker = null;

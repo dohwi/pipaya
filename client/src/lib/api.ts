@@ -95,6 +95,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
 		(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && m === "GET")) ||
+		/^\/sessions\/[^/]+\/clear$/.test(path) ||
 		/^\/sessions\/[^/]+\/acp\/mode$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
@@ -198,6 +199,9 @@ export interface CreateSessionInput {
 }
 
 export interface PatchSessionInput {
+	name?: string;
+	purpose?: string;
+	toolOverrides?: Record<string, boolean | null>;
 	title?: string;
 	provider?: string;
 	model?: string;
@@ -638,6 +642,9 @@ export class Api {
 			}
 		}
 		if (m === "PATCH" && /^\/sessions\/[^/]+$/.test(cleanPath) && body && typeof body === "object" && !Array.isArray(body)) {
+			if (Object.hasOwn(body, "toolOverrides") || Object.hasOwn(body, "name")) {
+				return { status: 403, body: { error: { code: "extension_forbidden", message: "extensions may not override session tools or handles" } } };
+			}
 			if (Object.hasOwn(body, "workDir") && (body as Record<string, unknown>).workDir !== undefined) {
 				return { status: 403, body: { error: { code: "extension_forbidden", message: "extensions may not move session working directories" } } };
 			}
@@ -856,6 +863,7 @@ export class Api {
 	}
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
+	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
 	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
 		this.req<SessionContext>(

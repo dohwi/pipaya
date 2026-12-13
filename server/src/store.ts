@@ -17,6 +17,8 @@ export interface SessionRecord {
 	title: string;
 	/** How other sessions address this one (`@name`); unique among all sessions, closed ones included (a closed one keeps its name for when it is reopened); "" for a closed one that never had one. */
 	name: string;
+	/** A handle set by the user or carried across /clear, even if it looks like a codename. */
+	namePinned?: boolean;
 	/** What this session's agent works on, written by the system model; "" until then. */
 	purpose: string;
 	cwd: string;
@@ -38,6 +40,8 @@ export interface SessionRecord {
 	accountPinned?: boolean;
 	systemPrompt: string;
 	tools: string[];
+	/** Missing keys inherit the server default, even after the transcript has started. */
+	toolOverrides?: Record<string, boolean>;
 	parentId: string | null;
 	/** Closed sessions are hidden from the active list until resumed. */
 	closed: boolean;
@@ -51,6 +55,7 @@ interface SessionRow {
 	id: string;
 	title: string;
 	name: string;
+	name_pinned: number;
 	purpose: string;
 	cwd: string;
 	active_dir: string | null;
@@ -61,6 +66,7 @@ interface SessionRow {
 	account_pinned: number | null;
 	system_prompt: string;
 	tools: string;
+	tool_overrides: string;
 	parent_id: string | null;
 	closed: number;
 	scheduled: number;
@@ -72,6 +78,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	id: r.id,
 	title: r.title,
 	name: r.name ?? "",
+	...(r.name_pinned ? { namePinned: true } : {}),
 	purpose: r.purpose ?? "",
 	cwd: r.cwd,
 	activeDir: r.active_dir ?? null,
@@ -82,6 +89,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	...(r.account_pinned ? { accountPinned: true } : {}),
 	systemPrompt: r.system_prompt,
 	tools: parseJson<string[]>(r.tools, []), // a damaged list reads as no tools rather than hiding the session
+	toolOverrides: parseJson<Record<string, boolean>>(r.tool_overrides, {}),
 	parentId: r.parent_id,
 	closed: r.closed === 1,
 	scheduled: r.scheduled === 1,
@@ -90,12 +98,13 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 });
 
 export type SessionPatch = Partial<
-	Pick<SessionRecord, "title" | "name" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "systemPrompt" | "tools" | "closed" | "scheduled">
+	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled">
 >;
 
 const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	title: "title",
 	name: "name",
+	namePinned: "name_pinned",
 	purpose: "purpose",
 	provider: "provider",
 	model: "model",
@@ -104,6 +113,7 @@ const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	accountPinned: "account_pinned",
 	systemPrompt: "system_prompt",
 	tools: "tools",
+	toolOverrides: "tool_overrides",
 	closed: "closed",
 	scheduled: "scheduled",
 };
@@ -237,15 +247,17 @@ export class SessionStore {
 		this.usageCache.delete(r.id);
 		this.db
 			.query(
-				`INSERT INTO sessions (id, title, name, purpose, cwd, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, parent_id, scheduled, created_at, updated_at)
-				 VALUES ($id, $title, $name, $purpose, $cwd, $provider, $model, $thinking, $tier, $pinned, $system, $tools, $parent, $scheduled, $created, $updated)`,
+				`INSERT INTO sessions (id, title, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
+				 VALUES ($id, $title, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
 			)
 			.run({
 				id: r.id,
 				title: r.title,
 				name: r.name,
+				namePinned: r.namePinned ? 1 : 0,
 				purpose: r.purpose,
 				cwd: r.cwd,
+				active: r.activeDir ?? null,
 				provider: r.provider,
 				model: r.model,
 				thinking: r.thinkingLevel,
@@ -253,11 +265,33 @@ export class SessionStore {
 				pinned: r.accountPinned ? 1 : 0,
 				system: r.systemPrompt,
 				tools: JSON.stringify(r.tools),
+				overrides: JSON.stringify(r.toolOverrides ?? {}),
 				parent: r.parentId,
 				scheduled: r.scheduled ? 1 : 0,
 				created: r.createdAt,
 				updated: r.updatedAt,
 			});
+	}
+
+	clearReplacement(id: string): SessionRecord | undefined {
+		const row = this.db.query("SELECT replacement FROM pending_clears WHERE source = ?").get(id) as { replacement: string } | null;
+		return row ? this.get(row.replacement) : undefined;
+	}
+
+	/** Both histories must always have unique handles, even if the client disconnects before it closes the source. */
+	createReplacement(sourceId: string, replacement: SessionRecord, archiveName: string): SessionRecord {
+		return this.db.transaction(() => {
+			const previous = this.update(sourceId, { name: archiveName, namePinned: true })!;
+			this.create(replacement);
+			this.db.query("INSERT INTO pending_clears (source, replacement) VALUES (?, ?)").run(sourceId, replacement.id);
+			return previous;
+		})();
+	}
+
+	/** Hot path for tool dispatch: don't deserialize the full session and prompt. */
+	toolOverrides(id: string): Record<string, boolean> {
+		const row = this.db.query("SELECT tool_overrides FROM sessions WHERE id = ?").get(id) as { tool_overrides: string } | null;
+		return row && row.tool_overrides !== "{}" ? parseJson(row.tool_overrides, {}) : {};
 	}
 
 	get(id: string): SessionRecord | undefined {
@@ -408,9 +442,10 @@ export class SessionStore {
 			// a field this server does not know (an older client, a newer extension): leave the row alone rather than build bad SQL
 			if (value === undefined || !(key in PATCH_COLUMNS)) continue;
 			sets.push(`${PATCH_COLUMNS[key]} = $${key}`);
-			params[key] = key === "tools" ? JSON.stringify(value) : key === "closed" || key === "scheduled" || key === "accountPinned" ? (value ? 1 : 0) : (value as string);
+			params[key] = key === "tools" || key === "toolOverrides" ? JSON.stringify(value) : key === "closed" || key === "scheduled" || key === "accountPinned" || key === "namePinned" ? (value ? 1 : 0) : (value as string);
 		}
 		this.db.query(`UPDATE sessions SET ${sets.join(", ")} WHERE id = $id`).run(params);
+		if (patch.closed) this.db.query("DELETE FROM pending_clears WHERE source = ? OR replacement = ?").run(id, id);
 		return this.get(id);
 	}
 

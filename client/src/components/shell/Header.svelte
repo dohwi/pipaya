@@ -122,10 +122,11 @@
 	function titleMenu(pt: Point) {
 		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택"), move: t("작업 폴더 옮기기") });
 		if (!target && !wdLabel) return;
-		const items: { icon: "pencil" | "folder" | "fork"; label: string; title: string; run: () => void }[] = [];
+		const items: { icon: "pencil" | "folder" | "fork" | "settings"; label: string; title: string; run: () => void }[] = [];
 		if (target) {
 			const { id, name } = target;
 			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });
+			if (targetChat) items.push({ icon: "settings", label: t("세션 설정"), title: "", run: () => app.openSessionSettings(id) });
 			// on a path both steps can be renamed from here
 			if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
 		}

@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { mapRows, parseJson } from "./json-column.ts";
+import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { acpProfileOf } from "./agent-family.ts";
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -184,7 +185,7 @@ export const SystemPromptInfo = Type.Object({
 	fallback: Type.String({ description: "Built-in DEFAULT_SYSTEM_PROMPT" }),
 });
 export const DefaultsResult = Type.Object({ defaults: DefaultsBody, effectiveDefaults: DefaultsBody });
-export const ToolsBody = Type.Object({ disabled: Type.Array(Type.String(), { description: "Switchable tools to withhold from every session. Unknown or locked names are rejected" }) }, { additionalProperties: false });
+export const ToolsBody = Type.Object({ disabled: Type.Array(Type.String(), { description: "Switchable tools off by default unless overridden in a session. Unknown or locked names are rejected" }) }, { additionalProperties: false });
 export const DelegatePolicy = Type.Object({
 	// Optional so settings saved before the role policy existed (and older clients) still validate; they read as `defined`.
 	roles: Type.Optional(Type.Union([Type.Literal("defined"), Type.Literal("any")], { description: "defined: `role` must name a role file (the default); any: a role name with no file is a general read-only subagent that takes the task as its instructions" })),
@@ -199,6 +200,7 @@ export const DEFAULT_DELEGATE_POLICY: DelegatePolicyValue = { roles: "defined", 
 export const ToolsInfo = Type.Object({
 	delegate: Type.Optional(DelegatePolicy),
 	toggleable: Type.Array(Type.String(), { description: "Tools that can be switched off" }),
+	acp: Type.Optional(Type.Array(Type.String(), { description: "Switchable pipaya tools available on CLI chats" })),
 	locked: Type.Array(Type.String(), { description: "Built-in tools that always stay on" }),
 	disabled: Type.Array(Type.String()),
 });
@@ -315,7 +317,7 @@ export class Configuration {
 		this.switchable = fn;
 	}
 
-	private toggleable(): string[] {
+	toggleable(): string[] {
 		return this.switchable();
 	}
 
@@ -430,7 +432,7 @@ export class Configuration {
 
 	toolsInfo() {
 		const can = this.toggleable();
-		return { delegate: this.delegatePolicy(), toggleable: can, locked: DEFAULT_TOOLS.filter((n) => !can.includes(n)), disabled: this.disabledTools().filter((n) => can.includes(n)) };
+		return { delegate: this.delegatePolicy(), toggleable: can, acp: can.filter((name) => ACP_BRIDGE_TOOLS.has(name)), locked: DEFAULT_TOOLS.filter((n) => !can.includes(n)), disabled: this.disabledTools().filter((n) => can.includes(n)) };
 	}
 
 	list(): CustomProvider[] {

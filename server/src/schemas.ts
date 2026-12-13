@@ -40,9 +40,12 @@ export const IdParams = Type.Object({ id: Type.String() });
 
 // ── Sessions ────────────────────────────────────────────────────────────────
 
+const ToolOverrides = Type.Record(Type.String(), Type.Boolean(), { description: "Switchable tools pinned on or off for this session. Omitted names follow server defaults." });
+
 const sessionFields = {
 	id: Type.String(),
 	title: Type.String(),
+	namePinned: Type.Optional(Type.Boolean()),
 	name: Type.String({ description: "How other sessions address this one (@name): a language-neutral lineage codename (A1, B1, A2, ...), unique among all sessions (a closed one keeps its name)" }),
 	purpose: Type.String({ description: "What this session's agent works on, written by the system model (GET /system-model); empty until then" }),
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
@@ -55,6 +58,7 @@ const sessionFields = {
 	accountPinned: Type.Optional(Type.Boolean({ description: "Agent CLI chats: kept on the account its model names (chosen by account); automatic account switching leaves it there. Picking an automatic model (`*/<model>`, see ModelInfo.acpAuto) clears it" })),
 	systemPrompt: Type.String(),
 	tools: Type.Array(Type.String()),
+	toolOverrides: Type.Optional(ToolOverrides),
 	parentId: Nullable(Type.String()),
 	closed: Type.Boolean({ description: "Closed sessions are hidden from the active list; reopen with PATCH closed=false" }),
 	scheduled: Type.Optional(Type.Boolean({ description: "Dedicated to scheduled tasks: listed separately from regular working-directory folders while remaining active for the scheduler" })),
@@ -223,10 +227,12 @@ export const BtwBody = Type.Object(
 );
 
 export const PatchSessionQuery = Type.Object({
-	deleteIfEmpty: Type.Optional(Type.Boolean({ description: "When true alongside closed=true, permanently delete the session (204) instead of closing it if it has no messages, context, goal, schedules, or active run" })),
+	deleteIfEmpty: Type.Optional(Type.Boolean({ description: "When true alongside closed=true, permanently delete the session (204) instead of closing it if it has no saved settings, messages, context, goal, schedules, or active run" })),
 });
 
 export const PatchSessionBody = Type.Object({
+	name: Type.Optional(Type.String({ minLength: 1, maxLength: 30, description: "Unique @handle without the leading @" })),
+	toolOverrides: Type.Optional(Type.Record(Type.String(), Nullable(Type.Boolean()), { description: "Patch individual tool choices. null restores inheritance for a tool; {} resets all tools." })),
 	title: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
 	purpose: Type.Optional(Type.String({ maxLength: 200, description: "What this session works on; \"\" clears it so the system model writes it again" })),
 	provider: Type.Optional(Type.String()),

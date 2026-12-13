@@ -69,6 +69,11 @@ export class SessionWorkdirs {
 		if (workDirOf(rec) !== expected || this.destination(rec, rec.activeDir ?? null) !== (rec.activeDir ?? null)) throw conflict("the CLI working folder changed; reopen the session");
 	}
 
+	/** A fresh transcript in a linked worktree still needs the initial location hint. */
+	noteInitialDir(rec: SessionRecord): void {
+		if (rec.activeDir) this.pendingNotes.set(rec.id, movedNote(rec.cwd, rec.cwd, rec.activeDir, "user", this.deps.allowedMeta));
+	}
+
 	/** Takes the pending move note for the session, if any. */
 	takeNote(id: string): string | undefined {
 		const note = this.pendingNotes.get(id);

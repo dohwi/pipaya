@@ -152,6 +152,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 		handler: async (req, reply) => {
 			const { workDir, ...rest } = req.body;
+			if ((rest.toolOverrides !== undefined || rest.name !== undefined) && extensionCallerOf?.has(req.raw)) {
+				throw new HttpError(403, "extension_forbidden", "extensions may not override session tools or handles");
+			}
 			if (workDir !== undefined && extensionCallerOf?.has(req.raw)) {
 				throw new HttpError(403, "extension_forbidden", "extensions may not move session working directories");
 			}
@@ -231,6 +234,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.retry(req.params.id);
 			return reply.status(202).send({ accepted: "retry" });
 		},
+	});
+	app.post("/sessions/:id/clear", {
+		schema: { params: S.IdParams, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
+		handler: async (req, reply) => reply.status(201).send(await sessions.clearedSession(req.params.id)),
 	});
 	app.post("/sessions/:id/fork", {
 		schema: { params: S.IdParams, body: S.ForkBody, response: { 201: S.Session, ...S.errors(400, 401, 404) } },
