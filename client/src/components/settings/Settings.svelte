@@ -26,6 +26,7 @@
 	import { Api } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
+	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import { SETTINGS_TABS, isModelsSub, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
 	import PiSdkPane from "../models/PiSdkPane.svelte";
 	import { t, tc } from "../../lib/i18n";
@@ -117,6 +118,8 @@
 	}
 	/** Update state is only known for the open server: a newer server build, or server and app out of step. */
 	const needsUpdate = (id: string) => id === app.serverId && (serverUpdater.available || app.compat !== "ok");
+	/** An extension update on any saved server lights the sidebar's settings dot: the chip says which server it is on. */
+	const extensionUpdate = (id: string) => extensionUpdates.serverCount(id) > 0;
 	const server = $derived(app.servers.find((s) => s.id === sid) ?? app.servers.find((s) => s.id === app.serverId) ?? null);
 	// without a server there is nothing server-specific left to show
 	$effect(() => {
@@ -292,7 +295,8 @@
 					<span class="srvopt" class:off={c ? unreachable(c.state) : false}>
 						<span class="srvname">{label}</span>
 						{#if c && app.issueCount(id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(id) })} />
-						{:else if c && needsUpdate(id)}<Pin tone={app.compat === "ok" ? "ok" : "warn"} label={app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요")} />{/if}
+						{:else if c && needsUpdate(id)}<Pin tone={app.compat === "ok" ? "ok" : "warn"} label={app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요")} />
+						{:else if c && extensionUpdate(id)}<Pin tone="ok" label={t("업데이트 있음")} />{/if}
 					</span>
 				{/snippet}
 			</Segmented>
