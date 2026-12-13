@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ToolMark from "./ToolMark.svelte";
+	import ToolStack from "./ToolStack.svelte";
 	import { modelRefName } from "../../lib/model-name";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut, easeEnter, easeExit, fadeIn, fadeOut, ms } from "../../lib/motion";
@@ -217,9 +218,7 @@
 </div>
 
 {#snippet row()}
-	<span class="kind">
-		{#if tools.length === 1 && tools[0]}<ToolMark id={tools[0].id} name={tools[0].name} args={tools[0].args} fallback={icon} />{:else}<Icon name={icon} />{/if}
-	</span>
+	<span class="kind"><ToolStack calls={tools} fallback={icon} /></span>
 	<span class="what" class:shimmer={active && awaitingIdx < 0}>{summary}</span>
 	{#if single}<span class="single mono">{single}</span>{/if}
 	{#if awaitingIdx >= 0}
@@ -308,6 +307,12 @@
 		width: 16px;
 		height: 16px;
 		color: var(--text-faint);
+	}
+	/* overlapping marks grow the slot to the right; the first one keeps the single icon's place over the guide line */
+	.kind {
+		width: auto;
+		min-width: 16px;
+		place-items: center start;
 	}
 	.kind :global(svg),
 	.chev :global(svg) {
