@@ -1651,7 +1651,7 @@ class AppStore {
     this.sidebar.open = false;
     if (!link) return;
     if (link.online && link.loaded) void this.attach(link);
-    else void link.sync(); // not reachable yet (or refused earlier): try now instead of waiting for the next retry
+    else void link.ensureConnected(); // join the boot snapshot, or retry a failed server now
   }
 
   private closeServer() {

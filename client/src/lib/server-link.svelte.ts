@@ -6,6 +6,7 @@ import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
 import { cliFaults, settingsProblems, type CliFault, type SettingsProblem } from "./settings-problems";
 import { emptyLinkData, type LinkData } from "./server-link-model";
+import { LONG_AWAY_MS } from "./store/wake";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
 import { accountNamedModels, launchChoices, launchProfileOf, type LaunchProfile } from "./session-launch";
@@ -201,6 +202,7 @@ export class ServerLink {
 	private reopenFails = 0;
 	/** Cancels the requests of the sync in progress. */
 	private attempt: AbortController | null = null;
+	private initialSync?: { started: number; ready: Promise<void> };
 	private token = 0;
 	private stopped = false;
 	private probing = false;
@@ -362,8 +364,17 @@ export class ServerLink {
 		void this.sync();
 	}
 
+	// start(), selecting the saved server and the first pageshow can all request the same snapshot.
+	// Share it through the first SSE handshake. Manual sync() and a stale wake still replace it.
+	ensureConnected(): Promise<void> {
+		const initial = this.initialSync;
+		if (initial && this.net === "connecting" && Date.now() - initial.started < LONG_AWAY_MS) return initial.ready;
+		return this.sync();
+	}
+
 	stop(): void {
 		this.stopped = true;
+		this.initialSync = undefined;
 		this.reposGen++;
 		this.reposAsked.clear();
 		this.reposPendingRefresh.clear();
@@ -440,7 +451,7 @@ export class ServerLink {
 		if (this.stopped) return;
 		this.retryDelay = 1000;
 		this.reopenFails = 0;
-		if (!this.online) return this.sync();
+		if (!this.online) return this.ensureConnected();
 		if (!force) {
 			if (this.resuming) return;
 			this.resuming = true;
@@ -602,8 +613,14 @@ export class ServerLink {
 	}
 
 	/** (Re)load everything and (re)open the event stream. Safe to call repeatedly. */
-	async sync(fromRetry = false): Promise<void> {
-		if (this.stopped) return;
+	sync(fromRetry = false): Promise<void> {
+		if (this.stopped) return Promise.resolve();
+		const ready = this.loadSnapshot(fromRetry);
+		this.initialSync = this.net === "connecting" ? { started: Date.now(), ready } : undefined;
+		return ready;
+	}
+
+	private async loadSnapshot(fromRetry: boolean): Promise<void> {
 		const token = ++this.token;
 		this.disarmStable();
 		clearTimeout(this.retryTimer);
@@ -734,6 +751,7 @@ export class ServerLink {
 						const first = !opened;
 						opened = true;
 						stable = false;
+						this.initialSync = undefined;
 						this.net = "online";
 						this.netError = "";
 						if (first && !fromRetry) {
