@@ -1026,26 +1026,28 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             entry.fill("which model")
             pane.get_by_role("button", name="보내기", exact=True).click()
             expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("big/")
-            # A CLI steer cancels the current turn. Normal Enter and the primary button must not do that,
-            # even for consecutive identical drafts. Only the explicit alternate action interrupts.
+            # CLI and API chats have the same default order. Repeated Alt+Enter must not interrupt.
             entry.fill("hang")
             entry.press("Enter")
             expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("waiting")
-            running = pane.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
+            running = pane.get_by_role("textbox", name="작업 중 · Enter 끼워 넣기")
             waiting = pane.get_by_role("list", name="전달 대기 중인 메시지")
             for n in range(3):
                 running.fill("테스트")
                 with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/sessions/{cli}/messages")) as req:
                     if n == 1:
-                        pane.locator("button.mode.primary").click()
+                        pane.locator("button.mode.secondary").click()
                     else:
-                        running.press("Enter")
-                assert req.value.post_data_json["mode"] == "follow_up", "ordinary CLI send interrupted the current answer"
+                        running.press("Alt+Enter")
+                assert req.value.post_data_json["mode"] == "follow_up", "queue shortcut interrupted the current answer"
                 expect(waiting.get_by_role("listitem")).to_have_count(n + 1)
                 expect(running).to_be_empty()
             assert [q["text"] for q in api.call("GET", f"/sessions/{cli}/status")["queuedMessages"]] == ["테스트"] * 3
             running.fill("say hello")
-            running.press("Alt+Enter")
+            expect(pane.locator("button.mode.primary")).to_have_accessible_name("끼워 넣기")
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/sessions/{cli}/messages")) as req:
+                running.press("Enter")
+            assert req.value.post_data_json["mode"] == "steer"
             expect(entry).to_be_visible(timeout=10000)
             expect(waiting).to_have_count(0)
             expect(pane.locator('[data-part="message.assistant"]').filter(has_text="테스트")).to_have_count(3)

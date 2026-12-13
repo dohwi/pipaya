@@ -1801,7 +1801,7 @@ const askScale = Type.Optional(Type.Boolean({ description: "The options are orde
 const askMultiple = Type.Optional(Type.Boolean({ description: "The user may pick several options" }));
 const askDescriptions = Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 8, description: "One short line per option, same order and count as `options`" }));
 
-/** Switching it off also means no question at all: agent CLIs then get their tool approvals answered (acp/runtime.ts). */
+/** Conversational questions only. CLI execution approvals are a separate decision (acp/runtime.ts). */
 export const ASK_USER_TOOL = "ask_user";
 
 const askUserTool: ToolDef = {

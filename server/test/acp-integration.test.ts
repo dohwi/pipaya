@@ -969,11 +969,11 @@ describe("agent CLI sessions", () => {
 			let status;
 			for (let i = 0; i < 125; i++) {
 				status = (await api("GET", path + "/status")).json;
-				if (status.streamingMessage?.content?.some((block: { text?: string }) => block.text === "waiting")) break;
+				if (status.streamingMessage?.content?.some((block: { text?: string }) => block.text === "waiting…")) break;
 				if (!status.running) break;
 				await Bun.sleep(20);
 			}
-			expect(status).toMatchObject({ running: true, streamingMessage: { content: [{ type: "text", text: "waiting" }] } });
+			expect(status).toMatchObject({ running: true, streamingMessage: { content: [{ type: "text", text: "waiting…" }] } });
 			expect((await api("POST", path + "/abort")).json).toEqual({ aborted: true });
 			await untilIdle(id);
 			expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });

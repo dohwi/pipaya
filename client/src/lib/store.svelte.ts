@@ -2805,7 +2805,7 @@ class AppStore {
     remove(`${K.sessionLaunch}.${serverId}`);
   }
 
-  private preparingChat?: { key: string; at: number };
+  private preparingChat?: { key: string; retryAt: number; declined: boolean };
 
   private waitingForLaunch(link: ServerLink): boolean {
     return link.loadingLaunchProfiles && needsLaunchProfiles(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, link.launchProfilesInvalidated);
@@ -2825,9 +2825,17 @@ class AppStore {
     const key = JSON.stringify([link.id, provider, model, cwd]);
     const last = this.preparingChat;
     const at = Date.now();
-    if (last?.key === key && at - last.at < 10_000) return;
-    this.preparingChat = { key, at };
-    void link.api.prepareAcp(provider, model, cwd).catch(() => {}); // older servers simply start on create
+    if (last?.key === key && at < last.retryAt) return;
+    const hint = { key, retryAt: at + 10_000, declined: false };
+    this.preparingChat = hint;
+    void link.api.prepareAcp(provider, model, cwd).then(({ warm }) => {
+      // A previous standby may still be closing. Allow one earlier retry on input after
+      // the spawn cooldown; sustained refusals (e.g. full pool) keep the normal backoff.
+      if (!warm && this.preparingChat === hint) {
+        hint.declined = true;
+        if (last?.key !== key || !last.declined) hint.retryAt = at + 2_000;
+      }
+    }).catch(() => {}); // older servers simply start on create
   }
 
   /** Start a fresh session in the requested folder, even if another empty session is already open. */

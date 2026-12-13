@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
@@ -280,6 +280,23 @@ test("opening the launch menu and typing share one CLI hint, not a chat or a pro
 	expect(hints).toEqual([[choice.provider, choice.model, "."], [choice.provider, choice.model, "other"]]);
 	expect(calls).toEqual([]);
 	expect(ctx.sessions).toEqual([]);
+});
+
+test("a declined standby gets one early retry, not a hot loop on a full pool", async () => {
+	const { ctx } = setup();
+	Object.assign(ctx.draft, { provider: "acp-agy", model: "agy1" });
+	let now = 0, calls = 0;
+	const clock = spyOn(Date, "now").mockImplementation(() => now);
+	const api = { prepareAcp: async () => ({ warm: ++calls > 2 }) };
+	Object.defineProperty(ctx, "links", { value: { test: { loaded: true, online: true, api } } });
+	try {
+		for (const [at, expected] of [[0, 1], [1999, 1], [2000, 2], [4000, 2], [11999, 2], [12000, 3], [14000, 3]] as const) {
+			now = at;
+			ctx.prepareChat("test", ".", "draft");
+			await Promise.resolve();
+			expect(calls).toBe(expected);
+		}
+	} finally { clock.mockRestore(); }
 });
 
 test("a new chat starts during a profile refresh if the selected CLI account is already available", async () => {

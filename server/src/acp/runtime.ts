@@ -7,7 +7,7 @@ import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
 import { ACP_AGY_BRIDGE_SERVER, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
 import { resetFromReading, type AcpFailover } from "./failover.ts";
-import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
+import { bridgeInstructions } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
 import type { AcpAgentKind, AcpLaunch, AcpProfiles } from "./profiles.ts";
@@ -86,7 +86,8 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		beforeStart,
 		onDropQueued: input.onDropQueued,
 		mcpServers: entry ? [...servers, entry] : servers,
-		bridgeInstructions: bridge && `${PIPAYA_MCP_INSTRUCTIONS} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}.`,
+		// Resolve at the first prompt, not when the agent is constructed (the session is not live yet).
+		bridgeInstructions: bridge && (() => `${bridgeInstructions(input.bridgeToolNames().includes("ask_user"))} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}.`),
 		expectBridge: !!bridge,
 		codexBridge,
 		promptNote: input.promptNote,
@@ -119,6 +120,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		askPermission: (req, signal) => {
 			// This lease serves only the session's enabled bridge tools, which still run through pipaya's own policy.
 			const pipayaTool = req.bridgeTool && input.bridge && !input.bridge.signal.aborted && input.bridgeToolNames().includes(req.bridgeTool);
+			// A CLI may still try a cached, disabled ask_user. Decline it rather than opening
+			// an approval dialog for a question the bridge will never execute.
+			if (req.bridgeTool === "ask_user" && !pipayaTool) return Promise.resolve(null);
 			// agy also asks to read linked skill files; those were linked specifically so the CLI can read them.
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;

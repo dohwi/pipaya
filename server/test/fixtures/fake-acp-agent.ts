@@ -266,7 +266,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 				const rawInput = { action: "create", title: "probe-x", toolSummary: "creating" };
 				// agy 1.5.28: every MCP tool runs through call_mcp_tool, the server and the tool in their own fields
 				const agyCall = (server: string) => ({ toolCallId: "bridge", kind: "execute", name: "call_mcp_tool", title: "MCP Tool schedule", rawInput: { ServerName: server, ToolName: "schedule", Arguments: rawInput } });
-				const toolCall = agy && scenario === "enabled" ? agyCall("pipaya_session")
+				const toolCall = agy && scenario === "question" ? { ...agyCall("pipaya_session"), rawInput: { ServerName: "pipaya_session", ToolName: "ask_user", Arguments: { question: "Continue?" } } }
+					: agy && scenario === "enabled" ? agyCall("pipaya_session")
 					: agy && scenario === "foreign" ? agyCall("pipaya")
 					: { toolCallId: "bridge", kind: "other", title, ...identity, rawInput };
 				if (scenario === "conflict") update("tool_call", { ...toolCall, title: "mcp__pipaya__goal", _meta: { claudeCode: { toolName: "mcp__pipaya__goal" } } });
@@ -457,7 +458,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "crash": process.stderr.write("synthetic crash diagnostic\n"); process.exit(3); break;
 				case "native cancelled": done(id, "cancelled"); continue;
 				case "ignore cancel": text("waiting"); continue;
-				case "hang": hanging = id; text("waiting"); continue;
+				// End on punctuation: a trailing base64url character can be buffered by stream redaction until the next chunk.
+				case "hang": hanging = id; text("waiting…"); continue;
 				// a long turn: one tool runs for a while, then the turn keeps going (text) until cancelled
 				case "slow tool then hang": {
 					hanging = id;

@@ -25,7 +25,12 @@ export class AcpStandby {
 
 	prepare(target: Target, agent: AcpAgentKind): boolean {
 		if (this.slot) {
-			if (this.matches(this.slot, target)) return true;
+			if (this.matches(this.slot, target)) {
+				// Typing sends a hint every 10s. Acknowledge it for a full TTL, not just
+				// the remainder of the initial menu hint, or Enter may hit a cold CLI.
+				this.slot.timer.refresh();
+				return true;
+			}
 			void this.clear();
 			return false;
 		}

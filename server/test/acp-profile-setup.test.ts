@@ -232,6 +232,29 @@ describe("skills and instructions in each profile's folder", () => {
 		}
 	});
 
+	test("agy: disabling questions suppresses cached ask_user attempts, not execution approvals", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
+		const path = `/sessions/${id}`;
+		const turn = async (text: string) => {
+			expect((await api("POST", `${path}/messages`, { text })).status).toBe(202);
+			await until(async () => !(await api("GET", `${path}/status`)).json.running, text);
+			return (await api("GET", `${path}/messages`)).json.messages.at(-1).message.content[0].text;
+		};
+		try {
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
+			expect(await turn("bridge guidance")).toContain("The user disabled questions");
+			expect(app.sessions.bridgeTools(id).map(t => t.name)).not.toContain("ask_user");
+			expect(await turn("ask agy bridge question")).toBe("cancelled");
+			expect(await turn('call pipaya ask_user {"question":"Continue?"}')).toMatch(/^ERROR /);
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
+			expect((await api("POST", `${path}/messages`, { text: "ask permission" })).status).toBe(202);
+			const permission = await until(async () => (await api("GET", `/questions?sessionId=${id}`)).json.questions[0], "CLI approval");
+			expect(permission.permission).toBe(true);
+			await api("POST", `${path}/questions/${permission.toolCallId}`, { answer: null });
+			await until(async () => !(await api("GET", `${path}/status`)).json.running, "decline");
+		} finally { await api("DELETE", path); }
+	});
+
 	test("agy gets a per-session stdio bridge without changing an old or user-owned MCP config", async () => {
 		const config = join(dir, "acp-profiles", "agy1", ".gemini", "config");
 		mkdirSync(config, { recursive: true });
@@ -249,7 +272,7 @@ describe("skills and instructions in each profile's folder", () => {
 				if (seen) expect(answer).toContain("No goal");
 				else {
 					expect(answer).toContain("pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler");
-					expect(answer).toContain("only through pipaya's ask_user. If unavailable, decide and state your assumption; don't ask through another tool");
+					expect(answer).toContain("Only ask via pipaya's ask_user when listed. Otherwise do not ask in chat or via tools");
 					expect(answer).toContain("Native subagents");
 				}
 			}
