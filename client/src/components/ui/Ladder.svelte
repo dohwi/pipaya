@@ -3,7 +3,7 @@
 
 	/**
 	 * Ordered steps (off → max, auto → fast) as a row of round nodes on a quiet rail ("○─○─●─○"), each node's name under
-	 * it. One shape everywhere a strength or speed is set: the model picker's rows, a model's page, a sheet of its defaults.
+	 * it. Used on a model’s page and in settings; the model picker uses matching Segmented bars instead.
 	 *  - one choice (`value` + `onchange`): the chosen node fills, arrow keys move it (one Tab stop, like `Segmented`);
 	 *  - several (`selected` + `ontoggle`): each node is its own toggle, filled when on.
 	 * Colour: `level` sets `data-level` (the reasoning colours in app.css), `color` any other CSS colour; neither = the text colour.

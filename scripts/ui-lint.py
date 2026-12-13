@@ -22,6 +22,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
+            Model picker strength and speed use matching Segmented bars rather than settings ladders.
   opener    keep leading artwork inside the single detail button, switches outside.
   facts     outline badges side by side: use InlineFacts instead of boxing each detail.
   chip      markup `class="chip …"`: a hand-made state pill (use Badge; a toggle is a Switch, one-of-N a Segmented).
@@ -232,6 +233,10 @@ def main():
         if f.suffix != ".svelte":
             continue
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
+        if f.name in ("ModelPickerModal.svelte", "TierOptions.svelte"):
+            choices = text if f.name == "ModelPickerModal.svelte" else text.partition("{:else if inline}")[2].partition("{:else}")[0]
+            if "<Segmented " not in choices or "<Ladder " in choices:
+                hits.append((str(f.relative_to(ROOT)), "picker", "Use matching Segmented bars for picker strength and speed"))
         if f.name == "PickerModal.svelte":
             markup = re.sub(r'<!--.*?-->', '', text, flags=re.S)
             scroller = re.search(r'<div\b[^>]*class="[^"]*\bvfade\b[^"]*"[^>]*>\s*(<div\b[^>]*class="pk-list"[^>]*>)', markup)

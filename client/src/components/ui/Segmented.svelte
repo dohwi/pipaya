@@ -23,10 +23,13 @@
 		full = true,
 		size = "md",
 		columns,
+		autofocus = false,
 		option,
 	}: {
 		options: { id: T; label: string; disabled?: boolean; lang?: string; tone?: "danger" | "warn"; /** the button's DOM id */ domId?: string; /** tabs: the id of the panel it shows */ controls?: string; title?: string }[];
-		value: T;
+		value: T | null;
+		/** Focus the current choice when opened from a shortcut. */
+		autofocus?: boolean;
 		onchange: (id: T) => void;
 		label: string;
 		variant?: "fill" | "ring" | "cards" | "underline";
@@ -38,6 +41,14 @@
 		columns?: number;
 		option?: Snippet<[{ id: T; label: string }]>;
 	} = $props();
+
+	// A saved choice can be unavailable. Keep the group reachable without changing the saved value.
+	const stop = $derived(options.find((o) => o.id === value && !o.disabled) ?? options.find((o) => !o.disabled));
+	function focusChoice(node: HTMLElement) {
+		if (!autofocus) return;
+		const frame = requestAnimationFrame(() => node.querySelector<HTMLElement>('button[tabindex="0"]')?.focus());
+		return { destroy: () => cancelAnimationFrame(frame) };
+	}
 
 	const indicator = $derived(
 		variant === "cards"
@@ -58,6 +69,7 @@
 	style:--cols={columns ?? options.length}
 	role={tabs ? "tablist" : "group"}
 	aria-label={label}
+	use:focusChoice
 	use:slidingIndicator={indicator}
 	use:rovingKeys={{ item: "button" }}
 >
@@ -72,7 +84,7 @@
 			role={tabs ? "tab" : undefined}
 			aria-selected={tabs ? value === o.id : undefined}
 			aria-pressed={tabs ? undefined : value === o.id}
-			tabindex={value === o.id ? 0 : -1}
+			tabindex={stop?.id === o.id ? 0 : -1}
 			disabled={o.disabled}
 			lang={o.lang}
 			data-tone={o.tone}

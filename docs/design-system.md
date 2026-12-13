@@ -64,7 +64,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   cell (`outline-offset: -2px`).
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
     picker (`PickerOption`).
-  - **An ordered strength or speed is a `Ladder`**: round 12px nodes on a quiet 2px rail ("○─○─●─○", the rail stops
+  - **In model settings, an ordered strength or speed is a `Ladder`**: round 12px nodes on a quiet 2px rail ("○─○─●─○", the rail stops
     4px short of each ring), each name (12px) under its node, 36px tall, no frame. Names stay quiet; only the chosen
     and hovered step show their colour (a strength its `data-level` colour), so seven strengths do not shout. Columns
     are equal and at most 80px. Seven or more steps on a phone: 11px names.
@@ -74,12 +74,11 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   - **`PickerModal`** keeps the rows and their keyboard focus ring on the search field's edges, with the scrollbar in
     the gutter. Use `verticalFade` on the list inside a `.vfade` host: fade only the ends hiding more results, never
     the search field or the options. Re-centre the dialog when filtering changes its height (phones stay bottom sheets).
-  - **In the model picker**, the chosen item's options sit under one hairline. Centre each name (13px, `--text-dim`)
-    vertically beside its control, excluding any hint. The controls share a centre line on the dialog; on phones the
-    name column takes only its longest name's width and controls centre in the remaining space. A strength
-    or speed is a `Ladder` (every step one tap away, the horizontal room the dialog has anyway); a choice that is not an
-    order (the account) is a `Select sm`. What the speeds mean is the name's tooltip; only a costly speed, once chosen,
-    adds one hint line under its ladder.
+  - **In the model picker**, put the model options under one hairline. Use two `Segmented sm` bars for strength and
+    speed and a `Select sm` for account. All controls share both edges, independent of choice count, 8px between rows.
+    Centre the label (13px, `--text-dim`) beside the control, excluding hints; stack it above on the narrowest screens.
+    Only the chosen level or costly speed is coloured. Explain speed on the label's tooltip and show the price hint
+    under the control only for a costly choice.
     The composer's model button carries the same options as tags; a tag opens its own short menu (or the picker with that option focused).
 - **A state worth emphasizing is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made
   `.chip` / `.pill` / `.tag` spans with their own colours, no leading dot inside the badge (the tone already says it). Pass `title` directly on `<Badge>` instead of wrapping it in a bare `<span>`, which breaks flex centring.

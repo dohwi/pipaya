@@ -5,6 +5,7 @@
 	import type { ServiceTier } from "../../lib/types";
 	import { tierLabel } from "../../lib/service-tier";
 	import Ladder from "../ui/Ladder.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
 
 	/**
@@ -19,8 +20,8 @@
 		/** a "속도 <choice> ▾" Select cell whose list carries the hint (with `anchor`: the composer's speed tag menu) */
 		cell?: boolean;
 		/**
-		 * the model picker's option rows: the name and the ladder as two cells of the picker's grid (no wrapper), what the
-		 * choices mean in the name's tooltip and, once a costly speed is chosen, in a line under the ladder
+		 * the model picker's option rows: the name and the choice bar as two cells of the picker's grid (no wrapper), what the
+		 * choices mean in the name's tooltip and, once a costly speed is chosen, in a line under the bar
 		 */
 		inline?: boolean;
 		/** cell: open its menu on mount; inline: focus the chosen step */
@@ -62,9 +63,11 @@
 			onchange={id => onchange?.(id === "auto" ? null : (id as ServiceTier))} />
 	{:else if inline}
 		<span class="opt-label" title={hint}>{label}</span>
-		<Ladder {label} value={value ?? "auto"} {disabled} autofocus={autoopen}
-			options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
-			onchange={id => onchange?.(id === "auto" ? null : id)} />
+		<Segmented size="sm" {label} value={value ?? "auto"} autofocus={autoopen}
+			options={[{ id: "auto" as const, label: t("자동"), disabled }, ...choices.map(id => ({ id, label: tierLabel(id), disabled })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
+			onchange={id => onchange?.(id === "auto" ? null : id)}>
+			{#snippet option(o)}<span class:paid={o.id === value && paid(value)}>{o.label}</span>{/snippet}
+		</Segmented>
 		{#if value && paid(value)}<small class="hint tier-note">{cli ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
 	{:else}
 	<div class="tier-row" use:recentreOn={`${loaded}:${choices.join(",")}`}>
@@ -86,8 +89,9 @@
 	/* label, ladder, then its hint 4px under it: the same stack as the effort ladders on the model page */
 	.tier-row { display: grid; gap: 8px; }
 	.stack { display: grid; gap: 4px; }
-	/* A separate grid row keeps the speed label centred on its ladder even when this hint wraps. */
-	.tier-note { grid-column: 2; text-align: center; }
+	.paid { color: var(--warn); }
+	/* Keep the label centred on the control when the hint wraps. */
+	.tier-note { grid-column: 2; margin-top: -4px; }
 	/* whole-pixel line box: the body's 1.55 left the modal height fractional (547.38px) */
 	.hint { line-height: 16px; }
 	/* a <p> here sits in a flex column with its own gap: the browser's 1em margins doubled the space around it */

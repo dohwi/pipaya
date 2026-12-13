@@ -13,7 +13,7 @@
 	import PickerOption from "../ui/PickerOption.svelte";
 	import { chatModelOptions } from "../../lib/chat-model-options";
 	import Select from "../ui/Select.svelte";
-	import Ladder from "../ui/Ladder.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import { accountModelsFor, autoModelFor, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { serialSaves } from "../../lib/serial-saves";
@@ -303,19 +303,21 @@
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
 		{#if (reasoning && sel) || showsTier || (auto && accountChoices.length)}
-		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (the
-		     strengths and speeds as the steps of a ladder, one tap away; the accounts, not an order, as a dropdown) -->
+		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (strength and speed
+		     as matching choice bars, one tap away; accounts as a dropdown) -->
 		<div class="opts" role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
 				<span class="opt-label" title={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
 				<div class="acct">
-					<Select size="sm" width="min(100%, 320px)" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
+					<Select size="sm" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
 						note={concreteOnly ? t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.") : t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 그 계정에서 실행합니다.")} />
 				</div>
 			{/if}
 			{#if reasoning && sel}
 				<span class="opt-label">{t("추론")}</span>
-				<Ladder label={t("추론 강도")} options={available.map((l) => ({ id: l, label: l, level: l }))} value={shownLvl} onchange={strength} autofocus={opening === "level"} />
+				<Segmented size="sm" label={t("추론 강도")} options={available.map(id => ({ id, label: id }))} value={shownLvl} onchange={strength} autofocus={opening === "level"}>
+					{#snippet option(o)}<span data-level={o.id}>{o.label}</span>{/snippet}
+				</Segmented>
 			{/if}
 			{#if showsTier && info}
 				{#key info.provider + ":" + info.id}<TierOptions inline label={t("속도")} api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}
@@ -423,30 +425,19 @@
 		height: 14px;
 		stroke-width: 1.8;
 	}
-	/* Keep labels on the group headings' 12px inset. On a phone give the choices all remaining space. */
+	/* One label column and one shared track, regardless of the number of choices. */
 	.opts {
 		flex: none;
+		container-type: inline-size;
 		display: grid;
-		grid-template-columns: max-content minmax(0, 1fr);
+		grid-template-columns: minmax(40px, max-content) minmax(0, 1fr);
 		align-items: center;
-		gap: 4px 16px;
-		padding: 12px 12px 0;
-		margin-top: -4px; /* the body's 12px gap less 4: the hairline sits 8px under the list, 12px over the first row */
+		gap: 8px 16px;
+		padding-top: 12px;
+		margin-top: -4px; /* 8px under the note, 12px above the first control */
 		border-top: 1px solid var(--border);
 	}
-	/* Centre the choices on the dialog when there is room for five full-width steps (5 × 80px).
-	   A longer translated label can still take space from the empty column on the right. */
-	@media (min-width: 641px) {
-		.opts {
-			grid-template-columns: 1fr minmax(0, 400px) 1fr;
-		}
-	}
-	/* Different numbers of steps, one centre line in the choice column. */
-	.opts :global(.ladder) {
-		justify-self: center;
-	}
 	.opts :global(.opt-label) {
-		grid-column: 1;
 		font-size: var(--fs-sm);
 		line-height: 16px;
 		font-weight: 500;
@@ -454,9 +445,49 @@
 		white-space: nowrap;
 	}
 	.acct {
-		display: grid;
-		justify-items: center;
 		min-width: 0;
+	}
+	.opts :global(.seg > button) {
+		padding-inline: 0;
+		font-size: var(--fs-sm);
+	}
+	.opts :global(.seg > button.on [data-level]) {
+		color: var(--lv);
+	}
+	/* Let long names borrow space from short ones on small screens. */
+	@media (max-width: 520px) {
+		.opts {
+			grid-template-columns: max-content minmax(0, 1fr);
+			column-gap: 12px;
+		}
+	}
+	@container (max-width: 488px) {
+		.opts :global(.seg) {
+			grid-auto-columns: minmax(max-content, 1fr);
+		}
+		.opts :global(.seg > button) {
+			padding-inline: 4px;
+			font-size: var(--fs-xs);
+		}
+	}
+	@container (max-width: 360px) {
+		.opts :global(.seg:has(button:nth-of-type(6)) > button) {
+			font-size: var(--fs-2xs);
+			padding-inline: 2px; /* 4px between names in a seven-choice row */
+		}
+	}
+	@container (max-width: 320px) {
+		/* At the smallest widths put the names above the bars rather than clip a choice. */
+		.opts > :global(*) {
+			grid-column: 1 / -1;
+		}
+	}
+	@container (max-width: 264px) {
+		/* High UI zoom: keep every choice visible rather than clipping the last cells. */
+		.opts :global(.seg) {
+			grid-auto-flow: row;
+			grid-template-columns: repeat(auto-fit, minmax(min(100%, 60px), 1fr));
+		}
 	}
 	.manage {
 		display: inline-flex;
