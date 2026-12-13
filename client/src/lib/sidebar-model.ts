@@ -79,7 +79,7 @@ export const newKey = (key: string) => `new${SEP}${key}`;
 import { t } from "./i18n";
 
 /** The icons a row's menu uses (a subset of the app's icon names, so no component import is needed here). */
-export type MenuIcon = "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork" | "bot";
+export type MenuIcon = "settings" | "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork" | "bot";
 
 /** One entry of a row's "more" menu. */
 export interface MenuEntry {
@@ -99,6 +99,7 @@ export type RowTarget = { kind: "session"; x: { id: string; title: string; sched
 /** What the menu entries do; the sidebar supplies these, so the entries themselves are plain data. */
 export interface RowActions {
 	renameTab(id: string, title: string): void;
+	sessionSettings?(id: string): void;
 	renameGroup(group: { id: string; name: string }): void;
 	/** Only offered for the open server (grouping opens a palette of its sessions) */
 	groupWith?(tab: { id: string; title: string }): void;
@@ -173,6 +174,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 	// most used first, grouping in the middle, and the way out (close) last
 	return [
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
+		...(target.kind === "session" && act.sessionSettings ? [{ icon: "settings", label: t("세션 설정"), title: "", run: () => act.sessionSettings!(x.id) } satisfies MenuEntry] : []),
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
 		// a pane is already grouped: it changes groups by dragging, or by leaving first

@@ -203,6 +203,17 @@ describe("moving a session between working trees", () => {
 		expect(await lastToolText(s.id)).toStartWith(main);
 	});
 
+	test("a cleared chat starts in its previous working tree before the first prompt", async () => {
+		const { json: s } = await api("POST", "/sessions", { cwd: main });
+		await api("PATCH", `/sessions/${s.id}`, { workDir: wt });
+		const { json: cleared } = await api("POST", `/sessions/${s.id}/clear`);
+		expect(cleared.activeDir).toBe(wt);
+		expect(await activeDir(cleared.id)).toBe(wt);
+		await run(cleared.id, "hello"); // consume the initial worktree hint before the echo fixture parses a command
+		await run(cleared.id, "!bash pwd");
+		expect(await lastToolText(cleared.id)).toStartWith(wt);
+	});
+
 	test("the user moves a session with PATCH workDir, and its agent hears of it with the next message", async () => {
 		const { json: s } = await api("POST", "/sessions", { cwd: main });
 		expect((await api("GET", `/sessions/${s.id}/workdirs`)).json.workdirs).toEqual([

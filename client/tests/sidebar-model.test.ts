@@ -128,6 +128,18 @@ describe("row menu", () => {
 	test("a conversation can be renamed, grouped and closed, in that order", () => {
 		expect(run({ kind: "session", x: { id: "s1", title: "Chat" } })).toEqual({ icons: ["pencil", "columns", "x"], calls: ["rename s1 Chat", "groupWith s1", "close s1"] });
 	});
+	test("session settings use the clicked chat, including a split pane but never a terminal or group", () => {
+		const actions = { ...act, sessionSettings: (id: string) => calls.push(`settings ${id}`) };
+		const x = { id: "other", title: "Other" };
+		for (const member of [false, true]) {
+			const items = rowMenuEntries({ kind: "session", x }, actions, member);
+			expect(items[1]?.icon).toBe("settings");
+			items[1]!.run();
+			expect(calls.pop()).toBe("settings other");
+		}
+		expect(rowMenuEntries({ kind: "terminal", x }, actions).some((item) => item.icon === "settings")).toBe(false);
+		expect(rowMenuEntries({ kind: "group", g: { id: "g", name: "Group" } }, actions).some((item) => item.icon === "settings")).toBe(false);
+	});
 	test("a terminal closes as a terminal, not as a conversation", () => {
 		expect(run({ kind: "terminal", x: { id: "t1", title: "sh" } })).toEqual({ icons: ["pencil", "columns", "x"], calls: ["rename t1 sh", "groupWith t1", "closeTerminal t1"] });
 	});

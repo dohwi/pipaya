@@ -156,7 +156,8 @@
 			fail: () => { if (roles?.key === key) roles = null; },
 		});
 	});
-	const rolesHere = $derived(roles && roles.key === rolesKey && !(app.toolsInfo?.disabled ?? []).includes("delegate") ? roles : null);
+	const delegateOn = $derived(app.session(pane.id)?.toolOverrides?.delegate ?? !app.toolsInfo?.disabled.includes("delegate"));
+	const rolesHere = $derived(roles && roles.key === rolesKey && delegateOn ? roles : null);
 	const rolesCount = $derived(rolesHere ? rolesHere.global.length + rolesHere.project.length : 0);
 	const rolesTip = $derived(
 		rolesHere

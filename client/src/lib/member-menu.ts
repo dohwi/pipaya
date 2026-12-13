@@ -20,6 +20,7 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 		target,
 		{
 			renameTab: rename,
+			sessionSettings: (sid) => app.openSessionSettings(sid),
 			renameGroup: () => {},
 			groupWith: chooseGroup,
 			closeSession: (sid) => void app.close(sid),

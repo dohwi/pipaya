@@ -97,6 +97,7 @@
 		subagents: () => import("./components/agent/SubagentsDialog.svelte"),
 		lightbox: () => import("./components/chat/Lightbox.svelte"),
 		queue: () => import("./components/chat/QueueModal.svelte"),
+		sessionSettings: () => import("./components/agent/SessionSettingsDialog.svelte"),
 		goal: () => import("./components/agent/GoalDialog.svelte"),
 		filePreview: () => import("./components/chat/FilePreview.svelte"),
 		workspaceFile: () => import("./components/workspace/WorkspaceFilePane.svelte"),
@@ -627,6 +628,9 @@
 	<Lazy load={load.queue} />
 {/if}
 
+{#if app.ui.sessionSettings}
+	{#key app.ui.sessionSettings}<Lazy load={load.sessionSettings} target={app.ui.sessionSettings} />{/key}
+{/if}
 {#if app.goalDialog}
 	{#key app.goalDialog}<Lazy load={load.goal} />{/key}
 {/if}

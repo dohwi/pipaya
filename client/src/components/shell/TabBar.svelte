@@ -184,6 +184,7 @@
 	const tabItems = (x: Tab): RowMenuItem[] =>
 		rowMenuEntries(targetOf(x), {
 			renameTab: (id, title) => rename.start(id, title),
+			sessionSettings: (id) => app.openSessionSettings(id),
 			renameGroup: (g) => rename.start(g.id, g.name),
 			groupWith: chooseGroup,
 			arrangeGroup: (id) => chooseGroupLayout(id),

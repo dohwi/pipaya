@@ -84,7 +84,7 @@ export class SessionDescriber {
 		return {
 			title: tasks.sessionTitle && !prev?.sessionTitle && !state.titleAuto && isAutomaticTitle(record, firstText, shortTitle),
 			purpose: tasks.sessionPurpose && !prev?.sessionPurpose && !state.purposeAuto && !record.purpose,
-			name: allowName && tasks.sessionName && !prev?.sessionName && !record.parentId && origin !== "peer" && codenamePrefixOf(record.name) !== null,
+			name: allowName && !record.namePinned && tasks.sessionName && !prev?.sessionName && !record.parentId && origin !== "peer" && codenamePrefixOf(record.name) !== null,
 		};
 	}
 
@@ -194,7 +194,7 @@ export class SessionDescriber {
 					}
 				}
 				if (want.name && liveTasks.sessionName) {
-					if (now.parentId || origin === "peer" || now.name !== initialName || codenamePrefixOf(now.name) === null) {
+					if (now.namePinned || now.parentId || origin === "peer" || now.name !== initialName || codenamePrefixOf(now.name) === null) {
 						prevDone.sessionName = true;
 					} else if (found.name) {
 						const taken = this.deps.takenNames?.() ?? this.deps.store.allNames();

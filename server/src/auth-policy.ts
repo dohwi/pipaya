@@ -84,6 +84,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && method === "GET")) ||
 	path === "/sessions/:id/acp/mode" ||
 	path === "/sessions/:id/acp/warm" ||
+	path === "/sessions/:id/clear" ||
 	path === "/sessions/:id/questions/:toolCallId" ||
 	/^\/sessions\/[^/]+\/questions\//.test(path) ||
 	path === "/sessions/:id/files" ||

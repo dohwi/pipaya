@@ -631,6 +631,9 @@ class AppStore {
   /** Bumped by `goals_updated` and server reconnects (GoalBook itself follows every server directly). */
   get goalsTick(): number { return this.ui.goalsTick; }
   set goalsTick(v: number) { this.ui.goalsTick = v; }
+  openSessionSettings(id: string, serverId = this.serverId) {
+    if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
+  }
   /** Session whose goal edit dialog is open. null = closed. */
   get goalDialog(): string | null { return this.ui.goalDialog; }
   set goalDialog(v: string | null) { this.ui.goalDialog = v; }
@@ -2870,7 +2873,7 @@ class AppStore {
 
   /**
    * `/clear` (and its shortcut): start over in the focused pane only. The pane's session is swapped for a new one (same
-   * title, working directory/worktree, model settings, solo pin/tab position, and graph pin), in a group as well as
+   * title, handle, tools, working directory/worktree, model settings, solo pin/tab position, and graph pin), in a group as well as
    * outside one, and the rest of the group stays as it is. The old chat is closed (still on the server, reopened from
    * the conversation list). Without an open chat this is a plain `startChat`.
    */
@@ -2886,13 +2889,15 @@ class AppStore {
       const { input, activeDir } = buildClearedSessionInput(from);
       let made: Session;
       try {
-        made = await link.api.createSession(input);
+        // Servers with tool overrides transfer the handle and preferences atomically. Never retry a
+        // failed clear as a plain create: the server might already have moved the handle.
+        made = from.toolOverrides === undefined ? await link.api.createSession(input) : await link.api.clearSession(from.id);
       } catch (e) {
         this.probeIfNetwork(link, e);
         return this.fail(e, t("새 대화를 만들지 못했습니다"));
       }
       if (this.links[sid] !== link) return;
-      if (activeDir) {
+      if (activeDir && from.toolOverrides === undefined) {
         try {
           made = await link.api.patchSession(made.id, { workDir: activeDir });
         } catch (e) {
