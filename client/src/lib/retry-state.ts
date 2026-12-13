@@ -1,5 +1,8 @@
 /** The "model call is being retried" state the server announces with `run_retrying`. */
 export interface RetryState {
+	/** The failed call, not the selection for the next one. Older servers send neither field. */
+	provider?: string;
+	model?: string;
 	attempt: number;
 	maxRetries: number;
 	/** Wait before the next try; 0 from an older server that did not send it */
@@ -14,6 +17,7 @@ export interface RetryState {
 export function parseRetrying(d: Record<string, unknown>, at: number): RetryState {
 	const delay = Number(d.delayMs);
 	return {
+		...(typeof d.provider === "string" && typeof d.model === "string" ? { provider: d.provider, model: d.model } : {}),
 		attempt: Number(d.attempt) || 1,
 		maxRetries: Number(d.maxRetries) || 1,
 		delayMs: Number.isFinite(delay) && delay > 0 ? delay : 0,

@@ -8,6 +8,8 @@ export interface RetrySleepResult {
 }
 
 export interface RetryNotice {
+	provider: string;
+	model: string;
 	attempt: number;
 	maxRetries: number;
 	delayMs: number;
@@ -70,7 +72,7 @@ export async function retryDroppedMidStream(opts: MidStreamRetryOptions): Promis
 		}
 		const delayMs = kind === "unknown" ? cfg.baseDelayMs : retryDelayMs({ baseDelayMs: cfg.baseDelayMs, maxAgentDelayMs: cfg.maxDelayMs }, attempt);
 		const reason = retryReason(last.errorMessage);
-		opts.onRetry?.({ attempt, maxRetries, delayMs, restart: true, ...(reason ? { reason } : {}) });
+		opts.onRetry?.({ provider: last.provider, model: last.model, attempt, maxRetries, delayMs, restart: true, ...(reason ? { reason } : {}) });
 
 		const waited = await opts.sleep(delayMs);
 		if (waited.forceStopped) return { attempts, aborted: false, forceStopped: true, error: null };
@@ -121,7 +123,7 @@ export async function recoverWithFallback<T extends { label: string }>(opts: Fal
 
 	const delayMs = opts.delayMs ?? 1000;
 	const reason = retryReason(`${last.errorMessage ?? "zero output"} → ${target.label}`);
-	opts.onRetry?.({ attempt: 1, maxRetries: 1, delayMs, ...(last.content.length ? { restart: true } : {}), ...(reason ? { reason } : {}) });
+	opts.onRetry?.({ provider: last.provider, model: last.model, attempt: 1, maxRetries: 1, delayMs, ...(last.content.length ? { restart: true } : {}), ...(reason ? { reason } : {}) });
 
 	const waited = await opts.sleep(delayMs);
 	if (waited.forceStopped) return { attempted: false, aborted: false, forceStopped: true, error: null };

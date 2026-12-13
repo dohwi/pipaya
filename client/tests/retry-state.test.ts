@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { parseRetrying, secondsLeft } from "../src/lib/retry-state";
 
 test("parses a full run_retrying payload", () => {
-	const r = parseRetrying({ attempt: 2, maxRetries: 6, delayMs: 4000, reason: "connect ECONNREFUSED" }, 1000);
-	expect(r).toEqual({ attempt: 2, maxRetries: 6, delayMs: 4000, reason: "connect ECONNREFUSED", at: 1000 });
+	const r = parseRetrying({ provider: "proxy", model: "vendor/a", attempt: 2, maxRetries: 6, delayMs: 4000, reason: "connect ECONNREFUSED" }, 1000);
+	expect(r).toEqual({ provider: "proxy", model: "vendor/a", attempt: 2, maxRetries: 6, delayMs: 4000, reason: "connect ECONNREFUSED", at: 1000 });
 });
 
 test("an older server without delayMs/reason still works", () => {
 	const r = parseRetrying({ attempt: 1, maxRetries: 6 }, 5);
+	expect(r.provider).toBeUndefined();
+	expect(r.model).toBeUndefined();
 	expect(r.delayMs).toBe(0);
 	expect(r.reason).toBe("");
 	expect(secondsLeft(r, 99999)).toBe(0);

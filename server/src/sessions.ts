@@ -2929,7 +2929,7 @@ export class SessionManager {
 			for (const key of candidates.slice(0, take)) omitted.add(key);
 			live.omittedImages = omitted;
 			const reason = retryReason(`${last.errorMessage ?? "request refused"} → leaving ${take} older picture${take === 1 ? "" : "s"} out`);
-			this.bus.publish(id, "run_retrying", { attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, pendingDrop: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
+			this.bus.publish(id, "run_retrying", { provider: last.provider, model: last.model, attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, pendingDrop: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
 			this.dropLastReply(id, live);
 			tried = true;
 			try {
@@ -3157,7 +3157,10 @@ export class SessionManager {
 			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver), requestedTier(m.provider, m.id));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
-			onRetry: (attempt, maxRetries, delayMs, errorMessage) => this.bus.publish(record.id, "run_retrying", { attempt, maxRetries, delayMs, ...(retryReason(errorMessage) ? { reason: retryReason(errorMessage) } : {}) }, { ephemeral: true }),
+			onRetry: (attempt, maxRetries, delayMs, errorMessage, source) => {
+				const reason = retryReason(errorMessage);
+				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}) }, { ephemeral: true });
+			},
 		});
 		const agent = new Agent({
 			initialState: {
@@ -3378,7 +3381,7 @@ export class SessionManager {
 			const fromName = this.accountName(from);
 			const toName = this.accountName(target.profile);
 			attempted = true;
-			this.bus.publish(id, "run_retrying", { attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "limit" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
+			this.bus.publish(id, "run_retrying", { provider: last.provider, model: last.model, attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "limit" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
 			// the session is on the other account from now on (the same model of the CLI when it offers it)
 			const prevThinking = this.store.get(id)?.thinkingLevel ?? "medium";
 			const updated = this.store.update(id, { provider: target.provider, model: target.model, thinkingLevel: clampThinkingLevel(prevThinking, model), serviceTier: this.startingTier(target.provider, target.model) });
