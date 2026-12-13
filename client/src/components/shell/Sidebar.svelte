@@ -44,6 +44,7 @@
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, shortName, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
+	import { indexFolderLabels } from "../../lib/sidebar-labels";
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
@@ -101,9 +102,12 @@
 			// The shared list (see app.blocksByServer): the rail and the shortcuts walk the same one.
 			const blocks = app.blocksByServer[server.id] ?? [];
 			const dirs = flattenBlocks(blocks);
+			const paths = dirs.map(d => d.path);
+			const repos = link?.repos ?? {};
+			const folderLabels = indexFolderLabels(blocks, repos, ws?.home, path => app.sidebar.dirName(server.id, path));
 			const scheduled = app.scheduledDirByServer[server.id] ?? null;
 			const total = dirs.reduce((sum, x) => sum + dirPaneCount(x), 0) + (scheduled ? dirPaneCount(scheduled) : 0);
-			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos: link?.repos ?? {}, root: ws?.root, total, dirs, scheduled, blocks };
+			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos, root: ws?.root, total, dirs, paths, folderLabels, scheduled, blocks };
 		});
 		// A server that is up rises above the ones still being checked, and both above the unreachable (shown only; the saved order is untouched).
 		return orderServers(list);
@@ -114,7 +118,7 @@
 		for (const n of nodes)
 			if (n.loaded && n.state === "online" && (n.dirs.length || n.scheduled)) {
 				const allDirs = n.scheduled ? [...n.dirs, n.scheduled] : n.dirs;
-				untrack(() => app.sidebar.pin(n.server.id, n.dirs.map((d) => d.path), allDirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path])))));
+				untrack(() => app.sidebar.pin(n.server.id, n.paths, allDirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path])))));
 			}
 	});
 	/** Activity of a session, from its own server's live state. */

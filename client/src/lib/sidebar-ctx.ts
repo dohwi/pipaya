@@ -6,6 +6,7 @@ import type { DragMarks } from "./drag-marks.svelte";
 import type { InlineRename } from "./inline-rename.svelte";
 import type { DirBlock, Tab } from "./nav";
 import type { RepoInfo, SidebarBlock } from "./projects";
+import type { indexFolderLabels } from "./sidebar-labels";
 import type { RowTarget } from "./sidebar-model";
 import type { Activity } from "./activity";
 import type { Group, Session } from "./types";
@@ -24,6 +25,8 @@ export interface SidebarNode {
 	home: string | undefined;
 	total: number;
 	dirs: DirBlock[];
+	paths: string[];
+	folderLabels: ReturnType<typeof indexFolderLabels>;
 	/** Dedicated scheduled-task sessions of this server, kept outside regular folders (null when none) */
 	scheduled: DirBlock | null;
 	/** The same folders as listed: plain folders, and projects holding a repository's folders together */
