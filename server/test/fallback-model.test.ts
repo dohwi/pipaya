@@ -24,12 +24,14 @@ const api = async (method: any, url: string, payload?: unknown) => {
 };
 
 let failPrimary = false;
+let beforeFailure: (() => Promise<void>) | undefined;
 beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "pipaya-fallback-"));
 	ws = join(dir, "ws");
 	mkdirSync(ws, { recursive: true });
-	upstream = startEchoUpstream((body) => {
+	upstream = startEchoUpstream(async (body) => {
 		if (failPrimary && body?.model === ECHO_MODEL.id) {
+			await beforeFailure?.();
 			return Response.json(
 				{ error: { message: "upstream stream closed with zero output", type: "server_error", code: "internal_server_error" } },
 				{ status: 502 },
@@ -75,6 +77,30 @@ describe("fallback model", () => {
 
 		expect((await api("PUT", "/fallback-model", { model: null })).json.settings.model).toBeNull();
 	});
+
+	test("a model change in flight does not relabel the failing request", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		const retries: unknown[] = [];
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "run_retrying") retries.push(e.data);
+		}, id);
+		failPrimary = true;
+		beforeFailure = async () => {
+			failPrimary = false;
+			await api("PATCH", `/sessions/${id}`, { model: FALLBACK.id });
+		};
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "switch during the first call" });
+			await untilIdle(id);
+			expect((await api("GET", `/sessions/${id}`)).json.model).toBe(FALLBACK.id);
+			expect(retries).toHaveLength(1);
+			expect(retries[0]).toMatchObject({ provider: "echo", model: ECHO_MODEL.id });
+		} finally {
+			off();
+			failPrimary = false;
+			beforeFailure = undefined;
+		}
+	}, { timeout: 10_000 });
 
 	test("switches to the fallback model after repeated zero-output failures without changing the session model", async () => {
 		expect((await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } })).status).toBe(200);
