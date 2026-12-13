@@ -47,7 +47,7 @@ import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResult
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, loadSubagents, SUBAGENT_NAME, SUBAGENT_TIMEOUT_MS, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
-import { COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
+import { classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
@@ -1454,7 +1454,13 @@ export class SessionManager {
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
 				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
-				if (m && !live.acp && !isAcpProvider(updated.provider)) live.agent.state.model = m;
+				if (m && !live.acp && !isAcpProvider(updated.provider)) {
+					live.agent.state.model = m;
+					if (modelChanged && live.running) {
+						live.retrySelection = { provider: m.provider, model: m.id };
+						live.retryWait?.abort();
+					}
+				}
 			}
 			if (clean.thinkingLevel) live.agent.state.thinkingLevel = clean.thinkingLevel;
 			if (live.acp && "serviceTier" in clean) live.acp.serviceTier = updated.serviceTier ?? null;
@@ -2559,6 +2565,7 @@ export class SessionManager {
 		this.peers.resetRun(id);
 		this.delegates.resetRun(id);
 		live.running = true;
+		live.retrySelection = undefined;
 		this.stopped.delete(id);
 		live.origin = origin;
 		live.unattended = false;
@@ -2618,34 +2625,11 @@ export class SessionManager {
 						error = e instanceof Error ? e.message : String(e);
 					}
 				}
-				// The gateway closed the socket after part of the reply had streamed: a half-written answer cannot be resumed,
-				// so drop it and ask again with backoff instead of ending the run on a transport hiccup.
-				if (ownLoop && !error && !live.forceStopped && live.stopCause !== "shutdown") {
-					const retried = await retryDroppedMidStream({
-						getLastMessage: () => live.agent.state.messages[live.agent.state.messages.length - 1],
-						shouldStop: () => live.forceStopped || live.stopCause === "shutdown",
-						sleep: async (delayMs) => {
-							const wait = new AbortController();
-							live.retryWait = wait;
-							await sleepAbortable(delayMs, wait.signal);
-							live.retryWait = undefined;
-							return { aborted: wait.signal.aborted, forceStopped: live.forceStopped };
-						},
-						dropLastReply: () => this.dropLastReply(id, live),
-						continueRun: () => live.agent.continue(),
-						onRetry: (notice) => this.bus.publish(id, "run_retrying", notice.restart ? { ...notice, pendingDrop: true } : notice, { ephemeral: true }),
-						catchErrors: true,
-					});
-					if (retried.forceStopped) return; // run_finished was already published when it was cut loose
-					if (retried.aborted && (live.stopCause as RunStopCause | undefined) !== "shutdown") interrupted = true;
-					if (retried.error !== null) error = retried.error;
-				}
-				// When the primary model stalls repeatedly with zero output, switch to the configured fallback model for this run.
-				if (ownLoop && !error && !interrupted && !live.forceStopped && !live.stopCause) {
-					const fb = await this.recoverWithFallbackModel(id, live);
+				if (ownLoop && !error && !live.forceStopped && !live.stopCause) {
+					const recovery = await this.recoverModelFailure(id, live);
 					if (live.forceStopped) return;
-					if (fb.interrupted) interrupted = true;
-					if (fb.error !== undefined && fb.error !== null) error = fb.error;
+					interrupted = !!recovery.interrupted;
+					error = recovery.error ?? null;
 				}
 				// Repeated zero-output failures on a large transcript (e.g. 300k+ tokens where Gemini/CLIProxyAPI stalls
 				// deterministically even after pre-commit / mid-stream retries): compact once and continue.
@@ -2655,6 +2639,13 @@ export class SessionManager {
 					error = null;
 					try {
 						await live.agent.continue();
+						// Don't compact twice, but still honor a selection made during this final request.
+						const last = live.agent.state.messages.at(-1);
+						if (last?.role === "assistant" && last.stopReason === "error" && this.shouldSwitchRetry(live, last)) {
+							const recovery = await this.recoverModelFailure(id, live);
+							interrupted = !!recovery.interrupted;
+							error = recovery.error ?? null;
+						}
 					} catch (e) {
 						error = e instanceof Error ? e.message : String(e);
 					}
@@ -2950,14 +2941,92 @@ export class SessionManager {
 		return { error };
 	}
 
+	private shouldSwitchRetry(live: Live, source: RetryModel): boolean {
+		const target = live.retrySelection;
+		return !!target && (target.provider !== source.provider || target.model !== source.model);
+	}
+
+	private async waitForRetry(live: Live, delayMs: number, signal?: AbortSignal) {
+		const wait = new AbortController();
+		live.retryWait = wait;
+		try {
+			if (!live.stopCause && !live.forceStopped) await sleepAbortable(delayMs, signal ? AbortSignal.any([signal, wait.signal]) : wait.signal);
+		} finally {
+			live.retryWait = undefined;
+		}
+		return { aborted: !!live.stopCause, forceStopped: live.forceStopped };
+	}
+
+	/** pi polls steering at the very start of continue(). Keep the failed request intact, then put
+	 * pending steers back in order before dispatch so the next turn receives them as usual. */
+	private async retrySelectedModel(live: Live) {
+		const { agent } = live;
+		const held = agentQueue(live, "steer")?.splice(0) ?? [];
+		if (!held.length) return agent.continue();
+		const prepare = agent.prepareRequest;
+		const restore = () => {
+			agent.prepareRequest = prepare;
+			if (!live.stopCause && !live.forceStopped) agentQueue(live, "steer")?.unshift(...held.splice(0));
+		};
+		agent.prepareRequest = (request, signal) => {
+			restore();
+			return prepare?.(request, signal);
+		};
+		try { await agent.continue(); } finally { restore(); }
+	}
+
+	/** A new agent continuation rebuilds the provider context, reasoning level and tier. Only the failed
+	 * assistant reply is replaced: earlier tool calls and their results stay in the transcript. */
+	private async recoverModelFailure(id: string, live: Live): Promise<{ interrupted?: boolean; error?: string | null }> {
+		const lastMessage = () => live.agent.state.messages.at(-1);
+		const switching = () => {
+			const last = lastMessage();
+			return last?.role === "assistant" && last.stopReason === "error" && this.shouldSwitchRetry(live, last);
+		};
+		while (!live.forceStopped && !live.stopCause) {
+			const last = lastMessage();
+			if (last?.role !== "assistant" || last.stopReason !== "error") break;
+			if (switching()) {
+				if (classifyUpstreamError(last) === "permanent") break;
+				const target = live.retrySelection!;
+				live.retrySelection = undefined;
+				this.dropLastReply(id, live);
+				this.bus.publish(id, "run_model_switched", { provider: last.provider, model: last.model, target }, { ephemeral: true });
+				try {
+					await this.retrySelectedModel(live);
+				} catch (e) {
+					return { error: e instanceof Error ? e.message : String(e) };
+				}
+				continue;
+			}
+			const retried = await retryDroppedMidStream({
+				getLastMessage: lastMessage,
+				shouldStop: () => live.forceStopped || !!live.stopCause || switching(),
+				sleep: (delayMs) => this.waitForRetry(live, delayMs),
+				dropLastReply: () => this.dropLastReply(id, live),
+				continueRun: () => live.agent.continue(),
+				onRetry: (notice) => this.bus.publish(id, "run_retrying", { ...notice, pendingDrop: true }, { ephemeral: true }),
+				catchErrors: true,
+			});
+			if (retried.forceStopped || retried.aborted || retried.error !== null || live.stopCause) {
+				return { interrupted: retried.aborted && live.stopCause !== "shutdown", error: retried.error };
+			}
+			if (switching()) continue;
+			const fb = await this.recoverWithFallbackModel(id, live, switching);
+			if (!switching() || fb.interrupted || fb.error) return fb;
+		}
+		return {};
+	}
+
 	/**
 	 * When the primary model repeatedly terminates with zero output, retries the failed turn on the configured fallback
 	 * model for the remainder of this run without altering the session's saved primary model.
 	 */
-	private async recoverWithFallbackModel(id: string, live: Live): Promise<{ attempted: boolean; interrupted?: boolean; error?: string | null }> {
+	private async recoverWithFallbackModel(id: string, live: Live, switching: () => boolean): Promise<{ attempted: boolean; interrupted?: boolean; error?: string | null }> {
 		if (!this.fallbackModel) return { attempted: false };
 		const fallbackSettings = this.fallbackModel;
 		const res = await recoverWithFallback({
+			shouldSwitch: switching,
 			getLastMessage: () => live.agent.state.messages[live.agent.state.messages.length - 1],
 			resolveFallback: async () => {
 				const activeModel = live.agent.state.model;
@@ -2969,13 +3038,7 @@ export class SessionManager {
 				if (!fbModel) return null;
 				return { fb, fbModel, label: `${fb.provider}/${fb.model}` };
 			},
-			sleep: async (delayMs) => {
-				const wait = new AbortController();
-				live.retryWait = wait;
-				await sleepAbortable(delayMs, wait.signal);
-				live.retryWait = undefined;
-				return { aborted: wait.signal.aborted, forceStopped: live.forceStopped };
-			},
+			sleep: (delayMs) => this.waitForRetry(live, delayMs),
 			dropLastReply: () => this.dropLastReply(id, live),
 			runWithFallback: async ({ fb, fbModel }) => {
 				const prevModel = live.agent.state.model;
@@ -3157,6 +3220,8 @@ export class SessionManager {
 			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver), requestedTier(m.provider, m.id));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
+			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
+			sleep: async (ms, signal) => { await this.waitForRetry(live, ms, signal); },
 			onRetry: (attempt, maxRetries, delayMs, errorMessage, source) => {
 				const reason = retryReason(errorMessage);
 				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}) }, { ephemeral: true });
@@ -3171,6 +3236,7 @@ export class SessionManager {
 				messages: history,
 			},
 			streamFn: async (m, ctx, opts) => {
+				if (live.retrySelection?.provider === m.provider && live.retrySelection.model === m.id) live.retrySelection = undefined;
 				const { isProvisionalInputValid, ...options } = opts ?? {};
 				if (!isProvisionalInputValid) return stream(m, ctx, opts);
 				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.

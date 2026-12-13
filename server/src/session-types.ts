@@ -143,7 +143,9 @@ export interface Live {
 	 * count. Projection only: the stored history keeps them. Lives as long as this runtime, so later turns do not fail again.
 	 */
 	omittedImages?: Set<string>;
-	/** Set while a dropped stream waits for its retry; aborting it stops the wait and ends the run as aborted. */
+	/** A session model change not yet used for a request in this run. Never set by automatic fallback. */
+	retrySelection?: ModelChoiceValue;
+	/** Wake a retry on either a stop or a model change; only a stop cancels the run. */
 	retryWait?: AbortController;
 	/** Follow-ups that wait for the run to end, in the order they were typed: `/compact` and whatever was typed after it. */
 	deferred?: Deferred[];

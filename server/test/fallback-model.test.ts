@@ -11,6 +11,7 @@ let dir: string;
 let ws: string;
 let upstream: EchoUpstream;
 const FALLBACK = { id: "echo-fallback", name: "Echo fallback", contextWindow: 8192, maxTokens: 1024, reasoning: false, vision: false };
+const SELECTED = { ...ECHO_MODEL, id: "echo-selected", name: "Echo selected" };
 const IMAGE_MODEL = { id: "echo-image", name: "Echo image", contextWindow: 4096, maxTokens: 1024, reasoning: false, vision: false, imageGeneration: true };
 
 const api = async (method: any, url: string, payload?: unknown) => {
@@ -24,14 +25,14 @@ const api = async (method: any, url: string, payload?: unknown) => {
 };
 
 let failPrimary = false;
-let beforeFailure: (() => Promise<void>) | undefined;
+let intercept: Parameters<typeof startEchoUpstream>[0];
 beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "pipaya-fallback-"));
 	ws = join(dir, "ws");
 	mkdirSync(ws, { recursive: true });
 	upstream = startEchoUpstream(async (body) => {
+		if (intercept) return intercept(body);
 		if (failPrimary && body?.model === ECHO_MODEL.id) {
-			await beforeFailure?.();
 			return Response.json(
 				{ error: { message: "upstream stream closed with zero output", type: "server_error", code: "internal_server_error" } },
 				{ status: 502 },
@@ -41,7 +42,7 @@ beforeAll(async () => {
 	});
 	const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 	app = await buildApp(cfg, { strictResponses: true, home: join(dir, "home") });
-	expect((await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL, FALLBACK, IMAGE_MODEL] })).status).toBe(200);
+	expect((await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL, SELECTED, FALLBACK, IMAGE_MODEL] })).status).toBe(200);
 	expect((await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id })).status).toBe(200);
 	expect((await api("PUT", "/configuration/delegate", { roles: "any", policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 })).status).toBe(200);
 });
@@ -78,29 +79,150 @@ describe("fallback model", () => {
 		expect((await api("PUT", "/fallback-model", { model: null })).json.settings.model).toBeNull();
 	});
 
-	test("a model change in flight does not relabel the failing request", async () => {
+	const requestModels = () => upstream.requests.filter((r) => r.path.endsWith("/chat/completions")).map((r) => r.body.model);
+	const unavailable = () => Response.json({ error: { message: "rate limit exceeded", type: "rate_limit_error" } }, { status: 429 });
+
+	test("a healthy call stays on A; a failed call after a completed tool switches immediately to B, ahead of fallback", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
-		const retries: unknown[] = [];
+		await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } });
+		const events: unknown[] = [];
 		const off = app.bus.subscribe((e) => {
-			if (e.type === "run_retrying") retries.push(e.data);
+			if (e.type === "run_retrying" || e.type === "run_model_switched") events.push(e.data);
 		}, id);
-		failPrimary = true;
-		beforeFailure = async () => {
-			failPrimary = false;
-			await api("PATCH", `/sessions/${id}`, { model: FALLBACK.id });
+		upstream.requests.length = 0;
+		intercept = async (body) => {
+			if (body.model !== ECHO_MODEL.id) return;
+			if (body.messages.at(-1).role === "tool") return unavailable();
+			await api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
 		};
 		try {
-			await api("POST", `/sessions/${id}/messages`, { text: "switch during the first call" });
+			await api("POST", `/sessions/${id}/messages`, { text: "!ls {}" });
 			await untilIdle(id);
-			expect((await api("GET", `/sessions/${id}`)).json.model).toBe(FALLBACK.id);
-			expect(retries).toHaveLength(1);
-			expect(retries[0]).toMatchObject({ provider: "echo", model: ECHO_MODEL.id });
+			expect(requestModels()).toEqual([ECHO_MODEL.id, ECHO_MODEL.id, SELECTED.id]);
+			expect(events).toEqual([{ provider: "echo", model: ECHO_MODEL.id, target: { provider: "echo", model: SELECTED.id } }]);
+			const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages;
+			expect(msgs.filter((m: any) => m.role === "toolResult")).toHaveLength(1);
+			expect(msgs.at(-1).message).toMatchObject({ stopReason: "stop", model: SELECTED.id });
+			expect((await api("GET", `/sessions/${id}`)).json.model).toBe(SELECTED.id);
+		} finally {
+			off();
+			intercept = undefined;
+			await api("PUT", "/fallback-model", { model: null });
+		}
+	});
+
+	for (const midstream of [false, true]) test(`switch during ${midstream ? "mid-stream" : "pre-reply"} backoff wakes immediately; B gets its own budget`, async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		const notices: any[] = [];
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "run_retrying") notices.push(e.data);
+		}, id);
+		upstream.requests.length = 0;
+		let failB = true;
+		intercept = (body) => {
+			if (body.model === ECHO_MODEL.id && !midstream) return unavailable();
+			if (body.model === SELECTED.id && failB) {
+				failB = false;
+				return unavailable();
+			}
+		};
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: midstream ? "!drop retry on B" : "retry on B" });
+			for (let i = 0; i < 300 && !notices.length; i++) await Bun.sleep(10);
+			expect(notices[0]).toMatchObject({ model: ECHO_MODEL.id, attempt: 1 });
+			expect(!!notices[0].restart).toBe(midstream);
+			if (!midstream) await api("POST", `/sessions/${id}/messages`, { text: "queued while waiting", mode: "steer" });
+			const start = Date.now();
+			await api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
+			while (requestModels().length < 2 && Date.now() - start < 1500) await Bun.sleep(10);
+			expect(requestModels()).toEqual([ECHO_MODEL.id, SELECTED.id]);
+			await untilIdle(id);
+			expect(notices[1]).toMatchObject({ model: SELECTED.id, attempt: 1, maxRetries: 6 });
+			if (midstream) expect(requestModels()).toEqual([ECHO_MODEL.id, SELECTED.id, SELECTED.id]);
+			else {
+				expect(requestModels()).toEqual([ECHO_MODEL.id, SELECTED.id, SELECTED.id, SELECTED.id]);
+				expect(upstream.requests[1]!.body.messages).toEqual(upstream.requests[0]!.body.messages);
+				expect(JSON.stringify(upstream.requests[3]!.body.messages)).toContain("queued while waiting");
+			}
+		} finally {
+			off();
+			intercept = undefined;
+		}
+	}, { timeout: 15_000 });
+
+	test("the last selection wins, even when only the provider differs from the failing call", async () => {
+		await api("PUT", "/configuration/providers/other", echoProviderBody(upstream.baseUrl, "Other"));
+		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		upstream.requests.length = 0;
+		intercept = async () => {
+			intercept = undefined;
+			await api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
+			await api("PATCH", `/sessions/${id}`, { provider: "other", model: ECHO_MODEL.id });
+			return unavailable();
+		};
+		await api("POST", `/sessions/${id}/messages`, { text: "switch twice" });
+		await untilIdle(id);
+		expect(requestModels()).toEqual([ECHO_MODEL.id, ECHO_MODEL.id]);
+		const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages;
+		expect(msgs.at(-1).message).toMatchObject({ provider: "other", model: ECHO_MODEL.id, stopReason: "stop" });
+	});
+
+	test("stopping during retry cancels the run, even if the selection changes afterwards", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		upstream.requests.length = 0;
+		let waiting = false;
+		const off = app.bus.subscribe((e) => { if (e.type === "run_retrying") waiting = true; }, id);
+		intercept = unavailable;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "stop me" });
+			for (let i = 0; i < 300 && !waiting; i++) await Bun.sleep(10);
+			expect(waiting).toBe(true);
+			expect((await api("POST", `/sessions/${id}/abort`)).json.aborted).toBe(true);
+			await api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
+			await untilIdle(id);
+			expect(requestModels()).toEqual([ECHO_MODEL.id]);
+			const finished = app.bus.history({ sessionId: id, after: 0, limit: 100 }).find(e => e.type === "run_finished");
+			expect(finished?.data).toMatchObject({ status: "aborted" });
+		} finally {
+			off();
+			intercept = undefined;
+		}
+	});
+
+	test("a permanent refusal is not sent to a new model", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		upstream.requests.length = 0;
+		intercept = async () => {
+			await api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
+			return Response.json({ error: { message: "invalid request", type: "invalid_request_error" } }, { status: 400 });
+		};
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "permanent error" });
+			await untilIdle(id);
+			expect(requestModels()).toEqual([ECHO_MODEL.id]);
+		} finally { intercept = undefined; }
+	});
+
+	test("a manual selection during the fallback countdown wins over the configured fallback", async () => {
+		await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } });
+		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		upstream.requests.length = 0;
+		failPrimary = true;
+		const off = app.bus.subscribe((e) => {
+			if (e.type === "run_retrying" && (e.data as { reason?: string }).reason?.includes(FALLBACK.id)) {
+				void api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
+			}
+		}, id);
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "prefer selection" });
+			await untilIdle(id);
+			expect(requestModels()).toEqual([ECHO_MODEL.id, ECHO_MODEL.id, ECHO_MODEL.id, SELECTED.id]);
 		} finally {
 			off();
 			failPrimary = false;
-			beforeFailure = undefined;
+			await api("PUT", "/fallback-model", { model: null });
 		}
-	}, { timeout: 10_000 });
+	}, { timeout: 15_000 });
 
 	test("switches to the fallback model after repeated zero-output failures without changing the session model", async () => {
 		expect((await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } })).status).toBe(200);
