@@ -997,31 +997,13 @@ export class SessionManager {
 		};
 	}
 
-	// Only derived scalars, never message bodies, model metadata, live state or whole responses.
-	private detailCache = new Map<string, { usage: UsageTotals; tokens?: number | null }>();
-	private detailStamp?: string;
-
 	/** Repeatedly opening an unchanged, unloaded session should not decode or sum its history again. */
 	detailMetrics(record: SessionRecord): { usage: UsageTotals; context?: { tokens: number | null; contextWindow: number } } {
 		const { id } = record;
-		if (this.live.has(id) || this.store.database.inTransaction) {
-			return { usage: this.store.usage(id), context: this.contextUsage(id) ?? undefined };
-		}
-		const stamp = this.store.changeStamp();
-		if (stamp !== this.detailStamp) {
-			this.detailCache.clear();
-			this.detailStamp = stamp;
-		}
-		const metrics = this.detailCache.get(id) ?? { usage: this.store.usage(id) };
+		if (this.live.has(id)) return { usage: this.store.usage(id), context: this.contextUsage(id) ?? undefined };
 		const model = this.registry.models.getModel(record.provider, record.model);
-		if (model && metrics.tokens === undefined) {
-			metrics.tokens = this.historyContextTokens(id);
-		}
-		if (!this.detailCache.has(id)) {
-			if (this.detailCache.size >= 128) this.detailCache.delete(this.detailCache.keys().next().value!);
-			this.detailCache.set(id, metrics);
-		}
-		return { usage: { ...metrics.usage }, context: model ? { tokens: metrics.tokens!, contextWindow: model.contextWindow } : undefined };
+		const { usage, tokens } = this.store.detailMetrics(id, model ? () => this.historyContextTokens(id) : undefined);
+		return { usage, context: model ? { tokens: tokens ?? null, contextWindow: model.contextWindow } : undefined };
 	}
 
 	/** Tokens the next model request will carry (last real usage + estimate of what followed) against the model's window. */
@@ -1039,13 +1021,19 @@ export class SessionManager {
 	private historyContextTokens(id: string): number | null {
 		const compacted = this.store.latestCompaction(id);
 		const after = compacted?.uptoSeq ?? -1;
-		const limit = 16;
-		const tail = this.store.messages(id, { after, before: Infinity, tail: limit }).map(row => row.message);
-		if (tail.length < limit) return contextTokens(tail, 0, compacted?.createdAt);
-		// The synthetic summary is a user message before the tail: never an anchor or trailing estimate.
-		return anchoredContextTokens(tail, compacted?.createdAt) ?? contextTokens(
-			this.store.messages(id, { after }).map(row => row.message), 0, compacted?.createdAt,
-		);
+		// A valid usage anchor can sit just outside the first page (e.g. a batch of tool calls).
+		// Count only the suffix after it and keep memory bounded even when there is no anchor.
+		let before = Infinity, trailing = 0, limit = 16;
+		for (;;) {
+			const page = this.store.messages(id, { after, before, tail: limit });
+			const messages = page.map(row => row.message);
+			const anchored = anchoredContextTokens(messages, compacted?.createdAt);
+			if (anchored !== null) return anchored + trailing;
+			for (const message of messages) trailing += estimateTokens(message);
+			if (page.length < limit || page[0]!.seq <= after + 1) return compacted ? null : trailing;
+			before = page[0]!.seq;
+			limit = 128;
+		}
 	}
 
 	/** Always-numeric token estimate used for automatic compaction thresholds (never null after compaction). */

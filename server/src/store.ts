@@ -180,6 +180,7 @@ export class SessionStore {
 	private stmtLatestAssistantText: Statement;
 	// Only retain scalar totals for a committed prefix, never the messages or tool outputs.
 	private readonly usageCache = new Map<string, { revision: number; version: number; through: number; totals: UsageTotals }>();
+	private readonly detailCache = new Map<string, { revision: number; version: number; usage: UsageTotals; tokens?: number | null }>();
 	private stmtUsageMain: Statement;
 	private stmtUsageSummaries: Statement;
 	private stmtUsageSubagents: Statement;
@@ -245,6 +246,7 @@ export class SessionStore {
 
 	create(r: SessionRecord): void {
 		this.usageCache.delete(r.id);
+		this.detailCache.delete(r.id);
 		this.db
 			.query(
 				`INSERT INTO sessions (id, title, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
@@ -462,6 +464,7 @@ export class SessionStore {
 	/** Cascade-deletes messages, contexts, compactions, events, and all other per-session rows via foreign keys. */
 	delete(id: string): boolean {
 		this.usageCache.delete(id);
+		this.detailCache.delete(id);
 		return this.db.query("DELETE FROM sessions WHERE id = $id").run({ id }).changes > 0;
 	}
 
@@ -525,10 +528,25 @@ export class SessionStore {
 		this.replaceMessageTx(sessionId, seq, message);
 	}
 
-	/** Both halves are needed: total_changes() sees this connection's writes, data_version other connections' commits.
-	 * Deliberately conservative: even unrelated writes expire derived detail metrics. No write-side hooks or migrations. */
-	changeStamp(): string {
-		return (this.db.query("SELECT total_changes() || ':' || data_version AS stamp FROM pragma_data_version").get() as { stamp: string }).stamp;
+	/** Only committed, per-session scalars: no messages, live state, model metadata or whole responses.
+	 * history_revision covers our writes; data_version also catches commits by another SQLite connection. */
+	detailMetrics(id: string, measure?: () => number | null): { usage: UsageTotals; tokens?: number | null } {
+		if (this.db.inTransaction) return { usage: this.usage(id), tokens: measure?.() };
+		const version = this.dataVersion();
+		const revision = this.historyRevision(id);
+		let cached = this.detailCache.get(id);
+		if (!cached || cached.revision !== revision || cached.version !== version) {
+			cached = { revision, version, usage: this.usage(id) };
+			this.detailCache.delete(id);
+			if (this.detailCache.size >= 128) this.detailCache.delete(this.detailCache.keys().next().value!);
+			this.detailCache.set(id, cached);
+		}
+		if (measure && cached.tokens === undefined) cached.tokens = measure();
+		return { usage: { ...cached.usage }, tokens: cached.tokens };
+	}
+
+	private dataVersion(): number {
+		return (this.db.query("PRAGMA data_version").get() as { data_version: number }).data_version;
 	}
 
 	historyRevision(sessionId: string): number {
@@ -725,6 +743,7 @@ export class SessionStore {
 			const stripped = replaceToolMessageImages(parsed);
 			if (stripped === parsed) continue;
 			update.run({ sid: sessionId, seq: row.seq, data: JSON.stringify(stripped) });
+			this.detailCache.delete(sessionId);
 			updated++;
 		}
 		return updated;
@@ -770,6 +789,7 @@ export class SessionStore {
 					const stripped = replaceToolMessageImages(parsed);
 					if (stripped === parsed) continue;
 					update.run({ sid: row.session_id, seq: row.seq, data: JSON.stringify(stripped) });
+					this.detailCache.delete(row.session_id);
 					updated++;
 				}
 			})();
@@ -807,12 +827,14 @@ export class SessionStore {
 			this.db.query(`INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at)
 				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo ORDER BY id`)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER });
-			return this.db
+			const count = this.db
 				.query(
 					`INSERT INTO messages (session_id, seq, role, data, created_at)
 					 SELECT $to, seq, role, data, created_at FROM messages WHERE session_id = $from AND seq <= $upTo`,
 				)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER }).changes;
+			this.bumpHistoryRevision(toId);
+			return count;
 		})();
 	}
 
@@ -820,7 +842,7 @@ export class SessionStore {
 	usage(sessionId: string): UsageTotals {
 		// Never cache an uncommitted snapshot, which could survive an outer rollback.
 		if (this.db.inTransaction) return this.sumUsage(sessionId, -1);
-		const version = (this.db.query("PRAGMA data_version").get() as { data_version: number }).data_version;
+		const version = this.dataVersion();
 		const revision = this.historyRevision(sessionId);
 		const cached = this.usageCache.get(sessionId);
 		const prefix = cached?.revision === revision && cached.version === version ? cached : undefined;
