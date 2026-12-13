@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AcpProfiles } from "../src/acp/profiles.ts";
 import { ACP_BRIDGE_PROXY_FLAG, selfCommand } from "../src/acp/bridge.ts";
 import { agentLayout, MANIFEST, provisionProfile, provisionSessionProfile, unprovisionProfile } from "../src/acp/provision.ts";
 import { buildApp, type App } from "../src/app.ts";
@@ -392,6 +393,42 @@ describe("agent CLIs as subagents", () => {
 		expect(r.content[0].text).toContain("verified fixture");
 		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
 	});
+	test("a bridge delegate shares its own parent's slot but waits for a different account", async () => {
+		const profiles = ["Claude", "Codex", "Agy"].map(name => ({ id: `${name.toLowerCase()}1`, label: `${name} 1`, agent: name.toLowerCase(), enabled: true }));
+		expect((await api("PUT", "/acp/profiles", { profiles: profiles.map(p => ({ ...p, maxConcurrent: 1 })) })).status).toBe(200);
+		mkdirSync(join(dir, "acp-profiles", "claude1"), { recursive: true });
+		writeFileSync(join(dir, "acp-profiles", "claude1", ".fake-login"), "ok");
+		writeFileSync(join(ws, "sample.txt"), "worker-test-sentinel");
+		const parent = async (agent: string) => {
+			const id = (await api("POST", "/sessions", { cwd: ws, provider: `acp-${agent}`, model: `${agent}1` })).json.id as string;
+			await app.sessions.send(id, { text: "ask permission" });
+			await until(() => app.sessions.status(id).pendingQuestions, "parent holding its account slot");
+			return id;
+		};
+		const claude = await parent("claude"), agy = await parent("agy");
+		const run = (id: string) => app.sessions.callBridgeTool(id, "probe", "delegate", { role: "cli", task: "inspect sample.txt" }, new AbortController().signal);
+		const original = AcpProfiles.prototype.acquireTurn;
+		const queued: boolean[] = [];
+		const acquire = spyOn(AcpProfiles.prototype, "acquireTurn").mockImplementation(function (this: AcpProfiles, id, signal) {
+			return original.call(this, id, signal, n => queued.push(n.queued));
+		});
+		try {
+			expect(JSON.stringify(await run(claude))).toContain("verified fixture");
+			expect(acquire).not.toHaveBeenCalled();
+			const other = run(agy);
+			await until(() => queued.length, "delegate waiting for Claude");
+			expect(queued).toEqual([true]);
+			expect(acquire.mock.calls[0]?.[0]).toBe("claude1");
+			await api("POST", `/sessions/${claude}/abort`);
+			expect(JSON.stringify(await other)).toContain("verified fixture");
+			expect(queued).toEqual([true, false]);
+			expect(acquire).toHaveBeenCalledTimes(2);
+		} finally {
+			acquire.mockRestore();
+			for (const id of [claude, agy]) await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/acp/profiles", { profiles });
+		}
+	}, 15000);
 	test("abort releases the delegate even if a child keeps stdout open after its CLI exits", async () => {
 		if (process.platform === "win32") return;
 		const id = (await api("POST", "/sessions", {cwd:ws, provider:"echo", model:ECHO_MODEL.id})).json.id as string;

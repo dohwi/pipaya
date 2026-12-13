@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, sep } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { QueueNotice } from "../concurrency-gate.ts";
 import type { QuestionManager } from "../questions.ts";
 import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
@@ -52,7 +53,7 @@ export function chatLaunch(profiles: AcpProfiles, profileId: string): { agent: A
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; unattended?: () => boolean; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; unattended?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -91,6 +92,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		expectBridge: !!bridge,
 		codexBridge,
 		promptNote: input.promptNote,
+		acquireTurn: (signal) => deps.profiles.acquireTurn(profileId, signal, input.onQueue),
 		onState: input.onState,
 		onTurnTiming: deps.onTurnTiming,
 		archivedCalls: input.archivedCalls,
