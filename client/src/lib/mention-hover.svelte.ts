@@ -45,6 +45,10 @@ class MentionHoverStore {
 	active = $state<MentionHoverState | null>(null);
 	snippet = $state("");
 
+	get anchor(): HTMLElement | null {
+		return this.anchorEl;
+	}
+
 	private showTimer: ReturnType<typeof setTimeout> | undefined;
 	private hideTimer: ReturnType<typeof setTimeout> | undefined;
 	private anchorEl: HTMLElement | null = null;

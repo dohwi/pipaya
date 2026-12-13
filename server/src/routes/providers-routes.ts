@@ -1,4 +1,4 @@
-import { isAcpProvider } from "../acp/profiles.ts";
+import { ACP_AGENT_KINDS, acpProviderId, AGENT_SPECS, isAcpProvider } from "../acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import type { FastifyInstance } from "fastify";
 import { AccountEmails } from "../account-email.ts";
@@ -47,6 +47,10 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			const showAccount = !extensionCallerOf.has(req.raw);
 			const stored = new Map((await credentials.list()).map((c) => [c.providerId, c.type]));
 			const custom = new Set(configuration.list().map((c) => c.id));
+			const logos = new Map<string, string>([
+				...ACP_AGENT_KINDS.map((a) => [acpProviderId(a), AGENT_SPECS[a].logo] as [string, string]),
+				...configuration.list().flatMap((c) => (c.icon ? [[c.id, c.icon] as [string, string]] : [])),
+			]);
 			// CLI providers are listed for picker group names; their credentials live in their own settings tabs.
 			const providers = await Promise.all(registry.models.getProviders().map(async (p) => {
 				const acp = isAcpProvider(p.id);
@@ -61,6 +65,7 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 					...(!acp && p.auth.oauth ? { oauthLabel: p.auth.oauth.loginLabel ?? p.auth.oauth.name } : {}),
 					apiKey: !acp && Boolean(p.auth.apiKey),
 					builtin: !acp && !custom.has(p.id) && builtinProvider(p.id) !== undefined,
+					...(logos.has(p.id) ? { icon: logos.get(p.id)! } : {}),
 				};
 			}));
 			// A different provider may have kept the list waiting after this account finished. Do not send stale identity.

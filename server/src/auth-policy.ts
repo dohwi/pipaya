@@ -47,7 +47,8 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	path === "/acp/refresh" ||
 	path === "/acp/profiles/:id/check" ||
 	path.startsWith("/acp/logins/") ||
-	path === "/server/update";
+	path === "/server/update" ||
+	path === "/server/import-stable";
 
 /**
  * Endpoints a sandboxed client extension holding `server-api` may NOT invoke through `serverApi.request`.
@@ -64,6 +65,9 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/extensions/:id/settings" ||
 	path === "/extensions/:id" ||
 	path.startsWith("/extensions/") ||
+	path === "/tool-icons" ||
+	path === "/device-prefs" ||
+	path.startsWith("/device-prefs/") ||
 	path === "/client-settings" ||
 	path === "/client-settings/:key" ||
 	path.startsWith("/client-settings/") ||
@@ -80,6 +84,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && method === "GET")) ||
 	path === "/sessions/:id/acp/mode" ||
 	path === "/sessions/:id/acp/warm" ||
+	path === "/sessions/:id/clear" ||
 	path === "/sessions/:id/questions/:toolCallId" ||
 	/^\/sessions\/[^/]+\/questions\//.test(path) ||
 	path === "/sessions/:id/files" ||

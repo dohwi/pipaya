@@ -10,6 +10,8 @@
  * exactly like the marker; only a change of the open row glides. The look (rule, elbow) is `.tree-path` in app.css.
  */
 
+import { schedule as scheduleFrame, unschedule as unscheduleFrame } from "./frame";
+
 export type PathOptions = {
 	/** Selector of the open row inside the container. */
 	row: string;
@@ -41,9 +43,11 @@ export function treePath(container: HTMLElement, options: PathOptions) {
 	let lastLen = -1;
 	let placed = false;
 	let frame = 0;
+	let restoreFrame = 0;
+	let snapped = false;
 	let disposed = false;
 
-	function measure() {
+	function readMeasure(): (() => void) | void {
 		if (disposed) return;
 		const selected = container.querySelector<HTMLElement>(row);
 		const cr = container.getBoundingClientRect();
@@ -57,20 +61,50 @@ export function treePath(container: HTMLElement, options: PathOptions) {
 		if (selected === last && len === lastLen && placed) return;
 		// Glide only when the open row changed (to another row, or to none); the first placement and a reflow of the same row snap.
 		const glide = placed && selected !== last;
-		if (!glide) el.style.transition = "none";
-		el.toggleAttribute("data-empty", len === 0);
-		el.style.setProperty("--path-h", `${len}px`);
-		if (!glide) {
-			void el.offsetWidth;
-			el.style.transition = "";
-		}
-		last = selected;
-		lastLen = len;
-		placed = true;
+		return () => {
+			if (disposed) return;
+			if (!glide) {
+				if (!snapped) {
+					el.style.transition = "none";
+					snapped = true;
+				}
+				if (restoreFrame) view!.cancelAnimationFrame(restoreFrame);
+				restoreFrame = view!.requestAnimationFrame(() => {
+					restoreFrame = 0;
+					if (!disposed && snapped) {
+						el.style.transition = "";
+						snapped = false;
+					}
+				});
+			} else if (snapped) {
+				if (restoreFrame) {
+					view!.cancelAnimationFrame(restoreFrame);
+					restoreFrame = 0;
+				}
+				void el.offsetWidth;
+				el.style.transition = "";
+				snapped = false;
+			}
+			el.toggleAttribute("data-empty", len === 0);
+			el.style.setProperty("--path-h", `${len}px`);
+			last = selected;
+			lastLen = len;
+			placed = true;
+		};
 	}
 
+	function measure() {
+		readMeasure()?.();
+	}
+
+	const useSharedFrame = typeof window !== "undefined" && view === window;
 	function schedule() {
-		if (disposed || frame) return;
+		if (disposed) return;
+		if (useSharedFrame) {
+			scheduleFrame(el, readMeasure);
+			return;
+		}
+		if (frame) return;
 		frame = view!.requestAnimationFrame(() => {
 			frame = 0;
 			measure();
@@ -101,7 +135,9 @@ export function treePath(container: HTMLElement, options: PathOptions) {
 		},
 		destroy() {
 			disposed = true;
+			unscheduleFrame(el);
 			view.cancelAnimationFrame(frame);
+			view.cancelAnimationFrame(restoreFrame);
 			mutations.disconnect();
 			resize?.disconnect();
 			view.removeEventListener("resize", schedule);

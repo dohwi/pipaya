@@ -80,7 +80,7 @@ def settings(label):
 
 
 CHAT = ["open:로그인 버그 수정"]
-MODELS = settings("모델")
+MODELS = settings("모델") + ['.subtabs button:has-text("API")']
 CONNECT = MODELS + ['button:text-is("연결 추가")']
 API_KEY = CONNECT + ['.cm button:text-is("API KEY")']
 EDIT = MODELS + ['[data-provider="fake"] button:text-is("수정")']
@@ -170,6 +170,14 @@ CHECK = r"""() => {
     if (scrolledAway && /auto|scroll/.test(pcs.overflowY)) { delete sides.top; delete sides.bottom; }
     if (Object.keys(sides).length)
       cuts.push({by: describe(p), sides: Object.fromEntries(Object.entries(sides).map(([k, v]) => [k, Math.round(v * 10) / 10]))});
+  }
+  // Sticky actions are a sibling, not a clipping ancestor. A field may be inside the scroll box
+  // yet have its last lines (or the entire switch) hidden behind the save row.
+  const footer = el.closest('form')?.querySelector(':scope > .form-actions');
+  if (footer && !footer.contains(el)) {
+    const box = footer.getBoundingClientRect();
+    if (ring.b - box.top >= 0.5 && ring.t < box.bottom)
+      cuts.push({by: 'form-actions', sides: {bottom: Math.round((ring.b - box.top) * 10) / 10}});
   }
   const vw = innerWidth, vh = innerHeight, off = {};
   if (ring.l <= -0.5) off.left = -ring.l; if (ring.r >= vw + 0.5) off.right = ring.r - vw;

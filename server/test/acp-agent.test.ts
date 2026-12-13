@@ -349,6 +349,46 @@ test("picking another model while answering applies to the queued turn, not the 
 	expect(last().content).toEqual([{ type:"text", text:"big/default" }]);
 	expect(agent.acpState?.model).toEqual({id:"big", name:"Big 1"});
 });
+test("first output timing covers cold and repeated turns without prompt content", async () => {
+	const samples: unknown[] = [];
+	const { agent } = setup({ onTurnTiming: timing => samples.push(timing) });
+	await agent.warm();
+	expect(samples).toEqual([]);
+	await agent.prompt("say hello");
+	await agent.prompt("which model");
+	const common = { kind: "agy", output: "text", standby: false, setupWaitMs: expect.any(Number), firstOutputMs: expect.any(Number) };
+	expect(samples).toEqual([
+		{ ...common, connection: "new", initializeMs: expect.any(Number), openMs: expect.any(Number) },
+		{ ...common, connection: "reused", initializeMs: 0, openMs: 0 },
+	]);
+});
+test("a resumed turn ignores replay and empty chunks; the next tool counts only once", async () => {
+	const samples: string[] = [];
+	const { agent } = setup({ resumeSessionId: "resume", onTurnTiming: ({ connection, output }) => samples.push(`${connection}:${output}`) });
+	await agent.prompt("empty before thought");
+	await agent.prompt("use tool");
+	expect(samples).toEqual(["resume:thinking", "reused:tool"]);
+});
+test("the first prompt skips redundant settings but still applies changed choices", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "acp-choices-")), log = join(dir, "life");
+	const { agent, last } = setup({ modelValue: "default", launch: { ...launch, env: { FAKE_ACP_LIFECYCLE: log } } });
+	try {
+		await agent.warm();
+		await agent.prompt("which model");
+		expect(last().content).toEqual([{ type: "text", text: "default/default" }]);
+		const writes = () => readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("set ")).map(l => l.split(" ")[1]);
+		expect(writes()).toEqual([]);
+		agent.selectNextModel({ ...agent.state.model, id: "agy1/big" }, "big");
+		agent.serviceTier = "default";
+		agent.state.thinkingLevel = "high";
+		await agent.prompt("which model");
+		expect(last().content).toEqual([{ type: "text", text: "big/high" }]);
+		expect(writes()).toEqual(["model=big", "effort=high"]);
+		agent.serviceTier = "priority";
+		await agent.prompt("which model");
+		expect(writes()).toEqual(["model=big", "effort=high", "fast=true"]);
+	} finally { await agent.dispose(); rmSync(dir, { recursive: true, force: true }); }
+});
 test("warming starts the CLI and sends the model once; the prompt reuses that process without a second start", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "acp-warm-")), log = join(dir, "life");
 	try {
@@ -585,3 +625,61 @@ test("late native identity and non-native hook-only updates cannot blank a live 
 		{ toolCallId: "read", toolName: "read", isError: true, content: [{ text: "interrupted" }] },
 	]);
 });
+
+test("a load with over 50,000 deltas imports the last prompt too", async () => {
+	const { agent } = setup({ resumeSessionId: "long", launch: { ...launch, env: { FAKE_ACP_LONG_REPLAY: "1" } } });
+	const turns = await agent.open({ prompts: [], sameConversation: false });
+	expect(turns?.map(t => t.text)).toEqual(["earlier", "newest"]);
+	expect(turns?.[0]?.messages.at(-1)?.content).toEqual([{ type: "text", text: "a".repeat(50_001) }]);
+	expect(turns?.[1]?.messages.at(-1)?.content).toEqual([{ type: "text", text: "tail" }]);
+}, 15000);
+
+for (const method of ["initialize", "session/new", "session/load", "session/set_config_option"]) test(`silent ${method} is bounded and the next prompt starts clean`, async () => {
+	const env = { FAKE_ACP_SILENT: method };
+	const { agent, last } = setup({ launch: { ...launch, env }, setupTimeoutMs: 500, modelValue: "big", resumeSessionId: method === "session/load" ? "resume" : undefined });
+	await expect(agent.warm()).rejects.toThrow(`timed out during ${method}`);
+	expect(agent.warmed).toBe(false);
+	env.FAKE_ACP_SILENT = "";
+	await agent.prompt("which model");
+	expect(last().content).toEqual([{ type: "text", text: "big/default" }]);
+});
+
+test("a prompt waiting for permission has no setup deadline", async () => {
+	const { agent, last } = setup({ setupTimeoutMs: 500, askPermission: async () => { await Bun.sleep(600); return "yes"; } });
+	const turn = agent.prompt("ask permission");
+	await expect(agent.setMode("review")).rejects.toThrow("wait for the current CLI operation");
+	await turn;
+	expect(last().content).toEqual([{ type: "text", text: "yes" }]);
+});
+
+test("ongoing session/load progress refreshes the inactivity deadline", async () => {
+	const { agent } = setup({ resumeSessionId: "slow", setupTimeoutMs: 500, launch: { ...launch, env: { FAKE_ACP_SLOW_REPLAY: "1" } } });
+	const turns = await agent.open({ prompts: [], sameConversation: false });
+	expect(turns?.[0]?.messages.at(-1)?.content).toEqual([{ type: "text", text: "replaying".repeat(4) }]);
+});
+
+test("an idle final report repairs an interrupted card, never a new turn's reused ID", async () => {
+	const changes: unknown[] = [];
+	const { agent, events } = setup({ onToolCallChanged: m => changes.push(structuredClone(m)) });
+	await agent.prompt("late ordinary tool");
+	for (let i = 0; i < 100 && changes.length < 3; i++) await Bun.sleep(10);
+	expect(changes).toMatchObject([
+		{ role: "toolResult", isError: true, content: [{ text: "partial" }] },
+		{ role: "toolResult", isError: false, content: [{ text: "partial" }] },
+		{ role: "toolResult", isError: false, content: [{ text: "delayed" }] },
+	]);
+	expect(events.filter(e => e.type === "tool_execution_start")).toHaveLength(1);
+	await agent.prompt("late ordinary tool");
+	await agent.prompt("use tool");
+	await Bun.sleep(150);
+	expect(changes).toHaveLength(3);
+	expect(agent.state.messages.filter(m => m.role === "toolResult").at(-1)).toMatchObject({ content: [{ text: "abc" }] });
+});
+
+
+test("too many distinct replay blocks stop load without waiting for a reply or importing a prefix", async () => {
+	const { agent } = setup({ resumeSessionId: "oversized", launch: { ...launch, env: { FAKE_ACP_OVERSIZED_REPLAY: "1" } } });
+	await expect(agent.open({ prompts: [], sameConversation: false })).rejects.toThrow("too large to restore safely");
+	expect(agent.warmed).toBe(false);
+	expect(agent.state.messages).toEqual([]);
+}, 15000);

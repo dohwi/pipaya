@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { typedAfter } from "../src/lib/composer/draft-base";
 import { Ime } from "../src/lib/composer/ime";
 import { edgeNavKey, enterPlan, hangulCommit, historyKey, lastPromptOf, menuAria, sentPrompts, shouldDeferEnter } from "../src/lib/composer/input-keys";
 
@@ -76,23 +77,46 @@ describe("hangulCommit", () => {
 });
 
 describe("Ime", () => {
-	test("an Enter during composition is acted on after a Hangul commit, once", () => {
+	test("an Enter during composition acts once the committed syllable has landed", () => {
 		const ime = new Ime();
 		ime.start();
 		expect(ime.composing).toBe(true);
 		ime.deferEnter("Enter");
-		expect(ime.end("녕")).toBe("Enter");
+		expect(ime.waiting).toBe(true);
+		// the composition ended, but the input carrying the syllable is still to come (Chromium, WebKit)
+		expect(ime.end("녕")).toBeNull();
 		expect(ime.composing).toBe(false);
+		expect(ime.inserted()).toBe("Enter");
+		expect(ime.inserted()).toBeNull();
 		expect(ime.end("녕")).toBeNull();
 	});
-	test("no Enter, or a non-Hangul commit, acts on nothing (and forgets the Enter)", () => {
+	test("a commit that is already in the input acts on compositionend", () => {
+		const ime = new Ime();
+		ime.start();
+		ime.deferEnter("Enter");
+		// a cancelled / confirmed composition with no Hangul syllable: the text is in already
+		expect(ime.end("日本")).toBe("Enter");
+		expect(ime.inserted()).toBeNull();
+		expect(ime.end("녕")).toBeNull();
+	});
+	test("no deferred Enter, or nothing committed, acts on nothing", () => {
 		const ime = new Ime();
 		ime.start();
 		expect(ime.end("녕")).toBeNull();
+		expect(ime.inserted()).toBeNull();
 		ime.start();
 		ime.deferEnter("Enter");
-		expect(ime.end("日本")).toBeNull();
-		expect(ime.end("녕")).toBeNull();
+		expect(ime.end("")).toBe("Enter");
+		expect(ime.inserted()).toBeNull();
+	});
+	test("cancel drops a deferred Enter", () => {
+		const ime = new Ime();
+		ime.start();
+		ime.deferEnter("Enter");
+		ime.end("녕");
+		ime.cancel();
+		expect(ime.waiting).toBe(false);
+		expect(ime.inserted()).toBeNull();
 	});
 });
 
@@ -182,5 +206,20 @@ describe("shouldDeferEnter with Shift+Enter queueCombo", () => {
 		// When idle or unbound, Shift+Enter only inserts a newline and must NOT be deferred.
 		expect(shouldDeferEnter({ running: false, combo: "Shift+Enter", queueCombo: "Shift+Enter", shift: true, sendKey: "enter" })).toBe(false);
 		expect(shouldDeferEnter({ running: true, combo: "Shift+Enter", queueCombo: "Alt+Enter", shift: true, sendKey: "enter" })).toBe(false);
+	});
+});
+
+describe("typedAfter", () => {
+	test("keeps only what was typed after the message left", () => {
+		expect(typedAfter("sent text", "sent text")).toBe("");
+		expect(typedAfter("sent textnext line", "sent text")).toBe("next line");
+		expect(typedAfter("sent text\nsecond", "sent text")).toBe("\nsecond");
+	});
+	test("an input that is no longer the sent text's extension leaves nothing", () => {
+		// deleted into it, replaced by a history step, or a draft restored from another session
+		expect(typedAfter("sent", "sent text")).toBe("");
+		expect(typedAfter("", "sent text")).toBe("");
+		expect(typedAfter("other", "sent text")).toBe("");
+		expect(typedAfter("anything", "")).toBe("");
 	});
 });

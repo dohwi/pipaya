@@ -40,9 +40,12 @@ export const IdParams = Type.Object({ id: Type.String() });
 
 // ── Sessions ────────────────────────────────────────────────────────────────
 
+const ToolOverrides = Type.Record(Type.String(), Type.Boolean(), { description: "Switchable tools pinned on or off for this session. Omitted names follow server defaults." });
+
 const sessionFields = {
 	id: Type.String(),
 	title: Type.String(),
+	namePinned: Type.Optional(Type.Boolean()),
 	name: Type.String({ description: "How other sessions address this one (@name): a language-neutral lineage codename (A1, B1, A2, ...), unique among all sessions (a closed one keeps its name)" }),
 	purpose: Type.String({ description: "What this session's agent works on, written by the system model (GET /system-model); empty until then" }),
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
@@ -55,6 +58,7 @@ const sessionFields = {
 	accountPinned: Type.Optional(Type.Boolean({ description: "Agent CLI chats: kept on the account its model names (chosen by account); automatic account switching leaves it there. Picking an automatic model (`*/<model>`, see ModelInfo.acpAuto) clears it" })),
 	systemPrompt: Type.String(),
 	tools: Type.Array(Type.String()),
+	toolOverrides: Type.Optional(ToolOverrides),
 	parentId: Nullable(Type.String()),
 	closed: Type.Boolean({ description: "Closed sessions are hidden from the active list; reopen with PATCH closed=false" }),
 	scheduled: Type.Optional(Type.Boolean({ description: "Dedicated to scheduled tasks: listed separately from regular working-directory folders while remaining active for the scheduler" })),
@@ -223,10 +227,12 @@ export const BtwBody = Type.Object(
 );
 
 export const PatchSessionQuery = Type.Object({
-	deleteIfEmpty: Type.Optional(Type.Boolean({ description: "When true alongside closed=true, permanently delete the session (204) instead of closing it if it has no messages, context, goal, schedules, or active run" })),
+	deleteIfEmpty: Type.Optional(Type.Boolean({ description: "When true alongside closed=true, permanently delete the session (204) instead of closing it if it has no saved settings, messages, context, goal, schedules, or active run" })),
 });
 
 export const PatchSessionBody = Type.Object({
+	name: Type.Optional(Type.String({ minLength: 1, maxLength: 30, description: "Unique @handle without the leading @" })),
+	toolOverrides: Type.Optional(Type.Record(Type.String(), Nullable(Type.Boolean()), { description: "Patch individual tool choices. null restores inheritance for a tool; {} resets all tools." })),
 	title: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
 	purpose: Type.Optional(Type.String({ maxLength: 200, description: "What this session works on; \"\" clears it so the system model writes it again" })),
 	provider: Type.Optional(Type.String()),
@@ -385,9 +391,11 @@ export const MessagesQuery = Type.Object({
 	tail: Type.Optional(Type.Integer({ minimum: 1, maximum: 5000, description: "Return only the newest N messages (oldest first); with `before`, the newest N below it" })),
 	before: Type.Optional(Type.Integer({ minimum: 0, description: "With `tail`: only messages with seq below this (paging back)" })),
 	turn: Type.Optional(Type.Boolean({ description: "With `tail`: a page that starts inside a reply also carries the earlier part of that reply, back to its prompt" })),
+	deferToolText: Type.Optional(Type.Boolean({ description: "Defer large plain read/bash/grep outputs; fetch the original row with after=seq-1 and limit=1" })),
 	omitToolImages: Type.Optional(Type.Boolean({ description: "Strip inline base64 image blocks from toolResult messages (UI clients load saved images via /files)" })),
 });
 export const StoredMessage = Type.Object({
+	deferredTextBytes: Type.Optional(Type.Integer()),
 	seq: Type.Integer(),
 	role: Type.String(),
 	createdAt: Type.Integer(),
@@ -470,6 +478,7 @@ export const ProviderInfo = Type.Object({
 	oauthLabel: Type.Optional(Type.String({ description: "Label of the OAuth option, e.g. \"Sign in with ChatGPT\"" })),
 	apiKey: Type.Optional(Type.Boolean({ description: "Takes an API key (false: a subscription sign-in only, e.g. openai-codex)" })),
 	builtin: Type.Boolean({ description: "Ships with the SDK (false = user-defined endpoint or extension)" }),
+	icon: Type.Optional(Type.String({ description: "The connection's own logo beside its name: an agent CLI's logo (antigravity, claude-code, codex), or the one chosen for a custom connection (a mark id or an uploaded `img:` image). Absent = the pipaya mark, or for a built-in provider its maker's mark." })),
 });
 export const ProviderList = Type.Object({ providers: Type.Array(ProviderInfo) });
 export const LoginStartBody = Type.Object({ type: Type.Union([Type.Literal("api_key"), Type.Literal("oauth")]) }, { additionalProperties: false });
@@ -631,6 +640,11 @@ export const EVENTS: EventDef[] = [
 		data: Type.Object({ key: Type.String(), updatedAt: Type.Integer(), origin: Type.Optional(Type.String()) }),
 	},
 	{
+		type: "device_prefs_requested", persisted: false,
+		description: "An agent asked one device to change its own preferences (sessionId is null). That device fetches GET /device-prefs/:deviceId/changes, applies them and acknowledges; every other device ignores it. Live only",
+		data: Type.Object({ deviceId: Type.String(), id: Type.String() }),
+	},
+	{
 		type: "locales_updated", persisted: true,
 		description: "A UI language pack was saved or deleted (sessionId is null; refetch GET /locales, then GET /locales/:tag for changed packs)",
 		data: Type.Object({ tag: Type.String(), action: Type.Union([Type.Literal("saved"), Type.Literal("deleted")]), updatedAt: Type.Integer() }),
@@ -660,8 +674,8 @@ export const EVENTS: EventDef[] = [
 	{ type: "compaction_finished", persisted: true, description: "The summary is saved; the model now sees it instead of the older messages", data: Type.Object({ tokensBefore: Type.Integer(), context: ContextUsage, usage: Usage }) },
 	{ type: "compaction_failed", persisted: true, description: "A compaction failed or was cancelled; the context is unchanged", data: Type.Object({ aborted: Type.Boolean(), errorMessage: Type.Optional(Type.String()) }) },
 	{ type: "context_updated", persisted: true, description: "The size of what the model will see changed", data: Type.Object({ context: ContextUsage }) },
-	{ type: "run_retrying", persisted: false, description: "The model provider failed for a moment (e.g. 502); the call is retried after delayMs. Live only: cleared by the next message_start or run_finished. `restart` means a reply that had already streamed was dropped and is requested again, so the client discards the partial message it showed", data: Type.Object({ attempt: Type.Integer(), maxRetries: Type.Integer(), delayMs: Type.Integer(), restart: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.String({ maxLength: 200, description: "Short, secret-free cause of the failure (status code, ECONNREFUSED …); absent on older servers" })) }) },
-	{ type: "run_queued", persisted: false, description: "The model call waits for a free slot: its connection (`scope` provider) or model (`scope` model) already runs `limit` requests (`maxConcurrent`), so it is sent when one ends instead of failing with 429. `queued: false` when it got its slot or gave up. Live only", data: Type.Object({ queued: Type.Boolean(), active: Type.Integer(), limit: Type.Integer(), scope: Type.Union([Type.Literal("provider"), Type.Literal("model")]) }) },
+	{ type: "run_retrying", persisted: false, description: "The model provider failed for a moment (e.g. 502); the call is retried after delayMs. provider/model identify the failed call, not the current session selection. Live only: cleared by the next message_start or run_finished. `restart` means a new attempt is planned. With `pendingDrop`, wait for reply_dropped before discarding the failed message; the backoff may be cancelled", data: Type.Object({ provider: Type.Optional(Type.String()), model: Type.Optional(Type.String()), attempt: Type.Integer(), maxRetries: Type.Integer(), delayMs: Type.Integer(), restart: Type.Optional(Type.Boolean()), pendingDrop: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.String({ maxLength: 200, description: "Short, secret-free cause of the failure (status code, ECONNREFUSED …); absent on older servers" })) }) },
+	{ type: "run_queued", persisted: false, description: "The model call waits for a free slot: its connection or CLI account (`scope` provider) or model (`scope` model) already runs `limit` requests (`maxConcurrent`), so it is sent when one ends instead of failing with 429. `queued: false` when it got its slot or gave up. Live only", data: Type.Object({ queued: Type.Boolean(), active: Type.Integer(), limit: Type.Integer(), scope: Type.Union([Type.Literal("provider"), Type.Literal("model")]) }) },
 	{ type: "run_started", persisted: true, description: "The agent began working. `origin` peer = started by another session's message or a server report to a watcher, schedule = started by a scheduled task, goal = automatic goal continuation (absent in older records = user)", data: Type.Object({ mode: Type.String(), origin: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("peer"), Type.Literal("schedule"), Type.Literal("goal")])) }) },
 	{
 		type: "run_finished",
@@ -704,6 +718,7 @@ export const EVENTS: EventDef[] = [
 			event: Type.Object({
 				type: Type.String(),
 				contentIndex: Type.Optional(Type.Integer()),
+				offset: Type.Optional(Type.Integer({ minimum: 0, description: "UTF-16 length before this text or thinking delta, including any part already seen in a streamingMessage snapshot" })),
 				delta: Type.Optional(Type.String()),
 				content: Type.Optional(Type.String()),
 				toolCall: Type.Optional(Type.Unknown()),
@@ -715,7 +730,13 @@ export const EVENTS: EventDef[] = [
 		type: "message_end",
 		persisted: true,
 		description: "A message is complete and stored. `seq` matches GET /sessions/:id/messages",
-		data: Type.Object({ seq: Type.Integer(), message: Message }),
+		data: Type.Object({ seq: Type.Integer(), message: Message, clientRequestId: Type.Optional(Type.Union([Type.String(), Type.Null()])) }),
+	},
+	{
+		type: "reply_dropped",
+		persisted: true,
+		description: "A failed assistant reply was removed. Discard it before the same seq is reused, also on reconnect.",
+		data: Type.Object({ seq: Type.Integer() }),
 	},
 	{ type: "tool_execution_start", persisted: true, description: "A tool started", data: Type.Object({ ...ToolRef, args: Type.Unknown() }) },
 	{

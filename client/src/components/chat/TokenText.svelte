@@ -8,24 +8,30 @@
 	import { openMentionMenu } from "../../lib/mention-menu";
 	import { splitTokens } from "../../lib/composer-text";
 	import { baseName, formatFileLine, splitFilePath, splitFileRef } from "../../lib/files";
-	import type { ImageBlock } from "../../lib/types";
+	import type { FileRef, ImageBlock } from "../../lib/types";
 
 	/**
 	 * Message text with the tokens the composer marks drawn as chips in the same hues (app.css --mark-*), so a sent message
 	 * reads the way it was typed:
 	 *  @name     a session or group, amber like the agent-to-agent header; opens that session or group
 	 *  #imageN   an attached image, a quiet grey chip with an image icon; opens it in the viewer
+	 *  #fileN    an attached file, the same grey chip with a paperclip; opens the file preview
 	 *  #path     a file (with optional `:line`), the same grey chip with a file icon; opens the preview
 	 *  /skill:x  a skill the server confirmed it injected, in the composer's accent hue with a skill icon; opens its details
 	 *  /prompt:x a prompt template, in the same accent hue with a prompt icon; opens the templates list
 	 * Amber is the only accent, so a message full of tags does not turn into a rainbow.
 	 */
-	let { text, images = [], skills = [], sessionId = null }: { text: string; images?: ImageBlock[]; skills?: readonly string[]; sessionId?: string | null } = $props();
+	let { text, images = [], files = [], skills = [], sessionId = null }: { text: string; images?: ImageBlock[]; files?: FileRef[]; skills?: readonly string[]; sessionId?: string | null } = $props();
 
 	const pane = getPane();
 	const paneServer = $derived(pane.server ?? app.serverId);
 	const mentionIdx = $derived(app.mentionIndexOf(paneServer));
-	const parts = $derived(splitTokens(text, { names: mentionIdx.names, images: images.length, skills }));
+	const parts = $derived(splitTokens(text, { names: mentionIdx.names, images: images.length, files: files.length, skills }));
+	/** The attached file a `#fileN` names, when it can be opened here (its path is on this pane's server). */
+	const attachmentOf = (n: number): FileRef | null => {
+		const f = files[n - 1];
+		return f?.path && sessionId && paneServer === app.serverId ? f : null;
+	};
 	const openImage = (n: number) => app.openImage(images.map((m) => ({ src: `data:${m.mimeType};base64,${m.data}`, mimeType: m.mimeType })), n - 1);
 	const openFile = (raw: string) => {
 		if (!sessionId || paneServer !== app.serverId) return;
@@ -47,7 +53,7 @@
 
 {#snippet fileLabel(raw: string)}{@const ref = splitFileRef(raw)}{@const suffix = formatFileLine(ref.line, ref.endLine)}{@const fp = splitFilePath(ref.path)}{#if fp}<span class="path"><span class="dir">{fp.dir}</span><span class="base">{fp.base}{suffix}</span></span>{:else}<span class="tlabel">{raw}</span>{/if}{/snippet}
 
-{#each parts as p, i (i)}{#if p.kind === "mention" && mentionIdx.resolve(p.name!)}{@const target = scopeTarget(mentionIdx.resolve(p.name!)!)}{#if isSelfTarget(target)}<span class="tok mention self" title={t("현재 대화")}><span class="tlabel">{p.text}</span></span>{:else}{@const act = app.mentionActivity(target)}<button type="button" class="tok mention" class:closed={target.kind === "session" && target.closed} data-activity={act !== "idle" ? act : undefined} aria-label={target.kind === "group" ? t("{name} 그룹 열기", { name: p.text }) : target.closed ? t("{name} 닫힌 대화 보기", { name: p.text }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: p.text }) : t("{name} 대화 미리 보기", { name: p.text })} onclick={(e) => { hideMentionHover(); app.openMention(target, { mod: e.ctrlKey || e.metaKey }); }} oncontextmenu={(e) => openMentionMenu(e, target, { label: p.text, currentSessionId: sessionId })} onpointerenter={(e) => { if (e.pointerType === "mouse") showMentionHover(e.currentTarget, target, p.text); }} onpointerleave={(e) => { if (e.pointerType === "mouse") scheduleMentionHoverHide(); }}>{#if act !== "idle"}<span class="mdot" data-activity={act}></span>{/if}<span class="tlabel">{p.text}</span></button>{/if}{:else if p.kind === "mention"}<span class="tok mention" title={p.text}><span class="tlabel">{p.text}</span></span>{:else if p.kind === "image"}<button type="button" class="tok image" title={t("이미지 크게 보기")} onclick={() => openImage(Number(p.name))}><Icon name="image" /><span class="tlabel">{p.text.slice(1)}</span></button>{:else if p.kind === "file" && sessionId && paneServer === app.serverId}<!-- a span, not a <button>: a button is one inline-block, so a long path jumped whole to the next line --><span role="button" tabindex="0" class="tok file" title={t("{name} 미리 보기", { name: p.name! })} onclick={() => openFile(p.name!)} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFile(p.name!); } }}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</span>{:else if p.kind === "file"}<span class="tok file" title={p.name!}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</span>{:else if p.kind === "skill"}<button type="button" class="tok skill" title={t("스킬 {name} 보기", { name: p.name! })} onclick={() => app.openSkills(sessionId, p.name!)}><Icon name="skill" /><span class="tlabel">{p.text}</span></button>{:else if p.kind === "prompt"}<button type="button" class="tok skill" title={t("프롬프트 {name} 보기", { name: p.name! })} onclick={() => app.openTemplates(sessionId)}><Icon name="prompt" /><span class="tlabel">{p.text}</span></button>{:else}{p.text}{/if}{/each}
+{#each parts as p, i (i)}{#if p.kind === "mention" && mentionIdx.resolve(p.name!)}{@const target = scopeTarget(mentionIdx.resolve(p.name!)!)}{#if isSelfTarget(target)}<span class="tok mention self" title={t("현재 대화")}><span class="tlabel">{p.text}</span></span>{:else}{@const act = app.mentionActivity(target)}<button type="button" class="tok mention" class:closed={target.kind === "session" && target.closed} data-activity={act !== "idle" ? act : undefined} aria-label={target.kind === "group" ? t("{name} 그룹 열기", { name: p.text }) : target.closed ? t("{name} 닫힌 대화 보기", { name: p.text }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: p.text }) : t("{name} 대화 미리 보기", { name: p.text })} onclick={(e) => { hideMentionHover(); app.openMention(target, { mod: e.ctrlKey || e.metaKey }); }} oncontextmenu={(e) => openMentionMenu(e, target, { label: p.text, currentSessionId: sessionId })} onpointerenter={(e) => { if (e.pointerType === "mouse") showMentionHover(e.currentTarget, target, p.text); }} onpointerleave={(e) => { if (e.pointerType === "mouse") scheduleMentionHoverHide(); }}>{#if act !== "idle"}<span class="mdot" data-activity={act}></span>{/if}<span class="tlabel">{p.text}</span></button>{/if}{:else if p.kind === "mention"}<span class="tok mention" title={p.text}><span class="tlabel">{p.text}</span></span>{:else if p.kind === "image"}<button type="button" class="tok image" title={t("이미지 크게 보기")} onclick={() => openImage(Number(p.name))}><Icon name="image" /><span class="tlabel">{p.text.slice(1)}</span></button>{:else if p.kind === "attachment"}{@const f = attachmentOf(Number(p.name))}{#if f}<button type="button" class="tok attachment" title={t("{name} 미리 보기", { name: f.name })} onclick={() => app.openFile(sessionId!, f)}><Icon name="attach" /><span class="tlabel">{p.text.slice(1)}</span></button>{:else}<span class="tok attachment" title={files[Number(p.name) - 1]?.name}><Icon name="attach" /><span class="tlabel">{p.text.slice(1)}</span></span>{/if}{:else if p.kind === "file" && sessionId && paneServer === app.serverId}<!-- a span, not a <button>: a button is one inline-block, so a long path jumped whole to the next line --><span role="button" tabindex="0" class="tok file" title={t("{name} 미리 보기", { name: p.name! })} onclick={() => openFile(p.name!)} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFile(p.name!); } }}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</span>{:else if p.kind === "file"}<span class="tok file" title={p.name!}><Icon name="file" />{@render fileLabel(p.text.slice(1))}</span>{:else if p.kind === "skill"}<button type="button" class="tok skill" title={t("스킬 {name} 보기", { name: p.name! })} onclick={() => app.openSkills(sessionId, p.name!)}><Icon name="skill" /><span class="tlabel">{p.text}</span></button>{:else if p.kind === "prompt"}<button type="button" class="tok skill" title={t("프롬프트 {name} 보기", { name: p.name! })} onclick={() => app.openTemplates(sessionId)}><Icon name="prompt" /><span class="tlabel">{p.text}</span></button>{:else}{p.text}{/if}{/each}
 
 <style>
 	/* Shaped like inline code in a reply (Markdown.svelte): 4px corners (--radius-xs), em padding so the chip grows with its text, a hairline
@@ -140,7 +146,8 @@
 			animation: none;
 		}
 	}
-	.image {
+	.image,
+	.attachment {
 		--hue: var(--mark-img);
 	}
 	/* A #path continues the line and wraps its path at the right edge, like the reply's .wd-file (Markdown.svelte), instead

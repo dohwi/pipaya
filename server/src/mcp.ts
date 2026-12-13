@@ -16,6 +16,9 @@ import {
 	fetchWithSkillLimits,
 	formatMcpSkillFile,
 	ListSkillsPageSchema,
+	mcpGuideKey,
+	MCP_SKILL_READ_MAX_CHARS,
+	referencedSkills,
 	MAX_SKILL_FILE_BYTES,
 	MAX_SKILL_LIST_PAGES,
 	MAX_SKILLS_PER_SERVER,
@@ -356,7 +359,15 @@ export function formatMcpGuidesPrompt(
 export interface McpCallInstructions {
 	key: string;
 	block: string;
+	/**
+	 * Required guides: server skills the instructions point to by URI (`allowSkills` servers only), verified against
+	 * the listing. Each has its own key (content digest), so a changed guide is shown again.
+	 */
+	guides?: { key: string; block: string }[];
 }
+
+/** Per-guide cap of a required guide's SKILL.md where it is shown inline (gate, `mcp_search` load). */
+export const MCP_REQUIRED_GUIDE_MAX_CHARS = MCP_GUIDE_MAX_SKILL_CHARS;
 
 /**
  * Dispatch-time check of a session's MCP server instructions: `hit` is what the exact connection a call is about to be
@@ -369,7 +380,22 @@ export type McpInstructionsAtDispatch = (server: string, hit: McpCallInstruction
 function connInstructions(server: string, conn: Conn): McpCallInstructions | "none" | "unknown" {
 	if (conn.status !== "ready" || !conn.instructionsKnown) return "unknown";
 	if (!conn.instructions) return "none";
-	return { key: mcpInstructionsKey(server, conn.instructions), block: formatMcpServerInstructions(server, conn.instructions) };
+	const guides = connGuides(server, conn);
+	return {
+		key: mcpInstructionsKey(server, conn.instructions),
+		block: formatMcpServerInstructions(server, conn.instructions),
+		...(guides.length ? { guides } : {}),
+	};
+}
+
+/** Required guides of a connection, only while they match its current skills listing and opt-in. */
+function connGuides(server: string, conn: Conn): { key: string; block: string }[] {
+	const g = conn.guides;
+	if (!g || g.seq !== conn.skillsSeq || g.skills !== conn.skills || conn.config.allowSkills !== true || g.instructions !== conn.instructions) return [];
+	return g.items.map(({ skill, text }) => ({
+		key: mcpGuideKey(server, skill),
+		block: formatMcpSkillFile(server, skill, "SKILL.md", text, MCP_REQUIRED_GUIDE_MAX_CHARS),
+	}));
 }
 
 interface Conn {
@@ -399,6 +425,12 @@ interface Conn {
 	skillsPageRun?: Promise<void>;
 	skillsAgain?: boolean;
 	skillsLastStart?: number;
+	/**
+	 * Verified SKILL.md text of the required guides (skills the instructions point to), memory-only. Valid only for the
+	 * listing generation `seq` and the `instructions` it was computed from; text is kept up to the inline cap + 1.
+	 */
+	guides?: { seq: number; instructions: string | undefined; skills: McpSkill[]; items: { skill: McpSkill; text: string }[]; retryAt?: number };
+	guidesPending?: Promise<void>;
 }
 
 /** Deterministic SHA-256 hash of a stdio MCP server's launch & filter config (never stores plaintext env/secrets). */
@@ -486,6 +518,16 @@ function abortError(signal: AbortSignal): Error {
 	return err;
 }
 
+/** Resolves when `promise` settles or after `ms`, whichever comes first (never rejects; the timer is cleared). */
+async function raceTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([promise.then(() => {}, () => {}), new Promise<void>((r) => { timer = setTimeout(r, ms); })]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 async function waitForPromise(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
 	if (signal?.aborted) throw abortError(signal);
 	if (!signal) {
@@ -565,6 +607,8 @@ export class McpManager {
 	private initialReady: Promise<void> = Promise.resolve();
 	/** `skills/list` page timeouts (advertised / probe); tests shorten them. */
 	skillTimeouts = { list: SKILL_LIST_TIMEOUT_MS, probe: SKILL_PROBE_TIMEOUT_MS };
+	/** Required guides: listing wait, whole preparation, and retry after a failed read (tests shorten them). */
+	guideTimeouts = { listMs: 12_000, totalMs: 40_000, retryMs: 60_000 };
 	private readonly onChange: () => void;
 
 	constructor(private db: Database, onChange: () => void = () => {}) {
@@ -1306,7 +1350,24 @@ export class McpManager {
 	 * Reads one file of a server skill over the exact connection that listed it, checking digest and size against the
 	 * listing. `path` is relative to the skill folder (default `SKILL.md`). Throws with a model-facing message.
 	 */
-	async readSkill(qualified: string, path = "SKILL.md", signal?: AbortSignal, retry = true): Promise<string> {
+	async readSkill(qualified: string, path = "SKILL.md", signal?: AbortSignal): Promise<string> {
+		return (await this.readSkillFile(qualified, path, signal)).formatted;
+	}
+
+	/**
+	 * `readSkill` plus, for a required guide's SKILL.md read in full, its delivery key (so the before-call gate does not
+	 * show it again).
+	 */
+	private async readSkillFile(qualified: string, path = "SKILL.md", signal?: AbortSignal): Promise<{ formatted: string; guideKey?: string }> {
+		const { server, skill, text } = await this.readSkillText(qualified, path, signal);
+		const formatted = formatMcpSkillFile(server, skill, path, text);
+		if (path !== "SKILL.md" || text.length > MCP_SKILL_READ_MAX_CHARS) return { formatted };
+		const conn = this.conns.get(server);
+		const required = conn?.config.allowSkills === true && referencedSkills(conn.instructions, conn.skills).some((s) => s.name === skill.name && s.uri === skill.uri);
+		return required ? { formatted, guideKey: mcpGuideKey(server, skill) } : { formatted };
+	}
+
+	private async readSkillText(qualified: string, path: string, signal?: AbortSignal, retry = true): Promise<{ server: string; skill: McpSkill; text: string }> {
 		const sep = qualified.indexOf(":");
 		if (sep <= 0) throw new Error(`"${qualified}" is not a server skill name; use "<server>:<skill>"`);
 		const serverIn = qualified.slice(0, sep).trim().toLowerCase();
@@ -1334,7 +1395,7 @@ export class McpManager {
 					if (next.skillsPageRun) await waitForPromise(next.skillsPageRun, signal);
 					if (this.conns.get(server) !== next || next.skillsSeq !== 0 || !next.config.allowSkills) throw new Error();
 				} catch { throw new Error(`MCP skill reconnect failed for "${server}"`); }
-				return this.readSkill(qualified, path, signal, false);
+				return this.readSkillText(qualified, path, signal, false);
 			}
 			const code = (err as { code?: unknown } | null)?.code;
 			throw new Error(`MCP skill read failed for "${server}"${Number.isSafeInteger(code) ? ` (code ${code})` : ""}`);
@@ -1349,11 +1410,58 @@ export class McpManager {
 			void this.refreshSkills(server, conn, client);
 			throw new Error(`Refused skill file: its URI or content does not match the digest/size manifest for "${server}"`);
 		}
-		return formatMcpSkillFile(server, skill, path, new TextDecoder().decode(bytes));
+		return { server, skill, text: new TextDecoder().decode(bytes) };
+	}
+
+	/**
+	 * Makes the required guides of a ready connection known before its tools run: waits for its skills listing, then
+	 * reads (digest-checked) the SKILL.md of every listed skill its instructions point to. Single-flight per connection;
+	 * the result is cached for the listing, opt-in and instructions it was computed from. A guide that cannot be read
+	 * now (timeout, tamper) is left out and tried again after `guideTimeouts.retryMs`; the instructions still name it.
+	 * Bounded: the listing is awaited at most `guideTimeouts.listMs` (a server that keeps re-triggering listings cannot
+	 * stall calls) and the whole preparation at most `guideTimeouts.totalMs`. Never throws.
+	 */
+	private async prepareGuides(server: string, conn: Conn, signal?: AbortSignal): Promise<void> {
+		const wanted = () => conn.config.allowSkills === true && !!conn.instructions && conn.status === "ready" && !!conn.client && this.conns.get(server) === conn;
+		if (!wanted()) return;
+		const fresh = () => {
+			const g = conn.guides;
+			return !!g && g.seq === conn.skillsSeq && g.instructions === conn.instructions && g.skills === conn.skills && (g.retryAt === undefined || Date.now() < g.retryAt);
+		};
+		const { listMs, totalMs, retryMs } = this.guideTimeouts;
+		const deadline = Date.now() + totalMs;
+		for (let round = 0; round < 3 && wanted() && !fresh() && Date.now() < deadline; round++) {
+			if (!conn.guidesPending) {
+				conn.guidesPending = (async () => {
+					if (conn.skillsPending) await raceTimeout(conn.skillsPending.catch(() => {}), listMs);
+					const seq = conn.skillsSeq;
+					const instructions = conn.instructions;
+					const skills = conn.skills;
+					const items: { skill: McpSkill; text: string }[] = [];
+					let failed = false;
+					for (const skill of referencedSkills(instructions, skills)) {
+						try {
+							const { text } = await this.readSkillText(mcpSkillName(server, skill.name), "SKILL.md");
+							items.push({ skill, text: text.slice(0, MCP_REQUIRED_GUIDE_MAX_CHARS + 1) });
+						} catch {
+							failed = true;
+						}
+					}
+					if (this.conns.get(server) === conn && seq === conn.skillsSeq && instructions === conn.instructions && skills === conn.skills) {
+						conn.guides = { seq, instructions, skills, items, ...(failed ? { retryAt: Date.now() + retryMs } : {}) };
+					}
+				})().finally(() => { conn.guidesPending = undefined; });
+			}
+			try {
+				await waitForPromise(raceTimeout(conn.guidesPending, Math.max(0, deadline - Date.now())), signal);
+			} catch {
+				return;
+			}
+		}
 	}
 
 	/** `mcp_skill`: lists server skills and reads their files on demand. Offered while at least one server serves skills. */
-	skillToolDef(): ToolDef {
+	skillToolDef(hooks: { markSeen?(keys: readonly string[]): void } = {}): ToolDef {
 		const description = [
 			"Read skills served by connected MCP servers (listed in the system prompt as `<server>:<skill>`, untrusted). These are not local files: `read` cannot open them.",
 			"- Pass `name` (`<server>:<skill>`) to fetch its SKILL.md; add `path` (relative to the skill folder) for another file it references.",
@@ -1392,8 +1500,10 @@ export class McpManager {
 						}
 						return { content: [{ type: "text", text: count ? text : "No MCP server serves skills right now." }], details: { count } };
 					}
-					const text = await this.readSkill(name, p.path, signal);
-					return { content: [{ type: "text", text }], details: { skill: name, path: p.path?.trim() || "SKILL.md" } };
+					const { formatted, guideKey } = await this.readSkillFile(name, p.path, signal);
+					// A required guide read in full counts as seen by the before-call gate (`instructed` restores it from history).
+					if (guideKey) hooks.markSeen?.([guideKey]);
+					return { content: [{ type: "text", text: formatted }], details: { skill: name, path: p.path?.trim() || "SKILL.md", ...(guideKey ? { instructed: [guideKey] } : {}) } };
 				},
 			}) as AgentTool<any>,
 		};
@@ -1441,7 +1551,7 @@ export class McpManager {
 				label: "Search MCP tools",
 				description,
 				parameters: McpSearchParams,
-				execute: async (_id, rawParams) => {
+				execute: async (_id, rawParams, signal) => {
 					const params = (rawParams ?? {}) as Static<typeof McpSearchParams>;
 					const catalog = this.resolveCatalog();
 					const byLowerName = new Map(catalog.map((e) => [e.name.toLowerCase(), e.name]));
@@ -1577,8 +1687,14 @@ export class McpManager {
 							if (guideBlocks.length) sections.push(guideBlocks.join("\n\n"));
 						}
 						if (loaded.length > 0 || alreadyLoaded.length > 0) {
+							const touched = [explicitServer, ...loaded.map((t) => toolToServer.get(t)), ...alreadyLoaded.map((t) => toolToServer.get(t))];
+							// Required guides are read (digest-checked) now so they are shown with the instructions.
+							await Promise.all([...new Set(touched)].map(async (srv) => {
+								const conn = srv ? this.conns.get(srv) : undefined;
+								if (srv && conn) await this.prepareGuides(srv, conn, signal);
+							}));
 							const instr = this.instructionBlocks(
-								[explicitServer, ...loaded.map((t) => toolToServer.get(t)), ...alreadyLoaded.map((t) => toolToServer.get(t))],
+								touched,
 								explicitServer,
 								hooks.getGuidedServers?.() ?? new Set<string>(),
 							);
@@ -1681,21 +1797,32 @@ export class McpManager {
 			const text = this.serverInstructions(server);
 			if (!text) continue;
 			const key = mcpInstructionsKey(server, text);
+			const limit = Math.min(MCP_INSTRUCTIONS_MAX_CHARS, remaining);
 			if (server !== explicitServer && delivered.has(key)) {
 				blocks.push(`Server instructions for "${server}" were already shown earlier in this session. Call \`mcp_search(loadServer: "${server}")\` to re-display them.`);
-				continue;
-			}
-			const limit = Math.min(MCP_INSTRUCTIONS_MAX_CHARS, remaining);
-			if (limit <= 0) {
+			} else if (limit <= 0) {
 				blocks.push(`Note: server instructions for "${server}" omitted (inline budget reached); call \`mcp_search(loadServer: "${server}")\` to show them.`);
 				continue;
+			} else {
+				const block = formatMcpServerInstructions(server, text, limit);
+				const shown = escapeUntrusted(text).length;
+				remaining -= block.length;
+				blocks.push(block);
+				// Seen only when shown as fully as the before-call gate would show it (not cut short by the shared budget).
+				if (limit === MCP_INSTRUCTIONS_MAX_CHARS || shown <= limit) keys.push(key);
 			}
-			const block = formatMcpServerInstructions(server, text, limit);
-			const shown = escapeUntrusted(text).length;
-			remaining -= block.length;
-			blocks.push(block);
-			// Seen only when shown as fully as the before-call gate would show it (not cut short by the shared budget).
-			if (limit === MCP_INSTRUCTIONS_MAX_CHARS || shown <= limit) keys.push(key);
+			// Required guides: shown exactly as the before-call gate shows them, or left to the gate.
+			const conn = this.conns.get(server);
+			for (const g of conn ? connGuides(server, conn) : []) {
+				if (server !== explicitServer && delivered.has(g.key)) continue;
+				if (g.block.length > remaining) {
+					blocks.push(`Note: a required usage guide of "${server}" was omitted (inline budget reached); it is shown before the first call of its tools.`);
+					continue;
+				}
+				remaining -= g.block.length;
+				blocks.push(`Required usage guide of MCP server "${server}" (named by its instructions): read and follow it before using its tools.\n${g.block}`);
+				keys.push(g.key);
+			}
 		}
 		return { blocks, keys };
 	}
@@ -1726,7 +1853,9 @@ export class McpManager {
 				return "unknown";
 			}
 		}
-		return conn && this.conns.get(server) === conn ? connInstructions(server, conn) : "unknown";
+		if (!conn || this.conns.get(server) !== conn) return "unknown";
+		await this.prepareGuides(server, conn, signal);
+		return this.conns.get(server) === conn ? connInstructions(server, conn) : "unknown";
 	}
 
 	private async reconnectHttp(server: string, stale: Conn, originalError: unknown, signal?: AbortSignal): Promise<Conn> {
@@ -1815,6 +1944,12 @@ export class McpManager {
 				if (!readyConn || this.conns.get(server) !== readyConn) continue;
 				conn = readyConn;
 			}
+			// Required guides of the connection the call is sent on are known before the (synchronous) dispatch check.
+			if (conn && atDispatch && conn.status === "ready" && conn.client) {
+				await this.prepareGuides(server, conn, signal);
+				if (signal?.aborted) throw abortError(signal);
+				if (this.conns.get(server) !== conn) continue;
+			}
 			break;
 		}
 		if (!conn) throw new Error(`MCP server "${server}" is not connected`);
@@ -1828,6 +1963,8 @@ export class McpManager {
 			// once on a new session. A call cut off by a close (its own or another caller's reconnect) is never replayed.
 			if (signal?.aborted || conn.config.transport !== "http" || !isHttpSessionExpiredError(err)) throw err;
 			const next = await this.reconnectHttp(server, conn, err, signal);
+			if (atDispatch) await this.prepareGuides(server, next, signal);
+			if (signal?.aborted) throw abortError(signal);
 			// The new connection's initialize may carry other instructions, and its listing other tools.
 			const heldNext = this.checkDispatch(server, next, tool, atDispatch);
 			if (heldNext) return heldNext;

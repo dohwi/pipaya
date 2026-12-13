@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AcpProfiles } from "../src/acp/profiles.ts";
 import { ACP_BRIDGE_PROXY_FLAG, selfCommand } from "../src/acp/bridge.ts";
 import { agentLayout, MANIFEST, provisionProfile, provisionSessionProfile, unprovisionProfile } from "../src/acp/provision.ts";
 import { buildApp, type App } from "../src/app.ts";
@@ -232,6 +233,29 @@ describe("skills and instructions in each profile's folder", () => {
 		}
 	});
 
+	test("agy: disabling questions suppresses cached ask_user attempts, not execution approvals", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
+		const path = `/sessions/${id}`;
+		const turn = async (text: string) => {
+			expect((await api("POST", `${path}/messages`, { text })).status).toBe(202);
+			await until(async () => !(await api("GET", `${path}/status`)).json.running, text);
+			return (await api("GET", `${path}/messages`)).json.messages.at(-1).message.content[0].text;
+		};
+		try {
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
+			expect(await turn("bridge guidance")).toContain("The user disabled questions");
+			expect(app.sessions.bridgeTools(id).map(t => t.name)).not.toContain("ask_user");
+			expect(await turn("ask agy bridge question")).toBe("cancelled");
+			expect(await turn('call pipaya ask_user {"question":"Continue?"}')).toMatch(/^ERROR /);
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
+			expect((await api("POST", `${path}/messages`, { text: "ask permission" })).status).toBe(202);
+			const permission = await until(async () => (await api("GET", `/questions?sessionId=${id}`)).json.questions[0], "CLI approval");
+			expect(permission.permission).toBe(true);
+			await api("POST", `${path}/questions/${permission.toolCallId}`, { answer: null });
+			await until(async () => !(await api("GET", `${path}/status`)).json.running, "decline");
+		} finally { await api("DELETE", path); }
+	});
+
 	test("agy gets a per-session stdio bridge without changing an old or user-owned MCP config", async () => {
 		const config = join(dir, "acp-profiles", "agy1", ".gemini", "config");
 		mkdirSync(config, { recursive: true });
@@ -249,7 +273,7 @@ describe("skills and instructions in each profile's folder", () => {
 				if (seen) expect(answer).toContain("No goal");
 				else {
 					expect(answer).toContain("pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler");
-					expect(answer).toContain("only through pipaya's ask_user. If unavailable, decide and state your assumption; don't ask through another tool");
+					expect(answer).toContain("Only ask via pipaya's ask_user when listed. Otherwise do not ask in chat or via tools");
 					expect(answer).toContain("Native subagents");
 				}
 			}
@@ -369,6 +393,47 @@ describe("agent CLIs as subagents", () => {
 		expect(r.content[0].text).toContain("verified fixture");
 		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
 	});
+	test("a bridge delegate shares its own parent's slot but waits for a different account", async () => {
+		const profiles = ["Claude", "Codex", "Agy"].map(name => ({ id: `${name.toLowerCase()}1`, label: `${name} 1`, agent: name.toLowerCase(), enabled: true }));
+		expect((await api("PUT", "/acp/profiles", { profiles: profiles.map(p => ({ ...p, maxConcurrent: 1 })) })).status).toBe(200);
+		mkdirSync(join(dir, "acp-profiles", "claude1"), { recursive: true });
+		writeFileSync(join(dir, "acp-profiles", "claude1", ".fake-login"), "ok");
+		writeFileSync(join(ws, "sample.txt"), "worker-test-sentinel");
+		const parent = async (agent: string) => {
+			const id = (await api("POST", "/sessions", { cwd: ws, provider: `acp-${agent}`, model: `${agent}1` })).json.id as string;
+			await app.sessions.send(id, { text: "ask permission" });
+			await until(() => app.sessions.status(id).pendingQuestions, "parent holding its account slot");
+			return id;
+		};
+		const claude = await parent("claude"), agy = await parent("agy");
+		const run = (id: string) => app.sessions.callBridgeTool(id, "probe", "delegate", { role: "cli", task: "inspect sample.txt" }, new AbortController().signal);
+		const original = AcpProfiles.prototype.acquireTurn;
+		const queued: boolean[] = [];
+		const acquire = spyOn(AcpProfiles.prototype, "acquireTurn").mockImplementation(function (this: AcpProfiles, id, signal) {
+			return original.call(this, id, signal, n => queued.push(n.queued));
+		});
+		try {
+			expect(JSON.stringify(await run(claude))).toContain("verified fixture");
+			expect(acquire).not.toHaveBeenCalled();
+			// Simulate a persisted account change ahead of the live turn. Public PATCH refuses cross-family edits.
+			app.sessions["store"].update(claude, { provider: "acp-agy", model: "agy1" });
+			expect(app.sessions.get(claude).model).toBe("agy1");
+			expect(JSON.stringify(await run(claude))).toContain("verified fixture");
+			expect(acquire).not.toHaveBeenCalled();
+			const other = run(agy);
+			await until(() => queued.length, "delegate waiting for Claude");
+			expect(queued).toEqual([true]);
+			expect(acquire.mock.calls[0]?.[0]).toBe("claude1");
+			await api("POST", `/sessions/${claude}/abort`);
+			expect(JSON.stringify(await other)).toContain("verified fixture");
+			expect(queued).toEqual([true, false]);
+			expect(acquire).toHaveBeenCalledTimes(2);
+		} finally {
+			acquire.mockRestore();
+			for (const id of [claude, agy]) await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/acp/profiles", { profiles });
+		}
+	}, 15000);
 	test("abort releases the delegate even if a child keeps stdout open after its CLI exits", async () => {
 		if (process.platform === "win32") return;
 		const id = (await api("POST", "/sessions", {cwd:ws, provider:"echo", model:ECHO_MODEL.id})).json.id as string;

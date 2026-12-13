@@ -34,7 +34,6 @@
 	import { navChain } from "./lib/nav-focus";
 	import Header from "./components/shell/Header.svelte";
 	import Pane from "./components/shell/Pane.svelte";
-	import SessionQuickModal from "./components/shell/SessionQuickModal.svelte";
 	import MentionHoverCard from "./components/chat/MentionHoverCard.svelte";
 	import GroupView from "./components/shell/GroupView.svelte";
 	import TabBar from "./components/shell/TabBar.svelte";
@@ -52,14 +51,12 @@
 	import ExtensionPanels from "./components/extensions/ExtensionPanels.svelte";
 	import ExtensionDock from "./components/extensions/ExtensionDock.svelte";
 	import WorkspaceFileTree from "./components/workspace/WorkspaceFileTree.svelte";
-	import WorkspaceFilePane from "./components/workspace/WorkspaceFilePane.svelte";
 	import { workspaceViewer } from "./lib/workspace-viewer.svelte";
 	import { isScheduledDir, workDir } from "./lib/nav";
 	import ExtensionFloating from "./components/extensions/ExtensionFloating.svelte";
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
 	import RewindDialog from "./components/chat/RewindDialog.svelte";
-	import HandoffDialog from "./components/chat/HandoffDialog.svelte";
 	import { guardWindowClose } from "./lib/window-close";
 	import { createAttention } from "./lib/attention";
 	import { summarize } from "./lib/activity";
@@ -99,12 +96,15 @@
 		subagents: () => import("./components/agent/SubagentsDialog.svelte"),
 		lightbox: () => import("./components/chat/Lightbox.svelte"),
 		queue: () => import("./components/chat/QueueModal.svelte"),
+		sessionSettings: () => import("./components/agent/SessionSettingsDialog.svelte"),
 		goal: () => import("./components/agent/GoalDialog.svelte"),
 		filePreview: () => import("./components/chat/FilePreview.svelte"),
+		workspaceFile: () => import("./components/workspace/WorkspaceFilePane.svelte"),
 		dirPicker: () => import("./components/server/DirPicker.svelte"),
 		serverForm: () => import("./components/server/ServerForm.svelte"),
 		linkCard: () => import("./components/chat/LinkCard.svelte"),
 		sessions: () => import("./components/agent/SessionsDialog.svelte"),
+		chatPeek: () => import("./components/shell/SessionQuickModal.svelte"),
 	};
 
 	// "작업 완료" on what is on screen is read as soon as the user comes back to the window or clicks on it (blank space included).
@@ -121,7 +121,22 @@
 		};
 	});
 
-	let mainWidth = $state(0);
+	let mainEl: HTMLElement | undefined = $state();
+	let narrowMain = $state(false);
+	$effect(() => {
+		const el = mainEl;
+		if (!el) return;
+		const sync = () => {
+			const w = el.clientWidth;
+			const next = w > 0 && w <= 720;
+			if (next !== narrowMain) narrowMain = next;
+		};
+		sync();
+		if (typeof ResizeObserver !== "function") return;
+		const ro = new ResizeObserver(sync);
+		ro.observe(el);
+		return () => ro.disconnect();
+	});
 	// Close the chat quick-look modal automatically if its session is deleted remotely (closing flips it to read-only).
 	$effect(() => {
 		const peek = app.chatPeek;
@@ -153,7 +168,11 @@
 		const run = () => {
 			warmMarkdown();
 			// Settings is the dialog people open most: fetched on the first click, its sheet arrived ~0.6s late on a phone.
-			void preload(load.settings).catch(() => {});
+			// Don't spend the idle window fetching optional panels on a metered or very slow connection.
+			const net = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+			if (!net?.saveData && net?.effectiveType !== "slow-2g" && net?.effectiveType !== "2g") {
+				void preload(load.settings).catch(() => {});
+			}
 		};
 		const win = window as {
 			requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
@@ -212,7 +231,7 @@
 	$effect(() => {
 		if (!viewport.narrow || !app.sidebar.open) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector(OVERLAY_SELECTOR)) return;
+			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector(OVERLAY_SELECTOR)) return;
 			e.preventDefault();
 			const inside = sideEl?.contains(document.activeElement);
 			app.sidebar.open = false;
@@ -272,43 +291,48 @@
 		lastActivePaneId = id;
 	});
 
+	// Only primitive binding values drive disk reads. A title change replaces the session object,
+	// and bind() reads the transcript to compute recent edits (tracked separately below).
+	const targetDir = $derived.by(() => {
+		if (app.current) return workDir(app.current);
+		const tab = app.tabDir;
+		return app.terminal(app.activeId)?.cwd ?? (tab && !isScheduledDir(tab.path) ? tab.path : "");
+	});
+	const workspaceSessionId = $derived(app.current?.id ?? (targetDir ? app.sessions.find((x) => workDir(x) === targetDir)?.id : null) ?? null);
 	let lastRepoSyncKey = "";
 	$effect(() => {
 		const api = app.api;
-		const s = app.current;
-		const term = !s ? app.terminal(app.activeId) : undefined;
-		const targetDir = term?.cwd ?? (app.tabDir && !isScheduledDir(app.tabDir.path) ? app.tabDir.path : "");
-		const fallbackSession = !s && targetDir ? app.sessions.find((x) => workDir(x) === targetDir) ?? null : null;
-		const boundSession = s ?? fallbackSession;
-		const dir = boundSession ? workDir(boundSession) : targetDir;
+		const sid = workspaceSessionId;
+		const dir = targetDir;
 		const online = app.net === "online";
-		const initialRepo = untrack(() => (dir ? app.link?.repos[dir] ?? null : null));
-		workspaceViewer.bind(api, boundSession?.id ?? null, dir, (id) => app.chatOf(id), {
-			initialRepo,
-			getSessionDir: (id) => {
-				const found = app.sessions.find((x) => x.id === id);
-				return found ? workDir(found) : null;
-			},
-			onMeta: (meta) => {
-				const link = app.link;
-				if (!link || !meta.workDir) return;
-				const known = link.repos[meta.workDir];
-				const knownIsRepo = Boolean(known);
-				const knownBranch = known?.branch ?? null;
-				if (!(meta.workDir in link.repos) || knownIsRepo !== meta.isRepo || knownBranch !== meta.branch) {
-					// Dedupe repeated discrepancies (e.g. home-dir dotfiles repos omitted by repoOf(), or servers without a git binary).
-					const syncKey = `${link.id}\0${meta.workDir}\0${meta.isRepo}\0${meta.branch ?? ""}`;
-					if (syncKey === lastRepoSyncKey) return;
-					lastRepoSyncKey = syncKey;
-					link.refreshRepos([meta.workDir]);
-				} else {
-					lastRepoSyncKey = "";
-				}
-			},
+		untrack(() => {
+			workspaceViewer.bind(api, sid, dir, (id) => app.chatOf(id), {
+				initialRepo: dir ? app.link?.repos[dir] ?? null : null,
+				getSessionDir: (id) => {
+					const found = app.session(id);
+					return found ? workDir(found) : null;
+				},
+				onMeta: (meta) => {
+					const link = app.link;
+					if (!link || !meta.workDir) return;
+					const known = link.repos[meta.workDir];
+					const knownIsRepo = Boolean(known);
+					const knownBranch = known?.branch ?? null;
+					if (!(meta.workDir in link.repos) || knownIsRepo !== meta.isRepo || knownBranch !== meta.branch) {
+						// Dedupe repeated discrepancies (e.g. home-dir dotfiles repos omitted by repoOf(), or servers without a git binary).
+						const syncKey = `${link.id}\0${meta.workDir}\0${meta.isRepo}\0${meta.branch ?? ""}`;
+						if (syncKey === lastRepoSyncKey) return;
+						lastRepoSyncKey = syncKey;
+						link.refreshRepos([meta.workDir]);
+					} else {
+						lastRepoSyncKey = "";
+					}
+				},
+			});
+			if (api && online && sid) {
+				void workspaceViewer.refreshTree({ preserveOpenDirs: true });
+			}
 		});
-		if (api && online && boundSession) {
-			void workspaceViewer.refreshTree({ preserveOpenDirs: true });
-		}
 	});
 
 	// Keep recent/pending edits in sync whenever the active session's transcript or tool states change.
@@ -343,6 +367,17 @@
 
 	// Drag the sidebar edge to resize it (desktop).
 	const sidebarResize = new SidebarResizeController(app.sidebar);
+	$effect(() => () => sidebarResize.cancel());
+	// Freeze the inherited `--sidebar-w` custom property while dragging and drive `.side`'s own `width` directly
+	// so every pointer frame does not cascade custom-property style recalculation across the entire sidebar tree.
+	let frozenSidebarW: number | null = untrack(() => app.sidebar.width);
+	const cssSidebarW = $derived.by(() => {
+		if (!sidebarResize.resizing) {
+			frozenSidebarW = app.sidebar.width;
+			return app.sidebar.width;
+		}
+		return frozenSidebarW;
+	});
 	// the reconnect link gives feedback: the net stays "offline" while a retry runs, so without this a tap looks like nothing happened
 	let retrying = $state(false);
 	async function retryNow() {
@@ -387,8 +422,6 @@
 	// Left -> right opens sessions; right -> left opens workspace files.
 	let sideEl: HTMLElement | undefined = $state();
 	let filesEl: HTMLElement | undefined = $state();
-	/** The sidebar's drawn width: the user's, or the theme's `--sidebar-w` (which can change while the app runs). */
-	let sideW = $state(0);
 	const drawerSwipe = new DrawerSwipeController({
 		isNarrow: () => viewport.narrow,
 		isOpen: (side) => (side === "left" ? app.sidebar.open : app.filesOpen),
@@ -450,6 +483,13 @@
 		notePress(e);
 		cancelChord();
 	}}
+	onwheelcapture={(e) => {
+		// Scrolling a settings pane or form over a focused <input type="number"> must scroll the page, not mutate the value.
+		const active = document.activeElement;
+		if (active instanceof HTMLInputElement && active.type === "number" && (e.target === active || (e.target instanceof Node && active.contains(e.target)))) {
+			active.blur();
+		}
+	}}
 	onblur={resetKeyboard}
 />
 
@@ -478,10 +518,10 @@
 		<NoServer />
 	{/if}
 {:else}
-	<div class="app" data-part="app">
+	<div class="app" class:has-tabbar={Boolean(app.serverId && app.net !== "idle")} data-part="app">
 		<!-- A closed drawer is only slid off screen: `inert` keeps Tab and screen readers out of it too (they walked 14 hidden
 		     controls before reaching the page). Not while a swipe is pulling it in, so it answers the moment it shows. -->
-		<div class="side" inert={viewport.narrow && !app.sidebar.open && drawerSwipe.leftSwipe === null} bind:this={sideEl} bind:offsetWidth={sideW} class:dragging={drawerSwipe.leftSwipe !== null} style:translate={drawerSwipe.leftSwipe !== null ? `${drawerSwipe.leftSwipe - drawerSwipe.drawerW}px 0` : undefined} class:open={app.sidebar.open} class:collapsed={app.sidebar.collapsed} class:resizing={sidebarResize.resizing} class:folding={sidebarResize.resizing && sidebarResize.foldingPreview} style:--sidebar-w={app.sidebar.width === null ? undefined : `${app.sidebar.width}px`}>
+		<div class="side" inert={viewport.narrow && !app.sidebar.open && drawerSwipe.leftSwipe === null} bind:this={sideEl} class:dragging={drawerSwipe.leftSwipe !== null} style:translate={drawerSwipe.leftSwipe !== null ? `${drawerSwipe.leftSwipe - drawerSwipe.drawerW}px 0` : undefined} class:open={app.sidebar.open} class:collapsed={app.sidebar.collapsed} class:resizing={sidebarResize.resizing} class:folding={sidebarResize.resizing && sidebarResize.foldingPreview} style:--sidebar-w={cssSidebarW === null ? undefined : `${cssSidebarW}px`} style:width={sidebarResize.resizing && !app.sidebar.collapsed ? `${app.sidebar.shownWidth()}px` : undefined}>
 			<div class="full"><Sidebar /></div>
 			<div class="rail-slot"><Rail /></div>
 			<!-- A window splitter (WAI-ARIA): stays mounted in both open and rail states so dragging or clicking the edge folds and unfolds. -->
@@ -493,7 +533,7 @@
 				aria-label={t("사이드바 너비 조절")}
 				aria-valuemin={SIDEBAR_W.min}
 				aria-valuemax={SIDEBAR_W.max}
-				aria-valuenow={app.sidebar.collapsed ? 0 : (app.sidebar.width ?? (sideW || app.sidebar.shownWidth()))}
+				aria-valuenow={app.sidebar.collapsed ? 0 : (app.sidebar.width ?? app.sidebar.shownWidth())}
 				tabindex="0"
 				title={app.sidebar.collapsed ? t("끌어서 펼치기 · 클릭으로 펼치기") : t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기")}
 				onpointerdown={sidebarResize.down}
@@ -509,7 +549,7 @@
 			{#if canCatch}<span class="catch-hint">{t("지금 보는 대화에 합치기")}</span>{/if}
 		</div>
 
-		<main bind:clientWidth={mainWidth} class:narrow-main={mainWidth > 0 && mainWidth <= 720}>
+		<main bind:this={mainEl} class:narrow-main={narrowMain}>
 			{#if app.graphOpen}
 				<!-- the graph view covers the conversation area (header and tabs too); the chat behind keeps its state -->
 				<div class="graph-slot"><Lazy load={load.graph} /></div>
@@ -534,7 +574,7 @@
 						     window listeners); the chat comes back as it was when the graph closes -->
 						{#if !app.graphOpen}
 							{#if workspaceViewer.activeFile}
-								<WorkspaceFilePane />
+								<Lazy load={load.workspaceFile} />
 							{:else if group}
 								<GroupView {group} />
 							{:else}
@@ -579,7 +619,7 @@
 	{#key app.serverId}<Lazy load={load.templates} dialog={app.templatesDialog} api={app.api} onclose={() => (app.templatesDialog = null)} />{/key}
 {/if}
 {#if !app.graphOpen && app.chatPeek && app.sessionAny(app.chatPeek.session, app.chatPeek.server)}
-	<SessionQuickModal server={app.chatPeek.server} session={app.chatPeek.session} mode="chat" onclose={() => app.closeChatPeek()} />
+	<Lazy load={load.chatPeek} server={app.chatPeek.server} session={app.chatPeek.session} mode="chat" onclose={() => app.closeChatPeek()} />
 {/if}
 {#if app.servers.length === 0}
 	<button class="extension-entry" onclick={() => app.openSettings("srvext")}>{t("설정 · 확장")}</button>
@@ -597,6 +637,9 @@
 	<Lazy load={load.queue} />
 {/if}
 
+{#if app.ui.sessionSettings}
+	{#key app.ui.sessionSettings}<Lazy load={load.sessionSettings} target={app.ui.sessionSettings} />{/key}
+{/if}
 {#if app.goalDialog}
 	{#key app.goalDialog}<Lazy load={load.goal} />{/key}
 {/if}
@@ -641,7 +684,6 @@
 <ExtensionDialog />
 <SessionCloseConfirm />
 <RewindDialog />
-<HandoffDialog />
 <CloseConfirm />
 
 <style>
@@ -818,6 +860,9 @@
 		}
 		.side.resizing {
 			transition: none; /* follow the pointer exactly */
+		}
+		.side.resizing .full > :global(.side) {
+			width: 100%; /* track `.side`'s live width directly without cascading `--sidebar-w` through the sidebar tree */
 		}
 		.grip {
 			display: block;

@@ -6,6 +6,7 @@ import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
 import { cliFaults, settingsProblems, type CliFault, type SettingsProblem } from "./settings-problems";
 import { emptyLinkData, type LinkData } from "./server-link-model";
+import { LONG_AWAY_MS } from "./store/wake";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
 import { accountNamedModels, launchChoices, launchProfileOf, type LaunchProfile } from "./session-launch";
@@ -119,6 +120,9 @@ export class ServerLink {
 	modelByKey: Map<string, ModelInfo> = $derived(new Map(this.models.map((m) => [`${m.provider}\u0000${m.id}`, m] as const)));
 	providers = $state<ProviderInfo[]>([]);
 	private launchProfilesRequest: Promise<void> | undefined;
+	// Keep the labels visible while refreshing, but don't launch on an account settings just invalidated.
+	private invalidatedProfiles = false;
+	get launchProfilesInvalidated(): boolean { return this.invalidatedProfiles; }
 	launchChoices = $derived(launchChoices(this.models, this.providers, this.launchProfiles));
 	/** Each agent CLI's display name by its model-list provider (`acp-<agent>`), as the server names it. */
 	agentNames: Map<string, string> = $derived(new Map(this.launchProfiles.map((p) => [p.provider, p.agentName] as const)));
@@ -127,13 +131,17 @@ export class ServerLink {
 	refreshLaunchProfiles(replace = false): Promise<void> {
 		if (this.launchProfilesRequest && !replace) return this.launchProfilesRequest;
 		if (!this.rawModels.some((m) => m.api === "acp") && !replace) return Promise.resolve();
+		this.invalidatedProfiles = replace;
 		const req = this.boundedApi(6_000).acpProfiles().then(({ profiles }) => {
 			if (this.launchProfilesRequest !== req || this.stopped) return;
 			this.launchProfiles = profiles.map(launchProfileOf);
 		}).catch(() => {
 			if (this.launchProfilesRequest === req && !this.stopped) this.launchProfiles = [];
 		}).finally(() => {
-			if (this.launchProfilesRequest === req) this.launchProfilesRequest = undefined;
+			if (this.launchProfilesRequest === req) {
+				this.launchProfilesRequest = undefined;
+				this.invalidatedProfiles = false;
+			}
 		});
 		return this.launchProfilesRequest = req;
 	}
@@ -152,6 +160,17 @@ export class ServerLink {
 				if (!(await Promise.race([this.launchProfilesRequest.then(() => true), deadline]))) break;
 			}
 		} finally { clearTimeout(timer); }
+	}
+
+	/**
+	 * Resolves once the first full load is in, or after `ms` (an unreachable server must not hang the caller). A send that
+	 * arrives in the second between the composer appearing and the model list being read waits for it here instead of being
+	 * refused as "no model".
+	 */
+	async waitForLoaded(ms = 4_000): Promise<boolean> {
+		const end = Date.now() + ms;
+		while (!this.loaded && !this.stopped && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 50));
+		return this.loaded;
 	}
 
 	/** Providers indexed by id for O(1) name and endpoint lookups. */
@@ -183,6 +202,7 @@ export class ServerLink {
 	private reopenFails = 0;
 	/** Cancels the requests of the sync in progress. */
 	private attempt: AbortController | null = null;
+	private initialSync?: { started: number; ready: Promise<void> };
 	private token = 0;
 	private stopped = false;
 	private probing = false;
@@ -344,8 +364,17 @@ export class ServerLink {
 		void this.sync();
 	}
 
+	// start(), selecting the saved server and the first pageshow can all request the same snapshot.
+	// Share it through the first SSE handshake. Manual sync() and a stale wake still replace it.
+	ensureConnected(): Promise<void> {
+		const initial = this.initialSync;
+		if (initial && this.net === "connecting" && Date.now() - initial.started < LONG_AWAY_MS) return initial.ready;
+		return this.sync();
+	}
+
 	stop(): void {
 		this.stopped = true;
+		this.initialSync = undefined;
 		this.reposGen++;
 		this.reposAsked.clear();
 		this.reposPendingRefresh.clear();
@@ -418,11 +447,13 @@ export class ServerLink {
 	 * The app came back to the foreground. A mobile OS may have killed the stream without telling us, so a link that
 	 * still says "online" is checked with a short ping and resynced if it does not answer. Backoff starts over.
 	 */
-	async resume(force: boolean): Promise<void> {
+	async resume(force: boolean, networkRestored = false): Promise<void> {
 		if (this.stopped) return;
 		this.retryDelay = 1000;
 		this.reopenFails = 0;
-		if (!this.online) return this.sync();
+		// The first pageshow can share startup. An actual network transition cannot:
+		// the old snapshot or EventSource may be waiting on a dead route.
+		if (!this.online) return networkRestored ? this.sync() : this.ensureConnected();
 		if (!force) {
 			if (this.resuming) return;
 			this.resuming = true;
@@ -584,8 +615,14 @@ export class ServerLink {
 	}
 
 	/** (Re)load everything and (re)open the event stream. Safe to call repeatedly. */
-	async sync(fromRetry = false): Promise<void> {
-		if (this.stopped) return;
+	sync(fromRetry = false): Promise<void> {
+		if (this.stopped) return Promise.resolve();
+		const ready = this.loadSnapshot(fromRetry);
+		this.initialSync = this.net === "connecting" ? { started: Date.now(), ready } : undefined;
+		return ready;
+	}
+
+	private async loadSnapshot(fromRetry: boolean): Promise<void> {
 		const token = ++this.token;
 		this.disarmStable();
 		clearTimeout(this.retryTimer);
@@ -716,6 +753,7 @@ export class ServerLink {
 						const first = !opened;
 						opened = true;
 						stable = false;
+						this.initialSync = undefined;
 						this.net = "online";
 						this.netError = "";
 						if (first && !fromRetry) {

@@ -75,6 +75,8 @@ mod local_server {
 
     /// Bundle identifier of canary builds (`client/scripts/release-config.ts`).
     const CANARY_ID: &str = "work.pipaya.app.canary";
+    /// Bundle identifier of stable builds (`tauri.conf.json`).
+    const STABLE_ID: &str = "work.pipaya.app";
 
     /// Locks even after a panic elsewhere poisoned the mutex: what it guards (a child handle, an address) is still valid,
     /// and stopping the server on exit must not fail because of an earlier panic.
@@ -155,6 +157,22 @@ mod local_server {
         }
     }
 
+    /// Where a canary takes its configuration from on its first start (`server/src/seed.ts`): the stable desktop app's
+    /// bundled server (its data folder sits next to this app's), then a stable standalone server (`~/.pipaya`).
+    fn seed_sources(app: &tauri::AppHandle) -> Option<std::ffi::OsString> {
+        if app.config().identifier != CANARY_ID {
+            return None;
+        }
+        let mut dirs = Vec::new();
+        if let Some(base) = app.path().app_local_data_dir().ok().and_then(|d| d.parent().map(|p| p.to_path_buf())) {
+            dirs.push(base.join(STABLE_ID).join("server"));
+        }
+        if let Ok(home) = app.path().home_dir() {
+            dirs.push(home.join(".pipaya"));
+        }
+        std::env::join_paths(dirs).ok()
+    }
+
     /// Canary installs next to stable: its own default port keeps both saved addresses stable.
     fn default_port(app: &tauri::AppHandle) -> u16 {
         if app.config().identifier == CANARY_ID { 8789 } else { 8788 }
@@ -222,9 +240,13 @@ mod local_server {
             .env("PIPAYA_DATA_DIR", &data)
             .env("PIPAYA_WORKSPACE", &workspace)
             .env_remove("PIPAYA_TOKEN")
+            .env_remove("PIPAYA_SEED_FROM")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(seed) = seed_sources(app) {
+            cmd.env("PIPAYA_SEED_FROM", seed);
+        }
         if let Ok(res) = app.path().resource_dir() {
             let skills = res.join("builtin-skills");
             if skills.exists() {
@@ -321,6 +343,66 @@ mod local_server {
             .await
             .map_err(|e| e.to_string())?
     }
+
+    /// Stop and restart the bundled desktop server so settings and extensions written on disk take effect immediately.
+    #[tauri::command]
+    pub async fn restart_local_server(app: tauri::AppHandle, state: tauri::State<'_, Arc<State>>) -> Result<Info, String> {
+        let st = state.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            stop(&st);
+            start(&app, &st)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    const CLIENT_STATE_FILE: &str = "client-state.json";
+    const MAX_CLIENT_STATE_BYTES: usize = 2 * 1024 * 1024;
+
+    /// Mirror the client's server connections and preferences to this app's local data dir so a sibling canary
+    /// install on the same PC can import them without touching WebView storage.
+    #[tauri::command]
+    pub fn save_client_state(app: tauri::AppHandle, json: String) -> Result<(), String> {
+        if json.len() > MAX_CLIENT_STATE_BYTES {
+            return Err("client state exceeds 2 MiB".into());
+        }
+        let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join(CLIENT_STATE_FILE);
+        let tmp = dir.join(format!("{CLIENT_STATE_FILE}.tmp"));
+        std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp, &target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
+    }
+
+    /// Canary builds only: read the stable desktop app's mirrored client state file on this PC, if present.
+    #[tauri::command]
+    pub fn read_stable_client_state(app: tauri::AppHandle) -> Result<Option<String>, String> {
+        if app.config().identifier != CANARY_ID {
+            return Ok(None);
+        }
+        let Some(base) = app
+            .path()
+            .app_local_data_dir()
+            .ok()
+            .and_then(|d| d.parent().map(|p| p.to_path_buf()))
+        else {
+            return Ok(None);
+        };
+        let path = base.join(STABLE_ID).join(CLIENT_STATE_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
 }
 
 #[cfg(not(desktop))]
@@ -336,6 +418,21 @@ mod local_server {
     #[tauri::command]
     pub async fn local_server() -> Result<(), String> {
         Err("not available on this platform".into())
+    }
+
+    #[tauri::command]
+    pub async fn restart_local_server() -> Result<(), String> {
+        Err("not available on this platform".into())
+    }
+
+    #[tauri::command]
+    pub fn save_client_state(_json: String) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn read_stable_client_state() -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -496,8 +593,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             show_toast,
             local_server::local_server,
+            local_server::restart_local_server,
             local_server::local_server_bind,
             local_server::set_local_server_bind,
+            local_server::save_client_state,
+            local_server::read_stable_client_state,
             file_clipboard::copy_file_to_clipboard,
             media_duck::set_media_duck
         ])

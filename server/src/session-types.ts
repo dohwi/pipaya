@@ -113,12 +113,19 @@ export interface Live {
 	/** Accounts this run already ran on, so automatic switching never goes back to one (reset at each run start). */
 	acpTried?: Set<string>;
 	nextSeq: number;
+	/** UTF-16 positions within the current assistant message, before transport batching. */
+	streamOffsets?: Map<number, number>;
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;
 	running: boolean;
 	runStartedAt: number;
 	/** Who the current run is for. */
 	origin: RunOrigin;
+	/**
+	 * The run is the scheduler's prompt of an owner-made task and nothing has joined it yet: an agent CLI's tool approvals
+	 * are answered without a person (see `ownerScheduledKey`). Cleared when a run starts and when anything joins it.
+	 */
+	unattended?: boolean;
 	lastActive: number;
 	unsubscribe: () => void;
 	/** Fingerprint of the skills and AGENTS.md files currently written into the system prompt. */

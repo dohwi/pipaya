@@ -1,4 +1,6 @@
+import { clampServiceTier } from "../service-tier";
 import { draftFromDefault, type Draft } from "../store-model";
+import { clampThinkingLevel } from "../thinking";
 import type { DefaultModelSelection, ModelInfo, ServiceTier, ThinkingLevel } from "../types";
 
 export function isUsableModel(models: readonly ModelInfo[], provider: string, id: string): boolean {
@@ -60,11 +62,16 @@ export function applyDraftPatch(
   serverDefault: DefaultModelSelection | null,
 ): Draft {
   const next: Draft = { ...current, ...patch };
+  const target = models.find((m) => m.provider === next.provider && m.id === next.model);
   if (patch.thinkingLevel === undefined && (patch.provider !== undefined || patch.model !== undefined)) {
     next.thinkingLevel = modelDefaultLevelOf(models, next.provider, next.model) ?? next.thinkingLevel;
   }
+  next.thinkingLevel = clampThinkingLevel(next.thinkingLevel, target);
   if (patch.serviceTier === undefined && (next.provider !== current.provider || next.model !== current.model)) {
     next.serviceTier = startingTierOf(models, serverDefault, next.provider, next.model);
+  }
+  if (next.serviceTier !== undefined) {
+    next.serviceTier = clampServiceTier(next.serviceTier, target);
   }
   // an account kept by hand belongs to the model it was chosen with
   if (patch.accountPinned === undefined && (next.provider !== current.provider || next.model !== current.model)) delete next.accountPinned;

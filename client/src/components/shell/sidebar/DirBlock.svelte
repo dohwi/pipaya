@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { collapseIn, collapseOut } from "../../../lib/motion";
+	import { folderFold } from "../../../lib/motion";
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
 	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
@@ -47,53 +47,9 @@
 	const usesBranch = $derived(Boolean(branch && !app.sidebar.dirName(n.server.id, d.path)));
 	/** What shows dim after the name: the path above it, without the part the name already says */
 	const above = $derived(parentPath(d.path, n.home, usesBranch ? branch!.name : label));
-	/**
-	 * Parent paths of other folders that display the exact same label, so twins keep a distinguishing path segment
-	 * visible (including inside manual projects and across shared parent suffixes like `/a/sub/app` vs `/b/sub/app`).
-	 * Branch-labelled rows only compare within their own git project — different repos sharing a `main` branch are
-	 * already distinguished by their project headers.
-	 */
-	const gitSiblings = $derived.by(() => {
-		if (!usesBranch) return [];
-		const block = n.blocks.find((b) => b.kind === "project" && !b.manual && b.dirs.some((x) => x.path === d.path));
-		return block && block.kind === "project" ? block.dirs : [];
-	});
-	const peerAboves = $derived.by(() => {
-		const out: string[] = [];
-		if (usesBranch && branch) {
-			if (branch.sub) return out;
-			for (const x of gitSiblings) {
-				if (x.path === d.path) continue;
-				const xRepo = n.repos[x.path] ?? null;
-				const xBr = xRepo && !app.sidebar.dirName(n.server.id, x.path) ? branchLabel(x.path, xRepo) : null;
-				if (xBr && !xBr.sub && xBr.name === branch.name) out.push(parentPath(x.path, n.home, xBr.name));
-			}
-			return out;
-		}
-		for (const b of n.blocks) {
-			const list = b.kind === "dir" ? [b.dir] : b.dirs;
-			const isGit = b.kind === "project" && !b.manual;
-			for (const x of list) {
-				if (x.path === d.path) continue;
-				const xRepo = isGit ? (n.repos[x.path] ?? null) : null;
-				const xBr = xRepo && !app.sidebar.dirName(n.server.id, x.path) ? branchLabel(x.path, xRepo) : null;
-				if (!xBr && sb.shortLabel(n, x.path) === label) out.push(parentPath(x.path, n.home, label));
-			}
-		}
-		return out;
-	});
-	/** Other branch/subpath names inside the same git project, so `tailKeepLast` never collapses sibling subpaths to `…/app`. */
-	const peerBranchNames = $derived.by(() => {
-		if (!usesBranch || !branch) return [];
-		const out: string[] = [];
-		for (const x of gitSiblings) {
-			if (x.path === d.path) continue;
-			const xRepo = n.repos[x.path] ?? null;
-			const xBr = xRepo && !app.sidebar.dirName(n.server.id, x.path) ? branchLabel(x.path, xRepo) : null;
-			if (xBr && xBr.name !== branch.name) out.push(xBr.name);
-		}
-		return out;
-	});
+	const siblings = $derived(n.folderLabels.get(d.path));
+	const peerAboves = $derived(siblings?.parents.filter(p => p.path !== d.path).map(p => p.above) ?? []);
+	const peerBranchNames = $derived(siblings?.branchNames.filter(name => name !== branch?.name) ?? []);
 	const branchNameHints = $derived(
 		usesBranch && branch ? twinParentCandidates(branch.name, peerBranchNames, { compact: false }) : [],
 	);
@@ -116,7 +72,7 @@
 		class:cur
 		class:over={sb.marks.over(key) || mark.over}
 		use:dropTarget={{ accepts: sb.acceptsOnDir(n, d.path), hover: sb.hover(key), drop: sb.dropOnDir(n, d.path) }}
-		use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: d.path, paths: n.dirs.map((x) => x.path), disabled: n.dirs.length < 2, menu: (pt) => sb.headMenuAt(pt, n, d.path, key) }}
+		use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: d.path, paths: n.paths, disabled: n.dirs.length < 2, menu: (pt) => sb.headMenuAt(pt, n, d.path, key) }}
 	>
 		{#if empty}
 			<span class="dirfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
@@ -171,7 +127,7 @@
 		<NewButton {n} workdir={asWorkdir(d.path, n.root)} {key} name={parent} tip={t("이 폴더에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded && !empty}
-		<div class="fold" in:collapseIn out:collapseOut>
+		<div class="fold" transition:folderFold>
 			{#each d.tabs as tab (tab.id)}
 				{@const drop = { accepts: (id: string) => n.current && id !== tab.id, hover: sb.tabHover(n, d, tab), drop: sb.tabDropAt(n, d, tab) }}
 				{#if tab.kind === "session"}
@@ -203,7 +159,17 @@
 	.dirblock:first-child > .dir {
 		margin-top: 4px;
 	}
-	/* an open folder keeps 8px before the next block (this 4px + the next header's 4px); placing it on .fold lets collapseIn/Out animate it without snapping */
+	/* Include the first and last row's 1px margins in the measured height, even at the ends of the fold. */
+	.fold {
+		display: flow-root;
+		margin-right: -8px; /* the row wash extends 8px past the content; keep it inside the animated clip */
+		padding-right: 8px;
+	}
+	/* Reveal a lone chat from its centre so the clip reaches the icon and text together. */
+	.fold:has(> :global(.tab:only-child)) {
+		align-content: unsafe center;
+	}
+	/* An open folder keeps 8px before the next block (this 4px + the next header's 4px). */
 	.dirblock:not(.inproj):not(:last-child) > .fold {
 		padding-bottom: 4px;
 	}

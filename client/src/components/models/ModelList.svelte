@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
@@ -14,7 +15,7 @@
 	import type { CatalogModel, ConnectionResult } from "../../lib/types";
 
 	/**
-	 * The models of the connection being edited, one line each (logo, name, status badge, inline test, enable switch,
+	 * The models of the connection being edited, one row each (logo, name, status, inline test, enable switch,
 	 * and a chevron to open full model settings), with upstream discovery and add-blank actions.
 	 */
 	let {
@@ -80,22 +81,25 @@
 			{@const probe = id ? tests[id] : undefined}
 			<div class="mitem" class:off={r.disabled || r.unavailable} animate:reflow>
 				<div class="mrow">
-					<button type="button" class="mopen" onclick={() => onopen(i)}>
+					<!-- .wide: a row-wide button must not shrink on press, or the chevron at its edge slides out from under the pointer and the click is lost -->
+					<button type="button" class="mopen wide" onclick={() => onopen(i)}>
 						<span class="mlogo"><ModelLogo conn={connection} icon={r.icon} provider={form.id} model={r.id} size={18} /></span>
-						<span class="mname" title={r.name.trim() || id}>{r.name.trim() || id || t("새 모델")}</span>
+						<span class="midentity">
+							<span class="mname" title={r.name.trim() || id}>{r.name.trim() || id || t("새 모델")}</span>
+							{#if r.unavailable}
+								<Badge tone="neutral" size="sm"><Icon name="alert" />{t("불러오지 못함")}</Badge>
+							{:else if !id}
+								<Badge tone="danger" size="sm" mono><Icon name="alert" />{t("ID 필요")}</Badge>
+							{:else if catalogLoaded && !matchedOf(r)}
+								<InlineFacts items={[t("수동 입력")]} />
+							{/if}
+						</span>
 						{#if (r.fromUpstream && !r.unavailable) || matchedOf(r)}
 							<!-- fixed slots: the server glyph sits at one x on every row, and a truncated name never clips it -->
 							<span class="mmeta">
 								<span class="mslot">{#if r.fromUpstream && !r.unavailable}<span class="lockic" title={t("업스트림 제공")}><Icon name="server" /></span>{/if}</span>
 								<span class="mslot">{#if matchedOf(r)}<span class="mchk" title={matchedOf(r)?.id}><Icon name="check" /></span>{/if}</span>
 							</span>
-						{/if}
-						{#if r.unavailable}
-							<Badge tone="neutral" size="sm"><Icon name="alert" />{t("불러오지 못함")}</Badge>
-						{:else if !id}
-							<Badge tone="danger" size="sm" mono><Icon name="alert" />{t("ID 필요")}</Badge>
-						{:else if catalogLoaded && !matchedOf(r)}
-							<Badge tone="neutral" size="sm"><Icon name="unlink" />{t("수동 입력")}</Badge>
 						{/if}
 						<Icon name="chevron-right" />
 					</button>
@@ -121,6 +125,7 @@
 		margin: 0;
 	}
 	.mhead {
+		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -149,6 +154,7 @@
 		place-items: center;
 	}
 	.mpick {
+		container-type: inline-size;
 		display: flex;
 		flex-direction: column;
 		border: 1px solid var(--border);
@@ -156,6 +162,7 @@
 		overflow: hidden;
 	}
 	.mact {
+		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -204,6 +211,13 @@
 	.res.bad {
 		color: var(--danger);
 	}
+	/* pressing the row tints the whole line (test and switch included); the global .wide tint (a square inside the row padding) is switched off */
+	.mitem:has(.mopen:active:not(:disabled)) {
+		background: var(--bg-active);
+	}
+	.mitem .mopen:active:not(:disabled) {
+		background-color: transparent;
+	}
 	.mitem:last-child {
 		border-bottom: 0;
 	}
@@ -212,8 +226,16 @@
 			background: var(--bg-hover);
 		}
 	}
-	.mname {
+	.midentity {
+		display: flex;
 		flex: 1;
+		min-width: 0;
+		gap: 4px 8px;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.midentity :global(.inline-facts) { flex: none; }
+	.mname {
 		min-width: 0;
 		font-size: var(--fs-md);
 		line-height: 20px;
@@ -263,6 +285,19 @@
 		fill: currentColor;
 		width: 18px;
 		height: 18px;
+	}
+	@container (max-width: 480px) {
+		.mitem { padding-block: 4px; }
+		.midentity { flex-direction: column; align-items: flex-start; }
+		.mname { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+		.mopen { padding-block: 4px; }
+		.mrow :global(.btn.hidden) { display: none; }
+	}
+	/* When an upstream mark or the deletion column leaves too little room, give the name its own row. */
+	@container (max-width: 400px) {
+		.mrow { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
+		.mopen { flex: 1 0 min(100%, 172px); }
+		.mopen:has(.mmeta) { flex-basis: min(100%, 216px); }
 	}
 	.fsec {
 		display: flex;

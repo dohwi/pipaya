@@ -78,6 +78,8 @@ export interface Form {
 	baseUrl: string;
 	api: ApiFormat;
 	authRequired: boolean;
+	/** The connection's own logo (a mark or an `img:` upload); undefined = the pipaya mark */
+	icon?: string;
 	/** Typed into a new connection; sent to the server only on save (never kept in the list). */
 	apiKey: string;
 	/** Most requests the connection runs at once, as typed; "" = no limit */
@@ -180,6 +182,7 @@ export function formFromProvider(p: CustomProvider): Form {
 		baseUrl: p.baseUrl,
 		api: p.api,
 		authRequired: p.authRequired,
+		icon: p.icon,
 		apiKey: "",
 		maxConcurrent: p.maxConcurrent ? String(p.maxConcurrent) : "",
 		proxy: p.proxy ?? "",
@@ -341,4 +344,4 @@ export function ownCompaction(c: CustomModel["compaction"]): CustomModel["compac
 }
 
 /** Everything the user can change, as one string: the dialog is "dirty" when it differs from the one taken on open. */
-export const snapshot = (f: Form) => JSON.stringify([f.name, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.proxy, f.keys.map(({ uid: _uid, coolingUntil: _c, ...k }) => k), f.rows]);
+export const snapshot = (f: Form) => JSON.stringify([f.name, f.icon, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.proxy, f.keys.map(({ uid: _uid, coolingUntil: _c, ...k }) => k), f.rows]);

@@ -1,7 +1,7 @@
 /**
- * Long-press state machine for the composer's running-state send (steer) button on touch devices.
+ * Long-press state machine for the composer's running-state send button on touch devices.
  *
- * Tap fires `onSteer`. Holding for `STEER_HOLD_MS` either opens the steer/queue chooser (`holdToQueue = false`)
+ * Tap fires `onPrimary`. Holding for `STEER_HOLD_MS` either opens the steer/queue chooser (`holdToQueue = false`)
  * or queues directly (`holdToQueue = true`), and suppresses the trailing click event on lift.
  */
 export const STEER_HOLD_MS = 380;
@@ -22,7 +22,7 @@ export interface SendHoldOptions {
 	holdToQueue: () => boolean;
 	onOpenMenu: () => void;
 	onDirectQueue: () => void;
-	onSteer: () => void;
+	onPrimary: () => void;
 	vibrate?: () => void;
 	holdMs?: number;
 	setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -36,7 +36,7 @@ export interface SendHoldController {
 	cancel(): void;
 	/** Cancel any pending hold timer and clear `longPressed` (mode/input/disabled change or unmount). */
 	reset(): void;
-	/** Handle button click: swallows the trailing click after a long-press, otherwise runs `onSteer`. Returns true if steer ran. */
+	/** Handle button click: swallows the trailing click after a long-press, otherwise runs `onPrimary`. Returns true if the primary action ran. */
 	handleClick(preventDefault?: () => void): boolean;
 	/** Visible for tests. */
 	readonly pending: boolean;
@@ -84,7 +84,7 @@ export function createSendHoldController(opts: SendHoldOptions): SendHoldControl
 			preventDefault?.();
 			return false;
 		}
-		opts.onSteer();
+		opts.onPrimary();
 		return true;
 	}
 

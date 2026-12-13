@@ -112,7 +112,10 @@ export function mapTool(id: string, u: Wire, provider = "", codexBridgeName?: st
 	const report = effectiveContent.find(b => b.type === "text" && b.text.trim());
 	const code = agyCommand(provider, u) && name === "bash" && u.status === "completed" && report?.type === "text"
 		? agyExitHeader.exec(report.text)?.[1] : undefined;
-	const details = { acp: { kind, title, status: str(u.status) ?? "pending", ...(code !== undefined ? { exitCode: Number(code) } : {}), ...(locations ? { locations } : {}) } };
+	// Preserve structured MCP identity for display only; never infer it from a title or raw tool arguments.
+	const server = mcp?.server ?? (provider === "acp-claude" ? u._meta?.claudeCode?.mcpServer?.name : undefined);
+	const mcpServer = name === "acp_tool" && typeof server === "string" && /^[\w-]{1,32}$/.test(server) ? server : undefined;
+	const details = { acp: { kind, title, ...(mcpServer ? { mcpServer } : {}), status: str(u.status) ?? "pending", ...(code !== undefined ? { exitCode: Number(code) } : {}), ...(locations ? { locations } : {}) } };
 	return { call, details, content: effectiveContent.length ? effectiveContent : [{ type: "text" as const, text: "" }] };
 }
 
@@ -131,7 +134,16 @@ export interface AcpCallEntry { wire: Wire; call: ToolCall; message: AssistantMe
  * one entry per user prompt. Tool calls become `toolCall` blocks with their results after the message that made them,
  * as a live turn records them. Updates before the first prompt (and plan, mode or usage updates) are left out.
  */
-export function replayTurns(updates: Wire[], meta: { provider: string; model: string; codexBridgeName?: string; calls?: Map<string, AcpCallEntry>; codex?: CodexOutcomes }, now = Date.now()): ReplayedTurn[] {
+export function replayTurns(updates: Wire[], meta: ReplayMeta, now = Date.now()): ReplayedTurn[] {
+	const replay = createReplay(meta);
+	for (const u of updates) replay.push(u);
+	return replay.finish(now);
+}
+
+interface ReplayMeta { provider: string; model: string; codexBridgeName?: string; calls?: Map<string, AcpCallEntry>; codex?: CodexOutcomes }
+
+/** Fold the stream as it arrives instead of buffering one JSON envelope per token until session/load returns. */
+export function createReplay(meta: ReplayMeta) {
 	const turns: ReplayedTurn[] = [];
 	let turn: ReplayedTurn | undefined;
 	let user: UserMessage | undefined;
@@ -149,7 +161,9 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" || commandFailed(details) });
 	};
 	let pending: string[] = [];
-	let at = now - updates.length;
+	let at = 0, blocks = 0, retainedBytes = 0;
+	// Charge the current merged payload, not the cumulative size of every progress snapshot.
+	const toolSizes = new Map<string, number>();
 	const closeReply = (stop: "stop" | "toolUse" | "aborted") => {
 		if (!reply || !turn) return;
 		reply.stopReason = stop === "aborted" ? stop : pending.length ? "toolUse" : stop;
@@ -176,9 +190,9 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 		closeReply("aborted");
 		turn = undefined;
 	};
-	for (const u of updates) {
+	const push = (u: Wire) => {
 		// Child text/inner prompts are not words said by the parent or by the person.
-		if (u && parentCall(u) && ["agent_thought_chunk", "agent_message_chunk", "user_message_chunk"].includes(u.sessionUpdate)) continue;
+		if (u && parentCall(u) && ["agent_thought_chunk", "agent_message_chunk", "user_message_chunk"].includes(u.sessionUpdate)) return;
 		switch (u?.sessionUpdate) {
 			case "user_message_chunk": {
 				const c = object(u.content);
@@ -193,12 +207,17 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 				}
 				userMessageId = messageId;
 				const parts = user.content as (TextContent | ImageContent)[];
-				if (c.type === "image" && typeof c.data === "string" && c.data && typeof c.mimeType === "string") parts.push({ type: "image", data: c.data, mimeType: c.mimeType });
-				else {
+				if (c.type === "image" && typeof c.data === "string" && c.data && typeof c.mimeType === "string") {
+					retainedBytes += Buffer.byteLength(c.data) + Buffer.byteLength(c.mimeType);
+					blocks++;
+					parts.push({ type: "image", data: c.data, mimeType: c.mimeType });
+				} else {
 					const text = contentText(c);
+					retainedBytes += Buffer.byteLength(text);
 					if (!text) break;
 					const last = parts.at(-1);
-					if (last?.type === "text") last.text += text; else parts.push({ type: "text", text });
+					if (last?.type === "text") last.text += text;
+					else { blocks++; parts.push({ type: "text", text }); }
 					if (!turn!.text) turn!.text = text;
 				}
 				break;
@@ -209,8 +228,10 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 				if (pending.length) closeReply("toolUse");
 				const m = answer()!;
 				const text = contentText(object(u.content));
+				retainedBytes += Buffer.byteLength(text);
 				if (!text) break;
 				const last = m.content.at(-1);
+				if (last?.type !== (u.sessionUpdate === "agent_message_chunk" ? "text" : "thinking")) blocks++;
 				if (u.sessionUpdate === "agent_message_chunk") {
 					if (last?.type === "text") last.text += text; else m.content.push({ type: "text", text });
 				} else if (last?.type === "thinking") last.thinking += text; else m.content.push({ type: "thinking", thinking: text });
@@ -229,15 +250,23 @@ export function replayTurns(updates: Wire[], meta: { provider: string; model: st
 					calls.set(id, { wire, call, message: m });
 					m.content.push(call); pending.push(id);
 				}
-				if (meta.provider === "acp-codex") codex.observe(calls.get(id)!.wire, revise);
+				const wire = calls.get(id)!.wire;
+				const size = Buffer.byteLength(JSON.stringify(wire));
+				retainedBytes += size - (toolSizes.get(id) ?? 0);
+				toolSizes.set(id, size);
+				if (meta.provider === "acp-codex") codex.observe(wire, revise);
 				break;
 			}
 		}
-	}
-	if (user && turn) turn.messages.push(user);
-	closeReply("stop");
-	// a prompt the CLI shows nothing for (an empty or local command) is not a turn of the conversation
-	return turns.filter((t) => t.text.trim() || t.messages.some((m) => m.role !== "user"));
+	};
+	const finish = (now = Date.now()) => {
+		if (user && turn) turn.messages.push(user);
+		closeReply("stop");
+		for (const t of turns) for (const m of t.messages) m.timestamp += now - at;
+		// A prompt the CLI shows nothing for (an empty or local command) is not a turn.
+		return turns.filter(t => t.text.trim() || t.messages.some(m => m.role !== "user"));
+	};
+	return { push, finish, get blockCount() { return blocks; }, get messageCount() { return at; }, get retainedBytes() { return retainedBytes; } };
 }
 
 /** The text a person typed for a stored user message: its first text part. */
@@ -248,10 +277,61 @@ export function promptText(message: { role: string; content?: unknown }): string
 	return typeof first?.text === "string" ? first.text : "";
 }
 
-const samePrompt = (replayed: string, stored: string) => {
-	const a = replayed.trim(), b = stored.trim();
-	return !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a));
-};
+const samePrompt = (a: string, b: string) => !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a));
+
+/** Two texts match when either is a prefix of the other. Index distinct replay
+ * strings in lexical order: extensions are contiguous, shorter prefixes follow
+ * parent links. Only actual matches enter the result, even if one prompt is "a". */
+function promptIndex(replay: string[]) {
+	const positions = new Map<string, number[]>();
+	for (let i = replay.length - 1; i >= 0; i--) {
+		const text = replay[i]!;
+		if (!text) continue;
+		const bucket = positions.get(text);
+		if (bucket) bucket.push(i); else positions.set(text, [i]);
+	}
+	const texts = [...positions.keys()].sort();
+	const groups = texts.map(text => positions.get(text)!);
+	const parent: number[] = [], counts = [0];
+	for (let i = 0; i < texts.length; i++) {
+		let j = i - 1;
+		while (j >= 0 && !texts[i]!.startsWith(texts[j]!)) j = parent[j]!;
+		parent.push(j);
+		counts.push(counts[i]! + groups[i]!.length);
+	}
+	return (prompt: string) => {
+		let lo = 0, hi = texts.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (texts[mid]! < prompt) lo = mid + 1;
+			else hi = mid;
+		}
+		// Represent all extensions as one range, not an array per occurrence of "y".
+		let end = lo;
+		hi = texts.length;
+		while (end < hi) {
+			const mid = (end + hi) >>> 1;
+			if (texts[mid]!.startsWith(prompt)) end = mid + 1;
+			else hi = mid;
+		}
+		const shorter: number[][] = [];
+		let size = counts[end]! - counts[lo]!;
+		// Any strict prefix must be the immediate predecessor or one of its ancestors.
+		for (let i = lo - 1; i >= 0; i = parent[i]!) {
+			if (prompt.startsWith(texts[i]!)) {
+				shorter.push(groups[i]!);
+				size += groups[i]!.length;
+			}
+		}
+		return {
+			size,
+			*groups() {
+				for (let i = lo; i < end; i++) yield groups[i]!;
+				yield* shorter;
+			},
+		};
+	};
+}
 
 /**
  * The replayed turns the transcript does not hold yet: those after the replayed copy of a stored prompt. The newest
@@ -262,13 +342,46 @@ const samePrompt = (replayed: string, stored: string) => {
  * never added a second time.
  */
 export function newTurns(turns: ReplayedTurn[], storedPrompts: string[], unmatched = 0): ReplayedTurn[] {
-	const prompts = storedPrompts.filter((p) => p.trim());
-	// the oldest stored prompt has nothing before it to compare (a compaction may have dropped what was)
-	const prevAgrees = (i: number, s: number) => s === 0 || (i > 0 && samePrompt(turns[i - 1]!.text, prompts[s - 1]!));
-	for (let s = prompts.length - 1; s >= 0; s--) {
-		for (let i = turns.length - 1; i >= 0; i--) {
-			if (samePrompt(turns[i]!.text, prompts[s]!) && prevAgrees(i, s)) return turns.slice(i + 1);
+	const prompts = storedPrompts.map(p => p.trim()).filter(Boolean);
+	if (!prompts.length || !turns.length) return turns.slice(Math.min(unmatched, turns.length));
+	const replay = turns.map(t => t.text.trim());
+	const matches = (i: number, s: number) => samePrompt(replay[i]!, prompts[s]!) &&
+		(s === 0 || (i > 0 && samePrompt(replay[i - 1]!, prompts[s - 1]!)));
+	// Usually the newest prompt is present. Don't build an index for that case.
+	const last = prompts.length - 1;
+	for (let i = replay.length - 1; i >= 0; i--) if (matches(i, last)) return turns.slice(i + 1);
+	if (last > 1) {
+		// If the CLI rewrote all the prompts (e.g. prepended a label), there cannot
+		// be a prefix match when the two sets have no first character in common.
+		const initials = new Set(replay.map(text => text.charCodeAt(0)));
+		if (!prompts.some(text => initials.has(text.charCodeAt(0)))) return turns.slice(Math.min(unmatched, turns.length));
+		const candidates = promptIndex(replay);
+		const checked = new Map<string, Set<string>>();
+		// Adjacent queries share a prompt. Probe the rarer half of each pair, so even
+		// thousands of repetitions of "continue" only need the distinct prior question.
+		let prev = candidates(prompts[last - 1]!);
+		for (let s = last - 1; s > 0; s--) {
+			const text = prompts[s]!, before = prompts[s - 1]!;
+			const recent = prev;
+			prev = candidates(before);
+			if (!recent.size || !prev.size) continue;
+			// A pair that failed once cannot succeed elsewhere in the stored history.
+			const seen = checked.get(text);
+			if (seen?.has(before)) continue;
+			if (seen) seen.add(before); else checked.set(text, new Set([before]));
+			const shift = prev.size < recent.size ? 1 : 0;
+			let best = -1;
+			for (const group of (shift ? prev : recent).groups()) {
+				for (const pos of group) {
+					const i = pos + shift;
+					if (i <= best) break;
+					if (i < replay.length && matches(i, s)) { best = i; break; }
+				}
+			}
+			if (best >= 0) return turns.slice(best + 1);
 		}
 	}
+	// Only the first stored prompt may match without a predecessor.
+	if (last > 0) for (let i = replay.length - 1; i >= 0; i--) if (matches(i, 0)) return turns.slice(i + 1);
 	return turns.slice(Math.min(unmatched, turns.length));
 }

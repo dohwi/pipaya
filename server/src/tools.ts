@@ -13,7 +13,10 @@ import { goalTool, type GoalOps } from "./goal-tool.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
 import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
+import { PEER_PROJECT_HINT } from "./peer-sidebar.ts";
 import { sidebarTool, type SidebarOps } from "./sidebar-tool.ts";
+import { devicePrefsTool, type DevicePrefsOps } from "./device-prefs-tool.ts";
+import { selfAddressEnv } from "./self-address.ts";
 import {
 	BG_BASH_JOB_TOOL,
 	BG_RING_BUFFER_BYTES,
@@ -83,7 +86,7 @@ export interface ToolContext {
 	/** Wait for a free running-subagent slot of this session and take it (a batch entry waits instead of failing). */
 	delegateSlot?(signal?: AbortSignal): Promise<() => void>;
 	/** The chat models a new session or subagent may run on now, as provider/model (returned by `peer(action="list_models")`). */
-	chatModels?(): readonly string[];
+	chatModels?(signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
 	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
 	noDelegateProviders?(): readonly string[];
 	/** Whether the `peer` tool is enabled for this session (controls whether `delegate` references `peer(action="list_models")`). */
@@ -103,6 +106,8 @@ export interface ToolContext {
 	schedules?: ScheduleOps;
 	/** The shared sidebar arrangement (`sidebar`): projects, pins, names, order. */
 	sidebar?: SidebarOps;
+	/** Preferences each device keeps for itself (`app_settings`): theme, language, shortcuts, terminal, ... */
+	devicePrefs?: DevicePrefsOps;
 	/** Per-session goal (`goal`). */
 	goals?: GoalOps;
 	/** MCP servers (`mcp`). */
@@ -372,7 +377,8 @@ export function buildChildEnv(source: Record<string, string | undefined> = proce
 	return env;
 }
 
-const childEnv = () => buildChildEnv();
+/** Commands the agent runs: the filtered environment plus where this server is (see self-address.ts). */
+const childEnv = () => ({ ...buildChildEnv(), ...selfAddressEnv() });
 
 interface ProcResult {
 	output: string;
@@ -1795,7 +1801,7 @@ const askScale = Type.Optional(Type.Boolean({ description: "The options are orde
 const askMultiple = Type.Optional(Type.Boolean({ description: "The user may pick several options" }));
 const askDescriptions = Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 8, description: "One short line per option, same order and count as `options`" }));
 
-/** Switching it off also means no question at all: agent CLIs then get their tool approvals answered (acp/runtime.ts). */
+/** Conversational questions only. CLI execution approvals are a separate decision (acp/runtime.ts). */
 export const ASK_USER_TOOL = "ask_user";
 
 const askUserTool: ToolDef = {
@@ -1892,6 +1898,7 @@ const peerTool: ToolDef = {
 				"abort (name): stop what it is doing right now, like the user pressing stop. Only when it is stuck or going the wrong way; prefer send with mode steer first.",
 				"answer (name, answer | answers, toolCallId?): answer the ask_user question it waits on. Answer only what you can decide with what you know; anything that needs the user's judgment goes back to the user.",
 				"create (message, title?, purpose?, cwd?, provider?, model?, thinkingLevel?, notify?): start a new session on `message` and get its @name back. Include all the context it needs; it sees nothing else. You get a report when it ends or asks (notify defaults to true). The directory defaults to yours; for code changes give each session its own git worktree.",
+				PEER_PROJECT_HINT,
 				"close (hides it from the sidebar, keeps the transcript; only sessions whose work is done and merged, a working one is refused, and never one that stopped on a problem: report it instead) / resume (reopens a closed one) / delete (erases the transcript for good; only sessions you made with create, not working) (name); cancel_queued (name, mode?, text?): lists steer/follow_up messages not yet delivered, with `text` takes one back; rename (name, newName); set (name, purpose?, provider?, model?, thinkingLevel?).",
 				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): put sessions side by side in a named group (tag them all with @group, or send to the group name). A session is in one group at a time; a group of fewer than 2 dissolves.",
 				"Peer messages are text-only: to share an image or file with another session (send or create), save it on disk and include its absolute path in `message` so the receiving session can open it with `read`.",
@@ -1920,10 +1927,10 @@ const peerTool: ToolDef = {
 				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: session names, without @ (yourself may be one)" })),
 				groupName: Type.Optional(Type.String({ maxLength: 100, description: "group_create: the group's name" })),
 			}),
-			async execute(_id, p) {
+			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
 				if (a === "list_models") {
-					const ids = ctx?.chatModels?.() ?? [];
+					const ids = await ctx?.chatModels?.(signal) ?? [];
 					const list = modelList(ids);
 					const cli = (ctx?.noDelegateProviders?.() ?? []).filter((p) => ids.some((id) => id.startsWith(`${p}/`)));
 					const note = cli.length ? ` (${cli.join(", ")}: sessions only, not for delegate)` : "";
@@ -2042,7 +2049,7 @@ const delegateTool: ToolDef = {
 			label: "Delegate to a subagent",
 			description: (free ? DELEGATE_DESCRIPTION_FREE : DELEGATE_DESCRIPTION) + (models?.tool ?? ""),
 			parameters: Type.Object({
-				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the name of a role file (without .md, e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the file name without .md (e.g. explore, runner)" }),
+				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the role name (e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the role name (e.g. explore, runner)" }),
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
 				thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)), { description: "Reasoning strength: off, minimal, low, medium, high, xhigh or max. Omit to use the role's own level, else the session's (same model) or the model's default" })),
@@ -2105,14 +2112,14 @@ const workdirTool: ToolDef = {
 
 const PEER_DEFS = [peerTool];
 /** Built-in tools the user may switch off in the settings; every other built-in tool is locked on. */
-export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name];
+export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name, devicePrefsTool.name];
 /** Tools every session gets whatever list it was created with (the other sessions must always be reachable). */
 export const PEER_TOOLS = PEER_DEFS.map((t) => t.name);
 /** Tools every session gets, locked on: moving between working trees is part of how the session works, not an option. */
 export const ALWAYS_TOOLS = [WORKDIR_TOOL];
 
 export const TOOL_DEFS: Record<string, ToolDef> = Object.fromEntries(
-	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, workdirTool].map((t) => [t.name, t]),
+	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, devicePrefsTool, workdirTool].map((t) => [t.name, t]),
 );
 export const DEFAULT_TOOLS = Object.keys(TOOL_DEFS);
 

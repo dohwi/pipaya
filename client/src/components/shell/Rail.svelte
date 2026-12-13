@@ -2,6 +2,7 @@
 	import { tick } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { liveNext } from "../../lib/minute-clock.svelte";
+	import { schedule, unschedule } from "../../lib/frame";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
@@ -91,7 +92,11 @@
 		void app.serverId;
 		if (!app.sidebar.collapsed || !agentsEl) return;
 		const host = agentsEl;
-		void tick().then(() => host.querySelector<HTMLElement>(".agent.active")?.scrollIntoView({ block: "nearest" }));
+		schedule(host, () => {
+			const row = host.querySelector<HTMLElement>(".agent.active");
+			return row ? () => row.scrollIntoView({ block: "nearest" }) : undefined;
+		});
+		return () => unschedule(host);
 	});
 	/** Open a dir tile: pointer clicks blur the tile so the opened pane takes focus; keyboard activation keeps focus in the rail. */
 	function activateDir(e: MouseEvent, serverId: string, path: string, hasTabs: boolean) {
@@ -148,9 +153,9 @@
 				: null;
 		const items: MenuEntry[] = [
 			...newMenuEntries(os(sec), {
+				prepareChat: () => app.prepareChat(sid, workdir),
 				chat: () => app.openIn(sid, { workdir }),
 				terminal: () => app.openIn(sid, { workdir, terminal: true }),
-				launch: app.launchActions(sid, workdir),
 			}),
 			{ icon: "pin", label: pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: pinned ? 0 : 35, run: () => app.sidebar.togglePinned(sid, d.path) },
 			...(manualId && manualHome !== d.path
@@ -199,9 +204,9 @@
 		const workdir = asWorkdir(dir, app.links[sid]?.workspace?.root);
 		const copyTarget = manual ? (dir && dir !== "." ? dir : null) : b.root;
 		const items = projectMenuEntries(os(sec), false, {
+			prepareChat: () => app.prepareChat(sid, workdir),
 			chat: () => app.openIn(sid, { workdir }),
 			terminal: () => app.openIn(sid, { workdir, terminal: true }),
-			launch: app.launchActions(sid, workdir),
 			setWorkdir: manual ? () => pickProjectWorkdir(sid, b.root.slice("manual:".length), b.dirs) : undefined,
 			workdirHint: manual && dir && dir !== "." ? tilde(dir, home(sec)) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(sid, dissolveProject(app.sidebar.overrides(sid), b.root.slice("manual:".length))) : undefined,
@@ -387,8 +392,8 @@
 		outline-offset: -2px;
 	}
 	@media (min-width: 601px) {
-		:global(:root:has(main > [data-part="tabbar"])) .top,
-		:global(:root:has(main > [data-part="tabbar"])) .tools {
+		:global(.app.has-tabbar) .top,
+		:global(.app.has-tabbar) .tools {
 			border-bottom-color: var(--tabbar-line); /* the strip's own hairline colour, so the line runs on unbroken */
 		}
 	}

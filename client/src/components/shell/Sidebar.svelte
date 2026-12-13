@@ -44,6 +44,7 @@
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, shortName, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
+	import { indexFolderLabels } from "../../lib/sidebar-labels";
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
@@ -101,9 +102,12 @@
 			// The shared list (see app.blocksByServer): the rail and the shortcuts walk the same one.
 			const blocks = app.blocksByServer[server.id] ?? [];
 			const dirs = flattenBlocks(blocks);
+			const paths = dirs.map(d => d.path);
+			const repos = link?.repos ?? {};
+			const folderLabels = indexFolderLabels(blocks, repos, ws?.home, path => app.sidebar.dirName(server.id, path));
 			const scheduled = app.scheduledDirByServer[server.id] ?? null;
 			const total = dirs.reduce((sum, x) => sum + dirPaneCount(x), 0) + (scheduled ? dirPaneCount(scheduled) : 0);
-			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos: link?.repos ?? {}, root: ws?.root, total, dirs, scheduled, blocks };
+			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos, root: ws?.root, total, dirs, paths, folderLabels, scheduled, blocks };
 		});
 		// A server that is up rises above the ones still being checked, and both above the unreachable (shown only; the saved order is untouched).
 		return orderServers(list);
@@ -114,7 +118,7 @@
 		for (const n of nodes)
 			if (n.loaded && n.state === "online" && (n.dirs.length || n.scheduled)) {
 				const allDirs = n.scheduled ? [...n.dirs, n.scheduled] : n.dirs;
-				untrack(() => app.sidebar.pin(n.server.id, n.dirs.map((d) => d.path), allDirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path])))));
+				untrack(() => app.sidebar.pin(n.server.id, n.paths, allDirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path])))));
 			}
 	});
 	/** Activity of a session, from its own server's live state. */
@@ -138,7 +142,10 @@
 	 * The row that stands for what is open: the open tab, or, while its folder (or the project holding it) is folded, that
 	 * folder's row. Only one of them is ever drawn: a folded row hides the tabs under it.
 	 */
-	const OPEN_ROW = ".srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown)";
+	const OPEN_ROW = ".srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *)";
+	// An outro still owns its old active row. During a folder reflow, paint on the live row instead
+	// of sliding a separate rectangle across the moving siblings. Resume with a fresh placement.
+	const SLIDE_ROW = `:scope:not(:has(.folding)) ${OPEN_ROW}`;
 	/** The open row, when the list has it out of view (null while it is visible or missing). */
 	function offscreen(host: HTMLElement): HTMLElement | null {
 		const row = host.querySelector<HTMLElement>(OPEN_ROW);
@@ -514,17 +521,17 @@
 	/** The "+" of a server or directory: a conversation or a terminal, both starting in that place. */
 	const newItems = (n: Node, path: string): RowMenuItem[] =>
 		newMenuEntries(platformName(n.platform), {
+			prepareChat: () => app.prepareChat(n.server.id, path),
 			chat: () => app.openIn(n.server.id, { workdir: path }),
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
-			launch: app.launchActions(n.server.id, path),
 		});
 	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.hover(e, newKey(key), () => newItems(n, path));
+		rowMenu?.hover(e, newKey(key), () => newItems(n, path), () => app.prepareChat(n.server.id, path, "menu"));
 	};
 	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.click(e, newKey(key), () => newItems(n, path));
+		rowMenu?.click(e, newKey(key), () => newItems(n, path), () => app.prepareChat(n.server.id, path, "menu"));
 	};
 	/** The workdir value `openIn` expects: "." for the server default, else the absolute path */
 
@@ -535,6 +542,7 @@
 		const arrangeShortcut = app.prefs.bindings.arrangePanes ? formatCombo(app.prefs.bindings.arrangePanes) : undefined;
 		return {
 			renameTab: (id, title) => startRename(id, title, sid),
+			sessionSettings: (id) => app.openSessionSettings(id, sid),
 			renameGroup: (g) => startGroupRename(g as Group, sid),
 			groupWith: n.current ? chooseGroup : undefined,
 			closeSession: (id) => void app.close(id, false, sid),
@@ -549,7 +557,6 @@
 			schedule: n.current && canScheduleSession(session) ? (id) => app.openScheduleFor(id) : undefined,
 			toggleScheduled: (session?.scheduled || canScheduleSession(session)) && app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
-			handoff: (x) => app.askHandoff(x.id, null, sid),
 		};
 	};
 	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n, target), member);
@@ -609,9 +616,9 @@
 					})
 				: null;
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
+			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
-			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => (dir ? app.sidebar.toggleDir(key, inProject) : app.sidebar.toggleFolded(key)),
 			togglePin: path === null ? undefined : () => app.sidebar.togglePinned(n.server.id, path),
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
@@ -696,9 +703,9 @@
 		const anyOpen = keys.some((k) => !isDirFolded(k, true));
 		const copyTarget = manual ? (home && home !== "." ? home : null) : root;
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
+			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
-			launch: app.launchActions(n.server.id, workdir),
 			toggle: () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
 			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,
@@ -811,7 +818,7 @@
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 
 	<div class="listwrap vfade">
-	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: OPEN_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
+	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: SLIDE_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
 		{#each nodes as n (n.server.id)}
 			<ServerBlock {n} single={nodes.length < 2} />
 		{/each}
@@ -865,7 +872,7 @@
 	/* Over a tab strip the header's hairline is the strip's --tabbar-line (Header.svelte): take the same colour so the line
 	   runs unbroken from under the logo to the window's right edge */
 	@media (min-width: 601px) {
-		:global(:root:has(main > [data-part="tabbar"])) .brandrow {
+		:global(.app.has-tabbar) .brandrow {
 			border-bottom-color: var(--tabbar-line);
 		}
 	}
@@ -1056,14 +1063,17 @@
 		padding-left: 39px; /* grid: the tab icon centres on x 68 (28 / 48 / 68, 20px apart) */
 	}
 	/* the sliding marker draws the selection; the row itself stays clear so the two never double up */
-	:global(:where(.side) .list[data-indicator-ready] .item.active) {
+	:global(:where(.side) .list .item.active) {
 		background: transparent;
 	}
 	/* the open tab: a soft wash that fades out to the right and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
-	:global(:where(.side) .list .slide-ind) {
+	:global(:where(.side) .list .slide-ind),
+	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
-		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
 		background: linear-gradient(90deg, color-mix(in srgb, var(--text) 13%, transparent), color-mix(in srgb, var(--text) 5%, transparent));
+	}
+	:global(:where(.side) .list .slide-ind) {
+		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
 	}
 	:global(:where(.side) .item.active .lead > svg) {
 		color: var(--text);

@@ -184,6 +184,7 @@
 	const tabItems = (x: Tab): RowMenuItem[] =>
 		rowMenuEntries(targetOf(x), {
 			renameTab: (id, title) => rename.start(id, title),
+			sessionSettings: (id) => app.openSessionSettings(id),
 			renameGroup: (g) => rename.start(g.id, g.name),
 			groupWith: chooseGroup,
 			arrangeGroup: (id) => chooseGroupLayout(id),
@@ -194,7 +195,6 @@
 			isPinned: (id) => app.sidebar.isTabPinned(app.serverId!, id),
 			schedule: x.kind === "session" && canScheduleSession(x.session) ? (id) => app.openScheduleFor(id) : undefined,
 			toggleScheduled: x.kind === "session" && (x.session.scheduled || canScheduleSession(x.session)) && app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
-			handoff: (x) => app.askHandoff(x.id),
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		});
 	function tabMenu(pt: Point, x: Tab) {

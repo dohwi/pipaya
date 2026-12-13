@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
@@ -40,6 +40,53 @@ describe("loadSubagents", () => {
 
 describe("subagent editing", () => {
 	const input = { description: "finds: things # now", model: "p/m", thinking: "medium" as const, tools: ["read", "delegate", "grep"], maxTurns: 99, prompt: "Be brief." };
+	test.skipIf(process.platform === "win32")("legacy role links within a scope stay readable but are not edited or removed", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-role-links-"));
+		try {
+			const home = join(root, "home"), cwd = join(root, "work"), dir = join(home, ".agents/subagents");
+			const source = join(dir, "shared/role.md"), link = join(dir, "review.md");
+			mkdirSync(join(dir, "shared"), { recursive: true });
+			writeFileSync(source, "Review changes.");
+			symlinkSync("shared/role.md", link);
+			expect(loadSubagents(cwd, home).get("review")).toMatchObject({ file: link, prompt: "Review changes." });
+			writeFileSync(source, "Updated instructions.");
+			expect(listSubagents(cwd, home)[0]?.prompt).toBe("Updated instructions.");
+			expect(() => saveSubagent("global", cwd, home, "review", input, false)).toThrow();
+			expect(() => removeSubagent("global", cwd, home, "review")).toThrow();
+			expect(readFileSync(link, "utf8")).toBe("Updated instructions.");
+			rmSync(link);
+			writeFileSync(join(root, "outside.md"), "Not a role");
+			symlinkSync(join(root, "outside.md"), link);
+			expect(loadSubagents(cwd, home).has("review")).toBe(false);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("folder definitions win over flat files; editing and deleting preserve other resources", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-role-folder-"));
+		try {
+			const cwd = join(root, "project"), dir = join(cwd, ".agents", "subagents");
+			const folder = join(dir, "review"), legacy = join(dir, "review.md");
+			def(dir, "review", "description: legacy");
+			expect(saveSubagent("project", cwd, root, "review", input, false).file).toBe(legacy);
+			expect(() => saveSubagent("project", cwd, root, "review", input, true)).toThrow(/already exists/);
+			def(folder, "SUBAGENT", "description: package");
+			def(join(folder, "references"), "SUBAGENT", "description: nested");
+			def(join(dir, "not-a-role"), "AGENTS", "description: unrelated");
+			writeFileSync(join(folder, "icon.png"), "art");
+			expect(listSubagents(cwd, root).map((r) => [r.name, r.description])).toEqual([["review", "package"]]);
+			expect(saveSubagent("project", cwd, root, "review", { ...input, prompt: "edited" }, false).file).toBe(join(folder, "SUBAGENT.md"));
+			expect(readFileSync(legacy, "utf8")).not.toContain("edited");
+			expect(() => removeSubagent("project", cwd, root, "review")).toThrow(/both/);
+			rmSync(legacy);
+			removeSubagent("project", cwd, root, "review");
+			expect(listSubagents(cwd, root)).toHaveLength(0);
+			expect(readFileSync(join(folder, "icon.png"), "utf8")).toBe("art");
+			expect(existsSync(join(folder, "references", "SUBAGENT.md"))).toBe(true);
+			saveSubagent("project", cwd, root, "review", input, true);
+			expect(loadSubagents(cwd, root).get("review")?.prompt).toBe(input.prompt);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
 	test("create, update (unknown keys kept), list both scopes and remove", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-sub-"));
 		try {
@@ -50,7 +97,8 @@ describe("subagent editing", () => {
 			expect(() => saveSubagent("global", cwd, home, "explore", input, true)).toThrow(/already exists/);
 			expect(() => saveSubagent("global", cwd, home, "nope", input, false)).toThrow(/not found/);
 			expect(() => saveSubagent("global", cwd, home, "../evil", input, true)).toThrow(/role names/);
-			const file = join(home, ".agents", "subagents", "explore.md");
+			const file = join(home, ".agents", "subagents", "explore", "SUBAGENT.md");
+			expect(made.file).toBe(file);
 			writeFileSync(file, readFileSync(file, "utf8").replace("---\n", "---\ncolor: blue\n"));
 			saveSubagent("global", cwd, home, "explore", { ...input, model: undefined, prompt: "New." }, false);
 			const text = readFileSync(file, "utf8");
@@ -61,6 +109,7 @@ describe("subagent editing", () => {
 			const all = listSubagents(cwd, home);
 			expect(all.map((d) => [d.scope, d.name, d.overridden])).toEqual([["global", "explore", true], ["project", "explore", false]]);
 			removeSubagent("project", cwd, home, "explore");
+			expect(existsSync(join(cwd, ".agents", "subagents", "explore"))).toBe(false);
 			expect(listSubagents(cwd, home).map((d) => d.overridden)).toEqual([false]);
 			expect(() => removeSubagent("project", cwd, home, "explore")).toThrow(/not found/);
 		} finally { rmSync(root, { recursive: true, force: true }); }
@@ -579,6 +628,20 @@ describe("delegate tool", () => {
 		expect(await text({ chatModels: ids, noDelegateProviders: () => [] })).not.toContain("not for delegate");
 		expect(await text({ chatModels: ids })).not.toContain("not for delegate");
 		expect(await text({ chatModels: () => [], noDelegateProviders: () => ["acp-agy"] })).toContain("No chat models");
+	});
+
+	test("a regular prompt skips provider enumeration and only builds its tools once", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const refresh = spyOn(app.sessions, "refreshChatModels");
+		const tools = spyOn(app.sessions as unknown as { sessionTools(): unknown }, "sessionTools");
+		try {
+			for (let round = 1; round <= 2; round++) {
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "hello" })).status).toBe(202);
+				await idle(id);
+				expect(refresh).not.toHaveBeenCalled();
+				expect(tools).toHaveBeenCalledTimes(round);
+			}
+		} finally { tools.mockRestore(); refresh.mockRestore(); }
 	});
 
 	test("a running session's peer tool supports list_models and keeps its schema cache-stable", async () => {

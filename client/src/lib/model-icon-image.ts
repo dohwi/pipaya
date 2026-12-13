@@ -99,19 +99,21 @@ export function clearIconImageCache(): void {
 	cache.clear();
 }
 
-/** Shrink a picked picture to a 128px square PNG (transparent padding), so uploads stay tiny. Returns base64 without the prefix. */
-export async function iconFileToBase64(file: File): Promise<string> {
+/** Shrink a picked picture to a square PNG (transparent padding), so uploads stay tiny. Returns base64 without the prefix. */
+export async function iconFileToBase64(file: File, size: 64 | 128 = 128): Promise<string> {
 	if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error("PNG, JPEG, WebP");
 	const bitmap = await createImageBitmap(file);
-	const size = 128;
 	const scale = Math.min(size / bitmap.width, size / bitmap.height);
 	const w = Math.max(1, Math.round(bitmap.width * scale));
 	const h = Math.max(1, Math.round(bitmap.height * scale));
 	const canvas = document.createElement("canvas");
 	canvas.width = size;
 	canvas.height = size;
-	canvas.getContext("2d")!.drawImage(bitmap, Math.round((size - w) / 2), Math.round((size - h) / 2), w, h);
-	bitmap.close();
+	try {
+		canvas.getContext("2d")!.drawImage(bitmap, Math.round((size - w) / 2), Math.round((size - h) / 2), w, h);
+	} finally {
+		bitmap.close();
+	}
 	const url = canvas.toDataURL("image/png");
 	return url.slice(url.indexOf(",") + 1);
 }

@@ -6,6 +6,7 @@
 	import QuestionReply from "./QuestionReply.svelte";
 	import ToolCard from "./ToolCard.svelte";
 	import WorkBox from "./WorkBox.svelte";
+	import RunningUnder from "./RunningUnder.svelte";
 	import ModelLogo from "../models/ModelLogo.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Button from "../ui/Button.svelte";
@@ -14,10 +15,10 @@
 	import { reveal } from "../../lib/reveal.svelte";
 	import { CopyFlag } from "../../lib/copy-flag.svelte";
 	import { onDestroy } from "svelte";
-	import { compact, duration, formatCost, fullTime } from "../../lib/format";
+	import { compact, duration, formatCost, fullTime, shortDateTime, timeOfDay } from "../../lib/format";
 	import { liveMessageTime } from "../../lib/minute-clock.svelte";
 	import { formatRunError } from "../../lib/chat.svelte";
-	import { canContinueRun, plainTextOf, replyActions, segmentsOf, type Segment } from "../../lib/reply-blocks";
+	import { canContinueRun, liveSegment, plainTextOf, replyActions, runningUnderText, segmentsOf, type Segment } from "../../lib/reply-blocks";
 	import { modelDisplayName, modelRefHint } from "../../lib/model-name";
 	import { replySpeed, tierLabel } from "../../lib/service-tier";
 	import type { AssistantItem, Session } from "../../lib/types";
@@ -52,11 +53,19 @@
 	// The last result goes back in, so the segments that did not change keep their identity (see segmentsOf).
 	let lastSegments: Segment[] = [];
 	const segments = $derived((lastSegments = segmentsOf(parts.flatMap((p) => p.blocks), live, lastSegments)));
-	/** Only the newest box of a streaming reply is live, and only while the reply has not moved on to writing text. */
-	const liveSeg = $derived(live ? segments.length - 1 : -1);
+	/** One box of a streaming reply is live: the newest, or the one whose call still runs under text written meanwhile. */
+	const isRunning = (id: string) => {
+		const s = chat?.tools[id]?.state;
+		return s === "running" || s === "pending";
+	};
+	const liveSeg = $derived(liveSegment(segments, live, isRunning));
+	/** Calls still running above the reply's closing text: named under it, so the reply does not look stopped. */
+	const runningBelow = $derived(runningUnderText(segments, live, isRunning));
 	/** When each block was written: the time its message (one model call) started. A text the reply went on from (a
 	 *  progress note between tool calls) shows it underneath; the closing text has it in the foot. */
 	const blockTs = $derived(parts.flatMap((p) => p.blocks.map(() => p.ts)));
+	/** When a call started: seen live, else (a page opened mid-call) the start of the message that made it, a few seconds early at most. */
+	const callStart = (id: string) => chat?.tools[id]?.startedAt ?? parts.find((p) => p.blocks.some((b) => b.type === "tool" && b.id === id))?.ts;
 	const pane = getPane();
 	const chat = $derived(pane.chat ?? app.chatOf(paneId));
 	const canContinue = $derived(
@@ -71,6 +80,14 @@
 			}),
 	);
 	const actions = $derived(replyActions(tail, last, live, canContinue));
+	/** The account's usage limit stopped this reply and no other account took over: offer to go on with another model. */
+	const limitStop = $derived(!!tail?.limit && last && !live && !pane.readonly && !session?.closed && !(chat?.running ?? false));
+	/** Another model is already chosen for this chat's next message (it goes there when the person sends). */
+	const prepared = $derived(limitStop && !!app.nextConnection(session?.id ?? null));
+	const ranTools = $derived(!!tail?.limit?.ranTools);
+	/** "오후 3:37" today, "12월 13일 오후 3:37" on another day. */
+	const resetLabel = (ts: number) => (new Date(ts).toDateString() === new Date().toDateString() ? timeOfDay(ts) : shortDateTime(ts));
+	const resetsAt = $derived(tail?.limit?.resetsAt && tail.limit.resetsAt > Date.now() ? tail.limit.resetsAt : undefined);
 	/** A model that cannot think shows "off" instead of the session's level, which it ignores. */
 	const tailModel = $derived(tail ? app.models.find((m) => m.provider === tail.provider && m.id === tail.model) : undefined);
 	/** The name the model is registered under on this server ("Echo"), else its id as the reply recorded it ("echo-model"). */
@@ -129,7 +146,8 @@
 					{/if}
 				{/each}
 			{:else}
-				<Markdown text={seg.text} streaming={live && n === segments.length - 1} sessionId={session?.id ?? null} mentions />
+				<!-- no caret when the line under it says what still runs: the text itself is done -->
+				<Markdown text={seg.text} streaming={live && n === segments.length - 1 && !runningBelow.length} sessionId={session?.id ?? null} mentions />
 				{#if n < segments.length - 1 && blockTs[seg.i]}
 					{@const ts = blockTs[seg.i]!}
 					<time class="note-when" use:tapTitle datetime={new Date(ts).toISOString()} title={fullTime(ts)}>{liveMessageTime(ts)}</time>
@@ -137,8 +155,18 @@
 			{/if}
 		{/each}
 
+		{#if runningBelow.length}
+			<RunningUnder calls={runningBelow} since={callStart} />
+		{/if}
+
 		{#snippet continueBtn()}
-			{#if actions.retry}
+			{#if limitStop}
+				{#if prepared}
+					<Button size="sm" disabled={app.isSending(paneId)} onclick={() => app.modelPickerTick++}>{t("모델 다시 고르기")}</Button>
+				{:else}
+					<Button size="sm" disabled={app.isSending(paneId)} onclick={() => session && app.prepareContinueElsewhere(session.id, ranTools)}>{t("다른 모델로 이어가기")}</Button>
+				{/if}
+			{:else if actions.retry}
 				<Button size="sm" disabled={app.isSending(paneId)} onclick={() => void app.retry(paneId)}>{t("이어서 진행하기")}</Button>
 			{/if}
 		{/snippet}
@@ -146,7 +174,13 @@
 		{#if actions.interrupt === "error" && tail}
 			<div class="interrupt">
 				<Notice tone="danger" role="alert" action={continueBtn}>
-					{tail.error ? formatRunError(tail.error) : t("오류로 작업이 중단되었습니다.")}
+					{#if limitStop}
+						{ranTools ? t("사용량 한도로 작업 도중 멈췄습니다. 이미 실행된 단계가 있어 자동으로 다시 시도하지 않았습니다.") : t("사용량 한도에 도달했고 전환할 계정이 없습니다.")}
+						{#if resetsAt}{t("{time}에 다시 사용할 수 있습니다.", { time: resetLabel(resetsAt) })}{/if}
+						{#if prepared}{t("입력창에서 대상 모델과 내용을 확인한 뒤 보내세요.")}{/if}
+					{:else}
+						{tail.error ? formatRunError(tail.error) : t("오류로 작업이 중단되었습니다.")}
+					{/if}
 				</Notice>
 			</div>
 		{:else if actions.interrupt === "aborted"}

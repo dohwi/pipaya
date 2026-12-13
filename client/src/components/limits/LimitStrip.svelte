@@ -10,6 +10,7 @@
 	import LimitMeter from "./LimitMeter.svelte";
 	import LimitPopover from "./LimitPopover.svelte";
 	import LimitSheet from "./LimitSheet.svelte";
+	import IconButton from "../ui/IconButton.svelte";
 
 	/**
 	 * The always-visible account limits: one meter per CLI (and per source an extension reports), the maker's mark over
@@ -37,6 +38,12 @@
 		return e ? manifestName(e.package.manifest) : undefined;
 	};
 	let sheet = $state<{ focus: string | null } | null>(null);
+	let scroller = $state<HTMLElement>();
+	/** The edge chevrons: a page of meters that way (they show only on an edge that hides some, see `.hint` below). */
+	function page(direction: -1 | 1) {
+		if (!scroller) return;
+		scroller.scrollBy({ left: direction * Math.max(80, scroller.clientWidth * 0.7), behavior: app.prefs.isReducedMotion ? "auto" : "smooth" });
+	}
 	/** Pinned per keyed block: a late save after a server switch still lands under the server it was made on. */
 	const saver = (s: string) => (strip: number) => rememberView(s, { strip });
 
@@ -139,7 +146,10 @@
 
 {#if tiles.length && server}
 	{#key server}
-		<div class="strip edge-fade {place}" role="group" aria-label={t("계정 잔량")} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
+		<div class="wrap {place}">
+		<!-- "more this way": its own slot beside the strip (never over a meter), out of the tab order (Tab already walks every meter into view) -->
+		<IconButton icon="chevron-left" label={t("이전 계정 보기")} class="hint prev" tabindex={-1} onclick={() => page(-1)} />
+		<div class="strip edge-fade" role="group" aria-label={t("계정 잔량")} bind:this={scroller} use:edgeFade use:scrollMemory={{ axis: "x", initial: viewMemory(server).strip, save: saver(server) }}>
 			{#each families as fam (fam.source)}
 				<!-- keep each source's tiles together without a separate box/background; the popover names the source ("… 제공") -->
 				<div class="family" data-source={fam.source} role="group" aria-label={fam.label}>
@@ -164,6 +174,8 @@
 					{/each}
 				</div>
 			{/each}
+		</div>
+		<IconButton icon="chevron-right" label={t("다음 계정 보기")} class="hint next" tabindex={-1} onclick={() => page(1)} />
 		</div>
 	{/key}
 {/if}
@@ -194,6 +206,15 @@
 	.strip::-webkit-scrollbar {
 		display: none;
 	}
+	/* the strip with a chevron slot on each side; the slots show only while the meters overflow */
+	.wrap {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+	}
+	.wrap > .strip {
+		flex: 1;
+	}
 	/* header: shares the row with the title, never wider than it can spare */
 	.header {
 		flex: 0 1 auto;
@@ -202,13 +223,57 @@
 	/* phone sidebar: its own scrollable row under the logo, sized comfortably instead of squeezing to fit */
 	.sidebar {
 		flex: none;
+		border-bottom: 1px solid var(--border);
+	}
+	.sidebar > .strip {
 		gap: 4px;
 		padding: 8px 12px;
 		scroll-padding-inline: 12px; /* snap the first meter to the gutter, not to the pane edge */
-		border-bottom: 1px solid var(--border);
 	}
 	.sidebar .family,
 	.sidebar .accts {
 		gap: 4px;
+	}
+
+	/* "more this way" chevrons. They sit beside the strip, not over it, so no meter ever hides under one. Both slots
+	   appear while the meters overflow (edge-fade's data-fade-start / -end) and stay put while scrolling; the one at
+	   a dead end only dims, so the meters never jump sideways under a finger. */
+	.wrap :global(.iconbtn.hint) {
+		display: none;
+		width: 32px;
+		height: 32px;
+		color: var(--text);
+		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	.wrap :global(.iconbtn.hint svg) {
+		width: 16px;
+		height: 16px;
+	}
+	.wrap:has(> :global(.strip[data-fade-start])) :global(.iconbtn.hint),
+	.wrap:has(> :global(.strip[data-fade-end])) :global(.iconbtn.hint) {
+		display: inline-grid;
+	}
+	.wrap:not(:has(> :global(.strip[data-fade-start]))) :global(.iconbtn.hint.prev),
+	.wrap:not(:has(> :global(.strip[data-fade-end]))) :global(.iconbtn.hint.next) {
+		opacity: 0.3;
+		pointer-events: none;
+	}
+	/* sidebar: the glyph lands on the 12px gutter (4 + 8 inset), the strip's own gutter shrinks to the 4px meter gap */
+	.sidebar:has(> :global(.strip[data-fade-start])),
+	.sidebar:has(> :global(.strip[data-fade-end])) {
+		padding-inline: 4px;
+	}
+	.sidebar:has(> :global(.strip[data-fade-start])) > .strip,
+	.sidebar:has(> :global(.strip[data-fade-end])) > .strip {
+		padding-inline: 4px;
+		scroll-padding-inline: 4px;
+	}
+	.header :global(.iconbtn.hint) {
+		width: 24px;
+		height: 24px;
+	}
+	.header :global(.iconbtn.hint svg) {
+		width: 14px;
+		height: 14px;
 	}
 </style>

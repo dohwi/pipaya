@@ -90,7 +90,7 @@ export function withoutNotes(messages: AgentMessage[]): AgentMessage[] {
 }
 
 /** Strip the heavy `partial` snapshot from stream deltas; clients rebuild from deltas. */
-export function slimAssistantEvent(e: Extract<AgentEvent, { type: "message_update" }>["assistantMessageEvent"]): unknown {
+export function slimAssistantEvent(e: Extract<AgentEvent, { type: "message_update" }>["assistantMessageEvent"]) {
 	const { partial: _partial, ...rest } = e as typeof e & { partial?: unknown };
 	return rest;
 }

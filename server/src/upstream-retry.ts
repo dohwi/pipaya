@@ -2,6 +2,8 @@ import { createAssistantMessageEventStream, isContextOverflow, isRetryableAssist
 
 type Stream<A extends unknown[]> = (...args: A) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 
+type RetryModel = Pick<AssistantMessage, "provider" | "model">;
+
 export interface UpstreamRetryOptions {
 	/** Retries after the first attempt (0 = off). */
 	maxRetries: number;
@@ -13,7 +15,7 @@ export interface UpstreamRetryOptions {
 	baseDelayMs: number;
 	maxDelayMs: number;
 	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-	onRetry?: (attempt: number, maxRetries: number, delayMs: number, errorMessage: string) => void;
+	onRetry?: (attempt: number, maxRetries: number, delayMs: number, errorMessage: string, source?: RetryModel) => void;
 	/** Called once per error that is neither known transient nor known permanent (it gets a single retry). */
 	onUnknown?: (errorMessage: string) => void;
 }
@@ -206,6 +208,12 @@ function modelKey(model: unknown): string {
 	return `${String(m.provider ?? "")}:${String(m.id ?? "")}`;
 }
 
+function retryModel(model: unknown): RetryModel | undefined {
+	if (!model || typeof model !== "object") return undefined;
+	const m = model as { provider?: unknown; id?: unknown };
+	return typeof m.provider === "string" && typeof m.id === "string" ? { provider: m.provider, model: m.id } : undefined;
+}
+
 function contextTailKey(ctx: unknown): string {
 	const messages = ctx && typeof ctx === "object" ? (ctx as { messages?: unknown }).messages : undefined;
 	if (!Array.isArray(messages) || messages.length === 0) return "";
@@ -263,6 +271,8 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 	return (...args: A) => {
 		const signal = args[2]?.signal;
 		const key = contextTailKey(args[1]);
+		// The session selection can change while this call is in flight or sleeping between attempts.
+		const source = retryModel(args[0]);
 		const mKey = modelKey(args[0]);
 		if (key !== tailKey || mKey !== currentModelKey) {
 			tailKey = key;
@@ -339,7 +349,7 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 							? Math.min(opts.maxRetries, attempt + (warmupCap - warmupAttempts))
 							: opts.maxRetries;
 				const delay = kind === "unknown" ? opts.baseDelayMs : retryDelayMs({ baseDelayMs: opts.baseDelayMs, maxAgentDelayMs: opts.maxDelayMs }, attempt);
-				opts.onRetry?.(attempt, maxAnnounced, delay, failure.errorMessage ?? "");
+				opts.onRetry?.(attempt, maxAnnounced, delay, failure.errorMessage ?? "", source);
 				await wait(delay, signal);
 				if (signal?.aborted) {
 					// Cancelled while waiting: report it like any other abort.
@@ -351,7 +361,7 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 			}
 		})().catch((e) => {
 			const message = e instanceof Error ? e.message : String(e);
-			const error = { role: "assistant", content: [], stopReason: "error", errorMessage: message, timestamp: Date.now() } as unknown as AssistantMessage;
+			const error = { ...source, role: "assistant", content: [], stopReason: "error", errorMessage: message, timestamp: Date.now() } as unknown as AssistantMessage;
 			if (committed) markCommittedMidStreamError(error);
 			out.push({ type: "error", reason: "error", error });
 			out.end(error);

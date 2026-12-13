@@ -32,7 +32,7 @@
   }
   function enter(event: KeyboardEvent) {
     const r = app.extensionRequests.dialog?.request;
-    if (event.key === "Enter" && !event.isComposing && (r?.kind !== "input" || !r.multiline || event.ctrlKey || event.metaKey)) {
+    if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229 && (r?.kind !== "input" || !r.multiline || event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       ok();
     }

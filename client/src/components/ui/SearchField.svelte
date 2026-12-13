@@ -26,6 +26,7 @@
 	} & Omit<HTMLInputAttributes, "value" | "type" | "class" | "placeholder"> = $props();
 
 	function keydown(e: KeyboardEvent & { currentTarget: EventTarget & HTMLInputElement }) {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === "Escape" && value) {
 			e.stopPropagation();
 			value = "";

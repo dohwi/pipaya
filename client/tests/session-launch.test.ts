@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accountNamedModels, DEFAULT_LAUNCH_PREFS, fetchNamedModels, launchChoices, launchConnection, launchKey, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
+import { accountNamedModels, DEFAULT_LAUNCH_PREFS, fetchNamedModels, launchChoices, launchConnection, launchKey, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
 import { newMenuEntries } from "../src/lib/sidebar-model";
 import type { AcpProfile, ModelInfo } from "../src/lib/types";
 
@@ -45,16 +45,15 @@ describe("launch choices", () => {
 		expect(launchChoices(models, providers, [{ ...named, label: " ", publicLabel: undefined }]).at(-1)?.label).toBe("Antigravity");
 	});
 
-	test("duplicate names are numbered in order and remain distinct menu actions", () => {
+	test("duplicate names are numbered in order and keep their own endpoint", () => {
 		const pairedProfiles = [account("agy-1", "Personal profile"), account("agy-2", "Personal profile")];
-		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles);
-		const picks: string[] = [];
-		const entries = newMenuEntries(undefined, { chat() {}, terminal() {}, launch: { choices: two, pick: (ref) => picks.push(ref.profile ?? ref.provider) } });
-		const accounts = entries.filter((item) => item.group?.id === cli.provider);
-		expect(accounts.map((item) => item.label)).toEqual(["Personal profile", "Personal profile (2)"]);
-		expect(new Set(accounts.map((item) => item.key)).size).toBe(2);
-		accounts.forEach((item) => item.run());
-		expect(picks).toEqual(["agy-1", "agy-2"]);
+		const two = launchChoices([...models, model(cli.provider, "agy-2", { api: "acp" })], providers, pairedProfiles).filter((c) => c.cli);
+		expect(two.map((c) => [c.label, c.ref.profile])).toEqual([["Personal profile", "agy-1"], ["Personal profile (2)", "agy-2"]]);
+	});
+
+	// the "+" menu starts a chat on the device's launch default: no connection (or account) rows of its own
+	test("the new chat menu lists a conversation and a terminal only", () => {
+		expect(newMenuEntries(undefined, { chat() {}, terminal() {} }).map((item) => item.icon)).toEqual(["chat", "terminal"]);
 	});
 
 	test("a name that already looks numbered does not collide", () => {
@@ -95,6 +94,21 @@ describe("account-named models", () => {
 });
 
 describe("launch defaults", () => {
+	test("a refreshing catalog waits only for missing CLI accounts, not a usable pin, recent or default", () => {
+		const pending = launchChoices(models, providers, []);
+		expect(needsLaunchProfiles({ default: cliEndpoint }, choices, models, serverDefault)).toBe(false);
+		expect(needsLaunchProfiles({ default: "recent", recent: cliEndpoint }, choices, models, null)).toBe(false);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, choices, models, cli)).toBe(false);
+		expect(needsLaunchProfiles({ default: apiEndpoint }, pending, models, cli)).toBe(false);
+		expect(needsLaunchProfiles({ default: cliEndpoint }, pending, models, serverDefault)).toBe(true);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, pending, models, cli)).toBe(true);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, [], models, null)).toBe(true);
+		// An ACP settings event invalidates the cached CLI accounts, but never the API endpoint.
+		expect(needsLaunchProfiles({ default: apiEndpoint }, choices, models, cli, true)).toBe(false);
+		expect(needsLaunchProfiles({ default: cliEndpoint }, choices, models, serverDefault, true)).toBe(true);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, choices, models, cli, true)).toBe(true);
+	});
+
 	test("server, recent, pinned and explicit choices share one resolver", () => {
 		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, choices, models, serverDefault)).toEqual(serverDefault);
 		expect(resolveLaunch({ default: "recent", recent: cliEndpoint }, choices, models, serverDefault)).toMatchObject(cli);
@@ -118,6 +132,19 @@ describe("launch defaults", () => {
 		expect(launchConnection(variant)).toEqual(cliEndpoint);
 		expect(launchConnection(api)).toEqual(apiEndpoint);
 		expect(launchKey({ provider: "a/b", profile: "c" })).not.toBe(launchKey({ provider: "a", profile: "b/c" }));
+	});
+
+	test("an 'any account' server default launches as itself; on one account of its CLI it is that account's same model", () => {
+		const two = [...models, model(cli.provider, "agy-2", { api: "acp" }), model(cli.provider, "agy-2/fast", { api: "acp" }), model(cli.provider, "*/fast", { api: "acp", acpAuto: true })];
+		const list = launchChoices(two, providers, [...profiles, account("agy-2", "Work")]);
+		const anyDefault = { provider: cli.provider, model: "*/fast", thinkingLevel: "high" as const, serviceTier: null };
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, [], two, anyDefault)).toBe(false);
+		expect(needsLaunchProfiles(DEFAULT_LAUNCH_PREFS, choices, models, anyDefault)).toBe(true);
+		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, list, two, anyDefault)).toEqual(anyDefault);
+		expect(resolveLaunch({ default: { provider: cli.provider, profile: "agy-2" } }, list, two, anyDefault)).toEqual({ ...anyDefault, model: "agy-2/fast" });
+		expect(resolveLaunch({ default: apiEndpoint }, list, two, anyDefault)?.provider).toBe("studio");
+		// gone from the catalog (accounts down to one): the usual fallback
+		expect(resolveLaunch(DEFAULT_LAUNCH_PREFS, choices, models, anyDefault)).toMatchObject({ provider: "studio" });
 	});
 
 	test("uses a per-endpoint default for explicit and pinned launches without changing the server default", () => {
@@ -155,5 +182,7 @@ describe("launch defaults", () => {
 	test("reads only stable ids and tolerates invalid stored values", () => {
 		for (const value of [null, false, "", 0, [], { default: { ...cli, model: "" }, recent: false }]) expect(readLaunchPrefs(value)).toEqual(DEFAULT_LAUNCH_PREFS);
 		expect(readLaunchPrefs({ default: { ...cli, label: "not stored" }, recent: api })).toEqual({ default: cliEndpoint, recent: apiEndpoint });
+		// an old "any account" pair names no account: no pin to a "*" account
+		expect(readLaunchPrefs({ default: { provider: cli.provider, model: "*/fast" } })).toEqual(DEFAULT_LAUNCH_PREFS);
 	});
 });

@@ -94,6 +94,7 @@ function assistantFields(m: AssistantMessage) {
 		blocks: blocksOf(m),
 		stopReason: m.stopReason,
 		error: m.stopReason === "error" || m.stopReason === "aborted" ? m.errorMessage : undefined,
+		limit: m.stopReason === "error" ? m.pipayaLimit : undefined,
 		provider: m.provider,
 		model: m.model,
 		thinkingLevel: m.thinkingLevel,
@@ -190,6 +191,13 @@ const LOAD_TIMEOUT_MS = 30_000;
  */
 export class ChatState {
 	items = $state<ChatItem[]>([]);
+	// Retain the reactive proxies (not the objects passed to push). A user echo should
+	// not have to walk the whole transcript, even when it came from another device.
+	private optimistic: UserItem[] = [];
+	private readonly optimisticKeys = new WeakMap<UserItem, string>();
+	// ACP refines the same finished cards many times. Index positions at message_end and
+	// validate them on use: pagination and extension entries can shift the array.
+	private readonly toolPositions = new Map<string, { item: number; block: number }>();
 	tools = $state<Record<string, ToolRun>>({});
 	/** `deferred`: the server holds it until the run ends (a /compact and what was queued behind it), so it outlives run_finished. */
 	queued = $state<{ mode: "steer" | "follow_up"; text: string; deferred?: boolean }[]>([]);
@@ -270,6 +278,8 @@ export class ChatState {
 	private compactRequest = $state(false);
 	private contextRevision = 0;
 	private contextRefreshToken = 0;
+	// Billing snapshots survive the next run starting, but not a rewind, newer read or completed turn.
+	private usageRevision = 0;
 
 	get compacting(): boolean {
 		return this.serverCompacting || this.compactRequest;
@@ -306,9 +316,11 @@ export class ChatState {
 	async refreshContext(): Promise<void> {
 		const refreshToken = ++this.contextRefreshToken;
 		const revision = this.contextRevision;
+		const usageRevision = ++this.usageRevision;
 		const acpRevision = ++this.acpRevision;
 		try {
 			const detail = await this.api.getSession(this.id);
+			if (this.usageRevision === usageRevision && detail.usage) this.usage = detail.usage;
 			if (revision !== this.contextRevision || refreshToken !== this.contextRefreshToken) return;
 			this.context = detail.context;
 			if (this.acpRevision === acpRevision) this.acp = detail.status.acp;
@@ -350,6 +362,7 @@ export class ChatState {
 		this.contextRefreshToken++;
 		this.checkpointsToken++;
 		this.loading?.abort();
+		this.entriesLoad?.abort();
 		this.earlierToken++;
 		this.ahead = null;
 		this.buffer = [];
@@ -371,9 +384,10 @@ export class ChatState {
 			if (earlierToken !== this.earlierToken) return;
 			const items: ChatItem[] = [];
 			const tools: Record<string, ToolRun> = {};
-			for (const { seq, message, createdAt } of msgs) this.ingest(items, tools, seq, message, createdAt);
+			for (const row of msgs) this.ingest(items, tools, row);
 			beforeInsert?.(); // the reader may have moved while the page was on its way: measure now, not when the request left
 			this.items = [...items, ...this.items];
+			this.toolPositions.clear();
 			this.tools = { ...tools, ...this.tools };
 			if (msgs.length) this.firstSeq = msgs[0]!.seq;
 			this.hasEarlier = msgs.length > 0 && this.firstSeq > 0;
@@ -406,6 +420,7 @@ export class ChatState {
 	private supersededBuffer: PipayaEvent[] = [];
 	/** Cancels the requests of the load in progress (a newer load, or its deadline). */
 	private loading: AbortController | null = null;
+	private entriesLoad: AbortController | null = null;
 
 	constructor(
 		readonly id: string,
@@ -443,7 +458,7 @@ export class ChatState {
 		return null;
 	}
 
-	async load(): Promise<void> {
+	async load(options?: { firstPrompt?: boolean }): Promise<void> {
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
@@ -462,21 +477,25 @@ export class ChatState {
 		const loaded = this.ready && this.lastSeq >= 0 ? this.lastSeq - this.firstSeq + 1 : 0;
 		const want = Math.min(MAX_RELOAD, Math.max(FIRST_PAGE, loaded + FIRST_PAGE));
 		this.loading?.abort();
+		this.entriesLoad?.abort();
 		const ctl = (this.loading = new AbortController());
 		const deadline = setTimeout(() => ctl.abort(), LOAD_TIMEOUT_MS);
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api; // test doubles have no scope
 		try {
-			const [msgs, detail, questions, entries] = await Promise.all([
+			const [msgs, detail, initialQuestions, entries] = await Promise.all([
 				api.tailMessages(this.id, want),
 				api.getSession(this.id),
-				api.questions(this.id),
-				Promise.resolve().then(() => api.serverExtensionEntries(this.id)).catch(() => []), // a server without extensions has none
+				options?.firstPrompt ? null : api.questions(this.id),
+				options?.firstPrompt ? [] : Promise.resolve().then(() => api.serverExtensionEntries(this.id)).catch(() => []), // a server without extensions has none
 			]);
+			if (token !== this.token) return;
+			// A new session normally has no questions. The detail confirms it; newer question events are buffered.
+			const questions = initialQuestions ?? (detail.status.pendingQuestions === 0 ? [] : await api.questions(this.id));
 			if (token !== this.token) return;
 
 			const items: ChatItem[] = [];
 			const tools: Record<string, ToolRun> = {};
-			for (const { seq, message, createdAt } of msgs) this.ingest(items, tools, seq, message, createdAt);
+			for (const row of msgs) this.ingest(items, tools, row);
 
 			const st = detail.status;
 			// A call still running keeps the output already streamed to this transcript: the server's list does not carry it,
@@ -496,6 +515,8 @@ export class ChatState {
 			}
 
 			this.items = items;
+			this.optimistic = [];
+			this.toolPositions.clear();
 			this.tools = tools;
 			if (this.supersededBuffer.length > 0) {
 				for (const ev of this.supersededBuffer.splice(0)) {
@@ -518,6 +539,7 @@ export class ChatState {
 			// Joined mid-run: the best guess for its start is the last prompt.
 			this.runStartedAt = st.running ? (this.runStartedAt ?? [...items].reverse().find((i) => i.kind === "user")?.ts ?? Date.now()) : null;
 			this.usage = detail.usage;
+			this.usageRevision++;
 			this.context = detail.context;
 			this.compaction = detail.compaction ?? null;
 			this.serverCompacting = st.compacting ?? false;
@@ -534,6 +556,7 @@ export class ChatState {
 			fetched = true;
 			setTimeout(() => { if (token === this.token) this.prefetchEarlier(); }, 0);
 			void this.loadCheckpoints();
+			if (options?.firstPrompt) void this.loadEntries(token);
 		} catch (e) {
 			if (token !== this.token) return;
 			this.notFound = e instanceof ApiError && e.status === 404;
@@ -578,6 +601,7 @@ export class ChatState {
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
+		const usageRevision = ++this.usageRevision;
 		const acpRevision = ++this.acpRevision;
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(AbortSignal.timeout(10_000)) : this.api;
 		let detail: Awaited<ReturnType<Api["getSession"]>>;
@@ -607,7 +631,7 @@ export class ChatState {
 			}
 		}
 		this.serverCompacting = st.compacting ?? false;
-		this.usage = detail.usage;
+		if (this.usageRevision === usageRevision && detail.usage) this.usage = detail.usage;
 		this.context = detail.context;
 		this.compaction = detail.compaction ?? null;
 		this.loadedAt = Date.now();
@@ -652,32 +676,91 @@ export class ChatState {
 		if (partial.stopReason) item.stopReason = partial.stopReason;
 	}
 
-	addOptimisticUser(text: string, images: ImageBlock[], files: FileRef[] = []): void {
+	addOptimisticUser(text: string, images: ImageBlock[], files: FileRef[] = [], requestId?: string): void {
 		this.clearSuggestions();
 		this.items.push({ kind: "user", key: `u${uid()}`, seq: null, text, images, files, ts: Date.now(), fresh: true });
+		const item = this.items.at(-1) as UserItem;
+		if (requestId) this.optimisticKeys.set(item, requestId);
+		this.optimistic.push(item);
 	}
 
-	dropOptimisticUser(): void {
-		const i = this.items.findIndex((x) => x.kind === "user" && x.seq === null);
+	private takeOptimistic(requestId?: string | null) {
+		// Older servers and snapshot catch-up lack this field. `null` is explicitly unkeyed.
+		if (requestId === undefined) return this.optimistic.shift();
+		const at = this.optimistic.findIndex(item => (this.optimisticKeys.get(item) ?? null) === requestId);
+		return at >= 0 ? this.optimistic.splice(at, 1)[0] : undefined;
+	}
+
+	dropOptimisticUser(requestId?: string): void {
+		const item = this.takeOptimistic(requestId);
+		if (!item) return;
+		const i = this.items.lastIndexOf(item);
 		if (i >= 0) this.items.splice(i, 1);
 	}
 
-	private ingest(items: ChatItem[], tools: Record<string, ToolRun>, seq: number, m: AgentMessage, ts: number) {
+	private ingest(items: ChatItem[], tools: Record<string, ToolRun>, { seq, message: m, createdAt: ts, deferredTextBytes }: StoredMessage) {
 		if (m.role === "user") {
 			items.push({ kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? ts, ...userFields(m) });
 		} else if (m.role === "assistant") {
 			items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, ...assistantFields(m) });
 		} else if (m.role === "toolResult") {
-			tools[m.toolCallId] = toolRunFrom(m);
+			const run = toolRunFrom(m);
+			if (deferredTextBytes) {
+				run.resultSeq = seq;
+				run.toolName = m.toolName;
+				run.deferredText = { bytes: deferredTextBytes, status: "idle" };
+			}
+			tools[m.toolCallId] = run;
 		}
+	}
+
+	/** Fetch the persisted result, not the current workspace file. A missing/reused seq is not this call. */
+	async loadToolText(id: string): Promise<void> {
+		const run = this.tools[id], body = run?.deferredText, seq = run?.resultSeq;
+		if (!run || !body || seq === undefined || body.status === "loading") return;
+		body.status = "loading";
+		const token = this.token;
+		try {
+			const [row] = await this.api.messagesAfter(this.id, seq - 1, 1);
+			if (this.tools[id] !== run || token !== this.token) return;
+			const m = row?.message;
+			if (row?.seq !== seq || m?.role !== "toolResult" || m.toolCallId !== id || m.toolName !== run.toolName
+				|| m.timestamp !== run.endedAt || m.content.length !== 1 || m.content[0]?.type !== "text") {
+				throw new Error("tool result changed");
+			}
+			run.output = m.content[0].text;
+			delete run.deferredText;
+		} finally {
+			// Includes failed and superseded requests. Do not leave a surviving card stuck on loading.
+			if (this.tools[id] === run && run.deferredText === body) body.status = "error";
+		}
+	}
+
+	/** Display-only records: a first prompt can leave while these load. Live entries merge by id. */
+	private async loadEntries(token: number): Promise<void> {
+		const ctl = (this.entriesLoad = new AbortController());
+		try {
+			const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api;
+			const entries = await api.serverExtensionEntries(this.id);
+			if (token !== this.token) return;
+			for (const en of entries) this.insertEntry(this.items, en);
+		} catch { /* optional on older servers */ }
+		finally { if (this.entriesLoad === ctl) this.entriesLoad = null; }
 	}
 
 	private insertEntry(items: ChatItem[], en: { id: number; extension: string; type: string; data: unknown; createdAt: number }) {
 		if (items.some((x) => x.kind === "entry" && x.id === en.id)) return;
 		const item: ChatItem = { kind: "entry", key: `e${en.id}`, id: en.id, extension: en.extension, entryType: en.type, data: en.data, ts: en.createdAt };
-		let at = items.length;
-		while (at > 0 && items[at - 1]!.ts > en.createdAt && items[at - 1]!.kind !== "entry") at--;
+		// The stream reducer updates the trailing assistant in place, even across a late or clock-skewed entry.
+		const tail = items.at(-1);
+		let at = tail?.kind === "assistant" && tail.streaming ? items.length - 1 : items.length;
+		while (at > 0) {
+			const prev = items[at - 1]!;
+			if (prev.ts < en.createdAt || (prev.ts === en.createdAt && (prev.kind !== "entry" || prev.id < en.id))) break;
+			at--;
+		}
 		items.splice(at, 0, item);
+		this.toolPositions.clear();
 	}
 
 	/** A record a server extension just stored on this conversation. */
@@ -685,9 +768,36 @@ export class ChatState {
 		this.insertEntry(this.items, { ...en, createdAt: en.createdAt ?? Date.now() });
 	}
 
+	private toolBlock(id: string) {
+		const pending = this.streamItem()?.blocks.find(b => b.type === "tool" && b.id === id);
+		if (pending?.type === "tool") return pending;
+		const saved = this.toolPositions.get(id);
+		if (saved) {
+			const item = this.items[saved.item];
+			const block = item?.kind === "assistant" ? item.blocks[saved.block] : undefined;
+			if (block?.type === "tool" && block.id === id) return block;
+		}
+		for (let i = this.items.length - 1; i >= 0; i--) {
+			const item = this.items[i]!;
+			if (item.kind !== "assistant") continue;
+			const j = item.blocks.findIndex(b => b.type === "tool" && b.id === id);
+			const block = item.blocks[j];
+			if (block?.type !== "tool") continue;
+			this.toolPositions.set(id, { item: i, block: j });
+			return block;
+		}
+	}
+
 	private streamItem(): AssistantItem | null {
 		const last = this.items[this.items.length - 1];
 		return last && last.kind === "assistant" && last.streaming ? last : null;
+	}
+
+	/** Extension entries are display records, not turns or run notices. They never block tail cleanup. */
+	private runTailIndex(before = this.items.length): number {
+		let i = before - 1;
+		while (i >= 0 && this.items[i]!.kind === "entry") i--;
+		return i;
 	}
 
 	/**
@@ -696,9 +806,10 @@ export class ChatState {
 	 * `lastSeq` back when that reply had already been persisted, because the server reuses its seq for the replacement.
 	 */
 	private dropPartialReply(): void {
-		const last = this.items[this.items.length - 1];
+		const i = this.runTailIndex();
+		const last = this.items[i];
 		if (last?.kind === "assistant") {
-			this.items.pop();
+			this.items.splice(i, 1);
 			if (last.seq !== null && last.seq === this.lastSeq) this.lastSeq = last.seq - 1;
 		}
 	}
@@ -709,18 +820,20 @@ export class ChatState {
 	 * replacement `message_end` (reusing that seq) is not ignored as a duplicate. Guarded by exact `droppedSeq` + failed
 	 * `stopReason` so a replayed `run_started` can never drop a newer finished reply or an unrelated failed reply.
 	 */
-	private prepareRetry(droppedSeq?: number): void {
-		while (this.items.length > 0 && this.items[this.items.length - 1]!.kind === "notice") {
-			this.items.pop();
+	private prepareRetry(droppedSeq?: number, clearNotices = true): void {
+		let i = this.runTailIndex();
+		while (clearNotices && this.items[i]?.kind === "notice") {
+			this.items.splice(i, 1);
+			i = this.runTailIndex(i);
 		}
 		if (droppedSeq === undefined) return;
-		const last = this.items[this.items.length - 1];
+		const last = this.items[i];
 		if (
 			last?.kind === "assistant" &&
 			(last.stopReason === "error" || last.stopReason === "aborted") &&
 			last.seq === droppedSeq
 		) {
-			this.items.pop();
+			this.items.splice(i, 1);
 			if (last.seq !== null && last.seq === this.lastSeq) this.lastSeq = last.seq - 1;
 		}
 	}
@@ -741,6 +854,7 @@ export class ChatState {
 				}
 				if (!droppedUser && item.kind === "user" && item.seq === null) {
 					this.items.splice(i, 1);
+					this.optimistic = this.optimistic.filter(user => user !== item);
 					droppedUser = true;
 					break;
 				}
@@ -755,6 +869,7 @@ export class ChatState {
 				continue;
 			}
 			if (item.kind === "user" && (item.seq === null || item.seq >= fromSeq)) {
+				if (item.seq === null) this.optimistic = this.optimistic.filter(user => user !== item);
 				this.items.splice(i, 1);
 				continue;
 			}
@@ -786,6 +901,12 @@ export class ChatState {
 	}
 
 	private applyTruncate(fromSeq: number): void {
+		this.optimistic = [];
+		this.toolPositions.clear();
+		this.usageRevision++;
+		for (const [id, run] of Object.entries(this.tools)) {
+			if (run.resultSeq !== undefined && run.resultSeq >= fromSeq) delete this.tools[id];
+		}
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
 			if ((item.kind === "user" || item.kind === "assistant") && (item.seq === null || item.seq >= fromSeq)) {
@@ -866,23 +987,29 @@ export class ChatState {
 	private applyDelta(item: AssistantItem, ev: StreamDelta) {
 		const i = ev.contentIndex ?? item.blocks.length;
 		const cur = item.blocks[i];
+		// An in-flight batch may already be in the partial snapshot installed by load or
+		// catchUp. Never dedupe by string matching: repeated words can be intentional.
+		let delta = ev.delta ?? "";
+		if (ev.offset !== undefined && (cur?.type === "text" || cur?.type === "thinking") && cur.text.length > ev.offset) {
+			delta = delta.slice(cur.text.length - ev.offset);
+		}
 		switch (ev.type) {
 			case "text_start":
-				item.blocks[i] = { type: "text", text: "" };
+				if (cur?.type !== "text") item.blocks[i] = { type: "text", text: "" };
 				break;
 			case "text_delta":
-				if (cur?.type === "text") cur.text += ev.delta ?? "";
-				else item.blocks[i] = { type: "text", text: ev.delta ?? "" };
+				if (cur?.type === "text") cur.text += delta;
+				else item.blocks[i] = { type: "text", text: delta };
 				break;
 			case "text_end":
 				if (cur?.type === "text") cur.text = ev.content ?? cur.text;
 				break;
 			case "thinking_start":
-				item.blocks[i] = { type: "thinking", text: "", done: false };
+				if (cur?.type !== "thinking") item.blocks[i] = { type: "thinking", text: "", done: false };
 				break;
 			case "thinking_delta":
-				if (cur?.type === "thinking") cur.text += ev.delta ?? "";
-				else item.blocks[i] = { type: "thinking", text: ev.delta ?? "", done: false };
+				if (cur?.type === "thinking") cur.text += delta;
+				else item.blocks[i] = { type: "thinking", text: delta, done: false };
 				break;
 			case "thinking_end":
 				if (cur?.type === "thinking") {
@@ -904,6 +1031,10 @@ export class ChatState {
 	private reduce(e: PipayaEvent): void {
 		const d = e.data;
 		switch (e.type) {
+			case "extension_entry":
+				this.addEntry(d);
+				break;
+
 			case "acp_state":
 				this.acpRevision++;
 				this.acp = d.acp;
@@ -926,6 +1057,7 @@ export class ChatState {
 				this.serverCompacting = false;
 				this.compactionError = "";
 				this.context = d.context;
+				this.usageRevision++;
 				if (d.usage) this.usage = d.usage;
 				break;
 
@@ -941,9 +1073,13 @@ export class ChatState {
 				this.waitingSlot = parseQueued(d);
 				break;
 
+			case "reply_dropped":
+				if (d.seq === this.lastSeq) this.prepareRetry(d.seq, false);
+				break;
+
 			case "run_retrying":
 				this.retrying = parseRetrying(d, Date.now());
-				if (d.restart) this.dropPartialReply();
+				if (d.restart && !d.pendingDrop) this.dropPartialReply(); // legacy server without reply_dropped
 				break;
 
 			case "run_started":
@@ -966,6 +1102,9 @@ export class ChatState {
 				break;
 
 			case "run_finished": {
+				this.contextRevision++;
+				this.usageRevision++;
+				if (d.usage) this.usage = d.usage;
 				this.runRev++;
 				this.streamRev++;
 				this.retrying = null;
@@ -1006,14 +1145,15 @@ export class ChatState {
 				this.mine = this.mine.filter((m) => m.pending || this.queued.some((q) => q.text === m.text));
 				// The run-limit abort cut a model call short and left an empty error reply; the server drops it, so hide it here too.
 				if (d.cause === "limit") {
-					const tail = this.items[this.items.length - 1];
+					const i = this.runTailIndex();
+					const tail = this.items[i];
 					if (tail?.kind === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted") && tail.blocks.length === 0) {
-						this.items.pop();
+						this.items.splice(i, 1);
 						if (tail.seq !== null && tail.seq === this.lastSeq) this.lastSeq = tail.seq - 1;
 					}
 				}
 				if (d.status === "error" && d.error) {
-					const last = this.items[this.items.length - 1];
+					const last = this.items[this.runTailIndex()];
 					if (last?.kind !== "notice" && (last?.kind !== "assistant" || last.stopReason !== "error")) {
 						const resumable =
 							last?.kind === "user" ||
@@ -1087,7 +1227,7 @@ export class ChatState {
 						// abort-recall preserves its attachments and reply quote instead of restoring text-only.
 						if (!this.activePrompt && delivered) this.activePrompt = delivered;
 					}
-					const opt = this.items.find((x): x is UserItem => x.kind === "user" && x.seq === null);
+					const opt = this.takeOptimistic(d.clientRequestId);
 					if (opt) {
 						opt.seq = seq;
 						if (m.timestamp) opt.ts = m.timestamp;
@@ -1096,16 +1236,24 @@ export class ChatState {
 						if (full.note) Object.assign(opt, { text: full.text, note: full.note });
 						if (full.skills?.length) opt.skills = full.skills;
 					} else {
-						this.items.push({ kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? e.ts, fresh: true, ...userFields(m) });
+						const incoming: UserItem = { kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? e.ts, fresh: true, ...userFields(m) };
+						const pending = this.optimistic[0];
+						const before = pending ? this.items.lastIndexOf(pending) : -1;
+						if (before === -1) this.items.push(incoming);
+						else this.items.splice(before, 0, incoming);
 					}
 				} else if (m.role === "assistant") {
-					const tail = this.items[this.items.length - 1];
-					const s = this.streamItem() ?? (tail?.kind === "assistant" && tail.seq === null ? tail : null);
-					if (s) {
-						Object.assign(s, assistantFields(m), { seq, streaming: false });
-					} else {
-						this.items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, fresh: true, ...assistantFields(m) });
-					}
+					const index = this.runTailIndex();
+					const tail = this.items[index];
+					const s = tail?.kind === "assistant" && tail.seq === null ? tail : null;
+					const fields = assistantFields(m);
+					const item = s ? index : this.items.length;
+					if (s) Object.assign(s, fields, { seq, streaming: false });
+					else this.items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, fresh: true, ...fields });
+					// An adapter may reuse a call ID in another turn. Always prefer the newest card.
+					fields.blocks.forEach((b, block) => {
+						if (b.type === "tool") this.toolPositions.set(b.id, { item, block });
+					});
 				} else if (m.role === "toolResult") {
 					const prev = this.tools[m.toolCallId];
 					const next = toolRunFrom(m);
@@ -1121,7 +1269,7 @@ export class ChatState {
 
 			case "tool_execution_start": {
 				const prev = this.tools[d.toolCallId];
-				if (prev?.state !== "awaiting_input") this.tools[d.toolCallId] = { state: "running", output: "" };
+				if (prev?.state !== "awaiting_input") this.tools[d.toolCallId] = { state: "running", output: "", startedAt: e.ts || Date.now() };
 				break;
 			}
 
@@ -1151,15 +1299,9 @@ export class ChatState {
 				if (d.toolName) prev.toolName = d.toolName;
 				// Parentage and native identity can arrive in a refinement, after the call was rendered.
 				if ((d.partialResult === null && d.args !== undefined) || d.toolName === "subagent" || typeof prev.args?.acpParentId === "string") {
-					for (let i = this.items.length - 1; i >= 0; i--) {
-						const item = this.items[i]!;
-						if (item.kind !== "assistant") continue;
-						const block = item.blocks.find(b => b.type === "tool" && b.id === d.toolCallId);
-						if (block?.type !== "tool") continue;
-						if (prev.args) block.args = prev.args;
-						if (d.toolName) block.name = d.toolName;
-						break;
-					}
+					const block = this.toolBlock(d.toolCallId);
+					if (block && prev.args) block.args = prev.args;
+					if (block && d.toolName) block.name = d.toolName;
 				}
 				break;
 			}
@@ -1168,12 +1310,15 @@ export class ChatState {
 				const prev = this.tools[d.toolCallId];
 				this.tools[d.toolCallId] = {
 					...prev,
+					// A buffered completion can arrive after its row was installed from history.
+					// The full event body supersedes the deferred placeholder, not its persisted identity.
+					deferredText: undefined,
 					state: d.isError ? "error" : "done",
 					output: textOf(d.result?.content),
 					images: imagesOf(d.result?.content),
 					details: d.result?.details,
-					durationMs: d.durationMs,
-					endedAt: Date.now(),
+					durationMs: d.durationMs ?? prev?.durationMs,
+					endedAt: prev?.resultSeq !== undefined ? prev.endedAt : Date.now(),
 				};
 				break;
 			}

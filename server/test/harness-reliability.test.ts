@@ -562,7 +562,7 @@ describe("6. Subagent fixes", () => {
 			saveSubagent("global", cwd, home, "alpha", { description: "v2", tools: ["read"], maxTurns: 5, prompt: "p2" }, false);
 			expect(loadSubagents(cwd, home).get("alpha")?.description).toBe("v2");
 			// Direct disk edit also invalidates via size/mtime fingerprint
-			writeFileSync(join(home, ".agents", "subagents", "alpha.md"), "---\ndescription: v3-disk\ntools: [read]\nmaxTurns: 5\n---\np3\n");
+			writeFileSync(join(home, ".agents", "subagents", "alpha", "SUBAGENT.md"), "---\ndescription: v3-disk\ntools: [read]\nmaxTurns: 5\n---\np3\n");
 			expect(loadSubagents(cwd, home).get("alpha")?.description).toBe("v3-disk");
 			// removeSubagent invalidates cache
 			removeSubagent("global", cwd, home, "alpha");

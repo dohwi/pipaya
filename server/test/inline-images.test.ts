@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { FILES_OPEN, inlineImagesHint, saveInlineImages, UPLOAD_DIR } from "../src/routes/file-routes.ts";
+import { FILES_OPEN, filesNote, inlineImagesHint, saveInlineImages, UPLOAD_DIR } from "../src/routes/file-routes.ts";
 import { HINT_OPEN } from "../src/peers.ts";
 import { buildTools } from "../src/tools.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
@@ -138,6 +138,33 @@ describe("saveInlineImages & inlineImagesHint", () => {
 		expect(hint).toContain("peer(action=create)");
 		expect(hint).toContain("read");
 	});
+
+	test("each saved image keeps its #imageN position even when an earlier one is skipped", async () => {
+		const work = join(dir, "work-n");
+		mkdirSync(work, { recursive: true });
+		const saved = await saveInlineImages(work, [
+			{ data: "", mimeType: "image/png" },
+			{ data: TINY_PNG_B64, mimeType: "image/png" },
+		]);
+		expect(saved.map((s) => s.n)).toEqual([2]);
+		const hint = inlineImagesHint(saved);
+		expect(hint).toContain(`- #image2: ${saved[0]!.absPath} (image/png,`);
+		expect(hint).toContain("#imageN in the message");
+	});
+});
+
+describe("filesNote", () => {
+	test("lists each file with its #fileN token and keeps the JSON the client reads", () => {
+		const saved = [
+			{ path: ".pipaya/uploads/abc123-clip.mp4", name: "clip.mp4", size: 10, mimeType: "video/mp4" },
+			{ path: ".pipaya/uploads/def456-doc.pdf", name: "doc.pdf", size: 20, mimeType: "application/pdf" },
+		];
+		const note = filesNote(saved);
+		expect(note.startsWith(`${FILES_OPEN}${JSON.stringify(saved)}</pipaya-files>\n`)).toBe(true);
+		expect(note).toContain("#fileN in the message refers to them");
+		expect(note).toContain("- #file1: .pipaya/uploads/abc123-clip.mp4 (video/mp4, 10 bytes)");
+		expect(note).toContain("- #file2: .pipaya/uploads/def456-doc.pdf (application/pdf, 20 bytes)");
+	});
 });
 
 describe("peerTool description", () => {
@@ -224,7 +251,7 @@ describe("SessionManager.send with inline images", () => {
 		expect(hintPart!.text).not.toContain(FILES_OPEN);
 		expect(hintPart!.text).toContain(join(sessionDir, UPLOAD_DIR));
 
-		const match = hintPart!.text!.match(/- ([^\s]+-image-1\.png) \(image\/png, (\d+) bytes\)/);
+		const match = hintPart!.text!.match(/- #image1: ([^\s]+-image-1\.png) \(image\/png, (\d+) bytes\)/);
 		expect(match).not.toBeNull();
 		const savedAbs = match![1]!;
 		expect(isAbsolute(savedAbs)).toBe(true);

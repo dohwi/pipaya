@@ -49,6 +49,9 @@ import { registerExtensionSettingsRoutes } from "./routes/extension-settings-rou
 import { ClientSettings } from "./client-settings.ts";
 import type { SidebarValue } from "./sidebar-tool.ts";
 import { registerClientSettingsRoutes } from "./routes/client-settings-routes.ts";
+import { registerDevicePrefsRoutes } from "./routes/device-prefs-routes.ts";
+import { DevicePrefsStore } from "./device-prefs.ts";
+import { setSelfAddress } from "./self-address.ts";
 import { DeviceTokens } from "./device-tokens.ts";
 import { Pairing } from "./pairing.ts";
 import { registerPairingRoutes } from "./routes/pairing-routes.ts";
@@ -68,13 +71,14 @@ import { badRequest, HttpError, notFound } from "./errors.ts";
 import { EventBus } from "./events.ts";
 import { createModelRegistry, describeModels } from "./models.ts";
 import { ProviderLimits } from "./provider-limits.ts";
-import { SessionManager } from "./sessions.ts";
+import { ownerScheduledKey, SessionManager } from "./sessions.ts";
 import { McpManager } from "./mcp.ts";
 import { registerMcpRoutes } from "./routes/mcp-routes.ts";
 import { GuardSettings } from "./guard.ts";
 import { registerGuardRoutes } from "./routes/guard-routes.ts";
 import { registerTemplateRoutes } from "./routes/templates-routes.ts";
 import { SkillService } from "./skills.ts";
+import { registerToolIconRoutes } from "./routes/tool-icons-routes.ts";
 import { registerSkillRoutes } from "./routes/skills-routes.ts";
 import { AgentsWatcher } from "./agents-watch.ts";
 import { SessionStore, SqliteCredentialStore } from "./store.ts";
@@ -97,6 +101,7 @@ import { IdleSockets } from "./idle-sockets.ts";
 import { EXTENSION_CALLER_HEADER, isStreamPath } from "./auth-policy.ts";
 import { registerHttpHooks } from "./http-hooks.ts";
 import { registerMetaRoutes } from "./routes/meta-routes.ts";
+import { registerSeedRoutes } from "./routes/seed-routes.ts";
 import { registerProviderRoutes } from "./routes/providers-routes.ts";
 import { registerSessionRoutes } from "./routes/sessions-routes.ts";
 
@@ -252,8 +257,11 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	teardown.onClose(() => mcp.close());
 	// Seed once from an older copy's saved settings when the built-in setting is not yet in SQLite.
 	const guard = new GuardSettings(db, join(cfg.dataDir, "extensions", "guard", "settings.json"));
-	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, () => configuration.disabledTools(), systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
+	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, configuration, systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt());
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
+	bus.subscribe((e) => {
+		if (e.type === "configuration_updated" && (e.data as { scope?: string }).scope === "tools") sessions.notifyToolDefaultsChanged();
+	});
 	// Official agent CLIs (Claude Code, Codex, Antigravity) over ACP: one model `acp/<profile>` per enabled profile.
 	const acpProfiles = new AcpProfiles(db, cfg.dataDir, opts.acpBinDirs, new AcpTools(join(cfg.dataDir, "acp-tools"), { fetch: opts.acpFetch }));
 	// a crash leaves CLI subagent folders (with a copy of a login) behind: sweep them at start and every hour after,
@@ -269,6 +277,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		return s ? { until: s.until, reason: s.why } : undefined;
 	};
 	const acpLogins = new AcpLogins((id, status) => {
+		sessions.clearAcpStandby(id);
 		acpProfiles.forgetStatus(id);
 		acpQuotas.forget(id);
 		if (status === "done") {
@@ -319,6 +328,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerAcp();
 	configuration.extraIcons = () => acpProfiles.icons();
 	configuration.canLaunchProfile = (provider, profile) => acpProfiles.canLaunch(provider, profile);
+	setSelfAddress(() => acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), process.env.PIPAYA_TOKEN ? null : join(resolve(cfg.dataDir), "token"));
 	const acpBridge = new AcpBridge(() => opts.acpBridgeBaseUrl ?? acpBridgeBaseUrl(server.server.address(), cfg.host, cfg.port), join(resolve(cfg.dataDir), "tmp", "acp-bridge"));
 	// agent CLI sessions once shown in the retired terminal mode go on as chats, in the CLI's same conversation
 	const acpLegacy = new AcpLegacyTty(db);
@@ -329,6 +339,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		log: (m) => server.log.info(m),
 	});
 	sessions.attachAcp({
+		onTurnTiming: timing => server.log.info(timing, "ACP first output"),
 		bridge: acpBridge,
 		profiles: acpProfiles,
 		ids: new AcpSessionIds(db),
@@ -585,6 +596,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		corsPolicy,
 		acpOwnerNames: () => acpProfiles.ownerModelNames(),
 	});
+	registerSeedRoutes(server, { dataDir: cfg.dataDir, db, bus });
 	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf, providerLimits });
 	teardown.onClose(() => providerLogins.close());
 	registerSessionRoutes(server, {
@@ -629,13 +641,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	);
 	registerRetentionRoutes(server, retention, bus);
 	let bootWarmupDone = false;
-	const scheduler = new Scheduler(db, { session: (id) => store.get(id), canSchedule: (provider) => !isAcpProvider(provider), isRunning: (id) => sessions.isRunning(id), send: (id, input) => sessions.send(id, input) }, {
+	const scheduler = new Scheduler(db, { session: (id) => store.get(id), isRunning: (id) => sessions.isRunning(id), send: (id, { ownerTask, ...input }) => sessions.send(id, { ...input, ...(ownerTask ? { [ownerScheduledKey]: true as const } : {}) }) }, {
 		deferRun: () => updater.isPending || !bootWarmupDone,
 		onChange: (c) => bus.publish(null, "schedules_updated", c, { ephemeral: true }),
 		log: (m) => server.log.info(m),
 	});
 	bus.subscribe((e) => { if (e.type === "session_deleted") scheduler.onSessionDeleted((e.data as { id: string }).id); });
-	registerSchedulerRoutes(server, scheduler);
+	// the owner's own token, not a paired device's nor a sandboxed extension's (see the route's note)
+	registerSchedulerRoutes(server, scheduler, (raw) => deviceOf.get(raw) == null && !extensionCallerOf.has(raw));
 	sessions.setScheduler(scheduler);
 	const goals = new GoalManager(
 		db,
@@ -682,6 +695,24 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
+	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
+	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
+	registerDevicePrefsRoutes(server, devicePrefs, bus, (raw) => deviceOf.get(raw) ?? null,
+		(id, caller) => notifications.canManageDevice(id, caller));
+	sessions.setDevicePrefs({
+		list: () => devicePrefs.list(),
+		get: (id) => devicePrefs.get(id),
+		request: (id, change) => {
+			const entry = devicePrefs.request(id, change, "agent");
+			bus.publish(null, "device_prefs_requested", { deviceId: entry.deviceId, id: entry.id }, { ephemeral: true });
+			return entry;
+		},
+		waitFor: (id, ms, signal) => devicePrefs.waitFor(id, ms, signal),
+		describe: (id) => {
+			const d = notifications.devices().find((x) => x.id === id);
+			return d ? [d.name, d.os, d.app].filter(Boolean).join(" · ") || undefined : undefined;
+		},
+	});
 	// Agent-CLI limits and model lists kept fresh in the background (acp/refresh.ts); apps hear of a changed limit live.
 	const acpRefresher = new AcpRefresher({
 		profiles: async () => {
@@ -786,6 +817,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		});
 	});
 	registerSkillRoutes(server, skills, bus);
+	registerToolIconRoutes(server, {
+		dataDir: cfg.dataDir, home: opts.home, confineTo: cfg.restrictWorkspace ? cfg.workspaceRoot : undefined,
+		config: configuration, skills, mcp, extensions,
+	});
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);

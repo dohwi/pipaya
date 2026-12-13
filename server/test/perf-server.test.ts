@@ -106,6 +106,45 @@ describe("SessionStore transactional writes & usage pre-filter", () => {
 		expect(totals.totalTokens).toBe(198);
 		expect(totals.cost).toBeCloseTo(0.012, 6);
 	});
+
+	test("usage reuses only an intact committed prefix, even with sparse seqs, retries, forks and rollback", () => {
+		const db = openDb(":memory:");
+		const store = new SessionStore(db);
+		const id = "source";
+		const assistant = (n: number) => ({ role: "assistant", content: [], usage: { input: n, totalTokens: n, cost: { total: n / 10 } } } as unknown as AgentMessage);
+		store.create(makeSession(id));
+		store.create(makeSession("fork"));
+		store.appendMessage(id, 0, assistant(1));
+		store.usage(id).totalTokens = 999;
+		store.appendMessage(id, 4, assistant(2));
+		expect(store.usage(id)).toMatchObject({ turns: 2, totalTokens: 3 });
+		store.appendMessage(id, 2, assistant(10));
+		expect(store.usage(id).totalTokens).toBe(13);
+		store.replaceMessage(id, 0, assistant(5));
+		store.appendMessage(id, 5, { role: "toolResult", toolName: "delegate", toolCallId: "a", details: { usage: { totalTokens: 7 } }, content: [], timestamp: 1, isError: false });
+		expect(store.usage(id).totalTokens).toBe(24);
+		store.addCompaction(id, { uptoSeq: 2, summary: "summary", usage: { totalTokens: 3 }, tokensBefore: 15 });
+		expect(store.usage(id).totalTokens).toBe(27);
+		store.deleteLastMessage(id);
+		store.appendMessage(id, 5, assistant(1));
+		expect(store.usage(id).totalTokens).toBe(21);
+		expect(() => db.transaction(() => {
+			store.appendMessage(id, 6, assistant(99));
+			expect(store.usage(id).totalTokens).toBe(120);
+			throw Error("rollback");
+		})()).toThrow("rollback");
+		expect(store.usage(id).totalTokens).toBe(21);
+		expect(store.usage("fork").turns).toBe(0);
+		store.copyMessages(id, "fork", 2);
+		expect(store.usage("fork").totalTokens).toBe(18);
+		store.truncateFrom(id, 2);
+		expect(store.usage(id)).toMatchObject({ turns: 1, totalTokens: 5, cost: 0.5 });
+		store.delete(id);
+		store.create(makeSession(id));
+		store.appendMessage(id, 0, assistant(6));
+		expect(store.usage(id).totalTokens).toBe(6);
+		db.close();
+	});
 });
 
 describe("Scheduler.list() throttled pruning", () => {

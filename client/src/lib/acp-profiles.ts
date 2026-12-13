@@ -79,6 +79,7 @@ export const profileInput = (p: AcpProfile): AcpProfileInput => ({
 	...(p.modelOptions && Object.keys(p.modelOptions).length ? { modelOptions: p.modelOptions } : {}),
 	// the proxy as shown (its password masked): the server keeps the stored password for it
 	...(p.proxy ? { proxy: p.proxy } : {}),
+	...(p.maxConcurrent !== undefined ? { maxConcurrent: p.maxConcurrent } : {}),
 	...(p.autoSwitch === false ? { autoSwitch: false } : {}),
 });
 

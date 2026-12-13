@@ -97,9 +97,9 @@ export function registerSkillRoutes(server: FastifyInstance, skills: SkillServic
 		},
 	});
 	app.delete("/skills/:name", {
-		schema: { params: SkillName, querystring: SourceQuery, response: { 200: SkillListResult, ...errors(400, 401, 404, 409) } },
+		schema: { params: SkillName, querystring: Type.Object({ ...SourceQuery.properties, expectedPath: Type.Optional(Type.String({ maxLength: 4096 })) }), response: { 200: SkillListResult, ...errors(400, 401, 404, 409) } },
 		handler: async (req) => {
-			const result = skills.remove(req.params.name, req.query.cwd);
+			const result = skills.remove(req.params.name, req.query.cwd, req.query.expectedPath);
 			bus.publish(null, "skills_updated", { name: req.params.name, scope: "global", project: result.project, source: "files" });
 			return result;
 		},

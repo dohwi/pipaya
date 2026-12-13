@@ -777,6 +777,13 @@
 			e.stopPropagation();
 			return;
 		}
+		// E opens the editor, only where the pencil button is (an attached image the composer can take back)
+		if (plain && !e.shiftKey && e.code === "KeyE" && img?.onEdit && !isVideo) {
+			if (!e.repeat) beginEdit();
+			e.preventDefault();
+			e.stopPropagation();
+			return;
+		}
 		const wrap = activeVideoWrap;
 		if (isVideo && wrap && plain) {
 			let handled = true;
@@ -875,7 +882,7 @@
 			<button class="ctl tap pct mono" class:at-fit={scale <= MIN} onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
 			<button class="ctl zstep tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
 			{#if img.onEdit && !isVideo}
-				<button class="ctl tap" bind:this={editButton} onclick={() => beginEdit()} aria-label={t("이미지 편집")} title={t("이미지 편집")}><Icon name="pencil" /></button>
+				<button class="ctl tap" bind:this={editButton} onclick={() => beginEdit()} aria-label={t("이미지 편집")} title={t("이미지 편집") + " (E)"}><Icon name="pencil" /></button>
 			{/if}
 			{#if !isVideo || supportsFileClipboard()}
 				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={(isVideo ? t("파일 복사") : t("이미지 복사")) + " (Ctrl+C)"}>

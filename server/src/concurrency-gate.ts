@@ -98,6 +98,12 @@ export class Semaphores {
 		});
 	}
 
+	/** A live limit changed: admit waiting calls without waiting for a holder to finish. */
+	refresh(key: string, limit: () => number | undefined): void {
+		const pool = this.pools.get(key);
+		if (pool) this.pump(key, pool, limit);
+	}
+
 	private pump(key: string, pool: Pool, limit: () => number | undefined) {
 		for (;;) {
 			const max = limit();

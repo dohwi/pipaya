@@ -1,4 +1,6 @@
 <script lang="ts">
+	import ToolMark from "./ToolMark.svelte";
+	import ToolStack from "./ToolStack.svelte";
 	import { modelRefName } from "../../lib/model-name";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut, easeEnter, easeExit, fadeIn, fadeOut, ms } from "../../lib/motion";
@@ -9,7 +11,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
 	import { duration, fullTime } from "../../lib/format";
-	import { isImageTool, toolIcon, toolLabel, toolSummary } from "../../lib/tools";
+	import { isImageTool, toolLabel, toolSummary } from "../../lib/tools";
 	import { workIcon, workSummary } from "../../lib/work-summary";
 	import { peekLines } from "../../lib/peek-lines";
 	import PaintingCanvas from "./PaintingCanvas.svelte";
@@ -71,8 +73,8 @@
 	const now = $derived.by(() => {
 		if (!active || shown < 0) return null;
 		const s = steps[shown]!;
-		if (s.kind === "think") return { key: `k${shown}`, icon: "brain" as const, text: t("생각 중"), mono: false };
-		return { key: `t${shown}`, icon: toolIcon(s.name, s.args), text: s.id ? toolSummary(s.name, s.args) || s.name : t("준비 중…"), mono: !!s.id };
+		if (s.kind === "think") return { key: `k${shown}`, tool: null, text: t("생각 중"), mono: false };
+		return { key: `t${shown}`, tool: s, text: s.id ? toolSummary(s.name, s.args) || s.name : t("준비 중…"), mono: !!s.id };
 	});
 	/**
 	 * Live preview: the last lines of what the box is about right now. Between two steps (nothing running, the
@@ -87,6 +89,15 @@
 	const tail = (text: string) => peekLines(text, PEEK_LINES * 3);
 	const text = (v: unknown) => (typeof v === "string" ? v : "");
 	const peekIdx = $derived(cur >= 0 ? cur : steps.length - 1);
+	// A reload between two steps can land on a completed, deferred result. Only the one
+	// active preview needs its text; folded history boxes must not hydrate their steps.
+	$effect(() => {
+		if (!active || open) return;
+		const step = steps[peekIdx];
+		if (step?.kind === "tool" && step.id && runs[peekIdx]?.deferredText?.status === "idle") {
+			void (pane.chat ?? app.chatOf(pane.id))?.loadToolText(step.id).catch(() => {});
+		}
+	});
 	const peek = $derived.by((): { lines: string[]; kind: "out" | "src" | "think" } => {
 		const none = { lines: [], kind: "out" as const };
 		if (!active) return none;
@@ -158,7 +169,7 @@
 	{#if now && !open}
 		<!-- the icon stays put while the words fade in place: a new call of the same kind (bash after bash) must not make it blink -->
 		<div class="now" aria-live="polite">
-			<Icon name={now.icon} />
+			{#if now.tool}<ToolMark id={now.tool.id} name={now.tool.name} args={now.tool.args} />{:else}<Icon name="brain" />{/if}
 			<span class="nowwords">
 				{#key now.key}
 					<span class="nowtext" class:mono={now.mono} in:rollIn out:rollOut>{now.text}</span>
@@ -216,7 +227,7 @@
 </div>
 
 {#snippet row()}
-	<span class="kind"><Icon name={icon} /></span>
+	<span class="kind"><ToolStack calls={tools} fallback={icon} /></span>
 	<span class="what" class:shimmer={active && awaitingIdx < 0}>{summary}</span>
 	{#if single}<span class="single mono">{single}</span>{/if}
 	{#if awaitingIdx >= 0}
@@ -305,6 +316,12 @@
 		width: 16px;
 		height: 16px;
 		color: var(--text-faint);
+	}
+	/* overlapping marks grow the slot to the right; the first one keeps the single icon's place over the guide line */
+	.kind {
+		width: auto;
+		min-width: 16px;
+		place-items: center start;
 	}
 	.kind :global(svg),
 	.chev :global(svg) {

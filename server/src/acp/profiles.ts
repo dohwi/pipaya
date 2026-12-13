@@ -4,14 +4,17 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
+import { Semaphores, type QueueNotice } from "../concurrency-gate.ts";
 import { badRequest } from "../errors.ts";
 import { ALL_PROXY_SCHEMES, maskProxyUrl, normalizeProxyUrl, PROXY_URL_MAX, proxyEnv, restoreProxyPassword } from "../proxy-url.ts";
 import { Nullable } from "../schemas.ts";
+import { modelMakerOf } from "../shared/model-maker.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
 import { AcpCatalogs, capsOf, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
 import { AcpTools, AGY_NO_SELF_UPDATE, cleanEnv } from "./tools.ts";
+import { selfAddressEnv } from "../self-address.ts";
 
 /**
  * Agent profiles: one official agent CLI (Claude Code, Codex, Antigravity) bound to its own config folder.
@@ -32,6 +35,8 @@ const LEGACY_PROVIDER_ID = "acp";
 
 const PROFILE_ID = "^[a-z0-9][a-z0-9-]{0,30}$";
 
+const TurnLimit = Type.Optional(Type.Integer({ minimum: 1, maximum: 64, description: "Concurrent turns on this account across all chats and models. Extra turns wait; omitted = unlimited." }));
+
 export const AcpProfileSchema = Type.Object({
 	id: Type.String({ pattern: PROFILE_ID, description: "Slug used in the model id acp/<id>" }),
 	label: Type.String({ minLength: 1, maxLength: 60 }),
@@ -47,6 +52,7 @@ export const AcpProfileSchema = Type.Object({
 	}, { additionalProperties: false }), { maxProperties: 200, description: "Per-model settings by CLI model value (`default` = the CLI's own default model)" })),
 	pendingSince: Type.Optional(Type.Number({ description: "Kept by the server: an account added from the apps that has not signed in yet. A value sent by a client is ignored" })),
 	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "Outbound proxy the account's CLI goes out through (http://, https://, socks5://, socks5h://; user:password@ before the host). Its password reads as ******** in every answer; sending that mask back keeps the stored one. Empty or absent = the server's own way out" })),
+	maxConcurrent: TurnLimit,
 	autoSwitch: Type.Optional(Type.Boolean({ description: "Takes part in automatic account switching (absent = yes): false leaves this account out as a switch target" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
@@ -138,6 +144,7 @@ export const AcpProfileView = Type.Object({
 	hiddenModels: Type.Array(Type.String()),
 	modelOptions: Type.Record(Type.String(), Type.Object({ name: Type.Optional(Type.String()), defaultThinkingLevel: Type.Optional(Type.String()), defaultServiceTier: Type.Optional(Type.String()) })),
 	proxy: Type.Optional(Type.String({ description: "The account's outbound proxy, password masked (owner only)" })),
+	maxConcurrent: TurnLimit,
 	autoSwitch: Type.Boolean({ description: "Takes part in automatic account switching" }),
 	spent: Type.Optional(Type.Object({
 		until: Type.Number({ description: "Epoch ms when it is tried again" }),
@@ -178,17 +185,24 @@ export const AcpProfilesResult = Type.Object({
 	profiles: Type.Array(AcpProfileView),
 	compaction: AcpCompactionSchema,
 	/** The agent CLIs a profile can use, with their display names (the apps carry no product names of their own). */
-	agents: Type.Array(Type.Object({ id: Type.String(), name: Type.String(), provider: Type.String(), icon: Type.String(), compaction: AcpCompactionCaps })),
+	agents: Type.Array(Type.Object({
+		id: Type.String(), name: Type.String(), provider: Type.String(),
+		icon: Type.String({ description: "The CLI's maker mark: what its models show when their id names no maker" }),
+		logo: Type.String({ description: "The CLI's own logo (antigravity, claude-code, codex), shown beside its name" }),
+		compaction: AcpCompactionCaps,
+	})),
 });
 
-export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon, compaction: AGENT_SPECS[id].compaction }));
+export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon, logo: AGENT_SPECS[id].logo, compaction: AGENT_SPECS[id].compaction }));
 
 interface AgentSpec {
 	name: string;
 	/** The provider's name in the model picker. */
 	provider: string;
-	/** The maker mark the apps show next to the profile's model (a brand id the client already knows). */
+	/** The maker mark of a model whose id names no maker (a brand id the client already knows). */
 	icon: string;
+	/** The CLI's own logo, beside its name in the apps (a tool mark the client bundles). */
+	logo: string;
 	/** Executable on PATH, used when the server has not installed the agent itself. */
 	command: string;
 	args: (configDir: string) => string[];
@@ -210,6 +224,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		name: "Claude Code",
 		provider: "Claude Code CLI",
 		icon: "claude",
+		logo: "claude-code",
 		command: "claude-agent-acp",
 		args: () => [],
 		env: (dir) => ({ CLAUDE_CONFIG_DIR: dir }),
@@ -221,6 +236,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		name: "Codex",
 		provider: "Codex CLI",
 		icon: "openai",
+		logo: "codex",
 		command: "codex-acp",
 		args: () => [],
 		env: (dir) => ({ CODEX_HOME: dir }),
@@ -232,6 +248,7 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		name: "Antigravity",
 		provider: "Antigravity CLI",
 		icon: "gemini",
+		logo: "antigravity",
 		command: "agy",
 		// `--app-data-dir` only moves logs and caches, `GEMINI_HOME` moves nothing and `--gemini-dir` exists on `agy acp`
 		// only (checked with agy 1.5.23): a separate HOME is what keeps each profile's data apart, for ACP and the TUI.
@@ -271,7 +288,7 @@ function defaultBinDirs(): string[] {
 export function agentEnv(spec: AgentSpec, configDir: string, source: Record<string, string | undefined> = process.env): Record<string, string> {
 	const env = cleanEnv(source);
 	for (const k of Object.keys(env)) if (spec.scrub?.includes(k.toUpperCase())) delete env[k];
-	return { ...env, ...spec.env(configDir) };
+	return { ...env, ...selfAddressEnv(), ...spec.env(configDir) };
 }
 
 /** The name an account gets before anyone names it: "<first word of the CLI's name> <n>" ("Claude 1", "Codex 2"). */
@@ -302,6 +319,29 @@ interface AcpFault { message: string; at: number; source: "run" | "status" }
 const STATUS_TIMEOUT_MS = 15_000;
 
 export class AcpProfiles {
+	private readonly turns = new Semaphores();
+
+	/** Count even unlimited turns: a limit set mid-turn must include them, but never idle CLI processes. */
+	async acquireTurn(id: string, signal?: AbortSignal, onQueue?: (notice: QueueNotice) => void): Promise<() => void> {
+		let waiting: QueueNotice | undefined;
+		try {
+			const release = await this.turns.acquire(id, () => this.get(id)?.maxConcurrent, "foreground", signal, (active, limit) => {
+				waiting = { queued: true, scope: "provider", active, limit };
+				try { onQueue?.(waiting); } catch { /* observers never interrupt a turn */ }
+			});
+			// Removing or disabling an account wakes its waiters too, but they must not use a captured CLI launch.
+			try {
+				if (waiting && !this.get(id)?.enabled) throw badRequest("This CLI account was removed or switched off while waiting");
+				return release;
+			} catch (error) {
+				release();
+				throw error;
+			}
+		} finally {
+			if (waiting) try { onQueue?.({ ...waiting, queued: false }); } catch { /* ignore */ }
+		}
+	}
+
 	private onChange: (() => void) | undefined;
 	/** Login status per profile folder, checked with the CLI's own status command (cached: it starts a process). */
 	private status = new Map<string, { at: number; loggedIn: boolean | null }>();
@@ -485,6 +525,7 @@ export class AcpProfiles {
 				...(modelOptions ? { modelOptions } : {}),
 				...(pendingSince !== undefined ? { pendingSince } : {}),
 				...(proxy ? { proxy } : {}),
+				...(p.maxConcurrent !== undefined ? { maxConcurrent: p.maxConcurrent } : {}),
 				...((p.autoSwitch ?? previous.get(p.id)?.autoSwitch) === false ? { autoSwitch: false } : {}),
 			};
 		});
@@ -506,6 +547,7 @@ export class AcpProfiles {
 			.run({ data: JSON.stringify(clean) });
 		for (const old of before) {
 			const now = clean.find((p) => p.id === old.id);
+			if (old.maxConcurrent !== now?.maxConcurrent || !now?.enabled) this.turns.refresh(old.id, () => now?.enabled ? now.maxConcurrent : undefined);
 			// another CLI under the same id cannot use the old CLI's models
 			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) this.catalogs.delete(old.id);
 			// a fault belongs to the CLI and folder it was seen with
@@ -825,6 +867,7 @@ export class AcpProfiles {
 			hiddenModels: p.hiddenModels ?? [],
 			modelOptions: p.modelOptions ?? {},
 			...(showAccount && p.proxy ? { proxy: maskProxyUrl(p.proxy) } : {}),
+			...(p.maxConcurrent !== undefined ? { maxConcurrent: p.maxConcurrent } : {}),
 			autoSwitch: p.autoSwitch !== false,
 			...(this.spentOf?.(p.id) ? { spent: this.spentOf(p.id)! } : {}),
 			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
@@ -955,11 +998,23 @@ export class AcpProfiles {
 		return { profile: p, ...launch, env: proxyEnv(p.proxy, compactionEnv(p.agent, this.compaction(), launch.env)) };
 	}
 
-	/** Model icons for `describeModels`: each model shows its CLI's maker mark. */
+	/**
+	 * Model icons for `describeModels`: each model shows its own maker's mark, whichever CLI runs it (agy's Claude models
+	 * show Claude). A CLI's default entry goes by the model it starts on; a model whose id and name name no maker keeps the
+	 * CLI's maker. The CLI itself is shown by its logo beside its name (`logo`), never on its models.
+	 */
 	icons(): Map<string, string> {
 		const out = new Map<string, string>();
-		for (const p of this.list()) for (const m of this.models(p)) out.set(`${m.provider}/${m.id}`, AGENT_SPECS[p.agent].icon);
-		for (const agent of ACP_AGENT_KINDS) for (const m of this.autoModels(agent)) out.set(`${m.provider}/${m.id}`, AGENT_SPECS[agent].icon);
+		// the CLI's own name for the model (not the row's, which starts with the account's name)
+		const markOf = (agent: AcpAgentKind, c: AcpCatalog | undefined, value: string | undefined) =>
+			(value ? modelMakerOf(value, c?.models.find((m) => m.value === value)?.name) : null) ?? AGENT_SPECS[agent].icon;
+		for (const p of this.list()) {
+			const c = this.catalogs.get(p.id);
+			const start = c?.defaultModel && c.defaultModel !== "default" ? c.defaultModel : undefined;
+			for (const m of this.models(p)) out.set(`${m.provider}/${m.id}`, markOf(p.agent, c, m.id === p.id ? start : m.id.slice(p.id.length + 1)));
+		}
+		// the "any account" rows carry the name of the account that supplied them, without an account label
+		for (const agent of ACP_AGENT_KINDS) for (const m of this.autoModels(agent)) out.set(`${m.provider}/${m.id}`, modelMakerOf(m.id.slice(AUTO_ACCOUNT.length + 1), m.name) ?? AGENT_SPECS[agent].icon);
 		return out;
 	}
 

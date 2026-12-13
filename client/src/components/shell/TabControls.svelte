@@ -35,9 +35,9 @@
 		const sid = app.serverId;
 		const cwd = workdir;
 		return () => newMenuEntries(platformName(sid ? app.links[sid]?.terminalSupport?.platform : undefined), {
+			prepareChat: () => app.prepareChat(sid, cwd),
 			chat: () => void (sid && app.openIn(sid, { workdir: cwd })),
 			terminal: () => void (sid && app.openIn(sid, { workdir: cwd, terminal: true })),
-			launch: sid ? app.launchActions(sid, cwd) : undefined,
 		});
 	};
 </script>
@@ -56,9 +56,9 @@
 				class="add tap"
 				class:on={menuId === "new"}
 				data-menu-button
-				onpointerenter={(e) => menu?.hover(e, "new", newItems())}
+				onpointerenter={(e) => menu?.hover(e, "new", newItems(), () => app.prepareChat(app.serverId, workdir, "menu"))}
 				onpointerleave={(e) => menu?.leave(e)}
-				onclick={(e) => menu?.click(e, "new", newItems())}
+				onclick={(e) => menu?.click(e, "new", newItems(), () => app.prepareChat(app.serverId, workdir, "menu"))}
 				aria-label={t("새 대화 또는 터미널")}
 				aria-haspopup="menu"
 				aria-expanded={menuId === "new"}

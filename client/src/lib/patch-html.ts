@@ -10,42 +10,69 @@
  * of it (measured on a 12k-character list answer: p99 22ms against 17ms, with visible stutter). So same-kind nodes are
  * merged in place all the way down: only the text node that grew, and the list item that appeared, are touched.
  */
-export type PatchInput = string | { html: string; decorate?: (root: DocumentFragment) => void; after?: (node: HTMLElement) => void };
+export type PatchInput = string | {
+	html: string;
+	/** Only from renderStreamingParts: complete, separately sanitized top-level blocks. */
+	settled?: string;
+	decorate?: (root: DocumentFragment) => void;
+	/** Must change if decorating the same HTML could produce different nodes. */
+	decorationKey?: string;
+	after?: (node: HTMLElement) => void;
+};
 
 export function patchHtml(node: HTMLElement, input: PatchInput) {
-	apply(node, input);
-	return {
-		update(next: PatchInput) {
-			apply(node, next);
-		},
-	};
-}
-
-function apply(node: HTMLElement, input: PatchInput) {
-	const html = typeof input === "string" ? input : input.html;
-	const tpl = document.createElement("template");
-	tpl.innerHTML = html;
-	if (typeof input !== "string" && input.decorate) input.decorate(tpl.content);
-	merge(node, Array.from(tpl.content.childNodes));
-	if (typeof input !== "string" && input.after) input.after(node);
+	let prefix: { html: string; end: ChildNode; key?: string } | undefined;
+	function update(next: PatchInput) {
+		const { html, settled, decorate, decorationKey, after } = typeof next === "string" ? { html: next } : next;
+		const parse = (source: string) => {
+			const tpl = document.createElement("template");
+			tpl.innerHTML = source;
+			decorate?.(tpl.content);
+			return Array.from(tpl.content.childNodes);
+		};
+		// Raw HTML/text may join the preceding text node. Only split at a block opener,
+		// and never infer a safe cut from the common prefix of arbitrary HTML strings.
+		const tail = settled && (!decorate || decorationKey !== undefined) ? html.slice(settled.length) : "";
+		if (settled && /^<(?:p|h[1-6]|div|ul|ol|hr|blockquote)(?:[ >])/.test(tail)) {
+			const key = decorate ? decorationKey : undefined;
+			if (prefix && prefix.html === settled && prefix.key === key && prefix.end.parentNode === node) {
+				merge(node, parse(tail), prefix.end);
+			} else {
+				const head = parse(settled);
+				merge(node, head.concat(parse(tail)));
+				const end = node.childNodes[head.length - 1];
+				prefix = end ? { html: settled, end, key } : undefined;
+			}
+		} else {
+			prefix = undefined;
+			merge(node, parse(html));
+		}
+		after?.(node);
+	}
+	update(input);
+	return { update };
 }
 
 /** Element node type (kept numeric: the module is also loaded where the DOM globals are not). */
 const ELEMENT = 1;
 
 /** Match `next` against the children of `parent`: same-kind nodes are merged in place, the rest replaced, added or removed. */
-function merge(parent: Node, next: readonly Node[]) {
-	const cur = Array.from(parent.childNodes);
-	const shared = Math.min(cur.length, next.length);
-	for (let i = 0; i < shared; i++) {
-		const old = cur[i]!;
-		const nu = next[i]!;
+function merge(parent: Node, next: readonly Node[], after?: ChildNode) {
+	// Never enumerate the whole childNodes list just to update the node past the boundary.
+	let cur = after ? after.nextSibling : parent.firstChild;
+	for (const nu of next) {
+		const old = cur;
+		if (!old) { parent.appendChild(nu); continue; }
+		cur = old.nextSibling;
 		if (old.nodeType !== nu.nodeType || old.nodeName !== nu.nodeName) old.replaceWith(nu);
 		else if (old.nodeType === ELEMENT) mergeElement(old as Element, nu as Element);
 		else if (old.nodeValue !== nu.nodeValue) old.nodeValue = nu.nodeValue;
 	}
-	for (let i = shared; i < next.length; i++) parent.appendChild(next[i]!);
-	for (let i = cur.length - 1; i >= shared; i--) cur[i]!.remove();
+	while (cur) {
+		const old = cur;
+		cur = old.nextSibling;
+		old.remove();
+	}
 }
 
 function mergeElement(old: Element, nu: Element) {

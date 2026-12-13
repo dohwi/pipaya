@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AcpFailover, classifyAcpFailure, EXHAUSTED_DEFAULT_MS, modelOnAccount, resetFromReading } from "../src/acp/failover.ts";
+import { AcpFailover, classifyAcpFailure, EXHAUSTED_DEFAULT_MS, modelOnAccount, quotaNotice, resetFromReading, resetFromText } from "../src/acp/failover.ts";
 import { AcpRpc, RpcError } from "../src/acp/rpc.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
@@ -99,6 +99,18 @@ describe("reading why a CLI turn failed", () => {
 		expect(classifyAcpFailure({}).kind).toBe("other");
 	});
 
+	test("a reply that is only the CLI's limit notice counts as the limit; an answer about quotas does not", () => {
+		const now = 1_000_000;
+		expect(quotaNotice("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m52s.\n", now))
+			.toEqual({ kind: "limit", resetsAt: now + (3600 + 28 * 60 + 52) * 1000 });
+		expect(quotaNotice("⚠️ You have exhausted your quota on this model.", now)).toEqual({ kind: "limit" });
+		expect(quotaNotice("Individual quota reached means the account is spent.", now)).toBeUndefined();
+		expect(quotaNotice("⚠ Careful: this edit touches the quota code.", now)).toBeUndefined();
+		expect(quotaNotice(`⚠ Individual quota reached. ${"x".repeat(500)}`, now)).toBeUndefined();
+		expect(resetFromText("resets in 45m", now)).toBe(now + 45 * 60_000);
+		expect(resetFromText("no time here", now)).toBeUndefined();
+	});
+
 	test("a spent account counts until its reset (capped), a default without one, and comes back with a reading that has room", () => {
 		const f = new AcpFailover(new Database(":memory:"));
 		let now = 1_000_000;
@@ -147,6 +159,137 @@ describe("reading why a CLI turn failed", () => {
 		expect(modelOnAccount("c1/opus", "c2", ["sonnet"])).toBe("c2");
 		expect(modelOnAccount("c1/opus", "c2", undefined)).toBe("c2/opus"); // not read yet: try the same
 		expect(modelOnAccount("c1/vendor/model", "c2", ["vendor/model"])).toBe("c2/vendor/model");
+	});
+});
+
+describe("concurrent ACP turns per account", () => {
+	const ids: string[] = [];
+	const notices: { id: string | null; data: unknown }[] = [];
+	let off: () => void;
+	beforeEach(() => {
+		off = app.bus.subscribe(e => {
+			if (e.type === "run_queued" && !e.id) notices.push({ id: e.sessionId, data: e.data });
+		});
+	});
+	afterEach(async () => {
+		off();
+		notices.length = 0;
+		// DELETE detaches the CLI before its pending prompt releases the account slot. Stop all
+		// turns first, then wait for them to settle while their running state is still observable.
+		for (const id of ids) app.sessions.abort(id);
+		await Promise.all(ids.map(untilIdle));
+		for (const id of ids.splice(0)) expect((await api("DELETE", `/sessions/${id}`)).status).toBe(204);
+		await api("PUT", "/acp/profiles", { profiles: PROFILES });
+	});
+	const configure = (maxConcurrent?: number) => api("PUT", "/acp/profiles", {
+		profiles: PROFILES.map(p => p.id === "c1" || p.id === "c2" ? { ...p, maxConcurrent } : p),
+	});
+	async function start(text = "ask permission", profile = "c1") {
+		const id = await chat(`acp-claude/${profile}`);
+		ids.push(id);
+		await app.sessions.send(id, { text });
+		return id;
+	}
+	async function waitFor(check: () => boolean) {
+		for (let i = 0; i < 200 && !check(); i++) await Bun.sleep(10);
+		expect(check()).toBe(true);
+	}
+	// Permission prompts hold a real CLI turn open until answered or stopped, without timing sleeps.
+	const running = (id: string) => waitFor(() => app.sessions.status(id).pendingQuestions === 1);
+	const queued = (id: string) => waitFor(() => notices.some(n => n.id === id));
+	async function answer(id: string) {
+		const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+		expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+		await untilIdle(id);
+	}
+	async function stop(id: string) {
+		expect((await api("POST", `/sessions/${id}/abort`)).json.aborted).toBe(true);
+		await untilIdle(id);
+	}
+
+	test("validates, returns and clears the optional 1–64 limit", async () => {
+		for (const n of [0, -1, 1.5, 65]) expect((await configure(n)).status).toBe(400);
+		expect((await configure(64)).json.profiles[0].maxConcurrent).toBe(64);
+		expect((await api("GET", "/acp/profiles")).json.profiles[0].maxConcurrent).toBe(64);
+		expect((await configure()).json.profiles[0].maxConcurrent).toBeUndefined();
+	});
+
+	test("the third waits for one of two turns to finish; another profile runs independently", async () => {
+		await configure(2);
+		const a = await start(), b = await start();
+		await Promise.all([running(a), running(b)]);
+		const c = await start();
+		await queued(c);
+		await running(await start("ask permission", "c2"));
+		expect(app.sessions.status(c).pendingQuestions).toBe(0);
+		expect(notices).toEqual([{ id: c, data: { queued: true, scope: "provider", active: 2, limit: 2 } }]);
+		await answer(a);
+		await running(c);
+		expect(notices[1]).toMatchObject({ id: c, data: { queued: false } });
+	});
+
+	test("aborting a waiter removes it; aborting a holder and a failed RPC both release their slots", async () => {
+		await configure(1);
+		const a = await start();
+		await running(a);
+		const b = await start(), c = await start("crash"), d = await start();
+		await queued(d);
+		expect(notices.map(n => n.id)).toEqual([b, c, d]);
+		await stop(b);
+		expect(notices.at(-1)).toMatchObject({ id: b, data: { queued: false } });
+		expect(app.sessions.status(b)).toMatchObject({ running: false, pendingQuestions: 0 });
+		await stop(a);
+		await running(d);
+		expect((await transcript(c)).at(-1).stopReason).toBe("error");
+		expect(notices.map(n => n.id)).toEqual([b, c, d, b, c, d]);
+	});
+
+	test("unlimited turns overlap; PUT counts them on decrease and wakes the next waiter on increase or removal", async () => {
+		const a = await start(), b = await start(), c = await start();
+		await Promise.all([running(a), running(b), running(c)]);
+		expect(notices).toHaveLength(0);
+		await configure(1);
+		const d = await start(), e = await start();
+		await queued(e);
+		await answer(a);
+		expect(notices.map(n => n.id)).toEqual([d, e]);
+		await configure(3);
+		await running(d);
+		expect(notices.map(n => n.id)).toEqual([d, e, d]);
+		await configure();
+		await running(e);
+		expect(notices.map(n => n.id)).toEqual([d, e, d, e]);
+	});
+
+	test("removing a profile rejects a waiting turn instead of launching its old CLI", async () => {
+		await configure(1);
+		await running(await start());
+		const b = await start("say hello");
+		await queued(b);
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES.filter(p => p.id !== "c1") })).status).toBe(200);
+		await untilIdle(b);
+		expect((await transcript(b)).at(-1)).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("removed or switched off") });
+		expect(notices.at(-1)).toMatchObject({ id: b, data: { queued: false } });
+	});
+
+	test("failover waits on the target account", async () => {
+		await configure(1);
+		await api("PUT", "/acp/failover", { claude: { enabled: true } });
+		const holder = await start("ask permission", "c2");
+		await running(holder);
+		spend("c1");
+		try {
+			const switched = await start("say hello");
+			await queued(switched);
+			expect((await api("GET", `/sessions/${switched}`)).json.model).toBe("c2");
+			await answer(holder);
+			await untilIdle(switched);
+			expect(texts(await transcript(switched)).at(-1)).toBe("hello");
+		} finally {
+			unspend("c1");
+			await api("POST", "/acp/profiles/c1/available");
+			await api("PUT", "/acp/failover", { claude: { enabled: false } });
+		}
 	});
 });
 
@@ -426,7 +569,48 @@ describe("automatic account switching in a chat", () => {
 		const id = await chat(); spend("c1", "after-tool");
 		await say(id, "hello");
 		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1");
-		expect((await transcript(id)).at(-1).stopReason).toBe("error");
+		const last = (await transcript(id)).at(-1);
+		expect(last.stopReason).toBe("error");
+		expect(last.pipayaLimit).toEqual(expect.objectContaining({ ranTools: true }));
+		unspend("c1");
+		await api("POST", "/acp/profiles/c1/available");
+	});
+
+	test("Antigravity's limit notice written as the reply switches accounts; with none left the reply says so and stays", async () => {
+		const agents = ["agy-t1", "agy-t2"].map(id => ({ id, label: id, enabled: true, agent: "agy" }));
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, ...agents] })).status).toBe(200);
+		await api("PUT", "/acp/failover", { agy: { enabled: true } });
+		const r = await api("POST", "/sessions", { provider: "acp-agy", model: "agy-t1", cwd: ws });
+		spend("agy-t1", "agy-text");
+		await say(r.json.id, "hello");
+		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-t2");
+		const all = await transcript(r.json.id);
+		expect(texts(all).at(-1)).toBe("hello");
+		const failed = all.find((m: any) => m.role === "assistant" && m.stopReason === "error");
+		expect(failed.errorMessage).toStartWith("Individual quota reached");
+		expect(failed.pipayaLimit.resetsAt).toBeGreaterThan(Date.now() + 80 * 60_000);
+		expect(texts([failed])[0]).toBe("");
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "agy-t1").spent.reason).toBe("limit");
+		// none left: the turn ends on the limit (with its reset), marked so the apps offer another model
+		spend("agy-t2", "agy-text");
+		await say(r.json.id, "again");
+		const last = (await transcript(r.json.id)).at(-1);
+		expect(last.stopReason).toBe("error");
+		expect(last.pipayaLimit.resetsAt).toBeGreaterThan(Date.now());
+		expect(last.pipayaLimit.ranTools).toBeUndefined();
+		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-t2");
+		for (const p of ["agy-t1", "agy-t2"]) { unspend(p); await api("POST", `/acp/profiles/${p}/available`); }
+		// a notice after a tool ran: the account is marked spent, but the prompt is not re-run on the free one
+		spend("agy-t2", "agy-text-after-tool");
+		await say(r.json.id, "with a tool");
+		const after = (await transcript(r.json.id)).at(-1);
+		expect(after.stopReason).toBe("error");
+		expect(after.pipayaLimit).toEqual(expect.objectContaining({ ranTools: true }));
+		expect((await api("GET", `/sessions/${r.json.id}`)).json.model).toBe("agy-t2");
+		expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === "agy-t2").spent.reason).toBe("limit");
+		expect((await transcript(r.json.id)).filter((m: any) => m.pipayaAccountSwitch).length).toBe(1);
+		for (const p of ["agy-t1", "agy-t2"]) { unspend(p); await api("POST", `/acp/profiles/${p}/available`); }
+		await api("DELETE", `/sessions/${r.json.id}`);
 	});
 
 	test("permission mode carries over before retrying on another account", async () => {
@@ -519,6 +703,24 @@ describe("one model for every account of a CLI (*/<model>)", () => {
 		await say(id, "third");
 		expect((await api("GET", `/sessions/${id}`)).json.model).toBe("c1/small");
 		unspend("c2");
+	});
+
+	test("an 'any account' default carries its strength; a bare or qualified 'any account' id goes on an account, unpinned", async () => {
+		const set = await api("PUT", "/configuration/defaults", { provider: "acp-claude", model: "*/big", thinkingLevel: "high" });
+		expect(set.status).toBe(200);
+		try {
+			const d = await api("POST", "/sessions", { cwd: ws });
+			expect(d.status).toBe(201);
+			expect(d.json.model).toBe("c1/big");
+			expect(d.json.thinkingLevel).toBe("high");
+			// "acp-claude/*/big" in `model` alone, with a pin asked for: still "any account", so no pin
+			const q = await api("POST", "/sessions", { cwd: ws, model: "acp-claude/*/big", accountPinned: true });
+			expect(q.status).toBe(201);
+			expect(q.json.model).toBe("c1/big");
+			expect(q.json.accountPinned).toBeUndefined();
+		} finally {
+			await api("PUT", "/configuration/defaults", null);
+		}
 	});
 
 	test("the id never reaches a running CLI, and moving to an API model drops the pin", async () => {

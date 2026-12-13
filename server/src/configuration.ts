@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { mapRows, parseJson } from "./json-column.ts";
+import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { acpProfileOf } from "./agent-family.ts";
 import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -53,6 +54,7 @@ export const CustomProviderBody = Type.Object({
 	baseUrl: Type.String({ minLength: 1, maxLength: 2000, description: "HTTP(S) API base URL, e.g. http://host:11434/v1. Server-side requests; use only trusted endpoints." }),
 	api: Type.Union([Type.Literal("openai-completions"), Type.Literal("openai-responses"), Type.Literal("anthropic-messages")]),
 	authRequired: Type.Boolean(),
+	icon: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "The connection's own logo, shown beside its name (picker group, connection card): an uploaded image (`img:…`, POST /configuration/icons) or a mark the apps know. Left out = the pipaya mark. Models keep their maker's logo." })),
 	maxConcurrent: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT, description: "Most requests this connection runs at once, across every session, subagent and helper call; more wait in line instead of being sent. Left out = no limit." })),
 	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "Outbound proxy every request of this connection goes through (http://user:pass@host:port; http/https only). Empty = none; left out = keep the saved one. A password sent as the mask the server answers with keeps the saved one." })),
 	keys: Type.Optional(Type.Array(KeyInput, { maxItems: MAX_CONNECTION_KEYS, description: "The connection's API keys in priority order: a request runs on the first one that is not cooling down and moves to the next when the upstream refuses it (rate limit, quota, rejected key) before any output. Keys left out are deleted; left out entirely = keep the saved keys. `primary` is the key saved with PUT /providers/:id/credential." })),
@@ -183,7 +185,7 @@ export const SystemPromptInfo = Type.Object({
 	fallback: Type.String({ description: "Built-in DEFAULT_SYSTEM_PROMPT" }),
 });
 export const DefaultsResult = Type.Object({ defaults: DefaultsBody, effectiveDefaults: DefaultsBody });
-export const ToolsBody = Type.Object({ disabled: Type.Array(Type.String(), { description: "Switchable tools to withhold from every session. Unknown or locked names are rejected" }) }, { additionalProperties: false });
+export const ToolsBody = Type.Object({ disabled: Type.Array(Type.String(), { description: "Switchable tools off by default unless overridden in a session. Unknown or locked names are rejected" }) }, { additionalProperties: false });
 export const DelegatePolicy = Type.Object({
 	// Optional so settings saved before the role policy existed (and older clients) still validate; they read as `defined`.
 	roles: Type.Optional(Type.Union([Type.Literal("defined"), Type.Literal("any")], { description: "defined: `role` must name a role file (the default); any: a role name with no file is a general read-only subagent that takes the task as its instructions" })),
@@ -198,6 +200,7 @@ export const DEFAULT_DELEGATE_POLICY: DelegatePolicyValue = { roles: "defined", 
 export const ToolsInfo = Type.Object({
 	delegate: Type.Optional(DelegatePolicy),
 	toggleable: Type.Array(Type.String(), { description: "Tools that can be switched off" }),
+	acp: Type.Optional(Type.Array(Type.String(), { description: "Switchable pipaya tools available on CLI chats" })),
 	locked: Type.Array(Type.String(), { description: "Built-in tools that always stay on" }),
 	disabled: Type.Array(Type.String()),
 });
@@ -314,7 +317,7 @@ export class Configuration {
 		this.switchable = fn;
 	}
 
-	private toggleable(): string[] {
+	toggleable(): string[] {
 		return this.switchable();
 	}
 
@@ -429,7 +432,7 @@ export class Configuration {
 
 	toolsInfo() {
 		const can = this.toggleable();
-		return { delegate: this.delegatePolicy(), toggleable: can, locked: DEFAULT_TOOLS.filter((n) => !can.includes(n)), disabled: this.disabledTools().filter((n) => can.includes(n)) };
+		return { delegate: this.delegatePolicy(), toggleable: can, acp: can.filter((name) => ACP_BRIDGE_TOOLS.has(name)), locked: DEFAULT_TOOLS.filter((n) => !can.includes(n)), disabled: this.disabledTools().filter((n) => can.includes(n)) };
 	}
 
 	list(): CustomProvider[] {
@@ -441,7 +444,7 @@ export class Configuration {
 	}
 
 	/** Remove uploaded icon images that no model uses (recent ones stay). */
-	pruneIcons() { this.images.prune(this.list().flatMap((p) => p.models.flatMap((m) => (m.icon ? [m.icon] : [])))); }
+	pruneIcons() { this.images.prune(this.list().flatMap((p) => [...(p.icon ? [p.icon] : []), ...p.models.flatMap((m) => (m.icon ? [m.icon] : []))])); }
 
 	/** Icons from models this class does not own (agent CLI profiles), merged under the custom ones. */
 	extraIcons: () => ReadonlyMap<string, string> = () => new Map();
@@ -701,7 +704,7 @@ export class Configuration {
 		if (ids.some((m) => !m) || new Set(ids).size !== ids.length) throw badRequest("model ids must be nonempty and unique");
 		if (input.models.some((m) => m.maxTokens > m.contextWindow)) throw badRequest("maxTokens must not exceed contextWindow");
 		if (!input.name.trim()) throw badRequest("name must not be blank");
-		if (input.models.some((m) => m.icon?.startsWith("img:") && !this.images.has(m.icon))) throw badRequest("icon image not found: upload it first");
+		if ([input, ...input.models].some((m) => m.icon?.startsWith("img:") && !this.images.has(m.icon))) throw badRequest("icon image not found: upload it first");
 		for (const m of input.models) {
 			if (m.imageApi && !m.imageGeneration) throw badRequest(`${m.id.trim()}: only an image model can have an image API`);
 			const router = isOpenRouterChat({ baseUrl: url.toString(), api: input.api });

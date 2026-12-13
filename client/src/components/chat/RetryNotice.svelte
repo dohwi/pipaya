@@ -14,10 +14,9 @@
 	let { retrying }: { retrying: RetryState } = $props();
 
 	const pane = getPane();
-	const eff = $derived(app.effectiveOf(pane.id));
 	const who = $derived.by(() => {
-		const model = modelDisplayName(app.models, eff.provider, eff.model);
-		const provider = providerDisplayName(app.providers, eff.provider);
+		const model = modelDisplayName(app.models, retrying.provider, retrying.model);
+		const provider = providerDisplayName(app.providers, retrying.provider);
 		return provider && model ? `${provider} / ${model}` : model || provider;
 	});
 

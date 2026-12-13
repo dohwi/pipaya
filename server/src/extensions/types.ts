@@ -528,6 +528,12 @@ export type ExtensionPanelEvent =
 	| { type: "submit"; id: string; values: Record<string, string | boolean> };
 
 export interface ExtensionUi {
+	/**
+	 * Additions to the node format this server's app understands, beyond the base list above. A page that uses one
+	 * checks for it first: an older app refuses the whole tree over one unknown field. `list.tone`: a list item takes
+	 * `tone` (`warning`, `danger`, ...) and is drawn as a band of that tone with its badge in the same colour.
+	 */
+	readonly features: readonly string[];
 	/** Show this tree on the extension's page, or `null` to remove it. Replaces the previous one and is pushed to open clients at once; an identical tree is not pushed again. Throws on a tree over the limits. */
 	setPanel(node: ExtensionPanelNode | null): void;
 	/** The handler for what the user does on the page (a button, a form). One handler; a later call replaces it. A throwing handler is reported to the user as an error on the page. */

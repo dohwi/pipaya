@@ -428,6 +428,23 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	(db) => addColumn(db, "sessions", "account_pinned", "INTEGER NOT NULL DEFAULT 0"),
 	// Remember where the CLI accepted this binding. A move must not silently replace it.
 	(db) => addColumn(db, "acp_sessions", "cwd", "TEXT"),
+	// A scheduled task an agent made or changed: its runs ask a person before an agent CLI's tool runs.
+	(db) => {
+		addColumn(db, "scheduled_tasks", "agent_authored", "INTEGER NOT NULL DEFAULT 0");
+		// who last wrote an older task's prompt is not known (an agent may have changed the owner's): its runs ask a person
+		// until the owner writes its prompt anew
+		db.exec("UPDATE scheduled_tasks SET agent_authored = 1");
+	},
+	// Sparse per-session tool choices are live preferences, not part of the frozen context snapshot.
+	(db) => {
+		addColumn(db, "sessions", "tool_overrides", "TEXT NOT NULL DEFAULT '{}'");
+		addColumn(db, "sessions", "name_pinned", "INTEGER NOT NULL DEFAULT 0");
+	},
+	// The /clear client closes the source only after transferring its pane and pins. A retry in between reuses the replacement.
+	`CREATE TABLE IF NOT EXISTS pending_clears (
+		source TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+		replacement TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+	);`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

@@ -65,7 +65,7 @@ await sdk.ui.open('counter');
 | `divider` | none | sparingly |
 | `icon` | `icon: {viewBox, paths}`, `size?`, `label?` | see [sdk.md](sdk.md#icon) |
 | `table` | `columns: {id,label}[]`, `rows: {id,cells}[]`, `caption?` | comparison; ≤8 columns, short cells |
-| `list` | `items: {id,title,description?,badge?}[]`, `emptyText?` | items are not clickable |
+| `list` | `items: {id,title,description?,badge?,tone?}[]`, `emptyText?` | items are not clickable. `tone` (`warning`/`danger`) draws the row as a band of that tone (badge and text in its colour) to flag one row without a box of its own; newer apps only (a server extension checks `pi.ui.features.includes("list.tone")`) |
 | `button` | `label`, `variant?: primary/secondary/danger`, `disabled?` | one `primary` per screen |
 | `input` | `label`, `value?`, `inputType?: text/email/number`, `placeholder?` | label required |
 | `textarea` | `label`, `value?`, `placeholder?`, `rows?` | |

@@ -618,7 +618,7 @@ input[type="range"]:focus-visible {
 		background: var(--bg-hover);
 	}
 }
-.btn:active:not(:disabled) {
+.btn:not(.wide):active:not(:disabled) {
 	transform: scale(0.94);
 }
 /* the one compact size; `small` was an alias and is gone */
@@ -662,20 +662,21 @@ input[type="range"]:focus-visible {
 	background: transparent;
 	border-color: transparent;
 }
-/* The 취소 / 저장 row of a long inline form (MCP server, subagent role, schedule). On a phone the form is taller than the
-   sheet, so the row sticks to the bottom of the scrolling body, edge to edge with a hairline like a dialog footer, instead
-   of waiting below the fold. It takes the surface and gutter it sits on: the dialog body's by default, a settings card's
-   (.set-group sets --fa-bg / --fa-px) when the form is inside one. */
-@media (max-width: 640px) {
-	.form-actions {
-		position: sticky;
-		bottom: 0;
-		z-index: 1;
-		margin-inline: calc(-1 * var(--fa-px, var(--dlg-px)));
-		padding: 12px var(--fa-px, var(--dlg-px));
-		background: var(--fa-bg, var(--bg-side));
-		border-top: 1px solid var(--border);
-	}
+/* A tall list editor can scroll even on a wide screen (Settings shares its height with the nav).
+   The scrolling body gives its bottom padding to this row so no text peeks out beneath the buttons. */
+.modal .editor-scroll:has(.form-actions) {
+	padding-bottom: 0;
+	/* 40px controls + 24px footer padding + room for the hairline and focus ring. */
+	scroll-padding-bottom: calc(var(--control-h) + 32px);
+}
+.form-actions {
+	position: sticky;
+	bottom: 0;
+	z-index: 1;
+	margin-inline: calc(-1 * var(--fa-px, var(--dlg-px)));
+	padding: 12px var(--fa-px, var(--dlg-px));
+	background: var(--fa-bg, var(--bg-side));
+	border-top: 1px solid var(--border);
 }
 /* Full-width dashed "add" slot, centered, used under lists */
 .btn.dashed {
@@ -1053,6 +1054,31 @@ kbd {
 	0%, 55% { outline-color: var(--accent); }
 	100% { outline-color: transparent; }
 }
+/* A single row inside a settings card (a SettingRow, a form field, the zoom block) is lit as a band, not boxed: a ring,
+   a rounded tint or a side bar around a row inside a bordered card read as a box in a box. The band runs the card's full
+   inner width (through its --dlg-gap padding, square, so it meets the border) and 6px past the row's top and bottom, behind
+   the row's content, then fades. */
+.set-group .flash:is(.row, .ff, .zoom) {
+	outline: none;
+	animation: none;
+	position: relative;
+	isolation: isolate;
+}
+.set-group .flash:is(.row, .ff, .zoom)::before {
+	content: "";
+	position: absolute;
+	inset: -6px calc(-1 * var(--dlg-gap));
+	z-index: -1;
+	background: var(--accent-soft);
+	pointer-events: none;
+	animation: flash-band 1600ms var(--ease, ease) forwards;
+}
+@keyframes flash-band {
+	0%, 55% { opacity: 1; }
+	100% { opacity: 0; }
+}
+
+
 /* Heading of a settings block ("Language", "Export", "Default model"): one style for every section label. */
 .section-label {
 	margin: 0;
@@ -1168,26 +1194,25 @@ html[data-reduced-motion="true"] .spin {
 		opacity var(--motion-fast) var(--ease-std);
 }
 :where(
-		button:not(.btn, .iconbtn, .wide, .tok, [aria-expanded], [role="option"], [role="tab"]):active:not(:disabled),
-		[role="button"]:active
+		button:not(.btn, .iconbtn, .wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]),
+		[role="button"]:not(.wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not([aria-disabled="true"])
 	) {
 	scale: 0.97;
 }
 /* Row-shaped buttons (list rows, accordion heads, option rows, tabs) span a whole line: shrinking one by 3% on press
-   makes the entire row wobble sideways. They get a tint instead. Opt in with .wide; aria-expanded / option / tab
+   makes the entire row wobble sideways. They get a tint instead. Opt in with .wide; aria-expanded / option / tab / menuitem
    elements are covered automatically. Specificity is deliberately above the components' own :hover rules. */
-button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:disabled) {
+button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]) {
 	background-color: var(--bg-active);
 }
 
-/* Segmented control (SegmentedControl): one track, one sliding marker. Pair with use:slidingIndicator.
-   Inner radius = outer radius - padding. Variants: .full stretches, .sm is the compact 32px size. */
 /* Segmented (fill/ring): one quiet framed bar, the options side by side in equal cells with a short hairline between
    them, each label centred; the chosen cell fills (the fill slides, lib/sliding-indicator). Kept light: a --border frame,
    13px labels, 32px tall (md), so a choice never outweighs the field or the text beside it; sm is the settings-row size
    (34px, like the Select and Button `sm` it lines up with). */
 .seg {
 	position: relative;
+	flex-shrink: 0; /* never collapse to a 2px hairline inside a scrolling flex column (e.g. SkillsDialog) */
 	display: inline-grid; /* equal cells, each as wide as the widest label */
 	grid-auto-flow: column;
 	grid-auto-columns: 1fr;
@@ -1250,6 +1275,16 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"]):active:not(:dis
 	height: calc(var(--control-h-sm) - 2px); /* less the 1px frame top and bottom */
 	padding: 0 12px;
 	font-size: var(--fs-md);
+}
+/* Toolbar mode switches sit beside 32px icon buttons without taking over the row. */
+.seg.toolbar {
+	border-radius: var(--radius-sm);
+}
+.seg.toolbar > button {
+	height: 26px; /* 28px including the frame */
+	line-height: 16px;
+	padding: 0 8px;
+	font-size: var(--fs-xs);
 }
 @media (hover: hover) {
 	.seg > button:hover:not(:disabled) {

@@ -1,4 +1,6 @@
 import { isAcpProvider } from "./agent-family";
+import { cliValue, isAutoModelId } from "./acp-auto";
+import { clampThinkingLevel } from "./thinking";
 import type { AcpProfile, DefaultModelSelection, ModelInfo, ProviderInfo, ServiceTier, ThinkingLevel } from "./types";
 
 export type LaunchRef = { provider: string; profile?: string };
@@ -34,13 +36,16 @@ const cliModel = (m: ModelInfo) => m.api === "acp" || isAcpProvider(m.provider);
 /** Only the endpoint identity belongs in a launch menu, recent connection or pin. */
 export const launchConnection = (ref: { provider: string; model: string }): LaunchRef =>
 	isAcpProvider(ref.provider) ? { provider: ref.provider, profile: ref.model.split("/", 1)[0]! } : { provider: ref.provider };
+/** `launchConnection`, or nothing for "any account" (`*` then `/<model>`), which names no account to launch on or remember. */
+export const launchConnectionOf = (ref: { provider: string; model: string }): LaunchRef | undefined =>
+	isAcpProvider(ref.provider) && isAutoModelId(ref.model) ? undefined : launchConnection(ref);
 
 function readRef(value: unknown): LaunchRef | undefined {
 	if (!value || typeof value !== "object") return;
 	const { provider, profile, model } = value as Partial<LaunchRef> & {model?: unknown};
 	if (typeof provider !== "string" || !provider) return;
 	// .198 stored a provider/model pair. Keep the endpoint pin, not a stale catalog item.
-	if (model !== undefined) return typeof model === "string" && model ? launchConnection({provider, model}) : undefined;
+	if (model !== undefined) return typeof model === "string" && model ? launchConnectionOf({provider, model}) : undefined;
 	if (isAcpProvider(provider)) return typeof profile === "string" && profile ? {provider, profile} : undefined;
 	return {provider};
 }
@@ -149,6 +154,27 @@ export function endpointModels(ref: LaunchRef, models: readonly ModelInfo[]): Mo
 	return models.filter(m => m.configured && m.available !== false && !m.imageGeneration && same(ref, launchConnection({provider:m.provider, model:m.id})));
 }
 
+function automaticDefault(models: readonly ModelInfo[], selection: DefaultModelSelection | null) {
+	return selection && isAutoModelId(selection.model)
+		? models.find(m => m.provider === selection.provider && m.id === selection.model && m.configured && m.available !== false)
+		: undefined;
+}
+
+/** On reconnect, a known selection can launch during a slow refresh. An account change, unlike
+ * a reconnect, invalidates the cached CLI choices. Never make a known API wait for a CLI. */
+export function needsLaunchProfiles(prefs: LaunchPrefs, choices: readonly LaunchChoice[], models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, invalidated = false): boolean {
+	const preferred = preferredLaunch(prefs);
+	const selected = preferred && choices.find(c => same(c.ref, preferred));
+	if (selected) return selected.cli && invalidated;
+	if (isAcpProvider(preferred?.provider)) return true;
+	if (serverDefault && isAcpProvider(serverDefault.provider)) {
+		if (invalidated) return true;
+		const wanted = launchConnection(serverDefault);
+		return !automaticDefault(models, serverDefault) && !choices.some(c => same(c.ref, wanted));
+	}
+	return !choices.length || (invalidated && choices[0]!.cli && !choices.some(c => c.ref.provider === serverDefault?.provider));
+}
+
 export function resolveLaunch(
 	prefs: LaunchPrefs, choices: readonly LaunchChoice[], models: readonly ModelInfo[],
 	serverDefault: DefaultModelSelection | null, explicit?: LaunchRef,
@@ -158,11 +184,16 @@ export function resolveLaunch(
 	const selected = preferred && choices.find(c => same(c.ref, preferred));
 	// A click must not silently create a chat on a different endpoint if its account disappears.
 	if (explicit && !selected) return null;
+	// "any account" of a CLI (`*/<model>`): no endpoint of its own; the server puts the chat on an account that can run it
+	const anyAccount = automaticDefault(models, serverDefault);
+	if (anyAccount && !selected) return sameDefault({ provider: anyAccount.provider, model: anyAccount.id }, models, serverDefault);
 	const serverEndpoint = serverDefault && launchConnection(serverDefault);
 	const endpoint = selected ?? choices.find(c => serverEndpoint && same(c.ref, serverEndpoint)) ?? choices[0];
 	if (!endpoint) return null;
 	const eligible = endpointModels(endpoint.ref, models);
-	const global = eligible.find(m => m.provider === serverDefault?.provider && m.id === serverDefault.model);
+	// an "any account" default launched on one account of that CLI is that account's same model
+	const globalId = anyAccount && endpoint.ref.profile ? `${endpoint.ref.profile}/${cliValue(anyAccount.id)}` : serverDefault?.model;
+	const global = eligible.find(m => m.provider === serverDefault?.provider && m.id === globalId);
 	const saved = defaults.find(d => same(d, endpoint.ref));
 	const local = saved && eligible.find(m => m.id === saved.model);
 	const fallback = eligible.find(m => m.id === endpoint.ref.profile) ?? eligible[0];
@@ -170,13 +201,15 @@ export function resolveLaunch(
 	if (!model) return null;
 	// The endpoint's own strength and speed apply only when its own default model is the one launched.
 	const own = model === local && (selected || model !== global) ? saved : undefined;
-	return sameDefault({provider:model.provider, model:model.id}, models, serverDefault, own);
+	return sameDefault({provider:model.provider, model:model.id}, models, serverDefault, own, !own && model === global);
 }
 
-function sameDefault(ref: {provider: string; model: string}, models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, own?: {thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier}): DefaultModelSelection {
+/** `isDefault`: `ref` is what the server default stands for (its "any account" model on one account), so its strength and speed apply. */
+function sameDefault(ref: {provider: string; model: string}, models: readonly ModelInfo[], serverDefault: DefaultModelSelection | null, own?: {thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier}, isDefault = false): DefaultModelSelection {
 	const model = models.find((m) => m.provider === ref.provider && m.id === ref.model);
-	const saved = own ? { thinkingLevel: own.thinkingLevel, serviceTier: own.serviceTier } : serverDefault && ref.provider === serverDefault.provider && ref.model === serverDefault.model ? serverDefault : null;
-	const thinkingLevel = saved?.thinkingLevel ?? model?.defaultThinkingLevel;
+	const saved = own ? { thinkingLevel: own.thinkingLevel, serviceTier: own.serviceTier } : serverDefault && (isDefault || (ref.provider === serverDefault.provider && ref.model === serverDefault.model)) ? serverDefault : null;
+	const rawLevel = saved?.thinkingLevel ?? model?.defaultThinkingLevel;
+	const thinkingLevel = rawLevel !== undefined ? clampThinkingLevel(rawLevel, model) : undefined;
 	return {
 		provider: ref.provider,
 		model: ref.model,

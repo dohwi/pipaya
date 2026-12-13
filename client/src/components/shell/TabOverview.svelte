@@ -225,7 +225,7 @@
 						<!-- Enter / Space / Delete and the arrows are handled once for the whole grid (`keys` on the list) -->
 						<!-- svelte-ignore a11y_click_events_have_key_events -->
 						<div
-							class="card"
+							class="card wide"
 							class:on
 							class:carried={drag.id === x.id}
 							data-card={x.id}

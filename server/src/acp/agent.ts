@@ -5,10 +5,10 @@ import { badRequest, conflict } from "../errors.ts";
 import { GOAL_NOTE, questionNotices, skipQuestionNotice } from "../session-helpers.ts";
 import { bridgeToolName, newCodexBridgeName } from "./bridge.ts";
 import { effortFor, isAuthError, readCatalog, type AcpCatalog, type AcpProbeHealth } from "./catalog.ts";
-import { classifyAcpFailure, type AcpFailure } from "./failover.ts";
+import { classifyAcpFailure, quotaNotice, type AcpFailure, type AcpLimitMark } from "./failover.ts";
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
-import { commandFailed, contentText, mapTool, newTurns, replayTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
+import { commandFailed, contentText, createReplay, mapTool, newTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
 /** One of pipaya's tools with its arguments, as the bridge ran it and as the CLI reports it (keys in a fixed order). */
@@ -35,17 +35,34 @@ export class AcpResumeError extends Error {}
 
 type AcpConnection = { rpc: AcpRpc; replay?: ReplayedTurn[] };
 
+/** Durations and categories only: no account, path, message or MCP data. */
+export interface AcpTurnTiming {
+	kind: AcpAgentKind;
+	connection: "new" | "resume" | "reused";
+	output: "text" | "thinking" | "tool";
+	standby: boolean;
+	initializeMs: number;
+	openMs: number;
+	setupWaitMs: number;
+	firstOutputMs: number;
+}
+
 export interface AcpAgentOptions {
+	setupTimeoutMs?: number;
+	/** One account slot per prompt, including follow-ups; warming a CLI takes none. */
+	acquireTurn?: (signal: AbortSignal) => Promise<() => void>;
+	onTurnTiming?: (timing: AcpTurnTiming) => void;
 	sessionId: string; cwd: string; kind: AcpAgentKind;
 	launch: { command: string; args: string[]; env: Record<string, string> };
 	model: Model<Api>; messages: AgentMessage[]; mcpServers: AcpMcpServer[]; resumeSessionId?: string;
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
-	bridgeInstructions?: string;
+	bridgeInstructions?: () => string;
 	expectBridge?: boolean;
 	codexBridge?: Extract<AcpMcpServer, { command: string }>;
 	promptNote?: () => string | null;
 	beforeStart?: () => void | Promise<void>;
+	takeStandby?: () => AcpRpc | undefined;
 	onDropQueued?: () => void;
 	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
@@ -62,8 +79,11 @@ export interface AcpAgentOptions {
 	onCatalog?: (catalog: Omit<AcpCatalog, "fetchedAt">, fresh?: boolean) => void;
 	/** Whether the CLI started and answered (ok), says it is not logged in (auth), or failed to start or died (fault). */
 	onHealth?: (health: AcpProbeHealth) => void;
-	/** A turn failed: why, as far as switching accounts goes (a spent usage limit, a lost login, anything else). */
-	onTurnFailure?: (failure: AcpFailure) => void;
+	/**
+	 * A turn failed: why, as far as switching accounts goes (a spent usage limit, a lost login, anything else).
+	 * `retryable` is false when the turn already tried a tool: it must not be re-run automatically on another account.
+	 */
+	onTurnFailure?: (failure: AcpFailure, retryable: boolean) => void;
 	/** A turn failed this way: keep the messages queued behind it (true) for the account the chat switches to, instead of dropping them. */
 	holdQueueOn?: (failure: AcpFailure) => boolean;
 	askPermission: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<string | null>;
@@ -88,8 +108,11 @@ export const COLLAB_PREFIX = "pipaya-collab:";
 export const isElevatedMode = (id: string) => /^(bypassPermissions|dontAsk|agent-full-access|yolo)$/i.test(id) || /full[-_ ]?access|bypass|danger/i.test(id);
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
-/** Most replayed updates kept from one `session/load` (a very long conversation keeps its start; the import reads the tail). */
-const REPLAY_MAX = 50_000;
+// Bound retained history, not the number of token deltas. Fail an oversized import explicitly,
+// never mark a prefix as the full conversation.
+const REPLAY_MESSAGES = 50_000;
+const REPLAY_BLOCKS = 100_000;
+const REPLAY_BYTES = 128 * 1024 * 1024;
 const stops: Record<string, StopReason> = { end_turn: "stop", max_tokens: "length", max_turn_requests: "length", refusal: "error", cancelled: "aborted" };
 type Listener = (event: AgentEvent, signal: AbortSignal) => void | Promise<void>;
 
@@ -126,6 +149,8 @@ export class AcpAgent {
 	private rpc?: AcpRpc;
 	private id?: string;
 	private ready = false;
+	private opening?: Pick<AcpTurnTiming, "connection" | "standby" | "initializeMs" | "openMs">;
+	private pendingTiming?: { sent: number; setupWaitMs: number };
 	private sentBridgeInstructions = false;
 	private bridgeSeen = false;
 	/** Called only by authenticated tools/list or tools/call on this live session. */
@@ -158,6 +183,9 @@ export class AcpAgent {
 	private batch: ToolCall[] = [];
 	private flushTimer?: ReturnType<typeof setTimeout>;
 	private calls = new Map<string, AcpCallEntry>();
+	// A CLI can return from prompt before its final tool update. Keep just the last few
+	// unresolved cards until the next prompt; some adapters reuse the same IDs per turn.
+	private readonly interrupted = new Map<string, AcpCallEntry>();
 	private readonly completedWaits = new Map<string, CompletedWait>();
 	private codex = new CodexOutcomes();
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
@@ -169,7 +197,7 @@ export class AcpAgent {
 	private collab?: { id: string; base: string; current: string };
 	private openingState?: Map<string, Wire>;
 	/** The conversation updates a `session/load` replays while this connect opens it (none for `session/new`). */
-	private replaying?: Wire[];
+	private replaying?: (u: Wire) => void;
 	private connecting?: Promise<AcpConnection>;
 	get acpState() { return this.ready && this.rpc && !this.rpc.dead ? this.liveState : undefined; }
 	private turnController?: AbortController;
@@ -202,7 +230,7 @@ export class AcpAgent {
 	private async restoreModes() {
 		const required = this.restoreOnNextPrompt;
 		if (!required) return;
-		for (const mode of [required.permission, required.current]) if (mode && this.acpState?.currentMode !== mode) await this.setMode(mode);
+		for (const mode of [required.permission, required.current]) if (mode && this.acpState?.currentMode !== mode) await this.applyMode(mode);
 		if (required.permission !== this.permissionMode || required.current !== (this.acpState?.currentMode ?? null)) throw new Error("cannot restore the previous CLI execution mode; review the mode before continuing");
 		this.restoreOnNextPrompt = undefined;
 	}
@@ -261,21 +289,52 @@ export class AcpAgent {
 		this.deltaCarry = hold ? safe.slice(-hold) : "";
 		this.appendDelta(type, hold ? safe.slice(0, -hold) : safe);
 	}
+	/** Measure actual output rather than setup events, empty frames or the CLI's config updates. */
+	private firstOutput(output: AcpTurnTiming["output"]) {
+		if (!this.pendingTiming) return;
+		const { sent, setupWaitMs } = this.pendingTiming;
+		const timing: AcpTurnTiming = {
+			kind: this.kind, output, setupWaitMs, firstOutputMs: Math.round(performance.now() - sent),
+			...(this.opening ?? { connection: "reused", standby: false, initializeMs: 0, openMs: 0 }),
+		};
+		this.pendingTiming = this.opening = undefined;
+		try { this.opts.onTurnTiming?.(timing); } catch { /* diagnostics cannot interrupt the stream */ }
+	}
 	private appendDelta(type: "text" | "thinking", delta: string) {
 		if (!delta) return;
+		this.firstOutput(type);
 		const partial = this.state.streamingMessage!, contentIndex = partial.content.length - 1, b = partial.content[contentIndex]!;
 		if (b.type === "text") b.text += delta;
 		else if (b.type === "thinking") b.thinking += delta;
 		this.update({ type: `${type}_delta`, partial, contentIndex, delta });
 	}
-	private finishAssistant(stopReason: StopReason, errorMessage?: string) {
+	private finishAssistant(stopReason: StopReason, errorMessage?: string, failure?: AcpFailure, ranTools = false) {
 		const m = this.assistant(); this.endBlock(); m.stopReason = stopReason;
 		if (errorMessage) m.errorMessage = errorMessage;
+		// the apps offer to go on with another model when the account's limit is what stopped the reply; `ranTools`: the
+		// turn had tried tools, so it was not re-run on another account (what took effect is for the person to check)
+		if (failure?.kind === "limit") (m as AssistantMessage & { pipayaLimit?: AcpLimitMark }).pipayaLimit = { ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}), ...(ranTools ? { ranTools: true } : {}) };
 		if (stopReason !== "toolUse") m.usage.totalTokens = this.used;
 		this.record(m); this.state.streamingMessage = undefined; return m;
 	}
+	/**
+	 * A turn that ended normally whose closing reply is nothing but the CLI's "limit spent" notice (Antigravity writes it
+	 * as text): the notice leaves the reply and the turn counts as failed on the account's limit.
+	 */
+	private quotaReply(): { text: string; failure: AcpFailure } | undefined {
+		const m = this.state.streamingMessage;
+		if (!m || this.batch.length) return undefined;
+		this.endBlock();
+		if (!m.content.length || m.content.some((b) => b.type !== "text" && b.type !== "thinking")) return undefined;
+		const text = m.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim();
+		const failure = quotaNotice(text);
+		if (!failure) return undefined;
+		m.content = m.content.filter((b) => b.type !== "text");
+		return { text: text.replace(/^⚠\uFE0F?\s*/, ""), failure };
+	}
 	private flushCalls() {
 		clearTimeout(this.flushTimer);
+		this.flushTimer = undefined;
 		if (!this.batch.length) return;
 		this.previous = this.finishAssistant("toolUse");
 		for (const call of this.batch) {
@@ -336,7 +395,14 @@ export class AcpAgent {
 		const shown = this.collab && this.collab.current !== this.collab.base ? COLLAB_PREFIX + this.collab.current : this.permissionMode;
 		return { modes, currentMode: shown };
 	}
+	private changingMode?: Promise<void>;
 	async setMode(modeId: string): Promise<void> {
+		// Don't issue a setup request behind a prompt that could be waiting for user input.
+		if (this.state.isStreaming || this.changingMode) throw conflict("wait for the current CLI operation to finish before changing mode");
+		this.changingMode = this.applyMode(modeId);
+		try { await this.changingMode; } finally { this.changingMode = undefined; }
+	}
+	private async applyMode(modeId: string): Promise<void> {
 		const rpc = this.rpc;
 		const state = this.acpState;
 		if (!rpc || !state) throw conflict("the agent CLI is not open yet");
@@ -369,7 +435,7 @@ export class AcpAgent {
 			// Keep only the newest command/mode updates on open; the transcript replay is kept apart for `open()`.
 			const kind = params.update?.sessionUpdate;
 			if (kind === "available_commands_update" || kind === "current_mode_update") this.openingState?.set(kind, params);
-			else if (this.replaying && params.sessionId === this.id && params.update && this.replaying.length < REPLAY_MAX) this.replaying.push(params.update);
+			else if (params.sessionId === this.id && params.update) this.replaying?.(params.update);
 			return;
 		}
 		if (params.sessionId !== this.id) return;
@@ -412,7 +478,17 @@ export class AcpAgent {
 		}
 		if (!this.accepting) {
 			// A late result may repair an existing card, never start another turn or run a tool.
-			if (u.sessionUpdate === "tool_call_update" && this.calls.has(u.toolCallId)) this.toolUpdate(u);
+			if (u.sessionUpdate === "tool_call_update") {
+				const id = u.toolCallId;
+				const late = this.interrupted.get(id);
+				if (late) {
+					// Content and status can be sent in either order. Do not turn an interrupted
+					// card into a success merely because a progress patch arrived.
+					const patch = finalStatus(u.status) ? u : { ...u, status: late.wire.status };
+					this.calls.set(id, late);
+					try { this.toolUpdate(patch); } finally { this.calls.delete(id); }
+				} else if (this.calls.has(id)) this.toolUpdate(u);
+			}
 			return;
 		}
 		if (parentCall(u) && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk")) return;
@@ -430,6 +506,7 @@ export class AcpAgent {
 			this.askedFirst.delete(u.toolCallId); this.toolUpdate(u);
 			return;
 		}
+		this.firstOutput("tool");
 		this.sawTool = true;
 		if (asked) this.askedFirst.add(u.toolCallId);
 		this.advanceTurn(); const m = this.assistant(); this.endBlock();
@@ -438,7 +515,8 @@ export class AcpAgent {
 		const { call } = mapTool(u.toolCallId, wire, this.state.model.provider, this.codexBridgeName);
 		this.calls.set(call.id, { call, wire, message: m, turn: this.turnId });
 		m.content.push(call); this.batch.push(call);
-		clearTimeout(this.flushTimer); this.flushTimer = setTimeout(() => this.flushCalls(), 0);
+		// Adjacent calls in one frame share a bubble; later frames must not postpone it indefinitely.
+		this.flushTimer ??= setTimeout(() => this.flushCalls(), 0);
 		if (finalStatus(u.status) || u.content?.length || u.rawOutput != null) this.toolUpdate(u);
 		else if (this.kind === "codex") this.observeCodex(u);
 	}
@@ -601,11 +679,11 @@ export class AcpAgent {
 			this.calls.delete(id);
 		}
 	}
-	private restoreCalls(updates: Wire[], cursor?: ImportCursor) {
+	private restoreCalls(turns: ReplayedTurn[], cursor?: ImportCursor) {
 		const { provider, id: model } = this.state.model;
-		const turns = replayTurns(updates, { provider, model, codexBridgeName: this.codexBridgeName, calls: this.calls, codex: this.codex });
 		this.retainNativeCalls();
 		const fresh = cursor ? newTurns(turns, cursor.prompts, cursor.sameConversation ? cursor.prompts.length : 0) : [];
+		if (!this.calls.size) return fresh;
 		// Newly imported turns use their replay objects. Their call ids belong to the CLI
 		// conversation, not to any older chat that happens to contain the same id.
 		const freshMessages = new Set(fresh.flatMap(t => t.messages));
@@ -656,23 +734,43 @@ export class AcpAgent {
 		if (this.disposed) throw new Error("ACP agent disposed");
 		this.controller?.signal.throwIfAborted();
 		this.ready = false;
-		this.calls.clear(); this.completedWaits.clear(); this.codex = new CodexOutcomes();
+		this.calls.clear(); this.interrupted.clear(); this.completedWaits.clear(); this.codex = new CodexOutcomes();
 		this.liveState = undefined;
 		this.lastPromptNote = undefined;
 		this.sentBridgeInstructions = false;
 		this.codexBridgeName = undefined;
 		this.bridgeSeen = false;
+		const notify = (m: string, p: Wire) => this.onUpdate(m, p);
+		const request = (m: string, p: Wire) => this.incoming(m, p);
+		const start = () => new AcpRpc(this.opts.launch, this.opts.cwd, notify, request, this.opts.bridgeBearer, this.opts.setupTimeoutMs);
+		const standby = !this.id && !this.rpc ? this.opts.takeStandby?.() : undefined;
+		const initializing = performance.now();
 		let rpc: AcpRpc;
-		try { rpc = new AcpRpc(this.opts.launch, this.opts.cwd, (m, p) => this.onUpdate(m, p), (m, p) => this.incoming(m, p), this.opts.bridgeBearer); }
-		catch (e) {
+		try {
+			rpc = standby ?? start();
+			standby?.attach(notify, request, this.opts.bridgeBearer);
+		} catch (e) {
 			const message = `the agent CLI could not start: ${e instanceof Error ? e.message : String(e)}`;
 			this.health({ kind: "fault", message });
 			throw new Error(message);
 		}
 		this.rpc = rpc;
 		try {
-			const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
+			let init: Wire;
+			try { init = await rpc.initialize(); }
+			catch (e) {
+				// Speculation failed while being claimed. Retry only before any session was opened.
+				if (!standby) throw e;
+				await rpc.close();
+				if (this.disposed) throw e;
+				this.controller?.signal.throwIfAborted();
+				this.rpc = rpc = start();
+				init = await rpc.initialize();
+			}
+			if (this.disposed) throw new Error("ACP agent disposed");
+			this.controller?.signal.throwIfAborted();
 			if (init.protocolVersion !== 1) throw new Error("unsupported ACP protocol version");
+			const initialized = performance.now();
 			const mcpServers = this.opts.mcpServers.filter(s => {
 				if (!("url" in s) || init.agentCapabilities?.mcpCapabilities?.http !== false) return true;
 				this.opts.log?.(`ACP agent does not support HTTP MCP; skipped ${s.name}`);
@@ -686,19 +784,34 @@ export class AcpAgent {
 			}
 			const params = { cwd: this.opts.cwd, mcpServers };
 			let opened: Wire | undefined;
-			let replay: Wire[] | undefined;
+			let replay: ReturnType<typeof createReplay> | undefined;
 			const afterLoad: Wire[] = [];
 			const mustResume = this.opts.mustResume?.() ?? false;
 			if (this.id && init.agentCapabilities?.loadSession) {
 				this.openingState = new Map();
-				this.replaying = [];
+				const { provider, id: model } = this.state.model;
+				// Keep these local until load succeeds: a failed replay can fall back to session/new.
+				const calls = new Map<string, AcpCallEntry>(), codex = new CodexOutcomes();
+				const history = createReplay({ provider, model, codexBridgeName: this.codexBridgeName, calls, codex });
+				this.replaying = u => {
+					// Ordinary reconnects only restore tool relationships. The projected transcript
+					// already has all prose; there is no reason to keep a second copy.
+					if (!cursor && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk")) return;
+					history.push(u);
+					if (history.messageCount + calls.size > REPLAY_MESSAGES || history.blockCount > REPLAY_BLOCKS || history.retainedBytes > REPLAY_BYTES) {
+						// The adapter may never send the reply. Don't keep refreshing its idle timer.
+						this.replaying = undefined;
+						rpc.abort(new AcpResumeError("the CLI conversation is too large to restore safely; no partial history was imported"));
+					}
+				};
 				try {
 					// A handback can share a stdout chunk with the load reply. Separate it at
 					// dispatch time, before this await resumes, so it revises the stored card.
 					opened = await rpc.request("session/load", { ...params, sessionId: this.id }, () => {
-						replay = this.replaying;
-						this.replaying = afterLoad;
+						this.replaying = u => afterLoad.push(u);
 					});
+					this.calls = calls; this.codex = codex;
+					replay = history;
 				}
 				catch (e) {
 					if (!(e instanceof RpcError)) throw e;
@@ -713,10 +826,18 @@ export class AcpAgent {
 				if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error("missing ACP session id");
 				this.id = opened.sessionId;
 			}
+			if (this.opts.onTurnTiming) this.opening = {
+				connection: replay ? "resume" : "new",
+				standby: rpc === standby,
+				initializeMs: Math.round(initialized - initializing),
+				openMs: Math.round(performance.now() - initialized),
+			};
 			this.options = readCatalog(opened);
+			// Use only this conversation's reported choices, never a cached profile default.
 			this.sent = {};
+			this.rememberOptions(opened);
 			if (this.options.models.length || this.options.efforts.length) this.opts.onCatalog?.(this.options, !replay);
-			const turns = replay && this.restoreCalls(replay, cursor);
+			const turns = replay && this.restoreCalls(replay.finish(), cursor);
 			this.opts.onSessionId?.(this.id!); this.ready = true;
 			this.health({ kind: "ok" });
 			this.patchState(this.modesFrom(opened));
@@ -742,6 +863,9 @@ export class AcpAgent {
 		if (model && !o.modelOption) throw new Error(`the agent CLI did not offer a model selector for "${model}"; refresh its models and retry`);
 		if (model && model !== this.sent.model && o.modelOption) {
 			if (o.models.length && !o.models.some((m) => m.value === model)) throw new Error(`this account no longer offers the model "${model}"; pick another model`);
+			// A different model can have different defaults. Its reply may confirm them.
+			this.sent.effort = undefined;
+			this.sent.fast = undefined;
 			if (o.modelOption === "set_model") await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
 			else {
 				const res = await rpc.request("session/set_config_option", { sessionId: this.id, configId: o.modelOption, value: model });
@@ -752,9 +876,6 @@ export class AcpAgent {
 			this.options!.currentModel = model;
 			this.reportModel();
 			this.sent.model = model;
-			// another model may keep its own effort and speed: send the session's again
-			this.sent.effort = undefined;
-			this.sent.fast = undefined;
 		}
 		const effort = effortFor(this.state.thinkingLevel, this.options?.efforts ?? []);
 		if (effort && effort !== this.sent.effort && this.options?.effortOption) {
@@ -769,6 +890,21 @@ export class AcpAgent {
 			this.sent.fast = fast;
 		}
 	}
+	/** Some adapters restart model setup even for a no-op write. Missing values still need an explicit choice. */
+	private rememberOptions(res: Wire) {
+		if (this.options?.currentModel) this.sent.model = this.options.currentModel;
+		if (!Array.isArray(res.configOptions)) return;
+		for (const option of res.configOptions) {
+			if (!option?.id) continue;
+			const value = option.currentValue;
+			if (option.id === this.options?.effortOption && typeof value === "string") this.sent.effort = value;
+			const fast = this.options?.fastOption;
+			if (fast && option.id === fast.id) {
+				if (fast.boolean && typeof value === "boolean") this.sent.fast = value;
+				if (!fast.boolean && (value === "on" || value === "off")) this.sent.fast = value === "on";
+			}
+		}
+	}
 	/** A model change can change the efforts on offer: the CLI answers with its options again. */
 	private absorb(res: Wire) {
 		if (!Array.isArray(res?.configOptions)) return;
@@ -777,11 +913,13 @@ export class AcpAgent {
 		const prior = this.options;
 		this.options = !next.modelOption && prior?.modelOption === "set_model"
 			? { ...next, modelOption: prior.modelOption, models: prior.models, currentModel: prior.currentModel } : next;
+		this.rememberOptions(res);
 		this.reportModel();
 		this.opts.onCatalog?.(this.options);
 		if (this.modeOption || this.collab || res.configOptions.some((o: Wire) => o?.category === "mode" || o?.category === "collaboration_mode")) this.patchState(this.modesFrom(res));
 	}
 	private closeTurn(): void {
+		if (this.pendingTiming) this.pendingTiming = this.opening = undefined;
 		this.accepting = false;
 		this.turnController?.abort();
 		this.turnController = undefined;
@@ -790,6 +928,7 @@ export class AcpAgent {
 		if (skipQuestionNotice(message)) return;
 		const notice = questionNotices.has(message);
 		const start = () => { this.emit({ type: "turn_start" }); this.emit({ type: "message_start", message }); this.record(message); };
+		const began = performance.now();
 		const choice = this.nextModel;
 		if (choice) this.state.model = choice.model;
 		this.sawTool = false;
@@ -797,6 +936,7 @@ export class AcpAgent {
 		if (!this.settingUp) { this.steeredDuringSetup = false; this.yieldSteers.clear(); }
 		this.settingUp = true;
 		this.used = 0; if (!notice) start();
+		let release: (() => void) | undefined;
 		let started = !notice, receivedStop = false;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
@@ -804,6 +944,12 @@ export class AcpAgent {
 			const prompt = typeof message.content === "string" ? [{ type: "text", text: message.content }]
 				: message.content.map(b => b.type === "image" ? { type: "image", data: b.data, mimeType: b.mimeType } : { type: "text", text: b.text });
 			this.controller!.signal.throwIfAborted();
+			if (this.opts.acquireTurn) {
+				release = await this.opts.acquireTurn(this.controller!.signal);
+				this.controller!.signal.throwIfAborted();
+				if (notice && skipQuestionNotice(message)) return;
+			}
+			await this.changingMode; this.controller!.signal.throwIfAborted();
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
 			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
@@ -820,7 +966,7 @@ export class AcpAgent {
 			}
 			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !command) {
 				const target = this.codexBridgeName ? `For Pipaya tools, use only MCP server ${this.codexBridgeName}, not any other server named pipaya. ` : "";
-				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions}</pipaya-hint>` });
+				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions()}</pipaya-hint>` });
 				this.sentBridgeInstructions = true;
 			}
 			const note = this.opts.promptNote?.();
@@ -829,6 +975,7 @@ export class AcpAgent {
 			if (note && (goalContinuation || note !== this.lastPromptNote)) prompt.push({ type: "text", text: note });
 			else if (!note && this.lastPromptNote) prompt.push({ type: "text", text: "The previous session goal is no longer active." });
 			this.lastPromptNote = note;
+			this.interrupted.clear();
 			this.accepting = true;
 			this.turnController = new AbortController();
 			this.yielded = false;
@@ -836,6 +983,10 @@ export class AcpAgent {
 			// only a steer that came in while this very turn was being set up makes it yield at once
 			this.yieldFor = this.steeredDuringSetup ? this.turnId : 0;
 			this.steeredDuringSetup = false; this.settingUp = false;
+			if (this.opts.onTurnTiming) {
+				const sent = performance.now();
+				this.pendingTiming = { sent, setupWaitMs: Math.round(sent - began) };
+			}
 			const pending = rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
 			const res = await pending;
@@ -856,18 +1007,27 @@ export class AcpAgent {
 			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}
-		finally { this.closeTurn(); this.settingUp = false; this.steeredDuringSetup = false; }
+		finally { this.closeTurn(); release?.(); this.settingUp = false; this.steeredDuringSetup = false; }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
 		else if (receivedStop) this.checkBridge();
-		// A partially executed turn is not safe to repeat on another account.
-		if (this.sawTool) failure = undefined;
-		this.lastFailure = reason === "error" ? failure : undefined;
-		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure); } catch { /* a listener never breaks the turn */ } }
+		if (reason === "stop" && receivedStop) {
+			const notice = this.quotaReply();
+			if (notice) { reason = "error"; error = notice.text; failure = notice.failure; }
+		}
+		// A turn that already tried a tool is never repeated automatically (whether it took effect is unknown): the account
+		// is still marked spent (so later chats skip it) and the reply still carries the limit, but this prompt is not re-run.
+		const retryable = !this.sawTool;
+		this.lastFailure = reason === "error" && retryable ? failure : undefined;
+		if (reason === "error" && failure && failure.kind !== "other") { try { this.opts.onTurnFailure?.(failure, retryable); } catch { /* a listener never breaks the turn */ } }
 		this.flushCalls();
 		for (const [id, entry] of this.calls) {
 			if (entry.result) continue;
 			// a call only known from an allowed permission question that the CLI never reported: allowed, not interrupted
 			const allowed = this.askedFirst.has(id) && reason !== "aborted";
+			if (receivedStop && reason === "stop" && !allowed && entry.turn === this.turnId) {
+				this.interrupted.set(id, entry);
+				if (this.interrupted.size > 16) this.interrupted.delete(this.interrupted.keys().next().value!);
+			}
 			entry.wire = { ...entry.wire, status: allowed ? "completed" : "failed" };
 			if (allowed && entry.wire.rawOutput == null) entry.wire.rawOutput = "allowed";
 			this.finishCall(id, !allowed);
@@ -875,8 +1035,9 @@ export class AcpAgent {
 		// the turn is over and every card of it has a result: the bridge details can be matched without guessing
 		this.attachBridgeDetails();
 		this.retainNativeCalls();
+		for (const id of this.interrupted.keys()) if (this.calls.has(id)) this.interrupted.delete(id);
 		this.advanceTurn(); this.state.errorMessage = error;
-		const final = this.finishAssistant(reason, error); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
+		const final = this.finishAssistant(reason, error, reason === "error" ? failure : undefined, this.sawTool); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;
 	}
 	prompt(input: AgentMessage | AgentMessage[] | string, images: ImageContent[] = []): Promise<void> {
@@ -1004,6 +1165,7 @@ export class AcpAgent {
 	 * calls) is ambiguous, so none of those cards gets details rather than possibly the wrong ones.
 	 */
 	private attachBridgeDetails() {
+		if (!this.bridgeDetails.length) { this.bridgeStarts.clear(); return; }
 		const cards = new Map<string, AcpCallEntry[]>();
 		for (const e of this.calls.values()) {
 			if (e.pipayaDetails || e.turn !== this.turnId) continue;

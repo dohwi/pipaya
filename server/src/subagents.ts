@@ -1,11 +1,11 @@
 /**
- * Sub-agents for the `delegate` tool: role definitions (`<home>/.agents/subagents/*.md`, then `<cwd>/.agents/subagents/*.md`,
+ * Sub-agents for the `delegate` tool: role definitions (`.agents/subagents/<name>/SUBAGENT.md` or legacy `<name>.md`,
  * the project one wins) and the limits that keep delegation from running away. Loading is pure over the file system, so it is
  * testable without a session.
  */
 import type { AgentMessage, AgentTurnContext } from "@earendil-works/pi-agent-core";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { parseFrontmatter } from "./skills.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
@@ -89,12 +89,11 @@ export interface SubagentDef {
 	scope: "global" | "project";
 }
 
-function parseDef(file: string, scope: SubagentDef["scope"]): SubagentDef | null {
+function parseDef(file: string, name: string, scope: SubagentDef["scope"], source = file): SubagentDef | null {
 	let raw: string;
-	try { raw = readFileSync(file, "utf8"); } catch { return null; }
+	try { raw = readFileSync(source, "utf8"); } catch { return null; }
 	const meta = parseFrontmatter(raw) ?? {};
 	const body = raw.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").trim();
-	const name = basename(file, ".md");
 	if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) return null;
 	const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 	const thinking = str(meta.thinking);
@@ -115,6 +114,22 @@ function parseDef(file: string, scope: SubagentDef["scope"]): SubagentDef | null
 
 const dirOf = (scope: SubagentDef["scope"], cwd: string, home: string) => join(scope === "global" ? home : cwd, ".agents", "subagents");
 
+const ENTRY = "SUBAGENT.md";
+const packageFile = (dir: string, name: string) => join(dir, name, ENTRY);
+
+export function subagentIconPath({ file, name, scope }: SubagentDef, cwd: string, home: string): string {
+	// The role can itself be named SUBAGENT, so the basename alone is ambiguous.
+	const dir = dirOf(scope, cwd, home);
+	return file === packageFile(dir, name) ? join(dir, name, "icon.png") : join(dir, `${name}.png`);
+}
+
+/** A legacy link can share a definition in the same scope. Keep its own name and icon, never edit through it. */
+function linkedSource(dir: string, file: string): string | null {
+	const source = realpathSync(file);
+	const rel = relative(realpathSync(dir), source);
+	return isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`) || !source.endsWith(".md") ? null : source;
+}
+
 const MAX_SCOPE_CACHE = 64;
 const scopeCache = new Map<string, { fingerprint: string; defs: SubagentDef[] }>();
 
@@ -126,23 +141,27 @@ export function clearSubagentCache(): void {
 /** Every readable definition of one scope, by file name, cached by directory & file mtime/size/inode fingerprint. */
 function readScope(dir: string, scope: SubagentDef["scope"]): SubagentDef[] {
 	const cacheKey = `${scope}\0${dir}`;
-	let names: string[];
-	try { names = readdirSync(dir).filter((f) => f.endsWith(".md")).sort(); } catch {
+	const roles = new Map<string, { file: string; source: string; fingerprint: string }>();
+	let entries;
+	try { entries = readdirSync(dir, { withFileTypes: true }); } catch {
 		scopeCache.delete(cacheKey);
 		return [];
 	}
-	const files: string[] = [];
-	const parts: string[] = [];
-	for (const f of names) {
-		const file = join(dir, f);
+	for (const entry of entries) {
+		const folder = entry.isDirectory();
+		if (!folder && !entry.name.endsWith(".md")) continue;
+		const name = folder ? entry.name : entry.name.slice(0, -3);
+		if (!folder && roles.has(name)) continue;
+		const file = folder ? packageFile(dir, name) : join(dir, entry.name);
 		try {
-			const st = statSync(file);
-			if (!st.isFile()) continue;
-			files.push(file);
-			parts.push(`${f}:${st.mtimeMs}:${st.size}:${st.ino}`);
+			const source = entry.isSymbolicLink() ? linkedSource(dir, file) : file;
+			if (!source) continue;
+			const st = lstatSync(source, { throwIfNoEntry: false });
+			if (st?.isFile()) roles.set(name, { file, source, fingerprint: `${file}:${source}:${st.mtimeMs}:${st.size}:${st.ino}` });
 		} catch { /* skip unreadable file */ }
 	}
-	const fingerprint = parts.join("\n");
+	const names = [...roles.keys()].sort();
+	const fingerprint = names.map((name) => roles.get(name)!.fingerprint).join("\n");
 	const cached = scopeCache.get(cacheKey);
 	if (cached && cached.fingerprint === fingerprint) {
 		// Refresh insertion order for LRU eviction.
@@ -152,8 +171,9 @@ function readScope(dir: string, scope: SubagentDef["scope"]): SubagentDef[] {
 	}
 
 	const out: SubagentDef[] = [];
-	for (const file of files) {
-		const def = parseDef(file, scope);
+	for (const name of names) {
+		const { file, source } = roles.get(name)!;
+		const def = parseDef(file, name, scope, source);
 		if (def) out.push(def);
 	}
 	scopeCache.delete(cacheKey);
@@ -192,30 +212,46 @@ export interface SubagentInput { description: string; model?: string; thinking?:
 /** Tool names a role file may list: everything a subagent may get (never the ones in FORBIDDEN). */
 export const subagentTools = (all: readonly string[]) => all.filter((n) => !FORBIDDEN(n));
 
+/** Prefer the package, but keep editing existing flat roles in place. */
+function roleFiles(dir: string, name: string) {
+	const folder = join(dir, name);
+	const legacy = join(dir, `${name}.md`);
+	const entry = packageFile(dir, name);
+	const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+	const parent = stat(folder);
+	if (parent?.isSymbolicLink()) throw badRequest("a subagent folder cannot be a symbolic link");
+	const current = parent?.isDirectory() ? stat(entry) : undefined;
+	const flat = stat(legacy);
+	if ((current && !current.isFile()) || flat?.isSymbolicLink()) throw badRequest("invalid subagent definition file");
+	const file = current ? entry : flat?.isFile() ? legacy : undefined;
+	if (!file && parent && !parent.isDirectory()) throw badRequest("the subagent folder name is already in use");
+	return { file, duplicate: !!current && !!flat?.isFile(), entry };
+}
+
 /**
- * Writes `<dir>/<name>.md`. Frontmatter keys this editor does not know are kept as they are. `create` refuses to overwrite an
+ * Writes `<dir>/<name>/SUBAGENT.md`. Frontmatter keys this editor does not know are kept as they are. `create` refuses to overwrite an
  * existing role, an update refuses to invent one, so two clients cannot silently replace each other's role.
  */
 export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: string, name: string, input: SubagentInput, create: boolean): SubagentDef {
 	if (!SUBAGENT_NAME.test(name)) throw badRequest("role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)");
 	if (input.model !== undefined && !/^[^/\s]+\/\S+$/.test(input.model)) throw badRequest("model must be provider/model");
 	const dir = dirOf(scope, cwd, home);
-	const file = join(dir, `${name}.md`);
-	const exists = existsSync(file);
-	if (create && exists) throw conflict(`subagent role "${name}" already exists in the ${scope} folder`);
-	if (!create && !exists) throw notFound(`subagent role "${name}"`);
+	const { file: existing, entry } = roleFiles(dir, name);
+	const file = existing ?? entry;
+	if (create && existing) throw conflict(`subagent role "${name}" already exists in the ${scope} folder`);
+	if (!create && !existing) throw notFound(`subagent role "${name}"`);
 	let meta: Record<string, unknown> = {};
-	if (exists) { try { meta = parseFrontmatter(readFileSync(file, "utf8")) ?? {}; } catch { /* unreadable: rewritten from the form */ } }
+	if (existing) { try { meta = parseFrontmatter(readFileSync(file, "utf8")) ?? {}; } catch { /* unreadable: rewritten from the form */ } }
 	const set = (k: string, v: unknown) => { if (v === undefined || v === "") delete meta[k]; else meta[k] = v; };
 	set("description", input.description.trim());
 	set("model", input.model);
 	set("thinking", input.model ? input.thinking : undefined);
 	set("tools", [...new Set(input.tools.filter((t) => !FORBIDDEN(t)))]);
 	set("maxTurns", Math.min(Math.max(Math.floor(input.maxTurns), 1), MAX_SUBAGENT_TURNS));
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(file, `---\n${Bun.YAML.stringify(meta, null, 2)}\n---\n${input.prompt.trim()}\n`);
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, `---\n${Bun.YAML.stringify(meta, null, 2)}\n---\n${input.prompt.trim()}\n`, { flag: create ? "wx" : "w" });
 	scopeCache.delete(`${scope}\0${dir}`);
-	const def = parseDef(file, scope);
+	const def = parseDef(file, name, scope);
 	if (!def) throw badRequest("the role could not be read back");
 	return def;
 }
@@ -223,9 +259,14 @@ export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: str
 export function removeSubagent(scope: SubagentDef["scope"], cwd: string, home: string, name: string): void {
 	if (!SUBAGENT_NAME.test(name)) throw badRequest("invalid role name");
 	const dir = dirOf(scope, cwd, home);
-	const file = join(dir, `${name}.md`);
-	if (!existsSync(file)) throw notFound(`subagent role "${name}"`);
+	const { file, duplicate, entry } = roleFiles(dir, name);
+	// Never silently reactivate a second definition or erase user-provided resources.
+	if (duplicate) throw conflict(`both ${name}.md and ${name}/${ENTRY} exist; move the legacy file before deleting this role`);
+	if (!file) throw notFound(`subagent role "${name}"`);
 	rmSync(file);
+	if (file === entry) {
+		try { rmdirSync(dirname(file)); } catch { /* Keep icon.png, references and other files. */ }
+	}
 	scopeCache.delete(`${scope}\0${dir}`);
 }
 

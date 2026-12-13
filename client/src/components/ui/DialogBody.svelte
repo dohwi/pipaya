@@ -10,7 +10,7 @@
 	let { gap = false, rule = true, busy = false, children }: { gap?: boolean; rule?: boolean; busy?: boolean; children: Snippet } = $props();
 </script>
 
-<div class="dbody" class:gap class:rule aria-busy={busy}>{@render children()}</div>
+<div class="dbody editor-scroll" class:gap class:rule aria-busy={busy}>{@render children()}</div>
 
 <style>
 	.dbody {

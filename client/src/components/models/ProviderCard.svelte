@@ -5,6 +5,7 @@
 	import Badge from "../ui/Badge.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import Icon from "../ui/Icon.svelte";
+	import ConnectionLogo from "./ConnectionLogo.svelte";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import type { CustomProvider } from "../../lib/types";
@@ -17,6 +18,7 @@
 	let {
 		serverId,
 		p,
+		conn,
 		busy,
 		keying,
 		keyValue = $bindable(),
@@ -31,6 +33,8 @@
 	}: {
 		serverId: string;
 		p: CustomProvider;
+		/** The server it is on, for an uploaded logo. */
+		conn?: { baseUrl: string; token: string } | null;
 		busy: boolean;
 		keying: boolean;
 		keyValue: string;
@@ -51,6 +55,7 @@
 
 <div class="prov" class:off={!p.models.length} data-provider={p.id}>
 	<div class="phead">
+		<ConnectionLogo {conn} provider={p} size={18} />
 		<div class="pname">
 			<span class="ptitle">{p.name}</span>
 			<span class="pid mono url">{p.baseUrl}</span>

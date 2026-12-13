@@ -7,8 +7,7 @@
 	import Notice from "../ui/Notice.svelte";
 	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
-	import { fullTime } from "../../lib/format";
-	import { dayLabel, dayStart } from "../../lib/format";
+	import { dayLabel, dayStart, fullTime, timeOfDay } from "../../lib/format";
 	import { today } from "../../lib/today.svelte";
 	import { fadeIn, fadeOut, ms } from "../../lib/motion";
 	import { tick, untrack } from "svelte";
@@ -18,13 +17,13 @@
 	import FollowUpSuggestions from "./FollowUpSuggestions.svelte";
 	import WorkBox from "./WorkBox.svelte";
 	import type { ChatState } from "../../lib/chat.svelte";
-	import type { AssistantItem, ChatItem, EntryItem, NoticeItem, UserItem } from "../../lib/types";
+	import { transcriptRows, timestampOf } from "../../lib/transcript-rows";
 	import EntryCard from "../extensions/EntryCard.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { skeletonGate } from "../../lib/skeleton-gate.svelte";
+	import { SKELETON_DELAY_MS } from "../../lib/skeleton-hold";
 	import ChatSkeleton from "./ChatSkeleton.svelte";
-	import { uniqueBy } from "../../lib/unique";
-	import { promptDurations } from "../../lib/prompt-duration";
+	import { promptDuration } from "../../lib/prompt-duration";
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
 	import { canContinueRun, hasUnansweredPrompt } from "../../lib/reply-blocks";
@@ -121,6 +120,18 @@
 	const EARLIER_ZONE = () => Math.max(2400, (scroller?.clientHeight ?? 0) * 3);
 	let restTimer: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => () => clearTimeout(restTimer));
+
+	// Most earlier pages have already been fetched. Mounting a transient loading row would
+	// force another layout and include its height in the scroll correction for a single tick.
+	let showEarlierWait = $state(false);
+	$effect(() => {
+		if (!chat.loadingEarlier) {
+			showEarlierWait = false;
+			return;
+		}
+		const timer = setTimeout(() => { showEarlierWait = true; }, SKELETON_DELAY_MS);
+		return () => clearTimeout(timer);
+	});
 
 	/** Put the next older page in front without moving what the reader is looking at (Safari has no scroll anchoring). */
 	async function loadEarlier() {
@@ -338,45 +349,15 @@
 	/** The run has started but the model has not produced anything yet: nothing to attach the status to, so show it here */
 	const waitingFirst = $derived(chat.running && chat.ready && chat.items[chat.items.length - 1]?.kind === "user");
 
-	type Unit = { kind: "user"; item: UserItem } | { kind: "notice"; item: NoticeItem } | { kind: "entry"; item: EntryItem } | { kind: "turn"; key: string; items: AssistantItem[] };
-	const unitKey = (u: Unit) => (u.kind === "turn" ? u.key : u.item.key);
-	/** One prompt gets one reply: consecutive assistant messages (one per LLM call) are drawn as a single turn. */
-	const units = $derived.by<Unit[]>(() => {
-		const out: Unit[] = [];
-		for (const it of chat.items as ChatItem[]) {
-			if (it.kind === "user") out.push({ kind: "user", item: it });
-			else if (it.kind === "notice") out.push({ kind: "notice", item: it });
-			else if (it.kind === "entry") {
-				// Only entries an active extension knows how to draw take a place; the rest stay invisible.
-				if (extensions.messageRendererFor(it.entryType)) out.push({ kind: "entry", item: it });
-			}
-			else {
-				const prev = out[out.length - 1];
-				if (prev?.kind === "turn") prev.items.push(it);
-				else out.push({ kind: "turn", key: it.key, items: [it] });
-			}
-		}
-		// Two items with one key (a message delivered twice by a replay and a reload racing) must not crash the transcript:
-		// the first one is drawn, the copy is left out.
-		return uniqueBy(out, unitKey);
-	});
+	const reconcileRows = transcriptRows();
+	const rows = $derived(reconcileRows(chat.items, type => !!extensions.messageRendererFor(type)));
 
-	const unitTs = (u: Unit) => (u.kind === "turn" ? u.items[0]!.ts : u.item.ts);
-	/** A unit that starts a new local day gets that day's heading above it ("오늘", "어제", "11월 15일 (일)"). Reading
-	 *  `today.day` relabels the headings when midnight passes with the transcript open. The first heading is left out
-	 *  when it would say "오늘": a transcript started today needs no date on top. */
-	const dayOf = $derived.by(() => {
-		const now = today.day;
-		const out: (string | null)[] = [];
-		let prev = -1;
-		for (const u of units) {
-			const ts = unitTs(u);
-			const d = ts ? dayStart(ts) : prev;
-			out.push(ts && d !== prev && !(prev === -1 && d === now) ? dayLabel(ts, localeTag(), now) : null);
-			prev = d;
-		}
-		return out;
-	});
+	function heading(ts: number, previousTs: number) {
+		if (!ts) return null;
+		const day = dayStart(ts);
+		if (previousTs ? dayStart(previousTs) === day : today.day === day) return null;
+		return dayLabel(ts, localeTag(), today.day);
+	}
 
 	// A compaction is shown as a "/compact" command to the agent, so its bubble gets the same working wave as a prompt.
 	const lastUserKey = $derived.by(() => {
@@ -385,9 +366,6 @@
 		for (let i = chat.items.length - 1; i >= 0; i--) if (chat.items[i]!.kind === "user") return chat.items[i]!.key;
 		return undefined;
 	});
-
-	/** Total wall-clock time from each completed prompt to the end of its work (including goal continuations). */
-	const elapsedOf = $derived(promptDurations(units, chat.tools, chat.running));
 
 </script>
 
@@ -417,7 +395,7 @@
 				<Button onclick={() => chat.load()}>{t("다시 시도")}</Button>
 			</div>
 		{:else}
-			{#if chat.hasEarlier && (chat.loadingEarlier || chat.earlierFailed)}
+			{#if chat.hasEarlier && (chat.loadingEarlier ? showEarlierWait : chat.earlierFailed)}
 				<!-- older pages arrive by themselves while scrolling; only a loading hint, or a retry after a failure, is shown -->
 				<div class="earlier">
 					{#if chat.loadingEarlier}
@@ -427,10 +405,12 @@
 					{/if}
 				</div>
 			{/if}
-			{#each units as u, n (unitKey(u))}
-				{#if dayOf[n]}<div class="day" role="separator" aria-label={dayOf[n]}><span>{dayOf[n]}</span></div>{/if}
-				{@const end = n === units.length - 1}
-				<div class="unit" class:live={chat.running && end}>
+			{#each rows as row (row.key)}
+				{@const u = row.unit}
+				{@const day = heading(timestampOf(u), row.previousTs)}
+				{@const end = row.last}
+				{#if day}<div class="day" role="separator" aria-label={day}><span>{day}</span></div>{/if}
+				<div class="unit" class:live={end && chat.running}>
 					<svelte:boundary>
 						{#if u.kind === "notice"}
 							<div class="notice-row">
@@ -449,15 +429,24 @@
 						{:else if u.kind === "entry"}
 							<EntryCard item={u.item} />
 						{:else if u.kind === "user" && u.item.goal}
-							<!-- a turn the goal started by itself: no bubble (the person did not write it), a line like the day heading -->
-							<div class="cont" role="separator" aria-label={t("목표를 이어서 진행")} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{t("목표를 이어서 진행")}</span></div>
+							<!-- A goal can start an empty session. Only seq 0 starts the conversation, not the first row of a page. -->
+							{@const start = u.item.seq === 0}
+							{@const label = start ? t("목표로 대화 시작 · {time}", { time: timeOfDay(u.item.ts, localeTag()) }) : t("목표를 이어서 진행")}
+							<div class="cont" role="separator" aria-label={label} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{label}</span></div>
+							{#if start}
+								<!-- The transcript stores only the automatic prompt. Never attribute a replacement goal to this turn. -->
+								{@const goal = app.goals.of(pane.server, chat.id)}
+								{#if goal && goal.createdAt <= u.item.ts}
+									<div class="objective">{goal.objective}</div>
+								{/if}
+							{/if}
 						{:else if u.kind === "user" && u.item.switched}
 							<!-- the same message asked again on another account after automatic switching: a line naming both accounts -->
 							{@const sw = u.item.switched}
 							{@const why = sw.reason === "auth" ? t("로그아웃되어 다른 계정으로 전환했습니다.") : t("사용량 한도에 도달해 다른 계정으로 전환했습니다.")}
 							<div class="cont" role="separator" aria-label={`${t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}. ${why}`} title={`${why} ${fullTime(u.item.ts)}`}><span class="cl"><Icon name="arrow-right" />{t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}</span></div>
 						{:else if u.kind === "user"}
-							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={elapsedOf[n]} />
+							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={row.span && promptDuration(row.span, id => chat.tools[id]?.endedAt, row.open && chat.running)} />
 						{:else}
 							<Message item={u.items[u.items.length - 1]!} turn={u.items} last={end} live={end && chat.running} />
 							{#if end && canContinue && !waitingFirst && !chat.awaitingQuestion && chat.suggestions.length > 0 && u.items[u.items.length - 1]?.stopReason === "stop"}
@@ -618,6 +607,12 @@
 		width: 12px;
 		height: 12px;
 		stroke-width: 2;
+	}
+	.objective {
+		white-space: pre-wrap;
+		word-break: normal;
+		overflow-wrap: anywhere;
+		line-height: 24px;
 	}
 	.notice-row {
 		margin: 8px 0;

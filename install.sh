@@ -170,6 +170,8 @@ write_env() {
 		if [ "$CHANNEL" = canary ]; then
 			echo "PIPAYA_RELEASE_TAG=canary"
 			echo "PIPAYA_LAUNCHD_LABEL=$PLIST_LABEL"
+			# first start only: take the stable server's configuration on this machine (server/src/seed.ts)
+			echo "PIPAYA_SEED_FROM=${PIPAYA_SEED_FROM-$HOME/.pipaya}"
 		fi
 		if [ -n "$RELEASE_BRANCH" ]; then echo "PIPAYA_RELEASE_BRANCH=$RELEASE_BRANCH"; fi
 		echo "PIPAYA_HOST=$HOST"
@@ -244,6 +246,7 @@ install_launchd() {
 		<key>PIPAYA_HOST</key><string>$(printf '%s' "$HOST" | xml_escape)</string>
 		<key>PIPAYA_PORT</key><string>$PORT</string>
 		<key>PIPAYA_DATA_DIR</key><string>$(printf '%s' "$DATA_DIR" | xml_escape)</string>
+		<key>PIPAYA_SEED_FROM</key><string>$(if [ "$CHANNEL" = canary ]; then printf '%s' "${PIPAYA_SEED_FROM-$HOME/.pipaya}" | xml_escape; fi)</string>
 		<key>PATH</key><string>$(printf '%s' "$path" | xml_escape)</string>
 	</dict>
 	<key>RunAtLoad</key><true/>

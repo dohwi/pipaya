@@ -101,6 +101,7 @@ interface Row {
 	id: string;
 	session_id: string;
 	created_by_session_id: string | null;
+	agent_authored: number;
 	title: string | null;
 	prompt: string;
 	kind: "once" | "interval";
@@ -136,12 +137,11 @@ const toRecord = (r: Row): ScheduleRecord => ({
 
 /** What the scheduler needs from the session manager; the app wires it, a test fakes it. */
 export interface SchedulerHost {
-	/** undefined = no such session. `provider`: the session's model provider, when known. */
-	session(id: string): { closed: boolean; provider?: string } | undefined;
-	/** Whether a session on this provider can take scheduled prompts (agent CLI chats cannot); unset = every provider can. */
-	canSchedule?(provider: string): boolean;
+	/** undefined = no such session. */
+	session(id: string): { closed: boolean } | undefined;
 	isRunning(id: string): boolean;
-	send(id: string, input: { text: string; mode: "prompt"; origin: "schedule" }): Promise<unknown>;
+	/** `ownerTask`: the owner made the task as it stands (no agent made or changed it), so nobody need be asked during its run. */
+	send(id: string, input: { text: string; mode: "prompt"; origin: "schedule"; ownerTask: boolean }): Promise<unknown>;
 }
 
 export interface Timers {
@@ -261,14 +261,14 @@ export class Scheduler {
 
 	// ── writing ──
 
-	create(input: CreateScheduleInput, opts?: { createdBySessionId?: string | null }): ScheduleRecord {
+	/** `byAgent`: an agent's tool call made it (its runs then ask a person before an agent CLI's tool runs). */
+	create(input: CreateScheduleInput, opts?: { createdBySessionId?: string | null; byAgent?: boolean }): ScheduleRecord {
 		const now = this.now();
 		const prompt = checkPrompt(input.prompt);
 		const title = checkTitle(input.title);
 		const createdBySessionId = opts?.createdBySessionId ?? null;
 		const target = this.host.session(input.sessionId);
 		if (!target) throw notFound("session");
-		this.assertSchedulable(target);
 		let runAt: number | null = null;
 		let everyMs: number | null = null;
 		let next: number;
@@ -290,23 +290,17 @@ export class Scheduler {
 			if (n >= MAX_TASKS) throw badRequest(`at most ${MAX_TASKS} scheduled tasks`);
 			this.db
 				.query(
-					`INSERT INTO scheduled_tasks (id, session_id, created_by_session_id, title, prompt, kind, run_at, every_ms, enabled, next_run_at, fail_count, created_at, updated_at)
-					 VALUES ($id, $sessionId, $createdBySessionId, $title, $prompt, $kind, $runAt, $everyMs, 1, $next, 0, $now, $now)`,
+					`INSERT INTO scheduled_tasks (id, session_id, created_by_session_id, agent_authored, title, prompt, kind, run_at, every_ms, enabled, next_run_at, fail_count, created_at, updated_at)
+					 VALUES ($id, $sessionId, $createdBySessionId, $agent, $title, $prompt, $kind, $runAt, $everyMs, 1, $next, 0, $now, $now)`,
 				)
-				.run({ id, sessionId: input.sessionId, createdBySessionId, title, prompt, kind: input.kind, runAt, everyMs, next, now });
+				.run({ id, sessionId: input.sessionId, createdBySessionId, agent: opts?.byAgent ? 1 : 0, title, prompt, kind: input.kind, runAt, everyMs, next, now });
 		})();
 		this.changed(id, "created");
 		return this.get(id);
 	}
 
-	/** Refuse up front what the run would refuse every time: a prompt for a session on an agent CLI. */
-	private assertSchedulable(target: { provider?: string }): void {
-		if (target.provider !== undefined && this.host.canSchedule && !this.host.canSchedule(target.provider)) {
-			throw badRequest("scheduled tasks cannot run on an agent CLI profile; target a session on an API model");
-		}
-	}
-
-	update(id: string, patch: PatchScheduleInput): ScheduleRecord {
+	/** `byAgent`: an agent changed it, so its runs ask a person; the owner writing a new prompt makes it the owner's (saving the same text does not). */
+	update(id: string, patch: PatchScheduleInput, opts?: { byAgent?: boolean }): ScheduleRecord {
 		const cur = this.row(id);
 		if (!cur) throw notFound("schedule");
 		const now = this.now();
@@ -326,10 +320,6 @@ export class Scheduler {
 		}
 		const wasOn = cur.enabled === 1;
 		const on = patch.enabled ?? wasOn;
-		if (on && !wasOn) {
-			const target = this.host.session(cur.session_id);
-			if (target) this.assertSchedulable(target);
-		}
 		// Switching a finished task back on makes it pending again: it takes a place under the limit.
 		if (on && !wasOn && cur.kind === "once" && cur.last_status !== null) {
 			const { n } = this.db.query(`SELECT COUNT(*) AS n FROM scheduled_tasks WHERE NOT (${FINISHED})`).get() as { n: number };
@@ -348,9 +338,9 @@ export class Scheduler {
 		this.db
 			.query(
 				`UPDATE scheduled_tasks SET title = $title, prompt = $prompt, run_at = $runAt, every_ms = $everyMs, enabled = $on, next_run_at = $next,
-				 fail_count = CASE WHEN $on = 1 AND $wasOn = 0 THEN 0 ELSE fail_count END, updated_at = $now WHERE id = $id`,
+				 fail_count = CASE WHEN $on = 1 AND $wasOn = 0 THEN 0 ELSE fail_count END, agent_authored = $agent, updated_at = $now WHERE id = $id`,
 			)
-			.run({ id, title, prompt, runAt, everyMs, on: on ? 1 : 0, wasOn: wasOn ? 1 : 0, next, now });
+			.run({ id, title, prompt, runAt, everyMs, on: on ? 1 : 0, wasOn: wasOn ? 1 : 0, next, now, agent: opts?.byAgent ? 1 : prompt !== cur.prompt ? 0 : cur.agent_authored });
 		this.busyRetries.delete(id);
 		this.changed(id, "updated");
 		return this.get(id);
@@ -410,10 +400,11 @@ export class Scheduler {
 	// ── running ──
 
 	/** Runs a task now. 409 when its session is running or closed, or the task is being sent right now. A one-time task is used up by it. */
-	async runNow(id: string): Promise<ScheduleRecord> {
+	/** `byAgent`: an agent's tool call asked for the run, so it is not the owner's however the task was made. */
+	async runNow(id: string, opts?: { byAgent?: boolean }): Promise<ScheduleRecord> {
 		const cur = this.row(id);
 		if (!cur) throw notFound("schedule");
-		await this.execute(cur, "manual");
+		await this.execute(cur, "manual", opts?.byAgent === true);
 		return this.get(id);
 	}
 
@@ -450,7 +441,7 @@ export class Scheduler {
 		return this.db.query("SELECT * FROM scheduled_tasks WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= $now ORDER BY next_run_at, id").all({ now: this.now() }) as Row[];
 	}
 
-	private async execute(cur: Row, trigger: "timer" | "manual"): Promise<void> {
+	private async execute(cur: Row, trigger: "timer" | "manual", byAgent = false): Promise<void> {
 		const id = cur.id;
 		const now = this.now();
 		// Switched off after more than a day of downtime: a "tomorrow morning" prompt is not wanted next week.
@@ -501,7 +492,7 @@ export class Scheduler {
 		let status: ScheduleStatusValue = "ok";
 		let error: string | null = null;
 		try {
-			await this.host.send(cur.session_id, { text: cur.prompt, mode: "prompt", origin: "schedule" });
+			await this.host.send(cur.session_id, { text: cur.prompt, mode: "prompt", origin: "schedule", ownerTask: cur.agent_authored !== 1 && !byAgent });
 		} catch (e) {
 			if (e instanceof HttpError && e.status === 409) status = "skipped_busy"; // it started between our look and the send
 			else {

@@ -468,10 +468,23 @@ describe("VoiceStore media ducking lifecycle", () => {
 });
 
 describe("settings search", () => {
-	test("finds the voice media ducking setting in Korean and English", () => {
+	test("finds the voice media ducking setting in general even without a server, and hides it on unsupported devices", () => {
 		for (const q of ["미디어 소리", "ducking", "녹음 볼륨"]) {
-			const hits = searchSettings(queryWords(q), { hasServer: true, serverOnline: true, shortcuts: [] });
-			expect(hits.some((h) => h.target.tab === "sessions" && h.target.sub === "voice")).toBe(true);
+			const hits = searchSettings(queryWords(q), {
+				hasServer: false,
+				serverOnline: false,
+				device: { coarse: false, hover: true, voiceDuck: "windows" },
+				shortcuts: [],
+			});
+			expect(hits.some((h) => h.target.tab === "general" && h.target.sub === undefined)).toBe(true);
+
+			const iosHits = searchSettings(queryWords(q), {
+				hasServer: true,
+				serverOnline: true,
+				device: { coarse: true, hover: false, voiceDuck: "unsupported" },
+				shortcuts: [],
+			});
+			expect(iosHits.some((h) => h.title === "녹음 중 미디어 소리 줄이기")).toBe(false);
 		}
 	});
 });

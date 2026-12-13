@@ -69,3 +69,33 @@ describe("patchHtml", () => {
 		expect(el.innerHTML).toBe(before);
 	});
 });
+
+test("only the live tail is parsed and decorated until a block or its decoration changes", () => {
+	const el = host();
+	const seen: string[] = [];
+	const frame = (settled: string, tail: string, key = "a") => ({
+		html: settled + tail, settled, decorationKey: key,
+		decorate: (root: DocumentFragment) => {
+			seen.push(root.textContent ?? "");
+			root.querySelector("strong")?.setAttribute("title", key);
+		},
+	});
+	const head = "<p><strong>settled</strong></p>\n";
+	const action = patchHtml(el, frame(head, "<p>tail</p>"));
+	const first = el.firstChild;
+	const tail = el.lastChild;
+	seen.length = 0;
+	action.update(frame(head, "<p>longer</p>"));
+	expect(seen).toEqual(["longer"]);
+	expect(el.firstChild).toBe(first);
+	expect(el.lastChild).toBe(tail);
+	action.update(frame(head, "<h2>heading</h2>", "b"));
+	expect(el.querySelector("strong")?.title).toBe("b");
+	expect(el.lastChild?.nodeName).toBe("H2");
+	action.update(frame(`${head}<h2>heading</h2>`, "<ul><li>item</li></ul>"));
+	expect(el.textContent).toBe("settled\nheadingitem");
+	action.update(frame(head, "text"));
+	expect(el.textContent).toBe("settled\ntext");
+	action.update("<p>replaced</p>");
+	expect(el.innerHTML).toBe("<p>replaced</p>");
+});

@@ -12,14 +12,14 @@ An **agent profile** is one signed-in CLI account. Its `id` (slug `^[a-z0-9][a-z
 Sign-ins happen in **Settings → Models**, in the tab for that CLI. The login flow shows URLs and codes, so send the user there; do not drive it from a chat. To see what is set up, read the profiles:
 
 ```sh
-TOKEN="$(< "${PIPAYA_DATA_DIR:-$HOME/.pipaya}/token")"
-curl -sS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${PIPAYA_PORT:-8787}/acp/profiles"
+TOKEN="$(< "${PIPAYA_TOKEN_FILE:-$HOME/.pipaya/token}")"
+curl -sS -H "Authorization: Bearer $TOKEN" "${PIPAYA_URL:-http://127.0.0.1:8787}/acp/profiles"
 ```
 
 | Method | Path | Body / notes |
 |---|---|---|
 | `GET` | `/acp/profiles` | Profiles with `provider`, `model` (the default-model id), `setup` (`installed`, `loggedIn`), `account` and `models` (`defaultModel`, `list`). Paired devices and extensions get no account details |
-| `PUT` | `/acp/profiles` | **Admin.** `{ profiles: [{ id, label, agent: "claude" \| "codex" \| "agy", enabled, configDir?, autoLabel?, hiddenModels?, modelOptions? }] }` (max 30). Replaces the whole list: `GET` first and send every profile back. `configDir` must be absolute and unique per profile (default `<data>/acp-profiles/<id>`); `hiddenModels` are CLI model values left out of the picker; `modelOptions` maps a CLI model value (`default` = the account's own entry) to `{ name?, defaultThinkingLevel?, defaultServiceTier?: "default" \| "priority" }`: an alias shown instead of the CLI's name, and the strength and fast mode new chats on that model start with. A strength or fast mode the CLI does not offer on that model is rejected (`400`); `GET` shows what each model offers in `models.list[].levels` / `.fast` |
+| `PUT` | `/acp/profiles` | **Admin.** `{ profiles: [{ id, label, agent: "claude" \| "codex" \| "agy", enabled, configDir?, autoLabel?, hiddenModels?, modelOptions?, maxConcurrent? }] }` (max 30). Replaces the whole list: `GET` first and send every profile back. `configDir` must be absolute and unique per profile (default `<data>/acp-profiles/<id>`); `hiddenModels` are CLI model values left out of the picker; `modelOptions` maps a CLI model value (`default` = the account's own entry) to `{ name?, defaultThinkingLevel?, defaultServiceTier?: "default" \| "priority" }`: an alias shown instead of the CLI's name, and the strength and fast mode new chats on that model start with. A strength or fast mode the CLI does not offer on that model is rejected (`400`); `GET` shows what each model offers in `models.list[].levels` / `.fast` |
 | `PUT` | `/acp/compaction` | **Admin.** How each CLI compacts its own context, for every account of it: `{ claude?: { auto: boolean, thresholdPercent: 30..95 \| null }, codex?: { tokenLimit: 20000..2000000 \| null } }` (only the CLIs named change; `null` = the CLI's own default). Claude: `auto: false` sets `DISABLE_AUTO_COMPACT`, a percent sets `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (it can only compact earlier than Claude Code's own threshold). Codex: `model_auto_compact_token_limit`. Antigravity has none. Applies to CLIs started afterwards; `GET /acp/profiles` returns the current values in `compaction` |
 | `POST` | `/acp/profiles/:id/models` | **Admin.** Re-read that account's model list |
 | `POST` | `/acp/profiles/:id/check` | **Admin.** Re-check that the CLI starts and is signed in |
@@ -27,6 +27,10 @@ curl -sS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${PIPAYA_PORT:-8787
 | `GET` | `/acp/usage` | `?id=&refresh=1`: remaining plan allowance per signed-in account, as the CLI itself reports it. `refresh=1` runs the CLI now instead of returning the cached reading |
 | `POST` | `/acp/tools/:agent/install` | **Admin.** Install that CLI on the server |
 | `PUT` | `/acp/settings` | `{ sessionMode: "chat" }`. CLIs only run as chats now; `"terminal"` is rejected (`400 terminal_mode_removed`) |
+
+`maxConcurrent` (integer **1–64**, omitted = unlimited) limits simultaneous turns on one profile across all models and sessions on this server. For example, set `maxConcurrent: 3` on **each** of `agy-1` and `agy-2` for two independent queues. Preserve this field on other profiles when replacing the list. Extra turns wait in order; changing the limit wakes eligible waiters without interrupting active turns. Idle chats take no slot. After automatic switching the new account's limit applies.
+
+Pipaya subagent steps count against the account they use. To avoid deadlock, parallel subagents on the same account as their parent CLI chat share its slot and can exceed the configured limit. If two accounts each have a limit of 1 and delegate to each other, both can wait until the delegation timeout. This limits turns, **not** individual upstream requests: Antigravity's internal subagents and `/swarm` workers run inside the CLI and cannot be gated by pipaya.
 
 **Admin** routes return `403` for paired devices. Client extensions can only `GET /acp/profiles` and `GET /acp/usage` (cached readings, no account details).
 

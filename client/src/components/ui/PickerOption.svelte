@@ -33,7 +33,7 @@
 </script>
 
 <div class="pk-row" class:sel={selected} title={tip}>
-	<button type="button" class="pk-opt" class:has-aside={!!aside} class:dim={disabled} aria-pressed={selected} aria-disabled={disabled} onclick={() => !disabled && onclick()}>
+	<button type="button" class="pk-opt wide" class:has-aside={!!aside} class:dim={disabled} aria-pressed={selected} aria-disabled={disabled} onclick={() => !disabled && onclick()}>
 		{#if lead}<span class="lead">{@render lead()}</span>{/if}
 		<span class="main">
 			<span class="name">{@render name()}</span>
@@ -61,6 +61,13 @@
 	.pk-row.sel {
 		background: var(--bg-active);
 	}
+	/* pressing the row tints the whole line (trailing controls and check included); switch off .wide's inner tint */
+	.pk-row:has(.pk-opt:active:not([aria-disabled="true"])) {
+		background: var(--bg-active);
+	}
+	.pk-row .pk-opt:active {
+		background-color: transparent;
+	}
 	.pk-opt {
 		flex: 1;
 		min-width: 0;
@@ -87,6 +94,9 @@
 		place-items: center;
 		width: 22px;
 		color: var(--text-dim);
+	}
+	.pk-row.sel .lead {
+		color: var(--text);
 	}
 	.main {
 		display: flex;

@@ -17,6 +17,7 @@
  * it is not the logo there but a model's icon or a status glyph, so it follows the page like every other icon.
  */
 import { WORDMARK_PATH, WORDMARK_W } from "./wordmark-path";
+import { schedule, unschedule } from "./frame";
 import { BRAND_ASSETS } from "./release-channel";
 
 // Geometry from logo/build_mark.py: the flat silhouette of the felt artwork (logo/felt), so the one-colour mark
@@ -173,16 +174,32 @@ export function logo(markup: (dark: boolean) => string, fallbackDark: () => bool
 		let root = roots.get(host);
 		if (!root) roots.set(host, (root = host.attachShadow({ mode: "closed" })));
 		const shadow = root;
-		let last = "";
+		const lightMarkup = markup(false);
+		const darkMarkup = markup(true);
+		const backdropDependent = lightMarkup !== darkMarkup;
+		let last = fallback ? darkMarkup : lightMarkup;
+		shadow.innerHTML = last;
 		const paint = () => {
-			const next = markup(backdropIsDark(host, fallback));
+			if (!backdropDependent) return;
+			const next = backdropIsDark(host, fallback) ? darkMarkup : lightMarkup;
 			if (next !== last) shadow.innerHTML = last = next;
 		};
-		paint();
+		// Batch backdrop inspection into frame.ts so mounting a folder's rows does not interleave getComputedStyle + shadow writes.
+		if (backdropDependent) {
+			if (typeof requestAnimationFrame === "function") {
+				schedule(host, () => {
+					const next = backdropIsDark(host, fallback) ? darkMarkup : lightMarkup;
+					return next !== last ? () => { shadow.innerHTML = last = next; } : undefined;
+				});
+			} else {
+				paint();
+			}
+		}
 		const fresh = !live.has(host);
 		live.set(host, paint);
 		if (fresh) queueMicrotask(() => { for (const fn of mountListeners) fn(); });
 		return () => {
+			unschedule(host);
 			live.delete(host);
 		};
 	};

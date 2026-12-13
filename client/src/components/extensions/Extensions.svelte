@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { listDetail } from "../../lib/dialog";
 	import { errorText } from "../../lib/api";
 	import Button from "../ui/Button.svelte";
 	import { LocalizedError, t } from "../../lib/i18n";
@@ -269,10 +270,8 @@
 	const openEntry = $derived(selected ? list.find((e) => e.package.manifest.id === selected) : undefined);
 	$effect(() => { if (selected && !openEntry && !(selected.startsWith("srv:") && (!serverSide.length || openServer))) selected = null; });
 	function closeDetail() {
-		const id = selected;
 		selected = null;
 		tasks.removing = null;
-		void tick().then(() => document.getElementById(`extension-${id}`)?.querySelector<HTMLElement>(".expand")?.focus({ preventScroll: false }));
 	}
 	const replacement = $derived.by(() => {
 		const id = preview?.manifest.id;
@@ -491,7 +490,7 @@
 	{@const problem = on ? "" : gated ? t(CONFIG_REQUIRED) : src.settingsProblem(id)}
 	{@const upd = clientUpdate(entry)}
 	{@const needServer = extensionUpdates.missingServerFor(id, serverId ?? app.serverId)}
-	<ExtensionRow id="extension-{id}" name={manifestName(entry.package.manifest)} brief={manifestDescription(entry.package.manifest)} busy={tasks.busy[id] || entry.state === "starting"} dim={!!needServer} onopen={() => (selected = id)}>
+	<ExtensionRow logo={{ serverId: listed, kind: "client", id, off: !on }} id="extension-{id}" name={manifestName(entry.package.manifest)} brief={manifestDescription(entry.package.manifest)} busy={tasks.busy[id] || entry.state === "starting"} dim={!!needServer} onopen={() => (selected = id)}>
 		{#snippet meta()}{#if upd}{@render updateMeta(entry.package.manifest.version, upd)}{/if}<span class="facts">{#if !upd}v{entry.package.manifest.version}{/if}{#if entry.state === "starting"} · {t("시작 중")}{:else if entry.state === "error"} · {t("오류")}{/if}</span>{#if needServer}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}{/snippet}
 		{#snippet control()}
 			{#if upd}{@render updateButton(upd, !!tasks.busy[id] || !!tasks.busy.$import || !!tasks.busy.$all)}{/if}
@@ -511,7 +510,7 @@
 	</ExtensionRow>
 {/snippet}
 
-<div class="extensions">
+<div class="extensions" use:listDetail={openEntry || openServer ? `extension-${selected}` : null}>
 	<div class="feedback" aria-live="polite" aria-atomic="true">
 		{#if tasks.error}<Notice tone="danger" animated>{tasks.error}</Notice>{/if}
 		{#if tasks.notice}<Notice tone="warn" animated>{tasks.notice}</Notice>{/if}
@@ -556,7 +555,7 @@
 			onpageevent={(event) => sendPageEvent(openServer, event)}
 			busy={!!tasks.busy[srvKey(openServer.name)]}
 			upgrade={(() => { const u = serverUpdate(openServer); return u ? { version: u.version, busy: !!updating[srvKey(openServer.name)], disabled: !!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
-			onback={() => (selected = null)}
+			onback={closeDetail}
 			onsave={(settings) => saveServerSettings(openServer, settings)}
 			oninstallclient={installCompanion}
 			onopenclient={(id) => (selected = id)}
@@ -615,7 +614,7 @@
 			{@const upd = serverUpdate(ext)}
 			{@const half = missingClient(ext.companion)}
 			<div class="ext-slot" animate:reflow>
-				<ExtensionRow name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half} onopen={() => (selected = srvKey(ext.name))}>
+				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half} onopen={() => (selected = srvKey(ext.name))}>
 					{#snippet notices()}
 						{#if half}{@render companionLine(ext.companion ?? "", !!tasks.busy.$import)}{/if}
 					{/snippet}

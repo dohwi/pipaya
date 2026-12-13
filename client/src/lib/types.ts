@@ -170,6 +170,8 @@ export interface Session {
 	accountPinned?: boolean;
 	systemPrompt: string;
 	tools: string[];
+	/** Missing on older servers; omitted tool names inherit the server default. */
+	toolOverrides?: Record<string, boolean>;
 	parentId: string | null;
 	/** Closed sessions are hidden from the active list; reopen with PATCH closed=false */
 	closed: boolean;
@@ -439,6 +441,8 @@ export interface AcpProfileInput {
 	 * answers with the password masked; sending that back keeps the stored one. Empty = the server's own way out.
 	 */
 	proxy?: string;
+	/** Concurrent CLI turns across all sessions on this account. Absent = unlimited. */
+	maxConcurrent?: number;
 	/** Takes part in automatic account switching (absent = yes). */
 	autoSwitch?: boolean;
 }
@@ -539,7 +543,8 @@ export interface AcpProfilesInfo {
 	/** Older servers omit it (no automatic account switching). */
 	failover?: Record<string, AcpFailoverEntry>;
 	/** The CLIs the server can run, with the names and marks the app shows for them (it carries none of its own). */
-	agents: { id: string; name: string; provider: string; icon: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
+	/** `icon`: the maker mark of a model whose id names none; `logo`: the CLI's own logo beside its name (older servers omit it). */
+	agents: { id: string; name: string; provider: string; icon: string; logo?: string; /** older servers omit it */ compaction?: AcpCompactionCaps }[];
 }
 
 export type TemplateScope = "global" | "project";
@@ -677,6 +682,8 @@ export interface ProviderInfo {
 	apiKey?: boolean;
 	/** Ships with the SDK (false = user-defined endpoint or extension) */
 	builtin?: boolean;
+	/** The connection's own logo beside its name: an agent CLI's official logo (a `TOOL_MARKS` id) or the one chosen for a custom connection (a mark or an `img:` upload). Absent = the pipaya mark (a built-in provider: its maker's). */
+	icon?: string;
 }
 
 export type LoginEvent =
@@ -776,6 +783,8 @@ export interface CustomProviderInput {
 	baseUrl: string;
 	api: ApiFormat;
 	authRequired: boolean;
+	/** The connection's own logo beside its name: a mark id or an uploaded `img:` image. Absent = the pipaya mark. */
+	icon?: string;
 	/** Most requests this connection runs at once (every session, subagent and helper); more wait in line. Absent = no limit. */
 	maxConcurrent?: number;
 	/** Outbound proxy for every request of the connection (http/https). "" = none; absent = keep the saved one. The mask keeps the saved password. */
@@ -920,6 +929,7 @@ export interface SubagentInput {
 export interface ToolsInfo {
 	delegate?: DelegatePolicy;
 	toggleable: string[];
+	acp?: string[];
 	locked: string[];
 	disabled: string[];
 }
@@ -1003,6 +1013,9 @@ export interface AssistantMessage {
 	servedTier?: ServiceTier;
 	stopReason: StopReason;
 	errorMessage?: string;
+	/** An agent CLI account spent its usage limit on this reply: when it comes back (when known), and whether the turn
+	 *  had already tried tools (then it was not re-run automatically). */
+	pipayaLimit?: { resetsAt?: number; ranTools?: true };
 	durationMs?: number;
 	timestamp: number;
 	usage?: {
@@ -1043,6 +1056,7 @@ export interface PipayaEvent<T = any> {
 export interface StreamDelta {
 	type: string;
 	contentIndex?: number;
+	offset?: number;
 	delta?: string;
 	content?: string;
 	toolCall?: ToolCallBlock;
@@ -1057,6 +1071,9 @@ export interface MessageNote { text: string; call: string; collapse?: boolean; d
 export type ToolState = "pending" | "awaiting_input" | "running" | "done" | "error" | "skipped";
 
 export interface ToolRun {
+	/** For history results loaded on demand. Keep the source seq even once loaded so rewind can evict it. */
+	resultSeq?: number;
+	deferredText?: { bytes: number; status: "idle" | "loading" | "error" };
 	/** Latest ACP tool metadata while the call is streaming. */
 	args?: Record<string, unknown>;
 	toolName?: string;
@@ -1067,6 +1084,8 @@ export interface ToolRun {
 	images?: ImageBlock[];
 	details?: Record<string, unknown>;
 	durationMs?: number;
+	/** When this client saw the call start (epoch ms); unknown for a call already running when the transcript loaded. */
+	startedAt?: number;
 	/** When the call finished (epoch ms): the result message's timestamp, or the moment the live end event came in. */
 	endedAt?: number;
 	/** Set while a call using ctx.ask waits for the user (state is "awaiting_input"). */
@@ -1125,6 +1144,8 @@ export interface AssistantItem {
 	streaming: boolean;
 	stopReason: StopReason;
 	error?: string;
+	/** The account's usage limit stopped this reply: the apps offer to go on with another model. */
+	limit?: { resetsAt?: number; ranTools?: true };
 	/** The provider/model that wrote this reply, kept so the logo above it stays the one used at the time. */
 	provider?: string;
 	model?: string;

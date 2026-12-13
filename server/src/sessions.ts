@@ -10,20 +10,20 @@ import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
 import { advertisedSkills, aggregateReadFiles, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, measureHistoryBytes, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
-import { mentionedSkills, readSkillText, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
+import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
-import { checkServiceTier, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
+import { checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
 import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
+import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
-import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel } from "./store.ts";
+import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
-import { BackgroundBashManager } from "./bg-bash.ts";
-import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
+import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
+import { ALWAYS_TOOLS, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
@@ -33,6 +33,7 @@ import type { GoalManager } from "./goals.ts";
 import { MCP_TOOL } from "./mcp-tool.ts";
 import { SCHEDULE_TOOL } from "./schedule-tool.ts";
 import { SIDEBAR_TOOL, type SidebarOps } from "./sidebar-tool.ts";
+import { DEVICE_PREFS_TOOL, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { repoOf } from "./git-info.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { sameName } from "./member-names.ts";
@@ -53,7 +54,7 @@ import type { FallbackModelSettings } from "./fallback-model.ts";
 import type { GuardSettings } from "./guard.ts";
 import { discoverTemplates, runPromptTemplate } from "./templates.ts";
 
-import { DEFAULT_DELEGATE_POLICY, type DelegatePolicyValue } from "./configuration.ts";
+import { DEFAULT_DELEGATE_POLICY, type Configuration, type DelegatePolicyValue } from "./configuration.ts";
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
@@ -64,7 +65,8 @@ import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./ac
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
-import { createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
+import { AcpStandby } from "./acp/standby.ts";
+import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { LegacyResume } from "./acp/legacy-tty.ts";
 
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
@@ -113,6 +115,11 @@ export type DelegateRun = DelegateCall & { free: boolean; running: boolean; mode
 
 // A JSON message body cannot tag itself as a server-generated notice.
 const questionNoticeKey = Symbol("questionNotice");
+/**
+ * Set only by the scheduler, for a task the owner made as it stands: nobody is at the keyboard, so an agent CLI's tool
+ * approvals in that run are answered without asking. A symbol, so no request body (HTTP, socket, extension) can carry it.
+ */
+export const ownerScheduledKey = Symbol("ownerScheduled");
 
 type SendInput = {
 	text: string;
@@ -125,6 +132,7 @@ type SendInput = {
 	clientRequestId?: string;
 	onAccepted?: () => void;
 	[questionNoticeKey]?: QuestionRequest;
+	[ownerScheduledKey]?: true;
 };
 
 export class SessionManager {
@@ -160,9 +168,10 @@ export class SessionManager {
 	private workdirOps: SessionWorkdirs;
 	/** `delegate` use per session: calls in the current run and subagents running right now. */
 	private delegates = new DelegateLimits();
-	/** Chat models usable now (provider/model), for the tool texts; refreshed before a run is set up, at most every few seconds. */
+	/** Chat models usable now (provider/model), refreshed on demand by list_models, at most every few seconds. */
 	private chatModelIds: string[] = [];
 	private chatModelsAt = 0;
+	private refreshingModels?: Promise<void>;
 	private closing = false;
 	private sweeper: ReturnType<typeof setInterval>;
 	/** Names, messages between sessions and `@name` hints. */
@@ -197,8 +206,8 @@ export class SessionManager {
 		private questions?: QuestionManager,
 		private compaction?: CompactionSettings,
 		private ext?: ExtensionHost,
-		/** Switchable tools the user turned off in the settings; withheld from every session. */
-		private disabledTools: () => string[] = () => [],
+		/** Server defaults; a session may override switchable tools only. */
+		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable">,
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
 		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
@@ -332,6 +341,11 @@ export class SessionManager {
 	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
 	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
 
+	private devicePrefsStore?: DevicePrefsOps;
+	setDevicePrefs(ops: DevicePrefsOps): void {
+		this.devicePrefsStore = ops;
+	}
+
 	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "allowedDir">): void {
 		this.sidebarStore = ops;
 	}
@@ -386,7 +400,6 @@ export class SessionManager {
 
 	/** True once the CLI reopened the conversation (whatever it replayed); false when it was not tried. */
 	private async importTerminalTurnsNow(id: string, sameConversation: boolean): Promise<boolean> {
-		await this.refreshChatModels();
 		const record = this.store.get(id);
 		if (this.closing || !record || record.closed || !this.acp) return false;
 		const model = this.registry.models.getModel(record.provider, record.model);
@@ -410,8 +423,8 @@ export class SessionManager {
 				const seq = live.nextSeq++;
 				if (msg.role === "user") live.currentTurnSeq = seq;
 				this.store.appendMessage(id, seq, msg);
-				live.agent.state.messages = [...live.agent.state.messages, msg];
-				const event = this.bus.publish(id, "message_end", { seq, message: msg });
+				live.agent.state.messages.push(msg);
+				const event = this.bus.publish(id, "message_end", { seq, message: stripToolMessageImages(msg) });
 				this.acpToolMessages.set(msg, { seq, eventId: event.id });
 				this.ext?.notify("message_end", { sessionId: id, message: msg, seq }, id);
 			}
@@ -420,8 +433,12 @@ export class SessionManager {
 	}
 
 	view(record: SessionRecord): SessionRecord {
+		const live = this.registry.models.getModel(record.provider, record.model);
+		const thinkingLevel = clampThinkingLevel(record.thinkingLevel, live);
+		const acp = isAcpProvider(record.provider);
 		// agent CLI sessions are chats only; `runtime` stays for clients that read it
-		return isAcpProvider(record.provider) ? { ...record, runtime: "acp" } : record;
+		if (!acp && thinkingLevel === record.thinkingLevel) return record;
+		return { ...record, thinkingLevel, ...(acp ? { runtime: "acp" } : {}) };
 	}
 
 	private goalOps(selfId: string): ToolContext["goals"] {
@@ -445,6 +462,37 @@ export class SessionManager {
 			reload: (name) => m.reload(name),
 			waitFor: (name, timeoutMs, signal) => m.waitFor(name, timeoutMs, signal),
 		};
+	}
+
+	private toolChoices(id?: string): { disabled: string[]; pinned: string[] } {
+		const defaults = this.toolSettings?.disabledTools() ?? [];
+		const overrides = id && id !== "preview" ? this.store.toolOverrides(id) : {};
+		const pinned: string[] = [];
+		if (!Object.keys(overrides).length) return { disabled: defaults, pinned };
+		const off = new Set(defaults);
+		// An extension may have left or become locked since this preference was saved.
+		for (const name of this.toolSettings?.toggleable() ?? []) {
+			if (overrides[name] === false) off.add(name);
+			else if (overrides[name] === true) {
+				off.delete(name);
+				pinned.push(name);
+			}
+		}
+		return { disabled: [...off], pinned };
+	}
+
+	private disabledTools(id?: string): string[] {
+		return this.toolChoices(id).disabled;
+	}
+
+	private refreshTools(live: Live): void {
+		live.toolsDirty = true;
+		// Some CLIs cache tools/list at startup. Keep the active lease until the run ends.
+		if (live.acp) live.retireAcp = true;
+	}
+
+	notifyToolDefaultsChanged(): void {
+		for (const live of this.live.values()) this.refreshTools(live);
 	}
 
 	/** Called when the server's MCP tool set changes so active runs pick up added/removed MCP tools on their next turn. */
@@ -522,16 +570,7 @@ export class SessionManager {
 		if (set) return set;
 		set = new Set<string>();
 		const compactionSeq = this.store.latestCompaction(sessionId)?.uptoSeq ?? 0;
-		for (const row of this.store.toolResults(sessionId, MCP_SEARCH_TOOL)) {
-			if (row.seq <= compactionSeq) continue;
-			const details = (row.message as { details?: { guided?: unknown; instructed?: unknown } }).details;
-			for (const list of [details?.guided, details?.instructed]) {
-				if (!Array.isArray(list)) continue;
-				for (const srv of list) {
-					if (typeof srv === "string" && srv) set.add(srv);
-				}
-			}
-		}
+		for (const key of this.store.toolResultDetailStrings(sessionId, [MCP_SEARCH_TOOL, MCP_SKILL_TOOL], ["guided", "instructed"], compactionSeq)) set.add(key);
 		this.guidedMcpServers.set(sessionId, set);
 		return set;
 	}
@@ -543,13 +582,23 @@ export class SessionManager {
 	}
 
 	/**
+	 * Delivery from a tool result (`mcp_skill`, `mcp_search`): seen from now on, and "just shown" for the rest of the
+	 * current step, so a sibling call later in the same assistant message waits until the model has read it.
+	 */
+	private markDeliveredMcpGuides(sessionId: string, keys: readonly string[]): void {
+		this.markGuidedMcpServers(sessionId, keys);
+		const step = this.live.get(sessionId)?.instructionsGate;
+		if (step) for (const k of keys) step.shown.add(k);
+	}
+
+	/**
 	 * MCP blocks of the system prompt: attached guides and server instructions (non-deferred mode only, see
 	 * `mcpGuidesAndInstructions`) plus the metadata of skills MCP servers serve themselves (both modes; these follow the
 	 * live connection, so a server that disconnects drops them).
 	 */
 	private currentMcpGuides(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
 		if (out) out.instructionKeys = undefined;
-		const serverSkills = this.promptMcpServerSkills();
+		const serverSkills = this.promptMcpServerSkills(id);
 		const guides = this.mcpGuidesAndInstructions(id, snapshot, out);
 		return [guides, serverSkills].filter(Boolean).join("\n\n");
 	}
@@ -558,8 +607,8 @@ export class SessionManager {
 	 * Metadata of skills served by MCP servers themselves (untrusted, bodies fetched on demand with `mcp_skill`), in both
 	 * deferred and non-deferred mode. Empty when no server serves skills or `mcp_skill` is switched off.
 	 */
-	private promptMcpServerSkills(): string {
-		if (!this.mcp || this.disabledTools().includes(MCP_SKILL_TOOL)) return "";
+	private promptMcpServerSkills(id?: string): string {
+		if (!this.mcp || this.disabledTools(id).includes(MCP_SKILL_TOOL)) return "";
 		return formatMcpSkillsPrompt(this.mcp.serverSkillCatalog());
 	}
 
@@ -570,7 +619,7 @@ export class SessionManager {
 	 */
 	private mcpGuidesAndInstructions(id: string | undefined, snapshot: Pick<ContextSnapshot, "cwd" | "tools">, out?: { instructionKeys?: ReadonlySet<string> }): string {
 		if (!this.mcp || this.mcp.isDeferred()) return "";
-		const rendered = this.promptMcpInstructions();
+		const rendered = this.promptMcpInstructions(id);
 		if (out && rendered.keys.length) out.instructionKeys = new Set(rendered.keys);
 		const serverInstructions = rendered.text;
 		const configured = this.skills ? this.mcp.enabledServerSkills() : [];
@@ -590,9 +639,9 @@ export class SessionManager {
 	 * Untrusted server-sent `InitializeResult.instructions` for the non-deferred system prompt (scoped, escaped, capped),
 	 * only for servers with at least one tool sessions are actually offered (switched-off tools excluded).
 	 */
-	private promptMcpInstructions(): { text: string; keys: string[] } {
+	private promptMcpInstructions(id?: string): { text: string; keys: string[] } {
 		if (!this.mcp || this.mcp.isDeferred()) return { text: "", keys: [] };
-		const disabled = new Set(this.disabledTools());
+		const disabled = new Set(this.disabledTools(id));
 		const exposed = new Set([...this.mcp.toolServers()].filter(([n]) => !disabled.has(n)).map(([, srv]) => srv));
 		return formatMcpInstructionsPrompt(this.mcp.enabledServerInstructions().filter((e) => exposed.has(e.server)));
 	}
@@ -631,13 +680,20 @@ export class SessionManager {
 	 */
 	private mcpInstructionsHold(server: string, hit: McpCallInstructions, state: McpInstructionsGateState): string | undefined {
 		const step = state.step.current;
-		if (step?.shown.has(hit.key)) {
+		const parts = [{ key: hit.key, block: hit.block }, ...(hit.guides ?? [])];
+		if (parts.some((p) => step?.shown.has(p.key))) {
 			return `Not executed: the server instructions for "${server}" were just shown with another call in this step; read them, then call the tool again if it is still appropriate.`;
 		}
-		if (state.seen(hit.key)) return undefined;
-		state.markSeen(hit.key);
-		step?.shown.add(hit.key);
-		return `Not executed yet: MCP server "${server}" sent usage instructions you have not seen in this conversation. Read them, then call the tool again if it is still appropriate.\n\n${hit.block}`;
+		const unseen = parts.filter((p) => !state.seen(p.key));
+		if (!unseen.length) return undefined;
+		for (const p of unseen) {
+			state.markSeen(p.key);
+			step?.shown.add(p.key);
+		}
+		const instr = unseen.some((p) => p.key === hit.key);
+		const guide = unseen.some((p) => p.key !== hit.key);
+		const what = instr && guide ? "usage instructions and a required usage guide" : instr ? "usage instructions" : "a required usage guide";
+		return `Not executed yet: MCP server "${server}" sent ${what} you have not seen in this conversation. Read and follow them, then call the tool again if it is still appropriate.\n\n${unseen.map((p) => p.block).join("\n\n")}`;
 	}
 
 	/**
@@ -681,14 +737,14 @@ export class SessionManager {
 		return {
 			list: (all) => s.list(all ? undefined : selfId),
 			create: ({ session, title, prompt, runAt, everyMs }) =>
-				s.create({ sessionId: target(session), title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId }),
-			update: (id, patch) => s.update(id, patch),
+				s.create({ sessionId: target(session), title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId, byAgent: true }),
+			update: (id, patch) => s.update(id, patch, { byAgent: true }),
 			delete: (id) => {
 				const t = s.get(id);
 				s.delete(id);
 				return t;
 			},
-			run: (id) => s.runNow(id),
+			run: (id) => s.runNow(id, { byAgent: true }),
 			createdBy: (id) => s.createdBy(id),
 			label: (id) => {
 				if (id === selfId) return "this session";
@@ -751,10 +807,11 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
-		const auto = isAutoModel(input.model);
+		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
+		const auto = isAutoModel(this.splitSpec(input.provider, input.model, this.registry.defaultSelection?.()?.provider).model);
 		const { provider, model } = await this.resolveModel(input.provider, input.model);
 		this.assertChatModel(provider, model);
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
@@ -764,33 +821,48 @@ export class SessionManager {
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
 		this.assertVisibleModel(provider, model);
+		const liveModel = this.registry.models.getModel(provider, model);
+		// Re-read after model resolution. /clear moves the handle and copies preferences, never messages or a CLI binding.
+		const source = opts?.clearFrom ? this.get(opts.clearFrom) : undefined;
+		if (source?.closed) throw conflict("cannot clear a closed session");
+		const pending = source && this.store.clearReplacement(source.id);
+		if (pending) return this.view(pending);
+		const freshName = this.peers.newName(parentId);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
-			title: input.title?.trim() || "New session",
-			name: this.peers.newName(parentId),
-			purpose: "",
+			title: source?.title ?? (input.title?.trim() || "New session"),
+			name: source?.name || freshName,
+			...(source?.name ? { namePinned: true } : {}),
+			purpose: source && !this.store.describeState(source.id).purposeAuto ? source.purpose : "",
 			cwd,
+			...(source?.activeDir ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
 			provider,
 			model,
-			thinkingLevel: input.thinkingLevel ?? this.defaultThinkingLevel(provider, model),
+			thinkingLevel: clampThinkingLevel(input.thinkingLevel ?? this.defaultThinkingLevel(provider, model), liveModel),
 			...(isAcpProvider(provider) && input.accountPinned && !auto ? { accountPinned: true } : {}),
-			systemPrompt: input.systemPrompt ?? this.defaultSystemPrompt(),
-			tools,
+			systemPrompt: source?.systemPrompt ?? input.systemPrompt ?? this.defaultSystemPrompt(),
+			tools: source?.tools ?? tools,
+			// Derived chats keep explicit restrictions, but a parent's opt-in is not permission for a new agent.
+			toolOverrides: source?.toolOverrides ?? (parentId ? Object.fromEntries(Object.entries(this.store.toolOverrides(parentId)).filter(([, on]) => !on)) : {}),
 			parentId,
 			closed: false,
 			scheduled: Boolean(input.scheduled),
 			createdAt: now,
 			updatedAt: now,
 		};
-		this.store.create(record);
+		if (source) {
+			const previous = this.store.createReplacement(source.id, record, freshName);
+			this.workdirOps.noteInitialDir(record);
+			this.bus.publish(source.id, "session_updated", this.view(previous));
+		} else this.store.create(record);
 		const view = this.view(record);
 		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
 		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
 		// a chat the person just made starts its CLI now, so the first prompt (seconds away) does not wait for it; that start
 		// also reads the CLI's models. Not for forks or handoffs: their history is copied in after this returns.
-		if (opts?.warm && !this.warmAcp(id) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
+		if (opts?.warm && !this.warmAcp(id, true) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
 		return view;
 	}
 
@@ -925,15 +997,49 @@ export class SessionManager {
 		};
 	}
 
+	/** Repeatedly opening an unchanged, unloaded session should not decode or sum its history again. */
+	detailMetrics(record: SessionRecord): { usage: UsageTotals; context?: { tokens: number | null; contextWindow: number } } {
+		const { id } = record;
+		if (this.live.has(id)) return { usage: this.store.usage(id), context: this.contextUsage(id) ?? undefined };
+		const model = this.registry.models.getModel(record.provider, record.model);
+		const { usage, tokens } = this.store.detailMetrics(id, model ? () => this.historyContextTokens(id) : undefined);
+		return { usage, context: model ? { tokens: tokens ?? null, contextWindow: model.contextWindow } : undefined };
+	}
+
 	/** Tokens the next model request will carry (last real usage + estimate of what followed) against the model's window. */
 	contextUsage(id: string): { tokens: number | null; contextWindow: number } | null {
 		const record = this.get(id);
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) return null;
 		const live = this.live.get(id);
-		const messages = live ? live.agent.state.messages : this.projectedMessages(id);
-		const systemChars = live ? live.agent.state.systemPrompt.length : 0;
-		return { tokens: contextTokens(messages, systemChars, this.store.latestCompaction(id)?.createdAt), contextWindow: model.contextWindow };
+		const tokens = live
+			? contextTokens(live.agent.state.messages, live.agent.state.systemPrompt.length, this.store.latestCompaction(id)?.createdAt)
+			: this.historyContextTokens(id);
+		return { tokens, contextWindow: model.contextWindow };
+	}
+
+	private historyContextTokens(id: string): number | null {
+		// Keep the compaction boundary and every page in one read snapshot, including
+		// when another connection rewinds this session between two pages.
+		return this.store.database.transaction(() => this.readHistoryTokens(id))();
+	}
+
+	private readHistoryTokens(id: string): number | null {
+		const compacted = this.store.latestCompaction(id);
+		const after = compacted?.uptoSeq ?? -1;
+		// A valid usage anchor can sit just outside the first page (e.g. a batch of tool calls).
+		// Count only the suffix after it and keep memory bounded even when there is no anchor.
+		let before = Infinity, trailing = 0, limit = 16;
+		for (;;) {
+			const page = this.store.messages(id, { after, before, tail: limit });
+			const messages = page.map(row => row.message);
+			const anchored = anchoredContextTokens(messages, compacted?.createdAt);
+			if (anchored !== null) return anchored + trailing;
+			for (const message of messages) trailing += estimateTokens(message);
+			if (page.length < limit || page[0]!.seq <= after + 1) return compacted ? null : trailing;
+			before = page[0]!.seq;
+			limit = 128;
+		}
 	}
 
 	/** Always-numeric token estimate used for automatic compaction thresholds (never null after compaction). */
@@ -1216,12 +1322,24 @@ export class SessionManager {
 		return live ? { context: { messages: live.agent.state.messages.slice(), tools } } : undefined;
 	}
 
-	async configureSession(id: string, patch: SessionPatch): Promise<SessionRecord> {
+	async configureSession(id: string, input: Omit<SessionPatch, "toolOverrides"> & { toolOverrides?: Record<string, boolean | null> }): Promise<SessionRecord> {
+		const { toolOverrides, ...rest } = input;
+		let patch: SessionPatch = rest;
 		if (patch.serviceTier) {
 			const current = this.get(id);
 			const { provider, model } = this.splitSpec(patch.provider, patch.model ?? current.model, current.provider);
 			await checkServiceTier(this.registry, provider ?? current.provider, model ?? current.model, patch.serviceTier);
 			patch = { ...patch, provider: provider ?? current.provider, model: model ?? current.model };
+		}
+		if (toolOverrides) {
+			// Merge after the last await: edits from other devices to untouched tools survive.
+			const changes = Object.entries(toolOverrides);
+			const next = changes.length ? { ...this.get(id).toolOverrides } : {};
+			for (const [key, on] of changes) {
+				if (on === null) delete next[key];
+				else next[key] = on;
+			}
+			patch.toolOverrides = next;
 		}
 		return this.update(id, patch);
 	}
@@ -1235,23 +1353,41 @@ export class SessionManager {
 			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
 		}
 		const clean: SessionPatch = { ...patch };
+		if (patch.name !== undefined && !options?.automatic) {
+			this.peers.validateName(patch.name, current.name);
+			clean.namePinned = true;
+		}
+		if (patch.toolOverrides) {
+			const can = new Set(this.toolSettings?.toggleable());
+			for (const [name, on] of Object.entries(patch.toolOverrides)) {
+				// Allow keeping a dormant preference (e.g. while no image model is configured), not adding one.
+				if (!can.has(name) && current.toolOverrides?.[name] !== on) throw badRequest(`${name} is not switchable`);
+			}
+		}
 		// only an agent CLI chat has an account to keep; moving to an API model drops the mark
 		if (!isAcpProvider(patch.provider ?? current.provider)) {
 			delete clean.accountPinned;
 			if (current.accountPinned) clean.accountPinned = false;
 		}
 
+		const targetProvider = patch.provider ?? current.provider;
+		const targetModel = patch.model ?? current.model;
+		const modelChanging = targetProvider !== current.provider || targetModel !== current.model;
+		const targetLive = this.registry.models.getModel(targetProvider, targetModel);
 		if (patch.provider !== undefined || patch.model !== undefined) {
-			const provider = patch.provider ?? current.provider;
-			const model = patch.model ?? current.model;
 			// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
-			if (patch.serviceTier === undefined && (model !== current.model || provider !== current.provider)) clean.serviceTier = this.startingTier(provider, model);
-			if (!this.registry.models.getModel(provider, model)) throw badRequest(`unknown model ${provider}/${model}${this.availableModelsHint()}`);
-			if (provider !== current.provider || model !== current.model) this.assertVisibleModel(provider, model);
-			this.assertChatModel(provider, model);
+			if (patch.serviceTier === undefined && modelChanging) clean.serviceTier = this.startingTier(targetProvider, targetModel);
+			if (!targetLive) throw badRequest(`unknown model ${targetProvider}/${targetModel}${this.availableModelsHint()}`);
+			if (modelChanging) this.assertVisibleModel(targetProvider, targetModel);
+			this.assertChatModel(targetProvider, targetModel);
 			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
 			// A first prompt still on its way (before it is stored) counts too.
-			if ((this.store.nextSeq(id) > 0 || this.isRunning(id)) && !sameAgentFamily(current, { provider, model })) throw agentLocked(current, { provider, model });
+			if ((this.store.nextSeq(id) > 0 || this.isRunning(id)) && !sameAgentFamily(current, { provider: targetProvider, model: targetModel })) throw agentLocked(current, { provider: targetProvider, model: targetModel });
+		}
+		if (patch.thinkingLevel !== undefined || modelChanging) {
+			const base = patch.thinkingLevel ?? (modelChanging ? ((targetLive ? modelDefaultLevel(targetLive) : undefined) ?? current.thinkingLevel) : current.thinkingLevel);
+			const clamped = clampThinkingLevel(base, targetLive);
+			if (patch.thinkingLevel !== undefined || clamped !== current.thinkingLevel) clean.thinkingLevel = clamped;
 		}
 		if (patch.tools !== undefined || patch.systemPrompt !== undefined) {
 			// The prompt and tool declarations are baked into the transcript head; changing them
@@ -1268,7 +1404,7 @@ export class SessionManager {
 		if (patch.closed === false && current.closed) {
 			this.assertRoom();
 			// A closed session keeps its name (nobody else may take it), so on resume it has it again.
-			clean.name = this.peers.resumedName(current);
+			clean.name ??= this.peers.resumedName(current);
 		}
 		const updated = this.store.update(id, clean);
 		if (!updated) throw notFound("session");
@@ -1314,6 +1450,7 @@ export class SessionManager {
 			this.goals?.onSessionClosed(id);
 		}
 		if (live) {
+			if (clean.toolOverrides) this.refreshTools(live);
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
 				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
@@ -1338,9 +1475,10 @@ export class SessionManager {
 	private defaultThinkingLevel(provider: string, model: string): ThinkingLevel {
 		const live = this.registry.models.getModel(provider, model);
 		const own = live ? modelDefaultLevel(live) : undefined;
-		if (own) return own;
+		if (own) return clampThinkingLevel(own, live);
 		const saved = this.registry.defaultSelection?.();
-		return saved && saved.provider === provider && saved.model === model && saved.thinkingLevel ? saved.thinkingLevel : "medium";
+		const want = saved && this.isSavedDefault(saved, provider, model) && saved.thinkingLevel ? saved.thinkingLevel : "medium";
+		return clampThinkingLevel(want, live);
 	}
 
 	/**
@@ -1350,8 +1488,15 @@ export class SessionManager {
 	 */
 	private startingTier(provider: string, model: string): ServiceTier | null {
 		const saved = this.registry.defaultSelection?.();
-		const chosen = saved?.provider === provider && saved.model === model ? saved.serviceTier : undefined;
+		const chosen = saved && this.isSavedDefault(saved, provider, model) ? saved.serviceTier : undefined;
 		return chosen !== undefined ? chosen : (modelDefaultTier(this.registry.models.getModel(provider, model)) ?? null);
+	}
+
+	/** Whether a chat on `provider`/`model` is the saved default: that very model, or an account's same model when the default is "any account". */
+	private isSavedDefault(saved: { provider: string; model: string }, provider: string, model: string): boolean {
+		if (saved.provider !== provider) return false;
+		if (saved.model === model) return true;
+		return isAutoModel(saved.model) && !isAutoModel(model) && model.includes("/") && model.slice(model.indexOf("/")) === saved.model.slice(saved.model.indexOf("/"));
 	}
 
 	/** A subagent on the session's own model runs at the session's speed, on another model at that model's own default. */
@@ -1369,9 +1514,10 @@ export class SessionManager {
 		return this.live.get(id)?.running ?? false;
 	}
 
-	/** True when the session has no messages, no saved context, no goal or scheduled tasks, and no active/pending run. */
+	/** Keep an intentionally configured session even if it has not received a message yet. */
 	isEmpty(id: string): boolean {
-		this.get(id);
+		const record = this.get(id);
+		if (record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
 		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
@@ -1412,6 +1558,16 @@ export class SessionManager {
 		}
 		this.store.delete(id);
 		this.bus.publish(null, "session_deleted", { id });
+	}
+
+	/** The client swaps this empty replacement into the old pane before closing the original. */
+	async clearedSession(id: string): Promise<SessionRecord> {
+		const src = this.get(id);
+		if (src.closed) throw conflict("cannot clear a closed session");
+		const pending = this.store.clearReplacement(id);
+		if (pending) return this.view(pending);
+		const { cwd, provider, model, thinkingLevel, serviceTier, accountPinned, scheduled } = src;
+		return this.create({ cwd, provider, model, thinkingLevel, serviceTier, accountPinned, scheduled }, null, { clearFrom: id, warm: true });
 	}
 
 	async fork(id: string, atSeq?: number, title?: string): Promise<SessionRecord> {
@@ -1741,9 +1897,6 @@ export class SessionManager {
 		preparing?.throwIfAborted();
 		this.assertChatModel(record.provider, record.model);
 		if (isAcpProvider(record.provider)) {
-			// Subscription agent CLIs are for a person at the keyboard: unattended scheduled runs go through API models instead.
-			// 400, not 409: the scheduler reads 409 as "busy, try later"; this is a failure it records (and switches off after repeats)
-			if (input.origin === "schedule") throw badRequest("scheduled tasks cannot run on an agent CLI profile; give the task's session an API model");
 			if (input.command?.name === "compact") throw badRequest("the agent CLI manages its own context; /compact is not available here");
 		}
 		const requestedMode = input.mode ?? "prompt";
@@ -1790,13 +1943,15 @@ export class SessionManager {
 			const running = this.live.get(id);
 			if (requestedMode === "prompt" && running?.running && !(running.acp && running.stopCause)) throw conflict('session is busy; send with mode "steer" or "follow_up"');
 		}
-		await this.refreshChatModels();
+		// The selected model is resolved by ensureLive. Scanning every provider belongs to
+		// peer(list_models), not the critical path of a normal or CLI message.
 		preparing?.throwIfAborted();
 		let fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
 		let live = this.ensureLive(fresh);
+		let needsRefresh = !!(input.files?.length || input.images?.length);
 		const uploadDir = isAcpProvider(fresh.provider) ? cwd : workDirOf(fresh);
 
 		const content: ({ type: "text"; text: string } | ImageContent)[] = [{ type: "text", text: input.text }, ...extraParts];
@@ -1805,7 +1960,7 @@ export class SessionManager {
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
 		if (input.origin !== "goal") this.goals?.cancelPending(id);
-		if (this.skills && !cliCommand) {
+		if (this.skills && !cliCommand && input.text.includes(SKILL_CALL_PREFIX)) {
 			const callable = this.skills.callable(fresh.cwd, id);
 			for (const name of mentionedSkills(input.text, callable.map((s) => s.name))) {
 				const skill = callable.find((s) => s.name === name)!;
@@ -1822,7 +1977,7 @@ export class SessionManager {
 			const saved = await saveUploads(uploadDir, input.files);
 			content.push({ type: "text", text: filesNote(saved) });
 		}
-		// After all awaits (refreshChatModels / file uploads), wait for any newly started compaction (or auto-mode abort) to settle.
+		// After file uploads, wait for any newly started compaction (or auto-mode abort) to settle.
 		if (isAuto || requestedMode === "prompt") {
 			for (let tries = 0; tries < 20; tries++) {
 				const settleWait = this.settledOrCutLoose.get(live) ?? live.settled;
@@ -1841,15 +1996,19 @@ export class SessionManager {
 				if (rechecked.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 				fresh = rechecked;
 				live = this.ensureLive(fresh);
+				needsRefresh = true;
 			}
 		}
 		preparing?.throwIfAborted();
-		// Re-check closed/deleted after all awaits — zero awaits remain before queueing or starting run().
-		fresh = this.store.get(id);
-		if (!fresh) throw notFound("session");
-		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
-		if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
-		live = this.ensureLive(fresh);
+		// Nothing could change concurrently on the synchronous path. In particular, don't
+		// rediscover skills, re-read AGENTS.md and rebuild every tool twice for a plain send.
+		if (needsRefresh) {
+			fresh = this.store.get(id);
+			if (!fresh) throw notFound("session");
+			if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+			if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
+			live = this.ensureLive(fresh);
+		}
 
 		const question = input[questionNoticeKey];
 		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
@@ -1873,6 +2032,8 @@ export class SessionManager {
 			if (!isAuto) this.assertJoinable(id, mode); // again: the uploads above took a while, the run may have ended or been stopped
 			// A person joining a run that another session started makes it a run for the person; a peer never takes it back.
 			if (origin === "user") live.origin = "user";
+			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
+			live.unattended = false;
 			sentText.set(message, input.text);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
@@ -1938,6 +2099,8 @@ export class SessionManager {
 			const next = this.promptOrNextQueued(live, message);
 			if (next) await live.agent.prompt(next);
 		}, question ? undefined : message, undefined, recallCandidate);
+		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
+		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
 		return { accepted: "prompt" };
 	}
 
@@ -2215,6 +2378,7 @@ export class SessionManager {
 	shutdown(): void {
 		clearInterval(this.sweeper);
 		this.closing = true;
+		void this.standby.clear();
 		for (const id of this.preparingAcpSends.keys()) this.stopPreparingAcpSends(id);
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
 		this.activeBtw.clear();
@@ -2312,6 +2476,7 @@ export class SessionManager {
 			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs()]);
 		}
 		if (this.bgBashShutdown) await this.bgBashShutdown;
+		if (this.closing) await this.standby.clear();
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
 		await Promise.all([...this.acpClosingById.values()]);
 		// agy subagent processes a detached run still holds (with a login copy in their folder): stop and remove them
@@ -2320,6 +2485,26 @@ export class SessionManager {
 
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
 	private acpClosingById = new Map<string, Promise<void>>();
+	private readonly standby = new AcpStandby();
+
+	/** A new-chat menu or unsent draft. Do not create directories, session records or bridge leases. */
+	prepareAcp(provider: string, model: string, cwd?: string): boolean {
+		if (!this.acp || this.closing || !isAcpProvider(provider)) return false;
+		try {
+			const dir = resolve(this.defaultWorkdir(), cwd?.trim() || ".");
+			if (this.cfg.restrictWorkspace && !isInside(this.cfg.workspaceRoot, dir)) return false;
+			if (!statSync(dir).isDirectory()) return false;
+			const selected = isAutoModel(model) ? this.accountFor(provider, model) : model;
+			const profile = acpProfileOf(selected);
+			if (!this.registry.models.getModel(provider, selected) || !this.acp.profiles.warmable(provider, profile)) return false;
+			if ([...this.live.values()].filter(l => l.acp?.warmed && !l.running).length >= ACP_WARM_MAX) return false;
+			const { agent, launch } = chatLaunch(this.acp.profiles, profile);
+			return this.standby.prepare({ profile, cwd: dir, launch }, agent);
+		} catch { return false; } // The actual create request validates the choice and reports errors.
+	}
+
+	clearAcpStandby(profile: string) { void this.standby.clear(profile); }
+
 	/** When warming a session's CLI last failed: the next tries wait, so a broken start is not retried on every keystroke. */
 	private acpWarmFailedAt = new Map<string, number>();
 
@@ -2329,10 +2514,10 @@ export class SessionManager {
 	 * longer), which the first prompt otherwise waits through. Nothing is prompted, and a failure here is left to the next
 	 * send, which starts the CLI again and reports why. Returns whether a CLI is starting or already running.
 	 */
-	warmAcp(id: string): boolean {
+	warmAcp(id: string, newChat = false): boolean {
 		if (!this.acp || this.closing || this.rewinding.has(id) || this.terminalImports.has(id)) return false;
 		const record = this.store.get(id);
-		// scheduled chats never run on a CLI; a legacy terminal conversation is reopened by its own import on send
+		// a scheduled chat starts its CLI when its task runs, not when it is opened; a legacy terminal conversation is reopened by its own import on send
 		if (!record || record.closed || record.scheduled || !isAcpProvider(record.provider) || this.legacyResume(record)) return false;
 		// a removed worktree moves the chat home when it next runs; opening or typing in it must not do that
 		if (isGone(record.activeDir)) return false;
@@ -2340,7 +2525,7 @@ export class SessionManager {
 		if (Date.now() - (this.acpWarmFailedAt.get(id) ?? 0) < ACP_WARM_RETRY_MS) return false;
 		if (!this.acp.profiles.warmable(record.provider, acpProfileOf(record.model))) return false;
 		let live: Live;
-		try { live = this.ensureLive(record); } catch { return false; }
+		try { live = this.ensureLive(record, newChat); } catch { return false; }
 		if (!live.acp || live.running) return false;
 		live.lastActive = Date.now();
 		if (live.acp.warmed) return true;
@@ -2376,6 +2561,7 @@ export class SessionManager {
 		live.running = true;
 		this.stopped.delete(id);
 		live.origin = origin;
+		live.unattended = false;
 		live.runStartedAt = Date.now();
 		live.turns = 0;
 		live.hinted = undefined;
@@ -2447,7 +2633,7 @@ export class SessionManager {
 						},
 						dropLastReply: () => this.dropLastReply(id, live),
 						continueRun: () => live.agent.continue(),
-						onRetry: (notice) => this.bus.publish(id, "run_retrying", notice, { ephemeral: true }),
+						onRetry: (notice) => this.bus.publish(id, "run_retrying", notice.restart ? { ...notice, pendingDrop: true } : notice, { ephemeral: true }),
 						catchErrors: true,
 					});
 					if (retried.forceStopped) return; // run_finished was already published when it was cut loose
@@ -2743,7 +2929,7 @@ export class SessionManager {
 			for (const key of candidates.slice(0, take)) omitted.add(key);
 			live.omittedImages = omitted;
 			const reason = retryReason(`${last.errorMessage ?? "request refused"} → leaving ${take} older picture${take === 1 ? "" : "s"} out`);
-			this.bus.publish(id, "run_retrying", { attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
+			this.bus.publish(id, "run_retrying", { provider: last.provider, model: last.model, attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, pendingDrop: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
 			this.dropLastReply(id, live);
 			tried = true;
 			try {
@@ -2795,16 +2981,17 @@ export class SessionManager {
 				const prevModel = live.agent.state.model;
 				const prevThinking = live.agent.state.thinkingLevel;
 				live.agent.state.model = fbModel;
-				live.agent.state.thinkingLevel = fb.thinkingLevel ?? this.defaultThinkingLevel(fb.provider, fb.model);
+				live.agent.state.thinkingLevel = clampThinkingLevel(fb.thinkingLevel ?? this.defaultThinkingLevel(fb.provider, fb.model), fbModel);
 				try {
 					await live.agent.continue();
 				} finally {
 					const latest = this.store.get(id);
-					live.agent.state.model = (latest && this.registry.models.getModel(latest.provider, latest.model)) ?? prevModel;
-					live.agent.state.thinkingLevel = latest?.thinkingLevel ?? prevThinking;
+					const restoredModel = (latest && this.registry.models.getModel(latest.provider, latest.model)) ?? prevModel;
+					live.agent.state.model = restoredModel;
+					live.agent.state.thinkingLevel = clampThinkingLevel(latest?.thinkingLevel ?? prevThinking, restoredModel);
 				}
 			},
-			onRetry: (notice) => this.bus.publish(id, "run_retrying", notice, { ephemeral: true }),
+			onRetry: (notice) => this.bus.publish(id, "run_retrying", notice.restart ? { ...notice, pendingDrop: true } : notice, { ephemeral: true }),
 			catchErrors: true,
 		});
 		if (res.forceStopped) return { attempted: false };
@@ -2837,11 +3024,7 @@ export class SessionManager {
 		} catch { return false; } // compact() already published why
 		const after = live.agent.state.messages;
 		const tail = after[after.length - 1];
-		if (tail?.role === "assistant" && tail.stopReason === "error") {
-			this.store.deleteLastMessage(id);
-			live.nextSeq--;
-			live.agent.state.messages = after.slice(0, -1);
-		}
+		if (tail?.role === "assistant" && tail.stopReason === "error") this.dropLastReply(id, live);
 		const next = live.agent.state.messages[live.agent.state.messages.length - 1];
 		return !!next && next.role !== "assistant" && next.role !== "system";
 	}
@@ -2910,9 +3093,11 @@ export class SessionManager {
 		this.store.deleteLastMessage(id);
 		live.nextSeq--;
 		live.agent.state.messages = live.agent.state.messages.slice(0, -1);
+		// run_retrying is live-only and the backoff can be cancelled. Persist the actual removal.
+		this.bus.publish(id, "reply_dropped", { seq: live.nextSeq });
 	}
 
-	private ensureLive(record: SessionRecord): Live {
+	private ensureLive(record: SessionRecord, newChat = false): Live {
 		// a worktree removed since the last run sends the session home before its tools are built
 		if (isGone(record.activeDir) && !this.live.get(record.id)?.running) { this.workdirOps.homeIfGone(record.id); record = this.store.get(record.id) ?? record; }
 		let existing = this.live.get(record.id);
@@ -2944,7 +3129,7 @@ export class SessionManager {
 
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) throw badRequest(`model ${record.provider}/${record.model} is not available`);
-		if (isAcpProvider(record.provider)) return this.ensureAcpLive(record, model);
+		if (isAcpProvider(record.provider)) return this.ensureAcpLive(record, model, newChat);
 
 		const history = this.projectedMessages(record.id);
 		const snapshot = this.store.context(record.id) ?? this.store.captureContext(record.id, {
@@ -2972,13 +3157,16 @@ export class SessionManager {
 			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver), requestedTier(m.provider, m.id));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
-			onRetry: (attempt, maxRetries, delayMs, errorMessage) => this.bus.publish(record.id, "run_retrying", { attempt, maxRetries, delayMs, ...(retryReason(errorMessage) ? { reason: retryReason(errorMessage) } : {}) }, { ephemeral: true }),
+			onRetry: (attempt, maxRetries, delayMs, errorMessage, source) => {
+				const reason = retryReason(errorMessage);
+				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}) }, { ephemeral: true });
+			},
 		});
 		const agent = new Agent({
 			initialState: {
 				systemPrompt: buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides),
 				model,
-				thinkingLevel: record.thinkingLevel,
+				thinkingLevel: clampThinkingLevel(record.thinkingLevel, model),
 				tools: this.sessionTools(record.id, snapshot.tools, workDirOf(record), readTracker),
 				messages: history,
 			},
@@ -3031,7 +3219,7 @@ export class SessionManager {
 	 * A session run by an official agent CLI over ACP: the CLI owns its tools, context and login; pipaya keeps the
 	 * transcript, app events, permissions and session-scoped MCP tools. No pi loop, compaction or model fallback.
 	 */
-	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>): Live {
+	private ensureAcpLive(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, newChat: boolean): Live {
 		if (!this.acp) throw badRequest("agent CLI sessions are not available on this server");
 		const live = {
 			nextSeq: this.store.nextSeq(record.id),
@@ -3051,7 +3239,7 @@ export class SessionManager {
 			cycleWindow: [],
 			recentErrors: [],
 		} as unknown as Live;
-		this.attachAcpAgent(record, model, live);
+		this.attachAcpAgent(record, model, live, newChat);
 		this.live.set(record.id, live);
 		return live;
 	}
@@ -3060,7 +3248,7 @@ export class SessionManager {
 	 * Starts the agent CLI of `record`'s account for `live` (a new runtime, or a run going on with another account after
 	 * automatic switching): its own bridge lease, events and process, ended by `live.unsubscribe`.
 	 */
-	private attachAcpAgent(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, live: Live): void {
+	private attachAcpAgent(record: SessionRecord, model: NonNullable<ReturnType<ModelRegistry["models"]["getModel"]>>, live: Live, newChat = false): void {
 		const deps = this.acp!;
 		const history = this.projectedMessages(record.id, true);
 		const closing = this.acpClosingById.get(record.id);
@@ -3068,12 +3256,16 @@ export class SessionManager {
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			acp = createAcpAgent(deps, {
+				standby: newChat ? this.standby : undefined,
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
-				asksUser: () => !this.disabledTools().includes(ASK_USER_TOOL),
+				// a scheduled run has nobody at the keyboard: its CLI's approvals are answered like pi's own agent runs its tools
+				// (allow once, never one that drops later approvals) until a person joins the run
+				unattended: () => !!live.unattended,
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+				onQueue: (n) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true }),
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
 				archivedCalls: ids => this.store.archivedCalls(record.id, ids).map(({ seq, message }) => {
 					this.acpToolMessages.set(message, { seq });
@@ -3093,7 +3285,8 @@ export class SessionManager {
 						this.bus.publish(record.id, "tool_execution_end", { ...fields, result: stripOversizedToolResultImages(result) }, { persistData: { ...fields, result: stripToolResultImages(result) } });
 					}
 				},
-				onTurnFailure: (f) => { live.acpFailure = f; },
+				// a turn that already tried a tool is not re-run on another account (whether it took effect is unknown)
+				onTurnFailure: (f, retryable) => { live.acpFailure = retryable ? f : undefined; },
 				// the queue waits for the next account only when there is one to switch to
 				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
 			});
@@ -3102,7 +3295,7 @@ export class SessionManager {
 			throw error;
 		}
 		// the session's strength goes to the CLI as its reasoning effort (only when the model offers one)
-		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = record.thinkingLevel;
+		if (model.reasoning && record.thinkingLevel) acp.state.thinkingLevel = clampThinkingLevel(record.thinkingLevel, model);
 		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
 		acp.serviceTier = record.serviceTier ?? null;
 		live.agent = acp as unknown as Agent;
@@ -3188,9 +3381,10 @@ export class SessionManager {
 			const fromName = this.accountName(from);
 			const toName = this.accountName(target.profile);
 			attempted = true;
-			this.bus.publish(id, "run_retrying", { attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "limit" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
+			this.bus.publish(id, "run_retrying", { provider: last.provider, model: last.model, attempt: hop + 1, maxRetries: MAX_ACCOUNT_SWITCHES, delayMs: 0, reason: `${failure.kind === "limit" ? "usage limit reached" : "signed out"}: ${fromName} → ${toName}` }, { ephemeral: true });
 			// the session is on the other account from now on (the same model of the CLI when it offers it)
-			const updated = this.store.update(id, { provider: target.provider, model: target.model, serviceTier: this.startingTier(target.provider, target.model) });
+			const prevThinking = this.store.get(id)?.thinkingLevel ?? "medium";
+			const updated = this.store.update(id, { provider: target.provider, model: target.model, thinkingLevel: clampThinkingLevel(prevThinking, model), serviceTier: this.startingTier(target.provider, target.model) });
 			if (!updated) break;
 			this.bus.publish(id, "session_updated", this.view(updated));
 			this.acpWarmFailedAt.delete(id);
@@ -3233,6 +3427,7 @@ export class SessionManager {
 	 * when their run ends (`retireAcp`); the next prompt starts it with the new settings. Returns how many chats it touched.
 	 */
 	restartAcpProfile(profileId: string): number {
+		this.clearAcpStandby(profileId);
 		let n = 0;
 		for (const [id, live] of this.live) {
 			if (!live.acp) continue;
@@ -3352,6 +3547,10 @@ export class SessionManager {
 			const blocked = await this.extensionToolCall(id, { toolCall, args: params });
 			signal.throwIfAborted();
 			if (blocked) throw badRequest(blocked.reason);
+			if (name === "peer" && (params as { action: string }).action === "list_models") {
+				await raceAbort(this.refreshChatModels(), signal);
+				signal.throwIfAborted();
+			}
 			if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
 			// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
 			const result = await tool.execute(toolCallId, params, signal);
@@ -3365,7 +3564,8 @@ export class SessionManager {
 	}
 
 	private toolPlan(names: string[], sessionId?: string) {
-		return planTools({ chosen: names, always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled: this.disabledTools(), image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		const { disabled, pinned } = this.toolChoices(sessionId);
+		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -3386,7 +3586,7 @@ export class SessionManager {
 	}
 
 	private toolSpecs(names: string[], cwd: string, sessionId = "preview"): ContextTool[] {
-		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, this.toolContext("preview", undefined, cwd));
+		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, { ...this.toolContext("preview", undefined, cwd), peerEnabled: () => !this.disabledTools(sessionId).includes("peer") });
 	}
 
 	private spillDir(sessionId: string): string | undefined {
@@ -3453,9 +3653,13 @@ export class SessionManager {
 			delegateModels: () => this.delegatePolicy(),
 			delegateWidth: () => this.delegates.free(sessionId, this.delegatePolicy().maxConcurrent),
 			delegateSlot: (signal) => this.delegates.slot(sessionId, this.delegatePolicy().maxConcurrent, signal, this.delegateTimeoutMs),
-			chatModels: () => this.chatModelIds,
+			chatModels: async (signal) => {
+				// ACP already refreshed before the final bridge authorization check.
+				if (!this.live.get(sessionId)?.acp) await raceAbort(this.refreshChatModels(), signal);
+				return this.chatModelIds;
+			},
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
-			peerEnabled: () => !this.disabledTools().includes("peer"),
+			peerEnabled: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
 				send: (to, message, opts) => this.peers.send(sessionId, to, message, opts),
 				read: (from, count, detail) => this.peers.read(sessionId, from, count, detail),
@@ -3470,6 +3674,7 @@ export class SessionManager {
 			goals: this.goalOps(sessionId),
 			mcp: this.mcpOps(),
 			sidebar: this.sidebarOps(),
+			devicePrefs: this.devicePrefsStore,
 			workdir: {
 				show: () => {
 					const move = this.live.get(sessionId)?.acpMove;
@@ -3595,7 +3800,7 @@ export class SessionManager {
 		const model = this.registry.models.getModel(provider, modelId);
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		const defs2 = this.toolDefs();
-		const off = this.disabledTools();
+		const off = this.disabledTools(sessionId);
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
 		// MCP server instructions this subagent has seen in its own context (the parent session's state does not apply).
 		const seenInstructions = new Set<string>();
@@ -3617,11 +3822,13 @@ export class SessionManager {
 		let turns = 0, repeatCount = 0;
 		let lastRead: string | undefined, limit: SubagentLimit | undefined;
 		let startedAt = 0, stopping = false;
+		const parentAcp = this.live.get(sessionId)?.acp;
+		const parentProfile = parentAcp?.turnSignal ? acpProfileOf(parentAcp.state.model.id) : undefined;
 		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
 		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
 		const agent = new Agent({
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
@@ -3737,7 +3944,12 @@ export class SessionManager {
 				return `${r.toolName}:${JSON.stringify(args ?? {})}:${msg}`;
 			});
 		const errorSignature = errorParts.length ? errorParts.join("|") : undefined;
-		const next = afterTurn(live, rawContent, limits, errorSignature);
+		// Waiting on a live job isn't a stuck loop. Still count the turn and any sibling calls in the batch.
+		const waits = event.toolResults.filter((r) => r.toolName === BG_BASH_JOB_TOOL && !r.isError && (r.details as { waited?: boolean } | undefined)?.waited);
+		const guardedContent = waits.length && Array.isArray(rawContent)
+			? rawContent.filter((b) => !waits.some((r) => r.toolCallId === b?.id))
+			: rawContent;
+		const next = afterTurn(live, guardedContent, limits, errorSignature);
 		live.turns = next.turns;
 		live.recentCalls = next.recentCalls;
 		live.cycleWindow = next.cycleWindow ?? [];
@@ -3758,6 +3970,8 @@ export class SessionManager {
 			});
 			if (blocked) return blocked;
 		}
+		// A prior model request can still contain a tool just switched off here or on the server.
+		if (this.disabledTools(sessionId).includes(toolCall.name)) return { block: true, reason: `Tool ${toolCall.name} is disabled` };
 		if (toolCall.name === "bash" && this.guard) {
 			const cmd = args && typeof args === "object" && typeof (args as { command?: unknown }).command === "string" ? (args as { command: string }).command : "";
 			const reason = cmd ? this.guard.check(cmd) : null;
@@ -3798,7 +4012,10 @@ export class SessionManager {
 	/** Session-scoped tool definitions, adding `mcp_search` when active MCP tools are in deferred mode. */
 	private sessionToolDefs(sessionId?: string): Record<string, ToolDef> {
 		let defs = this.toolDefs();
-		if (this.mcp && !defs[MCP_SKILL_TOOL] && this.mcp.serverSkillCatalog().length) defs = { ...defs, [MCP_SKILL_TOOL]: this.mcp.skillToolDef() };
+		if (this.mcp && !defs[MCP_SKILL_TOOL] && this.mcp.serverSkillCatalog().length) {
+			const sid = sessionId ?? "preview";
+			defs = { ...defs, [MCP_SKILL_TOOL]: this.mcp.skillToolDef({ markSeen: (keys) => this.markDeliveredMcpGuides(sid, keys) }) };
+		}
 		if (!this.mcp?.isDeferred() || defs[MCP_SEARCH_TOOL]) return defs;
 		const sid = sessionId ?? "preview";
 		return {
@@ -3807,7 +4024,7 @@ export class SessionManager {
 				getLoaded: () => (sid === "preview" ? new Set<string>() : this.getLoadedMcpTools(sid)),
 				load: (names) => this.loadSessionMcpTools(sid, names),
 				getGuidedServers: () => (sid === "preview" ? new Set<string>() : this.getGuidedMcpServers(sid)),
-				markGuidedServers: (servers) => this.markGuidedMcpServers(sid, servers),
+				markGuidedServers: (servers) => this.markDeliveredMcpGuides(sid, servers),
 				resolveSkills: (names) => {
 					if (!this.skills || sid === "preview") return [];
 					const snapshot = this.store.context(sid);
@@ -3901,9 +4118,20 @@ export class SessionManager {
 			this.bus.publish(sessionId, type, data, opts);
 
 		switch (event.type) {
-			case "message_update":
-				pub("message_update", { message: undefined, event: slimAssistantEvent(event.assistantMessageEvent) }, { ephemeral: true });
+			case "message_update": {
+				const delta = event.assistantMessageEvent;
+				const slim = slimAssistantEvent(delta);
+				// The SDK can mutate partial.content ahead of the individual deltas. Count
+				// delivered characters, so a client waking on a newer snapshot can trim overlap.
+				if (delta.type === "text_delta" || delta.type === "thinking_delta") {
+					const offsets = live.streamOffsets ??= new Map();
+					const offset = offsets.get(delta.contentIndex) ?? 0;
+					offsets.set(delta.contentIndex, offset + delta.delta.length);
+					Object.assign(slim, { offset });
+				}
+				pub("message_update", { event: slim }, { ephemeral: true });
 				return;
+			}
 			case "tool_execution_start":
 				if (event.toolName !== "peer") this.peers.noteWork(sessionId);
 				pub(event.type, event);
@@ -3912,6 +4140,7 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				if (event.message.role === "assistant") live.streamOffsets = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
 				pub(
 					"message_start",
@@ -3948,8 +4177,10 @@ export class SessionManager {
 				if (event.message.role === "user") {
 					live.currentTurnSeq = seq;
 				}
+				let requestKey = this.deferredRequestKey.get(event.message);
 				if (live.recallCandidate && (event.message === live.recallCandidate.message || (live.recallCandidate.userSeq === null && event.message.role === "user" && event.message.timestamp === live.recallCandidate.message.timestamp))) {
 					live.recallCandidate.userSeq = seq;
+					requestKey ??= this.recallRequestKey.get(live.recallCandidate);
 				}
 				// Remember the reasoning strength this reply was written with (the session's setting can change later).
 				const st = live.agent.state;
@@ -3986,7 +4217,11 @@ export class SessionManager {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}
 				}
-				const published = pub("message_end", { seq, message: stripToolMessageImages(event.message) });
+				const published = pub("message_end", {
+					seq, message: stripToolMessageImages(event.message),
+					// Transport metadata only, never part of the model-visible message.
+					...(event.message.role === "user" ? { clientRequestId: requestKey?.slice(sessionId.length + 1) ?? null } : {}),
+				});
 				if (live.acp && (event.message.role === "toolResult" || (event.message.role === "assistant" && event.message.stopReason === "toolUse"))) this.acpToolMessages.set(event.message, { seq, eventId: published.id });
 				this.ext?.notify("message_end", { sessionId, message: event.message, seq }, sessionId);
 				return;
@@ -4043,6 +4278,12 @@ export class SessionManager {
 	private async afterSessionTool(sessionId: string, c: Parameters<SessionManager["extensionToolResult"]>[1]) {
 		const out = await this.extensionToolResult(sessionId, c);
 		const failed = out?.isError ?? c.isError;
+		if (!failed && c.toolCall.name === IMAGE_TOOL) {
+			const paths = (c.result.details as { paths?: unknown } | undefined)?.paths;
+			if (Array.isArray(paths)) for (const path of paths) {
+				if (typeof path === "string") this.bus.publish(sessionId, "workspace_changed", { tool: IMAGE_TOOL, path }, { ephemeral: true });
+			}
+		}
 		if (!failed && (c.toolCall.name === "write" || c.toolCall.name === "edit" || c.toolCall.name === "bash")) {
 			const touched = c.args && typeof c.args === "object" && typeof (c.args as { path?: unknown }).path === "string"
 				? (c.args as { path: string }).path
@@ -4115,6 +4356,11 @@ export class SessionManager {
 	/** The configured chat models (credentials present, no image models), cached briefly for `peer(action="list_models")` and runtime error hints. */
 	async refreshChatModels(): Promise<void> {
 		if (Date.now() - this.chatModelsAt < 5_000) return;
+		// Concurrent callers (including a retry after a cancelled list_models) share one scan.
+		return this.refreshingModels ??= this.readChatModels().finally(() => { this.refreshingModels = undefined; });
+	}
+
+	private async readChatModels(): Promise<void> {
 		try {
 			const all = await this.registry.models.getAvailable();
 			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.registry.isModelHidden?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
@@ -4173,7 +4419,9 @@ export class SessionManager {
 			return { provider: p, model: m };
 		}
 		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.registry.isModelHidden?.(m.provider, m.id));
-		const pick = m ? available.find((x) => x.id === m) : available[0];
+		const found = m ? available.find((x) => x.id === m) : available[0];
+		// an "any account" model found by its id alone still goes on an account
+		const pick = found && isAutoModel(found.id) ? { provider: found.provider, id: this.accountFor(found.provider, found.id, opts) } : found;
 		if (!pick) {
 			throw badRequest("no usable model is registered: add an endpoint and model via PUT /configuration/providers/:id, then save its API key if required");
 		}

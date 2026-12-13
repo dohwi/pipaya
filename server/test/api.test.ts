@@ -256,7 +256,7 @@ describe("API contracts", () => {
 
 	test("switchable tools can be turned off, locked ones cannot", async () => {
 		const info = (await api("GET", "/configuration")).json.tools;
-		expect(info.toggleable).toEqual(["glob", "ask_user", "peer", "delegate", "schedule", "goal", "mcp", "sidebar", "mcp_skill"]); // plus whatever extensions mark `switchable`
+		expect(info.toggleable).toEqual(["glob", "ask_user", "peer", "delegate", "schedule", "goal", "mcp", "sidebar", "app_settings", "mcp_skill"]); // plus whatever extensions mark `switchable`
 		expect(info.locked).toContain("read");
 		expect((await api("PUT", "/configuration/tools", { disabled: ["read"] })).status).toBe(400);
 		expect((await api("PUT", "/configuration/tools", { disabled: ["delegate"] })).json.disabled).toEqual(["delegate"]);
@@ -267,6 +267,64 @@ describe("API contracts", () => {
 		expect(roles.status).toBe(200);
 		for (const r of roles.json.subagents) expect(typeof r.prompt).toBe("string");
 		expect((await api("PUT", "/configuration/tools", { disabled: [] })).json.disabled).toEqual([]);
+	});
+
+	test("session tool preferences follow defaults unless pinned, even after a context snapshot", async () => {
+		const a = (await api("POST", "/sessions", {})).json.id as string;
+		const b = (await api("POST", "/sessions", {})).json.id as string;
+		const enabled = async (id: string, name: string) => (await api("GET", `/sessions/${id}/context?breakdown=0`)).json.toolSpecs.find((t: { name: string }) => t.name === name)?.enabled;
+		try {
+			await api("POST", `/sessions/${a}/messages`, { text: "hello" });
+			await untilIdle(a);
+			expect((await api("PATCH", `/sessions/${a}`, { tools: [] })).status).toBe(409);
+			for (const toolOverrides of [{ read: false }, { bogus: true }, { ask_user: "no" }]) {
+				expect((await api("PATCH", `/sessions/${a}`, { toolOverrides })).status).toBe(400);
+			}
+			const toolOverrides = { ask_user: true, peer: false };
+			expect((await api("PATCH", `/sessions/${a}`, { toolOverrides })).json.toolOverrides).toEqual(toolOverrides);
+			expect(await enabled(a, "peer")).toBe(false);
+			expect(await enabled(b, "peer")).toBe(true);
+			await api("PUT", "/configuration/tools", { disabled: ["ask_user", "delegate"] });
+			expect(await enabled(a, "ask_user")).toBe(true);
+			expect(await enabled(b, "ask_user")).toBe(false);
+			expect(await enabled(a, "delegate")).toBe(false);
+			expect((await api("GET", `/sessions/${a}`)).json.toolOverrides).toEqual(toolOverrides);
+			expect((await api("PATCH", `/sessions/${a}`, { toolOverrides: { peer: null, goal: false } })).json.toolOverrides).toEqual({ ask_user: true, goal: false });
+			expect((await api("PATCH", `/sessions/${a}`, { toolOverrides: {} })).json.toolOverrides).toEqual({});
+			expect(await enabled(a, "ask_user")).toBe(false);
+			expect(await enabled(a, "peer")).toBe(true);
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [] });
+			for (const id of [a, b]) await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
+	test("clear moves the unique handle and preserves preferences without copying the transcript", async () => {
+		const a = (await api("POST", "/sessions", { tools: ["read", "ask_user"], systemPrompt: "custom" })).json.id as string;
+		const b = (await api("POST", "/sessions", {})).json.id as string;
+		const settings = { name: "my-chat", title: "Title", purpose: "My role", toolOverrides: { ask_user: false, peer: true } };
+		expect((await api("PATCH", `/sessions/${a}`, settings)).json).toMatchObject(settings);
+		for (const name of ["bad name", "MY-chat"]) expect((await api("PATCH", `/sessions/${b}`, { name })).status).toBe(409);
+		await api("POST", `/sessions/${a}/messages`, { text: "history" });
+		await untilIdle(a);
+		const [replacement, retry] = await Promise.all([api("POST", `/sessions/${a}/clear`), api("POST", `/sessions/${a}/clear`)]);
+		expect(retry.json.id).toBe(replacement.json.id);
+		expect(replacement.status).toBe(201);
+		expect(replacement.json).toMatchObject({ ...settings, systemPrompt: "custom", tools: ["read", "ask_user"] });
+		const id = replacement.json.id;
+		expect((await api("GET", `/sessions/${id}/messages`)).json.messages).toHaveLength(0);
+		expect((await api("GET", `/sessions/${a}/messages`)).json.messages.length).toBeGreaterThan(0);
+		expect((await api("PATCH", `/sessions/${a}`, { closed: true })).json.name).not.toBe(settings.name);
+		expect((await api("POST", `/sessions/${a}/clear`)).status).toBe(409);
+		expect((await api("GET", `/sessions/${id}`)).json).toMatchObject(settings);
+		expect((await api("PATCH", `/sessions/${id}?deleteIfEmpty=true`, { closed: true })).status).toBe(200);
+		expect((await api("PATCH", `/sessions/${id}`, { closed: false, name: "restored" })).json.name).toBe("restored");
+		await api("PATCH", `/sessions/${id}`, { toolOverrides: { glob: true } });
+		expect((await api("GET", `/sessions/${id}/context`)).json.toolSpecs).toContainEqual(expect.objectContaining({ name: "glob", enabled: true }));
+		const fork = await api("POST", `/sessions/${id}/fork`, {});
+		expect(fork.json.toolOverrides).toEqual({ ask_user: false });
+		await api("DELETE", `/sessions/${fork.json.id}`);
+		for (const target of [a, b, id]) await api("DELETE", `/sessions/${target}`);
 	});
 
 	test("aborting a run releases a waiting ask_user question", async () => {
@@ -407,7 +465,7 @@ describe("sessions", () => {
 
 		const sse = collectSse(`/sessions/${id}/events`, (ev) => ev.some((e) => e.type === "run_finished"));
 		await Bun.sleep(50); // let the stream attach
-		const sent = await api("POST", `/sessions/${id}/messages`, { text: "hello world" });
+		const sent = await api("POST", `/sessions/${id}/messages`, { text: "hello world", clientRequestId: "echo-key" });
 		expect(sent.status).toBe(202);
 		const events = await sse;
 
@@ -421,6 +479,14 @@ describe("sessions", () => {
 			.map((e) => e.data.event.delta)
 			.join("");
 		expect(deltas).toBe("Echo: hello world");
+		let offset = 0;
+		for (const { data } of events.filter(e => e.type === "message_update" && e.data.event.type === "text_delta")) {
+			expect(data.event.offset).toBe(offset);
+			offset += data.event.delta.length;
+		}
+		const user = events.find(e => e.type === "message_end" && e.data.message.role === "user");
+		expect(user.data.clientRequestId).toBe("echo-key");
+		expect(user.data.message.clientRequestId).toBeUndefined();
 		// Deltas are ephemeral: never persisted, never carry the heavy partial snapshot.
 		expect(events.find((e) => e.type === "message_update").id).toBe(0);
 		expect(events.find((e) => e.type === "message_update").data.event.partial).toBeUndefined();

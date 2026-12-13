@@ -123,6 +123,10 @@ describe("buildClearedSessionInput", () => {
 		expect(activeDir).toBeNull();
 	});
 
+	test("legacy clear keeps explicit account and scheduling choices without adding false defaults", () => {
+		expect(buildClearedSessionInput(base({ accountPinned: true, scheduled: true })).input).toMatchObject({ accountPinned: true, scheduled: true });
+	});
+
 	test("omits title for default marker, empty, or whitespace-only titles", () => {
 		for (const title of [DEFAULT_SESSION_TITLE, "", "   "]) {
 			const { input } = buildClearedSessionInput(base({ title }));
@@ -314,7 +318,6 @@ describe("SidebarState.replaceTab", () => {
 				refreshActivity: () => {},
 				syncLocales: () => {},
 				onClientSettings: () => {},
-				refreshUsage: () => {},
 				flushHeld: () => {},
 			};
 			handleOpenServerEvent(

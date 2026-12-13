@@ -1,0 +1,323 @@
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { compileModule } from "svelte/compiler";
+import ts from "typescript";
+import type { app as store } from "../src/lib/store.svelte";
+import type { PipayaEvent, Session } from "../src/lib/types";
+
+let app: typeof store;
+let dir: string;
+const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+beforeAll(async () => {
+	const tmp = resolve("../tmp");
+	await mkdir(tmp, { recursive: true });
+	dir = await mkdtemp(join(tmp, "first-prompt-"));
+	const build = await Bun.build({ entrypoints: [resolve("src/lib/store.svelte.ts")], target: "bun", define: { "import.meta.env.VITE_PIPAYA_CHANNEL": '"stable"' }, plugins: [{ name: "runes", setup(builder) {
+		builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
+			const source = ts.transpileModule(await Bun.file(path).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
+			return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
+		});
+	} }] });
+	if (!build.success) throw new Error(build.logs.join("\n"));
+	const file = join(dir, "store.mjs");
+	await Bun.write(file, build.outputs[0]!);
+	const previous = [Object.getOwnPropertyDescriptor(globalThis, "localStorage"), Object.getOwnPropertyDescriptor(globalThis, "sessionStorage")];
+	try {
+		for (const key of ["localStorage", "sessionStorage"]) Object.defineProperty(globalThis, key, { configurable: true, value: storage });
+		({ app } = await import(file));
+	} finally {
+		for (const [i, key] of ["localStorage", "sessionStorage"].entries()) {
+			if (previous[i]) Object.defineProperty(globalThis, key, previous[i]!); else Reflect.deleteProperty(globalThis, key);
+		}
+	}
+}, 30_000);
+afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
+
+function gate<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>(r => { resolve = r; });
+	return { promise, resolve };
+}
+const entry = (id: number) => ({ id, type: "note", extension: "bootstrap", data: id, createdAt: id });
+const event = (type: string, data: unknown): PipayaEvent => ({ type, sessionId: "s", id: 0, ts: 10, data });
+function setup() {
+	const entries = gate<ReturnType<typeof entry>[]>(), snapshot = gate<void>(), loading = gate<void>();
+	const calls: string[] = [];
+	const s = { id: "s", provider: "p", model: "m" } as Session;
+	const api = {
+		createSession: async () => s,
+		tailMessages: async () => [{ seq: 0, createdAt: 0, message: { role: "user", content: "bootstrap", timestamp: 0 } }],
+		questions: async () => [],
+		getSession: async () => { loading.resolve(); await snapshot.promise; return { status: { running: false, pendingToolCalls: [], pendingQuestions: 0 } }; },
+		serverExtensionEntries: () => entries.promise,
+		send: async (_id: string, text: string, mode: string) => { calls.push(`${mode}:${text}`); },
+	};
+	const link = { id: "test", api, data: { running: {}, compacting: {}, awaiting: {}, unread: {}, failed: {} } };
+	const draftLoads = new Map();
+	// Exercise the real send transaction, chat cache and snapshot/SSE reducer; no device storage or network.
+	const ctx = Object.create(Object.getPrototypeOf(app));
+	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
+		groups: [], terminals: [], closedSessions: [], serverPrefs: {}, draft: s, workdir: ".", sendingMap: {}, session: (id: string) => ctx.sessions.find((row: Session) => row.id === id),
+		nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
+		toast: () => {}, probeIfNetwork: () => {}, openSession: async (id: string) => { ctx.activeId = id; },
+	}).map(([k, value]) => [k, { value, writable: true }])));
+	return { ctx: ctx as typeof store, entries, snapshot, loading, calls, api, loadingChat: () => draftLoads.get(link), emit: (e: PipayaEvent) => ctx.handle(e) };
+}
+
+test("a first POST waits for the transcript, not display-only records; late entries merge with bootstrap SSE", async () => {
+	const { ctx, entries, snapshot, loading, calls, loadingChat, emit, api } = setup();
+	api.questions = async () => { throw new Error("no pending questions: unnecessary read"); };
+	const sending = ctx.send("hello");
+	await loading.promise;
+	expect(await ctx.send("duplicate")).toBe(false);
+	expect(ctx.chats.s).toBeUndefined();
+	const chat = loadingChat() as NonNullable<typeof ctx.chat>;
+	emit(event("extension_entry", entry(2)));
+	emit(event("tool_execution_start", { toolCallId: "bootstrap-tool" }));
+	expect(calls).toEqual([]);
+	snapshot.resolve();
+	expect(await sending).toBe(true);
+	expect(calls).toEqual(["prompt:hello"]);
+	expect(chat.tools["bootstrap-tool"]?.state).toBe("running");
+	chat.apply(event("message_end", { seq: 1, message: { role: "user", content: "hello" } }));
+	entries.resolve([entry(1), entry(2)]);
+	await Promise.resolve();
+	expect(chat.items.map(item => item.kind === "entry" ? item.id : item.kind === "user" ? item.text : item.kind)).toEqual(["bootstrap", 1, 2, "hello"]);
+});
+
+for (const cause of ["cancel", "navigate", "delete"] as const) {
+	test(`${cause} during bootstrap never posts or changes focus`, async () => {
+		const { ctx, snapshot, loading, calls, loadingChat } = setup();
+		const sending = ctx.send("keep this draft");
+		await loading.promise;
+		if (cause === "cancel") ctx.cancelSend(null);
+		if (cause === "navigate") ctx.activeId = "other";
+		if (cause === "delete") ctx.sessions.splice(0);
+		snapshot.resolve();
+		expect(await sending).toBe(false);
+		expect(ctx.activeId).toBe(cause === "navigate" ? "other" : null);
+		expect(ctx.chats.s).toBeUndefined();
+		expect(loadingChat()).toBeUndefined();
+		expect(calls).toEqual([]);
+		expect(ctx.isSending(null)).toBe(false);
+	});
+}
+
+test("failed POST removes only the optimistic user; retry uses the created session", async () => {
+	const { ctx, snapshot, entries, api } = setup();
+	const post = api.send;
+	api.send = async () => { throw new Error("network"); };
+	snapshot.resolve();
+	expect(await ctx.send("retry me")).toBe(false);
+	expect(ctx.activeId).toBe("s");
+	expect(ctx.chat?.items.map(i => i.kind === "user" && i.text)).toEqual(["bootstrap"]);
+	api.send = post;
+	expect(await ctx.send("retry me")).toBe(true);
+	entries.resolve([]);
+	expect(ctx.chat?.items.map(i => i.kind === "user" && i.text)).toEqual(["bootstrap", "retry me"]);
+});
+
+test("failed required snapshot keeps the draft and never posts", async () => {
+	const { ctx, calls, api } = setup();
+	api.getSession = async () => ({ status: { running: false, pendingToolCalls: [], pendingQuestions: 1 } });
+	api.questions = async () => { throw new Error("bootstrap failed"); };
+	expect(await ctx.send("keep draft")).toBe(false);
+	expect(ctx.activeId).toBeNull();
+	expect(ctx.isSending(null)).toBe(false);
+	expect(calls).toEqual([]);
+});
+
+test("entries from a superseded bootstrap cannot modify a newer snapshot", async () => {
+	const { ctx, snapshot, entries, api } = setup();
+	snapshot.resolve();
+	expect(await ctx.send("hello")).toBe(true);
+	api.serverExtensionEntries = async () => [entry(3)];
+	await ctx.chat!.load();
+	entries.resolve([entry(1)]);
+	await Promise.resolve();
+	expect(ctx.chat!.items.filter(i => i.kind === "entry").map(i => i.id)).toEqual([3]);
+});
+
+test("hover before create returns or during bootstrap does not steal the draft transcript", async () => {
+	const { ctx, api, loading, snapshot, calls } = setup();
+	const created = gate<Session>();
+	const s = await api.createSession();
+	api.createSession = () => created.promise;
+	const send = ctx.send("first");
+	ctx.sessions.push(s); // session_created SSE exposes the row before the HTTP result
+	ctx.prefetchChat("test", s.id);
+	expect(ctx.chats.s).toBeUndefined();
+	created.resolve(s);
+	await loading.promise;
+	ctx.prefetchChat("test", s.id);
+	expect(ctx.chats.s).toBeUndefined();
+	snapshot.resolve();
+	expect(await send).toBe(true);
+	expect(calls).toEqual(["prompt:first"]);
+});
+
+test("late future-dated entry keeps delta and message_end on the same assistant", async () => {
+	const { ctx, entries, snapshot } = setup();
+	snapshot.resolve();
+	await ctx.send("first");
+	const chat = ctx.chat!;
+	chat.apply(event("message_start", { message: { role: "assistant" } }));
+	const key = chat.items.at(-1)?.key;
+	entries.resolve([{ ...entry(2), createdAt: Date.now() + 60_000 }]);
+	await Promise.resolve();
+	chat.apply(event("message_update", { event: { type: "text_delta", contentIndex: 0, delta: "ok" } }));
+	expect(chat.lastAssistant?.key).toBe(key);
+	expect(chat.lastAssistant?.blocks.map(b => b.type === "text" && b.text)).toEqual(["ok"]);
+	chat.apply(event("message_end", { seq: 2, message: { role: "assistant", timestamp: 12, content: [{ type: "text", text: "ok" }], stopReason: "stop" } }));
+	expect(chat.items.filter(i => i.kind === "assistant")).toHaveLength(1);
+	expect(chat.lastAssistant?.key).toBe(key);
+	expect(chat.lastAssistant?.seq).toBe(2);
+	expect(chat.lastAssistant?.streaming).toBe(false);
+	expect(chat.items.some(i => i.kind === "entry" && i.id === 2)).toBe(true);
+});
+
+for (const action of ["dispose", "reload"]) {
+	test(`${action} aborts the deferred entries read`, async () => {
+		const { ctx, api, snapshot, entries } = setup();
+		const scopes: AbortSignal[] = [];
+		Object.assign(api, { scoped: (signal: AbortSignal) => { scopes.push(signal); return api; } });
+		snapshot.resolve();
+		await ctx.send("first");
+		const pending = scopes.at(-1)!;
+		expect(pending.aborted).toBe(false);
+		if (action === "dispose") ctx.chat!.dispose();
+		else {
+			api.serverExtensionEntries = async () => [];
+			await ctx.chat!.load();
+		}
+		expect(pending.aborted).toBe(true);
+		entries.resolve([]);
+	});
+}
+
+for (const mode of ["manual", "automatic"]) {
+	test(`${mode} retry replaces the failed seq even after a delayed entry takes the tail`, async () => {
+		const { ctx, entries, snapshot } = setup();
+		snapshot.resolve();
+		await ctx.send("hello");
+		const chat = ctx.chat!;
+		const end = (text: string, stopReason: string) => event("message_end", { seq: 2, message: {
+			role: "assistant", timestamp: 100, content: [{ type: "text", text }], stopReason,
+		} });
+		chat.apply(end("failed", "error"));
+		entries.resolve([{ ...entry(1), createdAt: Date.now() + 60_000 }]);
+		await Promise.resolve();
+		expect(chat.items.at(-1)?.kind).toBe("entry");
+		if (mode === "manual") {
+			chat.apply(event("run_finished", { status: "error", error: "failure" }));
+			expect(chat.items.some(i => i.kind === "notice")).toBe(false);
+			chat.apply(event("run_started", { mode: "retry", droppedSeq: 2 }));
+		} else chat.apply(event("run_retrying", { attempt: 1, maxRetries: 3, delayMs: 10, restart: true }));
+		chat.apply(end("replacement", "stop"));
+		expect(chat.items.filter(i => i.kind === "assistant")).toHaveLength(1);
+		expect(chat.lastAssistant?.seq).toBe(2);
+		expect(chat.lastAssistant?.stopReason).toBe("stop");
+		expect(chat.lastAssistant?.blocks.map(b => b.type === "text" && b.text)).toEqual(["replacement"]);
+		expect(chat.items.filter(i => i.kind === "entry").map(i => i.id)).toEqual([1]);
+	});
+}
+
+test("continue with another model after a spent limit only prepares the composer: no request goes out until the person sends", () => {
+	const calls: string[] = [];
+	const ctx = Object.create(Object.getPrototypeOf(app));
+	const source = { id: "c", provider: "acp-agy", model: "agy-1/gemini" } as Session;
+	const models = [{ provider: "acp-agy", id: "agy-1/gemini", agentFamily: "acp:agy-1" }, { provider: "cliproxy", id: "sol", agentFamily: "pi" }];
+	const link = { id: "test", models, fallbackModel: { model: { provider: "cliproxy", model: "sol", thinkingLevel: "high" } }, api: new Proxy({}, { get: (_t, k) => () => { calls.push(`api.${String(k)}`); } }) };
+	const ui = { insertText: null as null | { paneId: string; text: string }, modelPickerTick: 0 };
+	Object.defineProperties(ctx, Object.fromEntries(Object.entries({
+		link, serverId: "test", ui, sendingMap: {}, chats: { c: { items: [1, 2, 3] } }, continueDrafted: new Set<string>(),
+		session: (id: string) => (id === "c" ? source : undefined),
+		chooseChatModel: async (patch: object, id: string) => { calls.push(`next ${id} ${JSON.stringify(patch)}`); return true; },
+		send: async () => { calls.push("send"); return true; },
+	}).map(([k, value]) => [k, { value, writable: true }])));
+	const c = ctx as typeof store;
+	// a fallback of another agent: it becomes the chat's next connection, and a draft waits in the composer
+	expect(c.prepareContinueElsewhere("c")).toBe("fallback");
+	expect(calls).toEqual([`next c ${JSON.stringify({ provider: "cliproxy", model: "sol", thinkingLevel: "high" })}`]);
+	expect(ui.insertText?.paneId).toBe("c");
+	// pressing again does not draft twice
+	ui.insertText = null;
+	c.prepareContinueElsewhere("c");
+	expect(ui.insertText).toBeNull();
+	// no usable fallback (same agent): the picker opens instead; a turn that ran tools asks to check the state first
+	link.fallbackModel = { model: { provider: "acp-agy", model: "agy-1/gemini", thinkingLevel: "high" } };
+	ctx.chats.c.items.push(4);
+	expect(c.prepareContinueElsewhere("c", true)).toBe("picker");
+	expect(ui.modelPickerTick).toBe(1);
+	expect(ui.insertText!.text).toMatch(/check the current state first|현재 상태를 먼저 확인/);
+	// nothing was sent and the server was never called
+	expect(calls.filter((x) => x === "send" || x.startsWith("api."))).toEqual([]);
+});
+
+
+test("opening the launch menu and typing share one CLI hint, not a chat or a prompt", async () => {
+	const { ctx, calls } = setup();
+	const choice = { provider: "acp-claude", model: "claude1" };
+	const hints: string[][] = [];
+	const link = { id: "test", loaded: true, online: true, loadingLaunchProfiles: true, serverDefault: choice,
+		models: [{ provider: choice.provider, id: choice.model, configured: true }],
+		launchChoices: [{ ref: { provider: choice.provider, profile: choice.model }, cli: true }],
+		api: { prepareAcp: async (...args: string[]) => { hints.push(args); throw new Error("old server"); } },
+	};
+	Object.defineProperty(ctx, "links", { value: { test: link } });
+	ctx.prepareChat("test", ".", "draft"); // initially an API draft
+	link.online = false;
+	ctx.prepareChat("test", ".");
+	expect(hints).toEqual([]);
+	link.online = true;
+	ctx.prepareChat("test", ".", "menu"); // not Antigravity: wait for intent to start a chat
+	expect(hints).toEqual([]);
+	ctx.prepareChat("test", ".");
+	Object.assign(ctx.draft, choice);
+	ctx.prepareChat("test", ".", "draft");
+	ctx.prepareChat("test", "other", "draft");
+	expect(hints).toEqual([[choice.provider, choice.model, "."], [choice.provider, choice.model, "other"]]);
+	expect(calls).toEqual([]);
+	expect(ctx.sessions).toEqual([]);
+});
+
+test("a declined standby gets one early retry, not a hot loop on a full pool", async () => {
+	const { ctx } = setup();
+	Object.assign(ctx.draft, { provider: "acp-agy", model: "agy1" });
+	let now = 0, calls = 0;
+	const clock = spyOn(Date, "now").mockImplementation(() => now);
+	const api = { prepareAcp: async () => ({ warm: ++calls > 2 }) };
+	Object.defineProperty(ctx, "links", { value: { test: { loaded: true, online: true, api } } });
+	try {
+		for (const [at, expected] of [[0, 1], [1999, 1], [2000, 2], [4000, 2], [11999, 2], [12000, 3], [14000, 3]] as const) {
+			now = at;
+			ctx.prepareChat("test", ".", "draft");
+			await Promise.resolve();
+			expect(calls).toBe(expected);
+		}
+	} finally { clock.mockRestore(); }
+});
+
+test("a new chat starts during a profile refresh if the selected CLI account is already available", async () => {
+	const { ctx, api } = setup();
+	const choice = { provider: "acp-agy", model: "agy1" };
+	const calls: string[] = [];
+	Object.assign(ctx.link!, {
+		online: true, loaded: true, serverDefault: choice, loadingLaunchProfiles: true, waitForLaunchProfiles: async () => { calls.push("wait"); },
+		models: [{ provider: choice.provider, id: choice.model, configured: true }],
+		launchChoices: [{ ref: { provider: choice.provider, profile: choice.model }, cli: true }],
+		data: { sessions: [] },
+	});
+	Object.defineProperty(ctx, "links", { value: { test: ctx.link } });
+	Object.assign(api, { prepareAcp: async () => { calls.push("hint"); } });
+	ctx.prepareChat("test", ".", "menu");
+	api.createSession = async () => { calls.push("create"); return { id: "s", ...choice, runtime: "acp" } as Session; };
+	await ctx.startChat();
+	expect(calls).toEqual(["hint", "create"]);
+	expect(ctx.activeId).toBe("s");
+	Object.assign(ctx.link!, { launchProfilesInvalidated: true });
+	ctx.prepareChat("test", ".", "menu");
+	await ctx.startChat();
+	expect(calls).toEqual(["hint", "create", "wait", "create"]);
+});

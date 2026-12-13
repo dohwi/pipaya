@@ -122,10 +122,11 @@
 	function titleMenu(pt: Point) {
 		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택"), move: t("작업 폴더 옮기기") });
 		if (!target && !wdLabel) return;
-		const items: { icon: "pencil" | "folder" | "fork"; label: string; title: string; run: () => void }[] = [];
+		const items: { icon: "pencil" | "folder" | "fork" | "settings"; label: string; title: string; run: () => void }[] = [];
 		if (target) {
 			const { id, name } = target;
 			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });
+			if (targetChat) items.push({ icon: "settings", label: t("세션 설정"), title: "", run: () => app.openSessionSettings(id) });
 			// on a path both steps can be renamed from here
 			if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
 		}
@@ -250,7 +251,7 @@
 								label={t("보기 모드")}
 								options={fileCtrl.modeOptions}
 								value={fileCtrl.activeModeId}
-								size="sm"
+								size="toolbar"
 								full={false}
 								onchange={fileCtrl.onModeChange}
 							/>
@@ -325,21 +326,21 @@
 	   --tabbar-line (--border is lost on light's strip), so the title row and the tabs read as two rows; it meets the sidebar
 	   brand row's line at the same height. */
 	@media (min-width: 601px) {
-		:global(main:has(> [data-part="tabbar"])) > header {
+		:global(.app.has-tabbar) header {
 			border-bottom-color: var(--tabbar-line);
 			background: var(--bg-tabbar);
 		}
-		:global(main:has(> [data-part="tabbar"])) > header .fico {
+		:global(.app.has-tabbar) header .fico {
 			--pin-ring: var(--bg-tabbar);
 		}
 		@media (hover: hover) {
-			:global(main:has(> [data-part="tabbar"])) > header .tool:hover {
+			:global(.app.has-tabbar) header .tool:hover {
 				background: var(--bg-tabbar-hover); /* --bg-hover is lighter than the strip's tone on light */
 			}
-			:global(main:has(> [data-part="tabbar"])) > header .tool.files-toggle:hover .fico {
+			:global(.app.has-tabbar) header .tool.files-toggle:hover .fico {
 				--pin-ring: var(--bg-tabbar-hover);
 			}
-			:global(main:has(> [data-part="tabbar"])) > header .where:hover:not(:disabled) {
+			:global(.app.has-tabbar) header .where:hover:not(:disabled) {
 				background: var(--bg-tabbar-hover);
 			}
 		}

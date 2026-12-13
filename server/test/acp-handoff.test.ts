@@ -12,7 +12,7 @@ import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } fr
 /**
  * A session is bound to one agent family: API models (pi) or one agent CLI profile. Switching across is refused once
  * it has messages; "continue in another agent" (POST /sessions/:id/handoff) starts a new session whose first prompt
- * carries a summary. Agent CLI sessions also skip the system model's side calls (titles, suggestions).
+ * carries a summary. Agent CLI sessions use the configured system model for labels, but not suggestions.
  */
 let app: App;
 let dir: string;
@@ -285,15 +285,65 @@ describe("continue in another agent", () => {
 	});
 });
 
-describe("agent CLI sessions spare API tokens", () => {
-	test("no title, purpose or follow-up suggestions from the system model", async () => {
-		await setSystemModel(true);
+describe("agent CLI sessions", () => {
+	test("a CLI chat uses the configured system model for enabled labels, not suggestions", async () => {
+		const text = '{"title":"Login fix","purpose":"Check login","name":"login-check"}';
+		const before = await talked("acp-claude", "claude1", text);
+		const original = (await api("GET", `/sessions/${before}`)).json;
+		expect(original.title).not.toBe("Login fix");
 		try {
-			// switching the system model on gives the earlier API sessions their titles: let that finish first
-			for (let n = -1; n !== upstream.requests.length; ) { n = upstream.requests.length; await Bun.sleep(150); }
+			expect((await api("PUT", "/system-model", {
+				model: { provider: "echo", model: SECOND.id },
+				tasks: { sessionTitle: true, sessionPurpose: true, sessionName: true, followUpSuggestions: true },
+			})).status).toBe(200);
+			await app.sessions.idle();
+			// Enabling the model must not start a batch of paid calls for dormant CLI chats.
+			expect((await api("GET", `/sessions/${before}`)).json).toMatchObject({ title: original.title, name: original.name });
 			const asked = upstream.requests.length;
-			const id = await talked("acp-claude", "claude1", "say hello");
-			await Bun.sleep(200);
+			const id = await talked("acp-claude", "claude1", text);
+			await app.sessions.idle();
+			expect((await api("GET", `/sessions/${id}`)).json).toMatchObject({ title: "Login fix", purpose: "Check login", name: "login-check" });
+			expect(upstream.requests.slice(asked).map((r) => r.body.model)).toEqual([SECOND.id]);
+			expect((await api("POST", `/sessions/${before}/messages`, { text: "continue" })).status).toBe(202);
+			await app.sessions.idle();
+			expect((await api("GET", `/sessions/${before}`)).json).toMatchObject({ title: "Login fix", name: original.name });
+		} finally {
+			await setSystemModel(false);
+		}
+	});
+
+	test("CLI child sessions can get a title without changing their handle or a manual title", async () => {
+		try {
+			expect((await api("PUT", "/system-model", {
+				model: { provider: "echo", model: SECOND.id },
+				tasks: { sessionTitle: true, sessionName: true, sessionPurpose: false },
+			})).status).toBe(200);
+			await app.sessions.idle();
+			const parent = await session("acp-codex", "codex1");
+			const child = await app.sessions.create({ cwd: ws, provider: "acp-codex", model: "codex1" }, parent);
+			const text = '{"title":"Review UI","name":"wrong-handle"}';
+			await app.sessions.send(child.id, { text, origin: "peer" });
+			await app.sessions.idle();
+			expect((await api("GET", `/sessions/${child.id}`)).json).toMatchObject({ title: "Review UI", name: child.name });
+			const named = await app.sessions.create({ cwd: ws, provider: "acp-codex", model: "codex1", title: "Keep this" });
+			await app.sessions.send(named.id, { text, origin: "peer" });
+			await app.sessions.idle();
+			expect((await api("GET", `/sessions/${named.id}`)).json).toMatchObject({ title: "Keep this", name: named.name });
+		} finally {
+			await setSystemModel(false);
+		}
+	});
+
+	test("disabled CLI label tasks never call the system model, even with suggestions on", async () => {
+		try {
+			expect((await api("PUT", "/system-model", {
+				model: { provider: "echo", model: SECOND.id },
+				tasks: { sessionTitle: false, sessionName: false, sessionPurpose: false, followUpSuggestions: true },
+			})).status).toBe(200);
+			await app.sessions.idle();
+			const asked = upstream.requests.length;
+			const id = await talked("acp-codex", "codex1", "say hello");
+			await app.sessions.idle();
 			expect(upstream.requests.length).toBe(asked);
 			expect((await api("GET", `/sessions/${id}`)).json).toMatchObject({ title: "say hello", purpose: "" });
 		} finally {

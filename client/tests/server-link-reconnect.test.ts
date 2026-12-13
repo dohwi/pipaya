@@ -480,10 +480,22 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		};
 		(link as any).api = fakeApi;
 
-		await link.sync();
+		link.start();
+		// Opening the saved server and the initial browser wake race with the lists and catalog.
+		await Promise.all([link.ensureConnected(), link.resume(true)]);
+		// The initial EventSource handshake is still pending. Don't tear it down for a focus event.
+		await link.resume(false);
 		expect(order).toEqual(["listSessions", "models"]);
 		expect(link.listed).toBe(true);
 		expect(link.loaded).toBe(true);
+		const first = openStream;
+		// Browser online and manual reconnect must still cut through a stalled handshake.
+		await link.resume(true, true);
+		const second = openStream;
+		await link.sync();
+		first?.();
+		second?.();
+		expect(order).toEqual(["listSessions", "models", "listSessions", "models", "listSessions", "models"]);
 		// Must not claim "online" or fire ready() before EventSource opens.
 		expect(link.online).toBe(false);
 		expect(readyCount).toBe(0);

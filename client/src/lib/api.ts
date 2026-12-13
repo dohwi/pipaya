@@ -79,10 +79,14 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path === "/devices/tokens" ||
 		path.startsWith("/devices/tokens/") ||
 		path === "/server/update" ||
+		path === "/server/import-stable" ||
 		path === "/x" ||
 		path.startsWith("/x/") ||
 		path === "/extensions/settings" ||
 		path.startsWith("/extensions/") ||
+		path === "/tool-icons" ||
+		path === "/device-prefs" ||
+		path.startsWith("/device-prefs/") ||
 		path === "/client-settings" ||
 		path.startsWith("/client-settings/") ||
 		path === "/server-extensions" ||
@@ -91,6 +95,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
 		(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && m === "GET")) ||
+		/^\/sessions\/[^/]+\/clear$/.test(path) ||
 		/^\/sessions\/[^/]+\/acp\/mode$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
@@ -173,6 +178,7 @@ export interface Connection {
 }
 
 export interface StoredMessage {
+	deferredTextBytes?: number;
 	seq: number;
 	role: string;
 	createdAt: number;
@@ -194,6 +200,9 @@ export interface CreateSessionInput {
 }
 
 export interface PatchSessionInput {
+	name?: string;
+	purpose?: string;
+	toolOverrides?: Record<string, boolean | null>;
 	title?: string;
 	provider?: string;
 	model?: string;
@@ -552,6 +561,12 @@ export class Api {
 	/** Cancel a server update that is waiting for running sessions to finish. */
 	cancelServerUpdate = () => this.req<{ ok: boolean; cancelled: boolean }>("DELETE", "/server/update");
 
+	/** Preview what can be imported from a stable server on this machine (admin token only). */
+	stableImportPreview = () => this.req<StableSeedPreview>("GET", "/server/import-stable");
+	/** Import configuration from a stable server on this machine without touching conversations (admin token only). */
+	importFromStable = (body: StableSeedImportOptions = {}) =>
+		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, AbortSignal.timeout(60_000));
+
 	/** Newest persisted event id; used as the starting cursor so we do not replay all history. */
 	latestEventId = () =>
 		this.req<{ latestId: number }>("GET", "/events/history?after=0&limit=1").then((r) => r.latestId);
@@ -628,6 +643,9 @@ export class Api {
 			}
 		}
 		if (m === "PATCH" && /^\/sessions\/[^/]+$/.test(cleanPath) && body && typeof body === "object" && !Array.isArray(body)) {
+			if (Object.hasOwn(body, "toolOverrides") || Object.hasOwn(body, "name")) {
+				return { status: 403, body: { error: { code: "extension_forbidden", message: "extensions may not override session tools or handles" } } };
+			}
 			if (Object.hasOwn(body, "workDir") && (body as Record<string, unknown>).workDir !== undefined) {
 				return { status: 403, body: { error: { code: "extension_forbidden", message: "extensions may not move session working directories" } } };
 			}
@@ -680,6 +698,14 @@ export class Api {
 	removeServerExtension = (extension: string, keepSettings: boolean, signal?: AbortSignal) =>
 		this.req<{ extensions: unknown[] }>("DELETE", `/server-extensions/${encodeURIComponent(extension)}${keepSettings ? "?keepSettings=true" : ""}`, undefined, signal, 60_000);
 	reloadServerExtensions = (signal?: AbortSignal) => this.req<{ extensions: unknown[] }>("POST", "/server-extensions/reload", {}, signal, 60_000);
+
+	/* ---------- device preferences an agent may change (theme, shortcuts, ...) ---------- */
+	reportDevicePrefs = (deviceId: string, report: import("./device-prefs").DevicePrefsReport) =>
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
+	pendingDevicePrefs = (deviceId: string) =>
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
+	ackDevicePrefs = (deviceId: string, id: string, result: { applied: string[]; skipped: { key: string; reason: string }[] }) =>
+		this.req<{ ok: boolean }>("POST", `/device-prefs/${encodeURIComponent(deviceId)}/changes/${encodeURIComponent(id)}/ack`, result, AbortSignal.timeout(5000));
 
 	/* ---------- settings that belong to this server ---------- */
 	clientSettings = (signal?: AbortSignal, keys?: readonly string[]) =>
@@ -838,6 +864,7 @@ export class Api {
 	}
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
+	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
 	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
 		this.req<SessionContext>(
@@ -863,7 +890,9 @@ export class Api {
 	createSkill = (body: { name: string; description: string; manualOnly: boolean; body: string; cwd?: string }) =>
 		this.req<SkillCreateResult>("POST", "/skills", body);
 	saveSkill = (name: string, body: { description: string; manualOnly: boolean; body: string; cwd?: string }) => this.req<SkillList>("PUT", `/skills/${encodeURIComponent(name)}/source`, body);
-	deleteSkill = (name: string, cwd?: string) => this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
+	deleteSkill = (name: string, cwd: string, expectedPath: string) =>
+		this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}?${new URLSearchParams({ cwd, expectedPath })}`);
+	toolIcons = (cwd?: string | null) => this.req<import("./item-icons").IconCatalog>("GET", `/tool-icons${cwd === null ? "?scope=server" : cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
 	/** Saves the whole list. A secret sent back as the mask keeps its stored value. */
 	setMcp = (servers: McpServer[]) => this.req<McpInfo>("PUT", "/mcp", { servers }, undefined, 60_000);
@@ -878,6 +907,7 @@ export class Api {
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
+	prepareAcp = (provider: string, model: string, cwd: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare", { provider, model, cwd });
 	warmAcp = (id: string) => this.req<{ warm: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/acp/warm`);
 	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
 	/** How each CLI compacts its own context; only the CLIs named change. */
@@ -944,7 +974,7 @@ export class Api {
 	tailMessages = (id: string, n: number, before?: number) =>
 		this.req<{ messages: StoredMessage[] }>(
 			"GET",
-			`/sessions/${id}/messages?limit=5000&tail=${n}&turn=true&omitToolImages=true${before !== undefined ? `&before=${before}` : ""}`,
+			`/sessions/${id}/messages?limit=5000&tail=${n}&turn=true&omitToolImages=true&deferToolText=true${before !== undefined ? `&before=${before}` : ""}`,
 		).then((r) => r.messages);
 	/** The newest `n` messages, oldest first, without reaching back to the turn's prompt: a preview needs only the end. */
 	recentMessages = (id: string, n: number, signal?: AbortSignal) =>
@@ -1107,8 +1137,9 @@ export class Api {
 
 	/* ---------- workspace read-only file viewer ---------- */
 
-	workspaceTree(sessionId: string, opts: { dir?: string; q?: string } = {}, signal?: AbortSignal) {
+	workspaceTree(sessionId: string, opts: { dir?: string; q?: string; includeChanges?: boolean } = {}, signal?: AbortSignal) {
 		const params = new URLSearchParams();
+		if (opts.includeChanges === false) params.set("includeChanges", "false");
 		if (opts.dir) params.set("dir", opts.dir);
 		if (opts.q) params.set("q", opts.q);
 		const qs = params.toString();
@@ -1333,4 +1364,40 @@ export function describeConnectError(e: unknown, baseUrl: string): string {
 	if ((e as Error)?.name === "AbortError") return t("서버 응답 시간이 초과되었습니다.");
 	if (e instanceof TypeError) return t("{url}에 연결할 수 없습니다. 주소와 서버 실행 여부를 확인하세요.", { url: baseUrl });
 	return (e as Error)?.message || t("연결하지 못했습니다.");
+}
+
+export interface StableSeedPreview {
+	available: boolean;
+	source?: string;
+	counts?: {
+		settings: number;
+		credentials: number;
+		customProviders: number;
+		extensions: number;
+		sharedLogins: number;
+	};
+	skippedOAuth?: string[];
+	lastImportedAt?: string | null;
+}
+
+export interface StableSeedImportOptions {
+	mode?: "merge" | "overwrite";
+	include?: {
+		settings?: boolean;
+		credentials?: boolean;
+		extensions?: boolean;
+		sharedLogins?: boolean;
+	};
+}
+
+export interface StableSeedImportResult {
+	source: string;
+	settings: number;
+	credentials: number;
+	skippedOAuth: string[];
+	extensions: string[];
+	sharedLogins: string[];
+	errors: string[];
+	backupPath?: string;
+	restartRecommended: boolean;
 }

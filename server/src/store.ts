@@ -17,6 +17,8 @@ export interface SessionRecord {
 	title: string;
 	/** How other sessions address this one (`@name`); unique among all sessions, closed ones included (a closed one keeps its name for when it is reopened); "" for a closed one that never had one. */
 	name: string;
+	/** A handle set by the user or carried across /clear, even if it looks like a codename. */
+	namePinned?: boolean;
 	/** What this session's agent works on, written by the system model; "" until then. */
 	purpose: string;
 	cwd: string;
@@ -38,6 +40,8 @@ export interface SessionRecord {
 	accountPinned?: boolean;
 	systemPrompt: string;
 	tools: string[];
+	/** Missing keys inherit the server default, even after the transcript has started. */
+	toolOverrides?: Record<string, boolean>;
 	parentId: string | null;
 	/** Closed sessions are hidden from the active list until resumed. */
 	closed: boolean;
@@ -51,6 +55,7 @@ interface SessionRow {
 	id: string;
 	title: string;
 	name: string;
+	name_pinned: number;
 	purpose: string;
 	cwd: string;
 	active_dir: string | null;
@@ -61,6 +66,7 @@ interface SessionRow {
 	account_pinned: number | null;
 	system_prompt: string;
 	tools: string;
+	tool_overrides: string;
 	parent_id: string | null;
 	closed: number;
 	scheduled: number;
@@ -72,6 +78,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	id: r.id,
 	title: r.title,
 	name: r.name ?? "",
+	...(r.name_pinned ? { namePinned: true } : {}),
 	purpose: r.purpose ?? "",
 	cwd: r.cwd,
 	activeDir: r.active_dir ?? null,
@@ -82,6 +89,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	...(r.account_pinned ? { accountPinned: true } : {}),
 	systemPrompt: r.system_prompt,
 	tools: parseJson<string[]>(r.tools, []), // a damaged list reads as no tools rather than hiding the session
+	toolOverrides: parseJson<Record<string, boolean>>(r.tool_overrides, {}),
 	parentId: r.parent_id,
 	closed: r.closed === 1,
 	scheduled: r.scheduled === 1,
@@ -90,12 +98,13 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 });
 
 export type SessionPatch = Partial<
-	Pick<SessionRecord, "title" | "name" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "systemPrompt" | "tools" | "closed" | "scheduled">
+	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled">
 >;
 
 const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	title: "title",
 	name: "name",
+	namePinned: "name_pinned",
 	purpose: "purpose",
 	provider: "provider",
 	model: "model",
@@ -104,6 +113,7 @@ const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	accountPinned: "account_pinned",
 	systemPrompt: "system_prompt",
 	tools: "tools",
+	toolOverrides: "tool_overrides",
 	closed: "closed",
 	scheduled: "scheduled",
 };
@@ -168,6 +178,9 @@ export class SessionStore {
 	private stmtDescribeStateSet: Statement;
 	private stmtLatestCompaction: Statement;
 	private stmtLatestAssistantText: Statement;
+	// Only retain scalar totals for a committed prefix, never the messages or tool outputs.
+	private readonly usageCache = new Map<string, { revision: number; version: number; through: number; totals: UsageTotals }>();
+	private readonly detailCache = new Map<string, { revision: number; version: number; usage: UsageTotals; tokens?: number | null }>();
 	private stmtUsageMain: Statement;
 	private stmtUsageSummaries: Statement;
 	private stmtUsageSubagents: Statement;
@@ -209,7 +222,7 @@ export class SessionStore {
 		this.stmtLatestAssistantText = db.query("SELECT data FROM messages WHERE session_id = $sid AND role = 'assistant' ORDER BY seq DESC LIMIT 6");
 		this.stmtUsageMain = db.query(
 			`SELECT COUNT(*) AS turns, ${usageSums("data", "$.usage", "$.usage.cost.total")}
-			 FROM messages WHERE session_id = $sid AND role = 'assistant' AND json_type(data, '$.usage') = 'object'`,
+			 FROM messages WHERE session_id = $sid AND role = 'assistant' AND seq > $after AND json_type(data, '$.usage') = 'object'`,
 		);
 		this.stmtUsageSummaries = db.query(
 			`SELECT ${usageSums("usage", "$", "$.cost")}
@@ -217,33 +230,36 @@ export class SessionStore {
 		);
 		this.stmtUsageSubagents = db.query(
 			`SELECT ${usageSums("data", "$.details.usage", "$.details.usage.cost")}
-			 FROM messages WHERE session_id = $sid AND role = 'toolResult' AND instr(data, '"delegate"') > 0 AND json_extract(data, '$.toolName') = 'delegate' AND json_type(data, '$.details.usage') = 'object'`,
+			 FROM messages WHERE session_id = $sid AND role = 'toolResult' AND seq > $after AND instr(data, '"delegate"') > 0 AND json_extract(data, '$.toolName') = 'delegate' AND json_type(data, '$.details.usage') = 'object'`,
 		);
+		const touchHistory = db.query("UPDATE sessions SET updated_at = $t, history_revision = history_revision + 1 WHERE id = $id");
 		this.appendMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			const t = Date.now();
 			this.stmtAppendMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message), t });
-			this.stmtTouch.run({ id: sessionId, t });
-			this.stmtBumpHistoryRevision.run({ id: sessionId });
+			touchHistory.run({ id: sessionId, t });
 		});
 		this.replaceMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			this.stmtReplaceMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message) });
-			this.stmtTouch.run({ id: sessionId, t: Date.now() });
-			this.stmtBumpHistoryRevision.run({ id: sessionId });
+			touchHistory.run({ id: sessionId, t: Date.now() });
 		});
 	}
 
 	create(r: SessionRecord): void {
+		this.usageCache.delete(r.id);
+		this.detailCache.delete(r.id);
 		this.db
 			.query(
-				`INSERT INTO sessions (id, title, name, purpose, cwd, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, parent_id, scheduled, created_at, updated_at)
-				 VALUES ($id, $title, $name, $purpose, $cwd, $provider, $model, $thinking, $tier, $pinned, $system, $tools, $parent, $scheduled, $created, $updated)`,
+				`INSERT INTO sessions (id, title, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
+				 VALUES ($id, $title, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
 			)
 			.run({
 				id: r.id,
 				title: r.title,
 				name: r.name,
+				namePinned: r.namePinned ? 1 : 0,
 				purpose: r.purpose,
 				cwd: r.cwd,
+				active: r.activeDir ?? null,
 				provider: r.provider,
 				model: r.model,
 				thinking: r.thinkingLevel,
@@ -251,11 +267,33 @@ export class SessionStore {
 				pinned: r.accountPinned ? 1 : 0,
 				system: r.systemPrompt,
 				tools: JSON.stringify(r.tools),
+				overrides: JSON.stringify(r.toolOverrides ?? {}),
 				parent: r.parentId,
 				scheduled: r.scheduled ? 1 : 0,
 				created: r.createdAt,
 				updated: r.updatedAt,
 			});
+	}
+
+	clearReplacement(id: string): SessionRecord | undefined {
+		const row = this.db.query("SELECT replacement FROM pending_clears WHERE source = ?").get(id) as { replacement: string } | null;
+		return row ? this.get(row.replacement) : undefined;
+	}
+
+	/** Both histories must always have unique handles, even if the client disconnects before it closes the source. */
+	createReplacement(sourceId: string, replacement: SessionRecord, archiveName: string): SessionRecord {
+		return this.db.transaction(() => {
+			const previous = this.update(sourceId, { name: archiveName, namePinned: true })!;
+			this.create(replacement);
+			this.db.query("INSERT INTO pending_clears (source, replacement) VALUES (?, ?)").run(sourceId, replacement.id);
+			return previous;
+		})();
+	}
+
+	/** Hot path for tool dispatch: don't deserialize the full session and prompt. */
+	toolOverrides(id: string): Record<string, boolean> {
+		const row = this.db.query("SELECT tool_overrides FROM sessions WHERE id = ?").get(id) as { tool_overrides: string } | null;
+		return row && row.tool_overrides !== "{}" ? parseJson(row.tool_overrides, {}) : {};
 	}
 
 	get(id: string): SessionRecord | undefined {
@@ -406,9 +444,10 @@ export class SessionStore {
 			// a field this server does not know (an older client, a newer extension): leave the row alone rather than build bad SQL
 			if (value === undefined || !(key in PATCH_COLUMNS)) continue;
 			sets.push(`${PATCH_COLUMNS[key]} = $${key}`);
-			params[key] = key === "tools" ? JSON.stringify(value) : key === "closed" || key === "scheduled" || key === "accountPinned" ? (value ? 1 : 0) : (value as string);
+			params[key] = key === "tools" || key === "toolOverrides" ? JSON.stringify(value) : key === "closed" || key === "scheduled" || key === "accountPinned" || key === "namePinned" ? (value ? 1 : 0) : (value as string);
 		}
 		this.db.query(`UPDATE sessions SET ${sets.join(", ")} WHERE id = $id`).run(params);
+		if (patch.closed) this.db.query("DELETE FROM pending_clears WHERE source = ? OR replacement = ?").run(id, id);
 		return this.get(id);
 	}
 
@@ -424,6 +463,8 @@ export class SessionStore {
 
 	/** Cascade-deletes messages, contexts, compactions, events, and all other per-session rows via foreign keys. */
 	delete(id: string): boolean {
+		this.usageCache.delete(id);
+		this.detailCache.delete(id);
 		return this.db.query("DELETE FROM sessions WHERE id = $id").run({ id }).changes > 0;
 	}
 
@@ -475,10 +516,37 @@ export class SessionStore {
 
 	appendMessage(sessionId: string, seq: number, message: AgentMessage): void {
 		this.appendMessageTx(sessionId, seq, message);
+		const prefix = this.usageCache.get(sessionId);
+		if (!prefix) return;
+		// Expect exactly one revision bump per committed append. Any other edit (including
+		// a replacement at the same seq) will miss the revision check on the next read.
+		if (this.db.inTransaction || seq <= prefix.through) this.usageCache.delete(sessionId);
+		else prefix.revision++;
 	}
 
 	replaceMessage(sessionId: string, seq: number, message: AgentMessage): void {
 		this.replaceMessageTx(sessionId, seq, message);
+	}
+
+	/** Only committed, per-session scalars: no messages, live state, model metadata or whole responses.
+	 * history_revision covers our writes; data_version also catches commits by another SQLite connection. */
+	detailMetrics(id: string, measure?: () => number | null): { usage: UsageTotals; tokens?: number | null } {
+		if (this.db.inTransaction) return { usage: this.usage(id), tokens: measure?.() };
+		const version = this.dataVersion();
+		const revision = this.historyRevision(id);
+		let cached = this.detailCache.get(id);
+		if (!cached || cached.revision !== revision || cached.version !== version) {
+			cached = { revision, version, usage: this.usage(id) };
+			this.detailCache.delete(id);
+			if (this.detailCache.size >= 128) this.detailCache.delete(this.detailCache.keys().next().value!);
+			this.detailCache.set(id, cached);
+		}
+		if (measure && cached.tokens === undefined) cached.tokens = measure();
+		return { usage: { ...cached.usage }, tokens: cached.tokens };
+	}
+
+	private dataVersion(): number {
+		return (this.db.query("PRAGMA data_version").get() as { data_version: number }).data_version;
 	}
 
 	historyRevision(sessionId: string): number {
@@ -608,6 +676,26 @@ export class SessionStore {
 			.map((r) => toStored(r as MessageRow));
 	}
 
+	/**
+	 * String entries of `details.<field>` arrays of the toolResults of the given tools after `afterSeq`, read in SQL so
+	 * result bodies are never loaded (delivery receipts of MCP guides and instructions).
+	 */
+	toolResultDetailStrings(sessionId: string, toolNames: readonly string[], fields: readonly string[], afterSeq: number): string[] {
+		const out: string[] = [];
+		for (const field of fields) {
+			if (!/^[a-z]+$/i.test(field)) continue;
+			const rows = this.db
+				.query(`SELECT j.value AS v FROM messages m, json_each(m.data, '$.details.${field}') j
+					WHERE m.session_id = $sid AND m.seq > $after AND m.role = 'toolResult'
+					AND json_extract(m.data, '$.toolName') IN (SELECT value FROM json_each($tools))
+					AND json_type(m.data, '$.details.${field}') = 'array' AND j.type = 'text'
+					ORDER BY m.seq`)
+				.all({ sid: sessionId, after: afterSeq, tools: JSON.stringify(toolNames) }) as { v: string }[];
+			for (const r of rows) if (r.v) out.push(r.v);
+		}
+		return out;
+	}
+
 	/** The newest `n` messages, oldest first (reads only those rows, not the whole transcript). */
 	lastMessages(sessionId: string, n: number): StoredMessage[] {
 		return this.stmtLastMessages
@@ -655,6 +743,7 @@ export class SessionStore {
 			const stripped = replaceToolMessageImages(parsed);
 			if (stripped === parsed) continue;
 			update.run({ sid: sessionId, seq: row.seq, data: JSON.stringify(stripped) });
+			this.detailCache.delete(sessionId);
 			updated++;
 		}
 		return updated;
@@ -700,6 +789,7 @@ export class SessionStore {
 					const stripped = replaceToolMessageImages(parsed);
 					if (stripped === parsed) continue;
 					update.run({ sid: row.session_id, seq: row.seq, data: JSON.stringify(stripped) });
+					this.detailCache.delete(row.session_id);
 					updated++;
 				}
 			})();
@@ -729,6 +819,7 @@ export class SessionStore {
 
 	/** Copy messages with seq <= upToSeq (all when omitted) into another session. */
 	copyMessages(fromId: string, toId: string, upToSeq?: number): number {
+		this.usageCache.delete(toId);
 		return this.db.transaction(() => {
 			this.db.query(`INSERT INTO session_contexts (session_id, data)
 				SELECT $to, data FROM session_contexts WHERE session_id = $from`)
@@ -736,35 +827,48 @@ export class SessionStore {
 			this.db.query(`INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at)
 				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo ORDER BY id`)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER });
-			return this.db
+			const count = this.db
 				.query(
 					`INSERT INTO messages (session_id, seq, role, data, created_at)
 					 SELECT $to, seq, role, data, created_at FROM messages WHERE session_id = $from AND seq <= $upTo`,
 				)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER }).changes;
+			this.bumpHistoryRevision(toId);
+			return count;
 		})();
 	}
 
-	/**
-	 * Summed in SQLite (json_extract) instead of parsing every stored message in JS: this runs after every
-	 * run and on each session fetch, and a long transcript made it the hottest path on the server.
-	 */
+	/** Goals read this after every assistant message. Sum only the appended suffix on the normal path. */
 	usage(sessionId: string): UsageTotals {
-		type Row = Omit<UsageTotals, "turns">;
-		const params = { sid: sessionId };
-		const main = this.stmtUsageMain.get(params) as Row & { turns?: number };
-		// Summaries are model calls too.
-		const summaries = this.stmtUsageSummaries.get(params) as Row;
-		// Subagents of `delegate` are model calls too: their totals ride on the tool result's details.
-		const subagents = this.stmtUsageSubagents.get(params) as Row;
+		// Never cache an uncommitted snapshot, which could survive an outer rollback.
+		if (this.db.inTransaction) return this.sumUsage(sessionId, -1);
+		const version = this.dataVersion();
+		const revision = this.historyRevision(sessionId);
+		const cached = this.usageCache.get(sessionId);
+		const prefix = cached?.revision === revision && cached.version === version ? cached : undefined;
+		const through = this.nextSeq(sessionId) - 1;
+		if (prefix?.through === through) return { ...prefix.totals };
+		const totals = this.sumUsage(sessionId, prefix?.through ?? -1, prefix?.totals);
+		if (cached) this.usageCache.delete(sessionId);
+		if (this.usageCache.size >= 128) this.usageCache.delete(this.usageCache.keys().next().value!);
+		this.usageCache.set(sessionId, { revision, version, through, totals });
+		return { ...totals };
+	}
+
+	private sumUsage(sessionId: string, after: number, prefix?: UsageTotals): UsageTotals {
+		const params = { sid: sessionId, after };
+		const main = this.stmtUsageMain.get(params) as UsageTotals;
+		// A new or removed summary bumps the revision without an append, forcing a full read.
+		const base = prefix ?? this.stmtUsageSummaries.get({ sid: sessionId }) as UsageTotals;
+		const subagents = this.stmtUsageSubagents.get(params) as Omit<UsageTotals, "turns">;
 		return {
-			input: main.input + summaries.input + subagents.input,
-			output: main.output + summaries.output + subagents.output,
-			cacheRead: main.cacheRead + summaries.cacheRead + subagents.cacheRead,
-			cacheWrite: main.cacheWrite + summaries.cacheWrite + subagents.cacheWrite,
-			totalTokens: main.totalTokens + summaries.totalTokens + subagents.totalTokens,
-			cost: main.cost + summaries.cost + subagents.cost,
-			turns: main.turns ?? 0,
+			input: main.input + base.input + subagents.input,
+			output: main.output + base.output + subagents.output,
+			cacheRead: main.cacheRead + base.cacheRead + subagents.cacheRead,
+			cacheWrite: main.cacheWrite + base.cacheWrite + subagents.cacheWrite,
+			totalTokens: main.totalTokens + base.totalTokens + subagents.totalTokens,
+			cost: main.cost + base.cost + subagents.cost,
+			turns: main.turns + (prefix?.turns ?? 0),
 		};
 	}
 }

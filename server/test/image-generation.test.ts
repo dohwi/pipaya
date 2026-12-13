@@ -64,6 +64,8 @@ describe("image models", () => {
 
 	test("an agent draws with generate_image and edits a picture by path", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws })).json.id;
+		const changes: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "workspace_changed") changes.push(e.data); }, id);
 		writeFileSync(join(ws, "ref.png"), Buffer.from(ECHO_PNG, "base64"));
 		expect((await api("POST", `/sessions/${id}/messages`, { text: `!generate_image {"prompt":"a red cat","images":["ref.png"]}` })).status).toBe(202);
 		await idle(id);
@@ -71,6 +73,8 @@ describe("image models", () => {
 		const result = msgs.find((m: any) => m.role === "toolResult");
 		expect(result.isError).toBe(false);
 		const path = result.details.paths[0] as string;
+		off();
+		expect(changes).toContainEqual({ tool: "generate_image", path });
 		expect(path).toMatch(/^\.pipaya\/generated\/.+\.png$/);
 		expect(readFileSync(join(ws, path)).toString("base64")).toBe(ECHO_PNG);
 		expect(result.content.map((c: any) => c.type)).toEqual(["text", "image"]);

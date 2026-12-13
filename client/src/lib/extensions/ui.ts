@@ -31,7 +31,7 @@ export interface UIStatNode { type: "stat"; id: string; label: string; value: st
 export interface UITableColumn { id: string; label: string }
 export interface UITableRow { id: string; cells: string[] }
 export interface UITableNode { type: "table"; id: string; columns: UITableColumn[]; rows: UITableRow[]; caption?: string }
-export interface UIListItem { id: string; title: string; description?: string; badge?: string }
+export interface UIListItem { id: string; title: string; description?: string; badge?: string; tone?: UITone }
 export interface UIListNode { type: "list"; id: string; items: UIListItem[]; emptyText?: string }
 export interface UIButtonNode { type: "button"; id: string; label: string; variant?: "primary" | "secondary" | "danger"; disabled?: boolean }
 export interface UIInputNode {
@@ -468,7 +468,7 @@ function parseNode(input: unknown, path: string, ctx: ParseContext, depth: numbe
 				const itemIds = new Set<string>();
 				out.items = array(required(source, path, "items"), `${path}.items`, UI_LIMITS.listItems).map((raw, index) => {
 					const itemPath = `${path}.items[${index}]`;
-					const item = object(raw, itemPath, ["id", "title", "description", "badge"]);
+					const item = object(raw, itemPath, ["id", "title", "description", "badge", "tone"]);
 					const itemId = idText(required(item, itemPath, "id"), `${itemPath}.id`);
 					uniqueLocal(itemIds, itemId, `${itemPath}.id`);
 					const result: Record<string, unknown> = {
@@ -477,6 +477,7 @@ function parseNode(input: unknown, path: string, ctx: ParseContext, depth: numbe
 					};
 					copy(result, item, itemPath, "description", optionalText(UI_LIMITS.description));
 					copy(result, item, itemPath, "badge", label);
+					copy(result, item, itemPath, "tone", tone);
 					return result;
 				});
 				copy(out, source, path, "emptyText", optionalText(UI_LIMITS.description));

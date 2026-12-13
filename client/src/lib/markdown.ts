@@ -217,10 +217,15 @@ const blockCache = new Map<string, string>();
  * blocks render independently, so the pieces join into the same HTML as a full parse); only the tail is parsed again.
  */
 export function renderStreaming(full: string): string {
+	return renderStreamingParts(full).html;
+}
+
+/** Preserve the boundary between independently sanitized blocks for incremental DOM updates. */
+export function renderStreamingParts(full: string): { html: string; settled: string; tailChars: number } {
 	const src = hideMarkerTail(hideFenceTail(full));
 	const cut = streamSplit(src);
-	if (!cut) return renderTail(src);
-	return renderHead(src.slice(0, cut)) + renderTail(src.slice(cut));
+	const settled = cut ? renderHead(src.slice(0, cut)) : "";
+	return { html: settled + renderTail(src.slice(cut)), settled, tailChars: src.length - cut };
 }
 
 /** A settled head drawn in a recent frame, block by block. */

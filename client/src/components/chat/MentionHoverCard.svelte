@@ -79,16 +79,29 @@
 	$effect(() => {
 		if (!active) return;
 		const dismiss = () => hideMentionHover();
+		const onScroll = (e: Event) => {
+			const target = e.target;
+			const host = mentionHover.anchor;
+			if (
+				!host?.isConnected ||
+				target === document ||
+				target === document.documentElement ||
+				target === document.body ||
+				(target instanceof Node && target.contains(host))
+			) {
+				hideMentionHover();
+			}
+		};
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key === "Control" || e.key === "Meta" || e.key === "Alt" || e.key === "Shift") return;
 			hideMentionHover();
 		};
-		window.addEventListener("scroll", dismiss, true);
+		window.addEventListener("scroll", onScroll, true);
 		window.addEventListener("mousedown", dismiss, true);
 		window.addEventListener("keydown", onKey, true);
 		window.addEventListener("blur", dismiss);
 		return () => {
-			window.removeEventListener("scroll", dismiss, true);
+			window.removeEventListener("scroll", onScroll, true);
 			window.removeEventListener("mousedown", dismiss, true);
 			window.removeEventListener("keydown", onKey, true);
 			window.removeEventListener("blur", dismiss);

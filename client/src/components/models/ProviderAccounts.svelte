@@ -4,6 +4,7 @@
 	import { localeTag, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { Api, errorText } from "../../lib/api";
 	import { keyAccounts } from "../../lib/pi-sdk";
@@ -72,7 +73,7 @@
 					<div class="head">
 						<span class="pname">{p.name}</span>
 						<div class="tags">
-							<Badge variant="outline" size="sm" mono>API KEY</Badge>
+							<InlineFacts items={["API KEY"]} />
 							{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
 						</div>
 					</div>

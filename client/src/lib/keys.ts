@@ -300,15 +300,15 @@ const BASE: Omit<ActionDef, "group">[] = [
   },
   {
     id: "steer",
-    label: msg("끼워 넣기 (작업 중 메시지 보내기)"),
-    hint: msg("진행 중인 작업에 바로 전달합니다"),
+    label: msg("작업 중 기본 전송"),
+    hint: msg("내 설정에서 선택한 대기열 또는 끼워 넣기를 실행합니다"),
     default: "Enter",
     fixed: true,
   },
   {
     id: "queueMessage",
-    label: msg("대기열에 추가 (작업 중 메시지 보내기)"),
-    hint: msg("작업이 끝난 뒤 보내도록 대기열에 넣습니다"),
+    label: msg("작업 중 다른 방식으로 전송"),
+    hint: msg("기본이 대기열이면 끼워 넣고, 끼워 넣기이면 대기열에 추가합니다"),
     default: "Alt+Enter",
   },
   {

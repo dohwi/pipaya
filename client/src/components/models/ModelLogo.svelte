@@ -1,13 +1,15 @@
 <script lang="ts">
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import { brandOf, BRAND_COLOR, PIPAYA_ICON, type Brand } from "../../lib/brand";
-	import { BRAND_MARKS } from "../../lib/brand-marks";
+	import { BRAND_MARKS, TOOL_MARKS } from "../../lib/brand-marks";
+	import { COLOR_MARKS } from "../../lib/color-marks";
 	import { isImageIcon, loadIconImage, peekIconImage } from "../../lib/model-icon-image";
 	import { app } from "../../lib/store.svelte";
 
 	/**
 	 * The logo of the model an agent runs on (the providers' official marks, drawn in currentColor).
-	 * Models without a known mark fall back to the pipaya mark.
+	 * Models without a known mark fall back to the pipaya mark. `icon` may also name an agent CLI's own logo
+	 * (`TOOL_MARKS`: antigravity, claude-code, codex), which ConnectionLogo draws beside a connection's name.
 	 */
 	let {
 		provider,
@@ -43,7 +45,9 @@
 		return () => { live = false; };
 	});
 
-	const brand = $derived((icon && icon in BRAND_MARKS ? (icon as Brand) : brandOf(provider, model)));
+	const tool = $derived(icon && Object.hasOwn(TOOL_MARKS, icon) ? (icon as keyof typeof TOOL_MARKS) : null);
+	const toolImage = $derived(tool && colored && Object.hasOwn(COLOR_MARKS, tool) ? COLOR_MARKS[tool as keyof typeof COLOR_MARKS] : null);
+	const brand = $derived((icon && Object.hasOwn(BRAND_MARKS, icon) ? (icon as Brand) : brandOf(provider, model)));
 </script>
 
 {#if isImageIcon(icon)}
@@ -52,6 +56,12 @@
 	{:else}
 		<span class="model img" style="width:{size}px;height:{size}px" aria-hidden="true"></span>
 	{/if}
+{:else if toolImage}
+	<img class="model" src={toolImage} width={size} height={size} alt="" data-brand={tool} />
+{:else if tool}
+	<svg class="model" width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={tool} data-brand={tool} fill="currentColor" fill-rule={TOOL_MARKS[tool].evenodd ? "evenodd" : "nonzero"}>
+		{#each TOOL_MARKS[tool].d as d}<path {d} />{/each}
+	</svg>
 {:else if icon === PIPAYA_ICON || brand === null}
 	<PipayaMark {size} />
 {:else}

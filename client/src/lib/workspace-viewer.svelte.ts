@@ -399,7 +399,7 @@ export class WorkspaceViewerStore {
 
 		try {
 			if (this.supported) {
-				const res = await api.workspaceTree(sid);
+				const res = await api.workspaceTree(sid, { includeChanges: false });
 				if (this.api !== api || this.sessionId !== sid || this.workDir !== dir || this.seq.tree !== ticket) return;
 				if (!this.applyTreeMeta(res, true)) return;
 				this.rootEntries = res.entries;
@@ -746,9 +746,9 @@ export class WorkspaceViewerStore {
 		if (sid !== this.sessionId) {
 			// Another session working in the exact same directory may run `git checkout` or edit files: refresh tree & branch only.
 			if (
+				(e.type === "workspace_changed" || e.type === "run_finished") &&
 				this.workDir &&
-				this.getSessionDir?.(sid) === this.workDir &&
-				(e.type === "workspace_changed" || e.type === "run_finished")
+				this.getSessionDir?.(sid) === this.workDir
 			) {
 				this.scheduleLiveRefresh();
 			}
@@ -772,15 +772,25 @@ export class WorkspaceViewerStore {
 			// Immediately surface in-flight / pending edits in "변경됨" even before tool_result finishes.
 			this.syncRecentChanges();
 		} else if (e.type === "message_update") {
-			// Coalesce high-frequency streamed token events so large multi-file turns never re-diff 60 times/sec.
-			this.scheduleSyncRecentChanges();
+			// Text and thinking deltas only append prose. Tool block updates still need to
+			// be reflected after the chat reducer has applied them.
+			const kind = e.data?.event?.type;
+			if (kind !== "text_delta" && kind !== "thinking_delta") this.scheduleSyncRecentChanges();
 		} else if (e.type === "tool_execution_end") {
 			const data = e.data as { toolName?: string } | null;
 			this.syncRecentChanges();
 			if (data?.toolName === "write" || data?.toolName === "edit" || data?.toolName === "bash") {
 				this.scheduleLiveRefresh();
 			}
-		} else if (e.type === "run_finished" || e.type === "message_end") {
+		} else if (e.type === "message_end") {
+			// A read-only turn can contain hundreds of messages. Preserve live edits for
+			// CLI tools without workspace_changed, but don't poll Git on every message.
+			this.scheduleSyncRecentChanges();
+			const m = e.data?.message;
+			if (m?.role === "toolResult" && (m.toolName === "write" || m.toolName === "edit" || m.toolName === "bash")) {
+				this.scheduleLiveRefresh();
+			}
+		} else if (e.type === "run_finished") {
 			this.syncRecentChanges();
 			this.scheduleLiveRefresh();
 		}

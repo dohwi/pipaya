@@ -47,7 +47,7 @@ function setup(opts: { sessions?: Record<string, { closed: boolean }>; running?:
 	const clock = fake();
 	const sessions: Record<string, { closed: boolean }> = opts.sessions ?? { s1: { closed: false } };
 	const running = new Set(opts.running ?? []);
-	const sent: { id: string; text: string; mode: string; origin: string }[] = [];
+	const sent: { id: string; text: string; mode: string; origin: string; ownerTask?: boolean }[] = [];
 	const changes: string[] = [];
 	const state = { sendError: opts.sendError, hold: null as Promise<void> | null };
 	for (const id of Object.keys(sessions)) db.query("INSERT INTO sessions (id, title, cwd, provider, model, thinking_level, system_prompt, tools, parent_id, created_at, updated_at, closed, purpose) VALUES (?, 't', '/', 'p', 'm', 'off', '', '[]', NULL, 1, 1, 0, '')").run(id);
@@ -55,7 +55,7 @@ function setup(opts: { sessions?: Record<string, { closed: boolean }>; running?:
 		session: (id) => sessions[id],
 		isRunning: (id) => running.has(id),
 		send: async (id, input) => {
-			sent.push({ id, text: input.text, mode: input.mode, origin: input.origin });
+			sent.push({ id, text: input.text, mode: input.mode, origin: input.origin, ...(input.ownerTask ? {} : { ownerTask: false }) });
 			if (state.hold) await state.hold;
 			const err = state.sendError?.();
 			if (err) throw err;
@@ -323,26 +323,22 @@ describe("Scheduler: restart", () => {
 });
 
 describe("Scheduler: limits (400)", () => {
-	test("a session the host says cannot take scheduled prompts is refused at create and at switch-on, not at run time", () => {
-		const { scheduler, sessions, host } = setup({ sessions: { s1: { closed: false } } });
-		(sessions.s1 as { provider?: string }).provider = "acp-agy";
-		host.canSchedule = (p) => p !== "acp-agy";
-		expect(fails(() => once(scheduler, T0 + 60_000))).toBe(400);
-		expect(fails(() => every(scheduler, 10 * 60_000))).toBe(400);
-		expect(scheduler.list()).toHaveLength(0);
-		// made while it was on an API model, then the session moved to a CLI: a running task keeps its row, switching on again is refused
-		(sessions.s1 as { provider?: string }).provider = "api";
-		const t = every(scheduler, 10 * 60_000);
-		(sessions.s1 as { provider?: string }).provider = "acp-agy";
-		expect(scheduler.update(t.id, { title: "renamed" }).title).toBe("renamed");
-		scheduler.update(t.id, { enabled: false });
-		expect(fails(() => scheduler.update(t.id, { enabled: true }))).toBe(400);
-		// a host without the check, or a session with no provider known, schedules as before
-		delete host.canSchedule;
-		expect(scheduler.update(t.id, { enabled: true }).enabled).toBe(true);
-		host.canSchedule = () => false;
-		delete (sessions.s1 as { provider?: string }).provider;
-		expect(once(scheduler, T0 + 60_000).id).toBeTruthy();
+	test("an agent's task is sent as not the owner's until the owner writes its prompt; an agent's edit takes it back", async () => {
+		const { scheduler, sent } = setup();
+		const t = scheduler.create({ sessionId: "s1", prompt: "a", kind: "interval", everyMs: 10 * 60_000 }, { createdBySessionId: "s1", byAgent: true });
+		await scheduler.runNow(t.id);
+		scheduler.update(t.id, { title: "renamed" });
+		await scheduler.runNow(t.id);
+		// the form sends the prompt back unchanged with a title edit: not a new prompt the owner wrote
+		scheduler.update(t.id, { prompt: "a", title: "form save" });
+		await scheduler.runNow(t.id);
+		scheduler.update(t.id, { prompt: "b" });
+		await scheduler.runNow(t.id);
+		// an agent asking for the run of the owner's task: not the owner's run
+		await scheduler.runNow(t.id, { byAgent: true });
+		scheduler.update(t.id, { title: "again" }, { byAgent: true });
+		await scheduler.runNow(t.id);
+		expect(sent.map((x) => x.ownerTask ?? true)).toEqual([false, false, false, true, false, false]);
 	});
 
 	test("prompt: empty, blank and 8001 characters are refused; 1 and 8000 are fine", () => {
@@ -873,7 +869,7 @@ describe("migration", () => {
 	test("the table exists with the agreed columns, and a session's rows cascade", () => {
 		const db = openDb(":memory:");
 		const cols = (db.query("PRAGMA table_info(scheduled_tasks)").all() as { name: string }[]).map((c) => c.name).sort();
-		expect(cols).toEqual(["created_at", "created_by_session_id", "enabled", "every_ms", "fail_count", "id", "kind", "last_error", "last_run_at", "last_status", "next_run_at", "prompt", "run_at", "session_id", "title", "updated_at"]);
+		expect(cols).toEqual(["agent_authored", "created_at", "created_by_session_id", "enabled", "every_ms", "fail_count", "id", "kind", "last_error", "last_run_at", "last_status", "next_run_at", "prompt", "run_at", "session_id", "title", "updated_at"]);
 		expect(() => db.query("INSERT INTO scheduled_tasks (id, session_id, prompt, kind, created_at, updated_at) VALUES ('x', 'missing', 'p', 'once', 1, 1)").run()).toThrow(); // foreign key
 		expect(() => db.query("INSERT INTO sessions (id, title, cwd, provider, model, thinking_level, system_prompt, tools, parent_id, created_at, updated_at, closed, purpose) VALUES ('s', 't', '/', 'p', 'm', 'off', '', '[]', NULL, 1, 1, 0, '')").run()).not.toThrow();
 		expect(() => db.query("INSERT INTO scheduled_tasks (id, session_id, prompt, kind, created_at, updated_at) VALUES ('x', 's', 'p', 'weekly', 1, 1)").run()).toThrow(); // kind check

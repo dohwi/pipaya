@@ -1,3 +1,5 @@
+import { schedule as scheduleFrame, unschedule as unscheduleFrame } from "./frame";
+
 const SETTLE_EVENTS = ["transitionend", "transitioncancel", "animationend", "animationcancel"] as const;
 const MUTATION_OPTS: MutationObserverInit = {
 	childList: true,
@@ -13,22 +15,34 @@ const MUTATION_OPTS: MutationObserverInit = {
  * on the node; the mask itself is the `.edge-fade` rule in app.css.
  */
 export function edgeFade(node: HTMLElement) {
-	let raf = 0;
 	let disposed = false;
-	const sync = () => {
-		raf = 0;
+	let lastStart: boolean | null = null;
+	let lastEnd: boolean | null = null;
+	const key = {};
+	const read = (): (() => void) | void => {
 		if (disposed) return;
 		const max = node.scrollWidth - node.clientWidth;
-		if (node.clientWidth === 0 || max <= 1) {
-			node.removeAttribute("data-fade-start");
-			node.removeAttribute("data-fade-end");
-			return;
-		}
-		node.toggleAttribute("data-fade-start", node.scrollLeft > 1);
-		node.toggleAttribute("data-fade-end", max - node.scrollLeft > 1);
+		const start = node.clientWidth > 0 && max > 1 && node.scrollLeft > 1;
+		const end = node.clientWidth > 0 && max > 1 && max - node.scrollLeft > 1;
+		if (start === lastStart && end === lastEnd) return;
+		return () => {
+			if (disposed) return;
+			lastStart = start;
+			lastEnd = end;
+			if (!start && !end) {
+				node.removeAttribute("data-fade-start");
+				node.removeAttribute("data-fade-end");
+				return;
+			}
+			node.toggleAttribute("data-fade-start", start);
+			node.toggleAttribute("data-fade-end", end);
+		};
+	};
+	const sync = () => {
+		read()?.();
 	};
 	const schedule = () => {
-		if (!disposed && !raf) raf = requestAnimationFrame(sync);
+		if (!disposed) scheduleFrame(key, read);
 	};
 	node.classList.add("edge-fade");
 	node.addEventListener("scroll", schedule, { passive: true });
@@ -51,8 +65,7 @@ export function edgeFade(node: HTMLElement) {
 	return {
 		destroy() {
 			disposed = true;
-			if (raf) cancelAnimationFrame(raf);
-			raf = 0;
+			unscheduleFrame(key);
 			node.removeEventListener("scroll", schedule);
 			for (const ev of SETTLE_EVENTS) node.removeEventListener(ev, schedule);
 			size?.disconnect();
@@ -72,22 +85,34 @@ export function edgeFade(node: HTMLElement) {
 export function verticalFade(node: HTMLElement) {
 	const host = node.closest<HTMLElement>(".vfade") ?? node.parentElement;
 	if (!host) return { destroy() {} };
-	let raf = 0;
 	let disposed = false;
-	const sync = () => {
-		raf = 0;
+	let lastTop: boolean | null = null;
+	let lastBottom: boolean | null = null;
+	const key = {};
+	const read = (): (() => void) | void => {
 		if (disposed) return;
 		const max = node.scrollHeight - node.clientHeight;
-		if (node.clientHeight === 0 || max <= 1) {
-			host.removeAttribute("data-fade-top");
-			host.removeAttribute("data-fade-bottom");
-			return;
-		}
-		host.toggleAttribute("data-fade-top", node.scrollTop > 1);
-		host.toggleAttribute("data-fade-bottom", max - node.scrollTop > 1);
+		const top = node.clientHeight > 0 && max > 1 && node.scrollTop > 1;
+		const bottom = node.clientHeight > 0 && max > 1 && max - node.scrollTop > 1;
+		if (top === lastTop && bottom === lastBottom) return;
+		return () => {
+			if (disposed) return;
+			lastTop = top;
+			lastBottom = bottom;
+			if (!top && !bottom) {
+				host.removeAttribute("data-fade-top");
+				host.removeAttribute("data-fade-bottom");
+				return;
+			}
+			host.toggleAttribute("data-fade-top", top);
+			host.toggleAttribute("data-fade-bottom", bottom);
+		};
+	};
+	const sync = () => {
+		read()?.();
 	};
 	const schedule = () => {
-		if (!disposed && !raf) raf = requestAnimationFrame(sync);
+		if (!disposed) scheduleFrame(key, read);
 	};
 	node.addEventListener("scroll", schedule, { passive: true });
 	for (const ev of SETTLE_EVENTS) node.addEventListener(ev, schedule);
@@ -108,8 +133,7 @@ export function verticalFade(node: HTMLElement) {
 	return {
 		destroy() {
 			disposed = true;
-			if (raf) cancelAnimationFrame(raf);
-			raf = 0;
+			unscheduleFrame(key);
 			node.removeEventListener("scroll", schedule);
 			for (const ev of SETTLE_EVENTS) node.removeEventListener(ev, schedule);
 			size?.disconnect();

@@ -388,12 +388,13 @@
 	{#if node.items.length}
 		<ul class="list">
 			{#each node.items as item (item.id)}
-				<li>
+				<!-- a toned row (warning, danger) is a square band of its tone across the list, never a ring or a box of its own -->
+				<li class:toned={item.tone === "warning" || item.tone === "danger"} class="tone-{item.tone ?? 'neutral'}">
 					<div class="list-text">
 						<span class="list-title">{item.title}</span>
 						{#if item.description}<span class="muted">{item.description}</span>{/if}
 					</div>
-					{#if item.badge}<Badge size="sm" title={item.badge}><span class="blbl">{item.badge}</span></Badge>{/if}
+					{#if item.badge}<Badge size="sm" tone={badgeTone(item.tone)} title={item.badge}><span class="blbl">{item.badge}</span></Badge>{/if}
 				</li>
 			{/each}
 		</ul>
@@ -567,10 +568,12 @@
 	thead th { border-top: 0; background: var(--bg-elev); font-weight: 600; color: var(--text-dim); white-space: nowrap; }
 	td { overflow-wrap: anywhere; min-width: 6rem; }
 
-	.list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; background: var(--item-bg, transparent); border: 1px solid var(--item-border, var(--border)); border-radius: var(--radius-sm); }
+	.list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; background: var(--item-bg, transparent); border: 1px solid var(--item-border, var(--border)); border-radius: var(--radius-sm); overflow: hidden; }
 	/* Keep list rows compact: title and description sit on one baseline when wide, wrapping tightly on narrow panes. */
 	.list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; }
 	.list li + li { border-top: 1px solid var(--border); }
+	.list li.toned { background: var(--tone-soft); }
+	.list li.toned .muted { color: var(--tone); }
 	.list-text { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
 	.list li > :global(.badge) { flex: none; align-self: center; max-width: 45%; white-space: nowrap; }
 	.list-title { font-size: var(--fs-sm); font-weight: 550; line-height: 20px; }

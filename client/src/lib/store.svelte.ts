@@ -9,7 +9,15 @@ import {
 } from "./api";
 import { promptInputText } from "./composer-text";
 import { normalizeWorkdir, relPath, workdirAbs } from "./workdir-model";
-import { moveBundledServer, readBundledBind, startBundledServer, type LocalBind, type LocalServerInfo } from "./local-server";
+import { moveBundledServer, readBundledBind, saveClientStateMirror, startBundledServer, type LocalBind, type LocalServerInfo } from "./local-server";
+import {
+  buildClientTransfer,
+  mergeTransferServers,
+  readTransferBackup,
+  replaceTransferServers,
+  saveTransferBackup,
+  type ClientTransferBundle,
+} from "./client-transfer";
 import { compat, compareVersions, type Compat, type ServerVersions } from "./protocol";
 import { serverUpdater } from "./server-update.svelte";
 import { hostOf, uid } from "./format";
@@ -25,7 +33,7 @@ import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, projectBlocks, projectKey, type SidebarBlock } from "./projects";
-import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type NewActions, type SidebarFoldServer } from "./sidebar-model";
+import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
@@ -41,7 +49,7 @@ import { ClosedSessionStack, reopenLastClosedSession } from "./closed-sessions";
 import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
-import { getLang, onLangChange, setRemotePacks, t } from "./i18n";
+import { getLang, getLangPref, onLangChange, setLangPref, setRemotePacks, t } from "./i18n";
 import { queuedShown } from "./queue";
 import { graphRuns } from "./graph-runs.svelte";
 import { fetchLocalePacks } from "./locale-sync";
@@ -55,14 +63,17 @@ import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
 import { Preferences } from "./prefs.svelte";
+import { DevicePrefsLink } from "./device-prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
-import { AcpWarmer } from "./acp-warm";
-import { UiOverlayState, type DirPickerSpec, type HandoffTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
-import { launchConnection, preferredLaunch, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs, type LaunchRef } from "./session-launch";
-import { applyDraftPatch, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
+import { AcpWarmer, needsEarlyPrepare } from "./acp-warm";
+import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
+import { launchConnection, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
+import { applyDraftPatch, modelDefaultLevelOf, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
+import { clampServiceTier } from "./service-tier";
+import { clampThinkingLevel } from "./thinking";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
 import { cueBackgroundEvent, handleOpenServerEvent } from "./store/event-handler";
@@ -562,6 +573,16 @@ class AppStore {
 
   /** Theme, sound and shortcuts of this device. */
   readonly prefs = new Preferences();
+  /** Reports this device's own preferences to every server and applies a change an agent queued for it. */
+  readonly devicePrefs = new DevicePrefsLink(
+    {
+      prefs: this.prefs,
+      launchDefault: (serverId) => this.launchPrefsOf(serverId).default,
+      setLaunchDefault: (serverId, value) => this.setLaunchDefault(serverId, value),
+    },
+    () => notifications.id,
+    (text) => this.toast(text, "info", undefined, { label: t("설정 열기"), run: () => this.openSettings() }),
+  );
   /** Toasts and done-notices. */
   readonly feedback = new Feedback();
   /** Drawer, width, folded nodes, dragged order. */
@@ -610,6 +631,9 @@ class AppStore {
   /** Bumped by `goals_updated` and server reconnects (GoalBook itself follows every server directly). */
   get goalsTick(): number { return this.ui.goalsTick; }
   set goalsTick(v: number) { this.ui.goalsTick = v; }
+  openSessionSettings(id: string, serverId = this.serverId) {
+    if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
+  }
   /** Session whose goal edit dialog is open. null = closed. */
   get goalDialog(): string | null { return this.ui.goalDialog; }
   set goalDialog(v: string | null) { this.ui.goalDialog = v; }
@@ -1047,6 +1071,7 @@ class AppStore {
 
   // A model chosen for another connection is a draft choice, not a mutation of the CLI that owns the current chat.
   private nextConnections = $state(read<Record<string, { choice: Draft; requestId: string; destination?: string }>>(K.nextConnections, {}) ?? {});
+  private configureQueues = new Map<string, Promise<unknown>>();
   private forgetNext(key: string) {
     if (!Object.hasOwn(this.nextConnections, key)) return;
     delete this.nextConnections[key];
@@ -1056,39 +1081,114 @@ class AppStore {
     return id ? this.nextConnections[this.sendKey(this.serverId, id)] : undefined;
   }
 
+  private continueDrafted = new Set<string>();
+
+  /**
+   * The account's usage limit stopped chat `id`: get the composer ready to go on with another model, sending nothing.
+   * The fallback model (when set and of another agent) becomes the chat's next connection, else the model picker opens;
+   * the composer gets a draft asking to continue. The person checks the model and the text and sends: that send carries
+   * the chat to the new model with a summary, as any change to another agent does (`nextConnections`).
+   */
+  prepareContinueElsewhere(id: string, ranTools = false): "fallback" | "picker" | null {
+    const link = this.link;
+    const s = this.session(id);
+    if (!link || !s || this.isSending(id)) return null;
+    // once per stopped reply: pressing again (the picker closed without a choice) reopens the picker, no second draft
+    const mark = `${this.sendKey(this.serverId, id)}\0${this.chatOf(id)?.items.length ?? 0}`;
+    if (!this.continueDrafted.has(mark)) {
+      this.continueDrafted.add(mark);
+      const text = ranTools
+        ? t("이전 대화가 사용량 한도로 작업 도중 멈췄습니다. 이미 실행된 단계가 있을 수 있으니 현재 상태를 먼저 확인한 뒤, 반복하지 말고 이어서 진행해 주세요.")
+        : t("이전 대화에서 멈춘 작업을 이어서 진행해 주세요.");
+      this.insertText = { paneId: id, text };
+    }
+    const fb = link.fallbackModel?.model;
+    if (fb && link.models.some((m) => m.provider === fb.provider && m.id === fb.model) && !sameAgentFamily(s, { provider: fb.provider, model: fb.model }, link.models)) {
+      void this.chooseChatModel({ provider: fb.provider, model: fb.model, ...(fb.thinkingLevel ? { thinkingLevel: fb.thinkingLevel } : {}) }, id);
+      return "fallback";
+    }
+    this.modelPickerTick++;
+    return "picker";
+  }
+
+  private enqueueSessionConfig<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.configureQueues.get(queueKey) ?? Promise.resolve();
+    const next = prev.then(task);
+    const settled = next.catch(() => {}).finally(() => {
+      if (this.configureQueues.get(queueKey) === settled) this.configureQueues.delete(queueKey);
+    });
+    this.configureQueues.set(queueKey, settled);
+    return next;
+  }
+
   async chooseChatModel(patch: Partial<Draft>, id = this.activeId): Promise<boolean> {
     const source = this.session(id);
     if (!id || !source || !this.link) return this.configure(patch, id);
+    const queueKey = this.sendKey(this.serverId, source.id);
+    return this.enqueueSessionConfig(queueKey, () => this.chooseChatModelNow(patch, id));
+  }
+
+  private async chooseChatModelNow(patch: Partial<Draft>, id: string): Promise<boolean> {
+    const source = this.session(id);
+    if (!source || !this.link) return this.configureNow(patch, id);
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
     // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
     if (patch.model !== undefined) patch = { ...patch, model: keepAccount(this.models, { provider: source.provider, model: source.model }, { provider: patch.provider ?? previous.provider, model: patch.model }) };
     const choice = { ...previous, ...patch };
-    if (choice.provider !== previous.provider || choice.model !== previous.model) choice.serviceTier = patch.serviceTier;
+    const target = this.models.find((m) => m.provider === choice.provider && m.id === choice.model);
+    const modelChanged = choice.provider !== previous.provider || choice.model !== previous.model;
+    if (modelChanged) {
+      choice.serviceTier = patch.serviceTier !== undefined
+        ? patch.serviceTier
+        : startingTierOf(this.models, this.serverDefault, choice.provider, choice.model);
+      if (patch.thinkingLevel === undefined) {
+        choice.thinkingLevel = modelDefaultLevelOf(this.models, choice.provider, choice.model) ?? choice.thinkingLevel;
+      }
+      if (patch.accountPinned === undefined && !sameAgentFamily(previous, choice, this.models)) {
+        delete choice.accountPinned;
+      }
+    }
+    choice.thinkingLevel = clampThinkingLevel(choice.thinkingLevel, target);
+    if (choice.serviceTier !== undefined) choice.serviceTier = clampServiceTier(choice.serviceTier, target);
+    if (!choice.accountPinned || !isAcpProvider(choice.provider)) delete choice.accountPinned;
     const key = this.sendKey(this.serverId, id);
     if (!sameAgentFamily(source, choice, this.models)) {
       this.nextConnections[key] = { choice, requestId: uid() };
       write(K.nextConnections, this.nextConnections);
       return true;
     }
-    const ok = await this.configure(patch, id);
-    if (ok) this.forgetNext(key);
+    const beforeNextId = this.nextConnections[key]?.requestId;
+    const nextPatch = {
+      ...patch,
+      ...(patch.thinkingLevel !== undefined ? { thinkingLevel: choice.thinkingLevel } : {}),
+      ...(patch.serviceTier !== undefined ? { serviceTier: choice.serviceTier } : {}),
+    };
+    const ok = await this.configureNow(nextPatch, id);
+    if (ok && this.nextConnections[key]?.requestId === beforeNextId) this.forgetNext(key);
     return ok;
   }
 
   effectiveOf(id: string | null): Draft {
     const pending = this.nextConnection(id);
-    if (pending) return pending.choice;
-    const s = this.session(id);
-    return s
-      ? {
-          provider: s.provider,
-          model: s.model,
-          thinkingLevel: normalizeThinking(s.thinkingLevel),
-          serviceTier: s.serviceTier,
-          ...(s.accountPinned ? { accountPinned: true } : {}),
-        }
-      : this.draft;
+    const raw: Draft = pending
+      ? pending.choice
+      : (() => {
+          const s = this.session(id);
+          return s
+            ? {
+                provider: s.provider,
+                model: s.model,
+                thinkingLevel: normalizeThinking(s.thinkingLevel),
+                serviceTier: s.serviceTier,
+                ...(s.accountPinned ? { accountPinned: true } : {}),
+              }
+            : this.draft;
+        })();
+    const model = this.models.find((m) => m.provider === raw.provider && m.id === raw.model);
+    const thinkingLevel = clampThinkingLevel(raw.thinkingLevel, model);
+    const serviceTier = raw.serviceTier !== undefined ? clampServiceTier(raw.serviceTier, model) : raw.serviceTier;
+    return thinkingLevel === raw.thinkingLevel && serviceTier === raw.serviceTier ? raw : { ...raw, thinkingLevel, serviceTier };
   }
 
   get effectiveModel(): ModelInfo | undefined {
@@ -1214,6 +1314,7 @@ class AppStore {
       }
     });
     this.prefs.init();
+    this.devicePrefs.watch();
     // Session @names are language-neutral codenames, so switching the UI language never renames anything.
     // Client extensions hear the change too (they may keep text in it).
     let language = getLang();
@@ -1222,7 +1323,7 @@ class AppStore {
       language = getLang();
       extensions.emit({ type: "language_changed", sessionId: null, at: Date.now() });
     });
-    const stopWake = watchWake((force) => this.resyncLinks(force));
+    const stopWake = watchWake((force, networkRestored) => this.resyncLinks(force, networkRestored));
     const saved = read<string | null>(K.currentServer, null);
     const first = this.servers.find((s) => s.id === saved) ?? this.servers[0];
     this.syncLinks(); // every saved server goes live at once; `first` is only the one in view
@@ -1290,8 +1391,20 @@ class AppStore {
 
   /* ---------- servers ---------- */
 
+  private mirrorTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Debounced desktop-only mirror of remote servers, preferences and shortcuts for a sibling canary install. */
+  scheduleClientStateMirror() {
+    if (this.mirrorTimer) clearTimeout(this.mirrorTimer);
+    this.mirrorTimer = setTimeout(() => {
+      this.mirrorTimer = null;
+      void saveClientStateMirror(JSON.stringify(this.exportClientTransfer(true)));
+    }, 800);
+  }
+
   private saveServers() {
     write(K.servers, this.servers);
+    this.scheduleClientStateMirror();
   }
 
   /** Display name: the user's label, else the host. */
@@ -1421,6 +1534,7 @@ class AppStore {
       if (old) {
         this.schedules.forget(s.id);
         this.goals.forget(s.id);
+        this.devicePrefs.detach(s.id);
         this.sidebarSyncs.get(s.id)?.dispose();
         this.sidebarSyncs.delete(s.id);
       }
@@ -1435,6 +1549,7 @@ class AppStore {
           this.syncServerBooks(l, !warm);
           this.schedulesTick++;
           this.goalsTick++;
+          if (this.links[l.id] === l) this.devicePrefs.attach(l.id, l.api);
           if (!warm) {
             if (this.links[l.id] === l) this.startSidebarSync(l.api, l.id, l.versions?.version);
             this.mcpTick++;
@@ -1465,6 +1580,7 @@ class AppStore {
       this.schedules.forget(id);
       this.goals.forget(id);
       void this.idleExtensions.drop(id);
+      this.devicePrefs.detach(id);
       this.sidebarSyncs.get(id)?.dispose();
       this.sidebarSyncs.delete(id);
       this.links[id]!.stop();
@@ -1480,7 +1596,7 @@ class AppStore {
   }
 
   /** Put a server in view: its conversations open here, and its lists (already live) are shown at once. */
-  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { choice?: LaunchRef; cwd?: string } }) {
+  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { cwd?: string } }) {
     const target = this.servers.find((s) => s.id === id);
     if (!target) return;
     if (!force && this.serverId === id && this.net !== "idle") return;
@@ -1535,7 +1651,7 @@ class AppStore {
     this.sidebar.open = false;
     if (!link) return;
     if (link.online && link.loaded) void this.attach(link);
-    else void link.sync(); // not reachable yet (or refused earlier): try now instead of waiting for the next retry
+    else void link.ensureConnected(); // join the boot snapshot, or retry a failed server now
   }
 
   private closeServer() {
@@ -1564,13 +1680,13 @@ class AppStore {
   }
 
   /** Go to a server and open one of its sessions, or start a new chat in one of its working directories. */
-  openIn(serverId: string, to: { session?: string; workdir?: string; terminal?: boolean; choice?: LaunchRef }) {
+  openIn(serverId: string, to: { session?: string; workdir?: string; terminal?: boolean }) {
     this.graphOpen = false;
     this.ui.closePeek();
     this.ui.closeChatPeek();
     if (serverId !== this.serverId || this.net === "idle") {
       // A terminal or new chat asked for on another server opens once that server is connected (see attach).
-      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { choice: to.choice, cwd: to.workdir } : undefined };
+      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { cwd: to.workdir } : undefined };
       if (to.workdir !== undefined)
         write(`${K.workdir}.${serverId}`, to.workdir);
       if (to.session) write(`${K.active}.${serverId}`, to.session);
@@ -1589,8 +1705,8 @@ class AppStore {
     else if (to.terminal) void this.openTerminal(to.workdir);
     else {
       if (to.workdir !== undefined) this.setWorkdir(to.workdir);
-      if (this.link && !this.link.loaded) this.pendingChat = { choice: to.choice, cwd: to.workdir };
-      else void this.startChat(undefined, { choice: to.choice });
+      if (this.link && !this.link.loaded) this.pendingChat = { cwd: to.workdir };
+      else void this.startChat();
     }
   }
 
@@ -1598,7 +1714,7 @@ class AppStore {
   private pendingTerminal: string | null = null;
 
   /** A new chat to start as soon as the server being switched to is connected */
-  private pendingChat: { choice?: LaunchRef; cwd?: string } | null = null;
+  private pendingChat: { cwd?: string } | null = null;
 
   private get activeKey(): string {
     return `${K.active}.${this.serverId}`;
@@ -1608,8 +1724,8 @@ class AppStore {
    * The window came back. `force` reopens every stream outright (a long absence: the socket is probably gone); otherwise
    * a link that still says "online" is only pinged and reopens its stream when the ping fails. Neither reloads anything.
    */
-  private resyncLinks(force: boolean) {
-    for (const l of Object.values(this.links)) void l.resume(force);
+  private resyncLinks(force: boolean, networkRestored: boolean) {
+    for (const l of Object.values(this.links)) void l.resume(force, networkRestored);
   }
 
   /** Keep a server's scheduled tasks and goals live (all saved servers, not only the open one). */
@@ -1636,6 +1752,7 @@ class AppStore {
     const retry = () => this.links[link.id] === link && link.online;
     if (e.type === "schedules_updated") this.schedules.follow(link.id, link.api, { retry });
     else if (e.type === "goals_updated") this.goals.follow(link.id, link.api, { retry });
+    else if (e.type === "device_prefs_requested") this.devicePrefs.onEvent(link.id, e.data as { deviceId?: unknown; id?: unknown });
     else if (e.type === "client_settings_updated") {
       const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
       if (data.key === "sidebar") {
@@ -1744,7 +1861,17 @@ class AppStore {
 
   private ensureDraftModel() {
     const fallback = resolveDraftFallback(this.models, this.draft, this.serverDefault);
-    if (fallback) this.updateDraft(fallback);
+    if (fallback) {
+      this.updateDraft(fallback);
+      return;
+    }
+    const model = this.models.find((m) => m.provider === this.draft.provider && m.id === this.draft.model);
+    const clampedThinking = clampThinkingLevel(this.draft.thinkingLevel, model);
+    const clampedTier = this.draft.serviceTier !== undefined ? clampServiceTier(this.draft.serviceTier, model) : this.draft.serviceTier;
+    const fix: Partial<Draft> = {};
+    if (clampedThinking !== this.draft.thinkingLevel) fix.thinkingLevel = clampedThinking;
+    if (clampedTier !== this.draft.serviceTier) fix.serviceTier = clampedTier;
+    if (fix.thinkingLevel !== undefined || fix.serviceTier !== undefined) this.updateDraft(fix);
   }
 
   private startingTier(provider: string, id: string): ServiceTier | null {
@@ -1758,9 +1885,13 @@ class AppStore {
 
   /* ---------- events ---------- */
 
+  private readonly draftLoads = new Map<ServerLink, ChatState>();
+
   private handle(e: PipayaEvent) {
     const link = this.link;
     if (!link) return;
+    const loading = this.draftLoads.get(link);
+    if (loading && loading.id === e.sessionId) loading.apply(e);
     if (e.type === "server_update_changed") {
       serverUpdater.onServerEvent(e.data as Parameters<typeof serverUpdater.onServerEvent>[0], link.api, () => this.notifyServerUpdated());
       return;
@@ -1813,7 +1944,6 @@ class AppStore {
         onClientSettings: (data) => {
           void this.settingsSync?.onEvent(data);
         },
-        refreshUsage: (chat) => { void this.refreshUsage(chat); },
         flushHeld: (chat) => { void this.flushHeld(chat); },
       },
       e,
@@ -1850,16 +1980,6 @@ class AppStore {
       this.updateDraft({ serviceTier: this.startingTier(before.provider, before.model) });
     }
     this.ensureDraftModel();
-  }
-
-  async refreshUsage(chat: ChatState | null = this.chat) {
-    if (!chat || !this.api) return;
-    try {
-      const u = await this.api.usage(chat.id);
-      if (this.chats[chat.id] === chat) chat.usage = u;
-    } catch {
-      /* non-critical */
-    }
   }
 
   /* ---------- workspace / workdir ---------- */
@@ -2665,13 +2785,6 @@ class AppStore {
     }
   }
 
-  launchActions(serverId: string, workdir?: string): NonNullable<NewActions["launch"]> {
-    return {
-      choices: this.links[serverId]?.launchChoices ?? [],
-      pick: (choice) => this.openIn(serverId, { workdir, choice }),
-    };
-  }
-
   private launchPrefs = $state<Record<string, LaunchPrefs>>({});
 
   launchPrefsOf(serverId: string): LaunchPrefs {
@@ -2692,28 +2805,51 @@ class AppStore {
     remove(`${K.sessionLaunch}.${serverId}`);
   }
 
+  private preparingChat?: { key: string; retryAt: number; declined: boolean };
+
+  private waitingForLaunch(link: ServerLink): boolean {
+    return link.loadingLaunchProfiles && needsLaunchProfiles(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, link.launchProfilesInvalidated);
+  }
+
+  /** A launch menu opened or typing began in a session-less draft. Never wait for this hint. */
+  prepareChat(serverId: string | null, cwd: string, source: "chat" | "menu" | "draft" = "chat") {
+    const link = serverId && this.links[serverId];
+    if (!link || !link.online || !link.loaded) return;
+    const draft = source === "draft";
+    if (!draft && this.waitingForLaunch(link)) return;
+    const choice = draft ? this.draft : resolveLaunch(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
+    if (!choice?.model || !isAcpProvider(choice.provider)) return;
+    // A menu click alone is speculative: the person may still choose Terminal.
+    if (source === "menu" && !needsEarlyPrepare(choice.provider)) return;
+    const { provider, model } = choice;
+    const key = JSON.stringify([link.id, provider, model, cwd]);
+    const last = this.preparingChat;
+    const at = Date.now();
+    if (last?.key === key && at < last.retryAt) return;
+    const hint = { key, retryAt: at + 10_000, declined: false };
+    this.preparingChat = hint;
+    void link.api.prepareAcp(provider, model, cwd).then(({ warm }) => {
+      // A previous standby may still be closing. Allow one earlier retry on input after
+      // the spawn cooldown; sustained refusals (e.g. full pool) keep the normal backoff.
+      if (!warm && this.preparingChat === hint) {
+        hint.declined = true;
+        if (last?.key !== key || !last.declined) hint.retryAt = at + 2_000;
+      }
+    }).catch(() => {}); // older servers simply start on create
+  }
+
   /** Start a fresh session in the requested folder, even if another empty session is already open. */
-  async startChat(selection?: Draft, { choice, cwd = this.workdir }: { choice?: LaunchRef; cwd?: string } = {}): Promise<void> {
+  async startChat(selection?: Draft, { cwd = this.workdir }: { cwd?: string } = {}): Promise<void> {
     const link = this.link;
     if (!link) return this.newChat();
     const sid = link.id;
-    if (!selection) {
-      const prefs = this.launchPrefsOf(sid);
-      const preferred = choice ?? preferredLaunch(prefs);
-      // Don't wait on CLI status for a normal API choice. If the selection or fallback can be a CLI, resolve once
-      // the connection's initial profile lookup completes, without losing the original server or working folder.
-      const apiChoices = link.launchChoices.filter((x) => !x.cli);
-      const knownApi = apiChoices.some((x) => x.ref.provider === preferred?.provider);
-      if (link.loadingLaunchProfiles && !knownApi && (isAcpProvider(preferred?.provider) || isAcpProvider(link.serverDefault?.provider) || !apiChoices.length)) {
-        await link.waitForLaunchProfiles();
-        if (this.link !== link) return;
-      }
+    this.preparingChat = undefined;
+    if (!selection && this.waitingForLaunch(link)) {
+      await link.waitForLaunchProfiles();
+      if (this.link !== link) return;
     }
-    const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, choice, link.endpointDefaults);
-    if (!d?.model) {
-      if (choice) { this.toast(t("이 연결은 더 이상 사용할 수 없습니다."), "error"); return; }
-      return this.newChat();
-    }
+    const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
+    if (!d?.model) return this.newChat();
     try {
       const s = await link.api.createSession({
         cwd: cwd && cwd !== "." ? cwd : undefined,
@@ -2726,7 +2862,7 @@ class AppStore {
       if (this.links[sid] !== link) return;
       this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
-      if (this.serverId === sid) await this.openSession(s.id, true);
+      if (this.serverId === sid) await this.openSession(s.id, true, true, { created: true });
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("새 대화를 만들지 못했습니다"));
@@ -2745,7 +2881,7 @@ class AppStore {
 
   /**
    * `/clear` (and its shortcut): start over in the focused pane only. The pane's session is swapped for a new one (same
-   * title, working directory/worktree, model settings, solo pin/tab position, and graph pin), in a group as well as
+   * title, handle, tools, working directory/worktree, model settings, solo pin/tab position, and graph pin), in a group as well as
    * outside one, and the rest of the group stays as it is. The old chat is closed (still on the server, reopened from
    * the conversation list). Without an open chat this is a plain `startChat`.
    */
@@ -2761,13 +2897,15 @@ class AppStore {
       const { input, activeDir } = buildClearedSessionInput(from);
       let made: Session;
       try {
-        made = await link.api.createSession(input);
+        // Servers with tool overrides transfer the handle and preferences atomically. Never retry a
+        // failed clear as a plain create: the server might already have moved the handle.
+        made = from.toolOverrides === undefined ? await link.api.createSession(input) : await link.api.clearSession(from.id);
       } catch (e) {
         this.probeIfNetwork(link, e);
         return this.fail(e, t("새 대화를 만들지 못했습니다"));
       }
       if (this.links[sid] !== link) return;
-      if (activeDir) {
+      if (activeDir && from.toolOverrides === undefined) {
         try {
           made = await link.api.patchSession(made.id, { workDir: activeDir });
         } catch (e) {
@@ -2841,7 +2979,7 @@ class AppStore {
    * Focus a session (showing its group if it has one). `reveal` false leaves the sidebar's folds alone (restoring what
    * was open on connect is not the user opening something).
    */
-  async openSession(id: string, force = false, reveal = true) {
+  async openSession(id: string, force = false, reveal = true, options?: { created: boolean }) {
     if (!this.api) return;
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
@@ -2871,8 +3009,10 @@ class AppStore {
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
     if (isTerminalId(id)) return;
-    this.warmChat(id);
-    await this.ensureChat(id, force);
+    // POST /sessions already started this CLI. Do not compete for a socket with its transcript.
+    if (options?.created && isAcpChat(this.session(id)) && this.serverId) this.acpWarmer.mark(`${this.serverId}\0${id}`);
+    else this.warmChat(id);
+    await this.ensureChat(id, force, options?.created);
   }
 
   /** Asks the server for each CLI chat at most every 20s; keyed by server so two servers' ids never share a wait. */
@@ -2900,6 +3040,9 @@ class AppStore {
    */
   prefetchChat(serverId: string, id: string) {
     if (serverId !== this.serverId || isTerminalId(id) || this.chats[id] || !this.session(id)) return;
+    // The creation event can expose the draft's row before POST /sessions returns its id.
+    // Don't let a speculative hover take ownership while a first send is preparing its transcript.
+    if (this.isSending(null)) return;
     void this.ensureChat(id);
   }
 
@@ -2920,7 +3063,7 @@ class AppStore {
   }
 
   /** Make sure a session's transcript is loaded. `fresh` reloads it from the server. */
-  async ensureChat(id: string, fresh = false): Promise<void> {
+  async ensureChat(id: string, fresh = false, created = false): Promise<void> {
     const api = this.api;
     const link = this.link;
     if (!api || !link) return;
@@ -2942,7 +3085,7 @@ class AppStore {
     shown?.dispose();
     const chat = new ChatState(id, api, (c, kind) => this.syncChatStatus(link, c, kind));
     this.chats = { ...this.chats, [id]: chat };
-    await chat.load();
+    await chat.load(created ? { firstPrompt: true } : undefined);
     if (this.chats[id] !== chat) return;
     if (chat.notFound) {
       chat.dispose();
@@ -3063,6 +3206,7 @@ class AppStore {
     const api = link?.api;
     if (!api || !link) return false;
     if (needsCliChatUpdate(this.session(to))) return void this.toast(t("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요."), "info", to), false;
+    clientRequestId ??= uid();
     if (this.isSending(to)) return void this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", to), false;
     text = promptInputText(text, verbatim);
     if (!text && !images.length && !files.length) return false;
@@ -3097,11 +3241,21 @@ class AppStore {
         }
       }
       if (!to) {
+        const focus = this.activeId;
+        // The composer is usable a moment before the server's model list is read: a message typed and sent in that window
+        // used to be refused as "no model". Wait for the first load (bounded), then let the draft resolve from it.
+        if (!this.draft.model && !this.sessionsLoaded) {
+          await this.link?.waitForLoaded();
+          if (tx.abort.signal.aborted || this.link !== link) return false;
+          if (this.activeId !== focus) return false;
+          this.ensureDraftModel();
+        }
         const d = this.draft;
         if (!d.model) {
           this.toastNoModel();
           return false;
         }
+        this.preparingChat = undefined;
         const s = await api.createSession({
           cwd: this.workdir === "." ? undefined : this.workdir,
           provider: d.provider,
@@ -3115,29 +3269,30 @@ class AppStore {
         if (this.api !== api || this.link !== link) return false;
         this.saveLaunchPrefs(link.id, { ...this.launchPrefsOf(link.id), recent: launchConnection(s) });
         if (!this.sessions.some((x) => x.id === s.id)) this.sessions.unshift(s);
+        if (this.activeId !== focus) return false;
         if (needsCliChatUpdate(s)) { await this.openSession(s.id); return false; }
-        // Load the new chat off-screen and put the prompt in it first, so the pane goes from the welcome screen
-        // straight to the sent message instead of flashing a skeleton and an empty transcript in between.
+        // Load off-screen, but route live bootstrap events to this transcript during the snapshot.
+        // Installing it in the public cache now would allow another send into a half-loaded chat.
         const fresh = new ChatState(s.id, api, (c, kind) => this.syncChatStatus(link, c, kind));
-        await fresh.load();
-        if (tx.abort.signal.aborted || this.api !== api || this.link !== link || !this.session(s.id)) {
-          fresh.dispose();
-          return false;
+        this.draftLoads.set(link, fresh);
+        try {
+          await fresh.load({ firstPrompt: true });
+          if (tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || this.activeId !== focus || this.chats[s.id] || this.isSending(s.id)) return false;
+          if (!fresh.ready) throw new Error(fresh.loadError || t("불러오지 못했습니다"));
+          this.chats = { ...this.chats, [s.id]: fresh };
+          this.syncChatStatus(link, fresh, "load");
+        } finally {
+          this.draftLoads.delete(link);
+          if (this.chats[s.id] !== fresh) fresh.dispose();
         }
-        if (!fresh.ready) {
-          fresh.dispose();
-          throw new Error(fresh.loadError || t("불러오지 못했습니다"));
+        if (!fresh.running && !fresh.compacting) {
+          fresh.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })), clientRequestId);
+          seeded = true;
         }
-        fresh.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })));
-        this.chats[s.id]?.dispose();
-        this.chats = { ...this.chats, [s.id]: fresh };
-        this.syncChatStatus(link, fresh, "load");
-        await this.openSession(s.id);
-        if (tx.abort.signal.aborted) return false;
-        if (this.api !== api || this.link !== link) return false;
         to = s.id;
         tx.migrate(to);
-        seeded = true;
+        await this.openSession(to, false, true, { created: true });
+        if (tx.abort.signal.aborted || this.link !== link || this.chats[to] !== fresh) return false;
       }
       const chat = this.chatOf(to);
       if (!chat) return false;
@@ -3153,7 +3308,7 @@ class AppStore {
       const mode: SendMode = chat.running ? "follow_up" : "prompt";
       let ownPrompt: Outgoing | null = null;
       if (mode === "prompt") {
-        if (!seeded) chat.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })));
+        if (!seeded) chat.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })), clientRequestId);
         ownPrompt = { text, images, files, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
         chat.activePrompt = ownPrompt;
       }
@@ -3179,7 +3334,7 @@ class AppStore {
           ownPrompt.pending = false;
           if (chat.activePrompt === ownPrompt) chat.activePrompt = null;
         }
-        if (mode === "prompt") chat.dropOptimisticUser();
+        if (mode === "prompt") chat.dropOptimisticUser(clientRequestId);
         throw e;
       }
       if (sourceId && pending) {
@@ -3418,7 +3573,6 @@ class AppStore {
     try {
       // The progress and the result are shown inside that session's transcript (see ChatState.compact), not as a toast.
       await chat.compact(customInstructions);
-      if (this.chats[chat.id] === chat && this.api === api) void this.refreshUsage(chat);
       return true;
     } catch {
       return false;
@@ -3519,7 +3673,7 @@ class AppStore {
     const sid = link.id;
     if (Boolean(s.scheduled) === scheduled) return true;
     if (scheduled && !canScheduleSession(s)) {
-      this.toast(t("CLI 대화는 예약할 수 없습니다"), "info", sid === this.serverId ? id : null);
+      this.toast(t("이 CLI 대화를 예약하려면 연결된 서버를 업데이트하세요."), "info", sid === this.serverId ? id : null);
       return false;
     }
     try {
@@ -4113,7 +4267,6 @@ class AppStore {
         if (chat) {
           if (typeof res.truncatedFromSeq === "number") {
             chat.rollbackToSeq(res.truncatedFromSeq, res.rewindId);
-            this.refreshUsage(chat);
             void chat.refreshContext();
           }
           void chat.loadCheckpoints();
@@ -4151,87 +4304,66 @@ class AppStore {
       return false;
     }
     const s = this.session(id);
-    if (!s || !this.api) {
+    if (!s || !this.api) return this.configureNow(patch, id);
+    const queueKey = this.sendKey(this.serverId, s.id);
+    return this.enqueueSessionConfig(queueKey, () => this.configureNow(patch, id));
+  }
+
+  private async configureNow(patch: Partial<Draft>, id: string | null): Promise<boolean> {
+    if (this.chatOf(id)?.compacting) {
+      this.toast(t("압축이 끝난 뒤 모델 설정을 변경하세요"), "error", id);
+      return false;
+    }
+    const link = this.link;
+    const cur = this.session(id);
+    if (!cur || !link) {
       this.updateDraft(patch);
       // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
       if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
-    // A conversation with messages is bound to its agent: another family continues in a new session (after a confirm).
-    const to = patch.provider !== undefined || patch.model !== undefined ? { provider: patch.provider ?? s.provider, model: patch.model ?? s.model } : null;
-    if (to && !sameAgentFamily(s, to, this.models) && (this.chatOf(s.id)?.items.length ?? 0) > 0) {
-      this.askHandoff(s.id, { ...to, ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}) });
-      return false;
+    // A conversation with messages is bound to its agent: another family continues automatically on the next message.
+    const to = patch.provider !== undefined || patch.model !== undefined ? { provider: patch.provider ?? cur.provider, model: patch.model ?? cur.model } : null;
+    const target = this.models.find((m) => m.provider === (to?.provider ?? cur.provider) && m.id === (to?.model ?? cur.model));
+    const normalizedPatch = {
+      ...patch,
+      ...(patch.thinkingLevel !== undefined ? { thinkingLevel: clampThinkingLevel(patch.thinkingLevel, target) } : {}),
+      ...(patch.serviceTier !== undefined ? { serviceTier: clampServiceTier(patch.serviceTier, target) } : {}),
+    };
+    if (to && !sameAgentFamily(cur, to, this.models) && (this.chatOf(cur.id)?.items.length ?? 0) > 0) {
+      this.queueNextConnection(cur.id, normalizedPatch);
+      return true;
     }
     try {
-      const updated = await this.api.patchSession(s.id, patch);
-      const i = this.sessions.findIndex((x) => x.id === s.id);
+      const updated = await link.api.patchSession(cur.id, normalizedPatch);
+      if (this.link !== link) return true;
+      const i = this.sessions.findIndex((x) => x.id === cur.id);
       if (i >= 0)
         this.sessions[i] = {
           ...this.sessions[i]!,
           ...updated,
-          updatedAt: s.updatedAt,
+          updatedAt: this.sessions[i]!.updatedAt,
         };
       return true;
     } catch (e) {
       if (to && isAgentLocked(e)) {
-        this.askHandoff(s.id, { ...to, ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}) });
-        return false;
-      }
-      this.fail(e, t("변경하지 못했습니다"), s.id);
-      return false;
-    }
-  }
-
-  get handoffDialog(): HandoffTarget | null { return this.ui.handoff; }
-
-  /**
-   * "Continue in another agent" for conversation `id` on this server (or `serverId`): with `model` it goes straight to the
-   * confirm, without it the model picker opens first (the row menu).
-   */
-  askHandoff(id: string, model: HandoffTarget["model"] = null, serverId: string | null = this.serverId): void {
-    const link = serverId ? this.links[serverId] : null;
-    const s = link?.data.sessions.find((x) => x.id === id);
-    if (!serverId || !s) return;
-    this.ui.handoff = { serverId, sessionId: id, title: s.title, model, requestId: uid() };
-  }
-
-  closeHandoff(): void {
-    this.ui.handoff = null;
-  }
-
-  /**
-   * Make the new session (the server writes the summary, which can take a while) and open it. A conversation the server
-   * finds empty takes the chosen model itself instead (it has nothing to carry over).
-   */
-  async handoff(target: HandoffTarget): Promise<boolean> {
-    const link = this.links[target.serverId];
-    if (!link || !target.model) return false;
-    const sid = target.serverId;
-    try {
-      const done = await handoffOrSwitch(link.api, target.sessionId, { ...target.model, requestId: target.requestId });
-      if (this.links[sid] !== link) return false;
-      const s = done.session;
-      const list = link.data.sessions;
-      if (this.ui.handoff === target) this.ui.handoff = null;
-      if (done.kind === "switched") {
-        const i = list.findIndex((x) => x.id === s.id);
-        if (i >= 0) list[i] = { ...list[i]!, ...s, updatedAt: list[i]!.updatedAt };
-        this.toast(t("모델을 바꿨습니다"), "ok", this.serverId === sid ? s.id : null);
+        this.queueNextConnection(cur.id, normalizedPatch);
         return true;
       }
-      if (!list.some((x) => x.id === s.id)) list.unshift(s);
-      await this.openAnyOn(sid, s.id);
-      this.toast(t("새 세션에서 이어갑니다"), "ok", s.id, {
-        label: t("원래 대화로"),
-        run: () => void this.openAnyOn(sid, target.sessionId),
-      });
-      return true;
-    } catch (e) {
-      this.probeIfNetwork(link, e);
-      this.fail(e, t("새 세션으로 이어가지 못했습니다"), this.serverId === sid ? target.sessionId : null);
+      this.fail(e, t("변경하지 못했습니다"), cur.id);
       return false;
     }
+  }
+
+  private queueNextConnection(id: string, patch: Partial<Draft>): void {
+    const key = this.sendKey(this.serverId, id);
+    const choice: Draft = { ...this.effectiveOf(id), ...patch };
+    const target = this.models.find((m) => m.provider === choice.provider && m.id === choice.model);
+    choice.thinkingLevel = clampThinkingLevel(choice.thinkingLevel, target);
+    if (choice.serviceTier !== undefined) choice.serviceTier = clampServiceTier(choice.serviceTier, target);
+    if (!choice.accountPinned || !isAcpProvider(choice.provider)) delete choice.accountPinned;
+    this.nextConnections[key] = { choice, requestId: uid() };
+    write(K.nextConnections, this.nextConnections);
   }
 
   /* ---------- generic extension configuration capability ---------- */
@@ -4274,9 +4406,59 @@ class AppStore {
     // A backup taken before shortcuts were part of it has none: leave the current ones.
     if (parsed.bindings) this.prefs.replaceBindings(parsed.bindings);
   }
+
+  /* ---------- client settings transfer (canary / cross-device) ---------- */
+
+  exportClientTransfer(includeTokens: boolean): ClientTransferBundle {
+    return buildClientTransfer({
+      servers: this.servers,
+      preferences: this.prefs.captureFull(),
+      language: getLangPref(),
+      keybindings: this.prefs.changedBindings(),
+      includeTokens,
+    });
+  }
+
+  applyClientTransfer(bundle: ClientTransferBundle, mode: "merge" | "overwrite"): { serversAdded: number; serversTotal: number } {
+    saveTransferBackup({
+      servers: JSON.parse(JSON.stringify(this.servers)),
+      preferences: this.prefs.captureFull(),
+      language: getLangPref(),
+      bindings: { ...this.prefs.bindings },
+    });
+    let serversAdded = 0;
+    if (mode === "overwrite") {
+      const next = replaceTransferServers(this.servers, bundle.servers);
+      serversAdded = bundle.servers.length;
+      this.replaceServerList(next);
+      this.prefs.replaceBindings(bundle.keybindings);
+    } else {
+      serversAdded = mergeTransferServers(this.servers, bundle.servers);
+      this.saveServers();
+      this.syncLinks();
+      this.prefs.mergeBindings(bundle.keybindings);
+    }
+    this.prefs.applyFull(bundle.preferences);
+    if (bundle.language) setLangPref(bundle.language);
+    this.scheduleClientStateMirror();
+    return { serversAdded, serversTotal: bundle.servers.length };
+  }
+
+  restoreClientTransferBackup(): boolean {
+    const backup = readTransferBackup();
+    if (!backup) return false;
+    this.replaceServerList(backup.servers);
+    this.prefs.applyFull(backup.preferences);
+    if (backup.language) setLangPref(backup.language);
+    if (backup.bindings) this.prefs.replaceBindings(backup.bindings);
+    this.scheduleClientStateMirror();
+    return true;
+  }
 }
 
 export const app = new AppStore();
+// Mirror desktop client state once shortly after boot so a sibling canary can pick it up immediately.
+if (typeof setTimeout === "function") setTimeout(() => app.scheduleClientStateMirror(), 2000);
 setGoalActivity((id) => {
   const g = app.goals.bySessionId(id, app.serverId);
   return g ? goalActivity(g.status) : null;

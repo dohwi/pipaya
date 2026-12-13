@@ -305,12 +305,22 @@ describe("tabFit", () => {
 		s.media.listeners.get("change")!();
 		expect(s.props.get("--tab-max")).toBe(`${TAB_MIN_CAP_COMPACT}px`);
 	});
-	test("ResizeObserver measures directly", () => {
+	test("ResizeObserver measures directly without toggling --tab-max to unbounded", () => {
 		const s = setup({ tabs: [300, 300, 300, 300, 300] });
-		s.bar.clientWidth = 2000;
+		const written: string[] = [];
+		const orig = s.strip.style.setProperty;
+		s.strip.style.setProperty = (k: string, v: string) => {
+			written.push(v);
+			orig(k, v);
+		};
+		s.bar.clientWidth = 850;
 		const ro = observers[0];
 		ro.cb();
+		expect(written).toEqual(["150px"]);
+		s.bar.clientWidth = 2000;
+		ro.cb();
 		expect(s.props.get("--tab-max")).toBe(`${TAB_UNBOUNDED}px`);
+		expect(written).toEqual(["150px", `${TAB_UNBOUNDED}px`]);
 	});
 	test("destroy: cancels rAF, disconnects, removes listener and property", () => {
 		const s = setup({ tabs: [300, 300, 300, 300, 300] });

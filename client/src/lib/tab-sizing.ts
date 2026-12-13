@@ -55,6 +55,8 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 	let raf = 0;
 	let lastApplied = "";
 	let minCap = TAB_MIN_CAP_DESKTOP;
+	/** Natural (unbounded) tab geometry: only invalidated when tabs/text/fonts/media change, so container resizes never toggle `--tab-max` twice. */
+	let natural: { fixed: number; widths: number[] } | null = null;
 
 	const mq = view.matchMedia?.(COMPACT_QUERY) ?? null;
 	if (mq?.matches) minCap = TAB_MIN_CAP_COMPACT;
@@ -86,7 +88,7 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 	const requestFrame = (f: () => void) => (view.requestAnimationFrame ? view.requestAnimationFrame(f) : requestAnimationFrame(f));
 	const cancelFrame = (id: number) => (view.cancelAnimationFrame ? view.cancelAnimationFrame(id) : cancelAnimationFrame(id));
 
-	function measure() {
+	function measure(recalcNatural = true) {
 		if (raf) {
 			cancelFrame(raf);
 			raf = 0;
@@ -94,32 +96,38 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 		if (disposed || paused || !bar) return;
 		const avail = available();
 		const prevScrollLeft = strip.scrollLeft;
-		strip.style.setProperty("--tab-max", px(TAB_UNBOUNDED));
-		const cs = view.getComputedStyle(strip);
-		const padRight = num(cs.paddingRight);
-		const origin = strip.getBoundingClientRect().left - strip.scrollLeft;
-		let maxRight = -Infinity;
-		const items: HTMLElement[] = [];
-		for (const child of Array.from(strip.children) as HTMLElement[]) {
-			if (child.classList.contains("slide-ind")) continue;
-			maxRight = Math.max(maxRight, child.getBoundingClientRect().right);
-			if (child.classList.contains("tab")) {
-				if (!child.querySelector(".inline-rename")) items.push(child);
-			} else if (child.classList.contains("gbox")) {
-				for (const g of Array.from(child.querySelectorAll<HTMLElement>(".gitem"))) if (!g.querySelector(".inline-rename")) items.push(g);
+		let geom = recalcNatural ? null : natural;
+		const touchedUnbounded = geom === null;
+		if (!geom) {
+			strip.style.setProperty("--tab-max", px(TAB_UNBOUNDED));
+			const cs = view.getComputedStyle(strip);
+			const padRight = num(cs.paddingRight);
+			const origin = strip.getBoundingClientRect().left - strip.scrollLeft;
+			let maxRight = -Infinity;
+			const items: HTMLElement[] = [];
+			for (const child of Array.from(strip.children) as HTMLElement[]) {
+				if (child.classList.contains("slide-ind")) continue;
+				maxRight = Math.max(maxRight, child.getBoundingClientRect().right);
+				if (child.classList.contains("tab")) {
+					if (!child.querySelector(".inline-rename")) items.push(child);
+				} else if (child.classList.contains("gbox")) {
+					for (const g of Array.from(child.querySelectorAll<HTMLElement>(".gitem"))) if (!g.querySelector(".inline-rename")) items.push(g);
+				}
 			}
+			const totalNatural = Number.isFinite(maxRight) ? Math.max(0, maxRight - origin + padRight) : 0;
+			const widths = items.map((e) => e.getBoundingClientRect().width);
+			const fixed = Math.max(0, totalNatural - widths.reduce((s, w) => s + w, 0));
+			geom = { fixed, widths };
+			natural = geom;
 		}
-		const totalNatural = Number.isFinite(maxRight) ? Math.max(0, maxRight - origin + padRight) : 0;
-		const widths = items.map((e) => e.getBoundingClientRect().width);
-		const fixed = Math.max(0, totalNatural - widths.reduce((s, w) => s + w, 0));
-		const cap = computeTabCap(avail, fixed, widths, minCap);
+		const cap = computeTabCap(avail, geom.fixed, geom.widths, minCap);
 		const next = cap === null ? px(TAB_UNBOUNDED) : px(cap);
-		strip.style.setProperty("--tab-max", next);
+		if (touchedUnbounded || next !== lastApplied) strip.style.setProperty("--tab-max", next);
 		if (next !== lastApplied) {
 			lastApplied = next;
 			// the strip's own size did not change, but its content did: the edge fade must look again
 			strip.dispatchEvent(new Event("scroll"));
-		} else if (strip.scrollLeft !== prevScrollLeft) {
+		} else if (touchedUnbounded && strip.scrollLeft !== prevScrollLeft) {
 			strip.scrollLeft = prevScrollLeft;
 		}
 	}
@@ -128,11 +136,11 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 		if (disposed || paused || raf) return;
 		raf = requestFrame(() => {
 			raf = 0;
-			measure();
+			measure(true);
 		});
 	};
 
-	const resize = typeof ResizeObserver !== "undefined" && bar ? new ResizeObserver(() => measure()) : null;
+	const resize = typeof ResizeObserver !== "undefined" && bar ? new ResizeObserver(() => measure(false)) : null;
 	if (resize && bar) {
 		resize.observe(bar);
 		// the count slot stretches (flex: 1 0 auto) with the strip: watch its button, not the slot
@@ -146,25 +154,35 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 						if (r.type !== "childList") return true;
 						return ![...Array.from(r.addedNodes), ...Array.from(r.removedNodes)].every((n) => isSlide(n));
 					});
-					if (real) later();
+					if (real) {
+						natural = null;
+						later();
+					}
 				})
 			: null;
 	mutations?.observe(strip, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["aria-selected", "aria-current"] });
 	const onMedia = () => {
 		minCap = mq?.matches ? TAB_MIN_CAP_COMPACT : TAB_MIN_CAP_DESKTOP;
-		measure();
+		natural = null;
+		measure(true);
 	};
 	mq?.addEventListener?.("change", onMedia);
 	void strip.ownerDocument?.fonts?.ready.then(() => {
-		if (!disposed) measure();
+		if (!disposed) {
+			natural = null;
+			measure(true);
+		}
 	});
-	measure();
+	measure(true);
 
 	return {
 		update(next: { paused?: boolean } = {}) {
 			const was = paused;
 			paused = !!next.paused;
-			if (was && !paused) measure();
+			if (was && !paused) {
+				natural = null;
+				measure(true);
+			}
 		},
 		destroy() {
 			disposed = true;

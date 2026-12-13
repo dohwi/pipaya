@@ -106,8 +106,9 @@
 	import { onDestroy, tick, untrack } from "svelte";
 	import { getLang, t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
-	import { awaitsHighlight, isSafeExternalUrl, renderMarkdown, renderStreaming } from "../../lib/markdown";
+	import { awaitsHighlight, isSafeExternalUrl, renderMarkdown, renderStreamingParts } from "../../lib/markdown";
 	import { onHighlightReady } from "../../lib/code-highlight";
+	import { markdownFrames } from "../../lib/markdown-frames";
 	import { copyText } from "../../lib/clipboard";
 	import { ICON_PATHS } from "../../lib/icons";
 	import { errorText } from "../../lib/api";
@@ -139,25 +140,27 @@
 	const paneServer = $derived(pane.server ?? app.serverId);
 	const mentionIdx = $derived(app.mentionIndexOf(paneServer));
 
-	// While streaming, re-parsing on every token is wasteful on phones; coalesce to one parse per frame.
 	let shown = $state("");
-	let frame = 0;
+	let frames: ReturnType<typeof markdownFrames> | undefined;
 	$effect(() => {
-		const next = text;
 		if (!streaming) {
-			cancelAnimationFrame(frame);
-			shown = next;
+			frames?.cancel();
+			frames = undefined;
+			// A tool pause can resume this same paragraph. Keep the DOM and text selection
+			// intact until the first new stream frame is ready.
+			shown = text;
 			return;
 		}
-		cancelAnimationFrame(frame);
-		frame = requestAnimationFrame(() => (shown = next));
-		return () => cancelAnimationFrame(frame);
+		frames ??= markdownFrames(next => { shown = next; });
+		// Read only the last rendered tail. A frame arriving must not queue another one.
+		frames.push(text, untrack(() => rendered.tailChars));
 	});
 
 	// A code block whose grammar was still loading is drawn plain; when the grammar arrives, draw the text again in colour.
 	let hlTick = $state(0);
 	// While streaming, only the block being written is parsed again; the blocks above it come from the cache.
-	const html = $derived((void hlTick, streaming ? renderStreaming(shown) : renderMarkdown(shown)));
+	const rendered = $derived((void hlTick, streaming ? renderStreamingParts(shown) : { html: renderMarkdown(text), settled: "", tailChars: 0 }));
+	const html = $derived(rendered.html);
 	const waiting = $derived(awaitsHighlight(html));
 	$effect(() => {
 		if (!waiting) return;
@@ -171,13 +174,13 @@
 	const mentionSig = $derived(mentions ? mentionSignature(html, mentionIdx, sessionId, paneServer) : "");
 	const patchInput = $derived.by((): PatchInput => {
 		const raw = html;
-		if (!mentions) return raw;
+		if (!mentions) return rendered;
 		const sig = mentionSig;
 		const hasSkill = raw.includes("/skill:");
 		const hasPrompt = raw.includes("/prompt:");
 		const hasFiles = !!sessionId && paneServer === app.serverId && (raw.includes("<code>") || /(?:^|[\s>])#[^\s#&]/.test(raw));
-		if (!sig && !hasSkill && !hasPrompt && !hasFiles) return raw;
-		void getLang(); // re-apply tooltips when the UI language switches
+		if (!sig && !hasSkill && !hasPrompt && !hasFiles) return rendered;
+		const lang = getLang(); // re-apply tooltips when the UI language switches
 		const mentionMode = app.prefs.mentionClick;
 		const index = untrack(() => mentionIdx);
 		const selfId = sessionId;
@@ -192,7 +195,8 @@
 			openFile: (name: string) => t("{name} 미리 보기", { name }),
 		};
 		return {
-			html: raw,
+			...rendered,
+			decorationKey: JSON.stringify([lang, sig, mentionMode, selfId, selfServerId, hasSkill, hasPrompt, hasFiles]),
 			decorate: (frag) => decorateMarkdownTokens(frag, { index, selfId, selfServerId, skills: hasSkill, prompts: hasPrompt, files: hasFiles, labels }),
 			after: (node) => {
 				// Apply initial activity dots synchronously before paint, then nudge the reactive effect outside the render pass.
@@ -270,11 +274,11 @@
 	}
 	$effect(() => {
 		// read `patchInput` for real: a bare `html;` is not a dependency, and a mention re-patch restores cached images synchronously
-		const rendered = patchInput;
+		const input = patchInput;
 		const host = root;
 		const owner = media;
 		const live = streaming;
-		if (!rendered || !host || !owner) return;
+		if (!input || !host || !owner) return;
 		const ctl = new AbortController();
 		// the new HTML is put into the page after this effect runs: look for the picture slots once it is there
 		void tick().then(() => {
@@ -576,6 +580,7 @@
 	const copyTimers = new Set<ReturnType<typeof setTimeout>>();
 	let destroyed = false;
 	onDestroy(() => {
+		frames?.cancel();
 		destroyed = true;
 		for (const id of copyTimers) clearTimeout(id);
 		copyTimers.clear();

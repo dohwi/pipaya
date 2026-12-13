@@ -84,7 +84,7 @@ export class SessionDescriber {
 		return {
 			title: tasks.sessionTitle && !prev?.sessionTitle && !state.titleAuto && isAutomaticTitle(record, firstText, shortTitle),
 			purpose: tasks.sessionPurpose && !prev?.sessionPurpose && !state.purposeAuto && !record.purpose,
-			name: allowName && tasks.sessionName && !prev?.sessionName && !record.parentId && origin !== "peer" && codenamePrefixOf(record.name) !== null,
+			name: allowName && !record.namePinned && tasks.sessionName && !prev?.sessionName && !record.parentId && origin !== "peer" && codenamePrefixOf(record.name) !== null,
 		};
 	}
 
@@ -106,8 +106,7 @@ export class SessionDescriber {
 		const settings = this.deps.systemModel?.get();
 		if (!target || !settings || this.deps.isClosing() || this.describing.has(id)) return;
 		const record = this.deps.store.get(id);
-		// an agent CLI runs on a subscription; a title from the system model would cost API tokens (the auto title stays)
-		if (!record || isAcpProvider(record.provider)) return;
+		if (!record) return;
 		if (Date.now() - (this.failedAt.get(id) ?? 0) < DESCRIBE_RETRY_MS) return;
 		const firstText = first ?? this.firstUserText(id) ?? latest;
 		if (!firstText.trim()) return;
@@ -195,7 +194,7 @@ export class SessionDescriber {
 					}
 				}
 				if (want.name && liveTasks.sessionName) {
-					if (now.parentId || origin === "peer" || now.name !== initialName || codenamePrefixOf(now.name) === null) {
+					if (now.namePinned || now.parentId || origin === "peer" || now.name !== initialName || codenamePrefixOf(now.name) === null) {
 						prevDone.sessionName = true;
 					} else if (found.name) {
 						const taken = this.deps.takenNames?.() ?? this.deps.store.allNames();
@@ -234,7 +233,7 @@ export class SessionDescriber {
 		const settings = this.deps.systemModel?.get();
 		if (!target || !settings || settings.refreshEvery <= 0 || this.deps.isClosing() || this.describing.has(id)) return;
 		const record = this.deps.store.get(id);
-		if (!record || isAcpProvider(record.provider)) return;
+		if (!record) return;
 		if (Date.now() - (this.failedAt.get(id) ?? 0) < DESCRIBE_RETRY_MS) return;
 
 		const state = this.deps.store.describeState(id);
@@ -372,7 +371,8 @@ export class SessionDescriber {
 					if (!this.deps.systemModel?.resolve()) return;
 					const t = this.deps.systemModel.get().tasks;
 					if (!t.sessionTitle && !t.sessionPurpose) return;
-					if (this.deps.store.nextSeq(r.id) === 0) continue;
+					// Only label CLI chats as they are used; starting a server must not submit old CLI history in bulk.
+					if (isAcpProvider(r.provider) || this.deps.store.nextSeq(r.id) === 0) continue;
 					const first = this.firstUserText(r.id);
 					if (!first) continue;
 					await this.describe(r.id, first, first, undefined, undefined, { backfill: true });

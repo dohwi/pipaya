@@ -1,6 +1,9 @@
 <script lang="ts">
-	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
+	import Button from "../ui/Button.svelte";
+	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import DialogBody from "../ui/DialogBody.svelte";
+	import DialogFooter from "../ui/DialogFooter.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Markdown from "../chat/Markdown.svelte";
@@ -29,6 +32,8 @@
 		closeShortcut,
 		onlist,
 		onedit,
+		ondelete,
+		deleting = false,
 		onclose,
 	}: {
 		name: string;
@@ -39,6 +44,8 @@
 		closeShortcut?: ActionId;
 		onlist?: () => void;
 		onedit?: (source: SkillSource) => void;
+		ondelete?: (source: SkillSource) => Promise<void> | void;
+		deleting?: boolean;
 		onclose: () => void;
 	} = $props();
 
@@ -79,6 +86,16 @@
 
 	$effect(() => () => clearTimeout(copyTimer));
 
+	async function remove() {
+		if (!source || !ondelete || deleting) return;
+		error = "";
+		try {
+			await ondelete(source);
+		} catch (e) {
+			error = errorText(e);
+		}
+	}
+
 	async function copy() {
 		if (!source) return;
 		const text = source.body || source.description;
@@ -97,9 +114,6 @@
 		{#if source}
 			<IconButton icon={copied ? "check" : "copy"} label={t("복사")} tip onclick={copy} />
 		{/if}
-		{#if source && source.scope !== "builtin" && onedit}
-			<IconButton icon="edit" label={t("수정")} tip onclick={() => source && onedit(source)} />
-		{/if}
 		{#if onlist}
 			<IconButton icon="list" label={t("전체 스킬")} tip onclick={onlist} />
 		{/if}
@@ -113,15 +127,11 @@
 			<EmptyState loading />
 		{:else if source}
 			<section class="summary">
-				<div class="badges">
-					<Badge size="sm" variant="outline">{source.scope === "project" ? t("프로젝트") : source.scope === "builtin" ? t("기본 내장") : t("전역")}</Badge>
-					{#if source.manualOnly}
-						<Badge size="sm" variant="outline" title={t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.")}>{t("수동 전용")}</Badge>
-					{/if}
-					{#if source.linked}
-						<Badge size="sm" variant="outline">{t("심볼릭 링크")}</Badge>
-					{/if}
-				</div>
+				<InlineFacts items={[
+					source.scope === "project" ? t("프로젝트") : source.scope === "builtin" ? t("기본 내장") : t("전역"),
+					source.manualOnly && t("수동 전용"),
+					source.linked && t("심볼릭 링크"),
+				]} title={source.manualOnly ? t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.") : undefined} />
 				<p class="desc">{source.description}</p>
 			</section>
 
@@ -138,6 +148,21 @@
 			{/if}
 		{/if}
 	</DialogBody>
+
+	{#if source && source.scope !== "builtin" && (onedit || ondelete)}
+		<DialogFooter rule>
+			{#snippet start()}
+				{#if ondelete}
+					{#key source?.path}
+						<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={remove} disabled={deleting}>{t("삭제")}</ConfirmButton>
+					{/key}
+				{/if}
+			{/snippet}
+			{#if onedit}
+				<Button size="sm" onclick={() => source && onedit(source)} disabled={deleting}>{t("수정")}</Button>
+			{/if}
+		</DialogFooter>
+	{/if}
 </Modal>
 
 <style>
@@ -149,12 +174,6 @@
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
 		background: var(--bg);
-	}
-	.badges {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 8px;
 	}
 	.desc {
 		margin: 0;

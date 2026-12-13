@@ -169,7 +169,7 @@
 			<blockquote class="quote"><TokenText text={shown.quote} sessionId={session?.id ?? null} /></blockquote>
 		{/if}
 		{#if shown.rest}
-			<div class="txt" class:clamp={item.note?.collapse && !expanded}><TokenText text={shown.rest} images={item.images} skills={item.skills ?? []} sessionId={session?.id ?? null} /></div>
+			<div class="txt" class:clamp={item.note?.collapse && !expanded}><TokenText text={shown.rest} images={item.images} files={item.files ?? []} skills={item.skills ?? []} sessionId={session?.id ?? null} /></div>
 		{/if}
 		{#if item.note}
 			{@const call = item.note.call ?? ""}

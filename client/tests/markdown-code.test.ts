@@ -117,3 +117,20 @@ describe("external link schemes in markdown", () => {
 		expect(good).toContain('data-file="out/report.pdf"');
 	});
 });
+
+test("incremental DOM matches whole sanitized frames through block and link changes", async () => {
+	const { patchHtml } = await import("../src/lib/patch-html");
+	const { renderStreamingParts } = await import("../src/lib/markdown");
+	const el = dom.document.createElement("div"), full = dom.document.createElement("div");
+	const action = patchHtml(el, "");
+	const src = "## Title\n\n[ref][target]\n\n- one\n- two\n\n```js\nx < y\n```\n\n> block\n\n---\n\n[link](javascript:bad)\n\n[target]: https://example.org";
+	for (let i = 1; i <= src.length; i++) {
+		const frame = renderStreamingParts(src.slice(0, i));
+		action.update(frame);
+		full.innerHTML = frame.html;
+		expect(el.innerHTML).toBe(full.innerHTML);
+	}
+	action.update(renderMarkdown(src));
+	full.innerHTML = renderMarkdown(src);
+	expect(el.innerHTML).toBe(full.innerHTML);
+});

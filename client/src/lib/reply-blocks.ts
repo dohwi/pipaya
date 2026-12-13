@@ -45,6 +45,44 @@ export function segmentsOf(blocks: readonly AssistantBlock[], live: boolean, pre
 	return out.map((s, n) => (prev[n] && sameSegment(prev[n], s) ? prev[n] : s));
 }
 
+/**
+ * Which work box of a streaming reply is live (-1: none). Normally the newest segment, while it is a work box. An agent
+ * CLI can write text while a call it started still runs (some narrate the command they just launched); then the
+ * newest work box that still has a running call stays live, so the reply does not look stopped under the new text.
+ */
+export function liveSegment(segments: readonly Segment[], live: boolean, running: (id: string) => boolean): number {
+	if (!live || !segments.length) return -1;
+	const last = segments.length - 1;
+	if (segments[last]!.kind === "work") return last;
+	for (let n = last - 1; n >= 0; n--) {
+		const s = segments[n]!;
+		if (s.kind === "work" && s.steps.some((st) => st.kind === "tool" && !!st.id && running(st.id))) return n;
+	}
+	return -1;
+}
+
+export type ToolStep = Extract<Step, { kind: "tool" }>;
+
+/**
+ * Calls still running under text the reply wrote after them, newest first. An agent CLI narrates ("Waiting for the
+ * build") and then waits on a command it started earlier: the reply's bottom is finished text and looks stopped,
+ * so these are named down there. Empty while the newest segment is a work box (it shows its own progress).
+ */
+export function runningUnderText(segments: readonly Segment[], live: boolean, running: (id: string) => boolean): ToolStep[] {
+	if (!live || segments.at(-1)?.kind !== "text") return [];
+	const out: ToolStep[] = [];
+	for (let n = segments.length - 2; n >= 0; n--) {
+		const s = segments[n]!;
+		if (s.kind === "work") {
+			for (let k = s.steps.length - 1; k >= 0; k--) {
+				const st = s.steps[k]!;
+				if (st.kind === "tool" && st.id && running(st.id)) out.push(st);
+			}
+		} else if (s.kind === "subagent" && running(s.call.id)) out.push({ kind: "tool", id: s.call.id, name: s.call.name, args: s.call.args });
+	}
+	return out;
+}
+
 const sameStep = (a: Step, b: Step): boolean =>
 	a.kind === "think" ? b.kind === "think" && a.text === b.text && a.done === b.done : b.kind === "tool" && a.id === b.id && a.name === b.name && a.args === b.args;
 

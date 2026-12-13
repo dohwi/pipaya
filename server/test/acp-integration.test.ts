@@ -15,6 +15,7 @@ import type { Config } from "../src/config.ts";
 import { CONTINUATION_PROMPT } from "../src/goals.ts";
 import { GOAL_NOTE } from "../src/session-helpers.ts";
 import type { Live } from "../src/session-types.ts";
+import { ownerScheduledKey } from "../src/sessions.ts";
 import type { SessionStore } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
@@ -39,6 +40,15 @@ const api = async (method: any, url: string, payload?: unknown, token = "test-to
 
 /** The stored transcript: the API wraps each message as `{ seq, role, message }`. */
 const transcript = async (id: string) => ((await api("GET", `/sessions/${id}/messages`)).json.messages as any[]).map((m) => m.message);
+
+/** A permission question is waiting on the session. */
+async function asked(id: string) {
+	for (let i = 0; i < 250; i++) {
+		if (((await api("GET", `/questions?sessionId=${id}`)).json.questions ?? []).length) return;
+		await Bun.sleep(20);
+	}
+	throw new Error("no question was asked");
+}
 
 async function untilIdle(id: string) {
 	for (let i = 0; i < 500; i++) {
@@ -102,7 +112,7 @@ describe("agent profiles", () => {
 		const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider.startsWith("acp"));
 		// before any model list was read, each account has its CLI's default model only
 		expect(models.filter((m: any) => !m.id.includes("/")).map((m: any) => `${m.provider}/${m.id}`).sort()).toEqual(["acp-claude/claude1", "acp-codex/codex1"]);
-		// each model shows its CLI's maker mark; the CLIs are not providers to put a key in
+		// a model whose id names no maker (an account's default before its list is read) shows its CLI's maker mark
 		expect(models.find((m: any) => m.id === "claude1").icon).toBe("claude");
 		expect(models.find((m: any) => m.id === "codex1").icon).toBe("openai");
 		// listed for their names (the picker's groups), never as a provider that takes a key; a CLI with no account is not listed
@@ -110,6 +120,9 @@ describe("agent profiles", () => {
 		expect(listed.map((p: any) => [p.id, p.name, p.builtin, p.loginMethods])).toEqual([
 			["acp-claude", "Claude Code CLI", false, []], ["acp-codex", "Codex CLI", false, []],
 		]);
+		// each with its CLI's own logo, beside its name (never on its models)
+		expect(listed.map((p: any) => p.icon)).toEqual(["claude-code", "codex"]);
+		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity"]);
 		expect((await api("PUT", "/providers/acp-claude/credential", { key: "x" })).status).toBe(404);
 		// a custom connection cannot take a CLI's id
 		expect((await api("PUT", "/configuration/providers/acp-codex", { name: "x", baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", models: [{ id: "m" }] })).status).toBe(400);
@@ -437,6 +450,51 @@ describe("plan usage", () => {
 });
 
 describe("agent CLI sessions", () => {
+	if (process.platform !== "win32") test("a new chat takes the menu's initialized CLI exactly once, even on immediate send", async () => {
+		const target = { provider: "acp-claude", model: "claude1", cwd: ws };
+		const request = AcpRpc.prototype.request;
+		// Other tests can leave a background model probe finishing. Track the actual RPCs by identity.
+		const started = new Set<AcpRpc>();
+		const opened: AcpRpc[] = [];
+		const prompted: AcpRpc[] = [];
+		const calls = spyOn(AcpRpc.prototype, "request").mockImplementation(function (this: AcpRpc, method, params, onReply) {
+			if (method === "initialize") started.add(this);
+			if (method === "session/new" && params.cwd === ws) opened.push(this);
+			if (method === "session/prompt" && opened.includes(this)) prompted.push(this);
+			return request.call(this, method, params, onReply);
+		});
+		const ids: string[] = [];
+		try {
+			const missing = join(ws, "not-created");
+			expect((await api("POST", "/acp/prepare", { ...target, cwd: missing })).json.warm).toBe(false);
+			expect(existsSync(missing)).toBe(false);
+			expect((await api("POST", "/acp/prepare", { ...target, model: "off1" })).json.warm).toBe(false);
+			expect((await api("POST", "/acp/prepare", target, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+			expect(started.size).toBe(0);
+			const before = (await api("GET", "/sessions")).json;
+			for (let i = 0; i < 2; i++) expect((await api("POST", "/acp/prepare", target)).json.warm).toBe(true);
+			expect((await api("GET", "/sessions")).json).toEqual(before);
+			expect(started.size).toBe(1);
+			const [prepared] = started;
+			expect(opened).toHaveLength(0);
+			for (let n = 1; n <= 2; n++) {
+				const id = (await api("POST", "/sessions", target)).json.id;
+				ids.push(id);
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: expect.stringMatching(/^default\//) }]);
+				expect(opened).toHaveLength(n);
+				expect(prompted).toHaveLength(n);
+				expect(prompted[n - 1]).toBe(opened[n - 1]);
+				if (n === 1) expect(opened[0]).toBe(prepared);
+				else expect(opened[1]).not.toBe(prepared);
+			}
+		} finally {
+			calls.mockRestore();
+			for (const id of ids) await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
 	test("publishes ephemeral ACP state, changes mode and sends a known slash command verbatim", async () => {
 		const created = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" });
 		const id = created.json.id as string;
@@ -617,7 +675,7 @@ describe("agent CLI sessions", () => {
 			expect((await post("tools/list", { pad: "x".repeat(2 * 1024 * 1024) })).status).toBe(413);
 			await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization } } }));
 			const tools = (await client.listTools()).tools;
-			expect(tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "peer", "schedule", "workdir"]);
+			expect(tools.map(({ name }) => name).sort()).toEqual(["app_settings", "ask_user", "delegate", "goal", "peer", "schedule", "sidebar", "workdir"]);
 			expect(tools.find(({ name }) => name === "goal")?.inputSchema).toMatchObject({ type: "object", required: ["action"] });
 			const image = { id: "image", name: "Image", contextWindow: 65536, maxTokens: 32768, reasoning: false, vision: true, imageGeneration: true };
 			expect((await api("PUT", "/configuration/providers/bridge-test", { ...echoProviderBody("http://127.0.0.1:1/v1"), models: [image] })).status).toBe(200);
@@ -657,14 +715,25 @@ describe("agent CLI sessions", () => {
 			]);
 			expect(messages.find((m) => m.role === "toolResult")?.content).toEqual([{ type: "text", text: "Bearer [redacted]" }]);
 			await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+			const refresh = spyOn(app.sessions, "refreshChatModels");
+			try {
+				expect(JSON.stringify((await call("peer", { action: "list_models" })).content)).toContain("acp-claude");
+				expect(refresh).toHaveBeenCalledTimes(1);
+			} finally { refresh.mockRestore(); }
 			expect((await call("goal", { action: "get" })).content).toEqual([{ type: "text", text: "No goal is currently set for this session." }]);
 			expect((await call("goal", { action: "create", objective: "test", tokenBudget: 0 })).isError).toBe(true);
 			expect((await call("bash", { command: "true" })).isError).toBe(true);
 			expect(await call("schedule", { action: "list", all: true })).toMatchObject({ isError: true, content: [{ type: "text", text: "blocked by test policy" }] });
 			expect((await call("schedule", { action: "list", all: false })).content).toEqual([{ type: "text", text: "filtered schedule" }]);
 			expect((await api("PUT", "/configuration/tools", { disabled: ["peer"] })).status).toBe(200);
-			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["ask_user", "delegate", "goal", "schedule", "workdir"]);
+			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["app_settings", "ask_user", "delegate", "goal", "schedule", "sidebar", "workdir"]);
 			expect((await call("peer", { action: "list" })).isError).toBe(true);
+			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { peer: true, goal: false } })).status).toBe(200);
+			const changed = (await client.listTools()).tools.map(({ name }) => name);
+			expect(changed).toContain("peer");
+			expect(changed).not.toContain("goal");
+			expect((await call("goal", { action: "get" })).isError).toBe(true);
+			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: {} })).status).toBe(200);
 			const frame = (id: number, name: string, args: object) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
 			const sendFrames = (frames: unknown) => fetch(url, { method: "POST", headers: { ...headers, authorization }, body: JSON.stringify(frames) });
 			const question = { question: "Should this tool survive closing the session?", allowFreeText: false };
@@ -787,30 +856,19 @@ describe("agent CLI sessions", () => {
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
 	});
 
-	test("with ask_user switched off a CLI's approval is answered without a question", async () => {
+	test("hiding ask_user never auto-approves CLI actions, by default or for one session", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
-			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).status).toBe(200);
-			// a plain allow-once answer is picked, nobody is asked
-			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
-			await untilIdle(id);
-			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "yes" }]);
-			// an answer that would also drop every later approval is never picked: the plain allow-once one is
-			await api("POST", `/sessions/${id}/messages`, { text: "ask exit plan" });
-			await untilIdle(id);
-			expect((await transcript(id)).at(-1).content).toEqual([{ type: "text", text: "exit-plan-default" }]);
-			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
-			// switched on again: asked as before
-			expect((await api("PUT", "/configuration/tools", { disabled: [] })).status).toBe(200);
-			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
-			let q: any;
-			for (let i = 0; i < 200 && !q; i++) {
-				q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-				if (!q) await Bun.sleep(20);
+			for (const local of [false, true]) {
+				if (local) expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: false } })).status).toBe(200);
+				expect((await api("PUT", "/configuration/tools", { disabled: local ? [] : ["ask_user"] })).status).toBe(200);
+				await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+				await asked(id);
+				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				expect(q).toMatchObject({ permission: true, options: ["Allow"] });
+				expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+				await untilIdle(id);
 			}
-			expect(q).toMatchObject({ permission: true, options: ["Allow"] });
-			expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
-			await untilIdle(id);
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [] });
 			await api("DELETE", `/sessions/${id}`);
@@ -876,7 +934,7 @@ describe("agent CLI sessions", () => {
 			store.watch(asker, watcher);
 			await app.sessions.send(asker, { text: "ask permission" });
 			await queued;
-			await app.sessions.send(watcher, { text: "next ACP prompt", mode: "follow_up" });
+			await app.sessions.send(watcher, { text: "next ACP prompt", mode: "follow_up", clientRequestId: "follow-up-1" });
 			// Hold the already-dequeued notice inside ACP startup, before the session/prompt RPC.
 			const acp = live.get(watcher)!.acp as unknown as { restoreModes: () => Promise<void> };
 			const restore = acp.restoreModes.bind(acp);
@@ -889,6 +947,8 @@ describe("agent CLI sessions", () => {
 			release();
 			await untilIdle(watcher);
 			expect(prompts.filter((p) => p.includes("next ACP prompt"))).toHaveLength(1);
+			const echoed = app.bus.history({ sessionId: watcher, after: 0, limit: 100 }).filter(e => e.type === "message_end" && (e.data as { clientRequestId?: string }).clientRequestId === "follow-up-1");
+			expect(echoed).toHaveLength(1);
 			expect(prompts.join("\n")).not.toContain("is waiting for an answer");
 			expect(JSON.stringify(await transcript(watcher))).not.toContain("is waiting for an answer");
 		} finally {
@@ -909,11 +969,11 @@ describe("agent CLI sessions", () => {
 			let status;
 			for (let i = 0; i < 125; i++) {
 				status = (await api("GET", path + "/status")).json;
-				if (status.streamingMessage?.content?.some((block: { text?: string }) => block.text === "waiting")) break;
+				if (status.streamingMessage?.content?.some((block: { text?: string }) => block.text === "waiting…")) break;
 				if (!status.running) break;
 				await Bun.sleep(20);
 			}
-			expect(status).toMatchObject({ running: true, streamingMessage: { content: [{ type: "text", text: "waiting" }] } });
+			expect(status).toMatchObject({ running: true, streamingMessage: { content: [{ type: "text", text: "waiting…" }] } });
 			expect((await api("POST", path + "/abort")).json).toEqual({ aborted: true });
 			await untilIdle(id);
 			expect((await transcript(id)).at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
@@ -1030,6 +1090,20 @@ describe("agent CLI sessions", () => {
 		} finally { delete process.env.FAKE_ACP_LIFECYCLE; await api("DELETE", path); }
 	});
 
+	test("the first ACP prompt reaches the CLI without enumerating unrelated providers", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const refresh = spyOn(app.sessions, "refreshChatModels");
+		try {
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: expect.stringMatching(/^default\//) }]);
+			expect(refresh).not.toHaveBeenCalled();
+		} finally {
+			refresh.mockRestore();
+			await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
 	if (process.platform !== "win32") test("a new chat starts its CLI before the first prompt, which reuses it; warming is limited and never for extensions", async () => {
 		const logFile = join(dir, "acp-warm.log");
 		process.env.FAKE_ACP_LIFECYCLE = logFile;
@@ -1043,7 +1117,7 @@ describe("agent CLI sessions", () => {
 			expect((await api("POST", `/sessions/${id}/acp/warm`)).json).toEqual({ warm: true });
 			expect((await api("POST", `/sessions/${id}/messages`, { text: "which model" })).status).toBe(202);
 			await untilIdle(id);
-			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "default/default" }]);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: expect.stringMatching(/^default\//) }]);
 			expect(opens()).toBe(1); // the prompt went to the process the warm-up started
 			// the app can warm again (opening the chat, typing); an extension cannot start processes this way
 			expect((await api("POST", `/sessions/${id}/acp/warm`, undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
@@ -1078,40 +1152,123 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", path); }
 	});
 
-	test("compaction and scheduled runs are refused", async () => {
-		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
-		expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
-		// refused when made, rather than failing at every run
-		const sched = await api("POST", "/schedules", { sessionId: id, prompt: "ping", kind: "once", runAt: Date.now() + 60 * 60_000 });
-		expect(sched.status).toBe(400);
-		expect(JSON.stringify(sched.json)).toContain("agent CLI");
-		expect((await api("GET", "/schedules")).json.schedules ?? []).not.toContainEqual(expect.objectContaining({ sessionId: id }));
-		// a task made while the session was on an API model (older rows) still fails at run time and reaches nothing
-		const db = new Database(join(dir, "db.sqlite"));
+	test("compaction is refused; a scheduled task runs the chat's CLI, its approvals answered once without a person", async () => {
+		// a chat made for scheduled tasks, on a CLI model (as when the new-chat default is one)
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1", scheduled: true })).json.id as string;
 		try {
-			db.query(`INSERT INTO scheduled_tasks (id, session_id, title, prompt, kind, run_at, every_ms, enabled, next_run_at, fail_count, created_at, updated_at)
-				VALUES ('legacy-acp', $sid, NULL, 'ping', 'once', $at, NULL, 1, $at, 0, $now, $now)`).run({ $sid: id, $at: Date.now() + 3_600_000, $now: Date.now() });
-		} finally { db.close(); }
-		const run = await api("POST", "/schedules/legacy-acp/run");
-		expect(run.status).toBe(200);
-		expect(run.json).toMatchObject({ lastStatus: "error" });
-		expect(run.json.lastError).toContain("agent CLI");
-		expect(await transcript(id)).toEqual([]);
-		// switching such a task back on is refused too
-		expect((await api("PATCH", "/schedules/legacy-acp", { enabled: false })).status).toBe(200);
-		expect((await api("PATCH", "/schedules/legacy-acp", { enabled: true, runAt: Date.now() + 3_600_000 })).status).toBe(400);
-		await api("DELETE", "/schedules/legacy-acp");
-		await api("DELETE", `/sessions/${id}`);
+			expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(400);
+			const made = await api("POST", "/schedules", { sessionId: id, prompt: "ask then run", kind: "once", runAt: Date.now() + 60 * 60_000 });
+			expect(made.status).toBe(201);
+			const run = await api("POST", `/schedules/${made.json.id}/run`);
+			expect(run.status).toBe(200);
+			expect(run.json).toMatchObject({ lastStatus: "ok" });
+			await untilIdle(id);
+			const t = await transcript(id);
+			// nobody was there to answer: allowed once (never "always"), and the run finished instead of waiting forever
+			expect(t.at(-1)?.content.at(-1)).toMatchObject({ type: "text", text: "yes" });
+			expect(JSON.stringify(t[0]?.content)).toContain("scheduled task");
+			expect((await api("GET", "/questions")).json.questions ?? []).toEqual([]);
+			// a person's own message still asks, and so does one that claims to come from a scheduled task
+			for (const body of [{ text: "ask permission" }, { text: "ask permission", origin: "schedule" }]) {
+				await api("POST", `/sessions/${id}/messages`, body);
+				await asked(id);
+				await api("POST", `/sessions/${id}/abort`);
+				await untilIdle(id);
+			}
+			await api("DELETE", `/schedules/${made.json.id}`);
+		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
-	test("the bridge's schedule tool refuses a task for its own agent CLI chat", async () => {
+	test("a task an agent made or rewrote asks a person before the CLI's tool runs; the owner saving it again makes it the owner's", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya schedule ${JSON.stringify({ action: "create", prompt: "ask permission", inMinutes: 600 })}` });
+			await untilIdle(id);
+			const task = ((await api("GET", "/schedules")).json.schedules as { id: string; sessionId: string }[]).find((s) => s.sessionId === id)!;
+			const ran = api("POST", `/schedules/${task.id}/run`);
+			await asked(id);
+			expect((await ran).json).toMatchObject({ lastStatus: "ok" });
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			// the owner writes the prompt: its runs are the owner's
+			expect((await api("PATCH", `/schedules/${task.id}`, { prompt: "ask then run", enabled: true, runAt: Date.now() + 3_600_000 })).status).toBe(200);
+			await api("POST", `/schedules/${task.id}/run`);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content.at(-1)).toMatchObject({ type: "text", text: "yes" });
+			// an agent changes it again: a person is asked again
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya schedule ${JSON.stringify({ action: "update", id: task.id, prompt: "ask permission", inMinutes: 600 })}` });
+			await untilIdle(id);
+			const again = api("POST", `/schedules/${task.id}/run`);
+			await asked(id);
+			await again;
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			await api("DELETE", `/schedules/${task.id}`);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("a task a paired device writes or runs asks a person; only the owner's token makes it the owner's", async () => {
+		const code = (await api("POST", "/pairing")).json.code as string;
+		const device = (await api("POST", "/pairing/redeem", { code })).json.token as string;
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			// "ask then run" asks; unattended it is answered "yes" and the run ends by itself
+			const attended = async (token: string, task: string) => {
+				const ran = api("POST", `/schedules/${task}/run`, undefined, token);
+				await asked(id);
+				await api("POST", `/sessions/${id}/abort`);
+				await ran;
+				await untilIdle(id);
+			};
+			const made = (await api("POST", "/schedules", { sessionId: id, prompt: "ask then run", kind: "interval", everyMs: 3_600_000 }, device)).json.id as string;
+			await attended("test-token", made);
+			// the owner writes it anew, then runs it from a paired device: attended
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask permission" }, "test-token")).status).toBe(200);
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask then run" }, "test-token")).status).toBe(200);
+			await attended(device, made);
+			// the owner's own run of it: unattended
+			expect((await api("POST", `/schedules/${made}/run`)).json).toMatchObject({ lastStatus: "ok" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content.at(-1)).toMatchObject({ type: "text", text: "yes" });
+			// rewritten from the device: not the owner's again
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask permission" }, device)).status).toBe(200);
+			expect((await api("PATCH", `/schedules/${made}`, { prompt: "ask then run" }, device)).status).toBe(200);
+			await attended("test-token", made);
+			await api("DELETE", `/schedules/${made}`);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	}, 20_000);
+
+	test("only the scheduler's own prompt of an owner's task runs unattended; anything joining the run ends that", async () => {
+		const { live } = app.sessions as unknown as { live: Map<string, Live> };
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			const unattended = () => live.get(id)?.unattended === true;
+			for (const join of [{ origin: "peer" as const, mode: "follow_up" as const }, { origin: "goal" as const, mode: "steer" as const }, { origin: "user" as const, mode: "follow_up" as const }]) {
+				await app.sessions.send(id, { text: "hang", origin: "schedule", [ownerScheduledKey]: true });
+				expect(unattended()).toBe(true);
+				await app.sessions.send(id, { text: "x", ...join });
+				expect(unattended()).toBe(false);
+				await app.sessions.abortAndWait(id);
+				await untilIdle(id);
+			}
+			// a scheduled prompt without the scheduler's mark (an agent's task) is attended
+			await app.sessions.send(id, { text: "hang", origin: "schedule" });
+			expect(unattended()).toBe(false);
+			await app.sessions.abortAndWait(id);
+			await untilIdle(id);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("the bridge's schedule tool makes a task for its own agent CLI chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya schedule ${JSON.stringify({ action: "create", prompt: "noop", inMinutes: 600 })}` });
 			await untilIdle(id);
 			const reply = (await transcript(id)).at(-1)?.content[0]?.text as string;
-			expect(reply.startsWith("ERROR ")).toBe(true);
-			expect(reply).toContain("agent CLI");
+			expect(reply.startsWith("ERROR ")).toBe(false);
+			const mine = ((await api("GET", "/schedules")).json.schedules as { id: string; sessionId: string }[]).filter((s) => s.sessionId === id);
+			expect(mine).toHaveLength(1);
+			await api("DELETE", `/schedules/${mine[0]!.id}`);
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 

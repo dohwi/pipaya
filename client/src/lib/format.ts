@@ -36,6 +36,15 @@ export const formatBytes = (n: number): string => {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 };
 
+/** A ticking stopwatch: "0:07", "12:30", "1:02:03". */
+export const clock = (ms: number): string => {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${two(m % 60)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+};
+
 export const duration = (ms: number): string => {
   const safe = Math.max(0, ms);
   if (safe < 1000) return `${Math.round(safe)}ms`;

@@ -166,7 +166,9 @@
 		const present: AllowlistRow[] = modelList.map((m) => {
 			const key = `${m.provider}/${m.id}`;
 			// an agent CLI model is told apart by its account ("<CLI> - me@x.com"), not by its id, which holds the internal profile id
-			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : m.name.trim() || key, hint: m.account ?? key, on: d.models.includes(key), missing: false };
+			// "any account" (`*/<model>`) is named by its CLI: its id is no name to show
+			const cliName = m.acpAuto ? (providerList.find((p) => p.id === m.provider)?.name ?? m.provider) : undefined;
+			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : cliName ? `${cliName} · ${m.name}` : m.name.trim() || key, hint: m.account ?? cliName ?? key, on: d.models.includes(key), missing: false };
 		});
 		const known = new Set(present.map((r) => r.key));
 		const missing: AllowlistRow[] = d.models
@@ -179,6 +181,7 @@
 
 <section class="set-group" data-focus="tools" aria-label={t("에이전트 도구")}>
 	<div class="section-label">{t("에이전트 도구")}</div>
+	<p class="hint tool-note">{t("이 서버의 기본값입니다. 대화나 탭을 우클릭해 세션 설정에서 따로 바꿀 수 있습니다.")}</p>
 	{#if toolList}
 		{#each toolList as group (group.id)}
 			<div class="tool-group" role="group" aria-label={t(group.label)}>
@@ -204,7 +207,7 @@
 			</div>
 		{/each}
 		{#if toolList.some(({ rows }) => rows.length > 0)}
-			<p class="hint tool-note">{t("CLI(ACP) 대화에서는 켜진 pipaya 도구 중 협업·자동화·이미지 생성만 쓸 수 있습니다.")}</p>
+			<p class="hint tool-note">{t("CLI(ACP) 대화에서는 협업·자동화·이미지 생성·앱 도구만 쓸 수 있습니다.")}</p>
 		{/if}
 	{:else if !error}
 		<span class="hint">{shown ? t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요") : t("불러오는 중…")}</span>

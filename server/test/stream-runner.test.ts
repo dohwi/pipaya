@@ -51,6 +51,7 @@ describe("retryDroppedMidStream", () => {
 		expect(res).toEqual({ attempts: 2, aborted: false, forceStopped: false, error: null });
 		expect(drops).toBe(2);
 		expect(continues).toBe(2);
+		expect(notices[0]).toMatchObject({ provider: "openai", model: "gpt-4o" });
 		expect(notices.map((n) => [n.attempt, n.maxRetries, n.restart])).toEqual([
 			[1, 3, true],
 			[2, 3, true],
@@ -244,6 +245,7 @@ describe("recoverWithFallback", () => {
 		expect(resEmpty).toEqual({ attempted: true, aborted: false, forceStopped: false, error: null });
 		expect(notices[0]?.restart).toBeUndefined();
 		expect(notices[0]?.reason).toContain("anthropic/claude");
+		expect(notices[0]).toMatchObject({ provider: "openai", model: "gpt-4o" });
 
 		const resPartial = await recoverWithFallback({
 			getLastMessage: () => partialError("upstream stream closed with zero output"),

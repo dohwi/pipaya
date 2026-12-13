@@ -1,13 +1,15 @@
 import { chatModelOptions } from "./chat-model-options";
 import { isAcpChat } from "./agent-family";
 import { modelArgument } from "./model-name";
+import { cliValue } from "./acp-auto";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
+import { startingThinkingLevel } from "./thinking";
 import { btw } from "./btw.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { copyText } from "./clipboard";
 import { clip } from "./format";
-import type { AssistantItem, Session, UserItem } from "./types";
+import type { AssistantItem, ModelInfo, Session, UserItem } from "./types";
 import { msg, t } from "./i18n";
 import { SKILL_PREFIX } from "./slash-menu";
 import { errorText } from "./api";
@@ -102,6 +104,9 @@ export async function findChat() {
 
 /** Session targeted by slash commands: the chat peek modal when open, otherwise `activeId`. */
 const commandModels = () => chatModelOptions(app.models, id => id).map(o => o.model);
+/** The `/model` row a chat on `cur` is on: its own, or the "any account" one of its account's model. */
+const isCurrent = (m: ModelInfo, cur: { provider: string; id: string } | null | undefined) =>
+	!!cur && cur.provider === m.provider && (cur.id === m.id || (!!m.acpAuto && cliValue(cur.id) === cliValue(m.id)));
 const focusedId = (): string | null => app.focusedSessionId ?? app.activeId;
 
 /** Parent/child forks as an indented tree, across active and closed sessions. */
@@ -193,7 +198,7 @@ const DEFINITIONS: SlashCommand[] = [
 	},
 	{
 		name: "clear",
-		desc: msg("이 창에서 새 대화로 비우기 · 이전 대화는 닫힘"),
+		desc: msg("세션 설정을 유지하고 새로 시작 · 이전 대화는 닫힘"),
 		run: () => app.clearChatInPane(),
 	},
 	{
@@ -206,7 +211,7 @@ const DEFINITIONS: SlashCommand[] = [
 			return usable.map((m) => ({
 				value: modelArgument(m, usable),
 				desc: m.account ?? m.name,
-				current: !!cur && cur.provider === m.provider && cur.id === m.id,
+				current: isCurrent(m, cur),
 			}));
 		},
 		argumentEmpty: msg("사용할 수 있는 모델이 없습니다"),
@@ -220,8 +225,9 @@ const DEFINITIONS: SlashCommand[] = [
 				usable.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
 				usable.filter((m) => m.id.toLowerCase() === q || m.name.toLowerCase() === q)[0];
 			if (!hit) return void app.toast(t("모델을 찾을 수 없습니다: {name}", { name: a.trim() }), "error", id);
-			// A model and its starting strength travel together (like the model picker): the target's own default, else "medium".
-			const lvl = hit.reasoning ? (hit.defaultThinkingLevel ?? "medium") : undefined;
+			// A model and its starting strength travel together (like the model picker): the target's own default, else "medium",
+			// clamped to a strength the target actually supports.
+			const lvl = startingThinkingLevel(hit);
 			if (await app.chooseChatModel({ provider: hit.provider, model: hit.id, ...(lvl ? { thinkingLevel: lvl } : {}) }, id))
 				app.toast(t("모델을 {name}(으)로 바꿨습니다", { name: hit.name }), "ok", id);
 		},
@@ -472,9 +478,10 @@ export function matchTemplates<T extends { name: string }>(templates: T[], query
 	return rankBy(templates, query, (k, q) => familyRank("prompt", k.name, q));
 }
 
-/** Parse "/name rest" -> command + argument. No translated or alternate command names. */
+/** Parse "/name rest" -> command + argument. Only the exact ./clear shorthand is also a command. */
 export function parseSlash(text: string): { cmd: SlashCommand; arg: string } | null {
-	const m = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+	const input = text.trim();
+	const m = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(input === "./clear" ? "/clear" : input);
 	if (!m) return null;
 	const name = m[1]!.toLowerCase();
 	const cmd = allCommands().find((c) => c.name === name) ?? allCommands().find((c) => c.aliases?.includes(name));

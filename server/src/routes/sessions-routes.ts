@@ -60,6 +60,13 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return { ok: true };
 		},
 	});
+	app.post("/acp/prepare", {
+		schema: {
+			body: Type.Object({ provider: Type.String({ maxLength: 64 }), model: Type.String({ maxLength: 1024 }), cwd: Type.Optional(Type.String({ maxLength: 4096 })) }),
+			response: { 200: Type.Object({ warm: Type.Boolean() }), ...S.errors(400, 401, 403) },
+		},
+		handler: async ({ body }) => ({ warm: sessions.prepareAcp(body.provider, body.model, body.cwd) }),
+	});
 	app.post("/sessions", {
 		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 502) } },
 		handler: async (req, reply) => {
@@ -93,13 +100,15 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.get("/sessions/:id", {
 		schema: { params: S.IdParams, response: { 200: S.SessionDetail, ...S.errors(401, 404) } },
-		handler: async (req) => ({
-			...sessions.get(req.params.id),
-			status: sessions.status(req.params.id),
-			usage: store.usage(req.params.id),
-			context: sessions.contextUsage(req.params.id) ?? undefined,
-			compaction: { supported: true, autoEnabled: (sessions.compactionFor(req.params.id) ?? compactionSettings.get()).auto },
-		}),
+		handler: async (req) => {
+			const record = sessions.get(req.params.id);
+			return {
+				...record,
+				status: sessions.status(record.id),
+				...sessions.detailMetrics(record),
+				compaction: { supported: true, autoEnabled: (sessions.compactionFor(record.id) ?? compactionSettings.get()).auto },
+			};
+		},
 	});
 	app.post("/sessions/:id/compact", {
 		schema: { params: S.IdParams, body: S.CompactBody, response: { 200: S.CompactResult, ...S.errors(400, 401, 404, 409, 501, 502) } },
@@ -143,6 +152,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 		handler: async (req, reply) => {
 			const { workDir, ...rest } = req.body;
+			if ((rest.toolOverrides !== undefined || rest.name !== undefined) && extensionCallerOf?.has(req.raw)) {
+				throw new HttpError(403, "extension_forbidden", "extensions may not override session tools or handles");
+			}
 			if (workDir !== undefined && extensionCallerOf?.has(req.raw)) {
 				throw new HttpError(403, "extension_forbidden", "extensions may not move session working directories");
 			}
@@ -223,6 +235,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return reply.status(202).send({ accepted: "retry" });
 		},
 	});
+	app.post("/sessions/:id/clear", {
+		schema: { params: S.IdParams, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
+		handler: async (req, reply) => reply.status(201).send(await sessions.clearedSession(req.params.id)),
+	});
 	app.post("/sessions/:id/fork", {
 		schema: { params: S.IdParams, body: S.ForkBody, response: { 201: S.Session, ...S.errors(400, 401, 404) } },
 		handler: async (req, reply) => reply.status(201).send(await sessions.fork(req.params.id, req.body.atSeq, req.body.title)),
@@ -244,7 +260,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions/:id/messages", {
 		bodyLimit: imageBodyLimit, // a route option, not part of `schema`
 		schema: { params: S.IdParams, body: S.SendBody, response: { 202: S.SendResult, ...S.errors(400, 401, 404, 409, 413) } },
-		handler: async (req, reply) => reply.status(202).send(await sessions.send(req.params.id, req.body)),
+		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
+		handler: async (req, reply) => {
+			const { text, mode, command, images, files, clientRequestId } = req.body;
+			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId }));
+		},
 	});
 	app.post("/sessions/:id/btw", {
 		schema: { params: S.IdParams, body: S.BtwBody, response: { ...S.errors(400, 401, 404, 409, 502) } },
@@ -342,10 +362,19 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		schema: { params: S.IdParams, querystring: S.MessagesQuery, response: { 200: S.MessageList, ...S.errors(400, 401, 404) } },
 		handler: async (req) => {
 			sessions.get(req.params.id);
-			const { after, limit, tail, before, turn, omitToolImages } = req.query;
+			const { after, limit, tail, before, turn, omitToolImages, deferToolText } = req.query;
 			const rows = store.messages(req.params.id, tail ? { after, tail, before, wholeTurn: turn === true } : { after, limit: limit ?? 1000 });
-			return { messages: omitToolImages ? rows.map((r) => {
+			return { messages: omitToolImages || deferToolText ? rows.map((r) => {
 				const msg = r.message;
+				// Only project ordinary, single-block text results. Test before stripping images:
+				// mixed content, ACP render hints and special tool payloads keep their normal semantics.
+				if (deferToolText && msg.role === "toolResult" && ["read", "bash", "grep"].includes(msg.toolName)
+					&& !(msg.details && typeof msg.details === "object" && ("acp" in msg.details || "image" in msg.details))
+					&& Array.isArray(msg.content) && msg.content.length === 1 && msg.content[0]?.type === "text" && typeof msg.content[0].text === "string") {
+					const bytes = Buffer.byteLength(msg.content[0].text);
+					if (bytes > 4096) return { ...r, deferredTextBytes: bytes, message: { ...msg, content: [] } };
+				}
+				if (!omitToolImages) return r;
 				// ACP can return in-memory images without a corresponding workspace file.
 				const acp = msg.role === "toolResult" && msg.details && typeof msg.details === "object" && "acp" in msg.details;
 				return { ...r, message: acp ? stripOversizedToolResultImages(msg) : stripToolMessageImages(msg) };

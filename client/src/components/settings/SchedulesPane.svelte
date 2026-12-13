@@ -3,12 +3,14 @@
 	import { onDestroy, untrack } from "svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import FormField from "../ui/FormField.svelte";
+	import ListBack from "../ui/ListBack.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -17,7 +19,7 @@
 	import SettingRow from "../ui/SettingRow.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { abortable } from "../../lib/abortable";
-	import { recentreOn } from "../../lib/dialog";
+	import { listDetail } from "../../lib/dialog";
 	import { Api, ApiError, errorText } from "../../lib/api";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import { t } from "../../lib/i18n";
@@ -174,7 +176,7 @@
 		kind: "once" | "interval";
 		/** datetime-local value */
 		at: string;
-		amount: string;
+		amount: number | undefined;
 		unit: EveryUnit;
 		/** Switching a used-up one-time task back on: the new time is required */
 		revive: boolean;
@@ -186,13 +188,18 @@
 	/** A neutral line above a form that is not wrong yet (scheduling a past task again). */
 	let formNote = $state("");
 
+	function backToList() {
+		// Restoring a reschedule draft rebuilds the pane with the history fold closed.
+		if (form?.original && isUsedUp(form.original)) historyOpen = true;
+		form = null;
+	}
 	function add(sessionId?: string) {
 		const fallback = dedicatedSupported
 			? NEW_SCHEDULED
 			: (app.activeId && canScheduleSession(sessionOf(app.activeId)) ? app.activeId : (eligible[0]?.id ?? ""));
 		const target = sessionId && canScheduleSession(sessionOf(sessionId)) ? sessionId : fallback;
 		const defaultCwd = serverId === app.serverId && app.workdir && app.workdir !== "." ? app.workdir : "";
-		form = { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: "1", unit: "hour", revive: false };
+		form = { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: 1, unit: "hour", revive: false };
 		formError = "";
 		formNote = "";
 	}
@@ -206,7 +213,7 @@
 			prompt: s.prompt,
 			kind: s.kind,
 			at: revive || !s.runAt ? "" : toLocalInput(s.runAt),
-			amount: String(e.amount),
+			amount: e.amount,
 			unit: e.unit,
 			revive,
 		};
@@ -258,7 +265,7 @@
 			if (runAt === null) return void (formError = t("날짜와 시각을 입력하세요."));
 			if (runAt <= Date.now()) return void (formError = t("지난 시각은 고를 수 없습니다."));
 		} else {
-			const amount = f.amount.trim() === "" ? Number.NaN : Number(f.amount);
+			const amount = f.amount ?? Number.NaN;
 			const problem = everyProblem({ amount, unit: f.unit });
 			if (problem) return void (formError = problem);
 			every = everyMs({ amount, unit: f.unit });
@@ -390,18 +397,20 @@
 	const minAt = $derived(toLocalInput(Date.now()));
 </script>
 
-<!-- the list and the form are two pages of different heights: centre the dialog again on each switch -->
-<div class="body" aria-busy={loading} use:recentreOn={form !== null}>
+<div class="body" class:schedule-editor={!!form} aria-busy={loading} use:listDetail={form ? (form.original ? `edit:${form.original.id}` : "add") : null}>
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}
-	<ExtrasIntro
-		what={t("정해진 때나 일정한 간격으로 대화에 프롬프트를 자동으로 보냅니다. 새 예약 전용 대화로 만들면 일반 작업 폴더 목록과 섞이지 않습니다.")}
-		how={historyDays > 0
-			? t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지고 {days}일 뒤 지워집니다.", { days: historyDays })
-			: t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지며 자동으로 지워지지 않습니다.")}
-	/>
+	{#if !form}
+		<ExtrasIntro
+			what={t("정해진 때나 일정한 간격으로 대화에 프롬프트를 자동으로 보냅니다. 새 예약 전용 대화로 만들면 일반 작업 폴더 목록과 섞이지 않습니다.")}
+			how={historyDays > 0
+				? t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지고 {days}일 뒤 지워집니다.", { days: historyDays })
+				: t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지며 자동으로 지워지지 않습니다.")}
+		/>
+	{/if}
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
+			<ListBack label={t("예약 작업 목록")} onclick={backToList} disabled={busy} />
 			{#if formError}<Notice tone="warn">{formError}</Notice>{/if}
 			<FormField label={t("대화")} group>
 				<Select label={t("대화")} value={form.sessionId} options={sessionOptions} disabled={!!form.original} placeholder={t("대화를 고르세요")} onchange={(id) => { if (form) form.sessionId = id; }} />
@@ -415,7 +424,7 @@
 				<input class="field" bind:value={form.title} maxlength={MAX_TITLE} placeholder={t("예: 아침 점검")} autocomplete="off" />
 			</FormField>
 			<FormField label={t("보낼 프롬프트")}>
-				<textarea class="field area" bind:value={form.prompt} rows="4" maxlength={MAX_PROMPT} placeholder={t("대화에 그대로 보낼 내용")} required></textarea>
+				<textarea class="field area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.prompt} rows="4" maxlength={MAX_PROMPT} placeholder={t("대화에 그대로 보낼 내용")} required></textarea>
 			</FormField>
 			{#if !form.original}
 				<FormField label={t("실행")} group>
@@ -436,7 +445,7 @@
 				</FormField>
 			{/if}
 			<div class="actions form-actions">
-				<Button onclick={() => (form = null)} disabled={busy}>{t("취소")}</Button>
+				<Button onclick={backToList} disabled={busy}>{t("취소")}</Button>
 				<Button variant="primary" type="submit" disabled={busy}>{form.revive ? t("다시 예약") : t("저장")}</Button>
 			</div>
 		</form>
@@ -449,17 +458,17 @@
 					{@const result = resultOf(s)}
 					<li animate:reflow in:rowIn out:rowOut>
 						<ListItem off={!s.enabled}>
-							{#snippet lead()}<Switch checked={s.enabled} disabled={busy} onchange={(on) => toggle(s, on)} label={labelOf(s)} />{/snippet}
 							{#snippet title()}
 								<span class="name">{labelOf(s)}</span>
-								<Badge size="sm" variant="outline">{cadence(s)}</Badge>
-								{#if result}<Badge size="sm" tone={result.tone}>{result.label}</Badge>{/if}
+								<InlineFacts items={[cadence(s), result?.tone === "ok" && result.label]} />
+								{#if result && result.tone !== "ok"}<Badge size="sm" tone={result.tone}>{result.label}</Badge>{/if}
 							{/snippet}
 							{#snippet actions()}
 								<Button size="sm" onclick={() => runNow(s)} disabled={busy}>{t("지금 실행")}</Button>
-								<Button size="sm" onclick={() => edit(s)} disabled={busy}>{t("수정")}</Button>
+								<Button size="sm" data-list-key="edit:{s.id}" onclick={() => edit(s)} disabled={busy}>{t("수정")}</Button>
 								<Button size="sm" variant="danger" onclick={() => removeOne(s)} disabled={busy}>{t("삭제")}</Button>
 							{/snippet}
+							{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={(on) => toggle(s, on)} label={labelOf(s)} />{/snippet}
 							<p class="desc">{s.prompt}</p>
 							<p class="meta">
 								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{" · "}
@@ -478,9 +487,9 @@
 		{#if full}
 			<p class="hint">{t("예약 작업은 {n}개까지 만들 수 있습니다.", { n: MAX_TASKS })}</p>
 		{:else if !canAddSchedule(dedicatedSupported, eligible.length)}
-			<p class="hint">{sessions.length ? t("CLI 대화는 예약할 수 없습니다") : t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
+			<p class="hint">{sessions.length ? t("이 CLI 대화를 예약하려면 연결된 서버를 업데이트하세요.") : t("예약할 대화가 없습니다. 먼저 대화를 시작하세요.")}</p>
 		{:else}
-			<Button variant="dashed" onclick={() => add()}><Icon name="plus" /> {t("예약 추가")}</Button>
+			<Button variant="dashed" data-list-key="add" onclick={() => add()}><Icon name="plus" /> {t("예약 추가")}</Button>
 		{/if}
 		<section class="set-group">
 			<SettingRow label={t("지난 작업 자동 삭제")} hint={t("실행을 마친 한 번짜리 작업의 보관 기간입니다.")}>
@@ -511,7 +520,7 @@
 										{#if result}<Badge size="sm" tone={result.tone}>{result.label}</Badge>{/if}
 									{/snippet}
 									{#snippet actions()}
-										<Button size="sm" onclick={() => edit(s, true)} disabled={busy || full}>{t("다시 예약")}</Button>
+										<Button size="sm" data-list-key="edit:{s.id}" onclick={() => edit(s, true)} disabled={busy || full}>{t("다시 예약")}</Button>
 										<Button size="sm" variant="danger" onclick={() => removeOne(s)} disabled={busy}>{t("삭제")}</Button>
 									{/snippet}
 									<p class="desc">{s.prompt}</p>
@@ -559,7 +568,9 @@
 	.keep-select { width: 152px; }
 	/* pinned to the bottom of the scrolling settings page while a delete can still be undone; above the cards (a local layer) */
 	.undo { position: sticky; bottom: 16px; z-index: 1; }
-	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
+	.schedule-editor { flex: 1 0 auto; }
+	.form { display: flex; flex: 1 0 auto; flex-direction: column; gap: var(--dlg-gap); }
+	.form-actions { margin-top: auto; }
 	.area { height: auto; padding: 8px 12px; resize: vertical; font-size: var(--fs-sm); line-height: 1.5; }
 	/* touch: 16px, or iOS zooms the page in when the field takes focus */
 	@media (pointer: coarse) { .area { font-size: var(--fs-lg); } }

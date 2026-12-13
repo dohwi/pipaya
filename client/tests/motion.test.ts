@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { bezier, clipSlide, cssMs, dialogFrame, easeEnter, easeExit, modalIn, modalOut, modalQuickIn, ms, surfaceFrame } from "../src/lib/motion";
+import { Window } from "happy-dom";
+import { bezier, clipSlide, cssMs, dialogFrame, easeEnter, easeExit, folderFold, modalIn, modalOut, modalQuickIn, ms, surfaceFrame } from "../src/lib/motion";
 import { rippleSize } from "../src/lib/ripple";
 
 describe("bezier", () => {
@@ -427,6 +428,24 @@ describe("modals mounted by their parent animate", () => {
 	});
 });
 
+describe("the composer's queue moves instead of jumping", () => {
+	const { readFileSync } = require("node:fs") as typeof import("node:fs");
+	const read = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
+	const markup = (src: string) => src.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "");
+	test("the rows are not flipped: a flip takes a leaving row out of the flow, so the strip collapsed at once", () => {
+		const s = markup(read("components/chat/QueuedList.svelte"));
+		expect(s).not.toMatch(/animate:\w+/);
+		expect(s).toMatch(/<li in:rowIn out:rowOut>/);
+	});
+	test("the queue appears and leaves with the strip itself (its own {#if} is in Composer, so it needs |global)", () => {
+		const s = markup(read("components/chat/QueuedList.svelte"));
+		expect(s).toMatch(/class="queued-wrap"[^>]*in:rowIn\|global out:rowOut\|global/);
+	});
+	test("rows are keyed by what they are, not by their display number", () => {
+		expect(read("components/chat/QueuedList.svelte")).toMatch(/\{#each keyedQueued\(queued\) as q \(q\.key\)\}/);
+	});
+});
+
 describe("motion goes through lib/motion", () => {
 	const { readFileSync, readdirSync } = require("node:fs") as typeof import("node:fs");
 	const { join } = require("node:path") as typeof import("node:path");
@@ -464,6 +483,33 @@ describe("model icon image cache", () => {
 		} finally {
 			globalThis.fetch = realFetch;
 			URL.createObjectURL = realCreate;
+		}
+	});
+});
+
+describe("sidebar folder motion", () => {
+	test("eases both ends, fades partially clipped text and hands selection back after an intro or reversal", () => {
+		const win = new Window();
+		const node = win.document.createElement("div");
+		win.document.body.appendChild(node);
+		node.style.height = "34px";
+		const real = globalThis.getComputedStyle;
+		globalThis.getComputedStyle = (() => win.getComputedStyle(node)) as unknown as typeof getComputedStyle;
+		try {
+			const fold = folderFold(node as unknown as HTMLElement);
+			expect(node.classList.contains("folding")).toBe(true);
+			expect(fold.easing!(0.1)).toBeLessThan(0.05);
+			expect(fold.easing!(0.9)).toBeGreaterThan(0.95);
+			const frame = win.document.createElement("div");
+			frame.style.cssText = fold.css(0.5, 0.5);
+			expect(frame.style.height).toBe("17px");
+			expect(Number(frame.style.opacity)).toBeGreaterThan(0);
+			expect(Number(frame.style.opacity)).toBeLessThan(0.5);
+			node.dispatchEvent(new win.Event("introend"));
+			expect(node.classList.contains("folding")).toBe(false);
+		} finally {
+			globalThis.getComputedStyle = real;
+			void win.close();
 		}
 	});
 });

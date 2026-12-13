@@ -74,8 +74,10 @@
 				<li class="key">
 					<div class="head">
 						<span class="title">
-							<span class="kic"><Icon name="key" /></span>
-							<span class="name">{k.label.trim() || (k.id ? t("키 {n}", { n: i + 1 }) : t("새 키"))}</span>
+							<span class="identity">
+								<span class="kic"><Icon name="key" /></span>
+								<span class="name">{k.label.trim() || (k.id ? t("키 {n}", { n: i + 1 }) : t("새 키"))}</span>
+							</span>
 							{#if k.hint}<span class="mono hint-text">{k.hint}</span>{/if}
 							{#if until}<Badge tone="warn" size="sm">{t("대기 중 · {time}", { time: timeOfDay(until) })}</Badge>{/if}
 						</span>
@@ -164,10 +166,18 @@
 		min-width: 0;
 	}
 	.title {
-		display: inline-flex;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 8px;
+		min-width: 0;
+	}
+	.identity {
+		display: flex;
 		align-items: center;
 		gap: 8px;
 		min-width: 0;
+		max-width: 100%;
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		font-weight: 600;
@@ -188,12 +198,14 @@
 		white-space: nowrap;
 	}
 	.hint-text {
+		white-space: nowrap;
 		font-weight: 400;
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		color: var(--text-faint);
 	}
 	.manage {
+		flex: none;
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;

@@ -46,6 +46,8 @@ export interface BgJobSnapshot {
 }
 
 export interface BgReadResult {
+	/** Entered a blocking wait on a live job, even if it exited during the wait. */
+	waited?: boolean;
 	job: BgJobSnapshot;
 	output: string;
 	offset: number;
@@ -524,9 +526,9 @@ class BgJob {
 		};
 	}
 
-	async waitUntil(predicate: () => boolean, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+	async waitUntil(predicate: () => boolean, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
 		if (signal?.aborted) throw new Error("Wait aborted");
-		if (predicate() || timeoutMs <= 0) return;
+		if (predicate() || timeoutMs <= 0) return false;
 
 		await new Promise<void>((resolve, reject) => {
 			const waiter: Waiter = {
@@ -558,6 +560,7 @@ class BgJob {
 				resolve();
 			}
 		});
+		return true;
 	}
 
 	terminate(opts: { keepAliveUntilKilled?: boolean } = {}): void {
@@ -798,12 +801,13 @@ export class BackgroundBashManager {
 	): Promise<BgReadResult> {
 		const job = this.getOwned(sessionId, jobId);
 		const waitMs = Math.min(MAX_WAIT_SECONDS, Math.max(0, opts.waitSeconds ?? 0)) * 1000;
+		let waited = false;
 		if (waitMs > 0 && job.status === "running") {
 			const baseline =
 				opts.offset !== undefined
 					? Math.min(Math.max(0, Math.floor(opts.offset)), job.ring.totalBytes)
 					: job.ring.totalBytes;
-			await job.waitUntil(
+			waited = await job.waitUntil(
 				() => job.status !== "running" || job.ring.totalBytes > baseline,
 				waitMs,
 				opts.signal,
@@ -812,7 +816,7 @@ export class BackgroundBashManager {
 			throw new Error("Wait aborted");
 		}
 		const r = job.ring.read({ offset: opts.offset, maxBytes: opts.maxBytes });
-		return { job: job.snapshot(), ...r };
+		return { job: job.snapshot(), waited, ...r };
 	}
 
 	async wait(
@@ -822,13 +826,9 @@ export class BackgroundBashManager {
 	): Promise<BgReadResult> {
 		const job = this.getOwned(sessionId, jobId);
 		const waitMs = Math.min(MAX_WAIT_SECONDS, Math.max(0, opts.waitSeconds ?? DEFAULT_WAIT_SECONDS)) * 1000;
-		if (waitMs > 0 && job.status === "running") {
-			await job.waitUntil(() => job.status !== "running", waitMs, opts.signal);
-		} else if (opts.signal?.aborted) {
-			throw new Error("Wait aborted");
-		}
+		const waited = await job.waitUntil(() => job.status !== "running", waitMs, opts.signal);
 		const r = job.ring.read({ offset: opts.offset, maxBytes: opts.maxBytes });
-		return { job: job.snapshot(), ...r };
+		return { job: job.snapshot(), waited, ...r };
 	}
 
 	async stop(sessionId: string, jobId: string): Promise<BgReadResult> {
@@ -970,6 +970,7 @@ export const bashJobTool: ToolDef = {
 					const res = await ops.output(p.id, { offset: p.offset, waitSeconds: p.waitSeconds, signal });
 					return text(formatReadResult(res), {
 						jobId: res.job.jobId,
+						waited: res.waited,
 						pid: res.job.pid,
 						status: res.job.status,
 						exitCode: res.job.exitCode,
@@ -984,6 +985,7 @@ export const bashJobTool: ToolDef = {
 					const res = await ops.wait(p.id, { offset: p.offset, waitSeconds: p.waitSeconds, signal });
 					return text(formatReadResult(res), {
 						jobId: res.job.jobId,
+						waited: res.waited,
 						pid: res.job.pid,
 						status: res.job.status,
 						exitCode: res.job.exitCode,

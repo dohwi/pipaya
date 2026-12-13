@@ -22,6 +22,8 @@
 		online,
 		onsend,
 		onqueue,
+		queueFirst = false,
+		acpChat = false,
 		queueKey = "",
 		steerKey = "Enter",
 		sendKey = "Enter",
@@ -41,6 +43,8 @@
 		onqueue: () => void;
 		/** The queue shortcut as shown to the user ("" = unbound). */
 		queueKey?: string;
+		queueFirst?: boolean;
+		acpChat?: boolean;
 		/** The steer shortcut as shown to the user ("" = unbound). */
 		steerKey?: string;
 		/** The idle send shortcut as shown to the user ("" = hidden). */
@@ -57,14 +61,19 @@
 	const mode = $derived(compacting ? "compacting" : running ? "running" : "idle");
 	const fold = $derived(folded && mode === "idle");
 
-	// Touch: tap = steer, long-press = open steer/queue chooser (or queue directly when `holdToQueue` is on). The queue circle is hidden there (see CSS).
+	// The primary circle follows the send key. Touch hides only the secondary action, never the chooser.
+	const directQueue = $derived(holdToQueue && !queueFirst);
+	const queueTitle = $derived(queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행"));
+	const steerTitle = $derived(acpChat
+		? t("끼워 넣으면 CLI가 현재 답변을 중단할 수 있습니다") + (steerKey ? ` (${steerKey})` : "")
+		: steerKey ? t("진행 중인 작업에 바로 끼워 넣기: 실행 중인 도구가 끝나면 다음 모델 호출 전에 전달됩니다 ({key})", { key: steerKey }) : t("진행 중인 작업에 바로 끼워 넣기: 실행 중인 도구가 끝나면 다음 모델 호출 전에 전달됩니다"));
 	let menu = $state(false);
 	let menuEl = $state<HTMLDivElement | null>(null);
-	let steerBtn = $state<HTMLButtonElement | null>(null);
+	let primaryBtn = $state<HTMLButtonElement | null>(null);
 	const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 	const hold = createSendHoldController({
 		canHold: () => coarse() && mode === "running" && hasInput && online && !sending,
-		holdToQueue: () => holdToQueue,
+		holdToQueue: () => directQueue,
 		vibrate: () => navigator.vibrate?.(10),
 		onOpenMenu: () => {
 			menu = true;
@@ -73,7 +82,12 @@
 			menu = false;
 			onqueue();
 		},
-		onSteer: () => {
+		onPrimary: () => {
+			if (queueFirst) {
+				onqueue();
+				if (coarse()) hintOnce("queue-hold", t("대기열 버튼을 길게 누르면 끼워 넣기를 선택할 수 있습니다"));
+				return;
+			}
 			onsteer();
 			// touch: the queue choice hides behind a long press, which nothing on screen shows; say it once
 			if (coarse()) {
@@ -94,12 +108,12 @@
 	function pressEnd() {
 		hold.cancel();
 	}
-	function steerClick(e: MouseEvent) {
+	function primaryClick(e: MouseEvent) {
 		hold.handleClick(() => e.preventDefault());
 	}
 	function closeMenu(returnFocus = false) {
 		menu = false;
-		if (returnFocus) steerBtn?.focus();
+		if (returnFocus) primaryBtn?.focus();
 	}
 	function pick(fn: () => void) {
 		menu = false;
@@ -149,7 +163,7 @@
 		if (mode !== "running" || !hasInput || !online || sending) {
 			hold.cancel();
 			menu = false;
-		} else if (holdToQueue) {
+		} else if (directQueue) {
 			menu = false;
 		}
 	});
@@ -168,18 +182,17 @@
 			{:else if mode === "running"}
 				<div class="stack">
 					{#if hasInput}
-					<button class="mode queue" onclick={onqueue} disabled={!online || sending} aria-label={t("대기열")} title={queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행")}>
-						<Icon name="list" />
+					<button class="mode secondary" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
+						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>
+						<Icon name={queueFirst ? "bolt" : "list"} />
 					</button>
-					{/if}
-					{#if hasInput}
 					<div class="steerwrap">
 						{#if menu}
 							<!-- The menu container only routes arrow/Esc keys to its menuitem buttons. -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
 							<div class="menu" role="menu" tabindex="-1" bind:this={menuEl} onkeydown={menuKey} in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
 								<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onsteer)}>
-									<span class="ico bolt"><Icon name="bolt" /></span><span class="lbl">{t("끼워 넣기")}</span><span class="desc">{t("지금 답변 중에 전달")}</span>
+									<span class="ico bolt"><Icon name="bolt" /></span><span class="lbl">{t("끼워 넣기")}</span><span class="desc">{acpChat ? t("현재 답변이 중단될 수 있음") : t("지금 답변 중에 전달")}</span>
 								</button>
 								<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onqueue)}>
 									<span class="ico"><Icon name="list" /></span><span class="lbl">{t("대기열")}</span><span class="desc">{t("작업이 끝난 뒤 실행")}</span>
@@ -187,21 +200,21 @@
 							</div>
 						{/if}
 						<button
-							bind:this={steerBtn}
-							class="mode primary tap"
+							bind:this={primaryBtn}
+							class="mode primary tap" class:bolt={!queueFirst}
 							disabled={!online || sending}
-							aria-haspopup={holdToQueue ? undefined : "menu"}
-							aria-expanded={holdToQueue ? undefined : menu}
+							aria-haspopup={directQueue ? undefined : "menu"}
+							aria-expanded={directQueue ? undefined : menu}
 							onpointerdown={pressStart}
 							onpointerup={pressEnd}
 							onpointerleave={pressEnd}
 							onpointercancel={pressEnd}
 							oncontextmenu={(e) => coarse() && e.preventDefault()}
-							onclick={steerClick}
-							aria-label={t("끼워 넣기")}
-							title={steerKey ? t("진행 중인 작업에 바로 끼워 넣기: 실행 중인 도구가 끝나면 다음 모델 호출 전에 전달됩니다 ({key})", { key: steerKey }) : t("진행 중인 작업에 바로 끼워 넣기: 실행 중인 도구가 끝나면 다음 모델 호출 전에 전달됩니다")}
+							onclick={primaryClick}
+							aria-label={queueFirst ? t("대기열") : t("끼워 넣기")}
+							title={queueFirst ? queueTitle : steerTitle}
 						>
-							<Icon name="bolt" />
+							<Icon name={queueFirst ? "list" : "bolt"} />
 						</button>
 					</div>
 					{/if}
@@ -315,7 +328,7 @@
 	.compacting .dots {
 		color: var(--warn);
 	}
-	/* icon-only controls: queue (neutral), steer (accent, a bolt: it goes straight into the run), stop (danger). No overlap, no dividers */
+	/* icon-only controls: secondary (neutral), primary (accent), stop (danger). No overlap, no dividers */
 	.stack {
 		display: flex;
 		align-items: center;
@@ -326,12 +339,12 @@
 		height: 38px;
 		border: 0;
 	}
-	.stack .mode.queue {
+	.stack .mode.secondary {
 		background: var(--bg-active);
 		color: var(--text);
 	}
 	@media (hover: hover) {
-		.stack .mode.queue:hover:not(:disabled) {
+		.stack .mode.secondary:hover:not(:disabled) {
 			background: var(--border-strong);
 		}
 	}
@@ -411,7 +424,7 @@
 		stroke-width: 2;
 	}
 	/* the bolt bends more than an arrow, so the same stroke reads heavier: thin it a little */
-	.stack .mode.primary :global(svg),
+	.stack .mode.bolt :global(svg),
 	.opt .ico.bolt :global(svg) {
 		stroke-width: 1.5;
 	}
@@ -472,9 +485,9 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	/* Touch: the queue circle folds into the long-press menu of the steer circle */
+	/* Touch: the secondary action folds into the long-press menu */
 	@media (pointer: coarse) {
-		.stack .mode.queue {
+		.stack .mode.secondary {
 			display: none;
 		}
 	}

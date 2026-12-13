@@ -26,7 +26,7 @@ import type { AcpProfiles } from "./profiles.ts";
  * Run one subagent step on an agent CLI. `prewarm` (Antigravity) hands a process started during the previous step and
  * starts the next one, so a step waits for agy's ~3.5 s start only once per run.
  */
-export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions, prewarm?: AgyPrewarm) {
+export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions, prewarm?: AgyPrewarm, parentProfile?: string) {
 	const out = createAssistantMessageEventStream();
 	const msg: AssistantMessage = {
 		role: "assistant",
@@ -72,8 +72,13 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		out.push({ type: "done", reason: msg.stopReason === "toolUse" ? "toolUse" : "stop", message: msg });
 		out.end(msg);
 	};
+	let release: (() => void) | undefined;
 	void (async () => {
 		const { profile, value } = profiles.resolveModel(model.id);
+		// Parallel children on the caller's account share its slot to avoid self-deadlock, so they can exceed the limit.
+		// Across accounts, mutual delegation with a limit of one on each can still wait until the delegate timeout.
+		if (parentProfile !== profile.id) release = await profiles.acquireTurn(profile.id, opts?.signal);
+		opts?.signal?.throwIfAborted();
 		const tools = getCurrentTools(ctx.messages);
 		const { transcript } = delegateTranscript(ctx);
 		if (model.provider === "acp-agy" && profile.agent === "agy") {
@@ -201,7 +206,7 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		} finally {
 			await rm(cwd, { recursive: true, force: true });
 		}
-	})().catch((e: unknown) => {
+	})().finally(() => release?.()).catch((e: unknown) => {
 		msg.stopReason = opts?.signal?.aborted ? "aborted" : "error";
 		// Never surface raw stdout, parser excerpts, command lines, or profile paths.
 		msg.errorMessage =

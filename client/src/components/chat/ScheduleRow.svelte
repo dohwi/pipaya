@@ -75,7 +75,7 @@
 	);
 </script>
 
-<button type="button" class="so" onclick={() => { if (!blocked()) app.openScheduleEdit(s.id); }} title={tip}>
+<button type="button" class="so wide" onclick={() => { if (!blocked()) app.openScheduleEdit(s.id); }} title={tip}>
 	<span class="sb"><Badge size="sm" mono minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="clock" /><span class="n">{n}</span></span></Badge></span>
 	<span class="st"><span class="name">{labelOf(s)}</span><span class="cad">{` · ${cadence(s)}`}</span></span>
 	{#if tone}<StatusDot {tone} size={6} />{/if}
@@ -112,6 +112,9 @@
 		font-size: inherit;
 		line-height: 22px; /* the 22px row of the ✕ beside it (ROW in QueuedList) */
 		border-radius: var(--radius-xs);
+	}
+	.so:active {
+		background-color: transparent;
 	}
 	@media (hover: hover) {
 		.so:hover .name {

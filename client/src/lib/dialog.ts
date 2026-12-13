@@ -188,7 +188,7 @@ export function onModalStackChange(fn: (count: number) => void): () => void {
 
 /** Esc for the top modal. Runs after the focused element's own handlers, so a field or menu that used Esc keeps it. */
 function escapeLayer(e: KeyboardEvent, layer: Layer) {
-	if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+	if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
 	e.preventDefault();
 	if (layer.opts.dismissible !== false) layer.opts.onclose?.();
 }
@@ -337,6 +337,67 @@ export function recentreOn(node: HTMLElement, page: unknown) {
 			raf = requestAnimationFrame(() => node.isConnected && recentreModal(node));
 		},
 		destroy: () => cancelAnimationFrame(raf),
+	};
+}
+
+// A sidebar can show a single card first. Its preview and editor share one list opener.
+type ListPage = null | string | { preview: string };
+
+/**
+ * A list replaced by its detail page, in a dialog body or the scrolling pane of Settings. The key names
+ * the button to return to, not its position (a switch or a refresh can reorder the list while editing).
+ * Capture the offset before the old rows disappear: the browser clamps it as soon as the form is shorter.
+ */
+export function listDetail(node: HTMLElement, page: ListPage) {
+	let frame = 0;
+	let offset = 0;
+	function scroller() {
+		for (let el = node.parentElement; el; el = el.parentElement) {
+			if (/^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) return el;
+		}
+		return null;
+	}
+	function remember() {
+		if (page === null) offset = scroller()?.scrollTop ?? 0;
+	}
+	node.addEventListener("click", remember, true);
+	return {
+		update(next: ListPage) {
+			if (next === page || (next && typeof next === "object" && page && typeof page === "object" && next.preview === page.preview)) return;
+			const previous = typeof page === "string" ? page : page?.preview;
+			// Sample before the frame: by then focus-rescue may have moved focus back to the last tab.
+			const navigatingTabs = document.activeElement?.closest('[role="tablist"]');
+			page = next;
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(() => {
+				if (!node.isConnected || node.closest("[inert]")) return;
+				recentreModal(node);
+				// A rescheduled task already focused and revealed its time input. Don't undo that.
+				if (node.contains(document.activeElement)) return;
+				const scroll = scroller();
+				if (scroll) scroll.scrollTop = next === null ? offset : 0;
+				// Leave arrow-key navigation in the settings tree and nested dialogs alone.
+				const layer = topLayer();
+				if (navigatingTabs || (layer && !layer.contains(node))) return;
+				if (next !== null) {
+					node.querySelector<HTMLElement>("[data-detail-start]")?.focus({ preventScroll: true });
+					return;
+				}
+				const buttons = [...node.querySelectorAll<HTMLButtonElement>("button[data-list-key]:enabled")];
+				// If the item was deleted, keep the user's place instead of jumping to the first row.
+				const bounds = scroll?.getBoundingClientRect();
+				const target = buttons.find((b) => b.dataset.listKey === previous) ?? buttons.find((b) => {
+					const box = b.getBoundingClientRect();
+					return bounds && box.top >= bounds.top && box.bottom <= bounds.bottom;
+				}) ?? buttons[0] ?? focusables(node)[0];
+				target?.focus({ preventScroll: true });
+				target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+			});
+		},
+		destroy() {
+			cancelAnimationFrame(frame);
+			node.removeEventListener("click", remember, true);
+		},
 	};
 }
 

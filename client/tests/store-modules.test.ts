@@ -44,6 +44,17 @@ const models: ModelInfo[] = [
     configured: true,
     available: false,
   },
+  {
+    provider: "deepseek",
+    id: "deepseek-4.1-flash",
+    name: "Deepseek 4.1 Flash",
+    reasoning: true,
+    thinkingLevels: ["low", "high", "xhigh", "max"],
+    contextWindow: 128_000,
+    maxTokens: 16_000,
+    vision: false,
+    configured: true,
+  },
 ];
 
 describe("store/draft-model", () => {
@@ -74,6 +85,16 @@ describe("store/draft-model", () => {
 
     const explicit = applyDraftPatch(cur, { provider: "anthropic", model: "claude-sonnet", thinkingLevel: "low" }, models, null);
     expect(explicit.thinkingLevel).toBe("low");
+
+    const mediumDraft: Draft = { provider: "openai", model: "gpt-5", thinkingLevel: "medium", serviceTier: null };
+    const clampedCarry = applyDraftPatch(mediumDraft, { provider: "deepseek", model: "deepseek-4.1-flash" }, models, null);
+    expect(clampedCarry.thinkingLevel).toBe("high");
+
+    const clampedExplicit = applyDraftPatch(mediumDraft, { provider: "deepseek", model: "deepseek-4.1-flash", thinkingLevel: "medium" }, models, null);
+    expect(clampedExplicit.thinkingLevel).toBe("high");
+
+    const badTier = applyDraftPatch(mediumDraft, { provider: "deepseek", model: "deepseek-4.1-flash", serviceTier: "priority" }, models, null);
+    expect(badTier.serviceTier).toBeNull();
   });
 
   test("startingTierOf prefers matching serverDefault serviceTier over model default", () => {
@@ -158,7 +179,8 @@ describe("store/wake", () => {
     try {
       let t = 10_000;
       const calls: boolean[] = [];
-      const stop = watchWake((force) => calls.push(force), () => t);
+      const networks: boolean[] = [];
+      const stop = watchWake((force, network) => { calls.push(force); networks.push(network); }, () => t);
 
       // Short absence: visibility hidden -> visible after 5s
       hidden = true;
@@ -180,6 +202,7 @@ describe("store/wake", () => {
       for (const fn of winListeners.get("online") ?? []) fn();
       for (const fn of winListeners.get("online") ?? []) fn();
       expect(calls).toEqual([false, true, true]);
+      expect(networks).toEqual([false, false, true]);
 
       stop();
       expect(winListeners.get("focus")?.size).toBe(0);

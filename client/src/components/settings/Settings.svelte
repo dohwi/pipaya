@@ -26,12 +26,14 @@
 	import { Api } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
+	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import { SETTINGS_TABS, isModelsSub, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
 	import PiSdkPane from "../models/PiSdkPane.svelte";
 	import { t, tc } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
-	import { phoneBack, phoneStart, touchOnly } from "../../lib/settings-phone";
+	import { phoneBack, phoneStart } from "../../lib/settings-phone";
+	import { isTouchOnlyDevice, readSettingsDeviceCaps, showVoiceDucking, subscribeSettingsDeviceCaps, type SettingsDeviceCaps } from "../../lib/settings-device";
 	import { afterMotion, flash, watchTarget, type SettingsFocus } from "../../lib/settings-focus";
 
 	// App.svelte mounts this only while open, so the tab requested at open time is read once.
@@ -58,7 +60,9 @@
 	let step = $state<"list" | "detail">(phoneStart(app.settingsDirect));
 	const listing = $derived(viewport.phone && step === "list");
 	const detailPhone = $derived(viewport.phone && step === "detail");
-	const touch = touchOnly({ coarse: typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches, hover: typeof matchMedia === "function" && matchMedia("(hover: hover)").matches });
+	let device = $state<SettingsDeviceCaps>(readSettingsDeviceCaps());
+	$effect(() => subscribeSettingsDeviceCaps((next) => { device = next; }));
+	const touch = $derived(isTouchOnlyDevice(device));
 
 	/** The nav lists the common sections (`server: false`, same for every server) first, then the chosen server's own. */
 	const tabs = SETTINGS_TABS;
@@ -114,6 +118,8 @@
 	}
 	/** Update state is only known for the open server: a newer server build, or server and app out of step. */
 	const needsUpdate = (id: string) => id === app.serverId && (serverUpdater.available || app.compat !== "ok");
+	/** An extension update on any saved server lights the sidebar's settings dot: the chip says which server it is on. */
+	const extensionUpdate = (id: string) => extensionUpdates.serverCount(id) > 0;
 	const server = $derived(app.servers.find((s) => s.id === sid) ?? app.servers.find((s) => s.id === app.serverId) ?? null);
 	// without a server there is nothing server-specific left to show
 	$effect(() => {
@@ -190,6 +196,7 @@
 		searchSettings(words, {
 			hasServer: !!server,
 			serverOnline,
+			device,
 			tools: server ? app.links[server.id]?.toolsInfo : null,
 			shortcuts: ACTIONS.map((a) => {
 				const combo = app.prefs.bindings[a.id];
@@ -214,6 +221,12 @@
 		// a tool lands on its switch; any other setting (not a section or a shortcut) on the row or group its label names
 		const focus: SettingsFocus | null = h.target.tool ? { kind: "tool", name: h.target.tool } : h.key.startsWith("item:") ? { kind: "label", text: h.title } : null;
 		searchJump = focus ? { focus, tab: h.target.tab, serverId: server?.id ?? null } : null;
+	}
+
+	/** From the server's voice pane to the device-only voice row in 내 설정 (same jump as a search hit). */
+	function openVoiceDevice() {
+		go("general");
+		searchJump = { focus: { kind: "label", text: t("녹음 중 미디어 소리 줄이기") }, tab: "general", serverId: server?.id ?? null };
 	}
 
 	/** The row a search result points at, brought into view once its section (and the list in it) is shown. */
@@ -260,7 +273,7 @@
 	const close = () => (app.settingsOpen = false);
 </script>
 
-<Modal closeShortcut="settings" onclose={close} label={t("설정")} width="2xl" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
+<Modal closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
 	<ModalHeader title={detailPhone ? t(current.label) : t("설정")} onclose={close} onback={detailPhone ? back : undefined} />
 	{#if !detailPhone}
 	<div class="srvbar">
@@ -282,7 +295,8 @@
 					<span class="srvopt" class:off={c ? unreachable(c.state) : false}>
 						<span class="srvname">{label}</span>
 						{#if c && app.issueCount(id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(id) })} />
-						{:else if c && needsUpdate(id)}<Pin tone={app.compat === "ok" ? "ok" : "warn"} label={app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요")} />{/if}
+						{:else if c && needsUpdate(id)}<Pin tone={app.compat === "ok" ? "ok" : "warn"} label={app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요")} />
+						{:else if c && extensionUpdate(id)}<Pin tone="ok" label={t("업데이트 있음")} />{/if}
 					</span>
 				{/snippet}
 			</Segmented>
@@ -292,7 +306,7 @@
 	</div>
 
 	<div class="searchbar">
-		<SearchField label={t("설정·단축키 검색")} bind:value={query} onkeydown={(e) => { if (e.key === "Enter" && hits[0]) pick(hits[0]); }} />
+		<SearchField label={t("설정·단축키 검색")} bind:value={query} onkeydown={(e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && hits[0]) pick(hits[0]); }} />
 	</div>
 
 	{/if}
@@ -303,7 +317,7 @@
 		{/if}
 
 		{#if !listing || words.length}
-		<div class="body">
+		<div class="body editor-scroll">
 			{#if words.length}
 				<div class="pane" role="region" aria-label={t("검색 결과")} in:fadeIn>
 					<SearchHits {hits} onpick={pick} />
@@ -326,7 +340,7 @@
 			{:else if tab === "keys"}
 				<Shortcuts bind:filter={keyFilter} />
 			{:else if tab === "general"}
-				<GeneralPane />
+				<GeneralPane {device} />
 			{:else if tab === "info" && server}
 				{#if serverOnline}
 					<div class="subtabs">
@@ -377,7 +391,7 @@
 				{#if sessionsSub === "templates"}
 					{#key server.id}<TemplatesPane serverId={server.id} />{/key}
 				{:else if sessionsSub === "voice"}
-					{#key server.id}<VoicePane serverId={server.id} />{/key}
+					{#key server.id}<VoicePane serverId={server.id} ondevice={showVoiceDucking(device) ? openVoiceDevice : undefined} />{/key}
 				{:else}
 					{#key server.id}<ServerForm target={server.id} embedded section="sessions" />{/key}
 				{/if}
@@ -502,11 +516,12 @@
 		overflow-x: clip; /* the incoming pane starts a few px to the side */
 		scroll-padding-block: 12px; /* Tab scrolls the focused control in with its focus ring, not flush with the edge */
 	}
+	.pane:has(> :global(.schedule-editor)) { min-height: 100%; }
 	.pane {
 		display: flex;
 		flex-direction: column;
 		gap: var(--dlg-gap);
-		max-width: 680px;
+		/* fills the body; the dialog itself stops at 960px (680px of content) instead of growing with the big-screen 2xl width, which only added blank room */
 	}
 	@media (max-width: 600px) {
 		.layout.phone {

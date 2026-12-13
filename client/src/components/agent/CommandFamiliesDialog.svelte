@@ -4,7 +4,7 @@
 	import IconButton from "../ui/IconButton.svelte";
 	import { abortable } from "../../lib/abortable";
 	import Notice from "../ui/Notice.svelte";
-	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { errorText, type Api } from "../../lib/api";
@@ -68,7 +68,7 @@
 		{:else if data}
 			{#each shown as f (f.prefix)}
 				<ListGroup title={f.label ?? f.prefix} count={t("{n}개", { n: f.entries.length })}>
-					{#snippet extra()}<Badge size="sm" variant="outline">{f.extension}</Badge>{/snippet}
+					{#snippet extra()}<InlineFacts items={[f.extension]} />{/snippet}
 				<ul class="list">
 					{#each f.entries as e (e.name)}
 						<li>

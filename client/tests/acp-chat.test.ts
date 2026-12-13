@@ -159,3 +159,118 @@ test("a cursor-visible ACP revision replaces a finished block's name, args and p
 	expect(item?.kind === "assistant" && item.blocks[0]).toEqual({ type: "tool", id: "c", name: "grep", args: { pattern: "new" } });
 	expect(chat.tools.c).toMatchObject({ state: "done", output: "result" });
 });
+
+test("a reply the account's limit stopped carries the mark (and its reset) the notice offers another model on", async () => {
+	const msgs = [
+		{ seq: 0, message: { role: "user", content: "go", timestamp: 1 }, createdAt: 1 },
+		{ seq: 1, message: { role: "assistant", content: [], stopReason: "error", errorMessage: "Individual quota reached.", pipayaLimit: { resetsAt: 99 }, timestamp: 2 }, createdAt: 2 },
+		{ seq: 2, message: { role: "user", content: "again", timestamp: 3 }, createdAt: 3 },
+		{ seq: 3, message: { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", pipayaLimit: {}, timestamp: 4 }, createdAt: 4 },
+	];
+	const chat = new ChatState("s", {
+		getSession: async () => snapshot(), tailMessages: async () => msgs, questions: async () => [], sessionCheckpoints: async () => [],
+	} as unknown as Api);
+	await chat.load();
+	const replies = chat.items.filter((i) => i.kind === "assistant");
+	expect(replies.map((r) => r.kind === "assistant" ? r.limit : null)).toEqual([{ resetsAt: 99 }, undefined]);
+});
+
+test("cached ACP revisions follow the newest call across ID reuse, insertions, rewind and reload", async () => {
+	const chat = setup();
+	const add = (seq: number) => chat.apply(event("message_end", { seq, message: { role: "assistant", timestamp: seq, content: [{ type: "toolCall", id: "x", name: "read", arguments: {} }] } }));
+	const rename = (toolName: string) => chat.apply(event("tool_execution_update", { toolCallId: "x", toolName, args: {}, partialResult: null }));
+	const names = () => chat.items.flatMap(item => item.kind === "assistant" ? item.blocks.flatMap(b => b.type === "tool" ? [b.name] : []) : []);
+	add(1); rename("first"); rename("updated");
+	add(2); rename("second");
+	chat.addEntry({ id: 5, createdAt: 0, type: "note", extension: "ex", data: {} });
+	rename("later");
+	expect(names()).toEqual(["updated", "later"]);
+	chat.rollbackToSeq(2); rename("remaining");
+	expect(names()).toEqual(["remaining"]);
+	await chat.load();
+	rename("gone");
+	expect(names()).toEqual([]);
+});
+
+test("optimistic user echoes keep FIFO order through entries and reset on rewind", () => {
+	const chat = setup();
+	chat.addOptimisticUser("one", []); chat.addOptimisticUser("two", []);
+	chat.addEntry({ id: 1, type: "note", extension: "ex", data: {} });
+	const echo = (seq: number, content: string) => chat.apply(event("message_end", { seq, message: { role: "user", content } }));
+	echo(0, "one"); echo(1, "two");
+	chat.addOptimisticUser("discard", []);
+	chat.rollbackToSeq(2);
+	echo(2, "other device");
+	expect(chat.items.flatMap(i => i.kind === "user" ? [`${i.seq}:${i.text}`] : [])).toEqual(["0:one", "1:two", "2:other device"]);
+});
+
+test("another device's prompt cannot take a pending local bubble or its attachments", () => {
+	const chat = setup();
+	const visible = () => chat.items.flatMap(i => i.kind === "user" ? [{ text: i.text, seq: i.seq, files: i.files.length }] : []);
+	chat.addOptimisticUser("local", [], [{ path: "", name: "note.txt", size: 1 }], "mine");
+	chat.apply(event("message_end", { seq: 0, clientRequestId: "elsewhere", message: { role: "user", content: "other" } }));
+	chat.dropOptimisticUser("elsewhere");
+	expect(visible()).toEqual([{ text: "other", seq: 0, files: 0 }, { text: "local", seq: null, files: 1 }]);
+	chat.apply(event("message_end", { seq: 1, clientRequestId: "mine", message: { role: "user", content: "local" } }));
+	expect(visible()).toEqual([{ text: "other", seq: 0, files: 0 }, { text: "local", seq: 1, files: 1 }]);
+});
+
+test("history text resolves once on demand; old servers, retry, reused seq and rewind", async () => {
+	const m = { role: "toolResult", toolCallId: "r", toolName: "read", timestamp: 51, content: [{ type: "text", text: "original" }] };
+	const row = { seq: 4, createdAt: 50, message: m };
+	const partial = { ...row, deferredTextBytes: 8, message: { ...m, content: [] } };
+	let rows: unknown[] = [partial];
+	let request = Promise.resolve([row]);
+	const reads: unknown[] = [];
+	const chat = new ChatState("s", { getSession: async () => snapshot(), questions: async () => [],
+		tailMessages: async () => rows, messagesAfter: (...args: unknown[]) => { reads.push(args); return request; },
+	} as unknown as Api);
+	await chat.load();
+	expect(reads).toEqual([]);
+	expect(chat.tools.r).toMatchObject({ output: "", state: "done", endedAt: 51 });
+	request = Promise.reject(new Error("offline"));
+	await expect(chat.loadToolText("r")).rejects.toThrow("offline");
+	expect(chat.tools.r?.deferredText?.status).toBe("error");
+	request = Promise.resolve([{ ...row, seq: 5 }]);
+	await expect(chat.loadToolText("r")).rejects.toThrow();
+	expect(chat.tools.r?.output).toBe("");
+	request = Promise.resolve([{ ...row, message: { ...m, toolCallId: "another" } }]);
+	await expect(chat.loadToolText("r")).rejects.toThrow();
+	expect(chat.tools.r?.output).toBe("");
+	request = Promise.resolve([row]);
+	await Promise.all([chat.loadToolText("r"), chat.loadToolText("r")]);
+	await chat.loadToolText("r");
+	expect(reads).toEqual(Array(4).fill(["s", 3, 1]));
+	expect(chat.tools.r?.output).toBe("original");
+	expect(chat.tools.r?.deferredText).toBeUndefined();
+	await chat.load();
+	const delayed = chat.loadToolText("r");
+	chat.rollbackToSeq(4);
+	await delayed;
+	expect(chat.tools.r).toBeUndefined();
+	await chat.load();
+	const evicted = chat.loadToolText("r");
+	chat.dispose();
+	await evicted;
+	expect(chat.tools.r?.output).toBe("");
+	rows = [row]; // An old server ignoring deferToolText returned the whole result immediately.
+	await chat.load();
+	await chat.loadToolText("r");
+	expect(chat.tools.r?.output).toBe("original");
+	expect(reads).toHaveLength(6);
+});
+
+test("buffered tool completion replaces deferred text even when message_end is already in the snapshot", async () => {
+	const result = { role: "toolResult", toolCallId: "large", toolName: "bash", timestamp: 25, content: [{ type: "text", text: "big".repeat(2000) }] };
+	const row = { seq: 4, deferredTextBytes: 6000, message: { ...result, content: [] }, createdAt: 26 };
+	const chat = new ChatState("s", { getSession: async () => snapshot(), questions: async () => [], tailMessages: async () => [row] } as unknown as Api);
+	const loading = chat.load();
+	chat.apply(event("tool_execution_end", { toolCallId: "large", toolName: "bash", result }));
+	chat.apply(event("message_end", { seq: 4, message: result }));
+	await loading;
+	await chat.loadToolText("large");
+	expect(chat.tools.large).toMatchObject({ state: "done", resultSeq: 4, endedAt: 25, output: "big".repeat(2000) });
+	expect(chat.tools.large?.deferredText).toBeUndefined();
+	chat.rollbackToSeq(4);
+	expect(chat.tools.large).toBeUndefined();
+});

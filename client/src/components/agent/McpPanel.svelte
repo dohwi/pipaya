@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import Badge from "../ui/Badge.svelte";
+	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
@@ -8,7 +9,9 @@
 	import IconButton from "../ui/IconButton.svelte";
 	import FormField from "../ui/FormField.svelte";
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
+	import ListBack from "../ui/ListBack.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
+	import ItemIcon from "../ui/ItemIcon.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -17,9 +20,9 @@
 	import SkillEditor from "./SkillEditor.svelte";
 	import SkillViewer from "./SkillViewer.svelte";
 	import { abortable } from "../../lib/abortable";
-	import { recentreOn } from "../../lib/dialog";
+	import { listDetail } from "../../lib/dialog";
 	import { errorText, type Api } from "../../lib/api";
-	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { settingsDrafts } from "../../lib/settings-drafts.svelte";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { t } from "../../lib/i18n";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -29,6 +32,7 @@
 	/** The MCP server list and its add/edit form for one server (`api`): the dialog and the settings page both show it. */
 	let {
 		api,
+		serverId = app.serverId,
 		data = $bindable(null),
 		loading = $bindable(true),
 		refresh = 0,
@@ -36,6 +40,7 @@
 		onselect,
 	}: {
 		api: Api;
+		serverId?: string | null;
 		data?: McpInfo | null;
 		loading?: boolean;
 		refresh?: number;
@@ -99,20 +104,49 @@
 	};
 	const all = () => (data?.servers ?? []).map(plain);
 	const toggle = (s: McpServerInfo, enabled: boolean) => save(all().map(x => (x.name === s.name ? { ...x, enabled } : x)));
-	const remove = (s: McpServerInfo) => save(all().filter(x => x.name !== s.name));
+	async function removeAndClose(s: McpServerInfo) {
+		const f = form;
+		if (f) await saveForm(f, all().filter(x => x.name !== s.name));
+	}
 	async function reconnect(s: McpServerInfo) {
+		if (busy) return;
+		busy = true;
+		error = "";
 		try {
-			data = await api.reloadMcp(s.name);
+			await api.reloadMcp(s.name);
+			app.mcpTick++;
 		} catch (e) {
 			error = errorText(e);
+		} finally {
+			busy = false;
 		}
 	}
 
 	/* ---------- form ---------- */
 	type Form = { original: string | null; name: string; transport: "stdio" | "http"; command: string; args: string; env: string; allowSkillsEdited?: boolean; allowSkills: boolean; inheritEnv: boolean; url: string; headers: string; denyTools: string; skills: string[] };
+	// Drafts are memory-only, one per connection. A sidebar jump must neither discard the old
+	// draft nor show it under a different name. Only resume a form with actual unsaved changes.
+	const draftRoot = untrack(() => `mcp:${JSON.stringify([serverId, api.baseUrl])}`);
+	const draftKey = (name: string | null) => `${draftRoot}:${name === null ? "add" : `edit:${name}`}`;
+	type Draft = { value: Form; initial: string };
+	const fingerprint = ({ allowSkillsEdited: _edited, ...fields }: Form) => JSON.stringify(fields);
 	let form = $state<Form | null>(null);
-	// a half-filled add or edit form survives leaving the section or Settings (per server: the panel's own api)
-	keepDraft(() => `mcp:${api.baseUrl}`, () => form, (f) => (form = f ? { ...f, skills: Array.isArray(f.skills) ? f.skills : [] } : null));
+	let initial = "";
+	function openForm(name: string | null, fresh?: Form) {
+		const kept = settingsDrafts.get<Draft>(draftKey(name));
+		initial = kept?.initial ?? (fresh ? fingerprint(fresh) : "");
+		form = kept?.value ?? fresh ?? null;
+	}
+	function discard(f: Form) {
+		settingsDrafts.clear(draftKey(f.original));
+		if (settingsDrafts.get(draftRoot) === f.original) settingsDrafts.clear(draftRoot);
+	}
+	$effect(() => {
+		if (!form) return;
+		if (fingerprint(form) === initial) return discard(form);
+		settingsDrafts.set<Draft>(draftKey(form.original), { value: form, initial });
+		settingsDrafts.set(draftRoot, form.original);
+	});
 
 	const lines = (s: string) => s.split("\n").map(l => l.trim()).filter(Boolean);
 	const pairs = (s: string, sep: string): Record<string, string> => {
@@ -126,10 +160,10 @@
 	const show = (r: Record<string, string> | undefined, sep: string) => Object.entries(r ?? {}).map(([k, v]) => `${k}${sep}${v}`).join("\n");
 
 	function add() {
-		form = { original: null, name: "", transport: "stdio", command: "", args: "", env: "", allowSkills: false, inheritEnv: false, url: "", headers: "", denyTools: "", skills: [] };
+		openForm(null, { original: null, name: "", transport: "stdio", command: "", args: "", env: "", allowSkills: false, inheritEnv: false, url: "", headers: "", denyTools: "", skills: [] });
 	}
 	function edit(s: McpServerInfo) {
-		form = {
+		openForm(s.name, {
 			original: s.name,
 			name: s.name,
 			transport: s.transport,
@@ -142,13 +176,28 @@
 			headers: show(s.headers, ": "),
 			denyTools: (s.denyTools ?? []).join("\n"),
 			skills: [...(s.skills ?? [])],
-		};
+		});
 		onselect?.(s.name);
 	}
-	function closeForm() {
+	// Back just returns to the list. Only Cancel, Save and Delete discard an unsaved edit.
+	function backToList() {
 		const wasEdit = form?.original != null;
+		settingsDrafts.clear(draftRoot);
 		form = null;
 		if (wasEdit) onselect?.(null);
+	}
+	function cancelForm() {
+		if (form) discard(form);
+		backToList();
+	}
+	async function saveForm(f: Form, servers: McpServer[]) {
+		const submitted = fingerprint(f);
+		if (!(await save(servers))) return;
+		// The user may have opened a different row, or even re-opened this one and typed again.
+		const kept = settingsDrafts.get<Draft>(draftKey(f.original));
+		if (kept && fingerprint(kept.value) !== submitted) return;
+		if (form === f && fingerprint(f) === submitted) cancelForm();
+		else if (form?.original !== f.original) discard(f);
 	}
 	function attachSkill(name: string) {
 		if (!form || !name) return;
@@ -171,18 +220,6 @@
 			if (!skillMap.has(candidate)) return candidate;
 		}
 		return `${base}-${Date.now() % 10000}`;
-	}
-	async function openSkillEditor(name: string) {
-		if (skillBusy) return;
-		skillBusy = true;
-		error = "";
-		try {
-			editingSkill = await api.skillSource(name, skillList?.cwd);
-		} catch (e) {
-			error = errorText(e);
-		} finally {
-			skillBusy = false;
-		}
 	}
 	async function createGuideSkill() {
 		if (!form || skillBusy) return;
@@ -234,19 +271,29 @@
 				hint: s.description,
 			}));
 	});
-	// Sidebar navigation: returning to root "MCP" (only -> null) or picking another server leaves the previous edit form.
+	// A null selection on mount is not a Back action. The footer dialog never has a sidebar.
+	let mounted = false;
 	$effect(() => {
-		const targetOnly = only;
+		const target = only;
 		untrack(() => {
-			if (!form?.original) return;
-			if (targetOnly === null || targetOnly !== form.original) form = null;
+			if (!mounted) {
+				mounted = true;
+				const last = target ?? settingsDrafts.get<string | null>(draftRoot);
+				if (last !== undefined) openForm(last);
+				if (!target && form?.original) onselect?.(form.original);
+			} else if (target !== form?.original) {
+				settingsDrafts.clear(draftRoot);
+				if (target) openForm(target);
+				else form = null;
+			}
 		});
 	});
 	async function submit(e: Event) {
 		e.preventDefault();
 		const f = form;
-		if (!f) return;
+		if (!f || !data) return;
 		const old = all().find(x => x.name === f.original);
+		if (f.original && !old) return;
 		const denyTools = lines(f.denyTools ?? "");
 		const skills = (f.skills ?? []).map((x) => x.trim()).filter(Boolean);
 		const next: McpServer = {
@@ -263,10 +310,7 @@
 		};
 		const rest = all().filter(x => x.name !== f.original);
 		const list = f.original ? all().map(x => (x.name === f.original ? next : x)) : [...rest, next];
-		if (await save(list)) {
-			form = null;
-			if (f.original) onselect?.(null);
-		}
+		await saveForm(f, list);
 	}
 
 	/** One server's card only (picked in the settings sidebar); the whole list when it is gone or not asked for, switched-off last. */
@@ -275,29 +319,70 @@
 			? data.servers.filter((x) => x.name === only)
 			: sortActiveFirst(data?.servers ?? [], (s) => s.enabled),
 	);
-	const statusTone = (s: McpServerInfo["status"]) => (s === "ready" ? "ok" : s === "error" ? "danger" : "neutral");
+	const editingServer = $derived(form?.original ? (data?.servers.find((x) => x.name === form?.original) ?? null) : null);
 	const statusText = (s: McpServerInfo["status"]) =>
 		s === "ready" ? t("연결됨") : s === "error" ? t("오류") : s === "connecting" ? t("연결하는 중…") : t("꺼짐");
 	const target = (s: McpServerInfo) => (s.transport === "stdio" ? [s.command, ...(s.args ?? [])].join(" ") : s.url);
 </script>
 
-<!-- the list and the form are two pages of different heights: centre the dialog again on each switch -->
-<div class="body" aria-busy={loading} use:recentreOn={form !== null}>
+{#snippet serverTitle(server: McpServerInfo)}
+	<span class="name detail-name mono">{server.name}</span>
+	{#if server.status === "error"}
+		<Badge size="sm" tone="danger">{statusText(server.status)}</Badge>
+	{:else}
+		<span class="connection-state" class:ready={server.status === "ready"}>{statusText(server.status)}</span>
+	{/if}
+	<InlineFacts items={[
+		server.status === "ready" && t("도구 {n}개", { n: server.tools.length }),
+		!!server.skills?.length && t("가이드 {n}개", { n: server.skills.length }),
+	]} />
+{/snippet}
+
+{#snippet serverAddress(server: McpServerInfo)}
+	<span title={target(server)}>{server.transport === "stdio" ? "stdio" : "HTTP"} · <span class="mono">{target(server)}</span></span>
+{/snippet}
+
+<div class="body" aria-busy={loading} use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : only ? { preview: `edit:${only}` } : null}>
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}
-	<ExtrasIntro
-		what={t("외부 도구 서버를 에이전트에 연결합니다. 연결된 서버의 도구를 에이전트가 직접 호출합니다.")}
-		how={t("도구 이름은 mcp_서버이름_도구이름 이고 이 서버의 모든 대화에서 쓸 수 있습니다. stdio 서버는 이 서버 컴퓨터에서 명령을 실행하니 믿을 수 있는 것만 추가하세요.")}
-	/>
+	{#if !form}
+		<ExtrasIntro
+			what={t("외부 도구 서버를 에이전트에 연결합니다. 연결된 서버의 도구를 에이전트가 직접 호출합니다.")}
+			how={t("도구 이름은 mcp_서버이름_도구이름 이고 이 서버의 모든 대화에서 쓸 수 있습니다. stdio 서버는 이 서버 컴퓨터에서 명령을 실행하니 믿을 수 있는 것만 추가하세요.")}
+		/>
+	{/if}
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
 			<div class="fhead">
-				<button type="button" class="back" onclick={closeForm} disabled={busy}>
-					<Icon name="chevron-left" />
-					<span>{t("MCP 서버 목록")}</span>
-				</button>
-				<span class="ftitle mono">{form.original ? form.original : t("MCP 서버 추가")}</span>
+				<ListBack label={t("MCP 서버 목록")} onclick={backToList} disabled={busy} />
+				{#if editingServer}
+					<div class="fctrl">
+						{#if editingServer.enabled}<IconButton icon="retry" size="sm" label={t("다시 연결")} tip onclick={() => reconnect(editingServer)} disabled={busy} />{/if}
+						<Switch checked={editingServer.enabled} disabled={busy} onchange={(on) => toggle(editingServer, on)} label={editingServer.name} />
+					</div>
+				{:else if !form.original}
+					<span class="ftitle mono">{t("MCP 서버 추가")}</span>
+				{/if}
 			</div>
+			{#if form.original && data && !editingServer}
+				<Notice tone="warn">{t("목록에 ‘{name}’ 서버가 없어 변경 사항을 저장할 수 없습니다.", { name: form.original })}</Notice>
+			{:else if editingServer}
+				<div class="detail-card">
+					<div class="detail-head">
+						<ItemIcon {serverId} kind="mcp" id={editingServer.name} {refresh} off={!editingServer.enabled} large />
+						<div class="detail-ident">
+							<div class="detail-title">{@render serverTitle(editingServer)}</div>
+							<span class="detail-sub">{@render serverAddress(editingServer)}</span>
+						</div>
+					</div>
+					{#if editingServer.error}
+						<Notice tone="danger" size="sm">{editingServer.error}</Notice>
+					{/if}
+					{#if editingServer.tools.length}
+						<p class="detail-tools mono">{editingServer.tools.map((x) => x.tool).join(", ")}</p>
+					{/if}
+				</div>
+			{/if}
 			<FormField label={t("이름")}>
 				<input class="field mono" bind:value={form.name} placeholder="github" maxlength="32" autocomplete="off" required />
 			</FormField>
@@ -310,7 +395,7 @@
 				/>
 			</FormField>
 			{#if form.transport === "stdio"}
-				<FormField label={t("실행할 명령")}>
+				<FormField label={t("실행할 명령")} hint={t("이 서버 컴퓨터에서 실행되니 믿을 수 있는 명령만 입력하세요.")}>
 					<input class="field mono" bind:value={form.command} placeholder="npx" autocomplete="off" autocapitalize="off" spellcheck="false" required />
 				</FormField>
 				<FormField label={t("인자 (한 줄에 하나)")}>
@@ -333,7 +418,7 @@
 			<FormField label={t("제외할 도구 (한 줄에 하나)")} hint={t("비워 두면 이 서버의 모든 도구를 에이전트에 보여 줍니다.")}>
 				<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.denyTools} rows="2" placeholder="delete_file" spellcheck="false"></textarea>
 			</FormField>
-			<FormField label={t("서버 제공 스킬 허용")} group hint={t("켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다.")}>
+			<FormField label={t("서버 제공 스킬 허용")} group hint={t("켜면 서버가 제공하는 스킬 설명을 에이전트에 보여 주고, 필요할 때 스킬 파일을 읽도록 허용합니다. 서버 안내문이 가리키는 스킬은 에이전트가 이 서버의 도구를 처음 사용하기 전에 읽도록 합니다.")}>
 				<Switch checked={!!form.allowSkills} disabled={busy} onchange={(on) => { if (form) { form.allowSkills = on; form.allowSkillsEdited = true; } }} label={t("서버 제공 스킬 허용")} />
 			</FormField>
 			<FormField label={t("첨부된 가이드 스킬")} group hint={t("이 MCP 서버의 도구를 불러오거나 사용할 때 에이전트에 자동으로 전달됩니다. 수동 전용 스킬도 첨부할 수 있습니다.")}>
@@ -350,13 +435,11 @@
 										{:else if info && !info.enabled}
 											<Badge size="sm" tone="neutral">{t("비활성")}</Badge>
 										{:else if info && !info.modelInvocable}
-											<Badge size="sm" variant="outline">{t("수동 전용")}</Badge>
+											<InlineFacts items={[t("수동 전용")]} />
 										{/if}
 									</div>
 									<div class="skill-actions">
-										{#if info && info.scope === "global"}
-											<Button size="sm" onclick={() => openSkillEditor(skillName)} disabled={busy || skillBusy}>{t("수정")}</Button>
-										{:else if info && info.scope === "builtin"}
+										{#if info && info.scope !== "project"}
 											<Button size="sm" onclick={() => (viewingSkill = skillName)} disabled={busy}>{t("내용 보기")}</Button>
 										{/if}
 										<IconButton icon="x" size="sm" label={t("가이드 첨부 해제")} tip onclick={() => detachSkill(skillName)} disabled={busy} />
@@ -385,8 +468,13 @@
 			</FormField>
 			<p class="hint">{t("저장된 비밀 값은 ••••••••로 가려 보입니다. 그대로 두면 기존 값이 유지됩니다.")}</p>
 			<div class="actions form-actions">
-				<Button onclick={closeForm} disabled={busy}>{t("취소")}</Button>
-				<Button variant="primary" type="submit" disabled={busy}>{t("저장")}</Button>
+				{#if editingServer}
+					<ConfirmButton danger confirmLabel={t("정말 삭제")} onconfirm={() => removeAndClose(editingServer)} disabled={busy}>{t("삭제")}</ConfirmButton>
+				{/if}
+				<div class="actions-end">
+					<Button onclick={cancelForm} disabled={busy}>{t("취소")}</Button>
+					<Button variant="primary" type="submit" disabled={busy || !data || (!!form.original && !editingServer)}>{t("저장")}</Button>
+				</div>
 			</div>
 		</form>
 	{:else if !data && loading}
@@ -394,10 +482,7 @@
 	{:else if data}
 		{#if only && onselect}
 			<div class="fhead">
-				<button type="button" class="back" onclick={() => onselect(null)}>
-					<Icon name="chevron-left" />
-					<span>{t("MCP 서버 목록")}</span>
-				</button>
+				<ListBack label={t("MCP 서버 목록")} onclick={() => onselect(null)} />
 			</div>
 		{/if}
 		{#if data.truncatedTools}
@@ -407,32 +492,15 @@
 		<ul class="list">
 			{#each shown as s (s.name)}
 				<li animate:reflow in:rowIn out:rowOut>
-					<ListItem off={!s.enabled}>
-						{#snippet lead()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
+					<ListItem off={!s.enabled} listKey="edit:{s.name}" onopen={() => edit(s)}>
+						{#snippet lead()}<ItemIcon {serverId} kind="mcp" id={s.name} {refresh} off={!s.enabled} large />{/snippet}
 						{#snippet title()}
-							<span class="name mono">{s.name}</span>
-							<Badge size="sm" tone={statusTone(s.status)}>{statusText(s.status)}</Badge>
-							{#if s.status === "ready"}<Badge size="sm" variant="outline">{t("도구 {n}개", { n: s.tools.length })}</Badge>{/if}
-							{#if s.skills?.length}<Badge size="sm" variant="outline">{t("가이드 {n}개", { n: s.skills.length })}</Badge>{/if}
-							<Badge size="sm" variant="outline">{s.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
+							{@render serverTitle(s)}
+							{#if settingsDrafts.has(draftKey(s.name))}<Badge size="sm">{t("작성 중")}</Badge>{/if}
 						{/snippet}
-						{#snippet actions()}
-							{#if s.enabled}<IconButton icon="retry" size="sm" label={t("다시 연결")} tip onclick={() => reconnect(s)} />{/if}
-							<Button size="sm" onclick={() => edit(s)}>{t("수정")}</Button>
-							<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(s)} disabled={busy}>{t("삭제")}</ConfirmButton>
-						{/snippet}
-						<p class="meta mono">{target(s)}</p>
-						{#if s.skills?.length}
-							<p class="meta guides">
-								<span>{t("첨부된 가이드 스킬")}:</span>
-								{#each s.skills as skillName, idx (skillName)}
-									{#if idx > 0}<span class="sep">,</span>{/if}
-									<button type="button" class="skill-link mono" onclick={() => (viewingSkill = skillName)}>{skillName}</button>
-								{/each}
-							</p>
-						{/if}
+						{#snippet sub()}{@render serverAddress(s)}{/snippet}
+						{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
 						{#if s.error}<p class="meta err">{s.error}</p>{/if}
-						{#if s.tools.length}<p class="meta tools mono">{s.tools.map(x => x.tool).join(", ")}</p>{/if}
 					</ListItem>
 				</li>
 			{:else}
@@ -440,7 +508,7 @@
 			{/each}
 		</ul>
 		</ListGroup>
-		{#if !only}<Button variant="dashed" onclick={add}><Icon name="plus" /> {t("MCP 서버 추가")}</Button>{/if}
+		{#if !only}<Button variant="dashed" data-list-key="add" onclick={add}><Icon name="plus" /> {t("MCP 서버 추가")}{#if settingsDrafts.has(draftKey(null))} · {t("작성 중")}{/if}</Button>{/if}
 	{/if}
 </div>
 
@@ -469,20 +537,23 @@
 	.body { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.hint { margin: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-	.tools { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-	.guides { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; line-height: 20px; }
-	.sep { color: var(--text-faint); }
-	.skill-link { padding: 0; border: 0; background: none; color: var(--text-dim); font-size: var(--fs-xs); line-height: 20px; text-decoration: underline; cursor: pointer; }
-	.skill-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
-	@media (hover: hover) { .skill-link:hover { color: var(--text); } }
-	.err { color: var(--danger); }
+	.meta.err { color: var(--danger); }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-	.back { display: inline-flex; align-items: center; gap: 4px; height: var(--control-h-sm); padding: 0 8px 0 0; border-radius: var(--radius-control); color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; }
-	@media (hover: hover) { .back:hover { background: var(--bg-hover); color: var(--text); } }
-	.back :global(svg) { width: 18px; height: 18px; stroke-width: 1.9; }
+	.fctrl { display: flex; align-items: center; gap: 8px; flex: none; }
 	.ftitle { font-size: var(--fs-sm); line-height: 20px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.area { height: auto; padding: 8px 12px; resize: vertical; font-size: var(--fs-sm); line-height: 1.5; }
+	.connection-state { color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
+	.connection-state.ready { color: var(--ok); }
+	.detail-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-side); }
+	.detail-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+	.detail-ident { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+	.detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+	.detail-name { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+	.detail-sub { font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.detail-tools { margin: 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
+	.area { font-size: var(--fs-sm); line-height: 20px; }
+	/* Keep iOS from zooming the sheet on focus. */
+	@media (pointer: coarse) { .area { font-size: var(--fs-lg); line-height: 24px; } }
 	.skills-box { display: flex; flex-direction: column; gap: 8px; }
 	.attached-skills { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.skill-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: var(--radius-control); background: var(--bg-side); border: 1px solid var(--border); }
@@ -491,5 +562,6 @@
 	.skill-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 	.skill-picker-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 	.skill-select { flex: 1 1 200px; min-width: 0; }
-	.actions { display: flex; justify-content: flex-end; gap: 8px; }
+	.actions { display: flex; align-items: center; gap: 8px; }
+	.actions-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 </style>

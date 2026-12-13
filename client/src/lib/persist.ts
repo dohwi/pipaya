@@ -35,6 +35,7 @@ export const K = {
   seasonal: "pipaya.seasonal", // winter decorations on the empty chat screen (snow, snowman): true | false
   mentionHover: "pipaya.hover.mention", // show floating hover preview card on @mentions: true | false
   sendKey: "pipaya.input.sendKey", // desktop composer send key: "enter" | "mod-enter"
+  cliRunningEnter: "pipaya.input.cliRunningEnter",
   runningEnter: "pipaya.input.runningEnter", // primary send-key action while agent is running: "steer" | "queue"
   reducedMotion: "pipaya.motion.reduced", // in-app reduced motion: "system" | "on"
   keys: "pipaya.keys", // shortcut overrides: { <action>: combo | "" }

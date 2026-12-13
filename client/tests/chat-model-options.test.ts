@@ -40,3 +40,12 @@ test("a CLI model every account offers shows once, under the CLI; one only some 
 	]);
 	expect(rows.map(r => [r.name, r.group, r.model.id])).toEqual([["Gemini Neon", "Antigravity", "*/neon"], ["Only B", "Antigravity - b@x.test", "agy-2/only"]]);
 });
+
+test("settings (all): unusable rows stay, and an account's own entry stays while its CLI has no 'any account' rows", () => {
+	const all = (models: ModelInfo[]) => chatModelOptions(models, id => id === "acp-agy" ? "Antigravity" : id, { all: true });
+	const one = all([cli("agy-1", "me@x.test"), cli("agy-1/neon", "me@x.test · Neon"), m("proxy", "p", "P", { configured: false })]);
+	expect(one.map(r => [r.model.id, r.group])).toEqual([["agy-1", "Antigravity - me@x.test"], ["agy-1/neon", "Antigravity - me@x.test"], ["p", "proxy"]]);
+	const auto = m("acp-agy", "*/neon", "Neon", { acpAuto: true });
+	const two = all([auto, cli("agy-1", "a"), cli("agy-1/neon", "a · Neon"), cli("agy-2", "b"), cli("agy-2/neon", "b · Neon")]);
+	expect(two.map(r => [r.model.id, r.group])).toEqual([["*/neon", "Antigravity"]]);
+});

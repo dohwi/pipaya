@@ -286,7 +286,7 @@
 		</div>
 	{:else if editing && (tab === "agent" || tab === "models" || tab === "tools" || tab === "mcp")}
 		<!-- the modal keeps one "에이전트" tab with all three; the settings window pins one of them per section -->
-		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>{#key editing.id}{#if tab === "agent" || tab === "models"}<ModelConnections serverId={editing.id} part={tab === "models" ? modelsPart : "all"} />{/if}{#if tab === "agent" || tab === "tools"}<ToolSettings serverId={editing.id} />{/if}{#if tab === "agent" || tab === "mcp"}<McpSettings serverId={editing.id} {only} onselect={onselectmcp} />{/if}{/key}</div>
+		<div class="body pane" class:editor-scroll={!embedded} role="tabpanel" in:paneIn={{ x: dir * 18 }}>{#key editing.id}{#if tab === "agent" || tab === "models"}<ModelConnections serverId={editing.id} part={tab === "models" ? modelsPart : "all"} />{/if}{#if tab === "agent" || tab === "tools"}<ToolSettings serverId={editing.id} />{/if}{#if tab === "agent" || tab === "mcp"}<McpSettings serverId={editing.id} {only} onselect={onselectmcp} />{/if}{/key}</div>
 	{:else}
 		<form onsubmit={submit} in:paneIn={{ x: dir * 18 }}>
 			<div class="body">

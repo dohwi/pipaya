@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mapTool, newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
+import { createReplay, mapTool, newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
 
 /**
  * What an agent CLI replays of a conversation on `session/load` becomes pi messages, so turns made in the CLI's own
@@ -8,6 +8,13 @@ import { mapTool, newTurns, promptText, replayTurns } from "../src/acp/transcrip
 const meta = { provider: "acp-claude", model: "claude1" };
 const user = (text: string) => ({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
 const agent = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+test("MCP icons use adapter metadata, not text in the heading or arguments", () => {
+	const rawInput = { server: "web_hub", tool: "search", arguments: {} };
+	expect(mapTool("t", { title: "web_hub: search", rawInput }, "acp-codex").details.acp.mcpServer).toBe("web_hub");
+	expect(mapTool("t", { title: "web_hub: search", rawInput: { server: "web_hub" } }, "acp-codex").details.acp.mcpServer).toBeUndefined();
+	expect(mapTool("t", { _meta: { claudeCode: { mcpServer: { name: "web_hub" } } } }, "acp-claude").details.acp.mcpServer).toBe("web_hub");
+});
 
 describe("Antigravity command outcomes", () => {
 	const truncated = "The tool's output was truncated due to being too long. You can find the full output in a file at /example/log\n\nHere is a preview with the middle of the output truncated:\n";
@@ -218,6 +225,22 @@ describe("newTurns, harder cases", () => {
 		// stored: hi, x, hi (newest not replayed); replay: hi, y — the first "hi" is stored prompt 0, not 2
 		expect(newTurns(turns("hi", "y"), ["hi", "x", "hi", "lost"]).map((t) => t.text)).toEqual(["y"]);
 	});
+	test("prefix ancestors and extensions both compete for the latest position, not lexical order", () => {
+		const replay = turns("open", "fix z", "open", "fix", "open", "fix ab", "next");
+		expect(newTurns(replay, ["open", "fix a", "not sent"])).toEqual(replay.slice(6));
+		expect(newTurns(replay, ["open", "fix y", "not sent"])).toEqual(replay.slice(4));
+		expect(newTurns(replay, ["open", "fix", "not sent"])).toEqual(replay.slice(6));
+	});
+	test("a rare predecessor finds the right repeated prompt, even next to empty and last positions", () => {
+		const replay = turns("", "again", "specific", "again", "other", "again", "specific");
+		expect(newTurns(replay, ["specific", "again", "unseen"])).toEqual(replay.slice(4));
+		expect(newTurns(replay, ["gone", "specific", "again", "other", "again", "unseen"])).toEqual(replay.slice(6));
+	});
+	test("a single letter does not collapse sibling prompts sharing long prefixes", () => {
+		const prompts = ["r", ...Array.from({ length: 5000 }, (_, i) => `review this change and report the result: ${i}.`)];
+		const replay = turns(...prompts.slice(0, 3000), "new turn");
+		expect(newTurns(replay, prompts)).toEqual(replay.slice(3000));
+	});
 	test("nothing lines up: the chat's own conversation skips as many turns as it stored", () => {
 		expect(newTurns(turns("A", "B", "C"), ["a", "b"], 2).map((t) => t.text)).toEqual(["C"]);
 		expect(newTurns(turns("A"), ["a", "b"], 2)).toEqual([]);
@@ -229,4 +252,32 @@ test("a newest prompt the CLI never got, equal to its first, does not bring the 
 	expect(newTurns(turns("say hello", "fix", "thanks"), ["say hello", "fix", "thanks", "say hello"], 4)).toEqual([]);
 	// after a compaction the transcript starts mid-conversation
 	expect(newTurns(turns("p1", "p2", "p3", "t1"), ["p2", "p3"]).map((t) => t.text)).toEqual(["t1"]);
+});
+
+test("indexed fallback matches the reference search across short prefixes, hints, repeated and missing prompts", () => {
+	const choices = ["", "   ", "a", "ab", "ab\n[hint]", "start", " continue ", "continue", "한글", "한글로", "😀"];
+	let seed = 48;
+	const pick = () => choices[(seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % choices.length]!;
+	const same = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
+	for (let n = 0; n < 400; n++) {
+		const prompts = Array.from({ length: n % 13 }, pick);
+		const turns = Array.from({ length: 15 }, () => ({ text: pick(), messages: [] }));
+		const a = prompts.map(s => s.trim()).filter(Boolean), b = turns.map(t => t.text.trim());
+		let cut = n % 7;
+		outer: for (let s = a.length - 1; s >= 0; s--) for (let i = b.length - 1; i >= 0; i--) {
+			if (same(a[s]!, b[i]!) && (!s || i > 0 && same(a[s - 1]!, b[i - 1]!))) { cut = i + 1; break outer; }
+		}
+		expect(newTurns(turns, prompts, n % 7)).toEqual(turns.slice(cut));
+	}
+});
+
+
+test("replay charges retained content, not overwritten progress, and matches chunked user prompts", () => {
+	const replay = createReplay(meta);
+	replay.push(user("first ")); replay.push(user("question")); replay.push(agent("답"));
+	expect(replay.retainedBytes).toBe(Buffer.byteLength("first question답"));
+	const patch = { sessionUpdate: "tool_call_update", toolCallId: "x", rawOutput: "x".repeat(10000) };
+	for (let i = 0; i < 100; i++) replay.push(patch);
+	expect(replay.retainedBytes).toBeLessThan(11000);
+	expect(newTurns(replay.finish(), ["first question"])).toHaveLength(0);
 });

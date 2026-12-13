@@ -12,7 +12,7 @@ const WAKE_DEBOUNCE_MS = 2_000;
  * visibilitychange, so focus/pageshow wake too while `wake` merges bursts.
  */
 export function watchWake(
-  onResync: (force: boolean) => void,
+  onResync: (force: boolean, networkRestored: boolean) => void,
   now: () => number = () => Date.now(),
 ): () => void {
   let wokeAt = 0;
@@ -27,7 +27,7 @@ export function watchWake(
     wokeAt = t;
     const away = leftAt ? t - leftAt : Number.POSITIVE_INFINITY;
     leftAt = 0;
-    onResync(away >= LONG_AWAY_MS);
+    onResync(away >= LONG_AWAY_MS, false);
   };
   const onVisibility = () => {
     if (document.hidden) left();
@@ -37,7 +37,7 @@ export function watchWake(
     const t = now();
     if (t - onlineAt < WAKE_DEBOUNCE_MS) return;
     onlineAt = t;
-    onResync(true);
+    onResync(true, true);
   };
   window.addEventListener("blur", left);
   document.addEventListener("visibilitychange", onVisibility);

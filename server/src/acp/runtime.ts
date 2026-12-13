@@ -2,19 +2,22 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, sep } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { QueueNotice } from "../concurrency-gate.ts";
 import type { QuestionManager } from "../questions.ts";
 import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
 import { ACP_AGY_BRIDGE_SERVER, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
 import { resetFromReading, type AcpFailover } from "./failover.ts";
-import { PIPAYA_MCP_INSTRUCTIONS } from "./bridge-proxy.ts";
+import { bridgeInstructions } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
-import type { AcpProfiles } from "./profiles.ts";
+import type { AcpAgentKind, AcpLaunch, AcpProfiles } from "./profiles.ts";
+import type { AcpStandby } from "./standby.ts";
 import type { AcpSessionIds } from "./session-ids.ts";
 
 /** What SessionManager needs to run a session on an agent CLI instead of pi's own loop. */
 export interface AcpRuntimeDeps {
+	onTurnTiming?: AcpAgentOptions["onTurnTiming"];
 	profiles: AcpProfiles;
 	ids: AcpSessionIds;
 	questions: QuestionManager;
@@ -38,23 +41,30 @@ const RECOMMENDED_KINDS = ["allow_once", "allow_always"];
 /** An answer that also drops every later approval (Claude's plan exit "Yes, and bypass permissions"): never the recommended one, and labelled. */
 const dropsApprovals = (o: { optionId: string; name: string }) => /bypass|full[-_ ]?access|dangerously/i.test(`${o.optionId} ${o.name}`);
 
+/** Match the actual session's launch exactly, including the account's proxy and CLI settings. */
+export function chatLaunch(profiles: AcpProfiles, profileId: string): { agent: AcpAgentKind; launch: AcpLaunch } {
+	const { command, args, env, profile } = profiles.launch(profileId);
+	const chatEnv = profile.agent === "agy" ? { ...env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } : env;
+	return { agent: profile.agent, launch: { command, args, env: chatEnv } };
+}
+
 /**
  * Builds the agent for one session. The profile comes from the model id (`acp-<agent>/<profile>[/<model>]`) and stays the
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; asksUser?: () => boolean; promptNote?: () => string | null; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; unattended?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
 	const binding = deps.ids.get(input.sessionId, profileId);
-	const launch = deps.profiles.launch(profileId);
+	const { launch } = chatLaunch(deps.profiles, profileId);
 	const bridge = input.bridge?.entry;
 	const configDir = deps.profiles.configDir(profile);
-	const agy = launch.profile.agent === "agy";
+	const agy = profile.agent === "agy";
 	// agy supports per-session stdio servers. A separate name avoids the `pipaya` entry older versions
 	// installed in the shared profile. Do not edit user MCP JSON or export a lease to other MCP servers.
-	const codexBridge = launch.profile.agent === "codex" ? bridge : undefined;
+	const codexBridge = profile.agent === "codex" ? bridge : undefined;
 	const entry = codexBridge ? undefined : agy && bridge ? { ...bridge, name: ACP_AGY_BRIDGE_SERVER } : bridge;
 	// the skill folders this start linked into the profile: reads inside them need no question (see readsLinkedSkill)
 	let skillRoots: string[] = [];
@@ -62,25 +72,29 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		await input.waitForClose();
 		if (input.bridge?.signal.aborted) return;
 		input.checkCwd();
-		skillRoots = provisionSessionProfile({ agent: launch.profile.agent, profileId, configDir,
+		skillRoots = provisionSessionProfile({ agent: profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
 	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
 	return new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
-		kind: launch.profile.agent,
-		launch: { command: launch.command, args: launch.args, env: agy ? { ...launch.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" } : launch.env },
+		kind: profile.agent,
+		launch,
+		takeStandby: () => input.standby?.take({ profile: profileId, cwd: input.cwd, launch }),
 		model: input.model,
 		messages: input.messages,
 		beforeStart,
 		onDropQueued: input.onDropQueued,
 		mcpServers: entry ? [...servers, entry] : servers,
-		bridgeInstructions: bridge && `${PIPAYA_MCP_INSTRUCTIONS} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}.`,
+		// Resolve at the first prompt, not when the agent is constructed (the session is not live yet).
+		bridgeInstructions: bridge && (() => `${bridgeInstructions(input.bridgeToolNames().includes("ask_user"))} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}.`),
 		expectBridge: !!bridge,
 		codexBridge,
 		promptNote: input.promptNote,
+		acquireTurn: (signal) => deps.profiles.acquireTurn(profileId, signal, input.onQueue),
 		onState: input.onState,
+		onTurnTiming: deps.onTurnTiming,
 		archivedCalls: input.archivedCalls,
 		onToolCallChanged: input.onToolCallChanged,
 		bridgeBearer: input.bridge?.bearer,
@@ -100,21 +114,24 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { sessionId: string;
 		// a CLI that fails to start or dies shows as broken in the settings until it works again
 		onHealth: (h) => deps.profiles.report(profileId, h),
 		// a spent limit takes the account out of automatic switching until it resets (a lost login is known from its status)
-		onTurnFailure: (f) => {
+		onTurnFailure: (f, retryable) => {
 			if (f.kind === "limit") deps.failover?.mark(profileId, "limit", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
-			input.onTurnFailure?.(f);
+			input.onTurnFailure?.(f, retryable);
 		},
 		holdQueueOn: input.holdQueueOn,
 		askPermission: (req, signal) => {
 			// This lease serves only the session's enabled bridge tools, which still run through pipaya's own policy.
 			const pipayaTool = req.bridgeTool && input.bridge && !input.bridge.signal.aborted && input.bridgeToolNames().includes(req.bridgeTool);
+			// A CLI may still try a cached, disabled ask_user. Decline it rather than opening
+			// an approval dialog for a question the bridge will never execute.
+			if (req.bridgeTool === "ask_user" && !pipayaTool) return Promise.resolve(null);
 			// agy also asks to read linked skill files; those were linked specifically so the CLI can read them.
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
 			if (allow) return Promise.resolve(allow.optionId);
-			// With ask_user switched off the person asked not to be asked: allow once like pi's own agent runs its tools,
-			// and refuse what has no plain allow-once answer (never one that drops every later approval).
-			if (input.asksUser && !input.asksUser()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
+			// Hiding the conversational ask_user tool never grants a CLI permission. Only an owner-authorized
+			// unattended run can take a plain allow-once answer here, never one that drops later approvals.
+			if (input.unattended?.()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
 			return askPermission(deps.questions, input.sessionId, req, signal);
 		},
 		log: deps.log,

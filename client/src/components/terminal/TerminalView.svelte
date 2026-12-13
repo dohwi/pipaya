@@ -275,18 +275,20 @@
 			input(r.data);
 		});
 		const onResize = xt.onResize(() => sendSize());
-		const ro = new ResizeObserver(() => refit());
-		ro.observe(host);
-
-		// Soft keyboard / rotation: the visual viewport changes without the host always resizing (iOS), so measure again.
+		// Coalesce rapid container resizes (e.g. sidebar edge drags) and viewport shifts to one fit per frame.
 		let raf = 0;
 		const later = () => {
-			cancelAnimationFrame(raf);
+			if (raf) return;
 			raf = requestAnimationFrame(() => {
+				raf = 0;
 				refit();
 				if (xt.buffer.active.viewportY >= xt.buffer.active.baseY) xt.scrollToBottom();
 			});
 		};
+		const ro = new ResizeObserver(later);
+		ro.observe(host);
+
+		// Soft keyboard / rotation: the visual viewport changes without the host always resizing (iOS), so measure again.
 		const vv = window.visualViewport;
 		vv?.addEventListener("resize", later);
 		window.addEventListener("orientationchange", later);

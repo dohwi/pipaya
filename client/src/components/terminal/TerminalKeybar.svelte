@@ -46,6 +46,7 @@
 	 */
 	let held = false;
 	function down(e: PointerEvent, k: BarKey) {
+		if (e.pointerType === "mouse" && e.button !== 0) return;
 		e.preventDefault(); // keep the terminal's focus (and the keyboard)
 		stop();
 		held = false;

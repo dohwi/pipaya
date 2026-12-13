@@ -38,3 +38,18 @@ export const proxyTierApi = (api: string) => api === "openai-completions" || api
 /** A model a speed can be chosen for: a direct OpenRouter chat, or a proxy model with its own speeds or an OpenRouter match. */
 export const takesTier = (m: { openRouterTiers?: boolean; serviceTiers?: readonly ServiceTier[]; tierCatalogId?: string } | null | undefined) =>
 	!!m && (!!m.openRouterTiers || !!m.serviceTiers?.length || !!m.tierCatalogId);
+
+/**
+ * Drops a speed that `model` statically cannot accept (no speed support, or an explicit `serviceTiers` list that omits it).
+ * OpenRouter / catalog-matched models without a static list keep the value because their tiers are fetched asynchronously.
+ */
+export function clampServiceTier(
+	tier: ServiceTier | null | undefined,
+	model: { openRouterTiers?: boolean; serviceTiers?: readonly ServiceTier[]; tierCatalogId?: string } | null | undefined,
+): ServiceTier | null {
+	if (!tier) return null;
+	if (!model) return tier;
+	if (!takesTier(model)) return null;
+	if (tier !== "default" && model.serviceTiers?.length && !model.serviceTiers.includes(tier)) return null;
+	return tier;
+}

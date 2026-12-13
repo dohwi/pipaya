@@ -52,29 +52,32 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 
 ### Which control (toggle, choice, state)
 
-- **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` lead or a switch row). Never a chip or pill that stays pressed.
-- **Every choice of a few is one quiet framed bar of cells** (the model picker's option bar is the model): a 1px
+- **On / off is a `Switch`** (in a `SettingRow`, a `ListItem` `trail` slot, an `ExtensionRow`, or a switch row). Never a chip or pill that stays pressed.
+- **Every choice of a few is one quiet framed bar of cells** (`Segmented`; an ordered scale is a `Ladder`, below): a 1px
   `--border` frame with `--radius-control`, no fill of its own, equal cells side by side with a short 16px hairline
   between them (gone beside the chosen cell), each label centred in 13px; the chosen cell fills (`--bg-active`, a
   strength in its own `data-level` colour at 12%) and the fill slides. 32px tall (md), so a choice never
   outweighs the field or text beside it. `sm` is the settings-row size: 34px, 14px labels, `--border-strong` frame on
   `--bg`, exactly like the `Select` / `Button` `sm` in the rows above and below it (28px with a faint see-through frame
-  read as a different control under a dropdown). Focus rings sit inside the cell (`outline-offset: -2px`).
+  read as a different control under a dropdown). `toolbar` is the compact mode switch beside icon actions:
+  28px tall, 12px labels and 8px horizontal padding per cell (file preview/source). Focus rings sit inside the
+  cell (`outline-offset: -2px`).
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
     picker (`PickerOption`).
-  - **An ordered strength or speed is a `Ladder`** (the same bar; names stay quiet, only the chosen and hovered step
-    show their colour, so seven strengths do not shout) where it is the thing being set (a model's page, a sheet of its defaults). Seven or more steps on
-    a phone: 11px names, cells as wide as their names (`auto` columns) so "minimal" keeps its room.
+  - **An ordered strength or speed is a `Ladder`**: round 12px nodes on a quiet 2px rail ("○─○─●─○", the rail stops
+    4px short of each ring), each name (12px) under its node, 36px tall, no frame. Names stay quiet; only the chosen
+    and hovered step show their colour (a strength its `data-level` colour), so seven strengths do not shout. Columns
+    are equal and at most 80px, so the first node sits on the row's left edge. Seven or more steps on a phone: 11px names.
   - **A one-of list whose options carry a description** (an extension's `select` dialog, an agent's question with
     descriptions) stays a list of rows, drawn like `PickerOption`: no frame per row, the chosen row fills
     (`--bg-active`), the hovered one tints. An answered question button fills the same way (no white ring).
-  - **In a picker whose job is a list** (the model picker), the chosen item's options are that bar under the list,
-    the list's width and 32px tall, made of `Select cell`s ("계정 자동 ▾ │ 추론 high ▾ │ 속도 자동 ▾"): the list
-    keeps the dialog's height, each cell opens a short menu, and what the choices mean is the menu's `note`, never a
-    standing paragraph. A cell shows the chosen option's `short` text and colour; an open cell fills instead of
-    drawing a ring.
-    The composer's model button carries the same options as tags; a tag opens the picker with its menu already open.
-- **A state or category you only read is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made
+  - **In a picker whose job is a list** (the model picker), the chosen item's options are rows under the list, under
+    one hairline: the name (13px, `--text-dim`) in a column as wide as the longest name, the choice beside it. A strength
+    or speed is a `Ladder` (every step one tap away, the horizontal room the dialog has anyway); a choice that is not an
+    order (the account) is a `Select sm`. What the speeds mean is the name's tooltip; only a costly speed, once chosen,
+    adds one hint line under its ladder.
+    The composer's model button carries the same options as tags; a tag opens its own short menu (or the picker with that option focused).
+- **A state worth emphasizing is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made
   `.chip` / `.pill` / `.tag` spans with their own colours, no leading dot inside the badge (the tone already says it). Pass `title` directly on `<Badge>` instead of wrapping it in a bare `<span>`, which breaks flex centring.
 - Chips that stay pressed are only for filters and multi-pick from a long list (`FilterChip`: quick folders, a role's tools).
   The settings server switcher is a `Segmented` plus an `IconButton` ("서버 추가"); there is no global `.chip` class any more. Toolbar toggles (mic, source view, a terminal modifier, favourite star) are icon
@@ -88,6 +91,11 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 - **Focus is an outline, never a halo.** `:focus-visible { outline: 2px solid var(--accent) }`; `outline-offset: 2px` on buttons and switches,
   `-1px` on a bordered input, select, textarea or row (the ring sits on the border: no double border, never clipped by a scrolling parent).
   `input/textarea/select` no longer reset `outline`. No `0 0 0 3px var(--accent-soft)`.
+- **A jump target flashes.** Opening settings at a setting (search hit, "내 설정에서 열기", a problem's link) adds `.flash`:
+  a whole card, list item or connection gets a 2px `--accent` outline that fades; a single row inside a card (`.row`, `.ff`,
+  `.zoom`) in a `.set-group` gets an `--accent-soft` band across the card's full inner width (square, 6px past the row's
+  top and bottom, behind its content) that fades. A ring, a rounded tint or a side bar around a row inside a bordered card
+  read as a box in a box.
 - **Disabled is explicit.** `--disabled-bg` / `--disabled-border` / `--disabled-fg` (dark #161619 / #26262d / #63636d, light #f5f5f7 / #e4e4e7 / #8f8f99).
   No blanket `opacity` on a `:disabled` / `.disabled` rule (`ui-lint` `disabled`): on dark it made controls vanish.
 - **Hairline tinted groups, no box-in-box.** `.set-group`, `SessionsPanel .group`, and dialog-level `ListItem` / `EmptyState.card` surfaces are tinted groups with a subtle outer `1px solid var(--border)` hairline (`--radius-sm` 8px; light `#e4e4e7`, dark `#2b2b30`), and sidebars carry a `1px solid var(--border)` boundary hairline. Inside a bordered `.set-group`, `--item-bg` (`var(--bg)`) and `--item-border: transparent` keep inner rows/cards (`ListItem`, `EmptyState`, `ModelPage .capsw`, `ExtensionView` cards/lists) borderless or separated by `1px` dividers only — never a bordered card inside another bordered card. A selected row is a Hairline Inset Fill (`--bg-active` + 1px `--border-strong`, `--radius-xs`/6px); inactive siblings carry `1px solid transparent` so selecting never moves the layout.
@@ -100,7 +108,12 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 
 - `DialogBody`: the scrolling body of a dialog (`--dlg-px` gutters, body top/bottom, rule under the header). Skills, commands, MCP and the context view (`SessionContext`) all use it.
 - `DialogFooter`: the button row at the bottom of a dialog (`--dlg-px` gutters, `--dlg-foot-t` / `--dlg-foot-b`, `start` slot on the left, actions on the right; `rule`, `safe`, `compact`, `wrap`). Server form, folder picker, pickers, import and extension dialogs use it.
-- `ListItem`: one card row (12px padding, 12px gap): optional leading `Switch`, title line (name + `Badge size="sm"`), body lines (`.meta`, `.desc`), trailing actions. The first row shares one centre line (22px with a switch, 34px with action buttons; actions drop below on a phone). Animate the keyed `<li>` around it (`animate:reflow in:rowIn out:rowOut`).
+- `ItemIcon` and `ToolMark` are read-only images, not buttons. Use the same [file-backed PNG](tool-icons.md) at 40px on the list and 16px in chat. If absent, use a quiet category glyph, never an emoji, initial or edit affordance. Keep the icon and switch vertically centred on the header, including wrapped badges.
+- `InlineFacts`: routine metadata (counts, scope, transport, plan, schedule cadence, included features) reads as plain `--text-faint` text, 16px line box with middle dots. Keep related facts together and let them wrap under a long name; do not stack outline badges in a row title. Preserve explicit labels for errors, warnings and actions. Long account labels get priority over status, and a switch remains independently operable at the right.
+- `ListItem`: one card row (12px padding, 12px gap): optional leading `ItemIcon` (`large`, 40px), identity column (`title` + optional single-line `sub`, 20 + 4 + 16 = 40px; pass `onopen` to make the row clickable with a trailing chevron so edit/delete live inside its detail view instead of cluttering the list), optional trailing actions (`actions`), optional far-right `Switch` (`trail`), and full-width detail lines underneath (separated by a 1px hairline when `lead` is present; empty body collapses). The header row shares one centre line (40px with a large icon, 34px with action buttons, 22px with a switch only; on a phone the actions drop below while the icon and switch stay on the header row). Animate the keyed `<li>` around it (`animate:reflow in:rowIn out:rowOut`).
+- `ListItem` with `onopen` and `ExtensionRow`: one native `.expand` button (at least 44px tall) wraps the decorative icon, identity and chevron. The switch and any other actions remain siblings, never nested. Keep the icon at 40px and extend the hit area into the padding rather than enlarging the row.
+- `listDetail`: for a list replaced in place, key the edit/add buttons by stable identity, not array index. Start the detail at the top with focus on `ListBack` (or the title on a phone with a header Back). Restore the opener and list scroll on return without stealing focus from a keyboard user moving between sidebar tabs. The list's `ExtrasIntro` does not repeat above the form; keep essential guidance at the relevant field.
+- `.editor-scroll` with `.form-actions`: keep the save row visible on short desktop panes as well as phones. The scrolling body gives the footer its bottom padding; reserve the button height plus 32px of scroll padding so Tab does not put a control under the footer. `scripts/ui-focus.py` checks the overlap as well as clipping by ancestors.
 - `Notice`: the one boxed message. Flat by default (a tinted fill of its tone, no border). Add `raised` when it stands **on a tinted settings group** (`.set-group`): the fill is then an opaque mix of the tone over `--bg-lift` (one step above `--bg-set`, so the box reads as above the card, not painted on it), with a 1px ring of its own colour and `--shadow-soft`. The ring is a shadow, never a `border`, so the text keeps the flat notice's 12px inset and the box its height. A failed load that can be tried again passes `onretry` (a "다시 시도" link at the end) instead of writing the button.
 - `FormField`: label (20px line) + 8px + control = 68px with a 40px field. `group` for a control that is not one input (`Segmented`).
 - `StatusItem`: one item under the input (icon or mark + value + tooltip), a 21px box (19px in a narrow pane) with a 4px gap. A button when it has `onclick` (add `empty` when there is nothing to show, `level` for warn/danger).
@@ -211,9 +224,24 @@ When you add an icon or a button to a sidebar row: pick the column it belongs to
 - Dialog widths: `--modal-w-xs/s/m/l/xl/2xl/3xl` = 360 / 420 / 480 / 560 / 720 / 920 / 1080, with `--modal-gutter` 24 to the screen edge.
   Big screens grow L and up (and every dialog's height cap via `--modal-h-scale`): ≥1440×860 → 640 / 840 / 1040 / 1200, ×1.15;
   ≥1920×1040 → 720 / 960 / 1160 / 1360, ×1.3. Forms (XS–M) keep their width. A list dialog uses L or XL, not S.
+  Settings is the exception: `min(2xl, 960px)` (a 680px pane beside the 220px nav), since its rows are a label and a right-aligned control and a wider pane only adds blank room between them.
 - Stacking: page layers `--z-popover` 20, `--z-dock` 25, `--z-droplayer` 30, `--z-notice` 40 (a pane's own toasts), `--z-drawer-scrim` / `--z-drawer` 49 / 50;
   dialogs `--z-scrim-1..5` / `--z-modal-1..5`; above them `--z-toast` 100 (the global toast strip), `--z-dropdown` 110, `--z-lightbox` 120, `--z-tooltip` 130.
   Anything that crosses components uses a token; a raw 0-9 stays inside one component (`ui-lint` flags anything higher without a comment).
+
+### Model logos and connection logos (two marks, never mixed)
+
+- **A model shows its maker** (`ModelLogo`): picked from the model id (`@shared/model-maker`, shared with the server), whichever
+  connection runs it, so agy's Claude, a CLIProxy Claude and Claude Code all show the same Claude mark. List rows (the model
+  picker), settings fields and the model page draw it in the text colour. In colour only where it stands for one model alone:
+  the composer's chip, the icon picker, a reply's model line and the graph view's model cards.
+- **A connection shows its own logo** (`ConnectionLogo`), beside its name where the connection itself is the subject: a
+  connection card, its edit form, and an agent CLI's account header. Agent CLIs use their official logos (`TOOL_MARKS` /
+  `COLOR_MARKS`: antigravity, claude-code, codex); a custom connection uses the one picked in its form (a mark or an uploaded
+  image), else the pipaya mark; a built-in provider falls back to its maker. Drawn in its own colours, the one coloured mark
+  of its block. In the model picker, group headings and favourite `via` labels stay plain text separated by hairlines so
+  connection icons never stack directly above model-row icons and blur section boundaries.
+- Never put a connection's logo on a model row, nor tint a maker's mark by connection: the name text and group say where it runs.
 
 ### Loading skeletons
 
@@ -231,6 +259,7 @@ When you add an icon or a button to a sidebar row: pick the column it belongs to
 Applies to `ToolCard`, `QuestionReply` and the work box. Measured on 320 / 390 / 820 px; all values below are on the 4/8/12/16 scale.
 
 - **A tool call is a line, not a card.** It is built like the work box's summary line above it: 16px kind icon, the tool's name (mono, faint), what it did (mono, dim, the part that is cut), then the time and chevron on the right. Rows are 28px (4 + 20 + 4), icons on the guide line's 24px column, every summary in a box starts on one line (the name column is as wide as the box's longest tool name, 4 to 8ch, `--name-w`; a longer skill name pushes only its own row), and times are right-aligned in a 5ch box so the word before them ends on one line too. No pills, no frames, no tinted badges: the icon says the kind.
+- **The summary's icon shows what the box used.** A box whose calls look different (a role's or MCP server's picture, else the tool's glyph) overlaps up to 3 of those looks in first-use order (`ToolStack`): 16px circles 12px apart, the first on top and on the single icon's place over the guide line, glyphs 11px on `--bg-active`, a 1.5px moat cut out of the next circle (a mask, so it reads on hover too). One look (eight bash calls, one subagent) stays the plain 16px icon; the words already count the rest, so there is no "+N".
 - **One red word, no marks.** No check for work that went fine, no cross for a failure. A folded box says a failure once: a red "실패" / "N개 실패" in the time's size after its summary . Opened, a failed call keeps its colours and says how it ended in a short red word by its time ("종료 코드 2", "실패"; a skipped call says "실행 안 됨" in the faint colour); its output is not tinted. A waiting call turns icon and name to the warn colour and its question is the one framed block (warn border) under it. Running is three dots. A shell summary drops a leading `cd <dir> &&` (`splitCd`), hovering it says the whole line.
 - **Opened**, a call's body (command, diff, output) hangs 24px in, under the name, 8px above the next line. A thought is the same line with a brain icon and its text under it in the dim colour (no italic: Hangul has no italic face).
 - **Question block** (`.reply`): padding 12, groups 12 apart, left and right edges of the question, options and input all on the same 12px line.
@@ -405,7 +434,7 @@ sidebar, header, tab bar, composer, status line, messages, terminal, split tab.
 - Text rows whose height adds up (conversation list, settings rows) use a whole-pixel `line-height` (20px), so a row is 36 + 1px hairline, never 37.14.
 - Run `python3 scripts/ui-lint.py` before committing a style change; it must print `clean` (enforces spacing, radius, z-index including template/TS literals, defined CSS tokens even with fallbacks, `--vw`/`--dvh` viewport tokens instead of raw `100vw`/`100vh`/`NNdvh`, and shared `Modal`/sheet infrastructure instead of hand-made mobile bottom sheets).
 - Standalone file/media/empty stages (`WorkspaceFilePane .stage`) sit on an optical 2:3 vertical grid (`minmax(0, 2fr) auto minmax(0, 3fr)`) so cards rest slightly above geometric midpoint on both desktop and phones, and loading/error/content states appear on the same vertical line without jumping. Mobile comment/action sheets always route through `<Modal sheet>` + `<DialogFooter>` rather than hand-made fixed drawers.
-- **Settings nav** (`SettingsNav.svelte`): every section row and tree row is **32px** (38px for a touch tab on a phone), one line, no description under the label (the pane header shows it; the row's tooltip repeats it). A section with children has one fold button at the row's right end, a 24x24 box around a centred 14px chevron (chevron centre 19px from the row's edge, like the 19px icon's 12px inset on the left), so its focus ring is a small square around the glyph: **down = open, right = folded**, the same chevron as the sidebar's folders. The count of a folded section is a quiet `.cbadge` in a fixed 20px column right before the arrow (same column rule as the sidebar's counts), display only (`pointer-events: none`, not a control, so it is never focused and a click on it reaches the section button): badge centre 46px and arrow centre 19px from the row's right edge on every row, with or without a badge, one or two digits. MCP and 확장 start folded (`lib/settings-fold.ts`).
+- **Settings nav** (`SettingsNav.svelte`): every section row and tree row is **32px** (38px for a touch tab on a phone), one line, no description under the label (the pane header shows it; the row's tooltip repeats it). A section with children has one fold button at the row's right end, a 24x24 box around a centred 14px chevron (chevron centre 19px from the row's edge, like the 19px icon's 12px inset on the left), so its focus ring is a small square around the glyph: **down = open, right = folded**, the same chevron as the sidebar's folders. The count of a folded section is a quiet `.cbadge` in a fixed 20px column right before the arrow (same column rule as the sidebar's counts), display only (`pointer-events: none`, not a control, so it is never focused and a click on it reaches the section button): badge centre 46px and arrow centre 19px from the row's right edge on every row, with or without a badge, one or two digits. MCP and 확장 start folded (`lib/settings-fold.ts`). Keep the parent tab selected and reachable when its child is hidden; the 601–760px tab strip omits the tree from arrow-key navigation.
 
 ## 한국어 요약
 
@@ -416,6 +445,7 @@ sidebar, header, tab bar, composer, status line, messages, terminal, split tab.
 - 눈대중으로 맞추지 말고 DOM의 아이콘 중심을 재서 맞춥니다(6장). 결과 보고는 수정 전/후를 가이드 있는 것과 없는 것으로 나란히, 숫자와 함께 냅니다.
 - 공용 컴포넌트를 바꿀 때는 그것을 쓰는 모든 화면을 확인하고, 데스크톱 1440 · 태블릿 820 · 모바일 390 세 크기에서 확인합니다.
 - 맞춤용 `margin: -1px`이나 `translate`로 땜질하지 않습니다. 크기가 틀린 박스를 고칩니다.
+- 모델 로고(`ModelLogo`)는 연결과 관계없이 모델을 만든 회사의 로고를 씁니다. 목록에서는 글자색으로 표시합니다. 연결 로고(`ConnectionLogo`)는 연결 자체가 주인공인 자리(연결 카드·편집 폼·CLI 계정 헤더)의 연결 이름 옆에만 표시합니다. 모델 선택 모달의 그룹 헤더와 즐겨찾기 연결명은 아이콘 없이 텍스트와 구분선으로 나눠 모델 행 아이콘과 겹치지 않게 합니다. CLI 연결에는 공식 로고를, 직접 만든 연결에는 사용자가 고른 로고를 씁니다. 로고를 고르지 않은 연결에는 pipaya 로고를 씁니다. 모델 행에 연결 로고를 붙이거나 연결마다 모델 로고의 색을 바꾸지 않습니다.
 - 색만 바꾸는 `:hover`는 `@media (hover: hover)` 안에 둡니다. 터치에서는 마지막으로 탭한 행에 hover가 남아 선택된 것처럼 보입니다(`ui-lint`의 `hover`).
 - 펼친 카드·그룹 카드 안쪽은 위·아래·좌우 여백을 같게 하고, 안쪽 행 사이 간격은 바깥 카드 사이와 같게 합니다. 부모가 `gap`을 주면 자식은 마진을 더하지 않습니다.
 - 로딩 스켈레톤: 얇은 선 여러 줄 대신 굵은 블록 몇 개(사이드바 16px, 답변 줄 24px 두 줄, 질문 버블 40px)를 씁니다. 모서리는 4 / 8 / 12, 알약 모양은 쓰지 않습니다. 각 블록은 실제 내용이 놓일 자리에 재서 맞추고(사이드바 x 41, 버블 위치·첫 답변 줄), 색·움직임은 `app.css`의 `.skeleton-bar`만 씁니다.

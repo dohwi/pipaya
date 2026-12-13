@@ -91,6 +91,7 @@ if (process.env.FAKE_ACP_LIFECYCLE) {
 const done = (id: number, stopReason = "end_turn") => send({ id, result: { stopReason } });
 for await (const line of createInterface({ input: process.stdin })) {
 	const { id, method, params, result, error } = JSON.parse(line);
+	if (method && method === process.env.FAKE_ACP_SILENT) continue;
 	if (!method && hanging !== undefined) {
 		// like Antigravity: the call is reported only once it was allowed, then runs
 		if (runAfterAsk && result?.outcome?.optionId === "yes") {
@@ -102,7 +103,11 @@ for await (const line of createInterface({ input: process.stdin })) {
 		done(hanging); hanging = undefined; continue;
 	}
 	switch (method) {
-		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, ...(process.env.FAKE_ACP_NO_HTTP ? { mcpCapabilities: { http: false } } : {}) } } }); break;
+		case "initialize": send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, ...(process.env.FAKE_ACP_LIST ? { sessionCapabilities: { list: {} } } : {}), ...(process.env.FAKE_ACP_NO_HTTP ? { mcpCapabilities: { http: false } } : {}) } } }); break;
+		case "session/list":
+			if (process.env.FAKE_ACP_LIST === "ok") send({ id, result: { sessions: [], nextCursor: "next" } });
+			else if (process.env.FAKE_ACP_LIST !== "pending") send({ id, error: { code: -32601, message: "Unsupported" } });
+			break;
 		case "session/new":
 			openedBy = "new"; openedCwd = params.cwd;
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
@@ -137,7 +142,18 @@ for await (const line of createInterface({ input: process.stdin })) {
 				const saved = `${process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME}/.fake-history/${sessionId}.json`;
 				const { existsSync } = await import("node:fs");
 				if (existsSync(saved)) for (const u of JSON.parse(readFileSync(saved, "utf8")) as object[]) update((u as { sessionUpdate: string }).sessionUpdate, u);
-				else { text("replay", "user_message_chunk"); text("replay"); }
+				else if (process.env.FAKE_ACP_SLOW_REPLAY) {
+					text("start", "user_message_chunk");
+					for (let i = 0; i < 4; i++) { await Bun.sleep(200); text("replaying"); }
+				} else if (process.env.FAKE_ACP_OVERSIZED_REPLAY) {
+					text("first", "user_message_chunk");
+					for (let i = 0; i < 100_001; i++) text("a", i % 2 ? "agent_thought_chunk" : "agent_message_chunk");
+					continue; // never reply to load: overflow must abort without waiting for the idle timeout
+				} else if (process.env.FAKE_ACP_LONG_REPLAY) {
+					text("earlier", "user_message_chunk");
+					for (let i = 0; i < 50_001; i++) text("a");
+					text("newest", "user_message_chunk"); text("tail");
+				} else { text("replay", "user_message_chunk"); text("replay"); }
 			}
 			update("plan", { entries: [{ content: "replayed plan", status: "pending" }] });
 			if (process.env.FAKE_ACP_LOAD_STATE) {
@@ -167,6 +183,14 @@ for await (const line of createInterface({ input: process.stdin })) {
 				}
 				if (spent === "agy") { send({ id, error: { code: -32603, message: "RESOURCE_EXHAUSTED: individual quota reached" } }); break; }
 				if (spent === "reply") { text("You have exhausted your quota on this model."); done(id); break; }
+				// Antigravity: the limit comes as the reply's text and the turn ends normally
+				if (spent === "agy-text") { text("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h28m52s.\n"); done(id); break; }
+				if (spent === "agy-text-after-tool") {
+					update("tool_call", { toolCallId: "once", kind: "execute", title: "already ran" });
+					update("tool_call_update", { toolCallId: "once", status: "completed" });
+					text("⚠ Individual quota reached. Resets in 5m.");
+					done(id); break;
+				}
 				if (spent === "codex") { send({ id, error: { code: -32603, message: "You've hit your usage limit.", data: { codexErrorInfo: "usageLimitExceeded" } } }); break; }
 				if (spent === "auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 				if (spent === "slow") await Bun.sleep(400); // time for a message to queue behind the failing turn
@@ -242,7 +266,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 				const rawInput = { action: "create", title: "probe-x", toolSummary: "creating" };
 				// agy 1.5.28: every MCP tool runs through call_mcp_tool, the server and the tool in their own fields
 				const agyCall = (server: string) => ({ toolCallId: "bridge", kind: "execute", name: "call_mcp_tool", title: "MCP Tool schedule", rawInput: { ServerName: server, ToolName: "schedule", Arguments: rawInput } });
-				const toolCall = agy && scenario === "enabled" ? agyCall("pipaya_session")
+				const toolCall = agy && scenario === "question" ? { ...agyCall("pipaya_session"), rawInput: { ServerName: "pipaya_session", ToolName: "ask_user", Arguments: { question: "Continue?" } } }
+					: agy && scenario === "enabled" ? agyCall("pipaya_session")
 					: agy && scenario === "foreign" ? agyCall("pipaya")
 					: { toolCallId: "bridge", kind: "other", title, ...identity, rawInput };
 				if (scenario === "conflict") update("tool_call", { ...toolCall, title: "mcp__pipaya__goal", _meta: { claudeCode: { toolName: "mcp__pipaya__goal" } } });
@@ -391,6 +416,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					text(params.prompt.find((part: { text?: string }) => part.text?.startsWith("[Active Session Goal]"))?.text ?? "no goal note");
 					break;
 				case "say hello": text("hel"); text("lo"); break;
+				case "empty before thought": text(""); text("thinking", "agent_thought_chunk"); break;
 				case "think": text("thinking", "agent_thought_chunk"); break;
 				case "working folder": text(JSON.stringify({ openedBy, cwd: process.cwd(), openedCwd })); break;
 				case "git prompt settings": text(`${process.env.GIT_TERMINAL_PROMPT}:${process.env.GH_PROMPT_DISABLED}`); break;
@@ -399,6 +425,15 @@ for await (const line of createInterface({ input: process.stdin })) {
 					update("tool_call_update", { toolCallId: "x", status: "completed", content: [{ type: "content", content: { type: "text", text: "Duration: 1s\nCommand exited with code 1.\n\nCommand output:" } }] });
 					if (input === "corrected shell failure") update("tool_call_update", { toolCallId: "x", rawOutput: "Command exited with code 0." });
 					break;
+				case "late ordinary tool":
+					update("tool_call", { toolCallId: "a", kind: "read", title: "Read", rawInput: { path: "a" } });
+					done(id);
+					setTimeout(() => {
+						update("tool_call_update", { toolCallId: "a", rawOutput: "partial" });
+						update("tool_call_update", { toolCallId: "a", status: "completed" });
+						update("tool_call_update", { toolCallId: "a", rawOutput: "delayed" });
+					}, 80);
+					continue;
 				case "use tool": case "interrupt tools":
 					update("tool_call", { toolCallId: "a", kind: "read", title: "Read", rawInput: { path: "a" } });
 					if (input === "interrupt tools") update("tool_call", { toolCallId: "b", title: "Another" });
@@ -423,7 +458,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "crash": process.stderr.write("synthetic crash diagnostic\n"); process.exit(3); break;
 				case "native cancelled": done(id, "cancelled"); continue;
 				case "ignore cancel": text("waiting"); continue;
-				case "hang": hanging = id; text("waiting"); continue;
+				// End on punctuation: a trailing base64url character can be buffered by stream redaction until the next chunk.
+				case "hang": hanging = id; text("waiting…"); continue;
 				// a long turn: one tool runs for a while, then the turn keeps going (text) until cancelled
 				case "slow tool then hang": {
 					hanging = id;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { orderQueued, queuedShown } from "../src/lib/queue";
+import { keyedQueued, orderQueued, queuedShown } from "../src/lib/queue";
 
 describe("queue", () => {
 	test("steers come first, each mode numbered from 1", () => {
@@ -12,5 +12,28 @@ describe("queue", () => {
 		expect(queuedShown(`@미나 봐 줘${hint}`)).toBe("@미나 봐 줘");
 		expect(queuedShown(`요약해 줘<pipaya-schedule>sent by a scheduled task</pipaya-schedule>`)).toBe("요약해 줘");
 		expect(queuedShown("그대로 <b>태그</b>")).toBe("그대로 <b>태그</b>");
+	});
+});
+
+describe("queue row keys", () => {
+	test("a row keeps its key when the one before it leaves", () => {
+		const before = keyedQueued([{ mode: "follow_up", text: "first" }, { mode: "follow_up", text: "second" }]);
+		const after = keyedQueued([{ mode: "follow_up", text: "second" }]);
+		// keyed by what the row is, not by its number: the survivor is not re-created (its text would slide nowhere and its
+		// exit would never play)
+		expect(after[0]?.key).toBe(before[1]?.key);
+		expect(after[0]?.n).toBe(1);
+	});
+	test("identical messages get distinct keys, in delivery order", () => {
+		const rows = keyedQueued([{ mode: "follow_up", text: "same" }, { mode: "steer", text: "same" }, { mode: "follow_up", text: "same" }]);
+		expect(new Set(rows.map((r) => r.key)).size).toBe(3);
+		expect(rows.map((r) => `${r.mode}${r.n}`)).toEqual(["steer1", "follow_up1", "follow_up2"]);
+		// a later message does not change the keys of the rows already there
+		const more = keyedQueued([{ mode: "follow_up", text: "same" }, { mode: "steer", text: "same" }, { mode: "follow_up", text: "same" }, { mode: "follow_up", text: "later" }]);
+		expect(more.slice(0, 3).map((r) => r.key)).toEqual(rows.map((r) => r.key));
+	});
+	test("a deferred message is its own row", () => {
+		const rows = keyedQueued([{ mode: "follow_up", text: "x" }, { mode: "follow_up", text: "x", deferred: true }]);
+		expect(rows[0]?.key).not.toBe(rows[1]?.key);
 	});
 });

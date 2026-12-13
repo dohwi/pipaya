@@ -109,12 +109,12 @@ describe("websocket replay", () => {
 		for (let i = 1; i < 6500; i++) a.bus.publish(null, "ping", { n: i });
 		const ws = new WebSocket(`ws://127.0.0.1:${new URL(addr).port}/ws?token=${TOKEN}`);
 		await new Promise((r) => (ws.onopen = r));
+		const cutoff = closed(ws, 3000);
 		let events = 0;
 		ws.onmessage = (m) => { if (JSON.parse(String(m.data)).type === "event") events++; };
 		ws.send(JSON.stringify({ id: 1, op: "subscribe", after: first - 1 }));
-		await Bun.sleep(1500);
-		expect(events).toBeGreaterThan(4000);
-		expect(events).toBeLessThanOrEqual(5500); // not the whole 6500
+		expect(await cutoff).toBe(1013);
+		expect(events).toBe(5000); // reconnect from here instead of silently skipping 1500 events
 		ws.close();
 		await a.close();
 		rmSync(dir3, { recursive: true, force: true });

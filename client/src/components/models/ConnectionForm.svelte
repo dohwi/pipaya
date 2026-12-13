@@ -180,6 +180,19 @@
 	};
 	let matchFor = $state<number | null>(null);
 	let iconFor = $state<number | null>(null);
+	/** The connection's own logo is being picked. */
+	let logoPicking = $state(false);
+	/**
+	 * Whether the server keeps a connection's own logo: one that lists the agent CLIs' logos with its providers does
+	 * (an older one rejects the field, and with it the whole save). Unknown until asked: no logo button meanwhile.
+	 */
+	let logoSupported = $state(false);
+	$effect(() => {
+		const a = api();
+		let live = true;
+		void a?.providers().then((list) => { if (live) logoSupported = list.some((p) => p.id.startsWith("acp-") && !!p.icon); }, () => {});
+		return () => { live = false; };
+	});
 
 
 	function begin(next: Form) {
@@ -271,7 +284,7 @@
 		busy = true;
 		try {
 			// A new connection's single key goes through the credential route below (as before); an existing one sends its list.
-			await a.saveCustomProvider(f.id, { name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired, ...(parseLimit(f.maxConcurrent) ? { maxConcurrent: parseLimit(f.maxConcurrent)! } : {}), proxy: f.proxy.trim(), ...(f.isNew ? {} : { keys: keysPayload(f) }), models: out });
+			await a.saveCustomProvider(f.id, { name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired, ...(f.icon ? { icon: f.icon } : {}), ...(parseLimit(f.maxConcurrent) ? { maxConcurrent: parseLimit(f.maxConcurrent)! } : {}), proxy: f.proxy.trim(), ...(f.isNew ? {} : { keys: keysPayload(f) }), models: out });
 			if (f.isNew && f.authRequired && f.apiKey.trim()) {
 				try {
 					await a.setCredential(f.id, f.apiKey.trim());
@@ -330,6 +343,9 @@
 			{@const ir = form.rows[iconFor]!}
 			<IconPickerModal api={api()} value={ir.icon} provider={form.id} model={ir.id} onpick={(i) => { ir.icon = i; iconFor = null; }} onclose={() => (iconFor = null)} />
 		{/if}
+		{#if logoPicking}
+			<IconPickerModal api={api()} value={form.icon} provider={form.id} onpick={(i) => { form.icon = i; logoPicking = false; }} onclose={() => (logoPicking = false)} />
+		{/if}
 {/snippet}
 
 {#snippet editor(form: Form)}
@@ -361,7 +377,7 @@
 					<ModelPage {r} router={directRouter(form.baseUrl)} proxyTiers={!directRouter(form.baseUrl) && proxyTierApi(form.api)} providerId={form.id} connection={api()?.connection} {catalogLoaded} matched={matchedOf(r)} {fresh} onpickmatch={() => (matchFor = editing)} onpickicon={() => (iconFor = editing)} onremove={removeModel} />
 				{/if}
 			{:else}
-				<ConnectionFields {form} onname={onName} />
+				<ConnectionFields {form} onname={onName} connection={api()?.connection} onpicklogo={logoSupported || form.icon ? () => (logoPicking = true) : undefined} />
 				{#if !form.isNew}<ConnectionKeys {form} {api} {busy} />{/if}
 				<ModelList
 					{form}

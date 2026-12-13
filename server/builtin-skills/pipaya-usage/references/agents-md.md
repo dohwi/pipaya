@@ -4,7 +4,7 @@ Four file-based ways to shape how pipaya works:
 
 |  | `AGENTS.md` | Skill | Subagent role | Prompt template |
 |---|---|---|---|---|
-| Location | `~/.agents/AGENTS.md`, ancestor & cwd `AGENTS.md` | `~/.agents/skills/<name>/SKILL.md`, `.agents/skills/` | `~/.agents/subagents/<name>.md`, `<cwd>/.agents/subagents/` | `~/.agents/templates/<name>.md`, `.agents/templates/` |
+| Location | `~/.agents/AGENTS.md`, ancestor & cwd `AGENTS.md` | `~/.agents/skills/<name>/SKILL.md`, `.agents/skills/` | `~/.agents/subagents/<name>/SUBAGENT.md`, `<cwd>/.agents/subagents/` | `~/.agents/templates/<name>.md`, `.agents/templates/` |
 | Model sees | **Full text** in system prompt | Name, description, path (opened with `read` on demand) | Used when `delegate(role=...)` runs | Expanded into the user's message via `/prompt:<name>` |
 | Changes apply | From the **next message** | From the **next message** | Next `delegate` call (auto-reloaded) | Next `/prompt:<name>` run (uncached) |
 
@@ -59,10 +59,12 @@ Adding a skill: create `~/.agents/skills/<name>/SKILL.md` (global) or `<repo>/.a
 
 Subagents invoked through `delegate(role=...)` can be defined as Markdown files:
 
-- **Global**: `~/.agents/subagents/<name>.md`
-- **Project**: `<cwd>/.agents/subagents/<name>.md` (non-recursive; project wins over global on the same `name`)
+- **Global**: `~/.agents/subagents/<name>/SUBAGENT.md`
+- **Project**: `<cwd>/.agents/subagents/<name>/SUBAGENT.md` (non-recursive; project wins over global on the same `name`)
 
-File format (filename stem = role name, `/^[A-Za-z0-9][\w.-]*$/`, ≤40 chars via API):
+The folder name is the role. Add an optional `icon.png` next to `SUBAGENT.md`; `references/` and `scripts/` are not scanned as roles. Legacy `<name>.md` files still work and are edited in place. Within one scope, the folder takes precedence over a legacy file of the same name. Do not leave both forms in place.
+
+File format (folder name = role name, `/^[A-Za-z0-9][\w.-]*$/`, ≤40 chars via API):
 
 ```markdown
 ---

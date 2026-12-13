@@ -89,10 +89,13 @@ export async function saveUploads(cwd: string, files: { name: string; data: stri
 }
 
 export const FILES_OPEN = "<pipaya-files>";
-/** The text block that tells the model where attachments went. The client reads the JSON back to draw file cards. */
+/**
+ * The text block that tells the model where attachments went. The client reads the JSON back to draw file cards. Each
+ * file is listed with its `#fileN` token (attachment order, 1-based): the message text names files that way.
+ */
 export function filesNote(saved: SavedFile[]): string {
-	const list = saved.map((f) => `- ${f.path} (${f.mimeType}, ${f.size} bytes)`).join("\n");
-	return `${FILES_OPEN}${JSON.stringify(saved)}</pipaya-files>\nThe user attached these files (saved in the working directory):\n${list}`;
+	const list = saved.map((f, i) => `- #file${i + 1}: ${f.path} (${f.mimeType}, ${f.size} bytes)`).join("\n");
+	return `${FILES_OPEN}${JSON.stringify(saved)}</pipaya-files>\nThe user attached these files (saved in the working directory; #fileN in the message refers to them):\n${list}`;
 }
 
 const INLINE_IMAGE_EXT = new Map<string, string>([
@@ -109,7 +112,7 @@ const canonicalInlineMime = (raw: unknown): string => {
 	return INLINE_IMAGE_EXT.has(norm) ? norm : "application/octet-stream";
 };
 
-export interface SavedInlineImage { path: string; absPath: string; size: number; mimeType: string }
+export interface SavedInlineImage { path: string; absPath: string; size: number; mimeType: string; /** 1-based position among the message's images (`#imageN`) */ n?: number }
 
 /**
  * Persist user inline images under `.pipaya/uploads/` so the agent has on-disk paths (e.g. for sharing with
@@ -136,7 +139,7 @@ export async function saveInlineImages(
 			await mkdir(dirname(absPath), { recursive: true });
 			await writeFile(absPath, bytes);
 			total += bytes.length;
-			out.push({ path: relPath, absPath, size: bytes.length, mimeType });
+			out.push({ path: relPath, absPath, size: bytes.length, mimeType, n: i + 1 });
 		} catch {
 			// Skip malformed, oversized, or unwritable items without breaking inline image delivery.
 		}
@@ -147,8 +150,8 @@ export async function saveInlineImages(
 /** Hidden `<pipaya-hint>` block exposing saved inline image absolute paths to the model. */
 export function inlineImagesHint(saved: SavedInlineImage[]): string {
 	if (!saved.length) return "";
-	const list = saved.map((img) => `- ${img.absPath} (${canonicalInlineMime(img.mimeType)}, ${img.size} bytes)`).join("\n");
-	return `${HINT_OPEN}The user's inline images were also saved on disk (pass an absolute path to another session via peer(action=send) or peer(action=create) so the receiving session can open it with read):\n${list}</pipaya-hint>`;
+	const list = saved.map((img) => `- ${img.n ? `#image${img.n}: ` : ""}${img.absPath} (${canonicalInlineMime(img.mimeType)}, ${img.size} bytes)`).join("\n");
+	return `${HINT_OPEN}The user's inline images were also saved on disk (#imageN in the message is the Nth attached image; pass an absolute path to another session via peer(action=send) or peer(action=create) so the receiving session can open it with read):\n${list}</pipaya-hint>`;
 }
 
 export const FileQuery = Type.Object({

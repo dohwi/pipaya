@@ -418,6 +418,72 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(composer()).to_be_visible()
             composer().fill("")
 
+        def b0_send_race():
+            """The composer's send path: a fast double Enter sends once, and typing while it is in flight is kept."""
+            # A second Enter while the first is still in flight must not send the same text twice. The echo upstream answers in
+            # a few frames, so a held POST is what makes that window real here (a slow link or an upload is the everyday case).
+            sent: list[str] = []
+
+            def hold(route):
+                if route.request.method == "POST" and route.request.url.endswith("/messages"):
+                    sent.append(route.request.post_data or "")
+                    time.sleep(0.8)
+                route.continue_()
+            page.route("**/*", hold)
+            try:
+                c = composer()
+                c.fill("enter twice")
+                c.press("Enter")
+                c.press("Enter")
+                # what is typed while the first message is still in flight stays in the input
+                c.click()
+                page.keyboard.type(" + typed")
+                page.wait_for_timeout(1500)
+                # one request, one message, and the input holds only what was typed after (not the sent text in front of it)
+                assert len(sent) == 1, f"{len(sent)} sends: {sent}"
+                expect(page.locator('[data-part="message.user"]').get_by_text("enter twice", exact=False)).to_have_count(1)
+                expect(c).to_have_attribute("data-value", " + typed")
+                c.fill("")
+            finally:
+                page.unroute("**/*", hold)
+
+        def b0b_queue_moves():
+            """A message queued mid-run slides the strip above the input in (the rows are not flipped out of the flow)."""
+            composer().fill("!bash sleep 20")  # holds the run open; stopped at the end of the step
+            composer().press("Enter")
+            expect(page.get_by_role("button", name="중지", exact=True)).to_be_visible(timeout=8000)
+            running = page.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
+            page.evaluate("""() => { window.__h = []; const t0 = performance.now();
+                const tick = () => {
+                    const box = document.querySelector('[data-part="composer.box"]');
+                    window.__h.push(box ? Math.round(box.getBoundingClientRect().height) : null);
+                    if (performance.now() - t0 < 700) requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick); }""")
+            running.fill("queued and sliding")
+            running.press("Alt+Enter")
+            waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
+            expect(waiting.get_by_role("listitem")).to_have_count(1, timeout=8000)
+            page.wait_for_timeout(400)
+            heights = [h for h in dict.fromkeys(page.evaluate("window.__h")) if h is not None]
+            assert len(heights) >= 3, f"the queue popped in instead of sliding: {heights}"
+            # and it closes smoothly on the way out
+            page.evaluate("window.__h = []")
+            page.evaluate("""() => { const t0 = performance.now();
+                const tick = () => {
+                    const box = document.querySelector('[data-part="composer.box"]');
+                    window.__h.push(box ? Math.round(box.getBoundingClientRect().height) : null);
+                    if (performance.now() - t0 < 700) requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick); }""")
+            waiting.get_by_role("button", name=re.compile("취소")).first.click()
+            page.wait_for_timeout(400)
+            closing = [h for h in dict.fromkeys(page.evaluate("window.__h")) if h is not None]
+            assert len(closing) >= 3, f"the row vanished instead of closing: {closing}"
+            page.get_by_role("button", name="중지", exact=True).click()
+            expect(composer()).to_be_visible()
+            composer().fill("")
+
         def b2_draft_survives_reload():
             composer().fill("kept across a reload")
             expect(composer()).to_have_attribute("data-value", "kept across a reload")
@@ -443,8 +509,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             chip = page.get_by_role("button", name="note.txt 미리보기")
             expect(thumb).to_be_visible()
             expect(chip).to_be_visible()
-            expect(composer()).to_have_attribute("data-value", re.compile(r"#image1"))
+            expect(composer()).to_have_attribute("data-value", re.compile(r"#image1\s+#file1"))
             expect(composer().locator('.tok.image svg.ic')).to_have_count(1)
+            expect(composer().locator('.tok.attachment svg.ic')).to_have_count(1)
             composer().press("End")
             composer().type(" look")
             # Regression: Home before a leading atomic chip then End must reach the end of the line, not stay stuck before the chip.
@@ -452,13 +519,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             composer().press("End")
             composer().type("!")
             page.reload()
-            expect(composer()).to_have_attribute("data-value", re.compile(r"#image1\s+look!"))
+            expect(composer()).to_have_attribute("data-value", re.compile(r"#image1\s+#file1\s+look!"))
             expect(composer().locator('.tok.image svg.ic')).to_have_count(1)
+            expect(composer().locator('.tok.attachment svg.ic')).to_have_count(1)
             expect(thumb).to_be_visible()
             expect(page.get_by_role("img", name="dot.png")).to_have_js_property("naturalWidth", 1)
             expect(chip).to_be_visible()
             page.get_by_role("button", name="dot.png 제거").click()
             page.get_by_role("button", name="note.txt 제거").click()
+            # Removing an attachment drops its #imageN / #fileN token too.
+            expect(composer()).to_have_attribute("data-value", re.compile(r"^\s*look!$"))
             composer().fill("")
             page.reload()
             expect(page.get_by_role("button", name="dot.png 크게 보기")).to_have_count(0)
@@ -703,6 +773,34 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="중지")).to_have_count(0)
             expect(page.get_by_role("button", name="보내기", exact=True)).to_be_visible()
 
+        def goal_history():
+            # A goal on an empty session starts the transcript with an automatic prompt, not a user bubble.
+            sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Goal history"})["id"]
+            page.locator(f'[data-tab="{sid}"]').click()
+            pane = page.locator(f'[data-pane="{sid}"]')
+            expect(pane.get_by_role("textbox")).to_be_visible()
+            history = pane.locator('[data-part="messages"]')
+            start = history.get_by_role("separator", name=re.compile("^목표로 대화 시작 · "))
+            path = f"/sessions/{sid}/goal"
+            objective = "Check the full transcript"
+            api.call("PUT", path, {"objective": objective, "tokenBudget": 2000})
+            try:
+                expect(history.get_by_role("separator", name="목표를 이어서 진행").first).to_be_visible()
+            finally:
+                api.call("PATCH", path, {"status": "paused"})
+            expect(start).to_have_count(1)
+            expect(history.get_by_text(objective, exact=True)).to_have_count(1)
+            page.reload()
+            expect(start).to_be_visible()
+            expect(history.get_by_text(objective, exact=True)).to_be_visible()
+            # Replacing the goal must not rewrite the opening of the old conversation.
+            api.call("PUT", path, {"objective": "A later goal", "replace": True, "tokenBudget": 2000})
+            api.call("PATCH", path, {"status": "paused"})
+            expect(pane.get_by_text("A later goal", exact=True)).to_be_visible()
+            expect(history.get_by_text(objective, exact=True)).to_have_count(0)
+            expect(history.get_by_text("A later goal", exact=True)).to_have_count(0)
+            expect(start).to_be_visible()
+
         def e_phone_settings():
             api.default_model("echo", "echo-model")
             ph = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=1)
@@ -736,6 +834,60 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             settings.get_by_role("button", name="뒤로").tap()
             expect(settings.get_by_role("tab", name="확장")).to_be_visible()
             expect(settings.get_by_role("button", name="뒤로")).to_have_count(0)
+            # Routine metadata should fit beside a short name without pushing the switch below the title.
+            # Use a local response only; this never sets up or contacts a real MCP server.
+            tools = [{"tool": f"tool{i}", "name": f"mcp_browser_tool{i}", "description": ""} for i in range(12)]
+            server = {"name": "browser", "status": "ready", "enabled": True, "transport": "http",
+                      "url": "https://example.org/browser", "skills": ["guide"], "tools": tools}
+            servers = [{**server, "name": f"demo{i}", "tools": [], "skills": []} for i in range(18)] + [server]
+            pp.route(api_base + "/mcp", lambda route: route.fulfill(json={"servers": servers, "ready": len(servers), "tools": len(tools)}))
+            settings.get_by_role("tab", name=re.compile(r"^MCP")).first.tap()
+            card = settings.locator(".item").filter(has=pp.get_by_role("switch", name="browser")).first
+            expect(card).to_contain_text("도구 12개")
+            expect(card).to_contain_text("가이드 1개")
+            expect(card.get_by_role("switch", name="browser")).to_be_checked()
+            assert card.evaluate("""el => {
+                const box = selector => el.querySelector(selector).getBoundingClientRect();
+                const center = sel => box(sel).top + box(sel).height / 2;
+                return box('.expand').height >= 44 && box('.expand').right < box('[role=switch]').left &&
+                    box('.line').height <= 20 && Math.abs(center('.item-icon') - center('[role=switch]')) < 1;
+            }"""), "short MCP row wrapped or lost its switch alignment"
+            # The icon opens the same action as Enter. Neither the tall list's offset nor a stale focus
+            # should follow it into the form; on Back the original row returns to the same spot.
+            opener = card.locator(".expand")
+            opener.evaluate("el => el.scrollIntoView({block:'center'})")
+            scroller = settings.locator(".layout > .body")
+            offset = scroller.evaluate("el => el.scrollTop")
+            assert offset > 0
+            card.locator(".item-icon").tap()
+            back = settings.locator(".fhead .back")
+            expect(back).to_be_focused()
+            expect(settings.locator(".detail-card")).to_contain_text("HTTP")
+            assert scroller.evaluate("el => el.scrollTop") == 0
+            assert scroller.evaluate("""el => Math.abs(el.getBoundingClientRect().bottom -
+                el.querySelector('.form-actions').getBoundingClientRect().bottom) <= 1"""), "gap under sticky form actions"
+            back.tap()
+            expect(opener).to_be_focused()
+            assert abs(scroller.evaluate("el => el.scrollTop") - offset) <= 1
+            opener.press("Enter")
+            name = settings.locator('form input[placeholder="github"]')
+            name.fill("unsaved-name")
+            settings.get_by_role("button", name="뒤로", exact=True).tap()
+            expect(opener).to_be_focused()
+            expect(opener).to_contain_text("작성 중")
+            # Rebuild the entire pane, then reopen this draft. Cancel, unlike Back, clears it.
+            settings.get_by_role("button", name="뒤로", exact=True).tap()
+            settings.get_by_role("tab", name=re.compile(r"^MCP")).first.tap()
+            opener.tap()
+            expect(name).to_have_value("unsaved-name")
+            settings.locator("form").get_by_role("button", name="취소", exact=True).tap()
+            expect(opener).to_be_focused()
+            expect(opener).not_to_contain_text("작성 중")
+            opener.tap()
+            expect(name).to_have_value("browser")
+            back.tap()
+            settings.get_by_role("button", name="뒤로", exact=True).tap()
+            pp.unroute(api_base + "/mcp")
             settings.get_by_role("tab", name="내 설정").tap()
             font = settings.locator("#terminal-font")
             font.press("ArrowDown")
@@ -763,10 +915,24 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                      "a":{"type":"pane", "sessionId":other}, "b":{"type":"pane", "sessionId":cli}}})
             chips = page.get_by_role("navigation", name="Demo group 그룹의 대화")
             chip = chips.get_by_role("button", name=re.compile("CLI demo$"))
-            chips.get_by_role("button", name=re.compile("API demo$")).click()
+            api_chip = chips.get_by_role("button", name=re.compile("API demo$"))
+            api_chip.click()
+            # Switching full-size panes must snap even if the initial expansion hasn't finished.
+            page.locator(f'[data-pane="{other}"] header.bar').dblclick(position={"x": 3, "y": 10})
+            zoomed = page.locator(".cell.zoomed")
+            expect(zoomed.locator(f'[data-pane="{other}"]')).to_be_visible()
+            def expect_instant_switch(sid):
+                expect(zoomed.locator(f'[data-pane="{sid}"]')).to_be_visible()
+                assert zoomed.evaluate("e => e.offsetWidth === e.parentElement.offsetWidth && !e.getAnimations().length"), "full-size pane switch animated"
+            page.keyboard.press("F6")
+            expect_instant_switch(cli)
+            api_chip.click()
+            expect_instant_switch(other)
+            zoomed.get_by_role("button", name="작게 보기", exact=True).click()
             chip.click(button="right")  # not the focused session
             menu = page.get_by_role("menu")
-            expect(menu.get_by_role("menuitem", name="다른 에이전트로 이어가기…")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             pane = page.locator(f'[data-pane="{cli}"]')
@@ -774,6 +940,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             header.click(button="right")
             expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             entry = pane.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
@@ -876,6 +1043,31 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             entry.fill("which model")
             pane.get_by_role("button", name="보내기", exact=True).click()
             expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("big/")
+            # CLI and API chats have the same default order. Repeated Alt+Enter must not interrupt.
+            entry.fill("hang")
+            entry.press("Enter")
+            expect(pane.locator('[data-part="message.assistant"]').last).to_contain_text("waiting")
+            running = pane.get_by_role("textbox", name="작업 중 · Enter 끼워 넣기")
+            waiting = pane.get_by_role("list", name="전달 대기 중인 메시지")
+            for n in range(3):
+                running.fill("테스트")
+                with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/sessions/{cli}/messages")) as req:
+                    if n == 1:
+                        pane.locator("button.mode.secondary").click()
+                    else:
+                        running.press("Alt+Enter")
+                assert req.value.post_data_json["mode"] == "follow_up", "queue shortcut interrupted the current answer"
+                expect(waiting.get_by_role("listitem")).to_have_count(n + 1)
+                expect(running).to_be_empty()
+            assert [q["text"] for q in api.call("GET", f"/sessions/{cli}/status")["queuedMessages"]] == ["테스트"] * 3
+            running.fill("say hello")
+            expect(pane.locator("button.mode.primary")).to_have_accessible_name("끼워 넣기")
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/sessions/{cli}/messages")) as req:
+                running.press("Enter")
+            assert req.value.post_data_json["mode"] == "steer"
+            expect(entry).to_be_visible(timeout=10000)
+            expect(waiting).to_have_count(0)
+            expect(pane.locator('[data-part="message.assistant"]').filter(has_text="테스트")).to_have_count(3)
             pane.screenshot(path=str(out / "acp-chat.png"))
             chips.get_by_role("button", name=re.compile("API demo$")).click(button="right")
             expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()
@@ -955,11 +1147,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
+            step("b0. double Enter sends once and keeps what was typed meanwhile", b0_send_race)
+            step("b0b. a queued message slides the strip above the input", b0b_queue_moves)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)
             step("b3. attached picture and file survive a reload", b3_attachments_survive_reload)
             step("b4. annotate, restore and send a draft image", b4_annotate_attachment)
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
+            step("d2. goal starts the transcript once, including after reload", goal_history)
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)
             step("f. no page or console errors", f_no_errors)

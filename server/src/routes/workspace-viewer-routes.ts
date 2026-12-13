@@ -502,18 +502,21 @@ export function registerWorkspaceViewerRoutes(
 			querystring: Type.Object({
 				dir: Type.Optional(Type.String()),
 				q: Type.Optional(Type.String()),
+				includeChanges: Type.Optional(Type.Boolean()),
 			}),
 		},
 	}, async (req) => {
 		const { id } = req.params as { id: string };
-		const { dir, q } = req.query as { dir?: string; q?: string };
+		const { dir, q, includeChanges } = req.query as { dir?: string; q?: string; includeChanges?: boolean };
 		const root = workDirFor(id);
 		const normalizedDir = (dir ?? "").replace(/^\/+|\/+$/g, "");
 		const query = q?.trim() ?? "";
-		const isRootQuery = !normalizedDir && !query;
+		// Older clients expect dirty paths on the root. New viewers track edits from the transcript
+		// and can skip status, numstat and the per-file line counts of untracked files.
+		const needChanges = !normalizedDir && !query && includeChanges !== false;
 
 		const [git, listing] = await Promise.all([
-			isRootQuery
+			needChanges
 				? inspectGitChanges(root)
 				: inspectGitHead(root).then((meta) => ({ ...meta, changes: [] as WorkspaceChange[] })),
 			Promise.resolve(
