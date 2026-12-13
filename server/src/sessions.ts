@@ -3268,6 +3268,7 @@ export class SessionManager {
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+				onQueue: (n) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true }),
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
 				archivedCalls: ids => this.store.archivedCalls(record.id, ids).map(({ seq, message }) => {
 					this.acpToolMessages.set(message, { seq });
@@ -3824,11 +3825,13 @@ export class SessionManager {
 		let turns = 0, repeatCount = 0;
 		let lastRead: string | undefined, limit: SubagentLimit | undefined;
 		let startedAt = 0, stopping = false;
+		const parentAcp = this.live.get(sessionId)?.acp;
+		const parentProfile = parentAcp?.turnSignal ? acpProfileOf(parentAcp.state.model.id) : undefined;
 		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
 		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
 		const agent = new Agent({
 			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";

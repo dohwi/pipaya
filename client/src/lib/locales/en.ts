@@ -103,6 +103,8 @@ export const en: Record<string, string> = {
 	"{who}의 동시 요청이 가득 차서 차례를 기다리는 중": "{who} is at its request limit, waiting for a free slot",
 	"동시 요청이 가득 차서 차례를 기다리는 중": "At the request limit, waiting for a free slot",
 	"동시 요청 {n}개 제한": "limit {n} at once",
+	"동시 실행 수": "Requests at once",
+	"동시 실행 수는 1부터 {max}까지의 정수여야 합니다.": "Requests at once must be a whole number from 1 to {max}.",
 	"동시 요청 수": "Concurrent requests",
 	"이 연결로 한 번에 보낼 수 있는 최대 요청 수입니다. 모든 대화·서브에이전트·보조 호출에 함께 적용되고, 넘치는 요청은 차례를 기다립니다. 비워 두면 제한하지 않습니다.": "How many requests this connection sends at once. Shared by every chat, subagent and helper call; extra requests wait their turn. Leave empty for no limit.",
 	"연결 설정을 따름": "Follows the connection",

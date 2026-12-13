@@ -49,6 +49,8 @@ export interface AcpTurnTiming {
 
 export interface AcpAgentOptions {
 	setupTimeoutMs?: number;
+	/** One account slot per prompt, including follow-ups; warming a CLI takes none. */
+	acquireTurn?: (signal: AbortSignal) => Promise<() => void>;
 	onTurnTiming?: (timing: AcpTurnTiming) => void;
 	sessionId: string; cwd: string; kind: AcpAgentKind;
 	launch: { command: string; args: string[]; env: Record<string, string> };
@@ -934,6 +936,7 @@ export class AcpAgent {
 		if (!this.settingUp) { this.steeredDuringSetup = false; this.yieldSteers.clear(); }
 		this.settingUp = true;
 		this.used = 0; if (!notice) start();
+		let release: (() => void) | undefined;
 		let started = !notice, receivedStop = false;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
@@ -941,6 +944,11 @@ export class AcpAgent {
 			const prompt = typeof message.content === "string" ? [{ type: "text", text: message.content }]
 				: message.content.map(b => b.type === "image" ? { type: "image", data: b.data, mimeType: b.mimeType } : { type: "text", text: b.text });
 			this.controller!.signal.throwIfAborted();
+			if (this.opts.acquireTurn) {
+				release = await this.opts.acquireTurn(this.controller!.signal);
+				this.controller!.signal.throwIfAborted();
+				if (notice && skipQuestionNotice(message)) return;
+			}
 			await this.changingMode; this.controller!.signal.throwIfAborted();
 			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
 			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
@@ -999,7 +1007,7 @@ export class AcpAgent {
 			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}
-		finally { this.closeTurn(); this.settingUp = false; this.steeredDuringSetup = false; }
+		finally { this.closeTurn(); release?.(); this.settingUp = false; this.steeredDuringSetup = false; }
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
 		else if (receivedStop) this.checkBridge();
 		if (reason === "stop" && receivedStop) {

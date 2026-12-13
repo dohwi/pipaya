@@ -23,6 +23,7 @@
 	import Switch from "../ui/Switch.svelte";
 	import { Api, ApiError, errorText } from "../../lib/api";
 	import { AcpLoginWatches, type LoginView } from "../../lib/acp-login";
+	import { MAX_CONCURRENT, parseLimit } from "../../lib/connection-form";
 	import { copyText } from "../../lib/clipboard";
 	import { t } from "../../lib/i18n";
 	import { flash } from "../../lib/settings-focus";
@@ -323,6 +324,15 @@
 	const toggle = (p: AcpProfile, on: boolean) => edit(p, { enabled: on });
 	const remove = (p: AcpProfile) => all && save(all.filter((x) => x.id !== p.id).map(inputOf));
 
+	let limits = $state<Record<string, string>>({});
+	async function saveLimit(p: AcpProfile) {
+		const key = `${serverId}:${p.id}`;
+		const draft = limits[key];
+		if (draft === undefined) return;
+		const maxConcurrent = parseLimit(draft);
+		if (maxConcurrent !== null && maxConcurrent !== p.maxConcurrent && await edit(p, { maxConcurrent })) delete limits[key];
+	}
+
 	async function commitRename() {
 		const r = renaming;
 		const p = r && all?.find((x) => x.id === r.id);
@@ -489,6 +499,9 @@
 								{@const request = loginViews[p.id]}
 								{@const l = request?.state}
 								{@const repeat = repeatOf(p)}
+								{@const limit = limits[`${serverId}:${p.id}`] ?? String(p.maxConcurrent ?? "")}
+								{@const parsedLimit = parseLimit(limit)}
+								{@const invalid = parsedLimit === null}
 								<li class="acct" class:off={!p.enabled} data-profile={p.id}>
 									<div class="phead">
 										<div class="profile-info">
@@ -619,6 +632,15 @@
 											</Accordion>
 										{/if}
 									{/if}
+									<form class="row" onsubmit={(e) => { e.preventDefault(); void saveLimit(p); }}>
+										<label class="turn-limit lbl">
+											{t("동시 실행 수")}
+											<input class="field mono" inputmode="numeric" placeholder={t("제한 없음")} autocomplete="off" disabled={busy}
+												value={limit} aria-invalid={invalid} oninput={(e) => (limits[`${serverId}:${p.id}`] = e.currentTarget.value)} />
+										</label>
+										{#if parsedLimit !== p.maxConcurrent}<Button size="sm" type="submit" disabled={busy || invalid}>{t("저장")}</Button>{/if}
+									</form>
+									{#if invalid}<Notice tone="danger" size="sm">{t("동시 실행 수는 1부터 {max}까지의 정수여야 합니다.", { max: MAX_CONCURRENT })}</Notice>{/if}
 									<!-- one row of labelled actions, like a connection card: the main step first, then the routine ones, delete last -->
 									<div class="actions">
 										{#if p.setup.installing}
@@ -754,6 +776,8 @@
 	.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 	.manage { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	.turn-limit { display: inline-flex; align-items: center; gap: 8px; }
+	.turn-limit .field { width: 112px; height: var(--control-h-sm); font-weight: 400; }
 	.row .field { flex: 1; min-width: 0; }
 	.flow { display: flex; flex-direction: column; gap: 8px; }
 	/* one row per model with its switch on the right, like a connection's model list */

@@ -441,6 +441,8 @@ export interface AcpProfileInput {
 	 * answers with the password masked; sending that back keeps the stored one. Empty = the server's own way out.
 	 */
 	proxy?: string;
+	/** Concurrent CLI turns across all sessions on this account. Absent = unlimited. */
+	maxConcurrent?: number;
 	/** Takes part in automatic account switching (absent = yes). */
 	autoSwitch?: boolean;
 }

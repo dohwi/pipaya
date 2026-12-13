@@ -4,6 +4,7 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
+import { Semaphores, type QueueNotice } from "../concurrency-gate.ts";
 import { badRequest } from "../errors.ts";
 import { ALL_PROXY_SCHEMES, maskProxyUrl, normalizeProxyUrl, PROXY_URL_MAX, proxyEnv, restoreProxyPassword } from "../proxy-url.ts";
 import { Nullable } from "../schemas.ts";
@@ -34,6 +35,8 @@ const LEGACY_PROVIDER_ID = "acp";
 
 const PROFILE_ID = "^[a-z0-9][a-z0-9-]{0,30}$";
 
+const TurnLimit = Type.Optional(Type.Integer({ minimum: 1, maximum: 64, description: "Concurrent turns on this account across all chats and models. Extra turns wait; omitted = unlimited." }));
+
 export const AcpProfileSchema = Type.Object({
 	id: Type.String({ pattern: PROFILE_ID, description: "Slug used in the model id acp/<id>" }),
 	label: Type.String({ minLength: 1, maxLength: 60 }),
@@ -49,6 +52,7 @@ export const AcpProfileSchema = Type.Object({
 	}, { additionalProperties: false }), { maxProperties: 200, description: "Per-model settings by CLI model value (`default` = the CLI's own default model)" })),
 	pendingSince: Type.Optional(Type.Number({ description: "Kept by the server: an account added from the apps that has not signed in yet. A value sent by a client is ignored" })),
 	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "Outbound proxy the account's CLI goes out through (http://, https://, socks5://, socks5h://; user:password@ before the host). Its password reads as ******** in every answer; sending that mask back keeps the stored one. Empty or absent = the server's own way out" })),
+	maxConcurrent: TurnLimit,
 	autoSwitch: Type.Optional(Type.Boolean({ description: "Takes part in automatic account switching (absent = yes): false leaves this account out as a switch target" })),
 }, { additionalProperties: false });
 export type AcpProfile = Static<typeof AcpProfileSchema>;
@@ -140,6 +144,7 @@ export const AcpProfileView = Type.Object({
 	hiddenModels: Type.Array(Type.String()),
 	modelOptions: Type.Record(Type.String(), Type.Object({ name: Type.Optional(Type.String()), defaultThinkingLevel: Type.Optional(Type.String()), defaultServiceTier: Type.Optional(Type.String()) })),
 	proxy: Type.Optional(Type.String({ description: "The account's outbound proxy, password masked (owner only)" })),
+	maxConcurrent: TurnLimit,
 	autoSwitch: Type.Boolean({ description: "Takes part in automatic account switching" }),
 	spent: Type.Optional(Type.Object({
 		until: Type.Number({ description: "Epoch ms when it is tried again" }),
@@ -314,6 +319,29 @@ interface AcpFault { message: string; at: number; source: "run" | "status" }
 const STATUS_TIMEOUT_MS = 15_000;
 
 export class AcpProfiles {
+	private readonly turns = new Semaphores();
+
+	/** Count even unlimited turns: a limit set mid-turn must include them, but never idle CLI processes. */
+	async acquireTurn(id: string, signal?: AbortSignal, onQueue?: (notice: QueueNotice) => void): Promise<() => void> {
+		let waiting: QueueNotice | undefined;
+		try {
+			const release = await this.turns.acquire(id, () => this.get(id)?.maxConcurrent, "foreground", signal, (active, limit) => {
+				waiting = { queued: true, scope: "provider", active, limit };
+				try { onQueue?.(waiting); } catch { /* observers never interrupt a turn */ }
+			});
+			// Removing or disabling an account wakes its waiters too, but they must not use a captured CLI launch.
+			try {
+				if (waiting && !this.get(id)?.enabled) throw badRequest("This CLI account was removed or switched off while waiting");
+				return release;
+			} catch (error) {
+				release();
+				throw error;
+			}
+		} finally {
+			if (waiting) try { onQueue?.({ ...waiting, queued: false }); } catch { /* ignore */ }
+		}
+	}
+
 	private onChange: (() => void) | undefined;
 	/** Login status per profile folder, checked with the CLI's own status command (cached: it starts a process). */
 	private status = new Map<string, { at: number; loggedIn: boolean | null }>();
@@ -497,6 +525,7 @@ export class AcpProfiles {
 				...(modelOptions ? { modelOptions } : {}),
 				...(pendingSince !== undefined ? { pendingSince } : {}),
 				...(proxy ? { proxy } : {}),
+				...(p.maxConcurrent !== undefined ? { maxConcurrent: p.maxConcurrent } : {}),
 				...((p.autoSwitch ?? previous.get(p.id)?.autoSwitch) === false ? { autoSwitch: false } : {}),
 			};
 		});
@@ -518,6 +547,7 @@ export class AcpProfiles {
 			.run({ data: JSON.stringify(clean) });
 		for (const old of before) {
 			const now = clean.find((p) => p.id === old.id);
+			if (old.maxConcurrent !== now?.maxConcurrent || !now?.enabled) this.turns.refresh(old.id, () => now?.enabled ? now.maxConcurrent : undefined);
 			// another CLI under the same id cannot use the old CLI's models
 			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) this.catalogs.delete(old.id);
 			// a fault belongs to the CLI and folder it was seen with
@@ -837,6 +867,7 @@ export class AcpProfiles {
 			hiddenModels: p.hiddenModels ?? [],
 			modelOptions: p.modelOptions ?? {},
 			...(showAccount && p.proxy ? { proxy: maskProxyUrl(p.proxy) } : {}),
+			...(p.maxConcurrent !== undefined ? { maxConcurrent: p.maxConcurrent } : {}),
 			autoSwitch: p.autoSwitch !== false,
 			...(this.spentOf?.(p.id) ? { spent: this.spentOf(p.id)! } : {}),
 			account: account ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}), ...(account.plan ? { plan: account.plan } : {}) } : null,
