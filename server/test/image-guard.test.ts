@@ -30,6 +30,19 @@ describe("fitImagesInContext", () => {
 		expect((out[0] as unknown as { content: { type: string }[] }).content[1]!.type).toBe("text");
 	});
 
+	test("a cache hit reuses only the converted picture, not another message's metadata or mutations", async () => {
+		const data = png(150, 100);
+		const a = msg("user", data), b = msg("toolResult", data);
+		Object.assign(imageOf(a), { marker: "first" });
+		Object.assign(imageOf(b), { marker: "second" });
+		const first = imageOf((await fitImagesInContext([a], { maxWidth: 80 }))[0]!);
+		const expected = first.data;
+		first.data = "mutated";
+		const second = imageOf((await fitImagesInContext([b], { maxWidth: 80 }))[0]!);
+		expect(second).toMatchObject({ marker: "second", data: expected });
+		expect(expected).not.toBe(imageOf(a).data);
+	});
+
 	test("the input messages are not mutated", async () => {
 		const input = [msg("toolResult", png(3200, 1800))];
 		const before = imageOf(input[0]!).data;

@@ -28,7 +28,11 @@ test("streams text deltas and emits ordered pi boundaries", async () => {
 });
 test("thinking blocks and session context usage", async () => {
 	const { agent, last } = setup(); await agent.prompt("think"); expect(last().content).toEqual([{ type: "thinking", thinking: "thinking" }]);
-	await agent.prompt("usage"); expect(last().usage.totalTokens).toBe(31);
+	await agent.prompt("usage");
+	expect(last()).toMatchObject({ acpContextTokens: 31, usage: { totalTokens: 0 } });
+	expect(agent.acpState?.context).toEqual({ used: 31, size: 100 });
+	await agent.prompt("say hello");
+	expect(last()).not.toHaveProperty("acpContextTokens");
 });
 test("maps calls, results and subsequent assistant turn", async () => {
 	const { agent, events } = setup(); await agent.prompt("use tool");

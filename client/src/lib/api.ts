@@ -873,6 +873,12 @@ export class Api {
 			undefined,
 			signal,
 		);
+	/** The footer needs paths, not prompt bodies. An older server's full response is also readable. */
+	instructionPaths = (id: string | null, cwd: string, signal?: AbortSignal) => {
+		const url = id ? `/sessions/${encodeURIComponent(id)}/context?breakdown=0&view=paths`
+			: `/context?${new URLSearchParams({ view: "paths", ...(cwd ? { cwd } : {}) })}`;
+		return this.req<{ instructions: { path: string }[] }>("GET", url, undefined, signal);
+	};
 	/** What a new conversation in `cwd` would start with (no session yet). */
 	previewContext = (cwd?: string, signal?: AbortSignal) =>
 		this.req<SessionContext>("GET", `/context${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);

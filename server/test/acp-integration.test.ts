@@ -794,6 +794,19 @@ describe("agent CLI sessions", () => {
 		}
 	});
 
+	test("context-only ACP usage never adds to billing or permits another unmetered budgeted turn", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			expect((await api("PUT", `/sessions/${id}/goal`, { objective: "test", tokenBudget: 1000 })).status).toBe(200);
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "usage" })).status).toBe(202);
+			await untilIdle(id);
+			const detail = (await api("GET", `/sessions/${id}`)).json;
+			expect(detail.context.tokens).toBe(31);
+			expect(detail.usage.totalTokens).toBe(0);
+			expect((await api("GET", `/goals?sessionId=${id}`)).json.goals[0]).toMatchObject({ status: "paused", tokensUsed: 0 });
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
 	test("goal context reaches ACP on user prompts and automatic continuations without being stored as user text", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {

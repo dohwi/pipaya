@@ -124,7 +124,7 @@ export function discoverInstructions(cwd: string, opts: { home?: string; maxFile
 				: `Skipped: instruction exceeds total limit (${maxTotal} bytes)` });
 			if (info.size > cap) { tooLarge(); continue; }
 			// Read at most cap+1 bytes even if the file grows after stat.
-			const buffer = Buffer.alloc(cap + 1);
+			const buffer = Buffer.allocUnsafe(cap + 1);
 			let bytes = 0;
 			while (bytes < buffer.length) {
 				const n = readSync(fd, buffer, bytes, buffer.length - bytes, null);
@@ -192,8 +192,8 @@ export function previewContext(record: SessionRecord, skills: SkillRef[] = [], h
 }
 
 /** Persisted read toolResults only: neither tool calls nor bash output prove a read. */
-export function aggregateReadFiles(cwd: string, messages: StoredMessage[]): ReadFileTrace[] {
-	const files = new Map<string, ReadFileTrace>();
+export function aggregateReadFiles(cwd: string, messages: Iterable<StoredMessage>, prefix: ReadFileTrace[] = []): ReadFileTrace[] {
+	const files = new Map(prefix.map(trace => [trace.path, trace]));
 	for (const stored of messages) {
 		const m = stored.message;
 		if (m.role !== "toolResult" || m.toolName !== "read" || m.isError) continue;

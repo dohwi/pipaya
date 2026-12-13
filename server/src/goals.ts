@@ -87,7 +87,7 @@ const toRecord = (r: Row): GoalRecord => ({
 export interface GoalHost {
 	session(id: string): { id: string; closed: boolean } | undefined;
 	isRunning(id: string): boolean;
-	/** Non-cached billable token total (`input + output`, falling back to `totalTokens`) for the session so far. */
+	/** Non-cached billable token total (`input + output`, falling back to total minus cache) for the session so far. */
 	tokens(id: string): number;
 	send(id: string, input: { text: string; mode: "prompt"; origin: "goal" }): Promise<unknown>;
 	/** Inject a steering message into a running turn (e.g. mid-turn budget wrap-up). Returns true if injected. */
@@ -150,6 +150,7 @@ interface RunTracker {
 	lastTokens: number;
 	lastAtMs: number;
 	hadActivity: boolean;
+	unmetered?: boolean;
 }
 
 export class GoalManager {
@@ -414,11 +415,12 @@ export class GoalManager {
 	}
 
 	/** Called on every stored `message_end` during a run to mark activity and flush token/time usage incrementally. */
-	onMessageEnd(sessionId: string, info: { role: string; hasToolCalls?: boolean; textLength?: number }): void {
+	onMessageEnd(sessionId: string, info: { role: string; hasToolCalls?: boolean; textLength?: number; unmetered?: boolean }): void {
 		const tracker = this.activeRuns.get(sessionId);
 		if (!tracker) return;
 		if (info.role === "assistant") {
 			if (info.hasToolCalls || (info.textLength ?? 0) > 0) tracker.hadActivity = true;
+			if (info.unmetered) tracker.unmetered = true;
 			const updated = this.flushTracker(sessionId, tracker);
 			if (updated?.status === "budget_limited") this.notifyBudgetMidRun(sessionId, updated);
 		} else if (info.role === "toolResult") {
@@ -444,6 +446,13 @@ export class GoalManager {
 
 		// Manual stop / close / force-stop automatically pauses an active goal (matches Codex Esc/Ctrl+C UX).
 		if (info.status === "aborted" && (info.cause === "user" || info.cause === "close" || info.cause === "force")) {
+			this.transitionStatus(sessionId, g.goalId, "paused");
+			return;
+		}
+
+		// ACP can report just the context gauge. Never spend another automatic turn against a
+		// budget we cannot measure, even if a delegate reported usage during this one.
+		if (tracker?.unmetered && g.tokenBudget !== null && info.status !== "error") {
 			this.transitionStatus(sessionId, g.goalId, "paused");
 			return;
 		}

@@ -185,7 +185,10 @@ describe("POST /sessions/:id/btw", () => {
 
 		let capturedContext: Context | undefined;
 		const origStreamSimple = (app.sessions as any).registry.models.streamSimple;
-		(app.sessions as any).registry.models.streamSimple = (_model: any, ctx: Context) => {
+		(app.sessions as any).registry.models.streamSimple = (_model: any, ctx: Context, opts: { sessionId: string; disableContinuation: boolean }) => {
+			expect(opts.sessionId).toBeTruthy();
+			expect(opts.sessionId).not.toBe(id);
+			expect(opts.disableContinuation).toBe(true);
 			capturedContext = ctx;
 			const s = createAssistantMessageEventStream();
 			queueMicrotask(() => {

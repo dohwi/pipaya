@@ -204,7 +204,7 @@ export class AcpAgent {
 	get turnSignal() { return this.turnController?.signal; }
 	private previous?: AssistantMessage;
 	private results: ToolResultMessage[] = [];
-	private used = 0;
+	private contextUsed?: number;
 	/** The CLI's model/effort options as this session opened, and the values last sent, so a change goes out once. */
 	private options?: Omit<AcpCatalog, "fetchedAt">;
 	/** Captured at each turn boundary; a switch while streaming must not relabel the answer already in progress. */
@@ -314,7 +314,11 @@ export class AcpAgent {
 		// the apps offer to go on with another model when the account's limit is what stopped the reply; `ranTools`: the
 		// turn had tried tools, so it was not re-run on another account (what took effect is for the person to check)
 		if (failure?.kind === "limit") (m as AssistantMessage & { pipayaLimit?: AcpLimitMark }).pipayaLimit = { ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}), ...(ranTools ? { ranTools: true } : {}) };
-		if (stopReason !== "toolUse") m.usage.totalTokens = this.used;
+		// usage_update.used is a context snapshot, not per-request usage. Summing it over turns
+		// would repeatedly charge the entire history against goal budgets.
+		if (stopReason !== "toolUse" && this.contextUsed !== undefined) {
+			(m as AssistantMessage & { acpContextTokens?: number }).acpContextTokens = this.contextUsed;
+		}
 		this.record(m); this.state.streamingMessage = undefined; return m;
 	}
 	/**
@@ -462,8 +466,8 @@ export class AcpAgent {
 						? [{ content: e.content, status: e.status, ...(typeof e.priority === "string" ? { priority: e.priority } : {}) }] : []) });
 				return;
 			case "usage_update":
-				if (Number.isFinite(u.used)) {
-					if (this.accepting) this.used = u.used;
+				if (Number.isSafeInteger(u.used) && u.used >= 0) {
+					if (this.accepting) this.contextUsed = u.used;
 					if (Number.isFinite(u.size)) this.patchState({ context: { used: u.used, size: u.size } });
 				}
 				return;
@@ -935,7 +939,7 @@ export class AcpAgent {
 		// keep a steer that came in since prompt() for the first turn; later turns start their setup clean
 		if (!this.settingUp) { this.steeredDuringSetup = false; this.yieldSteers.clear(); }
 		this.settingUp = true;
-		this.used = 0; if (!notice) start();
+		this.contextUsed = undefined; if (!notice) start();
 		let release: (() => void) | undefined;
 		let started = !notice, receivedStop = false;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;

@@ -299,11 +299,13 @@ describe("paged transcript", () => {
 		const { chat } = setup({ tailMessages: server(calls) });
 		await chat.load();
 		expect(chat.items).toHaveLength(12);
+		expect(chat.historyTail).toBe(999);
 		expect(chat.hasEarlier).toBe(true);
 		await chat.loadEarlier();
 		expect(calls.slice(0, 2)).toEqual([undefined, 988]);
 		expect(chat.items).toHaveLength(112);
 		expect(chat.items[0]!.seq).toBe(888);
+		expect(chat.historyTail).toBe(999);
 		expect(chat.hasEarlier).toBe(true);
 	});
 	test("the next older page is fetched ahead, once, and used when the reader gets there", async () => {
