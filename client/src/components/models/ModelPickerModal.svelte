@@ -423,31 +423,39 @@
 		height: 14px;
 		stroke-width: 1.8;
 	}
-	/* the options under the list: a name column as wide as its longest name, the choices beside it. A hairline above
-	   parts them from the list; the names start on the model names' line (the rows' 12px inset). Rows 36px (a ladder)
-	   or 34px (the account dropdown), 4px apart. */
+	/* Keep labels on the group headings' 12px inset. On a phone give the choices all remaining space. */
 	.opts {
 		flex: none;
 		display: grid;
 		grid-template-columns: max-content minmax(0, 1fr);
-		align-items: start;
+		align-items: center;
 		gap: 4px 16px;
 		padding: 12px 12px 0;
 		margin-top: -4px; /* the body's 12px gap less 4: the hairline sits 8px under the list, 12px over the first row */
 		border-top: 1px solid var(--border);
 	}
-	/* on a ladder row the name's 16px line box sits on the nodes' centre line (2px inset + half the 12px node = 8px) */
+	/* Centre the choices on the dialog when there is room for five full-width steps (5 × 80px).
+	   A longer translated label can still take space from the empty column on the right. */
+	@media (min-width: 641px) {
+		.opts {
+			grid-template-columns: 1fr minmax(0, 400px) 1fr;
+		}
+	}
+	/* Different numbers of steps, one centre line in the choice column. */
+	.opts :global(.ladder) {
+		justify-self: center;
+	}
 	.opts :global(.opt-label) {
+		grid-column: 1;
 		font-size: var(--fs-sm);
 		line-height: 16px;
 		font-weight: 500;
 		color: var(--text-dim);
 		white-space: nowrap;
 	}
-	.opts .opt-label:has(+ .acct) {
-		align-self: center; /* beside the 34px dropdown: on its centre line */
-	}
 	.acct {
+		display: grid;
+		justify-items: center;
 		min-width: 0;
 	}
 	.manage {

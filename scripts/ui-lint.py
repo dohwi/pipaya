@@ -21,6 +21,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
+  picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
   opener    keep leading artwork inside the single detail button, switches outside.
   facts     outline badges side by side: use InlineFacts instead of boxing each detail.
   chip      markup `class="chip …"`: a hand-made state pill (use Badge; a toggle is a Switch, one-of-N a Segmented).
@@ -231,6 +232,11 @@ def main():
         if f.suffix != ".svelte":
             continue
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
+        if f.name == "PickerModal.svelte":
+            markup = re.sub(r'<!--.*?-->', '', text, flags=re.S)
+            scroller = re.search(r'<div\b[^>]*class="[^"]*\bvfade\b[^"]*"[^>]*>\s*(<div\b[^>]*class="pk-list"[^>]*>)', markup)
+            if not scroller or 'use:verticalFade' not in scroller[1]:
+                hits.append((str(f.relative_to(ROOT)), "picker", "Fade the scrolling picker list inside a dedicated .vfade host"))
         if f.name in ("ListItem.svelte", "ExtensionRow.svelte"):
             opener = re.search(r'<button\b[^>]*class="expand\b[^>]*>(.*?)</button>', text, re.S)
             lead = "{@render lead()}" if f.name == "ListItem.svelte" else "<ItemIcon"
