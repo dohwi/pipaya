@@ -384,7 +384,7 @@ export class ChatState {
 			if (earlierToken !== this.earlierToken) return;
 			const items: ChatItem[] = [];
 			const tools: Record<string, ToolRun> = {};
-			for (const { seq, message, createdAt } of msgs) this.ingest(items, tools, seq, message, createdAt);
+			for (const row of msgs) this.ingest(items, tools, row);
 			beforeInsert?.(); // the reader may have moved while the page was on its way: measure now, not when the request left
 			this.items = [...items, ...this.items];
 			this.toolPositions.clear();
@@ -495,7 +495,7 @@ export class ChatState {
 
 			const items: ChatItem[] = [];
 			const tools: Record<string, ToolRun> = {};
-			for (const { seq, message, createdAt } of msgs) this.ingest(items, tools, seq, message, createdAt);
+			for (const row of msgs) this.ingest(items, tools, row);
 
 			const st = detail.status;
 			// A call still running keeps the output already streamed to this transcript: the server's list does not carry it,
@@ -698,13 +698,41 @@ export class ChatState {
 		if (i >= 0) this.items.splice(i, 1);
 	}
 
-	private ingest(items: ChatItem[], tools: Record<string, ToolRun>, seq: number, m: AgentMessage, ts: number) {
+	private ingest(items: ChatItem[], tools: Record<string, ToolRun>, { seq, message: m, createdAt: ts, deferredTextBytes }: StoredMessage) {
 		if (m.role === "user") {
 			items.push({ kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? ts, ...userFields(m) });
 		} else if (m.role === "assistant") {
 			items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, ...assistantFields(m) });
 		} else if (m.role === "toolResult") {
-			tools[m.toolCallId] = toolRunFrom(m);
+			const run = toolRunFrom(m);
+			if (deferredTextBytes) {
+				run.resultSeq = seq;
+				run.toolName = m.toolName;
+				run.deferredText = { bytes: deferredTextBytes, status: "idle" };
+			}
+			tools[m.toolCallId] = run;
+		}
+	}
+
+	/** Fetch the persisted result, not the current workspace file. A missing/reused seq is not this call. */
+	async loadToolText(id: string): Promise<void> {
+		const run = this.tools[id], body = run?.deferredText, seq = run?.resultSeq;
+		if (!run || !body || seq === undefined || body.status === "loading") return;
+		body.status = "loading";
+		const token = this.token;
+		try {
+			const [row] = await this.api.messagesAfter(this.id, seq - 1, 1);
+			if (this.tools[id] !== run || token !== this.token) return;
+			const m = row?.message;
+			if (row?.seq !== seq || m?.role !== "toolResult" || m.toolCallId !== id || m.toolName !== run.toolName
+				|| m.timestamp !== run.endedAt || m.content.length !== 1 || m.content[0]?.type !== "text") {
+				throw new Error("tool result changed");
+			}
+			run.output = m.content[0].text;
+			delete run.deferredText;
+		} finally {
+			// Includes failed and superseded requests. Do not leave a surviving card stuck on loading.
+			if (this.tools[id] === run && run.deferredText === body) body.status = "error";
 		}
 	}
 
@@ -876,6 +904,9 @@ export class ChatState {
 		this.optimistic = [];
 		this.toolPositions.clear();
 		this.usageRevision++;
+		for (const [id, run] of Object.entries(this.tools)) {
+			if (run.resultSeq !== undefined && run.resultSeq >= fromSeq) delete this.tools[id];
+		}
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
 			if ((item.kind === "user" || item.kind === "assistant") && (item.seq === null || item.seq >= fromSeq)) {
