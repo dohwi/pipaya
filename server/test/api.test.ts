@@ -407,7 +407,7 @@ describe("sessions", () => {
 
 		const sse = collectSse(`/sessions/${id}/events`, (ev) => ev.some((e) => e.type === "run_finished"));
 		await Bun.sleep(50); // let the stream attach
-		const sent = await api("POST", `/sessions/${id}/messages`, { text: "hello world" });
+		const sent = await api("POST", `/sessions/${id}/messages`, { text: "hello world", clientRequestId: "echo-key" });
 		expect(sent.status).toBe(202);
 		const events = await sse;
 
@@ -421,6 +421,14 @@ describe("sessions", () => {
 			.map((e) => e.data.event.delta)
 			.join("");
 		expect(deltas).toBe("Echo: hello world");
+		let offset = 0;
+		for (const { data } of events.filter(e => e.type === "message_update" && e.data.event.type === "text_delta")) {
+			expect(data.event.offset).toBe(offset);
+			offset += data.event.delta.length;
+		}
+		const user = events.find(e => e.type === "message_end" && e.data.message.role === "user");
+		expect(user.data.clientRequestId).toBe("echo-key");
+		expect(user.data.message.clientRequestId).toBeUndefined();
 		// Deltas are ephemeral: never persisted, never carry the heavy partial snapshot.
 		expect(events.find((e) => e.type === "message_update").id).toBe(0);
 		expect(events.find((e) => e.type === "message_update").data.event.partial).toBeUndefined();

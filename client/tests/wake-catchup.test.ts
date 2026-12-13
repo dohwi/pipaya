@@ -316,3 +316,17 @@ describe("catching up after the window was in the background", () => {
 		expect(chat.streaming).toBe(false);
 	});
 });
+
+for (const type of ["text", "thinking"]) test(`waking in the middle of a buffered ${type} delta neither repeats nor drops characters`, async () => {
+	let partial = "가";
+	const chat = setup(() => ({ ...base, running: true, streamingMessage: { ...assistant(""), content: [{ type, [type]: partial }] } }));
+	await chat.load();
+	partial = "가🙂나";
+	await chat.catchUp();
+	const push = (delta: string, offset: number) => chat.apply({ id: 0, sessionId: "session", type: "message_update", ts: 1,
+		data: { event: { type: `${type}_delta`, contentIndex: 0, delta, offset } } });
+	push("가", 0);
+	push("🙂나나", 1);
+	push("나", 5);
+	expect(chat.lastAssistant?.blocks[0]).toMatchObject({ type, text: "가🙂나나나" });
+});

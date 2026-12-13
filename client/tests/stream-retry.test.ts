@@ -72,6 +72,27 @@ describe("a reply cut off mid-stream", () => {
 		expect(JSON.stringify(items[0])).toContain("the whole answer");
 	});
 
+	test("reconnect after a missed live retry notice replaces the failed reply but never a newer success", () => {
+		const chat = setup();
+		streamThenFail(chat, "half", 3);
+		chat.apply(event("reply_dropped", { seq: 3 }));
+		chat.apply(event("message_start", { message: { role: "assistant" } }));
+		chat.apply(event("message_end", { seq: 3, message: assistant("complete") }));
+		chat.apply(event("reply_dropped", { seq: 3 }));
+		expect(chat.items).toHaveLength(1);
+		expect(chat.items[0]).toMatchObject({ kind: "assistant", seq: 3, stopReason: "stop" });
+		expect(chat.lastAssistant?.blocks[0]).toEqual({ type: "text", text: "complete" });
+	});
+
+	test("cancelling during backoff keeps the saved reply; only a committed deletion reuses its seq", () => {
+		const chat = setup();
+		streamThenFail(chat, "keep", 3);
+		chat.apply(event("run_retrying", { attempt: 1, maxRetries: 3, delayMs: 2000, restart: true, pendingDrop: true }));
+		chat.apply(event("run_finished", { status: "aborted" }));
+		expect(chat.lastAssistant?.seq).toBe(3);
+		expect(chat.lastAssistant?.blocks[0]).toEqual({ type: "text", text: "keep" });
+	});
+
 	test("a retry before anything streamed leaves the previous answer alone", () => {
 		const chat = setup();
 		chat.apply(event("message_end", { seq: 1, message: assistant("earlier answer") }));

@@ -666,7 +666,7 @@ export const EVENTS: EventDef[] = [
 	{ type: "compaction_finished", persisted: true, description: "The summary is saved; the model now sees it instead of the older messages", data: Type.Object({ tokensBefore: Type.Integer(), context: ContextUsage, usage: Usage }) },
 	{ type: "compaction_failed", persisted: true, description: "A compaction failed or was cancelled; the context is unchanged", data: Type.Object({ aborted: Type.Boolean(), errorMessage: Type.Optional(Type.String()) }) },
 	{ type: "context_updated", persisted: true, description: "The size of what the model will see changed", data: Type.Object({ context: ContextUsage }) },
-	{ type: "run_retrying", persisted: false, description: "The model provider failed for a moment (e.g. 502); the call is retried after delayMs. Live only: cleared by the next message_start or run_finished. `restart` means a reply that had already streamed was dropped and is requested again, so the client discards the partial message it showed", data: Type.Object({ attempt: Type.Integer(), maxRetries: Type.Integer(), delayMs: Type.Integer(), restart: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.String({ maxLength: 200, description: "Short, secret-free cause of the failure (status code, ECONNREFUSED …); absent on older servers" })) }) },
+	{ type: "run_retrying", persisted: false, description: "The model provider failed for a moment (e.g. 502); the call is retried after delayMs. Live only: cleared by the next message_start or run_finished. `restart` means a new attempt is planned. With `pendingDrop`, wait for reply_dropped before discarding the failed message; the backoff may be cancelled", data: Type.Object({ attempt: Type.Integer(), maxRetries: Type.Integer(), delayMs: Type.Integer(), restart: Type.Optional(Type.Boolean()), pendingDrop: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.String({ maxLength: 200, description: "Short, secret-free cause of the failure (status code, ECONNREFUSED …); absent on older servers" })) }) },
 	{ type: "run_queued", persisted: false, description: "The model call waits for a free slot: its connection (`scope` provider) or model (`scope` model) already runs `limit` requests (`maxConcurrent`), so it is sent when one ends instead of failing with 429. `queued: false` when it got its slot or gave up. Live only", data: Type.Object({ queued: Type.Boolean(), active: Type.Integer(), limit: Type.Integer(), scope: Type.Union([Type.Literal("provider"), Type.Literal("model")]) }) },
 	{ type: "run_started", persisted: true, description: "The agent began working. `origin` peer = started by another session's message or a server report to a watcher, schedule = started by a scheduled task, goal = automatic goal continuation (absent in older records = user)", data: Type.Object({ mode: Type.String(), origin: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("peer"), Type.Literal("schedule"), Type.Literal("goal")])) }) },
 	{
@@ -710,6 +710,7 @@ export const EVENTS: EventDef[] = [
 			event: Type.Object({
 				type: Type.String(),
 				contentIndex: Type.Optional(Type.Integer()),
+				offset: Type.Optional(Type.Integer({ minimum: 0, description: "UTF-16 length before this text or thinking delta, including any part already seen in a streamingMessage snapshot" })),
 				delta: Type.Optional(Type.String()),
 				content: Type.Optional(Type.String()),
 				toolCall: Type.Optional(Type.Unknown()),
@@ -721,7 +722,13 @@ export const EVENTS: EventDef[] = [
 		type: "message_end",
 		persisted: true,
 		description: "A message is complete and stored. `seq` matches GET /sessions/:id/messages",
-		data: Type.Object({ seq: Type.Integer(), message: Message }),
+		data: Type.Object({ seq: Type.Integer(), message: Message, clientRequestId: Type.Optional(Type.Union([Type.String(), Type.Null()])) }),
+	},
+	{
+		type: "reply_dropped",
+		persisted: true,
+		description: "A failed assistant reply was removed. Discard it before the same seq is reused, also on reconnect.",
+		data: Type.Object({ seq: Type.Integer() }),
 	},
 	{ type: "tool_execution_start", persisted: true, description: "A tool started", data: Type.Object({ ...ToolRef, args: Type.Unknown() }) },
 	{

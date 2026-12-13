@@ -39,14 +39,19 @@ export class EventBus {
 	private insert: Statement;
 	private selectAll: Statement;
 	private selectSession: Statement;
+	private selectFiltered: Statement;
+	private selectSessionFiltered: Statement;
 	private selectLatest: Statement;
 
 	constructor(private db: Database) {
 		this.insert = db.query("INSERT INTO events (session_id, type, data, ts) VALUES ($sessionId, $type, $data, $ts)");
-		this.selectAll = db.query("SELECT * FROM events WHERE id > $after ORDER BY id LIMIT $limit");
+		this.selectAll = db.query("SELECT * FROM events WHERE id > $after AND id <= $through ORDER BY id LIMIT $limit");
 		this.selectSession = db.query(
-			"SELECT * FROM events WHERE session_id = $sessionId AND id > $after ORDER BY id LIMIT $limit",
+			"SELECT * FROM events WHERE session_id = $sessionId AND id > $after AND id <= $through ORDER BY id LIMIT $limit",
 		);
+		const filtered = "AND type IN (SELECT value FROM json_each($types)) ORDER BY id LIMIT $limit";
+		this.selectFiltered = db.query(`SELECT * FROM events WHERE id > $after AND id <= $through ${filtered}`);
+		this.selectSessionFiltered = db.query(`SELECT * FROM events WHERE session_id = $sessionId AND id > $after AND id <= $through ${filtered}`);
 		// The sequence, not MAX(id): after every row was pruned the cursor must still be the last id handed out.
 		this.selectLatest = db.query("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS id");
 	}
@@ -89,13 +94,73 @@ export class EventBus {
 		return () => this.listeners.delete(entry);
 	}
 
+	/** Transport-only coalescing. Preserve the first token immediately and never cross
+	 * a session, block or event boundary, including events buffered behind replay. */
+	subscribeStream(fn: Listener, sessionId?: string): () => void {
+		type Delta = { type: "text_delta" | "thinking_delta"; contentIndex: number; delta: string };
+		let pending: { frame: PipayaEvent; event: Delta } | undefined;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let previous: { sessionId: string | null; type: string; index: number } | undefined;
+		const flush = () => {
+			clearTimeout(timer);
+			timer = undefined;
+			const batch = pending;
+			pending = undefined;
+			if (batch) fn(batch.frame);
+		};
+		const off = this.subscribe(frame => {
+			const ev = frame.id === 0 && frame.type === "message_update" ? (frame.data as { event?: Delta })?.event : undefined;
+			if (!ev || (ev.type !== "text_delta" && ev.type !== "thinking_delta") || typeof ev.delta !== "string" || !Number.isInteger(ev.contentIndex)) {
+				previous = undefined;
+				flush();
+				fn(frame);
+				return;
+			}
+			if (!previous || previous.sessionId !== frame.sessionId || previous.type !== ev.type || previous.index !== ev.contentIndex) {
+				flush();
+				previous = { sessionId: frame.sessionId, type: ev.type, index: ev.contentIndex };
+				fn(frame);
+				return;
+			}
+			if (!pending) {
+				const event = { ...ev };
+				pending = { event, frame: { ...frame, data: { event } } };
+				timer = setTimeout(() => {
+					try { flush(); } catch { /* like publish, isolate a broken transport */ }
+				}, 8);
+			} else pending.event.delta += ev.delta;
+			if (pending.event.delta.length >= 8192) flush();
+		}, sessionId);
+		return () => { off(); clearTimeout(timer); pending = undefined; };
+	}
+
+	private rows({ sessionId, after, limit }: { sessionId?: string; after: number; limit: number }, through: number, types?: string): EventRow[] {
+		const page = { after, limit, through };
+		if (types) return (sessionId ? this.selectSessionFiltered.all({ ...page, sessionId, types }) : this.selectFiltered.all({ ...page, types })) as EventRow[];
+		return (sessionId ? this.selectSession.all({ ...page, sessionId }) : this.selectAll.all(page)) as EventRow[];
+	}
+
 	history(opts: { sessionId?: string; after: number; limit: number }): PipayaEvent[] {
-		const rows = (
-			opts.sessionId
-				? this.selectSession.all({ sessionId: opts.sessionId, after: opts.after, limit: opts.limit })
-				: this.selectAll.all({ after: opts.after, limit: opts.limit })
-		) as EventRow[];
-		return mapRows(rows, toEvent); // an event whose data is damaged is skipped, not fatal for the replay
+		return mapRows(this.rows(opts, Number.MAX_SAFE_INTEGER), toEvent);
+	}
+
+	/** Subscribe first, then replay up to this snapshot, not into the buffered live stream.
+	 * Count delivered rows, not global ID gaps. A damaged row must not hide the next page.
+	 * At the cap the caller must disconnect for a fresh cursor/snapshot, never jump to live. */
+	*replay(after: number, sessionId?: string, types?: Set<string>) {
+		const through = this.latestId();
+		const filter = types ? JSON.stringify([...types]) : undefined;
+		let remaining = 5000;
+		while (after < through) {
+			const rows = this.rows({ sessionId, after, limit: 500 }, through, filter);
+			const events = mapRows(rows, toEvent);
+			const overflow = events.length > remaining;
+			if (overflow) events.length = remaining;
+			yield { events, overflow };
+			if (overflow || rows.length < 500) return;
+			remaining -= events.length;
+			after = rows.at(-1)!.id;
+		}
 	}
 
 	/** Drop persisted events older than `maxAgeMs`; messages are stored separately and unaffected. */

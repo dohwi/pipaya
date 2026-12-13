@@ -168,7 +168,7 @@ export class SessionManager {
 	private workdirOps: SessionWorkdirs;
 	/** `delegate` use per session: calls in the current run and subagents running right now. */
 	private delegates = new DelegateLimits();
-	/** Chat models usable now (provider/model), for the tool texts; refreshed before a run is set up, at most every few seconds. */
+	/** Chat models usable now (provider/model), refreshed on demand by list_models, at most every few seconds. */
 	private chatModelIds: string[] = [];
 	private chatModelsAt = 0;
 	private refreshingModels?: Promise<void>;
@@ -400,7 +400,6 @@ export class SessionManager {
 
 	/** True once the CLI reopened the conversation (whatever it replayed); false when it was not tried. */
 	private async importTerminalTurnsNow(id: string, sameConversation: boolean): Promise<boolean> {
-		await this.refreshChatModels();
 		const record = this.store.get(id);
 		if (this.closing || !record || record.closed || !this.acp) return false;
 		const model = this.registry.models.getModel(record.provider, record.model);
@@ -424,8 +423,8 @@ export class SessionManager {
 				const seq = live.nextSeq++;
 				if (msg.role === "user") live.currentTurnSeq = seq;
 				this.store.appendMessage(id, seq, msg);
-				live.agent.state.messages = [...live.agent.state.messages, msg];
-				const event = this.bus.publish(id, "message_end", { seq, message: msg });
+				live.agent.state.messages.push(msg);
+				const event = this.bus.publish(id, "message_end", { seq, message: stripToolMessageImages(msg) });
 				this.acpToolMessages.set(msg, { seq, eventId: event.id });
 				this.ext?.notify("message_end", { sessionId: id, message: msg, seq }, id);
 			}
@@ -1870,15 +1869,15 @@ export class SessionManager {
 			const running = this.live.get(id);
 			if (requestedMode === "prompt" && running?.running && !(running.acp && running.stopCause)) throw conflict('session is busy; send with mode "steer" or "follow_up"');
 		}
-		// ACP already has its account and model. Enumerating every provider is only needed for
-		// peer(list_models), not to send a message to the selected CLI.
-		if (!isAcpProvider(record.provider)) await this.refreshChatModels();
+		// The selected model is resolved by ensureLive. Scanning every provider belongs to
+		// peer(list_models), not the critical path of a normal or CLI message.
 		preparing?.throwIfAborted();
 		let fresh = this.store.get(id);
 		if (!fresh) throw notFound("session");
 		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
 		let live = this.ensureLive(fresh);
+		let needsRefresh = !!(input.files?.length || input.images?.length);
 		const uploadDir = isAcpProvider(fresh.provider) ? cwd : workDirOf(fresh);
 
 		const content: ({ type: "text"; text: string } | ImageContent)[] = [{ type: "text", text: input.text }, ...extraParts];
@@ -1904,7 +1903,7 @@ export class SessionManager {
 			const saved = await saveUploads(uploadDir, input.files);
 			content.push({ type: "text", text: filesNote(saved) });
 		}
-		// After all awaits (refreshChatModels / file uploads), wait for any newly started compaction (or auto-mode abort) to settle.
+		// After file uploads, wait for any newly started compaction (or auto-mode abort) to settle.
 		if (isAuto || requestedMode === "prompt") {
 			for (let tries = 0; tries < 20; tries++) {
 				const settleWait = this.settledOrCutLoose.get(live) ?? live.settled;
@@ -1923,15 +1922,19 @@ export class SessionManager {
 				if (rechecked.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 				fresh = rechecked;
 				live = this.ensureLive(fresh);
+				needsRefresh = true;
 			}
 		}
 		preparing?.throwIfAborted();
-		// Re-check closed/deleted after all awaits — zero awaits remain before queueing or starting run().
-		fresh = this.store.get(id);
-		if (!fresh) throw notFound("session");
-		if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
-		if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
-		live = this.ensureLive(fresh);
+		// Nothing could change concurrently on the synchronous path. In particular, don't
+		// rediscover skills, re-read AGENTS.md and rebuild every tool twice for a plain send.
+		if (needsRefresh) {
+			fresh = this.store.get(id);
+			if (!fresh) throw notFound("session");
+			if (fresh.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+			if (isAcpProvider(fresh.provider)) this.workdirOps.assertCurrent(fresh, cwd);
+			live = this.ensureLive(fresh);
+		}
 
 		const question = input[questionNoticeKey];
 		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
@@ -2556,7 +2559,7 @@ export class SessionManager {
 						},
 						dropLastReply: () => this.dropLastReply(id, live),
 						continueRun: () => live.agent.continue(),
-						onRetry: (notice) => this.bus.publish(id, "run_retrying", notice, { ephemeral: true }),
+						onRetry: (notice) => this.bus.publish(id, "run_retrying", notice.restart ? { ...notice, pendingDrop: true } : notice, { ephemeral: true }),
 						catchErrors: true,
 					});
 					if (retried.forceStopped) return; // run_finished was already published when it was cut loose
@@ -2852,7 +2855,7 @@ export class SessionManager {
 			for (const key of candidates.slice(0, take)) omitted.add(key);
 			live.omittedImages = omitted;
 			const reason = retryReason(`${last.errorMessage ?? "request refused"} → leaving ${take} older picture${take === 1 ? "" : "s"} out`);
-			this.bus.publish(id, "run_retrying", { attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
+			this.bus.publish(id, "run_retrying", { attempt: step, maxRetries: IMAGE_RECOVERY_STEPS, delayMs: 0, restart: true, pendingDrop: true, ...(reason ? { reason } : {}) }, { ephemeral: true });
 			this.dropLastReply(id, live);
 			tried = true;
 			try {
@@ -2914,7 +2917,7 @@ export class SessionManager {
 					live.agent.state.thinkingLevel = clampThinkingLevel(latest?.thinkingLevel ?? prevThinking, restoredModel);
 				}
 			},
-			onRetry: (notice) => this.bus.publish(id, "run_retrying", notice, { ephemeral: true }),
+			onRetry: (notice) => this.bus.publish(id, "run_retrying", notice.restart ? { ...notice, pendingDrop: true } : notice, { ephemeral: true }),
 			catchErrors: true,
 		});
 		if (res.forceStopped) return { attempted: false };
@@ -2947,11 +2950,7 @@ export class SessionManager {
 		} catch { return false; } // compact() already published why
 		const after = live.agent.state.messages;
 		const tail = after[after.length - 1];
-		if (tail?.role === "assistant" && tail.stopReason === "error") {
-			this.store.deleteLastMessage(id);
-			live.nextSeq--;
-			live.agent.state.messages = after.slice(0, -1);
-		}
+		if (tail?.role === "assistant" && tail.stopReason === "error") this.dropLastReply(id, live);
 		const next = live.agent.state.messages[live.agent.state.messages.length - 1];
 		return !!next && next.role !== "assistant" && next.role !== "system";
 	}
@@ -3020,6 +3019,8 @@ export class SessionManager {
 		this.store.deleteLastMessage(id);
 		live.nextSeq--;
 		live.agent.state.messages = live.agent.state.messages.slice(0, -1);
+		// run_retrying is live-only and the backoff can be cancelled. Persist the actual removal.
+		this.bus.publish(id, "reply_dropped", { seq: live.nextSeq });
 	}
 
 	private ensureLive(record: SessionRecord, newChat = false): Live {
@@ -3573,7 +3574,11 @@ export class SessionManager {
 			delegateModels: () => this.delegatePolicy(),
 			delegateWidth: () => this.delegates.free(sessionId, this.delegatePolicy().maxConcurrent),
 			delegateSlot: (signal) => this.delegates.slot(sessionId, this.delegatePolicy().maxConcurrent, signal, this.delegateTimeoutMs),
-			chatModels: () => this.chatModelIds,
+			chatModels: async (signal) => {
+				// ACP already refreshed before the final bridge authorization check.
+				if (!this.live.get(sessionId)?.acp) await raceAbort(this.refreshChatModels(), signal);
+				return this.chatModelIds;
+			},
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerEnabled: () => !this.disabledTools().includes("peer"),
 			peers: {
@@ -4030,9 +4035,20 @@ export class SessionManager {
 			this.bus.publish(sessionId, type, data, opts);
 
 		switch (event.type) {
-			case "message_update":
-				pub("message_update", { message: undefined, event: slimAssistantEvent(event.assistantMessageEvent) }, { ephemeral: true });
+			case "message_update": {
+				const delta = event.assistantMessageEvent;
+				const slim = slimAssistantEvent(delta);
+				// The SDK can mutate partial.content ahead of the individual deltas. Count
+				// delivered characters, so a client waking on a newer snapshot can trim overlap.
+				if (delta.type === "text_delta" || delta.type === "thinking_delta") {
+					const offsets = live.streamOffsets ??= new Map();
+					const offset = offsets.get(delta.contentIndex) ?? 0;
+					offsets.set(delta.contentIndex, offset + delta.delta.length);
+					Object.assign(slim, { offset });
+				}
+				pub("message_update", { event: slim }, { ephemeral: true });
 				return;
+			}
 			case "tool_execution_start":
 				if (event.toolName !== "peer") this.peers.noteWork(sessionId);
 				pub(event.type, event);
@@ -4041,6 +4057,7 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				if (event.message.role === "assistant") live.streamOffsets = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
 				pub(
 					"message_start",
@@ -4077,8 +4094,10 @@ export class SessionManager {
 				if (event.message.role === "user") {
 					live.currentTurnSeq = seq;
 				}
+				let requestKey = this.deferredRequestKey.get(event.message);
 				if (live.recallCandidate && (event.message === live.recallCandidate.message || (live.recallCandidate.userSeq === null && event.message.role === "user" && event.message.timestamp === live.recallCandidate.message.timestamp))) {
 					live.recallCandidate.userSeq = seq;
+					requestKey ??= this.recallRequestKey.get(live.recallCandidate);
 				}
 				// Remember the reasoning strength this reply was written with (the session's setting can change later).
 				const st = live.agent.state;
@@ -4115,7 +4134,11 @@ export class SessionManager {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}
 				}
-				const published = pub("message_end", { seq, message: stripToolMessageImages(event.message) });
+				const published = pub("message_end", {
+					seq, message: stripToolMessageImages(event.message),
+					// Transport metadata only, never part of the model-visible message.
+					...(event.message.role === "user" ? { clientRequestId: requestKey?.slice(sessionId.length + 1) ?? null } : {}),
+				});
 				if (live.acp && (event.message.role === "toolResult" || (event.message.role === "assistant" && event.message.stopReason === "toolUse"))) this.acpToolMessages.set(event.message, { seq, eventId: published.id });
 				this.ext?.notify("message_end", { sessionId, message: event.message, seq }, sessionId);
 				return;

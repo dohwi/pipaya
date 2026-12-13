@@ -84,6 +84,10 @@ describe("a stream cut off mid-reply", () => {
 		const assistant = msgs.filter((m) => m.role === "assistant").map((m) => m.message);
 		expect(assistant).toHaveLength(1); // the half-written reply is not kept
 		expect(assistant[0].stopReason).toBe("stop");
+		const replay = app.bus.history({ sessionId: id, after: 0, limit: 100 });
+		const seq = msgs.find(m => m.role === "assistant").seq;
+		expect(replay.filter(e => (e.type === "message_end" || e.type === "reply_dropped") && (e.data as { seq: number }).seq === seq)
+			.map(e => e.type)).toEqual(["message_end", "reply_dropped", "message_end"]);
 		expect(JSON.stringify(assistant[0].content)).toContain("Echo: hello");
 		expect((await api("GET", `/sessions/${id}/status`)).json.lastError).toBeNull();
 	});
