@@ -62,12 +62,10 @@
 			onchange={id => onchange?.(id === "auto" ? null : (id as ServiceTier))} />
 	{:else if inline}
 		<span class="opt-label" title={hint}>{label}</span>
-		<div class="stack">
-			<Ladder {label} value={value ?? "auto"} {disabled} autofocus={autoopen}
-				options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
-				onchange={id => onchange?.(id === "auto" ? null : id)} />
-			{#if value && paid(value)}<small class="hint">{cli ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
-		</div>
+		<Ladder {label} value={value ?? "auto"} {disabled} autofocus={autoopen}
+			options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
+			onchange={id => onchange?.(id === "auto" ? null : id)} />
+		{#if value && paid(value)}<small class="hint tier-note">{cli ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
 	{:else}
 	<div class="tier-row" use:recentreOn={`${loaded}:${choices.join(",")}`}>
 		<div class="section-label">{label}</div>
@@ -88,6 +86,8 @@
 	/* label, ladder, then its hint 4px under it: the same stack as the effort ladders on the model page */
 	.tier-row { display: grid; gap: 8px; }
 	.stack { display: grid; gap: 4px; }
+	/* A separate grid row keeps the speed label centred on its ladder even when this hint wraps. */
+	.tier-note { grid-column: 2; text-align: center; }
 	/* whole-pixel line box: the body's 1.55 left the modal height fractional (547.38px) */
 	.hint { line-height: 16px; }
 	/* a <p> here sits in a flex column with its own gap: the browser's 1em margins doubled the space around it */

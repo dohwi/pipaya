@@ -67,12 +67,16 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   - **An ordered strength or speed is a `Ladder`**: round 12px nodes on a quiet 2px rail ("○─○─●─○", the rail stops
     4px short of each ring), each name (12px) under its node, 36px tall, no frame. Names stay quiet; only the chosen
     and hovered step show their colour (a strength its `data-level` colour), so seven strengths do not shout. Columns
-    are equal and at most 80px, so the first node sits on the row's left edge. Seven or more steps on a phone: 11px names.
+    are equal and at most 80px. Seven or more steps on a phone: 11px names.
   - **A one-of list whose options carry a description** (an extension's `select` dialog, an agent's question with
     descriptions) stays a list of rows, drawn like `PickerOption`: no frame per row, the chosen row fills
     (`--bg-active`), the hovered one tints. An answered question button fills the same way (no white ring).
-  - **In a picker whose job is a list** (the model picker), the chosen item's options are rows under the list, under
-    one hairline: the name (13px, `--text-dim`) in a column as wide as the longest name, the choice beside it. A strength
+  - **`PickerModal`** keeps the rows and their keyboard focus ring on the search field's edges, with the scrollbar in
+    the gutter. Use `verticalFade` on the list inside a `.vfade` host: fade only the ends hiding more results, never
+    the search field or the options. Re-centre the dialog when filtering changes its height (phones stay bottom sheets).
+  - **In the model picker**, the chosen item's options sit under one hairline. Centre each name (13px, `--text-dim`)
+    vertically beside its control, excluding any hint. The controls share a centre line on the dialog; on phones the
+    name column takes only its longest name's width and controls centre in the remaining space. A strength
     or speed is a `Ladder` (every step one tap away, the horizontal room the dialog has anyway); a choice that is not an
     order (the account) is a `Select sm`. What the speeds mean is the name's tooltip; only a costly speed, once chosen,
     adds one hint line under its ladder.

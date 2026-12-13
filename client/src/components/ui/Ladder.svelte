@@ -70,8 +70,8 @@
 </div>
 
 <style>
-	/* Equal columns, each at most 80px, so three speeds do not spread over a whole dialog and the first node always sits
-	   on the row's left edge (a strength row and a speed row under it start on one line). */
+	/* Equal columns, each at most 80px, so three speeds do not spread over a whole dialog.
+	   The parent chooses how to align ladders with different numbers of steps. */
 	.ladder {
 		flex-shrink: 0;
 		display: grid;
