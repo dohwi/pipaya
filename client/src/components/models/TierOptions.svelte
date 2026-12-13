@@ -11,14 +11,19 @@
 	 * `model`: the OpenRouter catalog id whose speeds are looked up. `offered`: a proxy model's own speeds (its owner listed
 	 * them), so nothing is looked up. `proxy`: the speed goes to a proxy, not OpenRouter (only the hint changes).
 	 */
-	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, cell = false, autoopen = false, anchor, onclose, label = t("응답 속도"), disabled = false, onchange }: {
+	let { api, model, value = null, lookup = true, offered, proxy: viaProxy = false, cli = false, cell = false, inline = false, autoopen = false, anchor, onclose, label = t("응답 속도"), disabled = false, onchange }: {
 		/** Only needed to look speeds up in the catalog (`lookup` without `offered`). */
 		api?: Api | null; model: string; lookup?: boolean; offered?: readonly ServiceTier[]; proxy?: boolean; label?: string; value?: ServiceTier | null; onchange?: (v: ServiceTier | null) => void;
 		/** An agent CLI model: fast is the CLI's own fast mode, switched on the CLI (nothing goes to a proxy). */
 		cli?: boolean;
-		/** the model picker's option bar: a "속도 <choice> ▾" cell whose list carries the hint */
+		/** a "속도 <choice> ▾" Select cell whose list carries the hint (with `anchor`: the composer's speed tag menu) */
 		cell?: boolean;
-		/** cell: open its menu on mount */
+		/**
+		 * the model picker's option rows: the name and the ladder as two cells of the picker's grid (no wrapper), what the
+		 * choices mean in the name's tooltip and, once a costly speed is chosen, in a line under the ladder
+		 */
+		inline?: boolean;
+		/** cell: open its menu on mount; inline: focus the chosen step */
 		autoopen?: boolean;
 		/** cell: no cell of its own, the menu opens beside this element (Select's `anchor`) */
 		anchor?: HTMLElement | null;
@@ -55,6 +60,14 @@
 			options={[{ value: "auto", label: t("자동") }, ...choices.map(id => ({ value: id as string, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ value: value as string, label: tierLabel(value), disabled: true }] : [])]}
 			note={hint} {autoopen} {anchor} {onclose}
 			onchange={id => onchange?.(id === "auto" ? null : (id as ServiceTier))} />
+	{:else if inline}
+		<span class="opt-label" title={hint}>{label}</span>
+		<div class="stack">
+			<Ladder {label} value={value ?? "auto"} {disabled} autofocus={autoopen}
+				options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
+				onchange={id => onchange?.(id === "auto" ? null : id)} />
+			{#if value && paid(value)}<small class="hint">{cli ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
+		</div>
 	{:else}
 	<div class="tier-row" use:recentreOn={`${loaded}:${choices.join(",")}`}>
 		<div class="section-label">{label}</div>
@@ -69,7 +82,7 @@
 {:else if !onchange && tiers.length}
 	<p class="hint note">{t("OpenRouter 응답 등급: {tiers}. 속도는 OpenRouter에 직접 연결할 때만 고를 수 있습니다.", { tiers: tiers.map(tierLabel).join(", ") })}</p>
 {/if}
-{#if failed && !cell}<small class="hint">{t("응답 등급을 확인하지 못했습니다.")}</small>{/if}
+{#if failed && !cell && !inline}<small class="hint">{t("응답 등급을 확인하지 못했습니다.")}</small>{/if}
 
 <style>
 	/* label, ladder, then its hint 4px under it: the same stack as the effort ladders on the model page */

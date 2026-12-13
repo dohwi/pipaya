@@ -13,6 +13,7 @@
 	import PickerOption from "../ui/PickerOption.svelte";
 	import { chatModelOptions } from "../../lib/chat-model-options";
 	import Select from "../ui/Select.svelte";
+	import Ladder from "../ui/Ladder.svelte";
 	import { accountModelsFor, autoModelFor, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { serialSaves } from "../../lib/serial-saves";
@@ -302,20 +303,22 @@
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
 		{#if (reasoning && sel) || showsTier || (auto && accountChoices.length)}
-		<!-- the chosen model's options in one framed bar under the list, split into equal cells: the list keeps the dialog's
-		     height; each cell opens its own short menu (what the choices mean sits at the menu's foot) -->
-		<div class="optbar" role="group" aria-label={t("모델 옵션")}>
+		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (the
+		     strengths and speeds as the steps of a ladder, one tap away; the accounts, not an order, as a dropdown) -->
+		<div class="opts" role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
-				<span class="acct-chip" title={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>
-					<Select cell size="sm" prefix={t("계정")} label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
+				<span class="opt-label" title={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
+				<div class="acct">
+					<Select size="sm" width="min(100%, 320px)" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
 						note={concreteOnly ? t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.") : t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 그 계정에서 실행합니다.")} />
-				</span>
+				</div>
 			{/if}
 			{#if reasoning && sel}
-				<Select cell size="sm" prefix={t("추론")} label={t("추론 강도")} options={available.map((l) => ({ value: l, label: l, level: l }))} value={shownLvl ?? ""} onchange={(l) => strength(l as ThinkingLevel)} autoopen={opening === "level"} />
+				<span class="opt-label">{t("추론")}</span>
+				<Ladder label={t("추론 강도")} options={available.map((l) => ({ id: l, label: l, level: l }))} value={shownLvl} onchange={strength} autofocus={opening === "level"} />
 			{/if}
 			{#if showsTier && info}
-				{#key info.provider + ":" + info.id}<TierOptions cell api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}
+				{#key info.provider + ":" + info.id}<TierOptions inline label={t("속도")} api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}
 			{/if}
 		</div>
 		{/if}
@@ -420,51 +423,31 @@
 		height: 14px;
 		stroke-width: 1.8;
 	}
-	/* the option bar: one 32px frame the width of the list, equal cells with a short hairline between them, each cell's
-	   "name choice ▾" centred in it (Select `cell`); one or two options share the width the same way */
-	.optbar {
+	/* the options under the list: a name column as wide as its longest name, the choices beside it. A hairline above
+	   parts them from the list; the names start on the model names' line (the rows' 12px inset). Rows 36px (a ladder)
+	   or 34px (the account dropdown), 4px apart. */
+	.opts {
 		flex: none;
 		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: minmax(0, 1fr);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-control);
+		grid-template-columns: max-content minmax(0, 1fr);
+		align-items: start;
+		gap: 4px 16px;
+		padding: 12px 12px 0;
+		margin-top: -4px; /* the body's 12px gap less 4: the hairline sits 8px under the list, 12px over the first row */
+		border-top: 1px solid var(--border);
 	}
-	.optbar > :global(*) {
-		border-radius: 0;
+	/* on a ladder row the name's 16px line box sits on the nodes' centre line (2px inset + half the 12px node = 8px) */
+	.opts :global(.opt-label) {
+		font-size: var(--fs-sm);
+		line-height: 16px;
+		font-weight: 500;
+		color: var(--text-dim);
+		white-space: nowrap;
 	}
-	/* a short hairline between cells, like Segmented's */
-	.optbar > :global(* + *) {
-		position: relative;
+	.opts .opt-label:has(+ .acct) {
+		align-self: center; /* beside the 34px dropdown: on its centre line */
 	}
-	.optbar > :global(* + *)::before {
-		content: "";
-		position: absolute;
-		inset-block: 0;
-		left: 0;
-		width: 1px;
-		height: 16px;
-		margin-block: auto; /* the middle 16px of the cell */
-		background: var(--border);
-		pointer-events: none;
-	}
-	/* the outer cells round with the frame, so their hover fill and focus ring follow its corners (10px less the 1px border) */
-	.optbar > :global(:first-child) {
-		border-top-left-radius: calc(var(--radius-control) - 1px);
-		border-bottom-left-radius: calc(var(--radius-control) - 1px);
-	}
-	.optbar > :global(:last-child) {
-		border-top-right-radius: calc(var(--radius-control) - 1px);
-		border-bottom-right-radius: calc(var(--radius-control) - 1px);
-	}
-	@media (hover: hover) {
-		.optbar :global(button.trigger:hover:not(:disabled)) {
-			background: var(--bg-hover);
-		}
-	}
-	/* the account cell: a pinned account's email shortens inside its third */
-	.acct-chip {
-		display: flex;
+	.acct {
 		min-width: 0;
 	}
 	.manage {
