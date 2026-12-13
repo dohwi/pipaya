@@ -50,7 +50,7 @@ function validAnnotation(v: AnnotationDraft | undefined): boolean {
 	if (!v || !v.original || typeof v.original.data !== "string" || !v.original.data || !["image/png", "image/jpeg"].includes(v.original.mimeType) || !Array.isArray(v.marks) || !v.marks.length) return false;
 	const point = (p: { x: number; y: number }) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
 	return v.marks.every(m => m && Number.isFinite(m.width) && m.width > 0 && typeof m.color === "string" && (
-		m.kind === "pen" ? Array.isArray(m.points) && m.points.every(point) : m.kind === "text" ? typeof m.text === "string" && point(m.at) : (m.kind === "box" || m.kind === "arrow") && point(m.from) && point(m.to)));
+		m.kind === "pen" ? Array.isArray(m.points) && m.points.every(point) : m.kind === "text" ? typeof m.text === "string" && point(m.at) : (m.kind === "box" || m.kind === "arrow" || m.kind === "line") && point(m.from) && point(m.to)));
 }
 
 const isStored = (v: unknown): v is StoredAttachments => {

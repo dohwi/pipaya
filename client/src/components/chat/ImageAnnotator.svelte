@@ -35,13 +35,14 @@
 	} = $props();
 
 	type Tool = Annotation["kind"] | "move";
-	/** One-letter shortcuts, as in most editors (V select, R rectangle, A arrow, P pen, T text). */
-	const keys: Record<Tool, string> = { move: "V", box: "R", arrow: "A", pen: "P", text: "T" };
-	const icons: Record<Tool, IconName> = { move: "cursor", box: "square", arrow: "arrow-up-right", pen: "pencil", text: "type" };
+	/** One-letter shortcuts, as in most editors (V select, R rectangle, A arrow, L line, P pen, T text). */
+	const keys: Record<Tool, string> = { move: "V", box: "R", arrow: "A", line: "L", pen: "P", text: "T" };
+	const icons: Record<Tool, IconName> = { move: "cursor", box: "square", arrow: "arrow-up-right", line: "line", pen: "pencil", text: "type" };
 	const tools = $derived(([
 		{ id: "move", label: t("선택") },
 		{ id: "box", label: t("사각형") },
 		{ id: "arrow", label: t("화살표") },
+		{ id: "line", label: t("직선") },
 		{ id: "pen", label: t("펜") },
 		{ id: "text", label: t("텍스트") },
 	] satisfies { id: Tool; label: string }[]).map((o) => ({ ...o, title: `${o.label} (${keys[o.id]})` })));
@@ -395,7 +396,19 @@
 			if (last && last.x === point.x && last.y === point.y) return;
 			active.points.push(point);
 			active = { ...active };
-		} else active = { ...active, to: point };
+		} else active = { ...active, to: e.shiftKey && active.kind !== "box" ? snapAngle(active.from, point) : point };
+	}
+
+	/** Shift held while drawing a line or an arrow: the far end snaps to the nearest 45°, kept on the picture. */
+	function snapAngle(from: ImagePoint, to: ImagePoint): ImagePoint {
+		const length = Math.hypot(to.x - from.x, to.y - from.y);
+		const angle = Math.round(Math.atan2(to.y - from.y, to.x - from.x) / (Math.PI / 4)) * (Math.PI / 4);
+		const dx = Math.cos(angle);
+		const dy = Math.sin(angle);
+		// shorten along the snapped direction until the end fits inside the image
+		const room = (d: number, start: number, limit: number) => d > 1e-9 ? (limit - start) / d : d < -1e-9 ? -start / d : Infinity;
+		const fit = Math.min(length, room(dx, from.x, imageWidth), room(dy, from.y, imageHeight));
+		return { x: from.x + dx * fit, y: from.y + dy * fit };
 	}
 
 	function up(e: PointerEvent) {
@@ -405,7 +418,7 @@
 			follow(e);
 			if ((g.kind === "drag" || g.kind === "handle") && g.moved && dragged && selected !== undefined && hasInk(dragged[selected]!)) commit(dragged);
 			else if (g.kind === "draw" && active && add(active) && active.kind !== "pen") {
-				// A box or an arrow is usually one per spot: hand back the select tool with it picked, ready to nudge or restyle.
+				// A box, an arrow or a line is usually one per spot: hand back the select tool with it picked, ready to nudge or restyle.
 				tool = "move";
 				selected = marks.length - 1;
 			}

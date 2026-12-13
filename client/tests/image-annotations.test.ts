@@ -114,6 +114,23 @@ describe("image annotations", () => {
 		expect(reshapeMark(arrow, 0, { x: 5, y: 5 })).toMatchObject({ from: { x: 5, y: 5 }, to: { x: 30, y: 0 } });
 	});
 
+	test("a line is an arrow without its head: hit on its ink, two end handles, one plain stroke", () => {
+		const line: Annotation = { ...ink, kind: "line", from: { x: 20, y: 50 }, to: { x: 100, y: 50 } };
+		expect(hasInk({ ...line, to: line.from })).toBe(false);
+		expect(hitMark([line], { x: 60, y: 53 }, 2, image, measure)).toBe(0);
+		expect(hitMark([line], { x: 60, y: 60 }, 2, image, measure)).toBeUndefined();
+		expect(markHandles(line)).toEqual([line.from, line.to]);
+		expect(reshapeMark(line, 1, { x: 90, y: 10 })).toMatchObject({ from: line.from, to: { x: 90, y: 10 } });
+		expect(moveMark(line, 10, -10, image, measure)).toMatchObject({ from: { x: 30, y: 40 }, to: { x: 110, y: 40 } });
+		const calls: unknown[][] = [];
+		const ctx = new Proxy({ canvas: { width: 200, height: 100 } } as Record<string, unknown>, {
+			get: (target, key) => key in target ? target[key as string] : (...args: unknown[]) => calls.push([key, ...args]),
+			set: (target, key, value) => { target[key as string] = value; return true; },
+		}) as unknown as CanvasRenderingContext2D;
+		paintAnnotations(ctx, {} as HTMLImageElement, [line]);
+		expect(calls.slice(2)).toEqual([["beginPath"], ["moveTo", 20, 50], ["lineTo", 100, 50], ["stroke"]]);
+	});
+
 	test("finds the nearest handle within reach, and none on pens or text", () => {
 		const box: Annotation = { ...ink, kind: "box", from: { x: 0, y: 0 }, to: { x: 10, y: 10 } };
 		expect(hitHandle(box, { x: 9, y: 1 }, 3)).toBe(1);
