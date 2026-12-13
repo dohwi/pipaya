@@ -194,7 +194,9 @@
 	}
 	.choice { overflow-wrap: anywhere; }
 	/* Keep columns still when the longer default label changes weight on selection. */
-	.choice :global(.seg) { width: min(100%, 288px); }
+	@media (min-width: 641px) {
+		.choice :global(.seg) { width: 288px; }
+	}
 	@media (max-width: 640px) {
 		.identity { grid-template-columns: minmax(0, 1fr); }
 		section { gap: 12px; }
