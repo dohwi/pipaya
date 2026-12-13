@@ -42,3 +42,12 @@ replay.push({ text: "new question", messages: [] });
 measure("ACP import, rewritten prompts", () => {
 	if (newTurns(replay, history, count)[0]?.text !== "new question") throw Error("incorrect match");
 }, 5);
+
+// Similar prompts and a short instruction used to collapse a fixed-width prefix index.
+const stored = ["r", ...history.map(text => `review the following change in detail: ${text}`)];
+const partial = stored.slice(0, Math.max(1, Math.floor(count * 2 / 3))).map(text => ({ text, messages: [] }));
+partial.push({ text: "new question", messages: [] });
+measure("ACP import, missing tail and common prefix", () => {
+	const fresh = newTurns(partial, stored);
+	if (fresh.length !== 1 || fresh[0]?.text !== "new question") throw Error("incorrect boundary");
+}, 5);

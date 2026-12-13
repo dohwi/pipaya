@@ -279,6 +279,60 @@ export function promptText(message: { role: string; content?: unknown }): string
 
 const samePrompt = (a: string, b: string) => !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a));
 
+/** Two texts match when either is a prefix of the other. Index distinct replay
+ * strings in lexical order: extensions are contiguous, shorter prefixes follow
+ * parent links. Only actual matches enter the result, even if one prompt is "a". */
+function promptIndex(replay: string[]) {
+	const positions = new Map<string, number[]>();
+	for (let i = replay.length - 1; i >= 0; i--) {
+		const text = replay[i]!;
+		if (!text) continue;
+		const bucket = positions.get(text);
+		if (bucket) bucket.push(i); else positions.set(text, [i]);
+	}
+	const texts = [...positions.keys()].sort();
+	const groups = texts.map(text => positions.get(text)!);
+	const parent: number[] = [], counts = [0];
+	for (let i = 0; i < texts.length; i++) {
+		let j = i - 1;
+		while (j >= 0 && !texts[i]!.startsWith(texts[j]!)) j = parent[j]!;
+		parent.push(j);
+		counts.push(counts[i]! + groups[i]!.length);
+	}
+	return (prompt: string) => {
+		let lo = 0, hi = texts.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (texts[mid]! < prompt) lo = mid + 1;
+			else hi = mid;
+		}
+		// Represent all extensions as one range, not an array per occurrence of "y".
+		let end = lo;
+		hi = texts.length;
+		while (end < hi) {
+			const mid = (end + hi) >>> 1;
+			if (texts[mid]!.startsWith(prompt)) end = mid + 1;
+			else hi = mid;
+		}
+		const shorter: number[][] = [];
+		let size = counts[end]! - counts[lo]!;
+		// Any strict prefix must be the immediate predecessor or one of its ancestors.
+		for (let i = lo - 1; i >= 0; i = parent[i]!) {
+			if (prompt.startsWith(texts[i]!)) {
+				shorter.push(groups[i]!);
+				size += groups[i]!.length;
+			}
+		}
+		return {
+			size,
+			*groups() {
+				for (let i = lo; i < end; i++) yield groups[i]!;
+				yield* shorter;
+			},
+		};
+	};
+}
+
 /**
  * The replayed turns the transcript does not hold yet: those after the replayed copy of a stored prompt. The newest
  * stored prompt is looked for first, then older ones (the newest never reached the CLI, its send failed); each matches
@@ -296,22 +350,38 @@ export function newTurns(turns: ReplayedTurn[], storedPrompts: string[], unmatch
 	// Usually the newest prompt is present. Don't build an index for that case.
 	const last = prompts.length - 1;
 	for (let i = replay.length - 1; i >= 0; i--) if (matches(i, last)) return turns.slice(i + 1);
-	if (last > 0) {
-		// A CLI can add a hint to either copy. Equal prefixes are necessary, not sufficient:
-		// only use a key as long as the shortest nonempty prompt, then check both full texts.
-		let width = 32;
-		for (const text of prompts) width = Math.min(width, text.length);
-		for (const text of replay) if (text) width = Math.min(width, text.length);
-		const candidates = new Map<string, number[]>();
-		for (let i = replay.length - 1; i >= 0; i--) {
-			const key = replay[i]!.slice(0, width);
-			const bucket = candidates.get(key);
-			if (bucket) bucket.push(i); else candidates.set(key, [i]);
-		}
-		for (let s = last - 1; s >= 0; s--) {
-			const bucket = candidates.get(prompts[s]!.slice(0, width));
-			if (bucket) for (const i of bucket) if (matches(i, s)) return turns.slice(i + 1);
+	if (last > 1) {
+		// If the CLI rewrote all the prompts (e.g. prepended a label), there cannot
+		// be a prefix match when the two sets have no first character in common.
+		const initials = new Set(replay.map(text => text.charCodeAt(0)));
+		if (!prompts.some(text => initials.has(text.charCodeAt(0)))) return turns.slice(Math.min(unmatched, turns.length));
+		const candidates = promptIndex(replay);
+		const checked = new Map<string, Set<string>>();
+		// Adjacent queries share a prompt. Probe the rarer half of each pair, so even
+		// thousands of repetitions of "continue" only need the distinct prior question.
+		let prev = candidates(prompts[last - 1]!);
+		for (let s = last - 1; s > 0; s--) {
+			const text = prompts[s]!, before = prompts[s - 1]!;
+			const recent = prev;
+			prev = candidates(before);
+			if (!recent.size || !prev.size) continue;
+			// A pair that failed once cannot succeed elsewhere in the stored history.
+			const seen = checked.get(text);
+			if (seen?.has(before)) continue;
+			if (seen) seen.add(before); else checked.set(text, new Set([before]));
+			const shift = prev.size < recent.size ? 1 : 0;
+			let best = -1;
+			for (const group of (shift ? prev : recent).groups()) {
+				for (const pos of group) {
+					const i = pos + shift;
+					if (i <= best) break;
+					if (i < replay.length && matches(i, s)) { best = i; break; }
+				}
+			}
+			if (best >= 0) return turns.slice(best + 1);
 		}
 	}
+	// Only the first stored prompt may match without a predecessor.
+	if (last > 0) for (let i = replay.length - 1; i >= 0; i--) if (matches(i, 0)) return turns.slice(i + 1);
 	return turns.slice(Math.min(unmatched, turns.length));
 }
