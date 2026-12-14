@@ -13,6 +13,7 @@ Native push registration and tap metadata for the trusted host
 - `allow-install-apk`
 - `allow-clear-notifications`
 - `allow-set-audio-ducking`
+- `allow-copy-image`
 
 ## Permission Table
 
@@ -22,6 +23,58 @@ Native push registration and tap metadata for the trusted host
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`pipaya-push:allow-clear-notifications`
+
+</td>
+<td>
+
+Enables the clear_notifications command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pipaya-push:deny-clear-notifications`
+
+</td>
+<td>
+
+Denies the clear_notifications command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pipaya-push:allow-copy-image`
+
+</td>
+<td>
+
+Enables the copy_image command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pipaya-push:deny-copy-image`
+
+</td>
+<td>
+
+Denies the copy_image command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -156,6 +209,32 @@ Denies the register command without any pre-configured scope.
 <tr>
 <td>
 
+`pipaya-push:allow-set-audio-ducking`
+
+</td>
+<td>
+
+Enables the set_audio_ducking command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`pipaya-push:deny-set-audio-ducking`
+
+</td>
+<td>
+
+Denies the set_audio_ducking command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `pipaya-push:allow-set-system-bars`
 
 </td>
@@ -204,56 +283,4 @@ Denies the update_progress command without any pre-configured scope.
 
 </td>
 </tr>
-<tr>
-<td>
-
-`pipaya-push:allow-clear-notifications`
-
-</td>
-<td>
-
-Enables the clear_notifications command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`pipaya-push:deny-clear-notifications`
-
-</td>
-<td>
-
-Denies the clear_notifications command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`pipaya-push:allow-set-audio-ducking`
-
-</td>
-<td>
-
-Enables the set_audio_ducking command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`pipaya-push:deny-set-audio-ducking`
-
-</td>
-<td>
-
-Denies the set_audio_ducking command without any pre-configured scope.
-
-</td>
-</tr>
-
 </table>

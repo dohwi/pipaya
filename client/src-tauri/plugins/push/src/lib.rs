@@ -153,9 +153,26 @@ async fn set_audio_ducking<R: Runtime>(_app: tauri::AppHandle<R>, duck: bool) ->
     }
 }
 
+#[tauri::command]
+async fn copy_image<R: Runtime>(_app: tauri::AppHandle<R>, png: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return _app
+        .state::<Push<R>>()
+        .0
+        .run_mobile_plugin_async::<serde_json::Value>("copyImage", serde_json::json!({ "png": png }))
+        .await
+        .map(|_| ())
+        .map_err(|_| "Image clipboard unavailable".to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = png;
+        Err("Android only".into())
+    }
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("pipaya-push")
-        .invoke_handler(tauri::generate_handler![register, pending_tap, set_system_bars, device_name, download_apk, update_progress, install_apk, clear_notifications, set_audio_ducking])
+        .invoke_handler(tauri::generate_handler![register, pending_tap, set_system_bars, device_name, download_apk, update_progress, install_apk, clear_notifications, set_audio_ducking, copy_image])
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
             _app.manage(Push(
