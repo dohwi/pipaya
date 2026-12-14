@@ -389,6 +389,9 @@ describe("context API and application", () => {
 			expect(request[0].content).toBe(applied.effectiveSystemPrompt);
 			expect(request.at(-1).role).toBe("tool");
 			expect(request.at(-1).content).toContain("pkg-rule");
+			const listOnly = (await api("POST", "/sessions", { cwd: f.cwd, tools: ["ls"] })).json.id;
+			await run(listOnly, '!ls {"path":"pkg"}');
+			expect(JSON.stringify(upstream.requests.at(-1)!.body.messages)).not.toContain("pkg-rule");
 
 			// An existing transcript without v6 snapshot remains preview until a real run.
 			const legacyDb = openDb(cfg.dbPath);

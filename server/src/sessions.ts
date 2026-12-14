@@ -3588,8 +3588,10 @@ export class SessionManager {
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
 	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>) {
 		const ctx = this.toolContext(id, readTracker, cwd);
-		ctx.fileTarget = (args, path) => this.fileTargets.set(args, path);
-		return buildTools(enabledTools(this.toolPlan(names, id)), cwd, [], ctx, this.sessionToolDefs(id));
+		const enabled = enabledTools(this.toolPlan(names, id));
+		const defs = this.sessionToolDefs(id);
+		if (enabled.includes("read") && defs.read === TOOL_DEFS.read) ctx.fileTarget = (args, path) => this.fileTargets.set(args, path);
+		return buildTools(enabled, cwd, [], ctx, defs);
 	}
 
 	private bridgeToolNames(id: string): string[] {

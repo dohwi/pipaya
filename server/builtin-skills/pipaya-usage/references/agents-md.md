@@ -30,7 +30,7 @@ Writing the global file:
 3. Keep it short and imperative: environment facts, hard rules, commands. No secrets.
 4. Tell the user it applies from the next message.
 
-**Subtree `AGENTS.md` (tool-time):** Successful native `read`, `write`, `edit`, `ls`, `grep`, and `glob` calls targeting a path inside the session's original `cwd` append matching subtree `AGENTS.md` files to the tool output once per run as untrusted guidance, leaving the system prompt prefix unchanged. When tool-call or tool-result hooks are installed, only paths are suggested: use `read` to apply the usual guards. Parent rules win over nested files, symlink aliases are skipped, and discovery is capped at the first **16** directory levels, **128** probes per run, **8 KiB** per file, and **16 KiB** total rendered.
+**Subtree `AGENTS.md` (tool-time):** Successful native `read`, `write`, `edit`, `ls`, `grep`, and `glob` calls targeting a path inside the session's original `cwd` append matching subtree `AGENTS.md` files to the tool output once per run as untrusted guidance, leaving the system prompt prefix unchanged. This requires the built-in `read` tool. When tool-call or tool-result hooks are installed, only paths are suggested: use `read` to apply the usual guards. Parent rules win over nested files, symlink aliases are skipped, and discovery is capped at the first **16** directory levels, **128** probes per run, **8 KiB** per file, and **16 KiB** total rendered.
 
 ## Skills
 
