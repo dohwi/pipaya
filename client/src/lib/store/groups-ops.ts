@@ -1,7 +1,6 @@
 import { MAX_PANES, has as layoutHas, panesOf, remove as layoutRemove, worthKeeping } from "../layout";
-import { sessionOrder, tabOf, tabPanes, type DirBlock } from "../nav";
-import type { TerminalInfo } from "../terminal";
-import type { Group, Session } from "../types";
+import { tabOf, tabPanes, type DirBlock } from "../nav";
+import type { Group } from "../types";
 
 /**
  * True when another pane can join `group` (either `group` is undefined, `sessionId` is already inside it, or the
@@ -35,12 +34,6 @@ export interface NeighbourContext {
   group: Group | undefined;
   dirs: readonly DirBlock[];
   lastPane: Readonly<Record<string, string>>;
-  sessions: readonly Session[];
-  groups: readonly Group[];
-  terminals: readonly TerminalInfo[];
-  dirOrder: readonly string[];
-  tabOrder: readonly string[];
-  pinnedTabs: readonly string[];
   shows: (id: string) => boolean;
 }
 
@@ -58,7 +51,7 @@ export function findSessionNeighbour(ctx: NeighbourContext): string | undefined 
     const inGroup = i < 0 ? undefined : (ids[i + 1] ?? ids[i - 1]);
     if (inGroup) return inGroup;
   }
-  const at = tabOf(dirs as DirBlock[], id);
+  const at = tabOf(dirs, id);
   if (at) {
     const i = at.dir.tabs.findIndex((x) => x.id === at.tab.id);
     const sib = at.dir.tabs[i + 1] ?? at.dir.tabs[i - 1];
@@ -66,14 +59,7 @@ export function findSessionNeighbour(ctx: NeighbourContext): string | undefined 
     const pane = sib && (last && shows(last) ? last : tabPanes(sib)[0]);
     if (pane) return pane;
   }
-  const order = sessionOrder(
-    ctx.sessions,
-    ctx.groups,
-    ctx.dirOrder,
-    ctx.tabOrder,
-    ctx.terminals,
-    ctx.pinnedTabs,
-  );
+  const order = dirs.flatMap((d) => d.tabs.flatMap(tabPanes));
   const i = order.indexOf(id);
   return i < 0 ? undefined : (order[i + 1] ?? order[i - 1]);
 }

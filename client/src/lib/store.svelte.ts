@@ -33,7 +33,7 @@ import { applyLinkEvent, applyLiveEvent } from "./server-link-model";
 import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, projectBlocks, projectKey, type SidebarBlock } from "./projects";
+import { flattenBlocks, projectBlocks, projectKey, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -2198,20 +2198,6 @@ class AppStore {
     this.sidebar.prunePinnedTabs(serverId, active, true);
   }
 
-  /** Hand-set directory order of the open server (empty = by recent activity). */
-  get currentDirOrder(): string[] {
-    return (this.serverId && this.sidebar.dirOrder[this.serverId]) || [];
-  }
-
-  /** Hand-set tab order of the open server (empty = the order they were made in). */
-  get currentTabOrder(): string[] {
-    return (this.serverId && this.sidebar.tabOrder[this.serverId]) || [];
-  }
-
-  get currentPinnedTabs(): string[] {
-    return (this.serverId && this.sidebar.pinnedTabs[this.serverId]) || [];
-  }
-
   /** Pre-grouping working directories per server in raw `dirOrder` sequence (what `projectBlocks` and drag-drop slot logic read). */
   rawDirsByServer: Record<string, DirBlock[]> = $derived.by(() => {
     const out: Record<string, DirBlock[]> = {};
@@ -2225,6 +2211,7 @@ class AppStore {
         tabOrder: this.sidebar.tabOrder[id],
         groupDir: this.sidebar.groupDir[id],
         keep: this.sidebar.pinned[id],
+        mayFollowHome: worktreePlacement(link.repos, this.sidebar.overrides(id), this.sidebar.pinned[id]),
         pinnedTabs: this.sidebar.pinnedTabs[id],
       });
     }
@@ -2603,14 +2590,8 @@ class AppStore {
     return findSessionNeighbour({
       id,
       group: this.groupOf(id),
-      dirs: this.dirs,
+      dirs: this.allDirs,
       lastPane: this.lastPane,
-      sessions: this.sessions,
-      groups: this.groups,
-      terminals: this.terminals,
-      dirOrder: this.currentDirOrder,
-      tabOrder: this.currentTabOrder,
-      pinnedTabs: this.currentPinnedTabs,
       shows: (x) => this.shows(x),
     });
   }
