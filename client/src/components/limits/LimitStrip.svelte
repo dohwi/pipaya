@@ -42,7 +42,8 @@
 	/** The edge chevrons: a page of meters that way (they show only on an edge that hides some, see `.hint` below). */
 	function page(direction: -1 | 1) {
 		if (!scroller) return;
-		scroller.scrollBy({ left: direction * Math.max(80, scroller.clientWidth * 0.7), behavior: app.prefs.isReducedMotion ? "auto" : "smooth" });
+		const step = place === "sidebar" ? scroller.clientWidth : Math.max(80, scroller.clientWidth * 0.7);
+		scroller.scrollBy({ left: direction * step, behavior: app.prefs.isReducedMotion ? "auto" : "smooth" });
 	}
 	/** Pinned per keyed block: a late save after a server switch still lands under the server it was made on. */
 	const saver = (s: string) => (strip: number) => rememberView(s, { strip });
@@ -220,12 +221,15 @@
 		flex: 0 1 auto;
 		max-width: min(50%, 560px); /* room for about ten meters; the title (flex 1, min-width in Header) keeps the rest */
 	}
-	/* phone sidebar: its own scrollable row under the logo, sized comfortably instead of squeezing to fit */
+	/* phone sidebar: its own scrollable row under the logo, five equal slots per page, including across family boundaries */
 	.sidebar {
 		flex: none;
 		border-bottom: 1px solid var(--border);
 	}
 	.sidebar > .strip {
+		container-type: inline-size;
+		scroll-snap-type: x mandatory;
+		mask-image: none; /* chevrons signal overflow without fading the fifth meter */
 		gap: 4px;
 		padding: 8px 12px;
 		scroll-padding-inline: 12px; /* snap the first meter to the gutter, not to the pane edge */
@@ -258,15 +262,15 @@
 		opacity: 0.3;
 		pointer-events: none;
 	}
-	/* sidebar: the glyph lands on the 12px gutter (4 + 8 inset), the strip's own gutter shrinks to the 4px meter gap */
+	/* sidebar: the glyph lands on the 12px gutter (4 + 8 inset), the chevrons supply the gutter */
 	.sidebar:has(> :global(.strip[data-fade-start])),
 	.sidebar:has(> :global(.strip[data-fade-end])) {
 		padding-inline: 4px;
 	}
 	.sidebar:has(> :global(.strip[data-fade-start])) > .strip,
 	.sidebar:has(> :global(.strip[data-fade-end])) > .strip {
-		padding-inline: 4px;
-		scroll-padding-inline: 4px;
+		padding-inline: 0;
+		scroll-padding-inline: 0;
 	}
 	.header :global(.iconbtn.hint) {
 		width: 24px;
