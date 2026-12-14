@@ -39,7 +39,7 @@
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
-	import { dirPaneCount, isScheduledDir, workDir, type DirBlock, type Tab } from "../../lib/nav";
+	import { dirPaneCount, isScheduledDir, orderWithHomes, workDir, type DirBlock, type Tab } from "../../lib/nav";
 	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, joinProject, manualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, shortName, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
@@ -320,7 +320,7 @@
 			drop,
 		);
 		if (!res) return;
-		if (res.dirOrder) app.sidebar.setDirOrder(sid, res.dirOrder);
+		if (res.dirOrder) app.sidebar.setDirOrder(sid, orderWithHomes(res.dirOrder, n.dirs));
 		if (res.overrides) app.sidebar.setOverrides(sid, res.overrides);
 		if (res.revealRoot) app.sidebar.reveal(projectKey(sid, res.revealRoot));
 		if (res.promotedFrom && res.revealRoot && app.tabProject?.serverId === sid && app.tabProject.root === res.promotedFrom) {

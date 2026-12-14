@@ -31,6 +31,8 @@ export type Tab =
 export interface DirBlock {
 	path: string;
 	tabs: Tab[];
+	/** Hidden home to move with this row on an explicit drag. */
+	orderHome?: string;
 }
 
 /** The panes a tab shows, in layout order. */
@@ -65,6 +67,8 @@ export interface BlockOpts {
 	matchTerminal?: (t: TerminalInfo) => boolean;
 	/** directories placed by hand */
 	dirOrder?: readonly string[];
+	/** Whether an automatic worktree may borrow its home rank, even on a repeat visit. */
+	mayFollowHome?: (home: string, path: string) => boolean;
 	/** tabs (group / session / terminal ids) placed by hand, across all directories */
 	tabOrder?: readonly string[];
 	/** the folder each group was first listed under (group id -> cwd); kept while one of its panes still works there */
@@ -140,21 +144,46 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 	(o.dirOrder ?? []).forEach((p, i) => { if (!dirRank.has(p)) dirRank.set(p, i); });
 	const rankOf = (path: string, tabs: readonly Tab[]): [number, number] => {
 		const direct = dirRank.get(path);
-		if (direct !== undefined) return [direct, 0];
-		// A worktree not placed in `dirOrder` yet keeps its home folder's slot (right after it) instead of sinking to the bottom.
+		// A shared destination is already a place in its own right. A visitor must
+		// not move its resident chats, terminals or split panes to another slot.
+		const sessions = tabSessions(tabs);
+		const resident = sessions.some((m) => m.activeDir !== path || m.cwd === path)
+			|| tabs.some((t) => t.kind === "terminal" || (t.kind === "group" && t.members.some((m) => !("activeDir" in m))));
+		if (resident) return direct !== undefined ? [direct, 0] : [Number.POSITIVE_INFINITY, 2];
 		let inherited = Number.POSITIVE_INFINITY;
-		for (const m of tabSessions(tabs)) {
-			if (m.activeDir === path && typeof m.cwd === "string") {
-				const homeRank = dirRank.get(m.cwd);
-				if (homeRank !== undefined && homeRank < inherited) inherited = homeRank;
-			}
+		for (const m of sessions) {
+			if (m.activeDir !== path || !m.cwd || m.cwd === path) continue;
+			if (o.mayFollowHome && !o.mayFollowHome(m.cwd, path)) continue;
+			// New folders follow their home. A previously seen worktree only replaces a
+			// missing home, never reorders siblings when the home is still visible.
+			if (direct !== undefined && by.has(m.cwd)) continue;
+			const homeRank = dirRank.get(m.cwd);
+			if (homeRank !== undefined) inherited = Math.min(inherited, homeRank);
 		}
-		return inherited < Number.POSITIVE_INFINITY ? [inherited, 1] : [Number.POSITIVE_INFINITY, 2];
+		if (Number.isFinite(inherited)) return [inherited, 1];
+		return direct !== undefined ? [direct, 0] : [Number.POSITIVE_INFINITY, 2];
 	};
 	return [...by.entries()]
 		.map(([path, d]) => ({ path, d, rank: rankOf(path, d.tabs) }))
 		.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.d.first - b.d.first)
-		.map(({ path, d }) => ({ path, tabs: d.tabs }));
+		.map(({ path, d, rank }) => {
+			const home = rank[1] === 1 ? o.dirOrder?.[rank[0]] : undefined;
+			return home && !by.has(home) ? { path, tabs: d.tabs, orderHome: home } : { path, tabs: d.tabs };
+		});
+}
+
+/** Commit a drag against the slots the user actually sees, including temporarily hidden homes.
+ * Otherwise moving a neighbour across a borrowed slot snaps back on the next render. */
+export function orderWithHomes(order: string[], dirs: readonly DirBlock[]): string[] {
+	const homes = new Map(dirs.filter((d) => d.orderHome).map((d) => [d.path, d.orderHome!]));
+	if (!homes.size) return order;
+	const result = new Set<string>();
+	for (const path of order) {
+		const home = homes.get(path);
+		if (home) result.add(home);
+		result.add(path);
+	}
+	return [...result];
 }
 
 /**
