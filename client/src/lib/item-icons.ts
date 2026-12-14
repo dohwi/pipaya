@@ -3,6 +3,12 @@ import { skillOf } from "./tools";
 export type ItemKind = "skill" | "role" | "mcp" | "client" | "server";
 export interface IconCatalog { images: string[]; keys: Record<string, number>; owners?: Record<string, string> }
 
+const builtinSkills = new Set(["pipaya-usage", "pipaya-peer", "pipaya-client-extensions", "pipaya-server-extensions"]);
+
+export function builtinSkillIcon(id: string): string | undefined {
+	return builtinSkills.has(id) ? `/skills/${id}.png` : undefined;
+}
+
 /** Only embedded PNGs. A server-provided string never becomes a network request. */
 export function decodeIcons(catalog: IconCatalog): Map<string, string> {
 	const urls = catalog.images.map((s) => typeof s === "string" && s.length <= 87384 && /^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(s) ? `data:image/png;base64,${s}` : null);
@@ -29,7 +35,8 @@ export function callImage(icons: Map<string, string>, name: string, args: Record
 	const skill = skillOf(name, args);
 	if (skill && typeof args.path === "string") {
 		const path = args.path.replaceAll("\\", "/").replace(/^\.\//, "");
-		return icons.get(`path:${path}`) ?? icons.get(`skill-dir:${skill}`);
+		return icons.get(`path:${path}`) ?? icons.get(`skill-dir:${skill}`)
+			?? (/(?:^|\/)builtin-skills\/[^/]+\/skill\.md$/i.test(path) ? builtinSkillIcon(skill) : undefined);
 	}
 	const exact = icons.get(`tool:${name}`);
 	if (exact !== undefined || !name.startsWith("mcp_") || name.length > 256) return exact || undefined;

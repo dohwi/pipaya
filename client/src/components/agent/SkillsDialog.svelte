@@ -163,7 +163,7 @@
 			<li animate:reflow in:rowIn out:rowOut>
 				<ListItem off={!on} onopen={() => (viewing = s.name)}>
 					{#snippet lead()}
-						<ItemIcon serverId={app.serverId} kind="skill" id={s.name} cwd={target.cwd} {refresh} off={!on} large />
+						<ItemIcon serverId={app.serverId} kind="skill" id={s.name} builtin={s.scope === "builtin"} cwd={target.cwd} {refresh} off={!on} large />
 					{/snippet}
 					{#snippet title()}
 						<span class="name mono">{s.name}</span>

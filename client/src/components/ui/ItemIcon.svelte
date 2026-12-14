@@ -1,12 +1,13 @@
 <script lang="ts">
-	import type { ItemKind } from "../../lib/item-icons";
+	import { builtinSkillIcon, type ItemKind } from "../../lib/item-icons";
 	import { itemIcons } from "../../lib/item-icon-source.svelte";
 	import Icon, { type IconName } from "./Icon.svelte";
 
-	let { serverId, kind, id, cwd, refresh, off = false, large = false }: {
+	let { serverId, kind, id, builtin = false, cwd, refresh, off = false, large = false }: {
 		serverId: string | null;
 		kind: ItemKind;
 		id: string;
+		builtin?: boolean;
 		cwd?: string;
 		refresh?: number;
 		off?: boolean;
@@ -15,7 +16,7 @@
 
 	const fallback: Record<ItemKind, IconName> = { role: "bot", skill: "skill", mcp: "plug", client: "widgets", server: "widgets" };
 	const icons = itemIcons(() => ({ serverId, cwd: kind === "role" || kind === "skill" ? cwd : null }), () => refresh);
-	const src = $derived(icons().get(`${kind}:${id}`));
+	const src = $derived(icons().get(`${kind}:${id}`) ?? (builtin && kind === "skill" ? builtinSkillIcon(id) : undefined));
 	let broken = $state<string>();
 </script>
 
