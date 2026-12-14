@@ -86,7 +86,7 @@
 	const tokens = $derived(g ? (g.tokenBudget ? t("{used} / {budget} 토큰", { used: compact(g.tokensUsed), budget: compact(g.tokenBudget) }) : t("{n} 토큰", { n: compact(g.tokensUsed) })) : "");
 </script>
 
-<Modal onclose={close} dismissible={!busy} title={t("목표")} width="m" safeArea>
+<Modal roomy onclose={close} dismissible={!busy} title={t("목표")} width="m" safeArea>
 	<form id="goal-form" onsubmit={save}>
 		<DialogBody gap>
 			{#if g && !fresh}

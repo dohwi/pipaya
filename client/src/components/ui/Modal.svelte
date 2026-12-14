@@ -34,6 +34,7 @@
 		layer = 1,
 		elevated = false,
 		sheet = true,
+		roomy = false,
 		full = false,
 		safeArea = false,
 		portal = false,
@@ -74,6 +75,8 @@
 		elevated?: boolean;
 		/** false: stays a centred card on phones instead of becoming a bottom sheet */
 		sheet?: boolean;
+		/** Keep a usable work area for lists and substantial forms, even with few results. */
+		roomy?: boolean;
 		/** on phones the sheet takes the whole screen (a switcher that is a screen of its own, like the tab overview) */
 		full?: boolean;
 		/** pad the bottom by the home-indicator inset when the sheet has no footer of its own doing it */
@@ -210,6 +213,7 @@
 		data-part="modal"
 		class:elevated
 		class:sheet
+		class:roomy
 		class:full={sheet && full}
 		class:safe={safeArea}
 		class:fixed={!!height}
@@ -276,15 +280,15 @@
 			bottom: 0;
 			translate: -50% 0;
 			width: var(--vw);
-			max-height: calc(var(--dvh) * 0.9);
-			/* 90% of 844 is 759.6: a bottom-anchored sheet then starts at y 84.4 and all its text blurs. Whole pixels where round() exists. */
-			max-height: round(down, calc(var(--dvh) * 0.9), 1px);
+			max-height: var(--sheet-max);
 			border-bottom: 0;
 			border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 		}
+		.modal.sheet.roomy {
+			min-height: var(--sheet-min);
+		}
 		.modal.sheet.fixed {
-			height: calc(var(--dvh) * 0.9);
-			height: round(down, calc(var(--dvh) * 0.9), 1px); /* whole pixels, as max-height above */
+			height: var(--sheet-max);
 		}
 		/* the whole screen: no gap above for the page behind, the status bar's inset inside instead */
 		.modal.sheet.full {

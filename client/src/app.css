@@ -451,7 +451,7 @@
 	box-sizing: border-box;
 }
 /* Breakpoints, the only three (media queries cannot read variables, so they are written out):
-     640px  phone: dialogs become bottom sheets, dense rows give way (lib/motion.ts isPhone)
+     640px  phone: task sheets dock at the bottom, dense rows give way (lib/motion.ts isPhone)
      760px  settings: the side list becomes a row of tabs (Settings, SettingsNav, ExtensionPage)
      860px  sidebar: a drawer instead of a column, one session per group (lib/viewport.svelte.ts)
    A component that needs its own width, not the window's, uses @container. */
@@ -459,6 +459,15 @@
 :root {
 	--vw: calc(100vw / var(--ui-zoom, 1));
 	--dvh: calc(100dvh / var(--ui-zoom, 1));
+	--sheet-min: calc(var(--dvh) * 0.6);
+	--sheet-max: calc(var(--dvh) * 0.85);
+}
+/* Round inward so a bottom-anchored sheet starts on a whole pixel without crossing either bound. */
+@supports (height: round(up, 1px, 1px)) {
+	:root {
+		--sheet-min: round(up, calc(var(--dvh) * 0.6), 1px);
+		--sheet-max: round(down, calc(var(--dvh) * 0.85), 1px);
+	}
 }
 html,
 body,

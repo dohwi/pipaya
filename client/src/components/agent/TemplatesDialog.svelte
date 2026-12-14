@@ -14,7 +14,7 @@
 	const home = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
 </script>
 
-<Modal {onclose} title={t("프롬프트 템플릿")} sub={count ? `${t("{n}개", { n: count.total })} · ${home(target.cwd)}` : home(target.cwd)} width="xl" maxHeight="760px" safeArea>
+<Modal roomy {onclose} title={t("프롬프트 템플릿")} sub={count ? `${t("{n}개", { n: count.total })} · ${home(target.cwd)}` : home(target.cwd)} width="xl" maxHeight="760px" safeArea>
 	{#snippet headerActions()}
 		<IconButton icon="retry" label={t("새로고침")} tip onclick={() => refresh++} />
 	{/snippet}

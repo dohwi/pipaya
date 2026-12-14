@@ -6,7 +6,7 @@
 	import Modal from "./Modal.svelte";
 
 	/**
-	 * The one "are you sure?" sheet: a round mark, a title, one line of explanation, optional extra content, and the
+	 * The one "are you sure?" dialog: a round mark, a title, one line of explanation, optional extra content, and the
 	 * answers stacked full width (the most likely one first, the way out last). Every confirmation in the app goes through it,
 	 * so they all look, focus and stack the same. Use `ConfirmButton` instead for a plain delete on a row.
 	 *
@@ -34,7 +34,7 @@
 		busy = false,
 		layer = 4,
 		portal = true,
-		sheet = true,
+		sheet = false,
 		id = "confirm",
 		children,
 	}: {
@@ -47,7 +47,7 @@
 		busy?: boolean;
 		layer?: 1 | 2 | 3 | 4 | 5;
 		portal?: boolean;
-		/** false: stays a centred card on phones instead of a bottom sheet */
+		/** Opt in only for a bottom action sheet. */
 		sheet?: boolean;
 		id?: string;
 		children?: Snippet;
@@ -75,17 +75,17 @@
 </Modal>
 
 <style>
-	.cd { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px var(--dlg-px) var(--dlg-foot-b); text-align: center; }
+	.cd { overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px var(--dlg-px) var(--dlg-foot-b); text-align: center; }
 	@media (max-width: 640px) {
 		.cd.sheet { padding-bottom: calc(var(--dlg-foot-b) + var(--sab)); }
 	}
-	.mark { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 4px; border-radius: 50%; }
+	.mark { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 4px; border-radius: 50%; }
 	.mark :global(svg) { width: 22px; height: 22px; stroke-width: 1.8; }
 	.warn { background: var(--warn-soft); color: var(--warn); }
 	.danger { background: var(--danger-soft); color: var(--danger); }
 	.neutral { background: var(--bg-elev); border: 1px solid var(--border); color: var(--text-dim); }
 	h3 { margin: 0; font-size: var(--fs-lg); line-height: 24px; overflow-wrap: anywhere; }
-	p { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; word-break: keep-all; }
+	p { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
 	.btns { display: flex; flex-direction: column; gap: 8px; align-self: stretch; margin-top: 16px; }
 	.btns :global(.btn) { width: 100%; }
 </style>

@@ -43,7 +43,8 @@
 
 {#if app.extensionRequests.dialog}
   {@const r = (app.extensionRequests.dialog ?? last)!.request}
-  <Modal onclose={cancel} title={r.title} sub={r.ownerName} width="l" layer={5} portal>
+  {@const sheet = r.kind === "select" || (r.kind === "input" && !!r.multiline)}
+  <Modal {sheet} roomy={sheet} onclose={cancel} title={r.title} sub={r.ownerName} width="l" layer={5} portal>
     <DialogBody gap>
       {#if r.message}<pre class="message">{r.message}</pre>{/if}
       {#if r.kind === "select"}
@@ -64,7 +65,7 @@
         {/if}
       {/if}
     </DialogBody>
-    <DialogFooter rule safe>
+    <DialogFooter rule safe={sheet}>
       <Button onclick={cancel}>{t("취소")}</Button>
       <Button variant="primary" onclick={ok}>{r.kind === "confirm" && r.confirmLabel ? r.confirmLabel : t("확인")}</Button>
     </DialogFooter>
