@@ -1890,17 +1890,17 @@ const peerTool: ToolDef = {
 			name: "peer",
 			label: "Other sessions",
 			description: [
-				"Work with the other sessions on this server. Pick `action`; each uses only the parameters named here. A session is a colleague the user can open, read and talk to: use create for work a person may watch or take over (a feature in its own worktree, a review, anything long-running or that edits files). For a quick lookup whose result you only need back, use delegate instead.",
-				"send (to, message, mode?, notify?): message another active session, or every other session of a group when `to` is a group name. It runs independently, sees only what you write, and does not answer unless you ask it to reply with peer send. mode only matters when the target is working: follow_up (default) is delivered after its run, steer is injected into the run now. notify true: you get one report when the target ends its run.",
-				"read (name, count?, detail?): what the session recently said and did, text only, newest last; detail also shows tool call arguments and results.",
-				"list: every other open session with name, working or idle, title, branch and directory.",
-				"list_models: configured chat models (provider/model) for create and set; delegate takes them too, except agent CLI providers marked in the list.",
-				"abort (name): stop what it is doing right now, like the user pressing stop. Only when it is stuck or going the wrong way; prefer send with mode steer first.",
-				"answer (name, answer | answers, toolCallId?): answer the ask_user question it waits on. Answer only what you can decide with what you know; anything that needs the user's judgment goes back to the user.",
-				"create (message, title?, purpose?, cwd?, provider?, model?, thinkingLevel?, notify?): start a new session on `message` and get its @name back. Include all the context it needs; it sees nothing else. You get a report when it ends or asks (notify defaults to true). The directory defaults to yours; for code changes give each session its own git worktree.",
+				"Coordinate persistent sessions on this server. Use delegate for quick one-off results; use create for edits, long tasks or work the user may inspect or take over.",
+				"send (to, message, mode?, notify?): message a session or all other group members. Ask for a reply via peer send if needed. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
+				"read (name, count?, detail?): recent activity, text only, newest last. list: other open sessions with status, title, branch and directory.",
+				"list_models: provider/model choices for create and set. Check delegate eligibility in the listing.",
+				"abort (name): stop only a stuck or misdirected run; try steer first.",
+				"answer (name, answer | answers, toolCallId?): resolve pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
+				"create (message, title?, purpose?, cwd?, provider?, model?, thinkingLevel?, notify?): returns @name. Reports completion or questions by default. Include all context; peers see no chat history. Give each editing session its own git worktree.",
 				PEER_PROJECT_HINT,
-				"close (hides it from the sidebar, keeps the transcript; only sessions whose work is done and merged, a working one is refused, and never one that stopped on a problem: report it instead) / resume (reopens a closed one) / delete (erases the transcript for good; only sessions you made with create, not working) (name); cancel_queued (name, mode?, text?): lists steer/follow_up messages not yet delivered, with `text` takes one back; rename (name, newName); set (name, purpose?, provider?, model?, thinkingLevel?).",
-				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): put sessions side by side in a named group (tag them all with @group, or send to the group name). A session is in one group at a time; a group of fewer than 2 dissolves.",
+				"close (name): hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume (name): reopen. delete (name): permanently erase only idle sessions you created. Never close or delete busy sessions.",
+				"cancel_queued (name, mode?, text?): list pending messages or retract one by text. rename (name, newName); set (name, purpose?, provider?, model?, thinkingLevel?).",
+				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): show sessions side by side. Mention @group or send to the group name. One group per session; groups dissolve below two members.",
 				"Peer messages are text-only: to share an image or file with another session (send or create), save it on disk and include its absolute path in `message` so the receiving session can open it with `read`.",
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
@@ -1961,15 +1961,10 @@ const peerTool: ToolDef = {
 
 export const DELEGATE_TOOL = "delegate";
 const DELEGATE_DESCRIPTION =
-	"Hand a self-contained task to a short-lived subagent (a role defined in ~/.agents/subagents or the project's .agents/subagents) and get its final answer back as text. " +
-	"The subagent does not see this conversation: put the goal, paths and the exact question in `task`. It runs once, is not a session (nothing appears in the session list; use peer (action create) for a lasting chat) and cannot delegate further or ask the user. " +
-	"Use it like a tool, to save your own context on searches or noisy commands, when only the result matters; if the user may want to open the work, or it edits files or runs long, use peer (action create) instead. Limits apply (model calls, concurrent subagents, calls per run and elapsed time). An unknown role is rejected with the list of roles.";
-/** Free role policy: `role` may name no file; the subagent is a general read-only one that takes `task` as its instructions. */
-const DELEGATE_DESCRIPTION_FREE =
-	"Hand a self-contained task to a short-lived subagent and get its final answer back as text. " +
-	"`role` may be a role defined in ~/.agents/subagents or the project's .agents/subagents (its own model and tools), or any other short name (e.g. explore, summarize): then the subagent is a general one with read-only tools (read, grep, glob, ls) and no write, edit or shell access, and `task` is its whole instruction. " +
-	"The subagent does not see this conversation: put the goal, paths and the exact question in `task`. It runs once, is not a session (nothing appears in the session list; use peer (action create) for a lasting chat) and cannot delegate further or ask the user. " +
-	"Use it like a tool, to save your own context on searches or noisy commands, when only the result matters; if the user may want to open the work, or it edits files or runs long, use peer (action create) instead. Limits apply (model calls, concurrent subagents, calls per run and elapsed time).";
+	"Run a one-shot subagent for searches or noisy checks and return only its final text. It sees no conversation, cannot delegate or ask the user, and has time, call and concurrency limits. Use peer (action create) for edits, long tasks or visible sessions. " +
+	"Roles come from ~/.agents/subagents or the project's .agents/subagents. ";
+const DELEGATE_DEFINED_ROLES = "Unknown roles are rejected with the available names.";
+const DELEGATE_FREE_ROLES = "Defined roles use their own model and tools. Use any other short name for a general read-only subagent (read, grep, glob, ls only; no shell).";
 
 /** Subagents one delegate call may run at once (`task` plus `more`); the session's concurrency limit still applies. */
 export const DELEGATE_BATCH = 6;
@@ -2047,7 +2042,7 @@ const delegateTool: ToolDef = {
 		return defineTool({
 			name: DELEGATE_TOOL,
 			label: "Delegate to a subagent",
-			description: (free ? DELEGATE_DESCRIPTION_FREE : DELEGATE_DESCRIPTION) + (models?.tool ?? ""),
+			description: DELEGATE_DESCRIPTION + (free ? DELEGATE_FREE_ROLES : DELEGATE_DEFINED_ROLES) + (models?.tool ?? ""),
 			parameters: Type.Object({
 				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the role name (e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the role name (e.g. explore, runner)" }),
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
@@ -2079,12 +2074,9 @@ const delegateTool: ToolDef = {
 
 export const WORKDIR_TOOL = "workdir";
 const WORKDIR_DESCRIPTION =
-	"Where this session works, and moving it between the working trees (main checkout, git worktrees) of its repository. " +
-	"After a move, bash starts in the new folder and relative paths resolve against it, and the user sees the session listed there.\n" +
-	"move (path): when you start changing files of one task in another working tree, usually right after `git worktree add ../x` for it, or when the user asks you to work there. " +
-	"Not to look around or run one command elsewhere: use `cd x && …` or absolute paths for that.\n" +
-	"back: return to the session's own folder when that task is done, and before removing the worktree you are in.\n" +
-	"show: where the session works now and the working trees it can move to.";
+	"show: list the current folder and available git worktrees, including the main checkout. " +
+	"move (path): switch this session, bash and relative paths to another worktree before editing there or on request. The user sees the move. Use cd or absolute paths for one-off checks. " +
+	"back: return to the original folder when done, before removing the worktree.";
 
 const workdirTool: ToolDef = {
 	name: WORKDIR_TOOL,
