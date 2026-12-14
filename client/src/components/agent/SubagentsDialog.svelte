@@ -19,7 +19,7 @@
 	const models = $derived(app.models.filter((m) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true)));
 </script>
 
-<Modal {onclose} title={t("서브에이전트 역할")} sub={count ? `${t("{total}개 중 {on}개 사용", count)} · ${home(target.cwd)}` : home(target.cwd)} width="xl" maxHeight="760px" safeArea>
+<Modal roomy {onclose} title={t("서브에이전트 역할")} sub={count ? `${t("{total}개 중 {on}개 사용", count)} · ${home(target.cwd)}` : home(target.cwd)} width="xl" maxHeight="760px" safeArea>
 	{#snippet headerActions()}
 		<IconButton icon="retry" label={t("새로고침")} tip onclick={() => refresh++} />
 	{/snippet}

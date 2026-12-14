@@ -93,12 +93,12 @@ def check_modals(p):
                 ctx.close()
                 continue
             pg.wait_for_timeout(1000)
-            r = pg.evaluate("()=>{const ms=[...document.querySelectorAll('.modal,dialog[open]')];const m=ms[ms.length-1];if(!m)return null;const q=m.getBoundingClientRect();return [q.x,q.y,q.width,q.height]}")
+            r = pg.evaluate("()=>{const ms=[...document.querySelectorAll('.modal,dialog[open]')];const m=ms[ms.length-1];if(!m)return null;const q=m.getBoundingClientRect();return [q.x,q.y,q.width,q.height,m.classList.contains('sheet')]}")
             if not r:
                 row.append(f"{vw}: none")
                 ctx.close()
                 continue
-            sheet = vw <= 640
+            sheet = vw <= 640 and r[4]
             inside = r[0] >= -0.01 and r[1] >= -0.01 and r[0] + r[2] <= vw + 0.01 and r[1] + r[3] <= vh + 0.01
             whole = abs(r[0] - round(r[0])) < 0.01 and (sheet or abs(r[1] - round(r[1])) < 0.01)
             centred = abs((r[0] + r[2] / 2) - vw / 2) <= 0.51 and (sheet or abs((r[1] + r[3] / 2) - vh / 2) <= 0.51)

@@ -25,7 +25,6 @@
 	<ConfirmDialog
 		id="close-confirm"
 		portal={false}
-		sheet={false}
 		busy={stopping}
 		title={t("작업을 종료하고 닫을까요?")}
 		description={t("진행 중인 작업 {n}개가 종료되면서 창이 닫힙니다.", { n: (app.closeConfirm ?? last)?.count ?? 0 })}

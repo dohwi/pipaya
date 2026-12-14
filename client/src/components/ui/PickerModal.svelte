@@ -88,7 +88,7 @@
 	}
 </script>
 
-<Modal {closeShortcut} {onclose} {title} compact {width} {maxHeight} {layer} elevated portal>
+<Modal roomy {closeShortcut} {onclose} {title} compact {width} {maxHeight} {layer} elevated portal>
 	<div class="pk-body" bind:clientHeight={bodyHeight} use:recentreOn={bodyHeight}>
 		<div class="pk-search-wrap">
 			<Icon name="search" />
