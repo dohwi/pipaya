@@ -445,6 +445,7 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		source TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
 		replacement TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
 	);`,
+	(db) => addColumn(db, "sessions", "token_budget", "INTEGER"),
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

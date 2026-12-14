@@ -64,6 +64,8 @@ export interface ToolContext {
 	sessionId?: string;
 	/** Dynamic working directory resolver so `workdir move` takes effect immediately for every tool call. */
 	getCwd?: () => string;
+	/** Record the explicit filesystem target at dispatch, before a sibling workdir move. */
+	fileTarget?(args: object, path: string): void;
 	/** Tracks `{ mtimeMs, size }` per canonical file path read/written in this session for `edit` staleness checks. */
 	readTracker?: Map<string, ReadTrackEntry>;
 	/** Directory where oversized tool output (`bash`, `grep`) may be spilled to disk. */
@@ -774,6 +776,7 @@ const readTool: ToolDef = {
 			}),
 			async execute(_id, params, signal) {
 				const file = safePath(curCwd(), params.path);
+				ctx.fileTarget?.(params, file);
 				const image = await readPicture(file, params.path, ctx, signal);
 				if (image) return image;
 
@@ -882,6 +885,7 @@ const writeTool: ToolDef = {
 			}),
 			async execute(_id, params) {
 				const file = safePath(curCwd(), params.path);
+				ctx.fileTarget?.(params, file);
 				return withPathLock(realWithTail(file), async () => {
 					let snap: unknown = null;
 					if (ctx.fileCheckpoint) {
@@ -1295,6 +1299,7 @@ const editTool: ToolDef = {
 				}
 
 				const file = safePath(curCwd(), params.path);
+				ctx.fileTarget?.(params, file);
 				return withPathLock(realWithTail(file), async () => {
 					const key = canonicalPath(file);
 					const info = await stat(file);
@@ -1365,6 +1370,7 @@ const lsTool: ToolDef = {
 			parameters: Type.Object({ path: Type.Optional(Type.String({ description: "Defaults to the working directory" })) }),
 			async execute(_id, params) {
 				const dir = safePath(curCwd(), params.path ?? ".");
+				ctx.fileTarget?.(params, dir);
 				const entries = await readdir(dir, { withFileTypes: true });
 				const names = (
 					await Promise.all(
@@ -1423,6 +1429,7 @@ const grepTool: ToolDef = {
 			async execute(_id, params, signal) {
 				const base = curCwd();
 				const target = safePath(base, params.path ?? ".");
+				ctx.fileTarget?.(params, target);
 				const rg = Bun.which("rg");
 				const cmd = rg
 					? [
@@ -1599,6 +1606,7 @@ const globTool: ToolDef = {
 			async execute(_id, params, signal) {
 				const base = curCwd();
 				const target = safePath(base, params.path ?? ".");
+				ctx.fileTarget?.(params, target);
 				const limit = Math.min(Math.max(1, params.limit ?? MAX_GLOB_DEFAULT), MAX_GLOB_LIMIT);
 				const rg = Bun.which("rg");
 				let absFiles: string[];

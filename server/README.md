@@ -124,6 +124,10 @@ Thinking levels: `minimal`, `low`, `medium` (default), `high`, `xhigh`, `max`.
 Disabling reasoning with `off` is not supported; existing `off` sessions migrate to `medium`.
 Models without reasoning support ignore the selected strength.
 
+**Session token budget** (native chats only, off by default): `/budget` shows usage, `/budget 50000` sets the cumulative threshold, and `/budget off` clears it (`PATCH /sessions/:id` with `tokenBudget` set to a positive integer or `null`). At 80% the app warns you. Once reached, the session pauses before new tools or another model turn. Raise or clear the threshold and send a message to continue. An active goal pauses separately; use `/goal resume` to resume it.
+
+This counts reported non-cache input and output from retained history, including delegate results and compaction usage once. Rewinding can reduce the count. In-flight batches can overshoot; unreported usage, helper calls and `/btw` are not metered. This is not a billing limit.
+
 ## Skills
 
 Skills follow the [Agent Skills](https://agentskills.io/specification) layout (`<name>/SKILL.md` with `name` + `description` frontmatter).

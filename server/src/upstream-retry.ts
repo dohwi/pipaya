@@ -75,6 +75,7 @@ const PERMANENT_ERROR = new RegExp(
 		"usage limit",
 		"available balance",
 		"out of budget",
+		"session token budget reached",
 		"billing",
 		"credit balance",
 		"refusal", // not "connection refused", which is transient

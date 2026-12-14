@@ -797,6 +797,7 @@ describe("agent CLI sessions", () => {
 	test("context-only ACP usage never adds to billing or permits another unmetered budgeted turn", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
+			expect((await api("PATCH", `/sessions/${id}`, { tokenBudget: 1000 })).status).toBe(400);
 			expect((await api("PUT", `/sessions/${id}/goal`, { objective: "test", tokenBudget: 1000 })).status).toBe(200);
 			expect((await api("POST", `/sessions/${id}/messages`, { text: "usage" })).status).toBe(202);
 			await untilIdle(id);

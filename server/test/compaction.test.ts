@@ -563,6 +563,42 @@ describe("POST /sessions/:id/compact", () => {
 		await api("PUT", "/compaction", { auto: false, model: null });
 	});
 
+	test("rechecks the session budget after compaction preparation, before summary dispatch", async () => {
+		const id = await newSession();
+		for (const text of ["first", "second", "third"]) await say(id, text);
+		const off = app.bus.subscribe(e => {
+			if (e.sessionId === id && e.type === "compaction_started") app.sessions.update(id, { tokenBudget: 1 });
+		});
+		try {
+			const before = upstream.requests.length;
+			const result = await api("POST", `/sessions/${id}/compact`, {});
+			expect(result.status).toBe(409);
+			expect(result.json.error.reason).toBe("session_budget");
+			expect(upstream.requests.length).toBe(before);
+		} finally { off(); }
+	});
+
+	test("a session budget exhausted by mid-run compaction returns an already drained steer", async () => {
+		await api("PUT", "/compaction", { auto: true, model: null, thresholdPercent: 30 });
+		const id = await newSession();
+		try {
+			await say(id, "a");
+			await say(id, "b");
+			const used = (await api("GET", `/sessions/${id}/usage`)).json.totalTokens;
+			await api("PATCH", `/sessions/${id}`, { tokenBudget: used + 7 });
+			const before = upstream.requests.length;
+			await app.sessions.send(id, { text: "!bash sleep 0.1; head -c 12000 /dev/zero | tr '\\0' x" });
+			await app.sessions.send(id, { text: "returned steer", mode: "steer" });
+			await app.sessions.idle();
+			const events = app.bus.history({ sessionId: id, after: 0, limit: 500 });
+			expect(events.some(e => e.type === "compaction_finished")).toBe(true);
+			expect(events.find(e => e.type === "message_dequeued")?.data).toMatchObject({ reason: "stopped", text: "returned steer" });
+			expect(events.filter(e => e.type === "run_finished").at(-1)?.data).toMatchObject({ cause: "budget" });
+			expect(JSON.stringify((await api("GET", `/sessions/${id}/messages`)).json)).not.toContain("returned steer");
+			expect(upstream.requests.length).toBe(before + 2);
+		} finally { await api("PUT", "/compaction", { auto: false, model: null }); }
+	});
+
 	test("with automatic compaction off, an overflow error is reported as is", async () => {
 		await api("PUT", "/compaction", { auto: false, model: null });
 		const id = await newSession();

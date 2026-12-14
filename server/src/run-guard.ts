@@ -87,7 +87,7 @@ export function runawayReason(state: RunGuardState, limits: RunGuardLimits): str
 }
 
 /** Why a run was stopped from outside; recorded as `cause` on run_finished. A run that ends by itself has no cause. */
-export type RunStopCause = "user" | "limit" | "close" | "shutdown" | "restart" | "force";
+export type RunStopCause = "user" | "limit" | "budget" | "close" | "shutdown" | "restart" | "force";
 
 export const SHUTDOWN_RUN_ERROR = "The run was interrupted because the server shut down.";
 export const SHUTDOWN_TOOL_ERROR = "Tool execution was interrupted because the server shut down.";

@@ -1106,6 +1106,13 @@ export class ChatState {
 				if (d.mode === "retry") this.prepareRetry(typeof d.droppedSeq === "number" ? d.droppedSeq : undefined);
 				break;
 
+			case "session_budget":
+				if (d.paused) this.items.push({
+					kind: "notice", key: `n${uid()}`, ts: e.ts, tone: "warn",
+					text: t("토큰 예산({used} / {budget})에 도달해 일시정지했습니다. /budget으로 예산을 늘리거나 /budget off로 해제한 뒤 메시지를 보내 이어 가세요.", { used: d.used, budget: d.budget }),
+				});
+				break;
+
 			case "run_limit":
 				// The server stopped a runaway run; say why, since the abort alone would look like a plain stop.
 				if (typeof d.reason === "string") this.items.push({ kind: "notice", key: `n${uid()}`, text: d.reason, ts: e.ts, tone: "warn", resumable: true });

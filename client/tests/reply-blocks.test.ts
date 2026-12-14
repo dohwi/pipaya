@@ -72,6 +72,18 @@ describe("replyActions", () => {
 		expect(replyActions(r("length"), false, false)).toEqual({ retry: false, cut: true, resume: false, interrupt: "cut" });
 		expect(replyActions(r("length"), true, false, false)).toEqual({ retry: false, cut: true, resume: false, interrupt: "cut" });
 	});
+	test("only settled thinking without text or tool calls explains a reasoning cut", () => {
+		const tail = { ...r("length"), blocks: [think("plan"), text(" ")] };
+		expect(replyActions(tail, true, false)).toEqual({ retry: false, resume: true, cut: true, interrupt: "reasoningCut" });
+		expect(replyActions(tail, false, false).resume).toBe(false);
+		expect(replyActions(tail, true, true)).toEqual(none);
+		for (const blocks of [[], [think("")], [think("step"), tool("id")], [text("answer"), think("step")]]) {
+			expect(replyActions({ ...tail, blocks }, true, false).interrupt).toBe("cut");
+		}
+		for (const reason of ["stop", "toolUse", "aborted", "error"] as const) {
+			expect(replyActions({ ...tail, ...r(reason) }, true, false)).toEqual(replyActions(r(reason), true, false));
+		}
+	});
 	test("a failed or stopped reply reports its interrupt state, and only the newest one offers retry", () => {
 		expect(replyActions(r("error"), true, false)).toEqual({ retry: true, cut: false, resume: false, interrupt: "error" });
 		expect(replyActions(r("error"), false, false)).toEqual({ retry: false, cut: false, resume: false, interrupt: "error" });

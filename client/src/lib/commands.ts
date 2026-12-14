@@ -1,3 +1,4 @@
+import { nonCacheTokens } from "@shared/token-budget";
 import { chatModelOptions } from "./chat-model-options";
 import { isAcpChat } from "./agent-family";
 import { modelArgument } from "./model-name";
@@ -320,6 +321,33 @@ const DEFINITIONS: SlashCommand[] = [
 			}
 		},
 	},
+	{
+		name: "budget",
+		args: "[tokens|off]",
+		desc: msg("대화 토큰 예산 확인·설정·해제"),
+		needsChat: true,
+		run: async (a) => {
+			const id = focusedId();
+			const api = app.api;
+			if (!id || !api) return;
+			const arg = a.trim();
+			if (arg && arg !== "off" && (!/^[1-9]\d*$/.test(arg) || !Number.isSafeInteger(Number(arg)))) {
+				return void app.toast(t("토큰 예산은 양의 정수나 off로 입력하세요."), "error", id);
+			}
+			try {
+				if (arg) await api.patchSession(id, { tokenBudget: arg === "off" ? null : Number(arg) });
+				const { tokenBudget: budget, usage } = await api.getSession(id);
+				if (app.api !== api) return;
+				const used = nonCacheTokens(usage);
+				const message = !budget ? t("토큰 예산이 설정되어 있지 않습니다.")
+					: used >= budget ? t("토큰 예산({used} / {budget})에 도달해 일시정지했습니다. /budget으로 예산을 늘리거나 /budget off로 해제한 뒤 메시지를 보내 이어 가세요.", { used, budget })
+					: t("토큰 예산: {used} / {budget} (캐시 제외 누적)", { used, budget });
+				app.toast(message, "info", id);
+			} catch (e) {
+				if (app.api === api) app.toast(errorText(e), "error", id);
+			}
+		},
+	},
 	{ name: "stop", aliases: ["abort"], desc: msg("진행 중인 작업 중지"), needsChat: true, run: () => void app.abort(focusedId()) },
 	{ name: "cancel", desc: msg("대기열 / 끼워 넣기 취소"), needsChat: true, run: () => app.openQueue(focusedId()) },
 	{
@@ -365,8 +393,8 @@ const DEFINITIONS: SlashCommand[] = [
 ];
 
 // Stable default order: conversations → settings → execution → history → utilities.
-const DEFAULT_ORDER = ["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "retry", "stop", "cancel", "copy", "btw", "delete"];
-const ACP_UNSUPPORTED = new Set(["compact", "retry", "btw"]);
+const DEFAULT_ORDER = ["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "budget", "retry", "stop", "cancel", "copy", "btw", "delete"];
+const ACP_UNSUPPORTED = new Set(["compact", "retry", "btw", "budget"]);
 export const isUnavailableInAcpChat = (cmd: Pick<SlashCommand, "name">): boolean => ACP_UNSUPPORTED.has(cmd.name);
 
 export const COMMANDS: SlashCommand[] = DEFAULT_ORDER.map((name) => DEFINITIONS.find((c) => c.name === name)!);

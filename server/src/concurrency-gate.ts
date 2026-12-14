@@ -15,6 +15,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Assistan
 /** Call options the gate reads and strips before the request leaves (symbols: never sent upstream, survive `{ ...opts }`). */
 export const GATE_PRIORITY = Symbol("gatePriority");
 export const GATE_ON_QUEUE = Symbol("gateOnQueue");
+const GATE_BEFORE_DISPATCH = Symbol("gateBeforeDispatch");
 
 /** Internal opt-in to a stream that becomes available only after its dispatch check succeeds. */
 const GATE_CONDITIONAL_STREAM = Symbol("gateConditionalStream");
@@ -27,7 +28,7 @@ export function conditionalStream(models: MutableModels): ConditionalStream {
 export type GatePriority = "foreground" | "background";
 /** `queued: true` when the call starts waiting, `false` once it got its slot (or gave up). */
 export interface QueueNotice { queued: boolean; active: number; limit: number; scope: "provider" | "model" }
-export interface GateHooks { [GATE_PRIORITY]?: GatePriority; [GATE_ON_QUEUE]?: (n: QueueNotice) => void }
+export interface GateHooks { [GATE_BEFORE_DISPATCH]?: () => void; [GATE_PRIORITY]?: GatePriority; [GATE_ON_QUEUE]?: (n: QueueNotice) => void }
 
 /** Marks a helper call (titles, summaries of other sessions, suggestions): it yields its place to a chat waiting on the same endpoint. */
 export function inBackground<T extends object | undefined>(opts: T): T & GateHooks {
@@ -37,6 +38,11 @@ export function inBackground<T extends object | undefined>(opts: T): T & GateHoo
 /** Adds a queue observer (a session shows "waiting for a free slot"). */
 export function onQueue<T extends object | undefined>(opts: T, fn: (n: QueueNotice) => void): T & GateHooks {
 	return { ...(opts ?? {}), [GATE_ON_QUEUE]: fn } as T & GateHooks;
+}
+
+/** Revalidate after waiting for slots, on every stream or completion attempt. Throw to prevent dispatch. */
+export function beforeDispatch<T extends object>(opts: T, check: () => void): T & GateHooks {
+	return { ...opts, [GATE_BEFORE_DISPATCH]: check };
 }
 
 const limitOf = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
@@ -124,8 +130,8 @@ function limitsFrom(models: MutableModels, ref: Ref): Limits {
 }
 
 const stripHooks = <T>(opts: T): T => {
-	if (!opts || typeof opts !== "object" || !(GATE_PRIORITY in opts || GATE_ON_QUEUE in opts)) return opts;
-	const { [GATE_PRIORITY]: _p, [GATE_ON_QUEUE]: _q, ...rest } = opts as T & GateHooks;
+	if (!opts || typeof opts !== "object" || !(GATE_PRIORITY in opts || GATE_ON_QUEUE in opts || GATE_BEFORE_DISPATCH in opts)) return opts;
+	const { [GATE_PRIORITY]: _p, [GATE_ON_QUEUE]: _q, [GATE_BEFORE_DISPATCH]: _d, ...rest } = opts as T & GateHooks;
 	return rest as T;
 };
 
@@ -196,6 +202,8 @@ function gateStream(sems: Semaphores, models: MutableModels, call: StreamFn, gra
 					dispatch?.resolve(undefined);
 					return;
 				}
+				// A session threshold can change during provider backoff or while waiting for a slot.
+				options?.[GATE_BEFORE_DISPATCH]?.();
 				signal?.addEventListener("abort", onAbort, { once: true });
 				const inner = call(model, context, stripHooks(options));
 				dispatch?.resolve(out);

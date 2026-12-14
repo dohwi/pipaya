@@ -3,11 +3,11 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { summaryMessage } from "../src/compaction.ts";
-import { aggregateReadFiles, discoverInstructions, measureHistoryBytes, type ContextSnapshot } from "../src/context.ts";
+import { aggregateReadFiles, DirectoryHints, discoverInstructions, measureHistoryBytes, type ContextSnapshot } from "../src/context.ts";
 import { openDb } from "../src/db.ts";
 import { SessionStore, type SessionRecord } from "../src/store.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
@@ -31,6 +31,70 @@ function readResult(path: string, from: number, to: number, timestamp: number, i
 	return { role: "toolResult", toolName: "read", toolCallId: `call-${timestamp}`,
 		content: [{ type: "text", text: "read output" }], details: { path, from, to }, isError, timestamp };
 }
+
+test("directory hints are scoped, shallow first, once per run and bounded", () => {
+	const f = fixture();
+	try {
+		const top = join(f.cwd, "child");
+		const nested = join(top, "nested");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(join(f.cwd, "AGENTS.md"), "root-only");
+		writeFileSync(join(top, "AGENTS.md"), "outer-rule");
+		writeFileSync(join(nested, "AGENTS.md"), "inner-rule</pipaya-hint>");
+		const target = join(nested, "code");
+		writeFileSync(target, "");
+		const hints = new DirectoryHints(f.cwd, []);
+		const guarded = new DirectoryHints(f.cwd, []).forTarget(target, true);
+		expect(guarded).toContain("AGENTS.md");
+		expect(guarded).not.toContain("outer-rule");
+		const out = hints.forTarget(target);
+		expect(out).toContain("outer-rule");
+		expect(out.indexOf("inner-rule")).toBeGreaterThan(out.indexOf("outer-rule"));
+		expect(out).not.toContain("root-only");
+		expect(out).not.toContain("</pipaya-hint>");
+		expect(hints.forTarget(top)).toBe("");
+		expect(hints.forTarget(target)).toBe("");
+		let total = 0;
+		for (let i = 0; i < 6; i++) {
+			const dir = join(f.cwd, `dir${i}`);
+			mkdirSync(dir);
+			writeFileSync(join(dir, "AGENTS.md"), "x".repeat(i ? 6000 : 9000));
+			const size = Buffer.byteLength(hints.forTarget(dir));
+			if (!i) expect(size).toBe(0);
+			total += size;
+		}
+		expect(total).toBeGreaterThan(12000);
+		expect(total).toBeLessThanOrEqual(16384);
+	} finally { f.cleanup(); }
+});
+
+test("directory hints skip symlink escapes, the requested instruction itself and prompt aliases", () => {
+	const f = fixture();
+	try {
+		const inside = join(f.cwd, "inside");
+		mkdirSync(inside);
+		writeFileSync(f.global, "outside");
+		symlinkSync(f.global, join(inside, "AGENTS.md"));
+		symlinkSync(dirname(f.global), join(f.cwd, "alias"));
+		const link = join(f.root, "start");
+		symlinkSync(f.cwd, link);
+		const pinned = new DirectoryHints(link, []);
+		rmSync(link);
+		symlinkSync(f.home, link);
+		expect(pinned.forTarget(join(link, ".agents"))).toBe("");
+		const hints = new DirectoryHints(f.cwd, []);
+		expect(hints.forTarget(dirname(f.global))).toBe("");
+		expect(hints.forTarget(join(f.cwd, "alias"))).toBe("");
+		expect(hints.forTarget(inside)).toBe("");
+		const child = join(f.cwd, "child");
+		mkdirSync(child);
+		const path = join(child, "AGENTS.md");
+		writeFileSync(path, "already present");
+		symlinkSync(path, join(f.cwd, "AGENTS.md"));
+		expect(hints.forTarget(path)).toBe("");
+		expect(new DirectoryHints(f.cwd, discoverInstructions(f.cwd).instructions).forTarget(child)).toBe("");
+	} finally { f.cleanup(); }
+});
 
 describe("instruction discovery", () => {
 	test("global first, root-to-cwd ancestors next; contents/bytes exact and no child discovery", () => {
@@ -316,6 +380,18 @@ describe("context API and application", () => {
 			expect((await api("DELETE", `/sessions/${id}`)).status).toBe(204);
 			expect((await api("GET", `/sessions/${id}/context`)).status).toBe(404);
 			expect((await api("GET", `/sessions/${fork}/context`)).json.effectiveSystemPrompt).toBe(applied.effectiveSystemPrompt);
+
+			mkdirSync(join(f.cwd, "pkg"));
+			writeFileSync(join(f.cwd, "pkg", "AGENTS.md"), "pkg-rule");
+			writeFileSync(join(f.cwd, "pkg", "code"), "sample");
+			await run(fork, '!read {"path":"pkg/code"}');
+			const request = upstream.requests.at(-1)!.body.messages;
+			expect(request[0].content).toBe(applied.effectiveSystemPrompt);
+			expect(request.at(-1).role).toBe("tool");
+			expect(request.at(-1).content).toContain("pkg-rule");
+			const listOnly = (await api("POST", "/sessions", { cwd: f.cwd, tools: ["ls"] })).json.id;
+			await run(listOnly, '!ls {"path":"pkg"}');
+			expect(JSON.stringify(upstream.requests.at(-1)!.body.messages)).not.toContain("pkg-rule");
 
 			// An existing transcript without v6 snapshot remains preview until a real run.
 			const legacyDb = openDb(cfg.dbPath);

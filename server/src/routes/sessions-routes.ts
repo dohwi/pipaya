@@ -158,6 +158,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 		handler: async (req, reply) => {
 			const { workDir, ...rest } = req.body;
+			if (rest.tokenBudget !== undefined && extensionCallerOf?.has(req.raw)) {
+				throw new HttpError(403, "extension_forbidden", "extensions may not change session token budgets");
+			}
 			if ((rest.toolOverrides !== undefined || rest.name !== undefined) && extensionCallerOf?.has(req.raw)) {
 				throw new HttpError(403, "extension_forbidden", "extensions may not override session tools or handles");
 			}
