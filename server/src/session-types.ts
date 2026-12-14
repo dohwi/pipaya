@@ -2,6 +2,7 @@ import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AcpAgent } from "./acp/agent.ts";
 import type { AcpFailure } from "./acp/failover.ts";
 import type { AcpState } from "./acp/live-state.ts";
+import type { DirectoryHints } from "./context.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
 import type { RunStopCause } from "./run-guard.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
@@ -178,6 +179,7 @@ export interface Live {
 	instructionsGate?: McpInstructionsStep;
 	/** Hints already given this run about working in another worktree without moving there (see work-tree.ts `stayHint`). */
 	hinted?: Set<string>;
+	directoryHints?: DirectoryHints;
 	/** Set by `before_agent_start` extensions; applies to the current run only. */
 	runSystem?: { replace?: string; append?: string };
 	/** Goal status note snapshotted once at run start and anchored to the run's opening user message for full-prefix prompt cache stability. */

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
-import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
+import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, DirectoryHints, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
@@ -3283,6 +3283,7 @@ export class SessionManager {
 			lastActive: Date.now(),
 			unsubscribe: () => {},
 			promptKey: promptKey(skills, instructions, mcpGuides),
+			directoryHints: new DirectoryHints(snapshot.cwd, instructions),
 			promptInstructionKeys: rendered.instructionKeys,
 			readTracker,
 			pruneState: createContextPruneState(),
@@ -3567,6 +3568,7 @@ export class SessionManager {
 		const { instructions } = this.currentInstructions(snapshot);
 		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
 		const mcpGuides = this.currentMcpGuides(id, snapshot, rendered);
+		live.directoryHints = new DirectoryHints(snapshot.cwd, instructions);
 		const key = promptKey(skills, instructions, mcpGuides);
 		if (key === live.promptKey) return;
 		const prompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
@@ -3581,9 +3583,13 @@ export class SessionManager {
 		live.promptInstructionKeys = rendered.instructionKeys;
 	}
 
+	private readonly fileTargets = new WeakMap<object, string>();
+
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
 	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>) {
-		return buildTools(enabledTools(this.toolPlan(names, id)), cwd, [], this.toolContext(id, readTracker, cwd), this.sessionToolDefs(id));
+		const ctx = this.toolContext(id, readTracker, cwd);
+		ctx.fileTarget = (args, path) => this.fileTargets.set(args, path);
+		return buildTools(enabledTools(this.toolPlan(names, id)), cwd, [], ctx, this.sessionToolDefs(id));
 	}
 
 	private bridgeToolNames(id: string): string[] {
@@ -4393,6 +4399,9 @@ export class SessionManager {
 			if (note && live.hinted?.has(note)) note = null;
 			else if (note) (live.hinted ??= new Set()).add(note); // once per place per run: a hint on every call is noise
 		}
+		const target = !failed && !c.isError && c.args && typeof c.args === "object" ? this.fileTargets.get(c.args) : undefined;
+		const hint = target && live?.directoryHints?.forTarget(target, this.ext?.has("tool_call") || this.ext?.has("tool_result"));
+		if (hint) note = note ? `${note}\n${hint}` : hint;
 		if (!note) return out;
 		const content = (out?.content ?? c.result.content) as { type: string }[];
 		return { ...out, content: [...(Array.isArray(content) ? content : []), { type: "text" as const, text: note }] };
