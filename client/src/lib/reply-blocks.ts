@@ -100,7 +100,7 @@ export const plainTextOf = (blocks: readonly AssistantBlock[]): string =>
 		.map((b) => b.text)
 		.join("\n\n");
 
-export type ReplyInterrupt = "error" | "aborted" | "incomplete" | "cut" | null;
+export type ReplyInterrupt = "error" | "aborted" | "incomplete" | "cut" | "reasoningCut" | null;
 
 /** Whether the conversation is in a state that can accept a "continue/retry" action right now. */
 export function canContinueRun(state: {
@@ -125,7 +125,7 @@ export function hasUnansweredPrompt(
 
 /** What a finished reply offers below it. Only the newest reply, and only once it has stopped, can be acted on. */
 export function replyActions(
-	tail: { stopReason: StopReason } | undefined,
+	tail: { stopReason: StopReason; blocks?: readonly AssistantBlock[] } | undefined,
 	last: boolean,
 	live: boolean,
 	canContinue = true,
@@ -133,6 +133,9 @@ export function replyActions(
 	const settled = !!tail && !live;
 	// The token limit ended the text mid-way. (A cut tool call never ends a run: the agent fails it and goes on.)
 	const cut = settled && tail.stopReason === "length";
+	// A configured thinking level or a blank reply alone is not evidence of reasoning.
+	const reasoningOnly = cut && tail.blocks?.some(b => b.type === "thinking" && b.text.trim()) &&
+		!tail.blocks.some(b => b.type === "tool" || (b.type === "text" && b.text.trim()));
 	// A tool-use turn at the very end with no following reply means the loop stopped before the model could continue
 	// (for example after hitting a run limit and reloading, when the ephemeral notice is gone).
 	const incomplete = settled && last && tail.stopReason === "toolUse";
@@ -143,7 +146,7 @@ export function replyActions(
 			: tail.stopReason === "aborted"
 				? "aborted"
 				: cut
-					? "cut"
+					? (reasoningOnly ? "reasoningCut" : "cut")
 					: incomplete
 						? "incomplete"
 						: null;

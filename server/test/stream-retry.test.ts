@@ -29,6 +29,10 @@ beforeAll(async () => {
 	upstream = startEchoUpstream((body) => {
 		const msgs: any[] = body?.messages ?? [];
 		const lastContent = textOf(msgs.at(-1)?.content);
+		if (lastContent === "thinking-cut") {
+			const chunk = (delta: object, finish_reason: string | null) => JSON.stringify({ id: "chatcmpl-echo", object: "chat.completion.chunk", created: 1, model: ECHO_MODEL.id, choices: [{ index: 0, delta, finish_reason }] });
+			return new Response(`data: ${chunk({ role: "assistant", reasoning_content: "planning..." }, null)}\n\ndata: ${chunk({}, "length")}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+		}
 		if (lastContent === "zero502-probe summarize ok" && !faulted.has("zero502")) {
 			faulted.add("zero502");
 			return Response.json(
@@ -94,6 +98,16 @@ describe("a stream cut off mid-reply", () => {
 });
 
 describe("a reply the output limit cut off", () => {
+	test("a reasoning-only length stop preserves the evidence without retrying or inventing reply text", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		const before = upstream.requests.length;
+		await api("POST", `/sessions/${id}/messages`, { text: "thinking-cut" });
+		await untilIdle(id);
+		const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages;
+		expect(msgs.at(-1).message).toMatchObject({ stopReason: "length", content: [{ type: "thinking", thinking: "planning..." }] });
+		expect(upstream.requests.length).toBe(before + 1);
+	});
+
 	test("is kept as written with stopReason length, and the next prompt goes on from it with the cut text in context", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "!cut a long answer" });

@@ -195,13 +195,14 @@
 					{t("작업이 끝나기 전에 중단되었습니다.")}
 				</Notice>
 			</div>
-		{:else if actions.interrupt === "cut"}
+		{:else if actions.cut}
+			{@const reasoningOnly = actions.interrupt === "reasoningCut"}
 			<div class="interrupt">
 				<Notice tone="warn" role="status">
-					{t("최대 출력 길이에 도달해 답변이 중간에 끊겼습니다.")}
+					{reasoningOnly ? t("추론 중에 출력 한도에 도달해 답변을 작성하지 못했습니다. 추론 강도를 낮춰 보세요.") : t("최대 출력 길이에 도달해 답변이 중간에 끊겼습니다.")}
 					{#snippet action()}
 						{#if actions.resume}
-							<Button size="sm" disabled={app.isSending(paneId)} onclick={() => void app.continueCut(paneId)}>{t("이어서 작성")}</Button>
+							<Button size="sm" disabled={app.isSending(paneId)} onclick={() => void app.continueCut(paneId, reasoningOnly)}>{reasoningOnly ? t("답변 작성") : t("이어서 작성")}</Button>
 						{/if}
 					{/snippet}
 				</Notice>

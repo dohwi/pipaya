@@ -3610,7 +3610,8 @@ class AppStore {
    * Go on with an answer the output limit cut off. The model's context already holds the cut text (it stays in the
    * transcript), so a short prompt is enough: it picks up where the text stopped instead of starting over.
    */
-  continueCut(id = this.activeId): Promise<boolean> {
+  continueCut(id = this.activeId, reasoningOnly = false): Promise<boolean> {
+    if (reasoningOnly) return this.send(t("앞선 요청에 대해 추론을 짧게 하고 답변부터 작성해 주세요."), [], id);
     return this.send(t("이어서 작성해 주세요. 앞부분은 다시 쓰지 말고 끊긴 곳부터 바로 시작해 주세요."), [], id);
   }
 
