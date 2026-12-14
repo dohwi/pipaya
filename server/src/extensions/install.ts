@@ -131,6 +131,18 @@ export function assertNoSymlinks(root: string): void {
 	}
 }
 
+// The tool icon editor stores the user icon alongside the settings. Keep both across directory swaps.
+export function preserveExtensionState(to: string, staging: string): void {
+	if (existsSync(to) && !lstatSync(to).isSymbolicLink()) {
+		for (const name of ["settings.json", "settings.at", "settings.server.json", "icon.png"]) {
+			const existing = join(to, name);
+			if (existsSync(existing) && !lstatSync(existing).isSymbolicLink() && lstatSync(existing).isFile()) {
+				cpSync(existing, join(staging, name));
+			}
+		}
+	}
+}
+
 /** Fetch the tag and refuse it when it no longer points at the pinned commit. Serialized per extension id. */
 export async function installFromGit(id: string, src: GitSource, extensionsDir: string, hosts: readonly string[] = allowedGitHosts()): Promise<string> {
 	const host = (src.host ?? DEFAULT_GIT_HOST).toLowerCase();
@@ -181,15 +193,7 @@ export async function installFromGit(id: string, src: GitSource, extensionsDir: 
 			}
 			mkdirSync(extensionsDir, { recursive: true });
 			cpSync(from, staging, { recursive: true, filter: (f) => !/(^|[/\\])(\.git|node_modules|tests|settings\.json|settings\.at|settings\.server\.json)([/\\]|$)/.test(f.slice(from.length)) });
-			// The shared settings of this id live in the same folder (extension-settings.ts): an update keeps them and their timestamp.
-			if (existsSync(to) && !lstatSync(to).isSymbolicLink()) {
-				for (const name of ["settings.json", "settings.at", "settings.server.json"]) {
-					const existing = join(to, name);
-					if (existsSync(existing) && !lstatSync(existing).isSymbolicLink() && lstatSync(existing).isFile()) {
-						cpSync(existing, join(staging, name));
-					}
-				}
-			}
+			preserveExtensionState(to, staging);
 			const hadPrevious = existsSync(to);
 			if (hadPrevious) renameSync(to, backup);
 			try {

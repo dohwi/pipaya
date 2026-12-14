@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allowedGitHosts, assertNoSymlinks, installFromGit } from "../src/extensions/install.ts";
+import { allowedGitHosts, assertNoSymlinks, installFromGit, preserveExtensionState } from "../src/extensions/install.ts";
 
 const dirs: string[] = [];
 const dest = () => {
@@ -66,4 +66,29 @@ describe("git hosts", () => {
 		symlinkSync("/etc/hosts", join(pkg, "sub", "escape.ts"));
 		expect(() => assertNoSymlinks(pkg)).toThrow(/symlinks/);
 	});
+});
+
+test("an update preserves a local icon with or without a packaged icon", () => {
+	const current = dest();
+	const next = dest();
+	const icon = join(next, "icon.png");
+	writeFileSync(join(current, "icon.png"), "custom");
+	preserveExtensionState(current, next);
+	expect(readFileSync(icon, "utf8")).toBe("custom");
+	writeFileSync(icon, "packaged");
+	preserveExtensionState(current, next);
+	expect(readFileSync(icon, "utf8")).toBe("custom");
+});
+
+test("a missing or linked local icon leaves the packaged icon alone", () => {
+	const current = dest();
+	const next = dest();
+	const icon = join(next, "icon.png");
+	writeFileSync(icon, "packaged");
+	preserveExtensionState(current, next);
+	expect(readFileSync(icon, "utf8")).toBe("packaged");
+	writeFileSync(join(current, "other"), "other");
+	symlinkSync(join(current, "other"), join(current, "icon.png"));
+	preserveExtensionState(current, next);
+	expect(readFileSync(icon, "utf8")).toBe("packaged");
 });
