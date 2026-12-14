@@ -1,6 +1,6 @@
 ---
 name: pipaya-usage
-description: Read this when the user asks to configure, inspect, or change pipaya itself (the server and the app they are chatting through) — global/project AGENTS.md, skills, subagent roles, prompt templates, MCP servers, default/helper/fallback/image/role models, connection concurrency limits, agent CLI accounts (Claude Code, Codex, Antigravity), toggleable tools, compaction, execution guard, retention, notifications, voice input, server extensions, or the app's own settings on a device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, send key). Not for changing pipaya source code, and not for writing client/server extensions (use pipaya-client-extensions or pipaya-server-extensions).
+description: Read this when the user asks to configure, inspect, or change pipaya itself (the server and the app they are chatting through) — global/project AGENTS.md, skills, subagent roles, prompt templates, MCP servers, tool and list icons (logos), default/helper/fallback/image/role models, connection concurrency limits, agent CLI accounts (Claude Code, Codex, Antigravity), toggleable tools, compaction, execution guard, retention, notifications, voice input, server extensions, or the app's own settings on a device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, send key). Not for changing pipaya source code, and not for writing client/server extensions (use pipaya-client-extensions or pipaya-server-extensions).
 ---
 
 # Using and configuring pipaya
@@ -11,6 +11,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 |---|---|
 | `AGENTS.md`, skills, subagent roles (`subagents/`), prompt templates (`templates/`) | `references/agents-md.md` |
 | MCP servers: adding, updating, removing, troubleshooting stdio/http | `references/mcp.md` |
+| Add, replace or troubleshoot icons for skills, MCP servers, subagents, extensions and built-in tools | `references/icons.md` |
 | Server settings & HTTP API: models, system prompt, tools, delegate policy, compaction, guard, retention, notifications, shared app settings, extensions | `references/server-settings.md` |
 | App settings kept on each device: theme, language, zoom, sounds, **keyboard shortcuts**, terminal, footer, send key, new-chat default | `references/app-settings.md` |
 | Agent CLI sessions (Claude Code, Codex, Antigravity): accounts, models, usage limits, what works on them | `references/agent-cli.md` |

@@ -55,6 +55,8 @@ Follows the [Agent Skills](https://agentskills.io/specification) layout: `<name>
 
 Adding a skill: create `~/.agents/skills/<name>/SKILL.md` (global) or `<repo>/.agents/skills/<name>/SKILL.md` (project); `name` must match the folder. The description is what makes the model open it, so state *when* to read it. A **built-in** skill lives in `server/builtin-skills/<name>/SKILL.md` in the pipaya repo; the Docker image copies that folder.
 
+**Optional icon:** put `icon.png` next to the active `SKILL.md`, not in the parent `skills/` folder. See [icon requirements and verification](icons.md).
+
 ## Subagent roles
 
 Subagents invoked through `delegate(role=...)` can be defined as Markdown files:
@@ -62,7 +64,9 @@ Subagents invoked through `delegate(role=...)` can be defined as Markdown files:
 - **Global**: `~/.agents/subagents/<name>/SUBAGENT.md`
 - **Project**: `<cwd>/.agents/subagents/<name>/SUBAGENT.md` (non-recursive; project wins over global on the same `name`)
 
-The folder name is the role. Add an optional `icon.png` next to `SUBAGENT.md`; `references/` and `scripts/` are not scanned as roles. Legacy `<name>.md` files still work and are edited in place. Within one scope, the folder takes precedence over a legacy file of the same name. Do not leave both forms in place.
+The folder name is the role. `references/` and `scripts/` are not scanned as roles. Legacy `<name>.md` files still work and are edited in place. Within one scope, the folder takes precedence over a legacy file of the same name. Do not leave both forms in place.
+
+**Optional icon:** put `icon.png` next to `SUBAGENT.md`. For a legacy `review.md`, use `review.png` beside it. See [icon requirements and verification](icons.md).
 
 File format (folder name = role name, `/^[A-Za-z0-9][\w.-]*$/`, ≤40 chars via API):
 
