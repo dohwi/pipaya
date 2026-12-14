@@ -8,6 +8,11 @@ describe("pinned slash entries", () => {
 	const fam = (prefix: string, name: string, label = prefix) => ({ family: { prefix, label, name, description: name } });
 	const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
+	test("icons follow entry kind even in favorites, not a shared name", () => {
+		const rows = slashRows([cmd("model"), cmd("extra"), sk("model"), tpl("model"), fam("ext", "model")], undefined, ["model"]);
+		expect(rows.map((row) => row.icon)).toEqual(["skill", "bot", "plug", "prompt", "plug"]);
+	});
+
 	test("slashPinKey uses collision-free keys and keeps bare skill names for backward compatibility", () => {
 		expect(slashPinKey(sk("orchestrate"))).toBe("orchestrate");
 		expect(slashPinKey(cmd("model"))).toBe("/model");
@@ -138,10 +143,10 @@ describe("recommendation menu rows", () => {
 			{ family: { prefix: "snip", label: "Snippets", name: "fix", description: "fix it", args: "<what>" } },
 		]);
 		expect(rows).toEqual([
-			{ id: "model", text: "/model", args: "[name]", desc: "pick a model", group: "명령", pinned: false, pinKey: "/model" },
-			{ id: "skill:review", text: "/skill:review", desc: "review code", accent: true, group: "스킬", pinned: false, pinKey: "review" },
-			{ id: "prompt:standup", text: "/prompt:standup", desc: "daily note", accent: true, group: "프롬프트 템플릿", pinned: false, pinKey: "prompt:standup" },
-			{ id: "snip:fix", text: "/snip:fix", args: "<what>", desc: "fix it",
+			{ icon: "bot", id: "model", text: "/model", args: "[name]", desc: "pick a model", group: "명령", pinned: false, pinKey: "/model" },
+			{ icon: "skill", id: "skill:review", text: "/skill:review", desc: "review code", accent: true, group: "스킬", pinned: false, pinKey: "review" },
+			{ icon: "prompt", id: "prompt:standup", text: "/prompt:standup", desc: "daily note", accent: true, group: "프롬프트 템플릿", pinned: false, pinKey: "prompt:standup" },
+			{ icon: "plug", id: "snip:fix", text: "/snip:fix", args: "<what>", desc: "fix it",
 				accent: true, group: "Snippets", pinned: false, pinKey: "ext:snip:fix" },
 		]);
 	});
@@ -344,8 +349,8 @@ test("CLI commands have their own unpinned group and defer to built-ins and alia
 	const cli = matchCliCommands(commands, "", ["model", "reopen"]);
 	const rows = slashRows([builtin, ...cli], undefined, ["cli:review_changes"]);
 	expect(rows.slice(1)).toEqual([
-		{ id: "cli:review_changes", text: "/review_changes", args: "[branch]", desc: "Review changes", group: "CLI 명령" },
-		{ id: "cli:help", text: "/help", args: undefined, desc: "Help", group: "CLI 명령" },
+		{ icon: "terminal", id: "cli:review_changes", text: "/review_changes", args: "[branch]", desc: "Review changes", group: "CLI 명령" },
+		{ icon: "terminal", id: "cli:help", text: "/help", args: undefined, desc: "Help", group: "CLI 명령" },
 	]);
 	expect(rows[0]?.id).toBe("model");
 	expect(matchCliCommands(commands, "review_", [])).toEqual([{ cli: commands[2]! }]);

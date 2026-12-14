@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -35,6 +37,11 @@ import com.google.firebase.messaging.FirebaseMessaging
 class SystemBarsArgs {
     var color: String = "#000000"
     var dark: Boolean = true
+}
+
+@InvokeArg
+class CopyImageArgs {
+    var png: String = ""
 }
 
 @InvokeArg
@@ -149,6 +156,40 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
     }
+    // WebView's Clipboard API cannot reliably publish images. Give the clipboard a fresh
+    // content URI, not a file path or data URL. Android grants readers access to this URI only.
+    @Command
+    fun copyImage(invoke: Invoke) {
+        val png = invoke.parseArgs(CopyImageArgs::class.java).png
+        thread {
+            try {
+                val bytes = android.util.Base64.decode(png, android.util.Base64.NO_WRAP)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                require(bounds.outMimeType == "image/png" && bounds.outWidth > 0 && bounds.outHeight > 0)
+                val dir = File(activity.cacheDir, "clipboard-images").apply { mkdirs() }
+                val file = File.createTempFile("image-", ".png", dir)
+                try {
+                    file.writeBytes(bytes)
+                    val uri = FileProvider.getUriForFile(activity, activity.packageName + ".fileprovider", file)
+                    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newUri(activity.contentResolver, "image", uri))
+                } catch (e: Exception) {
+                    file.delete()
+                    throw e
+                }
+                // Keep recent copies available to delayed paste requests, but bound the cache.
+                val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+                dir.listFiles()?.sortedByDescending { it.lastModified() }?.forEachIndexed { index, old ->
+                    if (old != file && (index >= 4 || old.lastModified() < cutoff)) old.delete()
+                }
+                invoke.resolve()
+            } catch (_: Exception) {
+                invoke.reject("Image clipboard unavailable")
+            }
+        }
+    }
+
     /** Requests or abandons transient ducking audio focus so other media apps lower volume while voice input records. */
     @Command
     fun setAudioDucking(invoke: Invoke) {

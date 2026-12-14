@@ -28,7 +28,11 @@ beforeAll(async () => {
 				contents: `export const extensions = { commands: [] };`, loader: "js",
 			}));
 			builder.onLoad({ filter: /store\.svelte\.ts$/ }, () => ({
-				contents: `export const app = { activeId: "session", calls: [], async compact(arg) { this.calls.push(arg); } };`,
+				contents: `export const app = { activeId: "session", calls: [], async compact(arg) { this.calls.push(arg); },
+					toast() {}, api: {
+						async patchSession(id, patch) { app.calls.push(JSON.stringify(patch)); },
+						async getSession() { return { usage: { input: 2, output: 1 } }; }
+					} };`,
 				loader: "js",
 			}));
 			builder.onLoad({ filter: /btw\.svelte\.ts$/ }, () => ({
@@ -62,6 +66,15 @@ describe("default commands", () => {
 		}
 	});
 
+	test("/budget reads without mutating, sets a positive safe integer, and clears with off", async () => {
+		const start = commands.app.calls.length;
+		for (const arg of ["", "-1", "1e6", "1.5", "0", "9007199254740992", "1000", "off"]) {
+			const parsed = commands.parseSlash(`/budget ${arg}`)!;
+			await parsed.cmd.run(parsed.arg);
+		}
+		expect(commands.app.calls.slice(start)).toEqual(['{"tokenBudget":1000}', '{"tokenBudget":null}']);
+	});
+
 	test("appears in slash autocomplete only with an open conversation", () => {
 		for (const query of ["", "comp", "compact"]) {
 			expect(commands.matchCommands(query).some((c) => c.name === "compact")).toBe(true);
@@ -91,7 +104,7 @@ describe("default commands", () => {
 
 	test("uses one English name per command with a stable default order", () => {
 		const names = commands.COMMANDS.map((c) => c.name);
-		expect(names).toEqual(["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "retry", "stop", "cancel", "copy", "btw", "delete"]);
+		expect(names).toEqual(["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "budget", "retry", "stop", "cancel", "copy", "btw", "delete"]);
 		expect(new Set(names).size).toBe(names.length);
 		for (const cmd of commands.COMMANDS) {
 			expect(cmd.name).toMatch(/^[a-z]+$/);

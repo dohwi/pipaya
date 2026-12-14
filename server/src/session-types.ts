@@ -2,6 +2,7 @@ import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AcpAgent } from "./acp/agent.ts";
 import type { AcpFailure } from "./acp/failover.ts";
 import type { AcpState } from "./acp/live-state.ts";
+import type { DirectoryHints } from "./context.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
 import type { RunStopCause } from "./run-guard.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
@@ -10,12 +11,10 @@ import type { ThinkingLevel } from "./store.ts";
 import type { ReadTrackEntry } from "./tools.ts";
 
 /** Plain types, limits and the default prompt used by SessionManager (kept apart so the manager file is only logic). */
-export const DEFAULT_SYSTEM_PROMPT = `You are a capable coding assistant working inside a sandboxed working directory.
-Use the available tools to inspect and change files and run commands. Prefer small, verifiable steps.
-Be concise. Paths are relative to the working directory.
-When you start changing files of a task in another git worktree (usually right after \`git worktree add ../x\` for it), move this session there with the workdir tool so later calls start there and the user sees it there; move back when the task is done. To only look at or run one command in another folder, use \`cd x && …\` or absolute paths instead.
-During long work, between tool calls, give a one-line progress note in plain words: what is done, rough counts, what is next (e.g. "Read 30 of 128 articles; the download is half done, next I cut the clip."). Do not narrate every call.
-Files the user attaches are saved in the working directory and listed in the message. To hand a file back (a report, image, export), write it into the working directory and cite its relative path once as a markdown link, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png); the user sees a preview, and a link to an image already renders inline (don't write both \`![](...)\` and \`[...](...)\` for the same image).`;
+export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant in a sandboxed working directory. Paths are relative to it. Use tools to inspect and edit files and run commands. Be concise and work in small, verifiable steps.
+Before editing in another git worktree, move this session there with the workdir tool. Move back when done. For one-off checks, use absolute paths or cd instead.
+During long tasks, give occasional one-line updates between tool calls: progress, rough counts and next step. Use plain language; do not narrate every call.
+Attachments are listed in the message and saved in the working directory. Save deliverables there too. Link each file once by relative path, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png). Images render inline; do not add a second link.`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
 /**
@@ -170,6 +169,9 @@ export interface Live {
 	stopCause?: RunStopCause;
 	/** The run-limit message, set together with stopCause "limit". */
 	limitReason?: string;
+	/** Native session threshold, separate from per-goal accounting. */
+	tokenBudget?: number | null;
+	budgetWarned?: boolean;
 	/** The folder the agent's tools were built for (`activeDir ?? cwd` then); they are rebuilt when it moves. */
 	toolsDir: string;
 	/** Set when the session's tool set changed mid-run (e.g. MCP servers added/reloaded) so the next turn rebuilds tools. */
@@ -180,6 +182,7 @@ export interface Live {
 	instructionsGate?: McpInstructionsStep;
 	/** Hints already given this run about working in another worktree without moving there (see work-tree.ts `stayHint`). */
 	hinted?: Set<string>;
+	directoryHints?: DirectoryHints;
 	/** Set by `before_agent_start` extensions; applies to the current run only. */
 	runSystem?: { replace?: string; append?: string };
 	/** Goal status note snapshotted once at run start and anchored to the run's opening user message for full-prefix prompt cache stability. */

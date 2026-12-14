@@ -13,7 +13,7 @@
 	import ReadonlyPane from "./ReadonlyPane.svelte";
 
 	/**
-	 * A conversation peeked in a large dialog (90% bottom sheet on a phone) without leaving the current screen:
+	 * A conversation peeked in a large dialog (85% bottom sheet on a phone) without leaving the current screen:
 	 *  - `mode="chat"`: opened from a `@session` mention chip over the current chat/group pane without mutating `activeId`.
 	 *    Open sessions on the current server mount a live `<Pane>`; closed or remote-server sessions mount `<ReadonlyPane>`.
 	 *  - `mode="graph"`: opened from a session card in the graph view while the graph stays up underneath (`app.peekChat`).
@@ -113,7 +113,7 @@
 
 <svelte:window onkeydown={onKeyDown} />
 
-<!-- Large on a desktop (most of the window, up to a comfortable reading width); the usual 90% sheet on a phone -->
+<!-- Large on a desktop (most of the window, up to a comfortable reading width); the usual 85% sheet on a phone -->
 <Modal {onclose} closeShortcut={isReadonly ? undefined : "closeSession"} onshortcutclose={() => void closeChat()} label={sessionTitle(s?.title)} title={sessionTitle(s?.title)} {sub} subMono width="min(var(--modal-w-3xl), calc(var(--vw) * 0.8))" height="calc(var(--dvh) * 0.86)" maxHeight="1000px" divider quick>
 	{#snippet headerLead()}
 		<span class="lead-row">

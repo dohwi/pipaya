@@ -163,7 +163,7 @@
 			<li animate:reflow in:rowIn out:rowOut>
 				<ListItem off={!on} onopen={() => (viewing = s.name)}>
 					{#snippet lead()}
-						<ItemIcon serverId={app.serverId} kind="skill" id={s.name} cwd={target.cwd} {refresh} off={!on} large />
+						<ItemIcon serverId={app.serverId} kind="skill" id={s.name} builtin={s.scope === "builtin"} cwd={target.cwd} {refresh} off={!on} large />
 					{/snippet}
 					{#snippet title()}
 						<span class="name mono">{s.name}</span>
@@ -202,7 +202,7 @@
 {/snippet}
 
 {#if !directOnly}
-<Modal closeShortcut="skills" {onclose} title={t("스킬")} sub={data ? `${t("{total}개 중 {on}개 사용", { total: data.skills.length, on: onCount })} · ${home(data.project)}` : null} width="xl" maxHeight="760px" safeArea>
+<Modal roomy closeShortcut="skills" {onclose} title={t("스킬")} sub={data ? `${t("{total}개 중 {on}개 사용", { total: data.skills.length, on: onCount })} · ${home(data.project)}` : null} width="xl" maxHeight="760px" safeArea>
 	{#snippet headerActions()}
 		<IconButton icon="retry" label={t("새로고침")} tip onclick={() => refresh++} disabled={loading} />
 	{/snippet}

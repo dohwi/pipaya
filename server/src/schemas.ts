@@ -42,7 +42,10 @@ export const IdParams = Type.Object({ id: Type.String() });
 
 const ToolOverrides = Type.Record(Type.String(), Type.Boolean(), { description: "Switchable tools pinned on or off for this session. Omitted names follow server defaults." });
 
+const SessionTokenBudget = Type.Optional(Nullable(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Native session cumulative non-cache token threshold; null disables it. Independent of goal budgets." })));
+
 const sessionFields = {
+	tokenBudget: SessionTokenBudget,
 	id: Type.String(),
 	title: Type.String(),
 	namePinned: Type.Optional(Type.Boolean()),
@@ -231,6 +234,7 @@ export const PatchSessionQuery = Type.Object({
 });
 
 export const PatchSessionBody = Type.Object({
+	tokenBudget: SessionTokenBudget,
 	name: Type.Optional(Type.String({ minLength: 1, maxLength: 30, description: "Unique @handle without the leading @" })),
 	toolOverrides: Type.Optional(Type.Record(Type.String(), Nullable(Type.Boolean()), { description: "Patch individual tool choices. null restores inheritance for a tool; {} resets all tools." })),
 	title: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
@@ -677,6 +681,7 @@ export const EVENTS: EventDef[] = [
 	{ type: "run_retrying", persisted: false, description: "The model provider failed for a moment (e.g. 502); the call is retried after delayMs. provider/model identify the failed call, not the current session selection. Live only: cleared by the next message_start or run_finished. `restart` means a new attempt is planned. With `pendingDrop`, wait for reply_dropped before discarding the failed message; the backoff may be cancelled", data: Type.Object({ provider: Type.Optional(Type.String()), model: Type.Optional(Type.String()), attempt: Type.Integer(), maxRetries: Type.Integer(), delayMs: Type.Integer(), restart: Type.Optional(Type.Boolean()), pendingDrop: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.String({ maxLength: 200, description: "Short, secret-free cause of the failure (status code, ECONNREFUSED …); absent on older servers" })) }) },
 	{ type: "run_model_switched", persisted: false, description: "A retryable failure on provider/model is being retried immediately on the session's newly selected target. Clears the retry countdown.", data: Type.Object({ provider: Type.String(), model: Type.String(), target: Type.Object({ provider: Type.String(), model: Type.String() }) }) },
 	{ type: "run_queued", persisted: false, description: "The model call waits for a free slot: its connection or CLI account (`scope` provider) or model (`scope` model) already runs `limit` requests (`maxConcurrent`), so it is sent when one ends instead of failing with 429. `queued: false` when it got its slot or gave up. Live only", data: Type.Object({ queued: Type.Boolean(), active: Type.Integer(), limit: Type.Integer(), scope: Type.Union([Type.Literal("provider"), Type.Literal("model")]) }) },
+	{ type: "session_budget", persisted: true, description: "Non-cache token usage reached 80% or paused the session at its threshold", data: Type.Object({ used: Type.Number(), budget: Type.Integer(), paused: Type.Boolean() }) },
 	{ type: "run_started", persisted: true, description: "The agent began working. `origin` peer = started by another session's message or a server report to a watcher, schedule = started by a scheduled task, goal = automatic goal continuation (absent in older records = user)", data: Type.Object({ mode: Type.String(), origin: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("peer"), Type.Literal("schedule"), Type.Literal("goal")])) }) },
 	{
 		type: "run_finished",
@@ -688,7 +693,7 @@ export const EVENTS: EventDef[] = [
 			durationMs: Type.Integer(),
 			origin: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("peer"), Type.Literal("schedule"), Type.Literal("goal")], { description: "Who the run was for; peer = agent-to-agent traffic, which the quietPeers notification policy keeps silent; schedule = a scheduled task (notifies like user); goal = automatic continuation of a session goal (silent while active, notifies on final stop). The last hop of an agent-to-agent chain a user run started (A → B → A, A passes nothing more on) ends as user, so it notifies" })),
 			usage: Usage,
-			cause: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("limit"), Type.Literal("close"), Type.Literal("shutdown"), Type.Literal("restart"), Type.Literal("force")], { description: "Who stopped the run from outside; absent when it ended by itself (or in an older record)" })),
+			cause: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("limit"), Type.Literal("budget"), Type.Literal("close"), Type.Literal("shutdown"), Type.Literal("restart"), Type.Literal("force")], { description: "Who stopped the run from outside; absent when it ended by itself (or in an older record)" })),
 			recalledPrompt: Type.Optional(Type.Object({
 				text: Type.String(),
 				fromSeq: Nullable(Type.Integer()),

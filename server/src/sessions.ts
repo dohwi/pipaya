@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
-import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
+import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, DirectoryHints, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
@@ -16,7 +16,7 @@ import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./ro
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
-import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
+import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
@@ -28,6 +28,7 @@ import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
 import { SessionSuggester } from "./session-suggestions.ts";
+import { nonCacheTokens } from "./shared/token-budget.ts";
 import { GOAL_TOOL } from "./goal-tool.ts";
 import type { GoalManager } from "./goals.ts";
 import { MCP_TOOL } from "./mcp-tool.ts";
@@ -135,6 +136,8 @@ type SendInput = {
 	[ownerScheduledKey]?: true;
 };
 
+const BUDGET_REACHED = "Session token budget reached. Increase it with /budget <tokens> or use /budget off, then send a message to continue.";
+
 function releaseProviderSession(id: string): void {
 	try { cleanupSessionResources(id); } catch { /* a provider cleanup must not mask an answer or prevent disposal */ }
 }
@@ -155,6 +158,7 @@ export class SessionManager {
 	/** Dedup key associated with a RecallCandidate or deferred user message. */
 	private recallRequestKey = new WeakMap<RecallCandidate, string>();
 	private deferredRequestKey = new WeakMap<AgentMessage, string>();
+	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
 	/** At most one in-flight /btw stream per session; a newer /btw aborts the previous one. */
@@ -845,6 +849,7 @@ export class SessionManager {
 			model,
 			thinkingLevel: clampThinkingLevel(input.thinkingLevel ?? this.defaultThinkingLevel(provider, model), liveModel),
 			...(isAcpProvider(provider) && input.accountPinned && !auto ? { accountPinned: true } : {}),
+			...(source?.tokenBudget && !isAcpProvider(provider) ? { tokenBudget: source.tokenBudget } : {}),
 			systemPrompt: source?.systemPrompt ?? input.systemPrompt ?? this.defaultSystemPrompt(),
 			tools: source?.tools ?? tools,
 			// Derived chats keep explicit restrictions, but a parent's opt-in is not permission for a new agent.
@@ -1183,6 +1188,7 @@ export class SessionManager {
 	async compact(id: string, instructions?: string, reason: "manual" | "threshold" = "manual"): Promise<CompactionOutcome> {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		this.assertBudget(record);
 		if (this.rewinding.has(id)) throw conflict("cannot compact while the session is rewinding");
 		if (isAcpProvider(record.provider)) throw badRequest("the agent CLI manages its own context; compaction is not available here");
 		const live = this.ensureLive(record);
@@ -1235,7 +1241,10 @@ export class SessionManager {
 			try {
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
 				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
-				const summaryOptions = { maxTokens: summaryMaxTokens, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
+				const summaryOptions = beforeDispatch(
+					{ maxTokens: summaryMaxTokens, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) },
+					() => this.guardDispatch(id, live),
+				);
 				const reply = custom !== undefined
 					? ({ stopReason: "stop", content: [{ type: "text", text: custom }], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } } as unknown as Awaited<ReturnType<typeof this.registry.models.completeSimple>>)
 					: await completeSummaryWithShrinkRetry(
@@ -1261,6 +1270,7 @@ export class SessionManager {
 						},
 					);
 				if (reply.stopReason === "aborted" || controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
+				if (reply.stopReason === "error" && reply.errorMessage === BUDGET_REACHED) throw conflict(BUDGET_REACHED, { reason: "session_budget" });
 				if (reply.stopReason === "error") throw new Error(reply.errorMessage || "the summary model failed");
 				if (reply.stopReason === "length") throw new Error("the summary was truncated at the output token limit");
 				const rawSummary = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("").trim();
@@ -1289,6 +1299,7 @@ export class SessionManager {
 				const context = this.contextUsage(id) ?? { tokens: null, contextWindow: model.contextWindow };
 				const outcome: CompactionOutcome = { tokensBefore: before, context, model: target };
 				this.bus.publish(id, "compaction_finished", { tokensBefore: before, context, usage: this.store.usage(id) });
+				this.checkBudget(id, live);
 				this.ext?.notify("session_compact", { sessionId: id, summary, tokensBefore: before }, id);
 				this.bus.publish(id, "context_updated", { context });
 				return outcome;
@@ -1390,6 +1401,9 @@ export class SessionManager {
 		}
 
 		const targetProvider = patch.provider ?? current.provider;
+		const budget = patch.tokenBudget === undefined ? current.tokenBudget : patch.tokenBudget;
+		if (budget != null && (!Number.isSafeInteger(budget) || budget <= 0)) throw badRequest("tokenBudget must be a positive integer or null");
+		if (budget != null && isAcpProvider(targetProvider)) throw badRequest("Agent CLI sessions do not support token budgets");
 		const targetModel = patch.model ?? current.model;
 		const modelChanging = targetProvider !== current.provider || targetModel !== current.model;
 		const targetLive = this.registry.models.getModel(targetProvider, targetModel);
@@ -1440,6 +1454,10 @@ export class SessionManager {
 		}
 
 		const live = this.live.get(id);
+		if (live && clean.tokenBudget !== undefined) {
+			live.tokenBudget = updated.tokenBudget;
+			live.budgetWarned = false;
+		}
 		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
 		// Already queued follow-ups share the active process: apply the new choice at their turn boundary.
 		// Still retire the runtime and rotate its bridge lease at the existing boundary.
@@ -1542,7 +1560,7 @@ export class SessionManager {
 	/** Keep an intentionally configured session even if it has not received a message yet. */
 	isEmpty(id: string): boolean {
 		const record = this.get(id);
-		if (record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
+		if (record.tokenBudget || record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
 		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
@@ -1889,6 +1907,7 @@ export class SessionManager {
 		input: SendInput,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
+		this.assertBudget(record);
 		if (this.rewinding.has(id)) throw conflict("cannot send messages while the session is rewinding");
 		this.activeSends.set(id, (this.activeSends.get(id) ?? 0) + 1);
 		const preparing = isAcpProvider(record.provider) ? new AbortController() : undefined;
@@ -2035,6 +2054,7 @@ export class SessionManager {
 			live = this.ensureLive(fresh);
 		}
 
+		this.assertBudget(fresh);
 		const question = input[questionNoticeKey];
 		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
 		const origin: RunOrigin = input.origin ?? "user";
@@ -2060,6 +2080,7 @@ export class SessionManager {
 			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
 			live.unattended = false;
 			sentText.set(message, input.text);
+			this.queuedModes.set(message, mode);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
 			if (mode === "steer") {
@@ -2259,6 +2280,7 @@ export class SessionManager {
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		// the CLI keeps its own history: dropping pipaya's copy of the failed reply would not reach it
 		if (isAcpProvider(record.provider)) throw badRequest("the agent CLI keeps its own history; send the message again instead of retrying");
+		this.assertBudget(record);
 		if (this.rewinding.has(id)) throw conflict("cannot retry while the session is rewinding");
 		const liveNow = this.live.get(id);
 		if (liveNow?.running || liveNow?.compacting || (this.activeSends.get(id) ?? 0) > 0) {
@@ -2678,8 +2700,9 @@ export class SessionManager {
 				// Stopped by the run limit: the model call that was already under way was cut off and left an empty error reply.
 				// That is our doing, not a failure: remove it so it neither reaches the model nor shows as "aborted".
 				const shutdownStop = live.stopCause === "shutdown";
-				const limited = live.stopCause === "limit";
-				if (limited && isEmptyFailedReply(live.agent.state.messages[live.agent.state.messages.length - 1])) this.dropLastReply(id, live);
+				const limited = live.stopCause === "limit" || live.stopCause === "budget";
+				const tail = live.agent.state.messages.at(-1);
+				if (limited && tail?.role === "assistant" && isEmptyFailedReply(tail) && (live.stopCause !== "budget" || tail.errorMessage === BUDGET_REACHED)) this.dropLastReply(id, live);
 
 				// ACP cannot retarget a running subprocess. Keep all native turns (including queued
 				// follow-ups) and the sidebar in one directory until the run settles normally.
@@ -2836,6 +2859,7 @@ export class SessionManager {
 		while (live.deferred?.length && !live.running && !this.closing && this.live.get(id) === live) {
 			const rec = this.store.get(id);
 			if (!rec || rec.closed) return;
+			if (this.checkBudget(id, live)) return;
 			const head = live.deferred[0]!;
 			if (head.kind === "compact") {
 				live.deferred.shift();
@@ -3226,6 +3250,7 @@ export class SessionManager {
 			const current = this.get(record.id);
 			return current.provider === provider && current.model === modelId ? current.serviceTier ?? null : null;
 		};
+		const check = () => this.guardDispatch(record.id, live);
 		const firstDispatch = Symbol("firstDispatch");
 		type StreamArgs = Parameters<Agent["streamFunction"]>;
 		type StreamOpts = NonNullable<StreamArgs[2]> & { [firstDispatch]?: AssistantMessageEventStream };
@@ -3235,7 +3260,7 @@ export class SessionManager {
 				delete opts[firstDispatch];
 				return first;
 			}
-			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver), requestedTier(m.provider, m.id));
+			return streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), requestedTier(m.provider, m.id));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
 			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
@@ -3258,18 +3283,35 @@ export class SessionManager {
 				const { isProvisionalInputValid, ...options } = opts ?? {};
 				if (!isProvisionalInputValid) return stream(m, ctx, opts);
 				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
-				const first = await streamAtTier(this.registry, m, ctx, onQueue(options, queueObserver), requestedTier(m.provider, m.id), isProvisionalInputValid);
+				const first = await streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), requestedTier(m.provider, m.id), isProvisionalInputValid);
 				return first && stream(m, ctx, { ...options, [firstDispatch]: first });
 			},
 			sessionId: record.id,
 			transformContext: async (messages) => this.transformContext(record.id, messages),
-			filterQueuedMessage: (message) => questionNotices.has(message) ? !skipQuestionNotice(message) : undefined,
+			filterQueuedMessage: (message) => {
+				// pi may already have drained this message before mid-run compaction exhausted the budget.
+				const mode = this.queuedModes.get(message);
+				if (mode && live.stopCause === "budget") {
+					this.queuedModes.delete(message);
+					this.releaseRequestKey(this.deferredRequestKey.get(message));
+					this.bus.publish(record.id, "message_dequeued", { mode, text: queuedText(message), reason: "stopped" });
+					return false;
+				}
+				return questionNotices.has(message) ? !skipQuestionNotice(message) : undefined;
+			},
 			prepareNextTurnWithContext: async (turn) => {
 				const out = await this.compactMidRun(record.id, turn.context.tools);
 				const tools = this.retargetTools(record.id);
 				return tools ? { ...out, context: { messages: out?.context.messages ?? turn.context.messages, tools } } : out;
 			},
-			beforeToolCall: async (c, signal) => this.extensionToolCall(record.id, c, signal),
+			beforeToolCall: async (c, signal) => {
+				// Preserve tool-call/result pairing but never start a new batch after exhaustion.
+				if (this.exhausted(record.id, live.tokenBudget)) return { block: true, reason: BUDGET_REACHED };
+				const blocked = await this.extensionToolCall(record.id, c, signal);
+				if (this.exhausted(record.id, live.tokenBudget)) return { block: true, reason: BUDGET_REACHED };
+				return blocked;
+			},
+			finishTurn: () => this.checkBudget(record.id, live) ? { action: "end" } : undefined,
 			afterToolCall: async (c) => this.afterSessionTool(record.id, c),
 		});
 
@@ -3282,7 +3324,9 @@ export class SessionManager {
 			origin: "user",
 			lastActive: Date.now(),
 			unsubscribe: () => {},
+			tokenBudget: record.tokenBudget,
 			promptKey: promptKey(skills, instructions, mcpGuides),
+			directoryHints: new DirectoryHints(snapshot.cwd, instructions),
 			promptInstructionKeys: rendered.instructionKeys,
 			readTracker,
 			pruneState: createContextPruneState(),
@@ -3567,6 +3611,7 @@ export class SessionManager {
 		const { instructions } = this.currentInstructions(snapshot);
 		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
 		const mcpGuides = this.currentMcpGuides(id, snapshot, rendered);
+		live.directoryHints = new DirectoryHints(snapshot.cwd, instructions);
 		const key = promptKey(skills, instructions, mcpGuides);
 		if (key === live.promptKey) return;
 		const prompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
@@ -3581,9 +3626,15 @@ export class SessionManager {
 		live.promptInstructionKeys = rendered.instructionKeys;
 	}
 
+	private readonly fileTargets = new WeakMap<object, string>();
+
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
 	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>) {
-		return buildTools(enabledTools(this.toolPlan(names, id)), cwd, [], this.toolContext(id, readTracker, cwd), this.sessionToolDefs(id));
+		const ctx = this.toolContext(id, readTracker, cwd);
+		const enabled = enabledTools(this.toolPlan(names, id));
+		const defs = this.sessionToolDefs(id);
+		if (enabled.includes("read") && defs.read === TOOL_DEFS.read) ctx.fileTarget = (args, path) => this.fileTargets.set(args, path);
+		return buildTools(enabled, cwd, [], ctx, defs);
 	}
 
 	private bridgeToolNames(id: string): string[] {
@@ -4015,6 +4066,38 @@ export class SessionManager {
 		return { content: [{ type: "text" as const, text }], details: { role: def.name, model: `${usedModel.provider}/${usedModel.id}`, thinking: agent.state.thinkingLevel, turns, durationMs: Math.round(performance.now() - startedAt), limited: !!limit, ...(limit && { limit }), usage: subagentUsage(messages), task: input.task.slice(0, 500) } };
 	}
 
+	private exhausted(id: string, budget: number | null | undefined): boolean {
+		return budget != null && nonCacheTokens(this.store.usage(id)) >= budget;
+	}
+
+	private assertBudget(record: SessionRecord): void {
+		if (this.exhausted(record.id, record.tokenBudget)) throw conflict(BUDGET_REACHED, { reason: "session_budget" });
+	}
+
+	private guardDispatch(id: string, live: Live): void {
+		if ((live.running && live.stopCause === "budget") || this.checkBudget(id, live)) throw new Error(BUDGET_REACHED);
+	}
+
+	/** Stop only at a safe boundary. In-flight batches settle before finishTurn; no provider abort or queue replay. */
+	private checkBudget(id: string, live: Live): boolean {
+		const budget = live.tokenBudget;
+		if (!budget || live.forceStopped || (live.running && live.stopCause)) return false;
+		const used = nonCacheTokens(this.store.usage(id));
+		const paused = used >= budget;
+		if (!paused && (live.budgetWarned || used < budget * 0.8)) return false;
+		live.budgetWarned = true;
+		if (paused) {
+			if (live.running) {
+				live.stopCause = "budget";
+				live.limitReason = BUDGET_REACHED;
+				this.stopped.add(id);
+			}
+			this.dropQueued(id, live);
+		}
+		this.bus.publish(id, "session_budget", { used, budget, paused });
+		return paused;
+	}
+
 	/** Stops a run that has gone past the turn budget, keeps issuing the identical tool call/cycle, or repeats the same tool error. */
 	private guardRunaway(sessionId: string, live: Live, event: Extract<AgentEvent, { type: "turn_end" }>): void {
 		const limits = { maxTurns: MAX_RUN_TURNS, maxRepeated: MAX_REPEATED_CALLS };
@@ -4329,7 +4412,7 @@ export class SessionManager {
 					{ ...event, toolResults: event.toolResults.map(stripToolMessageImages) },
 					{ persistData: { type: "turn_end", toolResults: [] } },
 				);
-				this.guardRunaway(sessionId, live, event);
+				if (live.stopCause !== "budget") this.guardRunaway(sessionId, live, event);
 				return;
 			default:
 				pub(event.type, event);
@@ -4393,6 +4476,9 @@ export class SessionManager {
 			if (note && live.hinted?.has(note)) note = null;
 			else if (note) (live.hinted ??= new Set()).add(note); // once per place per run: a hint on every call is noise
 		}
+		const target = !failed && !c.isError && c.args && typeof c.args === "object" ? this.fileTargets.get(c.args) : undefined;
+		const hint = target && live?.directoryHints?.forTarget(target, this.ext?.has("tool_call") || this.ext?.has("tool_result"));
+		if (hint) note = note ? `${note}\n${hint}` : hint;
 		if (!note) return out;
 		const content = (out?.content ?? c.result.content) as { type: string }[];
 		return { ...out, content: [...(Array.isArray(content) ? content : []), { type: "text" as const, text: note }] };

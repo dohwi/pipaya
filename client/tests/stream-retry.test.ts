@@ -157,6 +157,19 @@ describe("a reply cut off mid-stream", () => {
 		expect(chat.items.at(-1)).toMatchObject({ kind: "notice", tone: "error", resumable: false, text: "post-run hook failed" });
 	});
 
+	test("session budgets keep the final answer and do not offer a retry against an exhausted budget", () => {
+		const chat = setup();
+		chat.apply(event("run_started", { mode: "prompt" }));
+		chat.apply(event("session_budget", { used: 80, budget: 100, paused: false }));
+		expect(chat.items).toHaveLength(0);
+		chat.apply(event("message_end", { seq: 1, message: assistant("done") }));
+		chat.apply(event("session_budget", { used: 110, budget: 100, paused: true }));
+		chat.apply(event("run_finished", { status: "aborted", cause: "budget" }));
+		expect(chat.items[0]).toMatchObject({ kind: "assistant", stopReason: "stop" });
+		const note = chat.items.at(-1);
+		expect(note?.kind === "notice" && !note.resumable && note.text.includes("/budget off")).toBe(true);
+	});
+
 	test("run_limit drops empty failed reply, rolls back lastSeq, and manual retry clears the limit notice", () => {
 		const chat = setup();
 		chat.apply(event("message_end", { seq: 1, message: { role: "user", content: [{ type: "text", text: "go" }], timestamp: Date.now() } }));

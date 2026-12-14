@@ -18,6 +18,7 @@ export const EVENT_TYPES = [
 	"run_started",
 	"run_finished",
 	"run_limit",
+	"session_budget",
 	"run_retrying",
 	"run_model_switched",
 	"run_queued",

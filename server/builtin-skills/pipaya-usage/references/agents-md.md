@@ -16,7 +16,7 @@ Discovery order (later files appear after earlier ones in the system prompt):
 2. **Ancestors**: `AGENTS.md` in each directory from the filesystem root down to (not including) the working directory.
 3. **Working directory**: its own `AGENTS.md`.
 
-Rules: the same real file (symlinks resolved) is included once; empty/whitespace-only files are skipped; **subdirectories are never searched**; non-regular files are skipped with a warning. Limits: **64 KiB per file, 256 KiB total**; a file over the limit is skipped whole (with a warning), not truncated.
+Rules: the same real file (symlinks resolved) is included once; empty/whitespace-only files are skipped; **startup never searches subdirectories**; non-regular files are skipped with a warning. Limits: **64 KiB per file, 256 KiB total**; a file over the limit is skipped whole (with a warning), not truncated.
 
 Behaviour to tell the user:
 
@@ -30,7 +30,7 @@ Writing the global file:
 3. Keep it short and imperative: environment facts, hard rules, commands. No secrets.
 4. Tell the user it applies from the next message.
 
-Project rules go in `<repo>/AGENTS.md`; a monorepo subfolder rule goes in that subfolder's file and only applies when the session's working directory is that subfolder (or the rule is placed in a parent).
+**Subtree `AGENTS.md` (tool-time):** Successful native `read`, `write`, `edit`, `ls`, `grep`, and `glob` calls targeting a path inside the session's original `cwd` append matching subtree `AGENTS.md` files to the tool output once per run as untrusted guidance, leaving the system prompt prefix unchanged. This requires the built-in `read` tool. When tool-call or tool-result hooks are installed, only paths are suggested: use `read` to apply the usual guards. Parent rules win over nested files, symlink aliases are skipped, and discovery is capped at the first **16** directory levels, **128** probes per run, **8 KiB** per file, and **16 KiB** total rendered.
 
 ## Skills
 
@@ -55,6 +55,8 @@ Follows the [Agent Skills](https://agentskills.io/specification) layout: `<name>
 
 Adding a skill: create `~/.agents/skills/<name>/SKILL.md` (global) or `<repo>/.agents/skills/<name>/SKILL.md` (project); `name` must match the folder. The description is what makes the model open it, so state *when* to read it. A **built-in** skill lives in `server/builtin-skills/<name>/SKILL.md` in the pipaya repo; the Docker image copies that folder.
 
+**Optional icon:** put `icon.png` next to the active `SKILL.md`, not in the parent `skills/` folder. See [icon requirements and verification](icons.md).
+
 ## Subagent roles
 
 Subagents invoked through `delegate(role=...)` can be defined as Markdown files:
@@ -62,7 +64,9 @@ Subagents invoked through `delegate(role=...)` can be defined as Markdown files:
 - **Global**: `~/.agents/subagents/<name>/SUBAGENT.md`
 - **Project**: `<cwd>/.agents/subagents/<name>/SUBAGENT.md` (non-recursive; project wins over global on the same `name`)
 
-The folder name is the role. Add an optional `icon.png` next to `SUBAGENT.md`; `references/` and `scripts/` are not scanned as roles. Legacy `<name>.md` files still work and are edited in place. Within one scope, the folder takes precedence over a legacy file of the same name. Do not leave both forms in place.
+The folder name is the role. `references/` and `scripts/` are not scanned as roles. Legacy `<name>.md` files still work and are edited in place. Within one scope, the folder takes precedence over a legacy file of the same name. Do not leave both forms in place.
+
+**Optional icon:** put `icon.png` next to `SUBAGENT.md`. For a legacy `review.md`, use `review.png` beside it. See [icon requirements and verification](icons.md).
 
 File format (folder name = role name, `/^[A-Za-z0-9][\w.-]*$/`, ≤40 chars via API):
 

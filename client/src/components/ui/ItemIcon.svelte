@@ -1,27 +1,32 @@
 <script lang="ts">
-	import type { ItemKind } from "../../lib/item-icons";
+	import { builtinSkillIcon, type ItemKind } from "../../lib/item-icons";
 	import { itemIcons } from "../../lib/item-icon-source.svelte";
 	import Icon, { type IconName } from "./Icon.svelte";
 
-	let { serverId, kind, id, cwd, refresh, off = false, large = false }: {
+	let { serverId, kind, id, builtin = false, cwd, refresh, catalogIcon, off = false, large = false }: {
 		serverId: string | null;
 		kind: ItemKind;
 		id: string;
+		builtin?: boolean;
 		cwd?: string;
 		refresh?: number;
+		catalogIcon?: string;
 		off?: boolean;
 		large?: boolean;
 	} = $props();
 
 	const fallback: Record<ItemKind, IconName> = { role: "bot", skill: "skill", mcp: "plug", client: "widgets", server: "widgets" };
 	const icons = itemIcons(() => ({ serverId, cwd: kind === "role" || kind === "skill" ? cwd : null }), () => refresh);
-	const src = $derived(icons().get(`${kind}:${id}`));
+	const src = $derived(icons().get(`${kind}:${id}`) ?? (builtin && kind === "skill" ? builtinSkillIcon(id) : undefined));
+	let failedCatalogIcon = $state<string>();
 	let broken = $state<string>();
 </script>
 
 <span class="item-icon" class:off class:large aria-hidden="true">
 	{#if src && src !== broken}
 		<img {src} alt="" onerror={() => (broken = src)} />
+	{:else if catalogIcon && catalogIcon !== failedCatalogIcon}
+		<img src={catalogIcon} alt="" loading="lazy" crossorigin="anonymous" referrerpolicy="no-referrer" onerror={() => (failedCatalogIcon = catalogIcon)} />
 	{:else}
 		<Icon name={fallback[kind]} />
 	{/if}

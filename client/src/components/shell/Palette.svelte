@@ -243,12 +243,13 @@
 		color: var(--text);
 	}
 	@media (max-width: 640px) {
+		.pal.sheet .listwrap { flex-grow: 1; }
 		.pal.sheet {
 			top: auto;
 			bottom: 0;
 			width: var(--vw);
-			max-height: calc(var(--dvh) * 0.9);
-			max-height: round(down, calc(var(--dvh) * 0.9), 1px); /* whole pixels: 759.6 put the sheet's top on y 84.4 and blurred its text */
+			min-height: var(--sheet-min);
+			max-height: var(--sheet-max);
 			border-bottom: 0;
 			border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 			padding-bottom: var(--sab);

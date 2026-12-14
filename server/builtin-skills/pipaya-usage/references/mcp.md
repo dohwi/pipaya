@@ -15,6 +15,8 @@ Use the built-in `mcp` tool whenever it is enabled in the session — it works i
 
 When `add`, `update`, `enable`, or `reload` succeeds, the server connects immediately and the new `mcp_<server>_<tool>` tools become available on the next turn.
 
+**Optional icon:** use the exact name from `mcp(action="list")` for `<dataDir>/icons/mcp/<server-name>.png`. One image covers the server and its tools. This is a file on the pipaya server, not an `add` or `update` parameter. See [data directory, icon requirements and verification](icons.md).
+
 If a connected server's connection closes on its own (a stdio process exits or crashes), its tools stay listed and the next call restarts it once for all waiting calls; a call that was running when it closed fails and is **not** retried (it may or may not have run). After the restart only the tools it lists again (under the current `allowTools`/`denyTools`) are sent, and new or changed server instructions are shown before use. If it cannot start again, it shows `error` and its tools are removed.
 
 ### Common recipes

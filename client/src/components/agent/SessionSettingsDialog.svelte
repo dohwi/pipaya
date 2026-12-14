@@ -84,7 +84,7 @@
 	}
 </script>
 
-<Modal title={t("세션 설정")} width="l" maxHeight="760px" safeArea onclose={close} dismissible={!busy}>
+<Modal roomy title={t("세션 설정")} width="l" maxHeight="760px" safeArea onclose={close} dismissible={!busy}>
 	<form id="session-settings" onsubmit={save}>
 		<DialogBody gap {busy}>
 			{#if session}

@@ -237,6 +237,10 @@ def main():
             markup = re.sub(r'<!--.*?-->', '', text, flags=re.S)
             if not re.search(r"<Segmented\s+[^>]*?\bscale\b", markup) or "<Ladder" in markup:
                 hits.append((str(f.relative_to(ROOT)), "picker", "Use Segmented scale for model choices and ordered answers"))
+        if f.name == "ConfirmDialog.svelte" and not re.search(r"\bsheet\s*=\s*false\b", text):
+            hits.append((str(f.relative_to(ROOT)), "sheet", "Keep confirmations centered by default"))
+        if f.name == "PickerModal.svelte" and not re.search(r"<Modal\s+[^>]*\broomy\b", text):
+            hits.append((str(f.relative_to(ROOT)), "sheet", "Use the shared roomy sheet for searchable lists"))
         if f.name == "PickerModal.svelte":
             markup = re.sub(r'<!--.*?-->', '', text, flags=re.S)
             scroller = re.search(r'<div\b[^>]*class="[^"]*\bvfade\b[^"]*"[^>]*>\s*(<div\b[^>]*class="pk-list"[^>]*>)', markup)

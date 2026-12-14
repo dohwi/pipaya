@@ -20,7 +20,7 @@ Target `[data-part="..."]` (`STYLE_PARTS` in `schema.ts`): `app, sidebar, sideba
 ```
 
 ## The pipaya logo is not yours to change
-The mark and the "pipaya" wordmark (sidebar, folded rail, empty and welcome screens, the connect screen) are drawn in a closed shadow root from fixed outlines and brand colours (`lib/pipaya-logo.ts`): no theme token (`--mono`, `--text`, …), no font, no selector reaches them, and they pick their light or dark variant from what is behind them. Around them, `prepareSheet` (`style.ts`) rewrites every extension rule so it matches neither a logo, its frame (`[data-logo-frame]`) nor anything between the two; on an element that holds a logo the hiding properties (`display visibility opacity filter transform clip-path mask content …`) and `::before`/`::after` are dropped; an extension whose sheet still lays something over a logo is stopped (`pipaya 로고를 가리는 스타일이라 껐습니다`). `sidebar.brand` is gone from the style hooks; a package that `replaces` it still installs, and the part is never drawn. Everything else stays yours: fonts, colours, the rest of the sidebar. A `ui-components` component runs in the app itself, so it is not a sandbox; reaching for the logo from there is a bug in the extension.
+The mark and the "pipaya" wordmark (sidebar, folded rail, empty and welcome screens, the connect screen) are drawn in a closed shadow root from fixed outlines and brand colours (`lib/pipaya-logo.ts`): no theme token (`--mono`, `--text`, …), no font, no selector reaches them, and they pick their light or dark variant from what is behind them. Around them, `prepareSheet` (`style.ts`) rewrites every extension rule so it matches neither a logo, its frame (`[data-logo-frame]`) nor anything between the two; on an element that holds a logo the hiding properties (`display visibility opacity filter transform clip-path mask content …`) and `::before`/`::after` are dropped; an extension whose sheet still lays something over a logo is stopped (`Turned off: its styles cover the pipaya logo`). `sidebar.brand` is gone from the style hooks; a package that `replaces` it still installs, and the part is never drawn. Everything else stays yours: fonts, colours, the rest of the sidebar. A `ui-components` component runs in the app itself, so it is not a sandbox; reaching for the logo from there is a bug in the extension.
 
 ## Components
 ```json
@@ -43,7 +43,7 @@ Settings → Extensions shows one page per extension: a client extension's (`Ins
 
 | Where | What it draws | Declared as |
 |---|---|---|
-| part `extension.settings` | the whole "확장 설정" section; `fallback` is the generic form | `replaces: { "extension.settings": "Page" }` |
+| part `extension.settings` | the whole "Extension settings" section; `fallback` is the generic form | `replaces: { "extension.settings": "Page" }` |
 | slot `extension.page.top` | a block above the page's sections (a live status card, a chart) | `mounts: [{ slot: "extension.page.top", component: "Top" }]` |
 | a settings field's `component` | just that field instead of its default control | `settings: [{ "key": "level", "type": "number", "label": "Level", "component": "Slider" }]` |
 

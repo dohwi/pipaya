@@ -49,6 +49,7 @@
 		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
 			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} title={item.disabledReason ? t(item.disabledReason) : undefined} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
+				{#if item.icon}<span class="glyph"><Icon name={item.icon} /></span>{/if}
 				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}
@@ -225,6 +226,14 @@
 		font-weight: 600;
 		color: var(--text);
 	}
+	.glyph {
+		flex: none;
+		font-size: 14px;
+		margin-right: -4px; /* 8px to the name within the row's 12px gap */
+		color: var(--text-faint);
+	}
+	.row.on .glyph { color: var(--text); }
+	.glyph + .n { min-width: 112px; } /* fit /model [model] without shifting its description */
 	.n.skill {
 		color: var(--accent);
 	}
@@ -257,7 +266,7 @@
 		color: var(--text-faint);
 	}
 	@media (max-width: 640px) {
-		.n {
+		.n, .glyph + .n {
 			min-width: 0;
 		}
 		.d {

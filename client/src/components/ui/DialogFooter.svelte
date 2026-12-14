@@ -50,6 +50,9 @@
 		align-items: center;
 		gap: var(--dlg-gap-sm);
 	}
+	@media (max-width: 640px) {
+		:global(.modal.sheet.roomy) > .df { margin-top: auto; }
+	}
 	.df {
 		flex: none;
 		padding: var(--dlg-foot-t) var(--dlg-px) var(--dlg-foot-b);

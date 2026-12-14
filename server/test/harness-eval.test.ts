@@ -296,6 +296,103 @@ describe("end-to-end harness evaluation suite", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
+	test("session budget warns on uncached usage and pauses before side effects, independently of Goal", async () => {
+		const provider = "budget-test";
+		const scripted = startScriptedUpstream((_, i) => i === 0
+			? { toolCalls: [{ id: "list", name: "ls", args: {} }], usage: { prompt_tokens: 1000, completion_tokens: 20, cached_tokens: 900 } }
+			: i === 1 ? { toolCalls: [{ id: "edit", name: "write", args: { path: "should-not-exist", content: "no" } }] }
+			: { text: "resumed" });
+		try {
+			expect((await api("PUT", `/configuration/providers/${provider}`, echoProviderBody(scripted.baseUrl))).status).toBe(200);
+			const created = (await api("POST", "/sessions", { cwd: ws, provider, model: ECHO_MODEL.id })).json;
+			expect(created.tokenBudget).toBeUndefined();
+			const { id } = created;
+			const url = `/sessions/${id}`;
+			for (const tokenBudget of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) expect((await api("PATCH", url, { tokenBudget })).status).toBe(400);
+			expect((await api("PATCH", url, { tokenBudget: 150 })).json.tokenBudget).toBe(150);
+			expect((await api("PUT", `${url}/goal`, { objective: "Stay separate", tokenBudget: 5000 })).status).toBe(200);
+			await app.sessions.send(id, { text: "test threshold" });
+			await app.sessions.idle();
+			const events = app.bus.history({ sessionId: id, after: 0, limit: 200 });
+			expect(events.filter(e => e.type === "session_budget").map(e => e.data)).toEqual([
+				{ budget: 150, used: 120, paused: false }, { budget: 150, used: 240, paused: true },
+			]);
+			expect(events.find(e => e.type === "run_finished")?.data).toMatchObject({ cause: "budget", status: "aborted" });
+			expect((await api("GET", `/goals?sessionId=${id}`)).json.goals[0]).toMatchObject({ tokenBudget: 5000, tokensUsed: 240, status: "paused" });
+			expect(existsSync(join(ws, "should-not-exist"))).toBe(false);
+			expect((await api("GET", `${url}/messages`)).json.messages.at(-1).message).toMatchObject({ role: "toolResult", toolName: "write", isError: true });
+			expect((await api("POST", `${url}/messages`, { text: "refused" })).status).toBe(409);
+			expect((await api("POST", `${url}/retry`)).status).toBe(409);
+			expect((await api("POST", `${url}/compact`, {})).status).toBe(409);
+			expect(scripted.requests).toHaveLength(2);
+			expect((await api("PATCH", url, { tokenBudget: 360 })).status).toBe(200);
+			expect((await api("POST", `${url}/retry`)).status).toBe(202);
+			await app.sessions.idle();
+			expect(scripted.requests).toHaveLength(3);
+			expect((await api("POST", `${url}/messages`, { text: "equal threshold" })).status).toBe(409);
+			expect((await api("PATCH", url, { tokenBudget: null })).status).toBe(200);
+			expect((await api("GET", url)).json.tokenBudget).toBeUndefined();
+			await app.sessions.send(id, { text: "resume explicitly" });
+			await app.sessions.idle();
+			expect(scripted.requests).toHaveLength(4);
+		} finally { scripted.stop(); }
+	});
+
+	test("lowering a session budget while waiting for a slot prevents actual upstream dispatch", async () => {
+		const provider = "budget-gate";
+		const scripted = startScriptedUpstream((_, i) => ({ delayMs: i === 1 ? 150 : 0, text: "done" }));
+		try {
+			expect((await api("PUT", `/configuration/providers/${provider}`, { ...echoProviderBody(scripted.baseUrl), maxConcurrent: 1 })).status).toBe(200);
+			const create = async () => (await api("POST", "/sessions", { cwd: ws, provider, model: ECHO_MODEL.id })).json.id;
+			const id = await create(), other = await create();
+			await app.sessions.send(id, { text: "initial" });
+			await app.sessions.idle();
+			let changed = false;
+			const off = app.bus.subscribe(e => {
+				if (e.sessionId === id && e.type === "run_queued" && (e.data as { queued: boolean }).queued) {
+					app.sessions.update(id, { tokenBudget: 1 });
+					changed = true;
+				}
+			});
+			try {
+				await app.sessions.send(other, { text: "hold slot" });
+				await app.sessions.send(id, { text: "wait for slot" });
+				await app.sessions.idle();
+			} finally { off(); }
+			expect(changed).toBe(true);
+			expect(scripted.requests).toHaveLength(2);
+			const events = app.bus.history({ sessionId: id, after: 0, limit: 200 });
+			expect(events.filter(e => e.type === "run_finished").at(-1)?.data).toMatchObject({ cause: "budget" });
+			expect(events.filter(e => e.type === "session_budget")).toHaveLength(1);
+		} finally { scripted.stop(); }
+	});
+
+	test("delegate batches settle before pausing, count once, and queued work does not replay", async () => {
+		const provider = "budget-delegate";
+		const scripted = startScriptedUpstream((_, i) => i === 0
+			? { delayMs: 50, toolCalls: [{ id: "delegate", name: "delegate", args: { role: "explore", task: "one", more: [{ task: "two" }] } }] }
+			: { text: "done" });
+		try {
+			expect((await api("PUT", `/configuration/providers/${provider}`, echoProviderBody(scripted.baseUrl))).status).toBe(200);
+			expect((await api("PUT", "/configuration/delegate", { roles: "any", policy: "any", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 })).status).toBe(200);
+			const { id } = (await api("POST", "/sessions", { cwd: ws, provider, model: ECHO_MODEL.id })).json;
+			const url = `/sessions/${id}`;
+			await api("PATCH", url, { tokenBudget: 300 });
+			await app.sessions.send(id, { text: "dispatch" });
+			await app.sessions.send(id, { text: "do not replay", mode: "follow_up" });
+			await app.sessions.idle();
+			expect(scripted.requests).toHaveLength(3);
+			const events = app.bus.history({ sessionId: id, after: 0, limit: 200 });
+			expect(events.find(e => e.type === "session_budget")?.data).toEqual({ budget: 300, used: 360, paused: true });
+			expect(events.find(e => e.type === "message_dequeued")?.data).toMatchObject({ reason: "stopped" });
+			await api("PATCH", url, { tokenBudget: null });
+			await app.sessions.send(id, { text: "resume" });
+			await app.sessions.idle();
+			expect(scripted.requests).toHaveLength(4);
+			expect(JSON.stringify(scripted.requests)).not.toContain("do not replay");
+		} finally { scripted.stop(); }
+	});
+
 	test("goal cache-prefix stability: entire message prefix stays byte-identical across multi-turn goal runs", async () => {
 		let turn = 0;
 		const goalUpstream = startScriptedUpstream(() => {

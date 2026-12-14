@@ -1,8 +1,17 @@
+import type { IconName } from "./icons";
 import { msg } from "./i18n";
 import type { AcpState } from "./types";
 
+const commandIcons = new Map<string, IconName>([
+	["new", "plus"], ["clear", "sparkles"], ["model", "bot"], ["resume", "undo"],
+	["tree", "fork"], ["cd", "folder"], ["fork", "arrow-up-right"], ["close", "x"],
+	["rename", "pencil"], ["compact", "shrink"], ["retry", "retry"], ["goal", "target"],
+	["stop", "stop"], ["cancel", "list"], ["copy", "copy"], ["btw", "chat"], ["delete", "trash"],
+]);
+
 /** One row of the recommendation menu above the composer. `group` draws a heading wherever it changes. */
 export interface MenuRow {
+	icon?: IconName;
 	id: string;
 	text: string;
 	args?: string;
@@ -164,6 +173,7 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 			const picked = selectedSkills?.has(name);
 			return {
 				id: `skill:${name}`,
+				icon: "skill",
 				text: slash(`${SKILL_PREFIX}${name}`),
 				desc: it.skill.description,
 				accent: true,
@@ -176,6 +186,7 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 		if ("template" in it) {
 			return {
 				id: `prompt:${it.template.name}`,
+				icon: "prompt",
 				text: slash(`${PROMPT_PREFIX}${it.template.name}`),
 				desc: it.template.description,
 				accent: true,
@@ -184,11 +195,12 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 				pinKey,
 			};
 		}
-		if ("cli" in it) return { id: pinKey, text: slash(it.cli.name), args: it.cli.hint, desc: it.cli.description, group: msg("CLI 명령") };
+		if ("cli" in it) return { id: pinKey, icon: "terminal", text: slash(it.cli.name), args: it.cli.hint, desc: it.cli.description, group: msg("CLI 명령") };
 		if ("family" in it) {
 			const f = it.family;
 			return {
 				id: `${f.prefix}:${f.name}`,
+				icon: "plug",
 				text: slash(`${f.prefix}:${f.name}`),
 				args: f.args,
 				desc: f.description,
@@ -200,6 +212,7 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 		}
 		return {
 			id: it.command.name,
+			icon: commandIcons.get(it.command.name) ?? "plug",
 			text: slash(it.command.name),
 			args: it.command.args,
 			desc: it.command.disabledReason ?? it.command.desc,

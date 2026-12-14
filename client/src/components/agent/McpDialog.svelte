@@ -13,7 +13,7 @@
 	let refresh = $state(0);
 </script>
 
-<Modal {onclose} title={t("MCP 서버")} sub={data ? t("연결된 서버 {n}개 · 도구 {tools}개", { n: data.ready, tools: data.tools }) : null} width="xl" maxHeight="760px" safeArea>
+<Modal roomy {onclose} title={t("MCP 서버")} sub={data ? t("연결된 서버 {n}개 · 도구 {tools}개", { n: data.ready, tools: data.tools }) : null} width="xl" maxHeight="760px" safeArea>
 	{#snippet headerActions()}
 		<IconButton icon="retry" label={t("새로고침")} tip onclick={() => refresh++} disabled={loading} />
 	{/snippet}

@@ -12,6 +12,6 @@
 	const sub = $derived(server ? app.serverLabel(server) : null);
 </script>
 
-<Modal {onclose} title={t("예약 작업")} {sub} width="xl" maxHeight="760px" safeArea>
+<Modal roomy {onclose} title={t("예약 작업")} {sub} width="xl" maxHeight="760px" safeArea>
 	<DialogBody gap><SchedulesPane {serverId} /></DialogBody>
 </Modal>

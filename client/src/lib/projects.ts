@@ -1,7 +1,7 @@
 /**
  * Projects in the sidebar: the folders of one git repository (its main checkout, its worktrees and folders inside them)
  * listed together under one header, each folder labelled by the branch checked out there. Folders outside a repository,
- * and a repository with a single folder open, stay plain folder rows. The server says which repository a folder is in
+ * and a single folder without a workdir move, stay plain folder rows. The server says which repository a folder is in
  * (`POST /fs/repos`, read from `.git` without starting git); a server from before that lists every folder on its own.
  */
 import { dirSessions, type DirBlock } from "./nav";
@@ -119,6 +119,19 @@ function homeManualOfDir(
 	return null;
 }
 
+/** A returning worktree can have a stale saved slot. When it replaces its home row,
+ * borrow the home slot without changing saved order or explicit project membership. */
+export function worktreePlacement(repos: RepoMap, over: ProjectOverrides, pinned: readonly string[] = []) {
+	const detached = new Set(over.ungrouped);
+	const fixed = new Set([...pinned, ...detached, ...(over.projects ?? []).flatMap((p) => p.dirs)]);
+	return (home: string, path: string) => {
+		if (fixed.has(path) || detached.has(home)) return false;
+		const from = repos[home];
+		const to = repos[path];
+		return from !== null && to !== null && (!from || !to || from.root === to.root);
+	};
+}
+
 /**
  * Group `dirs` (already in sidebar order) into projects, in this order of precedence:
  *  1. a project the user made (`over.projects`, at least two stored folders): its explicit folders plus any linked
@@ -126,7 +139,7 @@ function homeManualOfDir(
  *     `over.ungrouped`). Placing only a linked worktree in a manual project never hijacks the main checkout or sibling
  *     worktrees. A hand-made project keeps its header even when only one of its folders is currently visible.
  *  2. the git repository of the folder, unless the user took the folder out (`over.ungrouped`); the main checkout leads.
- *     A repository with one folder listed is not a project.
+ *     A lone moved worktree keeps the repository header so the home name is still visible.
  *  3. otherwise the folder alone.
  * A project takes the place of its first folder.
  */
@@ -202,7 +215,7 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 		const m = manualFor(d)?.project ?? null;
 		const root = m ? manualRoot(m.id) : gitRoot(d);
 		const members = root ? byRoot.get(root)! : null;
-		if (!root || !members || (!m && members.length < 2)) {
+		if (!root || !members || (!m && members.length < 2 && !dirSessions(d).some((s) => s.activeDir === d.path && s.cwd !== d.path))) {
 			blocks.push({ kind: "dir", dir: d });
 			continue;
 		}
