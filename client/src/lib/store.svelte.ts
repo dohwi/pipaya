@@ -1893,6 +1893,10 @@ class AppStore {
     if (!link) return;
     const loading = this.draftLoads.get(link);
     if (loading && loading.id === e.sessionId) loading.apply(e);
+    if (e.type === "session_budget" && e.sessionId && !e.data.paused && this.visibleIds.includes(e.sessionId)) {
+      const { used, budget } = e.data;
+      this.toast(t("캐시를 제외한 누적 토큰 사용량이 예산의 80%에 도달했습니다 ({used} / {budget}).", { used, budget }), "info", e.sessionId);
+    }
     if (e.type === "run_model_switched" && e.sessionId && this.visibleIds.includes(e.sessionId)) {
       type Choice = { provider: string; model: string };
       const source = e.data as Choice & { target: Choice };
@@ -3432,6 +3436,7 @@ class AppStore {
       if (tx.abort.signal.aborted && (e as Error)?.name === "AbortError") return false;
       // The run was stopped: it takes nothing more, and starting a new run with this text is not what was asked.
       // The caller keeps the text (this returns false), to send again on purpose.
+      if (e instanceof ApiError && e.data?.reason === "session_budget") return void this.toast(errorText(e), "error", chat.id), false;
       if (e instanceof ApiError && e.status === 409 && (e.data?.reason === "stopped" || chat.stopped)) return notSent();
       if (e instanceof ApiError && e.status === 409) {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.

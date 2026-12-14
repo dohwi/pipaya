@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import Type, { type Static } from "typebox";
-import { badRequest, notFound } from "./errors.ts";
+import { badRequest, HttpError, notFound } from "./errors.ts";
 import { Nullable } from "./schemas.ts";
 import { GOAL_STATUSES, MAX_GOAL_OBJECTIVE, type GoalStatus } from "./shared/goals.ts";
 import type { RunStopCause } from "./run-guard.ts";
@@ -445,7 +445,7 @@ export class GoalManager {
 		if (info.cause === "shutdown" || info.cause === "restart" || this.stopped) return;
 
 		// Manual stop / close / force-stop automatically pauses an active goal (matches Codex Esc/Ctrl+C UX).
-		if (info.status === "aborted" && (info.cause === "user" || info.cause === "close" || info.cause === "force")) {
+		if (info.status === "aborted" && (info.cause === "budget" || info.cause === "user" || info.cause === "close" || info.cause === "force")) {
 			this.transitionStatus(sessionId, g.goalId, "paused");
 			return;
 		}
@@ -619,6 +619,10 @@ export class GoalManager {
 				this.log?.(`goal continuation failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
 				const cur = this.get(sessionId);
 				if (cur && cur.goalId === g.goalId && cur.status === "active") {
+					if (e instanceof HttpError && e.data?.reason === "session_budget") {
+						this.transitionStatus(sessionId, g.goalId, "paused");
+						return;
+					}
 					const msg = e instanceof Error ? e.message : String(e);
 					this.transitionStatus(sessionId, g.goalId, USAGE_LIMIT_RE.test(msg) ? "usage_limited" : "blocked");
 				}

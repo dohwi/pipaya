@@ -169,6 +169,9 @@ export interface Live {
 	stopCause?: RunStopCause;
 	/** The run-limit message, set together with stopCause "limit". */
 	limitReason?: string;
+	/** Native session threshold, separate from per-goal accounting. */
+	tokenBudget?: number | null;
+	budgetWarned?: boolean;
 	/** The folder the agent's tools were built for (`activeDir ?? cwd` then); they are rebuilt when it moves. */
 	toolsDir: string;
 	/** Set when the session's tool set changed mid-run (e.g. MCP servers added/reloaded) so the next turn rebuilds tools. */

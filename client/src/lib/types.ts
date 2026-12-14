@@ -148,6 +148,7 @@ export interface FallbackModelSettingsInfo { settings: FallbackModelSettings; de
 
 
 export interface Session {
+	tokenBudget?: number | null;
 	runtime?: "acp" | "acp-tty";
 	id: string;
 	title: string;

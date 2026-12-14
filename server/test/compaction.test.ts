@@ -563,6 +563,27 @@ describe("POST /sessions/:id/compact", () => {
 		await api("PUT", "/compaction", { auto: false, model: null });
 	});
 
+	test("a session budget exhausted by mid-run compaction returns an already drained steer", async () => {
+		await api("PUT", "/compaction", { auto: true, model: null, thresholdPercent: 30 });
+		const id = await newSession();
+		try {
+			await say(id, "a");
+			await say(id, "b");
+			const used = (await api("GET", `/sessions/${id}/usage`)).json.totalTokens;
+			await api("PATCH", `/sessions/${id}`, { tokenBudget: used + 7 });
+			const before = upstream.requests.length;
+			await app.sessions.send(id, { text: "!bash sleep 0.1; head -c 12000 /dev/zero | tr '\\0' x" });
+			await app.sessions.send(id, { text: "returned steer", mode: "steer" });
+			await app.sessions.idle();
+			const events = app.bus.history({ sessionId: id, after: 0, limit: 500 });
+			expect(events.some(e => e.type === "compaction_finished")).toBe(true);
+			expect(events.find(e => e.type === "message_dequeued")?.data).toMatchObject({ reason: "stopped", text: "returned steer" });
+			expect(events.filter(e => e.type === "run_finished").at(-1)?.data).toMatchObject({ cause: "budget" });
+			expect(JSON.stringify((await api("GET", `/sessions/${id}/messages`)).json)).not.toContain("returned steer");
+			expect(upstream.requests.length).toBe(before + 2);
+		} finally { await api("PUT", "/compaction", { auto: false, model: null }); }
+	});
+
 	test("with automatic compaction off, an overflow error is reported as is", async () => {
 		await api("PUT", "/compaction", { auto: false, model: null });
 		const id = await newSession();

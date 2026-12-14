@@ -39,6 +39,7 @@ export interface SessionRecord {
 	 * switching leaves it there; false/absent = the account was picked automatically and switching may move it.
 	 */
 	accountPinned?: boolean;
+	tokenBudget?: number | null;
 	systemPrompt: string;
 	tools: string[];
 	/** Missing keys inherit the server default, even after the transcript has started. */
@@ -65,6 +66,7 @@ interface SessionRow {
 	thinking_level: string;
 	service_tier: ServiceTier | null;
 	account_pinned: number | null;
+	token_budget: number | null;
 	system_prompt: string;
 	tools: string;
 	tool_overrides: string;
@@ -88,6 +90,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	thinkingLevel: r.thinking_level as ThinkingLevel,
 	serviceTier: r.service_tier,
 	...(r.account_pinned ? { accountPinned: true } : {}),
+	...(r.token_budget != null ? { tokenBudget: r.token_budget } : {}),
 	systemPrompt: r.system_prompt,
 	tools: parseJson<string[]>(r.tools, []), // a damaged list reads as no tools rather than hiding the session
 	toolOverrides: parseJson<Record<string, boolean>>(r.tool_overrides, {}),
@@ -99,7 +102,7 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 });
 
 export type SessionPatch = Partial<
-	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled">
+	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "tokenBudget" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled">
 >;
 
 const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
@@ -112,6 +115,7 @@ const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	thinkingLevel: "thinking_level",
 	serviceTier: "service_tier",
 	accountPinned: "account_pinned",
+	tokenBudget: "token_budget",
 	systemPrompt: "system_prompt",
 	tools: "tools",
 	toolOverrides: "tool_overrides",
@@ -259,8 +263,8 @@ export class SessionStore {
 		this.historyCache.delete(r.id);
 		this.db
 			.query(
-				`INSERT INTO sessions (id, title, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
-				 VALUES ($id, $title, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
+				`INSERT INTO sessions (id, title, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, token_budget, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
+				 VALUES ($id, $title, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $budget, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
 			)
 			.run({
 				id: r.id,
@@ -275,6 +279,7 @@ export class SessionStore {
 				thinking: r.thinkingLevel,
 				tier: r.serviceTier ?? null,
 				pinned: r.accountPinned ? 1 : 0,
+				budget: r.tokenBudget ?? null,
 				system: r.systemPrompt,
 				tools: JSON.stringify(r.tools),
 				overrides: JSON.stringify(r.toolOverrides ?? {}),

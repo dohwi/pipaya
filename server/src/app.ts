@@ -15,6 +15,7 @@ import { Retention } from "./retention.ts";
 import { registerRetentionRoutes } from "./routes/retention-routes.ts";
 import { Scheduler } from "./scheduler.ts";
 import { registerSchedulerRoutes } from "./routes/scheduler-routes.ts";
+import { nonCacheTokens } from "./shared/token-budget.ts";
 import { GoalManager } from "./goals.ts";
 import { registerGoalRoutes } from "./routes/goals-routes.ts";
 import { SystemModelSettings } from "./system-model.ts";
@@ -655,11 +656,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		{
 			session: (id) => store.get(id),
 			isRunning: (id) => sessions.isRunning(id),
-			tokens: (id) => {
-				const u = store.usage(id);
-				const billable = u.input + u.output;
-				return billable > 0 ? billable : Math.max(0, u.totalTokens - u.cacheRead - u.cacheWrite);
-			},
+			tokens: (id) => nonCacheTokens(store.usage(id)),
 			send: (id, input) => sessions.send(id, input),
 			steer: (id, text) => {
 				if (!sessions.isRunning(id)) return false;
