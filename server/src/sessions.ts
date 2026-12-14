@@ -16,7 +16,7 @@ import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./ro
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
-import { onQueue, type QueueNotice } from "./concurrency-gate.ts";
+import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
@@ -1241,7 +1241,10 @@ export class SessionManager {
 			try {
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
 				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
-				const summaryOptions = { maxTokens: summaryMaxTokens, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) };
+				const summaryOptions = beforeDispatch(
+					{ maxTokens: summaryMaxTokens, signal: controller.signal, ...reasoningOption(target.thinkingLevel, model) },
+					() => this.guardDispatch(id, live),
+				);
 				const reply = custom !== undefined
 					? ({ stopReason: "stop", content: [{ type: "text", text: custom }], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } } } as unknown as Awaited<ReturnType<typeof this.registry.models.completeSimple>>)
 					: await completeSummaryWithShrinkRetry(
@@ -1267,6 +1270,7 @@ export class SessionManager {
 						},
 					);
 				if (reply.stopReason === "aborted" || controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
+				if (reply.stopReason === "error" && reply.errorMessage === BUDGET_REACHED) throw conflict(BUDGET_REACHED, { reason: "session_budget" });
 				if (reply.stopReason === "error") throw new Error(reply.errorMessage || "the summary model failed");
 				if (reply.stopReason === "length") throw new Error("the summary was truncated at the output token limit");
 				const rawSummary = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("").trim();
@@ -3246,9 +3250,7 @@ export class SessionManager {
 			const current = this.get(record.id);
 			return current.provider === provider && current.model === modelId ? current.serviceTier ?? null : null;
 		};
-		const beforeDispatch = () => {
-			if (live.stopCause === "budget" || this.checkBudget(record.id, live)) throw new Error(BUDGET_REACHED);
-		};
+		const check = () => this.guardDispatch(record.id, live);
 		const firstDispatch = Symbol("firstDispatch");
 		type StreamArgs = Parameters<Agent["streamFunction"]>;
 		type StreamOpts = NonNullable<StreamArgs[2]> & { [firstDispatch]?: AssistantMessageEventStream };
@@ -3258,7 +3260,7 @@ export class SessionManager {
 				delete opts[firstDispatch];
 				return first;
 			}
-			return streamAtTier(this.registry, m, ctx, onQueue(opts, queueObserver, beforeDispatch), requestedTier(m.provider, m.id));
+			return streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), requestedTier(m.provider, m.id));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
 			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
@@ -3281,7 +3283,7 @@ export class SessionManager {
 				const { isProvisionalInputValid, ...options } = opts ?? {};
 				if (!isProvisionalInputValid) return stream(m, ctx, opts);
 				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
-				const first = await streamAtTier(this.registry, m, ctx, onQueue(options, queueObserver, beforeDispatch), requestedTier(m.provider, m.id), isProvisionalInputValid);
+				const first = await streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), requestedTier(m.provider, m.id), isProvisionalInputValid);
 				return first && stream(m, ctx, { ...options, [firstDispatch]: first });
 			},
 			sessionId: record.id,
@@ -4070,6 +4072,10 @@ export class SessionManager {
 
 	private assertBudget(record: SessionRecord): void {
 		if (this.exhausted(record.id, record.tokenBudget)) throw conflict(BUDGET_REACHED, { reason: "session_budget" });
+	}
+
+	private guardDispatch(id: string, live: Live): void {
+		if ((live.running && live.stopCause === "budget") || this.checkBudget(id, live)) throw new Error(BUDGET_REACHED);
 	}
 
 	/** Stop only at a safe boundary. In-flight batches settle before finishTurn; no provider abort or queue replay. */

@@ -36,8 +36,13 @@ export function inBackground<T extends object | undefined>(opts: T): T & GateHoo
 }
 
 /** Adds a queue observer (a session shows "waiting for a free slot"). */
-export function onQueue<T extends object | undefined>(opts: T, fn: (n: QueueNotice) => void, beforeDispatch?: () => void): T & GateHooks {
-	return { ...(opts ?? {}), [GATE_ON_QUEUE]: fn, [GATE_BEFORE_DISPATCH]: beforeDispatch } as T & GateHooks;
+export function onQueue<T extends object | undefined>(opts: T, fn: (n: QueueNotice) => void): T & GateHooks {
+	return { ...(opts ?? {}), [GATE_ON_QUEUE]: fn } as T & GateHooks;
+}
+
+/** Revalidate after waiting for slots, on every stream or completion attempt. Throw to prevent dispatch. */
+export function beforeDispatch<T extends object>(opts: T, check: () => void): T & GateHooks {
+	return { ...opts, [GATE_BEFORE_DISPATCH]: check };
 }
 
 const limitOf = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);

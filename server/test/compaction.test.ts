@@ -563,6 +563,21 @@ describe("POST /sessions/:id/compact", () => {
 		await api("PUT", "/compaction", { auto: false, model: null });
 	});
 
+	test("rechecks the session budget after compaction preparation, before summary dispatch", async () => {
+		const id = await newSession();
+		for (const text of ["first", "second", "third"]) await say(id, text);
+		const off = app.bus.subscribe(e => {
+			if (e.sessionId === id && e.type === "compaction_started") app.sessions.update(id, { tokenBudget: 1 });
+		});
+		try {
+			const before = upstream.requests.length;
+			const result = await api("POST", `/sessions/${id}/compact`, {});
+			expect(result.status).toBe(409);
+			expect(result.json.error.reason).toBe("session_budget");
+			expect(upstream.requests.length).toBe(before);
+		} finally { off(); }
+	});
+
 	test("a session budget exhausted by mid-run compaction returns an already drained steer", async () => {
 		await api("PUT", "/compaction", { auto: true, model: null, thresholdPercent: 30 });
 		const id = await newSession();
