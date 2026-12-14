@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
+import { DEFAULT_MARKETPLACE_URL, marketIconUrl, compareVersions, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
 
 const pkg = { manifest: { id: "demo", name: "Demo", version: "1.0.0", sdkVersion: 1, permissions: [] }, code: "// demo" };
 const body = JSON.stringify(pkg);
@@ -160,4 +160,11 @@ d2("server entry companion", () => {
     ] });
     expect(c.extensions.map(e => e.companion)).toEqual(["s-ui", undefined, undefined]);
   });
+});
+
+test("catalog icons use the git commit or client package homepage and reject unsafe paths", () => {
+  expect(marketIconUrl(entry({ source: { type: "git", repo: "o/r", ref: "v1", commit: C40, dir: "demo" } }))).toBe(`https://raw.githubusercontent.com/o/r/${C40}/demo/icon.png`);
+  expect(marketIconUrl(entry({ homepage: "https://github.com/o/r/tree/demo-v1/demo" }))).toBe("https://raw.githubusercontent.com/o/r/demo-v1/demo/icon.png");
+  expect(marketIconUrl(entry({ homepage: "https://github.com/o/r/tree/main/../foo" }))).toBeUndefined();
+  expect(marketIconUrl(entry({ homepage: "https://example.com/o/r" }))).toBeUndefined();
 });
