@@ -13,7 +13,7 @@
 	import PairInstallConfirm from "./PairInstallConfirm.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import VersionBump from "./VersionBump.svelte";
-	import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchCatalog, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchCatalog, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, marketIconUrl, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
 	import type { ExtensionPackage } from "../../lib/extensions/schema";
 	import type { ExtensionSource } from "../../lib/extensions/source";
 	import { app } from "../../lib/store.svelte";
@@ -204,7 +204,7 @@
 				{@const newer = have ? compareVersions(entry.version, have.version) > 0 : false}
 				<li class="item">
 					<div class="top">
-						<ItemIcon serverId={serverId ?? app.serverId} kind={entry.kind} id={entry.id} large />
+						<ItemIcon serverId={serverId ?? app.serverId} kind={entry.kind} id={entry.id} catalogIcon={marketIconUrl(entry)} large />
 						<strong class="name">{entry.name}</strong>
 						{#if pairOf(entry)}{@const other = pairOf(entry)}
 							<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>

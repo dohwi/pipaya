@@ -167,6 +167,15 @@ export function repoLoc(entry: MarketEntry): RepoLoc | undefined {
   return { repo: m[1]!, ref: m[2] ?? "HEAD", ...(m[3] ? { dir: m[3] } : {}) };
 }
 
+/** Use the pinned GitHub folder, never a free-form image URL from a catalog. */
+export function marketIconUrl(entry: MarketEntry): string | undefined {
+  const loc = repoLoc(entry);
+  if (!loc || entry.source.type === "path") return undefined;
+  const parts = [...loc.repo.split("/"), loc.ref, ...(loc.dir ? loc.dir.split("/") : [])];
+  if (parts.some(s => !/^[\w.-]+$/.test(s) || s === "." || s === "..")) return undefined;
+  return `https://raw.githubusercontent.com/${parts.join("/")}/icon.png`;
+}
+
 /** The page to open for an entry's code: its GitHub folder at the catalog's tag, else its own https homepage. */
 export function entryPageUrl(entry: MarketEntry): string | undefined {
   if (entry.source.type === "git") {
