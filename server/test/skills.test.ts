@@ -501,20 +501,22 @@ describe("built-in skills", () => {
 		}
 	});
 
-	test("pipaya-usage ships with valid frontmatter and existing references", () => {
-		const f = fixture();
-		try {
-			const r = discoverSkills(f.cwd, { home: f.home });
-			expect(r.warnings).toEqual([]);
-			const usage = r.skills.find((s) => s.name === "pipaya-usage")!;
-			expect(usage).toMatchObject({ scope: "builtin", modelInvocable: true });
-			const refs = [...readFileSync(usage.path, "utf8").matchAll(/`(references\/[\w.-]+\.md)`/g)].map((m) => m[1]!);
-			expect(refs.length).toBeGreaterThan(0);
-			for (const ref of new Set(refs)) expect(existsSync(join(usage.baseDir, ref))).toBe(true);
-		} finally {
-			f.cleanup();
-		}
-	});
+	for (const name of ["pipaya-usage", "pipaya-server-extensions"]) {
+		test(`${name} ships with valid frontmatter and existing references`, () => {
+			const f = fixture();
+			try {
+				const r = discoverSkills(f.cwd, { home: f.home });
+				expect(r.warnings).toEqual([]);
+				const skill = r.skills.find((s) => s.name === name)!;
+				expect(skill).toMatchObject({ scope: "builtin", modelInvocable: true });
+				const refs = [...readFileSync(skill.path, "utf8").matchAll(/`(references\/[\w.-]+\.md)`/g)].map((m) => m[1]!);
+				expect(refs.length).toBeGreaterThan(0);
+				for (const ref of new Set(refs)) expect(existsSync(join(skill.baseDir, ref))).toBe(true);
+			} finally {
+				f.cleanup();
+			}
+		});
+	}
 
 	test("a global or project skill with the same name wins without a warning", () => {
 		const f = fixture();
