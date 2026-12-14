@@ -178,12 +178,12 @@
 		opacity: 0.4;
 		filter: grayscale(1);
 	}
-	/* phone sidebar: comfortable touch-sized meters that scroll sideways instead of cramping into the drawer */
+	/* phone sidebar: share the strip after four 4px gaps, keeping a usable minimum on narrow phones */
 	.meter.md {
 		height: 44px;
-		min-width: 52px;
+		width: max(36px, calc((100cqw - 16px) / 5));
 		gap: 4px;
-		padding: 0 8px;
+		padding: 0 4px;
 	}
 	.meter.md .glyph {
 		width: 18px;
@@ -195,23 +195,25 @@
 	}
 	.meter.md .bars {
 		gap: 4px;
+		width: 100%;
+		max-width: 36px;
 		height: 10px;
 	}
 	.meter.md .col {
-		width: 36px;
+		flex: 1;
 		height: 10px;
 		gap: 2px; /* two 4px bars in the 10px slot: 4 + 2 + 4 */
 	}
-	.meter.md .bars.multi .col {
-		width: 20px;
+	.meter.md .bars.multi {
+		max-width: 44px;
 	}
 	.meter.md .track {
 		height: 4px;
 		border-radius: 2px; /* a 4px bar: fully rounded ends */
 	}
 	@media (pointer: coarse) {
-		/* inside a sideways scroller, a 44px ::after taller than a 30px header meter forces vertical scroll and overlaps neighbours */
-		.meter.sm.tap::after {
+		/* keep the tap area inside each slot, including narrow phones and the 30px header */
+		.meter.tap::after {
 			width: 100%;
 			height: 100%;
 		}
