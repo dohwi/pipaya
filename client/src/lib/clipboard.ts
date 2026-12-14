@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { messageHtml } from "./rich-copy";
-import { isDesktopTauri } from "./tauri";
+import { isDesktopTauri, isTauri } from "./tauri";
 import type { ImageBlock } from "./types";
 
 /** Maximum file size accepted by the desktop native file clipboard (256 MiB, matches Rust `MAX_FILE_BYTES`). */
@@ -155,12 +155,20 @@ export async function copyText(text: string): Promise<boolean> {
 
 /** Puts an image on the clipboard. Browsers only take PNG there, so any other format is redrawn as one. */
 export async function copyImage(source: Blob | string): Promise<boolean> {
-	if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") return false;
+	const android = isTauri() && /Android/i.test(navigator.userAgent);
+	if (!android && (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")) return false;
 	try {
 		const { sourceBlob } = await import("./save-file");
 		const blob = await sourceBlob(source);
 		const png = blob.type === "image/png" ? blob : await toPng(blob);
-		await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+		if (android) {
+			// Android WebView sends IPC as JSON. Base64 avoids expanding every byte into a number.
+			const { invoke } = await import("@tauri-apps/api/core");
+			const { toBase64 } = await import("./files");
+			await invoke("plugin:pipaya-push|copy_image", { png: toBase64(await png.arrayBuffer()) });
+		} else {
+			await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+		}
 		return true;
 	} catch {
 		return false;

@@ -4,6 +4,7 @@ import {
 	MAX_CLIPBOARD_FILE_BYTES,
 	canInterceptCopyKey,
 	copyFile,
+	copyImage,
 	fileCopyMessage,
 	isCopyShortcut,
 	isTextInputTarget,
@@ -70,6 +71,33 @@ describe("isDesktopTauri", () => {
 		// iPadOS requesting desktop site
 		mockEnv(true, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15", "MacIntel", 5);
 		expect(isDesktopTauri()).toBe(false);
+	});
+});
+
+describe("Android image clipboard", () => {
+	const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+	beforeEach(() => {
+		(globalThis as { navigator?: unknown }).navigator = { userAgent: "Mozilla/5.0 (Linux; Android 15)" };
+	});
+
+	test("APK sends PNG bytes to the system clipboard even without WebView clipboard support", async () => {
+		const calls: unknown[] = [];
+		const invoke = async (cmd: string, args: unknown) => { calls.push([cmd, args]); };
+		(globalThis as { window?: unknown }).window = { __TAURI_INTERNALS__: { invoke } };
+		expect(await copyImage(image)).toBe(true);
+		expect(calls).toEqual([["plugin:pipaya-push|copy_image", { png: image.split(",")[1] }]]);
+	});
+
+	test("APK does not report success when the platform rejects a copy", async () => {
+		const invoke = async () => { throw new Error("clipboard unavailable"); };
+		(globalThis as { window?: unknown }).window = { __TAURI_INTERNALS__: { invoke } };
+		expect(await copyImage(image)).toBe(false);
+	});
+
+	test("a regular Android browser without clipboard support stays unsupported", async () => {
+		(globalThis as { window?: unknown }).window = {};
+		expect(await copyImage(image)).toBe(false);
 	});
 });
 
