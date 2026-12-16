@@ -76,6 +76,45 @@ describe("the event stream", () => {
 		stop();
 		expect(opened[0]!.closed).toBe(true);
 	});
+	test("wake verification requires the new nonce on this stream, not HTTP success, stale pings or a late echo", async () => {
+		const probes: { stream: string; nonce: string }[] = [];
+		let sent = true;
+		globalThis.fetch = (async (url: string, init: RequestInit) => {
+			if (url.endsWith("/stream-tickets")) return Response.json({ ticket: "tk", expiresAt: 1 });
+			expect(url).toBe("http://srv/events/probe");
+			expect(init.method).toBe("POST");
+			probes.push(JSON.parse(String(init.body)));
+			return Response.json({ sent });
+		}) as unknown as typeof fetch;
+		const events = new EventTarget();
+		globalThis.EventSource = class {
+			addEventListener = events.addEventListener.bind(events);
+			close() {}
+		} as unknown as typeof EventSource;
+		const emit = (type: string, data: string) => events.dispatchEvent(new MessageEvent(type, { data }));
+		const stop = new Api({ baseUrl: "http://srv", token: "tok" }).subscribe({ onEvent() {} }, 0);
+		await tick();
+		expect(stop.verify).toBeUndefined(); // do not call an unavailable route on older servers
+		emit("stream_id", "this-stream");
+		const controller = new AbortController();
+		const first = stop.verify!(controller.signal);
+		expect(probes[0]?.stream).toBe("this-stream");
+		emit("ping", "1");
+		emit("pong", "wrong");
+		await tick();
+		controller.abort();
+		expect(await first).toBe(false);
+		const second = stop.verify!(AbortSignal.timeout(500));
+		emit("pong", probes[0]!.nonce);
+		expect(probes[1]!.nonce).not.toBe(probes[0]!.nonce);
+		emit("pong", probes[1]!.nonce);
+		expect(await second).toBe(true);
+		sent = false;
+		expect(await stop.verify!(AbortSignal.timeout(500))).toBe(false);
+		const disposed = stop.verify!(new AbortController().signal);
+		stop();
+		expect(await disposed).toBe(false);
+	});
 	test("reports an error when no ticket can be had, so the caller retries", async () => {
 		serve(() => Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401 }));
 		const opened = sources();

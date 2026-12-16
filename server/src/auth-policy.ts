@@ -104,6 +104,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	TERMINAL_SOCKET.test(path) ||
 	path === "/sessions/:id/runtime" ||
 	path === "/stream-tickets" ||
+	path === "/events/probe" ||
 	path === "/notifications" ||
 	path.startsWith("/notifications/") ||
 	((path === "/providers" || path.startsWith("/providers/")) && method !== "GET") ||

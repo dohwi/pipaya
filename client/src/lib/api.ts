@@ -53,6 +53,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ThinkingLevel, ServiceTier,
 } from "./types";
 import { LocalizedError, msg, t } from "./i18n";
+import { uid } from "./format";
 import type { AccountLimits } from "./account-limits";
 import type { RepoInfo } from "./projects";
 import { uniqueBy } from "./unique";
@@ -110,6 +111,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path === "/terminals" ||
 		path.startsWith("/terminals/") ||
 		path === "/stream-tickets" ||
+		path === "/events/probe" ||
 		path === "/notifications" ||
 		path.startsWith("/notifications/") ||
 		((path === "/providers" || path.startsWith("/providers/")) && m !== "GET") ||
@@ -250,6 +252,9 @@ export interface SendOptions {
 	/** Called with bytes sent and total payload bytes while uploading attachments. */
 	onProgress?: (loaded: number, total: number) => void;
 }
+
+/** Callable disposer. Only a stream that advertised live probes exposes `verify`. */
+export type EventSubscription = (() => void) & { verify?: (signal: AbortSignal) => Promise<boolean> };
 
 export interface ApiOptions {
 	/** Default per-request deadline when the caller passes no AbortSignal (0 disables). */
@@ -410,6 +415,8 @@ export class Api {
 	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number, extraHeaders?: Record<string, string>): Promise<T> {
 		const res = await this.sendFetch(path, {
 			method,
+			// User actions should jump ahead of background reads queued on busy WebView sockets.
+			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages")) ? { priority: "high" as const } : {}),
 			signal: this.signalFor(signal ?? this.defaultTimeout(timeoutMs)),
 			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...extraHeaders }),
 			body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -1230,8 +1237,9 @@ export class Api {
 	subscribe(
 		handlers: { onEvent: (e: PipayaEvent) => void; onOpen?: () => void; onError?: () => void },
 		after: number,
-	): () => void {
+	): EventSubscription {
 		let dead = false;
+		let pending: { nonce: string; finish: (live: boolean) => void } | undefined;
 		let es: EventSource | null = null;
 		let openTimer: ReturnType<typeof setTimeout> | undefined;
 		let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1256,21 +1264,44 @@ export class Api {
 			clearIdleTimer();
 			idleTimer = setTimeout(fail, idleTimeoutMs);
 		};
-		const fail = () => {
-			if (dead) return;
+		const stop: EventSubscription = () => {
 			dead = true;
 			clearOpenTimer();
 			clearIdleTimer();
+			pending?.finish(false);
 			ctl.abort();
 			es?.close();
+		};
+		const fail = () => {
+			if (dead) return;
+			stop();
 			handlers.onError?.();
 		};
+		// A successful fetch (or a heartbeat buffered while suspended) says nothing about this socket.
+		// Only a fresh, matching echo on this very EventSource can complete the check successfully.
+		const verify = (stream: string, signal: AbortSignal) => new Promise<boolean>((resolve) => {
+			if (dead || signal.aborted) return resolve(false);
+			pending?.finish(false);
+			const nonce = uid();
+			const finish = (live: boolean) => {
+				if (pending?.finish !== finish) return;
+				pending = undefined;
+				signal.removeEventListener("abort", abort);
+				resolve(live);
+			};
+			const abort = () => finish(false);
+			pending = { nonce, finish };
+			signal.addEventListener("abort", abort, { once: true });
+			void this.req<{ sent: boolean }>("POST", "/events/probe", { stream, nonce }, this.combineSignals(signal, ctl.signal))
+				.then((r) => { if (!r?.sent) finish(false); }, abort);
+		});
 		const onPing = () => {
 			if (dead) return;
 			watchdogArmed = true;
 			touchIdle();
 		};
 		const onMessage = (m: MessageEvent) => {
+			if (dead) return;
 			touchIdle();
 			try {
 				handlers.onEvent(JSON.parse(m.data) as PipayaEvent);
@@ -1280,7 +1311,7 @@ export class Api {
 		};
 		void this.streamCredential(this.combineSignals(ctl.signal, AbortSignal.timeout(12_000))).then((credential) => {
 			if (dead) return;
-			es = new EventSource(`${this.conn.baseUrl}/events?after=${after}&ping=1&${PROTOCOL_QUERY}=${PROTOCOL_VERSION}&${credential}`);
+			es = new EventSource(`${this.conn.baseUrl}/events?after=${after}&ping=1&probe=1&${PROTOCOL_QUERY}=${PROTOCOL_VERSION}&${credential}`);
 			if (openTimeoutMs > 0) openTimer = setTimeout(fail, openTimeoutMs);
 			es.onopen = () => {
 				if (dead) return;
@@ -1289,15 +1320,18 @@ export class Api {
 			};
 			es.onerror = fail;
 			es.addEventListener("ping", onPing as EventListener);
+			es.addEventListener("stream_id", (e) => {
+				const stream = (e as MessageEvent<string>).data;
+				if (!dead && stream) stop.verify = (signal) => verify(stream, signal);
+			});
+			es.addEventListener("pong", (e) => {
+				if (!pending || (e as MessageEvent<string>).data !== pending.nonce) return;
+				onPing();
+				pending.finish(true);
+			});
 			for (const t of EVENT_TYPES) es.addEventListener(t, onMessage as EventListener);
 		}, fail);
-		return () => {
-			dead = true;
-			clearOpenTimer();
-			clearIdleTimer();
-			ctl.abort();
-			es?.close();
-		};
+		return stop;
 	}
 }
 

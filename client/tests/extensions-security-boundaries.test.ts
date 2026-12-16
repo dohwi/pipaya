@@ -470,6 +470,8 @@ describe("in-app UI update consent & multi-server isolation", () => {
 			undefined,
 		);
 		expect(localBlocked.status).toBe(403);
+		const probe = await new Api({ baseUrl: "http://a.test", token: "tok-1" }).extensionRequest("my-worker-ext", "POST", "/events/probe", { stream: "stream", nonce: "probe" });
+		expect(probe.status).toBe(403);
 		for (const badCwd of ["/etc", "sub"]) {
 			const cwdBlocked = await new Api({ baseUrl: "http://a.test", token: "tok-1" }).extensionRequest(
 				"my-worker-ext",

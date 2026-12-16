@@ -41,6 +41,127 @@ afterAll(async () => {
 	if (dir) await rm(dir, { recursive: true, force: true });
 });
 
+describe("foreground recovery", () => {
+	function setup() {
+		const ready: boolean[] = [];
+		const link = new ServerLink({ id: "wake", name: "Phone", baseUrl: "http://srv", token: "tok" }, {
+			event: () => {}, ready: (_, warm) => { ready.push(warm); },
+		});
+		const streams: { onOpen?: () => void; onError?: () => void; onEvent: (event: { id: number; type: string }) => void }[] = [];
+		const cursors: number[] = [];
+		let activityReads = 0;
+		const api = {
+			activity: async () => { activityReads++; return { sessions: [], unread: [] }; },
+			terminals: async () => [], terminalSupport: async () => null, latestEventId: async () => 40,
+			subscribe: (handlers: typeof streams[number], after: number) => {
+				streams.push(handlers);
+				cursors.push(after);
+				return () => {};
+			},
+		};
+		const state = link as any;
+		Object.assign(state, { api, net: "online", loaded: true, cursor: 40 });
+		let probes = 0, closed = 0;
+		let complete!: (live: boolean) => void;
+		state.unsubscribe = Object.assign(() => { closed++; }, {
+			verify: () => new Promise<boolean>((resolve) => { probes++; complete = resolve; }),
+		});
+		return { link, state, api, streams, cursors, ready, finish: (live: boolean) => complete(live), counts: () => ({ probes, closed, activityReads }) };
+	}
+
+	test("short and long returns share a probe, preserve a live stream and cause zero catch-up reads", async () => {
+		const { link, finish, counts, cursors, ready } = setup();
+		try {
+			for (const long of [false, true]) {
+				const wake = link.resume(long);
+				await link.resume(long);
+				finish(true);
+				await wake;
+			}
+			expect(counts()).toEqual({ probes: 2, closed: 0, activityReads: 0 });
+			expect(cursors).toEqual([]);
+			expect(ready).toEqual([]);
+			expect(link.online).toBe(true);
+		} finally { link.stop(); }
+	});
+
+	test("a half-open socket replays once from the last id, and creating a chat during catch-up does not reset the link", async () => {
+		const { link, finish, streams, cursors, counts, ready } = setup();
+		try {
+			const wake = link.resume(false);
+			finish(false);
+			await wake;
+			await link.resume(true); // focus before the replacement ticket arrives
+			expect(cursors).toEqual([40]);
+			streams[0]!.onOpen!();
+			streams[0]!.onEvent({ id: 41, type: "session_created" }); // /events/history already captured 40
+			await Bun.sleep(0);
+			expect(link.online).toBe(true);
+			expect(counts()).toEqual({ probes: 1, closed: 1, activityReads: 1 });
+			expect(ready).toEqual([true]);
+		} finally { link.stop(); }
+	});
+
+	test("raced activity and terminal snapshots cannot erase live changes during reconnect", async () => {
+		const { link, api, streams } = setup();
+		let activityReads = 0, terminalReads = 0;
+		Object.assign(api, {
+			activity: async () => ({ sessions: ++activityReads === 1 ? [] : [{ sessionId: "live", running: true, pendingQuestions: 0 }], unread: [] }),
+			terminals: async () => ++terminalReads === 1 ? [] : [{ id: "new-terminal" }],
+		});
+		try {
+			await link.resume(true, true);
+			const stream = streams[0]!;
+			stream.onOpen!();
+			stream.onEvent({ id: 0, type: "terminal_created" });
+			stream.onEvent({ id: 0, type: "run_started" });
+			await Bun.sleep(0);
+			expect(link.data.running.live).toBe(true);
+			expect(link.data.terminals.map(t => t.id)).toEqual(["new-terminal"]);
+			expect([activityReads, terminalReads]).toEqual([2, 2]);
+		} finally { link.stop(); }
+	});
+
+	test("a silent handshake shows offline after a short grace period, not the full open timeout", async () => {
+		const { link, streams } = setup();
+		try {
+			await link.resume(true, true);
+			expect(link.online).toBe(true);
+			await Bun.sleep(1600);
+			expect(link.net).toBe("offline");
+			streams[0]!.onOpen!();
+			expect(link.online).toBe(true);
+		} finally { link.stop(); }
+	});
+
+	test("a new route or stop supersedes a probe even when its failure arrives late", async () => {
+		for (const stop of [true, false]) {
+			const { link, finish, cursors } = setup();
+			const wake = link.resume(false);
+			if (stop) link.stop(); else await link.resume(true, true);
+			finish(false);
+			await wake;
+			expect(cursors).toEqual(stop ? [] : [40]);
+			link.stop();
+		}
+	});
+
+	test("a network change retries immediately, exposes a failed retry, then resumes without another snapshot", async () => {
+		const { link, streams, cursors } = setup();
+		try {
+			await link.resume(true, true);
+			expect(link.online).toBe(true);
+			expect(cursors).toEqual([40]);
+			streams[0]!.onError!();
+			expect(link.net).toBe("offline");
+			await link.resume(true);
+			expect(cursors).toEqual([40, 40]);
+			streams[1]!.onOpen!();
+			expect(link.online).toBe(true);
+		} finally { link.stop(); }
+	});
+});
+
 describe("ServerLink stream drop and automatic reconnect", () => {
 	test("reopening after a dropped stream (foreground server reboot) catches up failed/running activity and notifies warm ready", async () => {
 		let activityState = {
@@ -326,7 +447,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 
 		await link.sync();
 		(link as any).retryDelay = 2000;
-		(link as any).reopen(false);
+		(link as any).reopen();
 		expect((link as any).retryDelay).toBe(4000);
 		link.stop();
 	});
