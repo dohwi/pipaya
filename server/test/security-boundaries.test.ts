@@ -231,6 +231,7 @@ describe("extension & device security boundaries", () => {
 			["POST", "/pairing/redeem", { code: "abcd1234efgh", name: "Steal" }],
 			["GET", "/devices/tokens"],
 			["POST", "/stream-tickets"],
+			["POST", "/events/probe", { stream: "stream", nonce: "probe" }],
 			["POST", "/terminals", {}],
 			["POST", "/server-extensions/reload", {}],
 			["GET", "/server-extensions/sec-pkg/ui"],

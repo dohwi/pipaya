@@ -10,7 +10,7 @@ import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
 import type { SelfUpdater } from "../self-update.ts";
 import type { SessionManager } from "../sessions.ts";
-import { streamEvents } from "../sse.ts";
+import { streamEvents, StreamProbes } from "../sse.ts";
 import type { StreamTickets } from "../stream-tickets.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import { MIN_CLIENT_PROTOCOL, PROTOCOL_VERSION, SERVER_VERSION } from "../version.ts";
@@ -90,9 +90,20 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 		},
 	});
 
+	const streams = new StreamProbes();
 	app.get("/events", {
 		schema: { querystring: S.StreamQuery, response: S.errors(400, 401) },
-		handler: async (req, reply) => streamEvents(req, reply, bus, { types: parseTypes(req.query.types), corsPolicy }),
+		handler: async (req, reply) => streamEvents(req, reply, bus, {
+			types: parseTypes(req.query.types), corsPolicy,
+			probe: req.query.probe === "1" ? { streams, device: auth.deviceOf.get(req.raw) ?? null } : undefined,
+		}),
+	});
+	app.post("/events/probe", {
+		schema: {
+			body: Type.Object({ stream: Type.String({ maxLength: 36 }), nonce: Type.String({ pattern: "^[a-zA-Z0-9_-]{1,64}$" }) }, { additionalProperties: false }),
+			response: { 200: Type.Object({ sent: Type.Boolean() }), ...S.errors(400, 401, 403) },
+		},
+		handler: async (req) => ({ sent: streams.ping(auth.deviceOf.get(req.raw) ?? null, req.body.stream, req.body.nonce) }),
 	});
 	app.get("/sessions/:id/events", {
 		schema: { params: S.IdParams, querystring: S.StreamQuery, response: S.errors(400, 401, 404) },

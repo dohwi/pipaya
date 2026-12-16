@@ -201,8 +201,18 @@ describe("store/wake", () => {
       // Online always forces resync, but rapid consecutive online events are debounced
       for (const fn of winListeners.get("online") ?? []) fn();
       for (const fn of winListeners.get("online") ?? []) fn();
+      // A WebView that reports the new route before a visibility/focus burst needs just one reopen.
+      t += 50;
+      for (const fn of winListeners.get("focus") ?? []) fn();
       expect(calls).toEqual([false, true, true]);
       expect(networks).toEqual([false, false, true]);
+
+      // A second real trip inside the two-second debounce can silently break a new socket.
+      for (const fn of winListeners.get("blur") ?? []) fn();
+      t += 300;
+      for (const fn of winListeners.get("focus") ?? []) fn();
+      for (const fn of winListeners.get("pageshow") ?? []) fn();
+      expect(calls).toEqual([false, true, true, false]);
 
       stop();
       expect(winListeners.get("focus")?.size).toBe(0);

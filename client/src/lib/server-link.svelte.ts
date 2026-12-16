@@ -1,5 +1,5 @@
 import { untrack } from "svelte";
-import { Api, ApiError, errorText, isUnsupportedRoute } from "./api";
+import { Api, ApiError, errorText, type EventSubscription, isUnsupportedRoute } from "./api";
 import type { RepoInfo } from "./projects";
 import { workDir } from "./nav";
 import { compat, isClientTooOld, type ServerVersions } from "./protocol";
@@ -43,8 +43,11 @@ const CATALOG_TIMEOUT_MS = 25_000;
 /** How long `/health` may take during sync before counting as unreachable (allows high-latency / relayed links). */
 const HEALTH_SYNC_TIMEOUT_MS = 8_000;
 
-/** How long `/health` may take during a foreground probe or wake check. */
+/** How long `/health` may take after a failed user action. */
 const HEALTH_PROBE_TIMEOUT_MS = 6_000;
+
+/** Allow a CORS preflight and a slow relay. This check never gates user actions. */
+const STREAM_PROBE_TIMEOUT_MS = 2_500;
 
 /**
  * Longest wait between two tries at a server that does not answer. A tailnet that comes back (VPN reconnected, phone off
@@ -195,7 +198,7 @@ export class ServerLink {
 		this.loaded ? settingsProblems({ defaults: this.serverDefault, compaction: this.compaction, system: this.systemModel, fallback: this.fallbackModel, models: this.models, providers: this.providers }) : [],
 	);
 
-	private unsubscribe: (() => void) | null = null;
+	private unsubscribe: EventSubscription | null = null;
 	private retryTimer: ReturnType<typeof setTimeout> | undefined;
 	private stableTimer: ReturnType<typeof setTimeout> | undefined;
 	private retryDelay = 1000;
@@ -206,7 +209,11 @@ export class ServerLink {
 	private token = 0;
 	private stopped = false;
 	private probing = false;
-	private resuming = false;
+	private verifying?: EventSubscription;
+	/** A transport handshake in progress, or a dropped stream waiting for a warm retry. */
+	private openingAt?: number;
+	private warmRetry = false;
+	private offlineTimer?: ReturnType<typeof setTimeout>;
 	/** The newest event id that reached `hooks.event`: where a reopened stream resumes from. */
 	private cursor = 0;
 
@@ -379,7 +386,10 @@ export class ServerLink {
 		this.reposAsked.clear();
 		this.reposPendingRefresh.clear();
 		this.probing = false;
-		this.resuming = false;
+		this.verifying = undefined;
+		clearTimeout(this.offlineTimer);
+		this.openingAt = undefined;
+		this.warmRetry = false;
 		this.token++;
 		this.attempt?.abort();
 		this.disarmStable();
@@ -436,44 +446,41 @@ export class ServerLink {
 		clearTimeout(this.retryTimer);
 		if (this.stopped) return;
 		const useSync = !this.loaded || this.reopenFails >= MAX_REOPEN_FAILS;
+		this.warmRetry = !useSync;
 		if (useSync) this.reopenFails = 0;
 		// Spread concurrent retries across saved servers / clients with ±20% jitter (keep short test delays exact).
 		const wait = this.retryDelay >= 500 ? Math.round(this.retryDelay * (0.8 + Math.random() * 0.4)) : this.retryDelay;
-		this.retryTimer = setTimeout(() => void (useSync ? this.sync(true) : this.reopen(false)), wait);
+		this.retryTimer = setTimeout(() => void (useSync ? this.sync(true) : this.reopen()), wait);
 		this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_MS);
 	}
 
-	/**
-	 * The app came back to the foreground. A mobile OS may have killed the stream without telling us, so a link that
-	 * still says "online" is checked with a short ping and resynced if it does not answer. Backoff starts over.
-	 */
-	async resume(force: boolean, networkRestored = false): Promise<void> {
+	/** Verify the existing SSE path without closing it. A socket that survived backgrounding
+	 * has already delivered live-only changes; no ticket, replay, or secondary reads are needed. */
+	async resume(longAway: boolean, networkRestored = false): Promise<void> {
 		if (this.stopped) return;
+		// Focus, pageshow and a retry timer can all run while a new ticket is still on its way.
+		if (!networkRestored && this.openingAt !== undefined && Date.now() - this.openingAt < LONG_AWAY_MS) return;
+		if (!this.online && !this.warmRetry && this.openingAt === undefined) {
+			return networkRestored ? this.sync() : this.ensureConnected();
+		}
+		if (this.online && !networkRestored && this.openingAt === undefined) {
+			const stream = this.unsubscribe;
+			if (!stream) return; // a manual snapshot is in progress
+			if (stream.verify) {
+				if (this.verifying === stream) return;
+				this.verifying = stream;
+				const live = await stream.verify(AbortSignal.timeout(STREAM_PROBE_TIMEOUT_MS)).catch(() => false);
+				if (this.verifying === stream) this.verifying = undefined;
+				if (live || this.stopped || !this.online || this.unsubscribe !== stream) return;
+			} else if (!longAway && this.stableTimer !== undefined) {
+				// The initial stream_id can land just after onopen, including on the first pageshow.
+				return;
+			}
+		}
+		// Changed network, failed probe, or a server too old to verify the socket: replay from the last delivered id.
 		this.retryDelay = 1000;
 		this.reopenFails = 0;
-		// The first pageshow can share startup. An actual network transition cannot:
-		// the old snapshot or EventSource may be waiting on a dead route.
-		if (!this.online) return networkRestored ? this.sync() : this.ensureConnected();
-		if (!force) {
-			if (this.resuming) return;
-			this.resuming = true;
-			// A short absence: the socket is probably fine, so only check that the server answers at all.
-			const token = this.token;
-			try {
-				await this.api.health(AbortSignal.timeout(HEALTH_PROBE_TIMEOUT_MS));
-			} catch {
-				if (token === this.token) void this.sync();
-				return;
-			} finally {
-				this.resuming = false;
-			}
-			if (token !== this.token) return;
-		}
-		// The server answers and the page was only in the background: the stream itself may still be dead (a phone OS
-		// kills sockets silently, and a ping on a fresh connection says nothing about the old one), but the lists do not
-		// have to be read again. Reopening from the last event id replays what was missed, so neither the transcript nor
-		// the sidebar is rebuilt. That reload was the "wriggle" on coming back to the window.
-		this.reopen(true);
+		this.reopen();
 	}
 
 	private applyActivity(activity: { sessions: { sessionId: string; running: boolean; pendingQuestions: number }[]; unread: { sessionId: string; kind: "done" | "failed" }[] }): void {
@@ -495,16 +502,35 @@ export class ServerLink {
 		if (!sameMap(d.failed, failed)) d.failed = failed;
 	}
 
-	/** Re-read live activity when an event arrives without enough context to infer whether the session is still busy. */
-	async refreshActivity(): Promise<void> {
+	private activityRevision = 0;
+	private terminalRevision = 0;
+
+	private receive(e: PipayaEvent): void {
+		if (e.id > this.cursor) this.cursor = e.id;
+		// A live transition can race a snapshot even when it is not persisted (id = 0).
+		if (e.type.startsWith("terminal_")) this.terminalRevision++;
+		if (e.type === "run_started" || e.type === "run_finished" || e.type.startsWith("question_") ||
+			e.type.startsWith("compaction_") || e.type === "session_unread" || e.type === "session_deleted" ||
+			(e.type === "session_updated" && e.data.closed)) this.activityRevision++;
+		this.hooks.event(this, e);
+	}
+
+	/** Never overwrite a newer live transition with a delayed snapshot. Retry a raced read
+	 * once to recover unrelated changes from the gap, without polling during an event burst. */
+	private async readLive<T>(read: () => Promise<T>, revision: () => number, apply: (value: T) => void): Promise<void> {
 		const token = this.token;
-		try {
-			const activity = await this.boundedApi(10_000).activity();
-			if (token !== this.token) return;
-			this.applyActivity(activity);
-		} catch {
-			/* ignore: the next catchUp or event will settle it */
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const before = revision();
+			const value = await read().catch(() => null);
+			if (token !== this.token || value === null) return;
+			if (before === revision()) return apply(value);
 		}
+	}
+
+	/** Re-read live activity when an event arrives without enough context to infer whether the session is still busy. */
+	refreshActivity(): Promise<void> {
+		const api = this.boundedApi(10_000);
+		return this.readLive(() => api.activity(), () => this.activityRevision, (a) => this.applyActivity(a));
 	}
 
 	/**
@@ -515,21 +541,24 @@ export class ServerLink {
 	 */
 	private async catchUp(): Promise<void> {
 		const token = this.token;
+		// A new chat can advance the live cursor while the other three reads are queued.
+		// Only a rewind relative to the cursor at request time indicates a reset database.
+		const cursor = this.cursor;
 		const api = this.boundedApi(8_000);
 		try {
-			const [activity, terminals, support, latestId] = await Promise.all([
-				api.activity().catch(() => null),
-				api.terminals().catch(() => null),
+			const [, , support, latestId] = await Promise.all([
+				this.refreshActivity(),
+				this.readLive(() => api.terminals(), () => this.terminalRevision, (rows) => {
+					if (!sameTerminals(this.data.terminals, rows)) this.data.terminals = rows;
+				}),
 				api.terminalSupport().catch(() => null),
 				api.latestEventId().catch(() => null),
 			]);
 			if (token !== this.token || this.net !== "online") return;
-			if (latestId !== null && latestId < this.cursor) {
+			if (latestId !== null && latestId < cursor) {
 				void this.sync();
 				return;
 			}
-			if (activity) this.applyActivity(activity);
-			if (terminals && !sameTerminals(this.data.terminals, terminals)) this.data.terminals = terminals;
 			if (support) this.terminalSupport = support;
 			void this.lookUpRepos(this.listedPaths(), true);
 		} catch {
@@ -537,11 +566,6 @@ export class ServerLink {
 		}
 	}
 
-	/**
-	 * Reopen the event stream from the last id seen, keeping everything already loaded. On open, both a foreground wake
-	 * and a retry after a dropped stream catch up live-only state (activity, failed/unread marks, terminals, open chats)
-	 * without rebuilding the lists or transcripts when nothing changed.
-	 */
 	/** Fetch recently closed sessions in the background so `@mention` chips can still preview and resume them. */
 	async refreshClosedSessions(): Promise<void> {
 		const token = this.token;
@@ -554,13 +578,26 @@ export class ServerLink {
 		}
 	}
 
-	private reopen(_wake: boolean): void {
+	/**
+	 * Reopen the event stream from the last id seen, keeping everything already loaded. On open, both a foreground wake
+	 * and a retry after a dropped stream catch up live-only state (activity, failed/unread marks, terminals, open chats)
+	 * without rebuilding the lists or transcripts when nothing changed.
+	 */
+	private reopen(): void {
 		if (this.stopped || !this.loaded) {
 			void this.sync();
 			return;
 		}
 		const token = ++this.token;
 		this.disarmStable();
+		clearTimeout(this.offlineTimer);
+		this.warmRetry = false;
+		this.openingAt = Date.now();
+		// One immediate retry for a stable connection. Don't flicker offline or disable REST
+		// actions for a brief handover, but don't hide a stalled handshake for its full timeout.
+		if (this.online) this.offlineTimer = setTimeout(() => {
+			if (token === this.token && this.openingAt !== undefined) this.net = "offline";
+		}, 1_500);
 		clearTimeout(this.retryTimer);
 		this.unsubscribe?.();
 		this.unsubscribe = null;
@@ -570,11 +607,12 @@ export class ServerLink {
 			{
 				onEvent: (e) => {
 					if (token !== this.token) return;
-					if (e.id > this.cursor) this.cursor = e.id;
-					this.hooks.event(this, e);
+					this.receive(e);
 				},
 				onOpen: () => {
 					if (token !== this.token) return;
+					clearTimeout(this.offlineTimer);
+					this.openingAt = undefined;
 					opened = true;
 					stable = false;
 					this.net = "online";
@@ -601,11 +639,13 @@ export class ServerLink {
 				onError: () => {
 					if (token !== this.token) return;
 					this.disarmStable();
+					clearTimeout(this.offlineTimer);
+					this.openingAt = undefined;
+					if (stable) return this.reopen();
 					this.net = "offline";
 					// A stream that opened and died before stabilizing (e.g. replay backpressure cutoff) will fail the same way on
 					// the same cursor: advance straight to a full sync on the next retry instead of looping on reopen().
-					if (stable) this.reopenFails = 0;
-					else if (opened) this.reopenFails = MAX_REOPEN_FAILS;
+					if (opened) this.reopenFails = MAX_REOPEN_FAILS;
 					else this.reopenFails++;
 					this.scheduleRetry();
 				},
@@ -625,6 +665,9 @@ export class ServerLink {
 	private async loadSnapshot(fromRetry: boolean): Promise<void> {
 		const token = ++this.token;
 		this.disarmStable();
+		clearTimeout(this.offlineTimer);
+		this.warmRetry = false;
+		this.openingAt = undefined;
 		clearTimeout(this.retryTimer);
 		this.unsubscribe?.();
 		this.unsubscribe = null;
@@ -745,8 +788,7 @@ export class ServerLink {
 				{
 					onEvent: (e) => {
 						if (token !== this.token) return;
-						if (e.id > this.cursor) this.cursor = e.id;
-						this.hooks.event(this, e);
+						this.receive(e);
 					},
 					onOpen: () => {
 						if (token !== this.token) return;
@@ -779,8 +821,8 @@ export class ServerLink {
 					onError: () => {
 						if (token !== this.token) return;
 						this.disarmStable();
+						if (stable) return this.reopen();
 						this.net = "offline";
-						if (stable) this.reopenFails = 0;
 						this.scheduleRetry();
 					},
 				},
